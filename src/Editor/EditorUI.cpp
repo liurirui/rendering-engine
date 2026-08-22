@@ -1,4 +1,4 @@
-#include "EditorUI.h"
+﻿#include "EditorUI.h"
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -8,6 +8,9 @@
 #include <ImGuiFileDialog.h>
 
 #include <Engine/Base/AssetManager.h>
+#include <Engine/Base/Camera.h>
+#include <Engine/Base/Mesh.h>
+#include <Engine/Base/Material.h>
 #include <Engine/Base/Scene.h>
 #include <Engine/Renderer/MeshRenderer.h>
 #include <Engine/Renderer/Renderer.h>
@@ -41,9 +44,56 @@ void EditorUI::beginFrame() {
     ImGui::NewFrame();
 }
 
+void EditorUI::drawHierarchyNode(GameObject* object) {
+    if (!object) {
+        return;
+    }
+
+    const bool hasChildren = !object->child.empty() || !object->meshes.empty();
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
+    if (!hasChildren) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    if (selectedObject_ == object && !selectedMesh_) flags |= ImGuiTreeNodeFlags_Selected;
+
+    const std::string name = object->GetName().empty() ? "GameObject" : object->GetName();
+    ImGui::PushID(object);
+    const bool isOpen = ImGui::TreeNodeEx(name.c_str(), flags);
+    if (ImGui::IsItemClicked()) {
+        // 节点选择与网格选择具有不同语义：选择节点时不默认替换为第一个 Mesh。
+        selectedObject_ = object;
+        selectedMesh_ = nullptr;
+    }
+
+    if (isOpen && hasChildren) {
+        for (size_t index = 0; index < object->meshes.size(); ++index) {
+            Mesh* mesh = object->meshes[index];
+            if (!mesh) continue;
+            const std::string meshName = mesh->name.empty() ? "Mesh " + std::to_string(index) : mesh->name;
+            ImGui::PushID(mesh);
+            if (ImGui::Selectable(meshName.c_str(), selectedObject_ == object && selectedMesh_ == mesh)) {
+                selectedObject_ = object;
+                selectedMesh_ = mesh;
+            }
+            ImGui::PopID();
+        }
+        for (GameObject* child : object->child) {
+            drawHierarchyNode(child);
+        }
+        ImGui::TreePop();
+    }
+    ImGui::PopID();
+}
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
+    Camera& camera, int viewportWidth, int viewportHeight,
     glm::vec4& clearColor, float& exposure, int& postProcessEffect) {
     if (!initialized_) return;
+
+    // 只有场景区域的点击才触发拾取，避免与 ImGui 控件操作冲突。
+    ImGuiIO& io = ImGui::GetIO();
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse) {
+        const ImVec2 mouse = io.MousePos;
+        selectedObject_ = scene.pickObject(camera, mouse.x, mouse.y,
+            viewportWidth, viewportHeight, &selectedMesh_);
+    }
 
     if (showDemoWindow_) ImGui::ShowDemoWindow(&showDemoWindow_);
 
@@ -125,6 +175,12 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             ImGuiFileDialog::Instance()->Close();
         }
 
+        if (ImGui::CollapsingHeader("Scene Hierarchy", ImGuiTreeNodeFlags_DefaultOpen)) {
+            for (GameObject* object : scene.root->child) {
+                drawHierarchyNode(object);
+            }
+        }
+
         if (!scene.root->child.empty() && ImGui::CollapsingHeader("Model Control")) {
             for (size_t index = 0; index < scene.root->child.size(); ++index) {
                 GameObject* object = scene.root->child[index];
@@ -145,6 +201,15 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                     if (changed) transform->SetDirty();
                     ImGui::TreePop();
                 }
+            }
+        }
+
+        if (selectedObject_) {
+            ImGui::Separator();
+            ImGui::Text("Selected Object: %s", selectedObject_->GetName().c_str());
+            ImGui::Text("Selected Mesh: %s", selectedMesh_ ? selectedMesh_->name.c_str() : "None");
+            if (selectedMesh_ && selectedMesh_->materialAsset) {
+                ImGui::Text("Material: %s", selectedMesh_->materialAsset->name.c_str());
             }
         }
 

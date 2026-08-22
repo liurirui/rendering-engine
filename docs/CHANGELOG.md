@@ -997,3 +997,19 @@ MeshRenderer::render(scene)
 
 - `git diff --check` 通过。
 - Release 构建与启动验证将在编辑器层接入后统一记录。
+
+## 未提交（第 2 批）- 增加编辑器层级与对象网格选择
+
+- 改动类型：编辑器功能 / 场景交互
+- 建议提交标题：`feat(editor): 增加场景层级与对象网格选择`
+
+### 改动摘要
+
+- EditorUI 接入 `Scene::pickObject`：点击未被 ImGui 控件占用的场景区域时，更新当前选择的对象和具体 Mesh。
+- Scene Hierarchy 递归展示导入对象的真实节点树，不再仅显示根节点的第一层子对象。
+- 节点选择与 Mesh 选择分离：节点将作为后续 Transform 操作目标，Mesh 将作为 Material Inspector 的精确目标。
+- 选中信息面板显示对象、Mesh 与材质名称。
+
+### 文档
+
+- 新增 `EDITOR_SELECTION.md`，记录拾取流程、递归层级与节点/网格选择语义。

@@ -1,4 +1,4 @@
-#include <glad.h>
+﻿#include <glad.h>
 #include <glfw3.h>
 
 #include <glm/glm.hpp>
@@ -333,7 +333,8 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         glBindTexture(GL_TEXTURE_2D, renderer->getPostProcessRenderer().getTargetColorTextureID(0,useEffect));
         glDrawArrays(GL_TRIANGLES, 0, 6);
         editorUI.beginFrame();
-        editorUI.draw(*renderer, *scene, *assetManager, clearColor, exposure, useEffect);
+        editorUI.draw(*renderer, *scene, *assetManager, camera, display_w, display_h,
+            clearColor, exposure, useEffect);
         editorUI.render();
 
         glfwSwapBuffers(window);
