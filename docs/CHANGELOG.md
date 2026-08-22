@@ -981,3 +981,19 @@ MeshRenderer::render(scene)
 
 - Debug exe 直接双击如果退出码为 `0xC0000135`，原因通常是缺少 Visual Studio Debug CRT DLL，并不是引擎主逻辑已经进入后崩溃；用 Visual Studio F5、Developer Command Prompt、补齐 Debug CRT PATH，或直接运行 Release。
 - 后续如果继续往中小型渲染引擎方向推进，建议把当前日志继续扩展成 `Logger + Assert + GL_CHECK` 的统一诊断层，而不是在各模块零散调用 `glGetError()`。
+
+## 未提交（第 1 批）- 增加场景 Mesh AABB 拾取基础接口
+
+- 改动类型：场景基础能力 / 编辑器支撑
+- 建议提交标题：`feat(scene): 添加 Mesh AABB 拾取基础接口`
+
+### 改动摘要
+
+- `Scene::pickObject` 将屏幕像素转换为世界空间射线，并与可渲染对象下每个 Mesh 的世界空间 AABB 相交。
+- 返回距离相机最近的 `GameObject`，并可通过输出参数返回准确命中的 `Mesh`。
+- 第一版采用 CPU Bounds 拾取，不增加 GPU ID Pass，也不改变渲染流程；后续编辑器层负责调用此接口并展示选择状态。
+
+### 验证
+
+- `git diff --check` 通过。
+- Release 构建与启动验证将在编辑器层接入后统一记录。

@@ -35,6 +35,9 @@ public:
 	// 场景生命周期接口。
 	void Start();
 	void Update();
+	// 从屏幕像素生成拾取结果。第一版使用 Mesh 的世界空间 AABB，避免编辑器依赖 GPU ID Pass。
+	GameObject* pickObject(const Camera& camera, float mouseX, float mouseY,
+		int viewportWidth, int viewportHeight, Mesh** pickedMesh = nullptr) const;
 	// 从 root 开始递归计算所有 GameObject 的 world matrix。
 	void UpdateTransform(GameObject* go);
 	void Render(Camera* camera, RenderGraph& rg);
