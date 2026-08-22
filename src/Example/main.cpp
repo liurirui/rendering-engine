@@ -17,6 +17,7 @@
 #include<Engine/Base/Logger.h>
 #include <Engine/Base/Shader.h>
 #include <Editor/EditorUI.h>
+#include <imgui.h>
 
 #include <iostream>
 #include<algorithm>
@@ -37,6 +38,7 @@ void framebuffer_size_callback(GLFWwindow* window, int width, int height);
 void mouse_callback(GLFWwindow* window, double xpos, double ypos);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 void processInput(GLFWwindow *window);
+void setCameraLookEnabled(GLFWwindow* window, bool enabled);
 
 // settings
 const unsigned int SRC_WIDTH = 800;
@@ -56,8 +58,8 @@ float lastFrame = 0.0f;
 glm::vec3 lightPos(1.2f, 1.0f, 2.0f);
 
 
-// 应用输入层维护相机鼠标捕获状态；按住 Alt 时显示鼠标光标。
-static bool isCursorVisible = false;
+// 鼠标默认可见；按住右键时才进入相机观察模式。
+static bool isCameraLooking = false;
 
 //int main(int argc, char* argv[])
 
@@ -185,7 +187,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
     glfwSetCursorPosCallback(window, mouse_callback);
     glfwSetScrollCallback(window, scroll_callback);
-    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     glfwSwapInterval(1); // Enable vsync
 
         // glad: load all OpenGL function pointers
@@ -372,6 +374,16 @@ void processInput(GLFWwindow *window)
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
         glfwSetWindowShouldClose(window, true);
 
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool shouldLook = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS &&
+        !io.WantCaptureMouse;
+    setCameraLookEnabled(window, shouldLook);
+
+    // 编辑器只有在右键观察模式下才将 WASDQE 交给相机，避免与 UI 操作冲突。
+    if (!isCameraLooking || io.WantCaptureKeyboard) {
+        return;
+    }
+
     if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
         camera.ProcessKeyboard(FORWARD, deltaTime);
     if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
@@ -385,21 +397,17 @@ void processInput(GLFWwindow *window)
     if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS)
         camera.ProcessKeyboard(DOWN, deltaTime);
 
-    // 应用输入层负责鼠标捕获；按住 Alt 时显示光标，松开后恢复相机控制。
-    {
-        if (glfwGetKey(window, GLFW_KEY_LEFT_ALT) == GLFW_PRESS) {
-            if (!isCursorVisible)    //Press "Alt" when the cursor is not visible
-            {
-                glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL); // Show Cursor
-                isCursorVisible = true;
-            }
-        }
-        else if (isCursorVisible)   //Not holding "Alt"
-        {
-            glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);         // Hide  Cursor
-            isCursorVisible = false;
-        }
+}
+
+void setCameraLookEnabled(GLFWwindow* window, bool enabled)
+{
+    if (isCameraLooking == enabled) {
+        return;
     }
+
+    isCameraLooking = enabled;
+    firstMouse = true; // 切换时忽略第一帧鼠标偏移，防止相机突跳。
+    glfwSetInputMode(window, GLFW_CURSOR, enabled ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
 }
 
 // glfw: whenever the window size changed (by OS or user resize) this callback function executes
@@ -420,7 +428,7 @@ void framebuffer_size_callback(GLFWwindow* window, int width, int height)
 // -------------------------------------------------------
 void mouse_callback(GLFWwindow* window, double xposIn, double yposIn)
 {
-    if (!isCursorVisible) {
+    if (isCameraLooking) {
         float xpos = static_cast<float>(xposIn);
         float ypos = static_cast<float>(yposIn);
 
@@ -445,5 +453,8 @@ void mouse_callback(GLFWwindow* window, double xposIn, double yposIn)
 // ----------------------------------------------------------------------
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset)
 {
-    camera.ProcessMouseScroll(static_cast<float>(yoffset));
+    // 交给 ImGui 的滚轮不再改变相机；右键观察模式下始终调节相机 FOV。
+    if (isCameraLooking || !ImGui::GetIO().WantCaptureMouse) {
+        camera.ProcessMouseScroll(static_cast<float>(yoffset));
+    }
 }
