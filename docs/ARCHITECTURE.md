@@ -1,4 +1,4 @@
-# Render Engine 架构与实现说明
+﻿# Render Engine 架构与实现说明
 
 ## 1. 项目定位
 
@@ -219,7 +219,7 @@ Asset 保存可缓存、可共享的导入数据；GameObject/Mesh/Transform 保
 1. Scene/GameObject 仍大量使用裸指针，缺少 Entity Handle/Generation 校验。
 2. `RenderContext` singleton 和直接 OpenGL 调用仍存在，RHI 隔离不完整。
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
-4. RenderGraph 没有资源句柄、读写依赖、自动排序与瞬时资源复用。
+4. RenderGraph 已有逻辑资源读写声明和稳定拓扑排序，但尚没有资源句柄、生命周期分析、瞬时资源复用与 RenderTarget Pool。
 5. 方向光阴影没有相机视锥拟合、CSM 和完善调试工具。
 6. glTF alpha mode、double-sided、transmission、skin animation 尚未完整实现。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
