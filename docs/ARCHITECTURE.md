@@ -1,4 +1,4 @@
-﻿# Render Engine 架构与实现说明
+# Render Engine 架构与实现说明
 
 ## 1. 项目定位
 
@@ -133,6 +133,8 @@ MeshRenderer
   -> MaterialSystem::bindMaterialAsset()
   -> Mesh::draw()
 ```
+
+`MaterialAsset` 是共享导入资产，场景 `Mesh` 只在用户编辑时按需创建 `MaterialInstance`。实例复制基础参数并覆盖该 Mesh 的最终渲染数据，`MaterialSystem` 优先绑定实例数据；因此编辑一个实例不会污染其他模型实例。当前覆盖范围是颜色、metallic、roughness 和 opacity，贴图覆盖与序列化仍在规划中。
 
 ### Shader Technique、Pass 与 Variant
 

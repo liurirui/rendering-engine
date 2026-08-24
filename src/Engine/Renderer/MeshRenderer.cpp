@@ -104,7 +104,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
         }
 
         shader.setBool("receiveShadows", item.receiveShadows && mainLight != nullptr);
-        MaterialSystem::bindMaterialAsset(item.materialAsset.get(), shader, 2);
+        MaterialSystem::bindResolvedMaterial(item.materialAsset.get(), item.materialInstance.get(), shader, 2);
         shader.setMat4("model", item.worldMatrix);
         item.mesh->draw();
     }

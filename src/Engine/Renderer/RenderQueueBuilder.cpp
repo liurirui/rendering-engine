@@ -75,10 +75,11 @@ void RenderQueueBuilder::build(const Scene& scene, const Camera& camera, const g
             item.mesh = mesh;
             item.meshResource = mesh->resource;
             item.materialAsset = mesh->materialAsset;
+            item.materialInstance = mesh->materialInstance;
             item.worldMatrix = worldMatrix;
             item.castShadows = mesh->castShadows;
             item.receiveShadows = mesh->receiveShadows;
-            item.transparent = item.materialAsset && item.materialAsset->material.opacity < 0.999f;
+            item.transparent = mesh->resolvedMaterial().opacity < 0.999f;
 
             if (mesh->localBounds.isValid()) {
                 item.worldBounds = mesh->localBounds.transformed(worldMatrix);

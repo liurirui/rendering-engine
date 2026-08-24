@@ -28,8 +28,11 @@ bool opaqueLess(const RenderItem& lhs, const RenderItem& rhs) {
         return shaderDefines(lhs) < shaderDefines(rhs);
     }
 
-    const auto lhsMaterial = reinterpret_cast<std::uintptr_t>(lhs.materialAsset.get());
-    const auto rhsMaterial = reinterpret_cast<std::uintptr_t>(rhs.materialAsset.get());
+    // 同一基础 MaterialAsset 的不同实例覆盖不能被当成同一绑定状态排序。
+    const auto lhsMaterial = reinterpret_cast<std::uintptr_t>(
+        lhs.materialInstance ? static_cast<const void*>(lhs.materialInstance.get()) : static_cast<const void*>(lhs.materialAsset.get()));
+    const auto rhsMaterial = reinterpret_cast<std::uintptr_t>(
+        rhs.materialInstance ? static_cast<const void*>(rhs.materialInstance.get()) : static_cast<const void*>(rhs.materialAsset.get()));
     if (lhsMaterial != rhsMaterial) {
         return lhsMaterial < rhsMaterial;
     }

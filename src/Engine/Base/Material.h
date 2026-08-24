@@ -71,4 +71,15 @@ struct MaterialAsset {
     Material material;
 };
 
+// MaterialAsset 是导入后可被多个模型实例共享的基础数据。MaterialInstance 属于单个
+// 场景 Mesh：第一次编辑时从基础材质复制一份，避免 Inspector 修改污染其他实例。
+struct MaterialInstance {
+    std::shared_ptr<MaterialAsset> baseMaterial;
+    Material material;
+
+    explicit MaterialInstance(const std::shared_ptr<MaterialAsset>& base = nullptr)
+        : baseMaterial(base), material(base ? base->material : Material()) {
+    }
+};
+
 NAMESPACE_END

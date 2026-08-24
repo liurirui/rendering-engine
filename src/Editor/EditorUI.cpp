@@ -519,6 +519,29 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             if (selectedMesh_ && selectedMesh_->materialAsset) {
                 ImGui::Text("Material: %s", selectedMesh_->materialAsset->name.c_str());
             }
+            if (selectedMesh_ && ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
+                // 先编辑帧内副本；用户实际改变参数时才创建 MaterialInstance，不能直接写共享 Asset。
+                Material editableMaterial = selectedMesh_->resolvedMaterial();
+                bool materialChanged = false;
+                materialChanged |= ImGui::ColorEdit3("Base Color", &editableMaterial.diffuseColor.x);
+                materialChanged |= ImGui::ColorEdit3("Emissive Color", &editableMaterial.emissiveColor.x);
+                materialChanged |= ImGui::SliderFloat("Metallic", &editableMaterial.metallic, 0.0f, 1.0f);
+                materialChanged |= ImGui::SliderFloat("Roughness", &editableMaterial.roughness, 0.0f, 1.0f);
+                materialChanged |= ImGui::SliderFloat("Opacity", &editableMaterial.opacity, 0.0f, 1.0f);
+
+                if (materialChanged) {
+                    selectedMesh_->ensureMaterialInstance().material = editableMaterial;
+                }
+                if (selectedMesh_->materialInstance) {
+                    ImGui::TextUnformatted("Instance override active");
+                    if (ImGui::Button("Reset Material to Asset")) {
+                        selectedMesh_->resetMaterialInstance();
+                    }
+                }
+                else {
+                    ImGui::TextUnformatted("Using shared imported material");
+                }
+            }
             if (selectedObject_->GetTransform() && ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
                 Transform* transform = selectedObject_->GetTransform();
                 bool changed = false;

@@ -1085,3 +1085,28 @@ MeshRenderer::render(scene)
 
 - `git check-attr -a` 确认源码和文档不再声明 `working-tree-encoding`。
 - `git diff --check` 通过。
+
+## 引入材质实例覆盖与 Mesh Inspector
+
+- 改动类型：材质系统 / 编辑器功能 / 渲染数据流
+- 建议提交标题：`feat(material): 引入材质实例覆盖与 Mesh Inspector`
+
+### 动机与根因
+
+- 先前 Inspector 缺少按 Mesh 编辑材质参数的能力；若直接修改 `MaterialAsset`，会污染引用同一导入材质的其他模型实例。
+- 材质参数的覆盖归属场景 Mesh，渲染器需要取得该 Mesh 的最终材质，而不能只读取共享资产。
+
+### 关键实现
+
+- 新增按需创建的 `MaterialInstance`；它保留基础 `MaterialAsset` 引用，并在首次编辑时复制基础参数。
+- `Mesh` 提供最终材质解析、创建实例覆盖和重置为基础资产的接口。
+- `RenderQueueBuilder` 将实例覆盖快照提交至 `RenderItem`，透明队列判定使用最终 opacity；`RenderQueue` 将不同实例视作不同材质状态。
+- `MaterialSystem` 优先绑定实例参数，未覆盖时继续绑定共享 `MaterialAsset`；`MeshRenderer` 不直接处理覆盖细节。
+- Mesh Inspector 可编辑 Base Color、Emissive、Metallic、Roughness 和 Opacity，并提供 `Reset Material to Asset`。
+- 新增 `docs/MATERIAL_INSTANCES.md`，说明数据流、限制与后续贴图覆盖/序列化规划。
+
+### 验证
+
+- `cmake --build build --config Release` 通过。
+- Release `example` 后台运行 8 秒保持正常；日志未出现新的 Shader 编译失败、Framebuffer 不完整或高优先级 OpenGL 错误。
+- 仍需人工验证：加载同一模型两次，编辑一个实例的具体 Mesh 材质，确认另一个实例不变，并确认重置按钮恢复基础材质。

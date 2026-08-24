@@ -75,4 +75,14 @@ void MaterialSystem::bindMaterialAsset(const MaterialAsset* materialAsset, Shade
     bindMaterial(materialAsset->material, shader, firstTextureSlot);
 }
 
+void MaterialSystem::bindResolvedMaterial(const MaterialAsset* materialAsset, const MaterialInstance* materialInstance,
+    Shader& shader, int firstTextureSlot) {
+    // 实例数据优先；没有实例覆盖时继续使用共享 Asset，保持默认路径零额外复制。
+    if (materialInstance) {
+        bindMaterial(materialInstance->material, shader, firstTextureSlot);
+        return;
+    }
+    bindMaterialAsset(materialAsset, shader, firstTextureSlot);
+}
+
 NAMESPACE_END
