@@ -1,4 +1,4 @@
-﻿#include <glad.h>
+#include <glad.h>
 #include <glfw3.h>
 
 #include <glm/glm.hpp>
@@ -49,6 +49,8 @@ Camera camera(glm::vec3(0.0f, 0.0f, 3.0f));
 float lastX = SRC_WIDTH / 2.0f;
 float lastY = SRC_HEIGHT / 2.0f;
 bool firstMouse = true;
+// 鼠标默认可见；按住右键时才进入相机观察模式。
+static bool isCameraLooking = false;
 
 // timing
 float deltaTime = 0.0f;	
@@ -58,8 +60,6 @@ float lastFrame = 0.0f;
 glm::vec3 lightPos(1.2f, 1.0f, 2.0f);
 
 
-// 鼠标默认可见；按住右键时才进入相机观察模式。
-static bool isCameraLooking = false;
 
 //int main(int argc, char* argv[])
 
@@ -335,7 +335,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         glBindTexture(GL_TEXTURE_2D, renderer->getPostProcessRenderer().getTargetColorTextureID(0,useEffect));
         glDrawArrays(GL_TRIANGLES, 0, 6);
         editorUI.beginFrame();
-        editorUI.draw(*renderer, *scene, *assetManager, camera, display_w, display_h,
+        editorUI.draw(*renderer, *scene, *assetManager, camera, display_w, display_h, isCameraLooking,
             clearColor, exposure, useEffect);
         editorUI.render();
 
@@ -396,7 +396,6 @@ void processInput(GLFWwindow *window)
         camera.ProcessKeyboard(UP, deltaTime);
     if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS)
         camera.ProcessKeyboard(DOWN, deltaTime);
-
 }
 
 void setCameraLookEnabled(GLFWwindow* window, bool enabled)

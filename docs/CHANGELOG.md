@@ -1030,3 +1030,19 @@ MeshRenderer::render(scene)
 ### 文档
 
 - 新增 `EDITOR_CAMERA_CONTROL.md`，记录编辑器相机输入约定。
+
+## 未提交（第 4 批）- 增加 Transform Gizmo、选中边框与相机输入隔离
+
+- 改动类型：编辑器交互 / 调试可视化 / 输入修复
+- 建议提交标题：`feat(editor): 增加 Transform Gizmo、选中边框与相机输入隔离`
+
+### 改动摘要
+
+- 增加世界坐标系 Move、Rotate、Scale Gizmo：移动轴使用箭头，缩放轴使用方块，中心方块支持等比缩放。
+- 旋转 Gizmo 使用各旋转平面的三维圆环；拖动时采用鼠标射线与旋转平面求交，并通过有符号夹角计算旋转增量，避免因视角变化造成方向反转。
+- 选中节点显示其子树 Bounds，选中 Mesh 时只显示该网格 Bounds；当前以 ImGui 前景线框绘制，后续可升级为深度感知 Outline Pass。
+- Q/W/E/R 分别切换 Select、Move、Rotate、Scale；右键相机观察时禁用这些快捷键，确保 WASDQE 完全交给相机。
+
+### 文档
+
+- 新增 `TRANSFORM_GIZMO.md`，记录 Gizmo 操作、边框行为及旋转算法。
