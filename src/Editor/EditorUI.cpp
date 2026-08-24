@@ -466,6 +466,16 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             ImGui::Text("Reordered / Cycles: %llu / %llu",
                 static_cast<unsigned long long>(stats.reorderedPassCount),
                 static_cast<unsigned long long>(stats.cycleCount));
+            ImGui::Text("Resources (Imported / Transient): %llu (%llu / %llu)",
+                static_cast<unsigned long long>(stats.resourceCount),
+                static_cast<unsigned long long>(stats.importedResourceCount),
+                static_cast<unsigned long long>(stats.transientResourceCount));
+            const RenderTargetPool::Stats& poolStats = renderer.getRenderTargetPoolStats();
+            ImGui::Text("Transient Pool: %llu targets, %llu in use, reuse %llu / acquire %llu",
+                static_cast<unsigned long long>(poolStats.totalTargets),
+                static_cast<unsigned long long>(poolStats.inUseTargets),
+                static_cast<unsigned long long>(poolStats.reuseCount),
+                static_cast<unsigned long long>(poolStats.acquireCount));
         }
 
         const auto pushActionButtonStyle = []() {

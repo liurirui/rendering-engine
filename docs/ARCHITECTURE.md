@@ -67,7 +67,7 @@ Application Loop
   -> ImGui -> swap buffers
 ```
 
-当前 `RenderGraph` 是轻量的 Pass 依赖图：Pass 可以声明资源读写，执行前会分析写后读、读后写和写后写关系并进行稳定拓扑排序。它尚未实现 transient aliasing、RenderTarget Pool 或 GPU barrier 管理。每帧执行前，`RenderQueueBuilder` 从 Scene 收集渲染数据，生成不依赖场景树结构的 `RenderItem` 快照；各 pass 只消费对应队列。
+当前 `RenderGraph` 是轻量的 Pass 与资源图：Pass 可以声明资源读写，执行前会分析写后读、读后写和写后写关系并进行稳定拓扑排序。`RenderGraphResourceHandle` 用于描述 Graph 内资源身份；外部 FBO/目标以非拥有方式导入，临时 RenderTarget 则在编译阶段从 Renderer 持有的 `RenderTargetPool` 借用，Graph 生命周期结束时归还。当前尚未实现跨资源别名、texture/buffer 子资源粒度和 GPU barrier 管理。每帧执行前，`RenderQueueBuilder` 从 Scene 收集渲染数据，生成不依赖场景树结构的 `RenderItem` 快照；各 pass 只消费对应队列。
 
 ```text
 Scene / GameObject
@@ -221,7 +221,7 @@ Asset 保存可缓存、可共享的导入数据；GameObject/Mesh/Transform 保
 1. Scene/GameObject 仍大量使用裸指针，缺少 Entity Handle/Generation 校验。
 2. `RenderContext` singleton 和直接 OpenGL 调用仍存在，RHI 隔离不完整。
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
-4. RenderGraph 已有逻辑资源读写声明和稳定拓扑排序，但尚没有资源句柄、生命周期分析、瞬时资源复用与 RenderTarget Pool。
+4. RenderGraph 已有资源句柄、外部资源导入、逻辑读写依赖和稳定拓扑排序；临时 RenderTarget 已可由 Pool 复用，但尚没有跨资源别名、texture/buffer 子资源生命周期和 GPU barrier。
 5. 方向光阴影没有相机视锥拟合、CSM 和完善调试工具。
 6. glTF alpha mode、double-sided、transmission、skin animation 尚未完整实现。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
@@ -233,7 +233,7 @@ Asset 保存可缓存、可共享的导入数据；GameObject/Mesh/Transform 保
 - P0（已完成）：`MeshResource` 和 GPU 资源缓存，多实例共享 VAO/VBO/IBO。
 - P1（已完成）：引入 Bounds，移除实例 CPU 几何副本，并构建 `RenderItem`、视锥裁剪和按 pipeline/material 排序的渲染队列。
 - P2（已完成）：Shader 外置，增加 Technique/ShaderPass、宏变体与安全热重载。
-- P3：让 RenderGraph 声明 texture/buffer 读写依赖，并接入 RenderTargetPool。
+- P3（进行中）：RenderGraph 已接入 RenderTargetPool；下一步迁移其余后处理临时目标，并补充 texture/buffer 子资源、别名与 barrier 语义。
 - P4：CSM、glTF skin/alpha/transmission、SSAO、TAA、自动曝光和 GPU profiler。
 
 ## 12. 本轮验证
@@ -298,14 +298,17 @@ example
 
 ## 17. RenderGraph 2.0 阶段
 
-RenderGraph 不再只是按提交顺序执行的 lambda 容器。每个 Pass 可以声明对逻辑资源的 `Read`、`Write` 或 `ReadWrite` 访问，Graph 在执行前根据写后读、读后写和写后写关系生成依赖边，并使用稳定拓扑排序得到执行顺序。
+RenderGraph 不再只是按提交顺序执行的 lambda 容器。每个 Pass 可以声明对逻辑资源的 `Read`、`Write` 或 `ReadWrite` 访问，Graph 在执行前根据写后读、读后写和写后写关系生成依赖边，并使用稳定拓扑排序得到执行顺序。资源可通过 `RenderGraphResourceHandle` 表达；导入目标不改变其所有权，临时目标由 `Renderer -> RenderTargetPool` 跨帧缓存、由单帧 RenderGraph 借用和归还。
 
 ```text
 Pass A --write--> scene.color --read--> Pass B
 Pass C --write--> shadow.depth --read--> scenePass
 ```
 
-- `RenderGraphResourceAccess` 描述资源名、可选身份指针和访问类型。
+- `RenderGraphResourceAccess` 可描述兼容的资源名/身份指针，也可直接引用 `RenderGraphResourceHandle`。
+- 同一外部 FBO/目标的多次导入会按 identity 去重，Scene 与 PostProcess 不会再因不同调用点生成虚假的独立依赖。
+- 首个实际 transient 迁移目标是 Bloom 合成输出；其 HDR attachment 在 Graph 编译时从 Pool 获取，Graph 销毁后归还，同时保留给本帧 screen pass 使用的非拥有视图。
+- `RenderTargetPool` 按尺寸、颜色/深度格式和采样器匹配资源；清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
 - 没有资源声明的旧 `addPass` 接口仍保留，保证旧调用代码可以渐进迁移。
 - `RenderGraph::Stats` 记录 Pass 数量、依赖边数量、重排数量和循环依赖数量。
 - MeshRenderer 已声明 Shadow -> Scene 依赖；PostProcessRenderer 已声明 Scene -> Bloom -> Radial/Motion/Cartoon/Ripple 依赖。

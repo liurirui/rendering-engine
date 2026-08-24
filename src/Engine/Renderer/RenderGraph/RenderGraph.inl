@@ -16,9 +16,17 @@ template<typename ParameterStructType, typename ExecuteLambdaFunction>
 inline bool RenderGraph::addPass(const char* passName, ParameterStructType* parameterStruct,
 	std::initializer_list<RenderGraphResourceAccess> resources,
 	ExecuteLambdaFunction&& executeLambdaFunction) {
+	return addPass(passName, parameterStruct, std::vector<RenderGraphResourceAccess>(resources),
+		std::forward<ExecuteLambdaFunction>(executeLambdaFunction));
+}
+
+template<typename ParameterStructType, typename ExecuteLambdaFunction>
+inline bool RenderGraph::addPass(const char* passName, ParameterStructType* parameterStruct,
+	std::vector<RenderGraphResourceAccess> resources,
+	ExecuteLambdaFunction&& executeLambdaFunction) {
 	auto* pass = new RenderGraphExecutePass<ParameterStructType, ExecuteLambdaFunction>(
 		passName, parameterStruct, std::forward<ExecuteLambdaFunction>(executeLambdaFunction));
-	pass->describe(std::vector<RenderGraphResourceAccess>(resources));
+	pass->describe(std::move(resources));
 	this->passes.push_back(std::unique_ptr<RenderGraphPass>(pass));
 	return true;
 }

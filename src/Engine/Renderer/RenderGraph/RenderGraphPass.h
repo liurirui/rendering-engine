@@ -1,4 +1,5 @@
 #pragma once
+#include "RenderGraphResource.h"
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,12 +19,15 @@ enum class RenderGraphAccess {
 struct RenderGraphResourceAccess {
     std::string name;
     const void* identity = nullptr;
+    RenderGraphResourceHandle handle;
     RenderGraphAccess access = RenderGraphAccess::Read;
 
     RenderGraphResourceAccess() = default;
     RenderGraphResourceAccess(const char* resourceName, RenderGraphAccess resourceAccess,
         const void* resourceIdentity = nullptr)
         : name(resourceName ? resourceName : "unnamed"), identity(resourceIdentity), access(resourceAccess) {}
+    RenderGraphResourceAccess(RenderGraphResourceHandle resourceHandle, RenderGraphAccess resourceAccess)
+        : handle(resourceHandle), access(resourceAccess) {}
 };
 
 class RenderGraphPass

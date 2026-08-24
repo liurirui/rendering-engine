@@ -35,6 +35,11 @@ struct RenderTargetDesc {
     RenderTargetDepthDesc depth;
 };
 
+// 用于资源池匹配的分配描述。debugName 与清屏值属于调试/Pass 行为，不能影响 GPU
+// attachment 是否可复用；尺寸、格式、采样器和 depth 配置才决定分配兼容性。
+bool IsRenderTargetAllocationCompatible(const RenderTargetDesc& lhs, const RenderTargetDesc& rhs);
+size_t EstimateRenderTargetBytes(const RenderTargetDesc& desc);
+
 // RenderTarget 拥有一个 framebuffer 的 attachment 纹理，并统一维护尺寸和生命周期。
 class RenderTarget final {
 public:
@@ -45,6 +50,9 @@ public:
     RenderTarget& operator=(const RenderTarget&) = delete;
 
     void resize(int width, int height);
+    // 池复用 attachment 后，Pass 级 load/clear/debug 描述仍必须刷新；这些字段不影响
+    // 分配兼容性，却会直接影响 beginRendering 的清屏行为。
+    void updatePassDesc(const RenderTargetDesc& desc);
 
     FrameBufferInfo& framebuffer() { return framebuffer_; }
     const FrameBufferInfo& framebuffer() const { return framebuffer_; }

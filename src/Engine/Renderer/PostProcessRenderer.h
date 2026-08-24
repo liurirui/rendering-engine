@@ -38,7 +38,9 @@ private:
     std::unique_ptr<RenderTarget> highLightTarget_;
     std::array<std::unique_ptr<RenderTarget>, bloomLevel> upSampleTargets_;
     std::array<std::unique_ptr<RenderTarget>, bloomLevel> downSampleTargets_;
-    std::unique_ptr<RenderTarget> bloomTarget_;
+    // Bloom 合成结果是 RenderGraph 的 transient 输出。指针只是本帧/下一帧显示阶段的
+    // 非拥有视图，实际 attachment 生命周期由 Renderer 的 RenderTargetPool 管理。
+    RenderTarget* bloomTarget_ = nullptr;
     std::unique_ptr<RenderTarget> radialTarget_;
     std::unique_ptr<RenderTarget> motionTargetA_;
     std::unique_ptr<RenderTarget> motionTargetB_;

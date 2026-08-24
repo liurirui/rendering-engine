@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <Base/Constants.h>
 #include <RHI/RenderContext.h>
+#include <Renderer/RenderGraph/RenderGraphResource.h>
 #include <unordered_map>
 #include <memory>
 #include"Base/Renderable.h"
@@ -25,7 +26,7 @@ public:
     MeshRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~MeshRenderer();
     virtual void render(Scene& scene, Camera* camera, RenderGraph& rg);
-    void addShadowPass(Scene& scene, const std::shared_ptr<RenderQueue>& renderQueue, RenderGraph& rg);
+    RenderGraphResourceHandle addShadowPass(Scene& scene, const std::shared_ptr<RenderQueue>& renderQueue, RenderGraph& rg);
     void resize(int width, int height);
     void setFloorTexture(const std::shared_ptr<Texture2D>& texture);
     // 设置场景 HDR 颜色附件的清屏颜色；最终画面由该附件经过 Tone Mapping 输出。

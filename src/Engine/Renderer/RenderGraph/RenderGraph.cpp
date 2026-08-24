@@ -1,5 +1,6 @@
 #include "RenderGraph.h"
 #include"RenderGraphPass.h"
+#include <Renderer/RenderTargetPool.h>
 #include <Base/Logger.h>
 
 #include <algorithm>
@@ -8,12 +9,13 @@
 #include <set>
 #include <sstream>
 
-RenderGraph::RenderGraph() {
+RenderGraph::RenderGraph(RenderTargetPool* transientPool)
+    : transientPool_(transientPool) {
 
 }
 
 RenderGraph::~RenderGraph() {
-
+	releaseTransientResources();
 }
 
 void RenderGraph::execute(RenderContext* renderContext) {
@@ -27,6 +29,12 @@ void RenderGraph::execute(RenderContext* renderContext) {
 void RenderGraph::compile() {
 	stats_ = {};
 	stats_.passCount = passes.size();
+	stats_.resourceCount = resources_.size();
+	for (const RenderGraphResource& resource : resources_) {
+		if (resource.kind == RenderGraphResourceKind::External) ++stats_.importedResourceCount;
+		else ++stats_.transientResourceCount;
+	}
+	allocateTransientResources();
 	executionOrder_.clear();
 	if (passes.empty()) return;
 
@@ -47,8 +55,20 @@ void RenderGraph::compile() {
 	for (size_t passIndex = 0; passIndex < passCount; ++passIndex) {
 		for (const RenderGraphResourceAccess& resource : passes[passIndex]->resources()) {
 			std::ostringstream key;
-			key << resource.name;
-			if (resource.identity) key << '@' << resource.identity;
+			if (resource.handle.isValid()) {
+				if (!isValidHandle(resource.handle)) {
+					Logger::Error("RenderGraph pass references an invalid resource handle. pass=" + passes[passIndex]->name());
+					continue;
+				}
+				key << "handle:" << resource.handle.index;
+				RenderGraphResource& graphResource = resources_[resource.handle.index];
+				if (graphResource.firstUsePass < 0) graphResource.firstUsePass = static_cast<int>(passIndex);
+				graphResource.lastUsePass = static_cast<int>(passIndex);
+			}
+			else {
+				key << resource.name;
+				if (resource.identity) key << '@' << resource.identity;
+			}
 			ResourceState& state = resourceStates[key.str()];
 
 			const bool reads = resource.access == RenderGraphAccess::Read ||
@@ -95,9 +115,77 @@ void RenderGraph::compile() {
 }
 
 void RenderGraph::clear() {
+	releaseTransientResources();
 	passes.clear();
 	executionOrder_.clear();
+	resources_.clear();
 	stats_ = {};
+}
+
+RenderGraphResourceHandle RenderGraph::importExternal(const char* name, const void* identity) {
+	// 同一个长期 FBO/纹理在多个子系统之间传递时必须折叠成同一图资源；否则虽然
+	// 名称相同，依赖分析仍会把它们误判为两个无关对象。
+	if (identity) {
+		for (size_t index = 0; index < resources_.size(); ++index) {
+			const RenderGraphResource& existing = resources_[index];
+			if (existing.kind == RenderGraphResourceKind::External && existing.externalIdentity == identity) {
+				return { static_cast<uint32_t>(index) };
+			}
+		}
+	}
+	RenderGraphResource resource;
+	resource.name = name ? name : "external";
+	resource.kind = RenderGraphResourceKind::External;
+	resource.externalIdentity = identity;
+	resources_.emplace_back(std::move(resource));
+	return { static_cast<uint32_t>(resources_.size() - 1) };
+}
+
+RenderGraphResourceHandle RenderGraph::importRenderTarget(const char* name, realtimerenderingengine::RenderTarget& target) {
+	RenderGraphResourceHandle handle = importExternal(name, &target);
+	resources_[handle.index].target = &target;
+	return handle;
+}
+
+RenderGraphResourceHandle RenderGraph::createTransientRenderTarget(const char* name, const RenderGraphTextureDesc& desc) {
+	RenderGraphResource resource;
+	resource.name = name ? name : "transient";
+	resource.kind = RenderGraphResourceKind::Transient;
+	resource.desc = desc;
+	resources_.emplace_back(std::move(resource));
+	return { static_cast<uint32_t>(resources_.size() - 1) };
+}
+
+realtimerenderingengine::RenderTarget* RenderGraph::getRenderTarget(RenderGraphResourceHandle handle) {
+	return isValidHandle(handle) ? resources_[handle.index].target : nullptr;
+}
+
+const realtimerenderingengine::RenderTarget* RenderGraph::getRenderTarget(RenderGraphResourceHandle handle) const {
+	return isValidHandle(handle) ? resources_[handle.index].target : nullptr;
+}
+
+bool RenderGraph::isValidHandle(RenderGraphResourceHandle handle) const {
+	return handle.isValid() && handle.index < resources_.size();
+}
+
+void RenderGraph::allocateTransientResources() {
+	if (!transientPool_) return;
+	for (RenderGraphResource& resource : resources_) {
+		if (resource.kind == RenderGraphResourceKind::Transient && !resource.target) {
+			resource.target = transientPool_->acquire(resource.desc.target);
+			if (resource.target) ++stats_.transientAllocationCount;
+		}
+	}
+}
+
+void RenderGraph::releaseTransientResources() {
+	if (!transientPool_) return;
+	for (RenderGraphResource& resource : resources_) {
+		if (resource.kind == RenderGraphResourceKind::Transient && resource.target) {
+			transientPool_->release(resource.target);
+			resource.target = nullptr;
+		}
+	}
 }
 
 

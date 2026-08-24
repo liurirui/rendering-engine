@@ -1086,6 +1086,34 @@ MeshRenderer::render(scene)
 - `git check-attr -a` 确认源码和文档不再声明 `working-tree-encoding`。
 - `git diff --check` 通过。
 
+## 引入 RenderGraph 资源句柄与 RenderTargetPool
+
+- 改动类型：渲染架构 / RenderGraph / GPU 资源生命周期
+- 建议提交标题：`feat(rendergraph): 引入资源句柄与 RenderTargetPool`
+
+### 动机与根因
+
+- 旧 RenderGraph 只用字符串和可选指针排序 Pass；HDR 与后处理目标由各 Renderer 私自长期持有，Graph 不知道资源身份、生命周期和可复用性。
+- 这会让后续 SSAO、TAA、Outline 等临时目标继续在各模块扩散，无法统一统计、复用或验证资源依赖。
+
+### 关键实现
+
+- 新增 `RenderGraphResourceHandle`、外部资源导入和 transient RenderTarget 创建接口；同一外部 identity 会去重为同一 Graph 资源。
+- 新增 Renderer 持有的 `RenderTargetPool`，按尺寸、附件格式与采样器匹配缓存目标；Graph 只在编译时借用、在销毁/clear 时归还。
+- 资源访问可直接引用 Handle；Graph 记录资源数量、导入/临时数量和本帧临时分配数。
+- Shadow、Scene HDR 和 Bloom 迁移到句柄依赖：Bloom 合成输出已成为实际 Pool transient 目标，后处理 screen pass 只保存非拥有视图。
+- EditorUI RenderGraph 面板增加资源与池复用统计。
+
+### 验证
+
+- `cmake -S . -B build` 与 `cmake --build build --config Release` 通过。
+- 默认 Release `example.exe` 运行 8 秒仍保持存活；日志未出现新的 Shader 编译失败、Framebuffer 不完整或 `[ERROR]`。仍有既有 OpenGL `MEDIUM` shader recompilation 性能警告。
+
+### 限制与后续
+
+- 当前仅 Bloom 合成输出使用 transient Pool；其余 Bloom mip、Radial/Motion/Cartoon/Ripple 目标仍是 PostProcessRenderer 长期目标，需在下一切片迁移。
+- 资源别名、texture/buffer 子资源、GPU barrier 和跨队列调度尚未实现。
+
 ## 引入材质实例覆盖与 Mesh Inspector
 
 - 改动类型：材质系统 / 编辑器功能 / 渲染数据流

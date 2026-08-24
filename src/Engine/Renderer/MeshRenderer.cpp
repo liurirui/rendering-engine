@@ -214,14 +214,22 @@ void MeshRenderer::resize(int width, int height) {
     }
 }
 
-void MeshRenderer::addShadowPass(Scene& scene, const std::shared_ptr<RenderQueue>& renderQueue, RenderGraph& rg) {
+RenderGraphResourceHandle MeshRenderer::addShadowPass(Scene& scene, const std::shared_ptr<RenderQueue>& renderQueue, RenderGraph& rg) {
     // Shadow pass 只写深度和 model/lightSpaceMatrix，不绑定完整材质贴图。
     if (!scene.GetMainDirectionalLight()) {
-        return;
+        return {};
     }
 
+    DirectionLight* light = scene.GetMainDirectionalLight();
+    Shadow* shadow = light ? light->getShadow() : nullptr;
+    if (!shadow) {
+        Logger::Error("Shadow pass skipped: main directional light has no shadow target.");
+        return {};
+    }
+    const RenderGraphResourceHandle shadowTarget = rg.importExternal("shadow.depth", &shadow->DepthMapFramebuffer);
+
     rg.addPass("shadowPass", renderQueue.get(),
-        { {"shadow.depth", RenderGraphAccess::Write} },
+        { {shadowTarget, RenderGraphAccess::Write} },
         [this, &scene, renderQueue](RenderContext* renderContext) {
         DirectionLight* light = scene.GetMainDirectionalLight();
         Shadow* shadow = light->getShadow();
@@ -259,6 +267,7 @@ void MeshRenderer::addShadowPass(Scene& scene, const std::shared_ptr<RenderQueue
         }
         glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
         });
+    return shadowTarget;
 }
 
 void MeshRenderer::render(Scene& scene, Camera* camera, RenderGraph& rg) {
@@ -287,11 +296,17 @@ void MeshRenderer::render(Scene& scene, Camera* camera, RenderGraph& rg) {
         hasLoggedRenderStats_ = true;
     }
     lastRenderStats_ = renderQueue->stats;
-    addShadowPass(scene, renderQueue, rg);
+    const RenderGraphResourceHandle shadowTarget = addShadowPass(scene, renderQueue, rg);
+    // 现阶段 HDR 目标仍由 MeshRenderer 长期持有，但先以 framebuffer 身份导入 Graph，
+    // 使后处理可与 Scene Pass 建立真实的读写依赖；下一步可迁移为 transient 输出。
+    const RenderGraphResourceHandle sceneTarget = rg.importExternal("scene.hdr", &sceneTarget_->framebuffer());
 
-    rg.addPass("scenePass", renderQueue.get(),
-        { {"shadow.depth", RenderGraphAccess::Read}, {"scene.color", RenderGraphAccess::Write},
-          {"scene.bloom", RenderGraphAccess::Write} },
+    std::vector<RenderGraphResourceAccess> sceneResources = {
+        {sceneTarget, RenderGraphAccess::Write},
+        {"scene.bloom-mask", RenderGraphAccess::Write, &sceneTarget_->framebuffer()}
+    };
+    if (shadowTarget.isValid()) sceneResources.emplace_back(shadowTarget, RenderGraphAccess::Read);
+    rg.addPass("scenePass", renderQueue.get(), std::move(sceneResources),
         [this, &scene, camera, renderQueue](RenderContext* renderContext) {
         DirectionLight* mainLight = scene.GetMainDirectionalLight();
 
