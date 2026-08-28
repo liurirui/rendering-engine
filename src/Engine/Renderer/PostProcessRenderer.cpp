@@ -31,6 +31,20 @@ static std::unique_ptr<RenderTarget> CreateColorTarget(RenderContext& renderCont
     return std::unique_ptr<RenderTarget>(new RenderTarget(renderContext, desc));
 }
 
+static RenderGraphTextureDesc CreateTransientColorDesc(const std::string& name, int width, int height,
+    const SamplerInfo& sampler) {
+    RenderGraphTextureDesc desc;
+    desc.target.debugName = name;
+    desc.target.width = width;
+    desc.target.height = height;
+    RenderTargetColorDesc color;
+    color.format = TextureFormat::RGBA32F;
+    color.sampler = sampler;
+    color.clearColor = glm::vec4(0.0f);
+    desc.target.colors.emplace_back(color);
+    return desc;
+}
+
 PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager)
     : renderContext_(renderContext), assetManager_(assetManager) {
 	// 后处理目标只保存中间图像；最终 tone mapping 仍由 Example 的屏幕 pass 完成。
@@ -60,27 +74,14 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
     bloomSampler.addressMode = SamplerAddressMode::ClampToEdge;
     const int width = renderContext_.windowsWidth;
     const int height = renderContext_.windowsHeight;
-    highLightTarget_ = CreateColorTarget(renderContext_, "post/highlight", width, height, bloomSampler, glm::vec4(0.0f));
     PostProcessRenderer_graphicsPipeline.shader = HightLightShader.get();
     PipelineColorBlendAttachment pipelineColorBlendAttachment;
     pipelineColorBlendAttachment.blendState.enabled = false;
     PostProcessRenderer_graphicsPipeline.rasterizationState.cullMode = CullMode::None;
     PostProcessRenderer_graphicsPipeline.rasterizationState.blendState.attachmentsBlendState.push_back(pipelineColorBlendAttachment);
 
-    for (int i = 0; i < bloomLevel; i++) {
-        const int mipWidth = std::max(1, width / (1 << (i + 1)));
-        const int mipHeight = std::max(1, height / (1 << (i + 1)));
-        downSampleTargets_[i] = CreateColorTarget(renderContext_, "post/bloom-down-" + std::to_string(i),
-            mipWidth, mipHeight, bloomSampler, glm::vec4(0.0f));
-        upSampleTargets_[i] = CreateColorTarget(renderContext_, "post/bloom-up-" + std::to_string(i),
-            mipWidth, mipHeight, bloomSampler, glm::vec4(0.0f));
-    }
-
-    radialTarget_ = CreateColorTarget(renderContext_, "post/radial", width, height, bloomSampler, glm::vec4(0.0f));
     motionTargetA_ = CreateColorTarget(renderContext_, "post/motion-a", width, height, bloomSampler, glm::vec4(0.0f));
     motionTargetB_ = CreateColorTarget(renderContext_, "post/motion-b", width, height, bloomSampler, glm::vec4(0.0f));
-    cartoonTarget_ = CreateColorTarget(renderContext_, "post/cartoon", width, height, bloomSampler, glm::vec4(0.0f));
-    rippleTarget_ = CreateColorTarget(renderContext_, "post/ripple", width, height, bloomSampler, glm::vec4(0.0f));
 
     //set VAO and VBO
     if (!VBO) {
@@ -100,24 +101,16 @@ void PostProcessRenderer::resize(int width, int height) {
         return;
     }
 
-    highLightTarget_->resize(width, height);
-    radialTarget_->resize(width, height);
     motionTargetA_->resize(width, height);
     motionTargetB_->resize(width, height);
-    cartoonTarget_->resize(width, height);
-    rippleTarget_->resize(width, height);
-
-    for (int i = 0; i < bloomLevel; ++i) {
-        const int mipWidth = std::max(1, width / (1 << (i + 1)));
-        const int mipHeight = std::max(1, height / (1 << (i + 1)));
-        downSampleTargets_[i]->resize(mipWidth, mipHeight);
-        upSampleTargets_[i]->resize(mipWidth, mipHeight);
-    }
 
     firstRender = true;
     useFramebufferA = true;
     nowTarget_ = nullptr;
     bloomTarget_ = nullptr;
+    radialTarget_ = nullptr;
+    cartoonTarget_ = nullptr;
+    rippleTarget_ = nullptr;
     lastTexture = nullptr;
 }
 
@@ -127,22 +120,36 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
     SamplerInfo bloomSampler;
     bloomSampler.mipmapMode = MipmapMode::None;
     bloomSampler.addressMode = SamplerAddressMode::ClampToEdge;
-    RenderGraphTextureDesc bloomDesc;
-    bloomDesc.target.debugName = "post/bloom";
-    bloomDesc.target.width = renderContext_.windowsWidth;
-    bloomDesc.target.height = renderContext_.windowsHeight;
-    RenderTargetColorDesc bloomColor;
-    bloomColor.format = TextureFormat::RGBA32F;
-    bloomColor.sampler = bloomSampler;
-    bloomColor.clearColor = glm::vec4(0.0f);
-    bloomDesc.target.colors.emplace_back(bloomColor);
+    const int width = renderContext_.windowsWidth;
+    const int height = renderContext_.windowsHeight;
+    const RenderGraphTextureDesc bloomDesc = CreateTransientColorDesc("post/bloom", width, height, bloomSampler);
+    const RenderGraphTextureDesc highlightDesc = CreateTransientColorDesc("post/highlight", width, height, bloomSampler);
     const RenderGraphResourceHandle bloomTargetHandle = rg.createTransientRenderTarget("post.bloom", bloomDesc);
+    const RenderGraphResourceHandle highlightTargetHandle = rg.createTransientRenderTarget("post.highlight", highlightDesc);
+    std::array<RenderGraphResourceHandle, bloomLevel> downSampleHandles;
+    std::array<RenderGraphResourceHandle, bloomLevel> upSampleHandles;
+    for (int i = 0; i < bloomLevel; ++i) {
+        const int mipWidth = std::max(1, width / (1 << (i + 1)));
+        const int mipHeight = std::max(1, height / (1 << (i + 1)));
+        downSampleHandles[i] = rg.createTransientRenderTarget(("post.bloom-down-" + std::to_string(i)).c_str(),
+            CreateTransientColorDesc("post/bloom-down-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
+        upSampleHandles[i] = rg.createTransientRenderTarget(("post.bloom-up-" + std::to_string(i)).c_str(),
+            CreateTransientColorDesc("post/bloom-up-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
+    }
     const RenderGraphResourceHandle sceneTargetHandle = rg.importExternal("scene.hdr", sceneFBO);
+    std::vector<RenderGraphResourceAccess> bloomResources = {
+        {sceneTargetHandle, RenderGraphAccess::Read},
+        {"scene.bloom", RenderGraphAccess::Read, sceneFBO},
+        {highlightTargetHandle, RenderGraphAccess::Write},
+        {bloomTargetHandle, RenderGraphAccess::Write}
+    };
+    for (int i = 0; i < bloomLevel; ++i) {
+        bloomResources.emplace_back(downSampleHandles[i], RenderGraphAccess::Write);
+        bloomResources.emplace_back(upSampleHandles[i], RenderGraphAccess::Write);
+    }
     const char* bloomPassName = "bloomPass";
-    rg.addPass(bloomPassName, sceneFBO,
-        { {sceneTargetHandle, RenderGraphAccess::Read}, {"scene.bloom", RenderGraphAccess::Read, sceneFBO},
-          {bloomTargetHandle, RenderGraphAccess::Write} },
-        [this, sceneFBO, &rg, bloomTargetHandle](RenderContext* renderContext) {
+    rg.addPass(bloomPassName, sceneFBO, std::move(bloomResources),
+        [this, sceneFBO, &rg, bloomTargetHandle, highlightTargetHandle, downSampleHandles, upSampleHandles](RenderContext* renderContext) {
         if (!sceneFBO || sceneFBO->colorAttachments.size() < 2 ||
             !sceneFBO->colorAttachments[1].texture) {
             Logger::Error("Bloom pass skipped: scene bloom mask attachment is missing.");
@@ -153,10 +160,15 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
             Logger::Error("Bloom pass skipped: transient bloom target was not allocated.");
             return;
         }
+        RenderTarget* highLightTarget = rg.getRenderTarget(highlightTargetHandle);
+        if (!highLightTarget) {
+            Logger::Error("Bloom pass skipped: transient highlight target was not allocated.");
+            return;
+        }
         //get high light
         PostProcessRenderer_graphicsPipeline.shader = HightLightShader.get();
-        renderContext->beginRendering(highLightTarget_->framebuffer());
-        glViewport(0, 0, highLightTarget_->width(), highLightTarget_->height());
+        renderContext->beginRendering(highLightTarget->framebuffer());
+        glViewport(0, 0, highLightTarget->width(), highLightTarget->height());
         renderContext->setDepthStencilState(PostProcessRenderer_depthStencilState);
         renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
         HightLightShader.get()->use();
@@ -168,7 +180,9 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
 
         // 逐级降采样提取更大范围的高光，减少全分辨率模糊成本。
         for (int i = 0; i < bloomLevel; i++) {
-            RenderTarget& downTarget = *downSampleTargets_[i];
+            RenderTarget* downTargetPtr = rg.getRenderTarget(downSampleHandles[i]);
+            if (!downTargetPtr) return;
+            RenderTarget& downTarget = *downTargetPtr;
             renderContext->beginRendering(downTarget.framebuffer());
             PostProcessRenderer_graphicsPipeline.shader = DownSampleShader.get();
             glViewport(0, 0, downTarget.width(), downTarget.height());
@@ -178,15 +192,17 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
                 1.0f / static_cast<float>(downTarget.height()));
             DownSampleShader.get()->setVec2("textureSize", textureSize);
             DownSampleShader.get()->setInt("u_texture", 0);
-            if (i == 0) renderContext->bindTexture(highLightTarget_->colorTexture()->id, 0);
-            else renderContext->bindTexture(downSampleTargets_[i - 1]->colorTexture()->id, 0);
+            if (i == 0) renderContext->bindTexture(highLightTarget->colorTexture()->id, 0);
+            else renderContext->bindTexture(rg.getRenderTarget(downSampleHandles[i - 1])->colorTexture()->id, 0);
             renderContext->bindVertexArray(quadVAO);
             renderContext->drawArrays(0, 6);
         }
 
         // 自底向上合并 mip，恢复到屏幕尺寸附近的柔和 Bloom。
         for (int i = bloomLevel - 2; i >= 0; i--) {
-            RenderTarget& upTarget = *upSampleTargets_[i];
+            RenderTarget* upTargetPtr = rg.getRenderTarget(upSampleHandles[i]);
+            if (!upTargetPtr) return;
+            RenderTarget& upTarget = *upTargetPtr;
             renderContext->beginRendering(upTarget.framebuffer());
             PostProcessRenderer_graphicsPipeline.shader = UpSampleShader.get();
             glViewport(0, 0, upTarget.width(), upTarget.height());
@@ -196,10 +212,10 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
                 1.0f / static_cast<float>(upTarget.height()));
             UpSampleShader.get()->setVec2("textureSize", textureSize);
             UpSampleShader.get()->setInt("curMipDownSampletexture", 0);
-            renderContext->bindTexture(downSampleTargets_[i]->colorTexture()->id, 0);
+            renderContext->bindTexture(rg.getRenderTarget(downSampleHandles[i])->colorTexture()->id, 0);
             UpSampleShader.get()->setInt("lastMipUpSampletexture", 1);
-            if(i == bloomLevel - 2) renderContext->bindTexture(downSampleTargets_[i + 1]->colorTexture()->id, 1);
-            else renderContext->bindTexture(upSampleTargets_[i + 1]->colorTexture()->id, 1);
+            if(i == bloomLevel - 2) renderContext->bindTexture(rg.getRenderTarget(downSampleHandles[i + 1])->colorTexture()->id, 1);
+            else renderContext->bindTexture(rg.getRenderTarget(upSampleHandles[i + 1])->colorTexture()->id, 1);
             renderContext->bindVertexArray(quadVAO);
             renderContext->drawArrays(0, 6);
         }
@@ -213,7 +229,7 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
         BloomShader.get()->setInt("scene", 0);
         BloomShader.get()->setInt("bloomBlur", 1);
         renderContext->bindTexture(sceneFBO->colorAttachments[0].texture->id, 0);
-        renderContext->bindTexture(upSampleTargets_[0]->colorTexture()->id, 1);
+        renderContext->bindTexture(rg.getRenderTarget(upSampleHandles[0])->colorTexture()->id, 1);
         renderContext->bindVertexArray(quadVAO);
         renderContext->drawArrays(0, 6);
         bloomTarget_ = bloomTarget;
@@ -229,13 +245,17 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
     if (effectNo == 2) {
         PostProcessRenderer_graphicsPipeline.shader = RadialBlurShader.get();
         const char* RadialPassName = "RadialPass";
+        const RenderGraphResourceHandle radialTargetHandle = rg.createTransientRenderTarget("post.radial",
+            CreateTransientColorDesc("post/radial", width, height, bloomSampler));
         rg.addPass(RadialPassName, bloomTexture,
-            { {"post.bloom", RenderGraphAccess::Read}, {"post.radial", RenderGraphAccess::Write} },
-            [this](RenderContext* renderContext) {
+            { {bloomTargetHandle, RenderGraphAccess::Read}, {radialTargetHandle, RenderGraphAccess::Write} },
+            [this, &rg, radialTargetHandle](RenderContext* renderContext) {
         //Radial Blur
         PostProcessRenderer_graphicsPipeline.shader = RadialBlurShader.get();
-        renderContext->beginRendering(radialTarget_->framebuffer());
-        glViewport(0, 0, radialTarget_->width(), radialTarget_->height());
+        RenderTarget* radialTarget = rg.getRenderTarget(radialTargetHandle);
+        if (!radialTarget) return;
+        renderContext->beginRendering(radialTarget->framebuffer());
+        glViewport(0, 0, radialTarget->width(), radialTarget->height());
         renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
         LogOpenGLErrorIfAny("post radial after bind pipeline");
         RadialBlurShader.get()->use();
@@ -247,6 +267,7 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
         renderContext->bindVertexArray(quadVAO);
         renderContext->drawArrays(0, 6);
         renderContext->endRendering();
+        radialTarget_ = radialTarget;
         });
         return;
     }
@@ -255,8 +276,9 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
     if (effectNo == 3) {
         const char* MotionPassName = "MotionPass";
         PostProcessRenderer_graphicsPipeline.shader = MotionBlurShader.get();
+        const RenderGraphResourceHandle motionHistoryHandle = rg.importExternal("post.motion.history", motionTargetA_.get());
         rg.addPass(MotionPassName, bloomTexture,
-            { {"post.bloom", RenderGraphAccess::Read}, {"post.motion.history", RenderGraphAccess::ReadWrite} },
+            { {bloomTargetHandle, RenderGraphAccess::Read}, {motionHistoryHandle, RenderGraphAccess::ReadWrite} },
             [this](RenderContext* renderContext) {
         PostProcessRenderer_graphicsPipeline.shader = MotionBlurShader.get();
         nowTarget_ = useFramebufferA ? motionTargetA_.get() : motionTargetB_.get();
@@ -287,12 +309,16 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
     //Cartoon effect
     if (effectNo == 4) {
         const char* CartoonPassName = "CartoonPass";
+        const RenderGraphResourceHandle cartoonTargetHandle = rg.createTransientRenderTarget("post.cartoon",
+            CreateTransientColorDesc("post/cartoon", width, height, bloomSampler));
         rg.addPass(CartoonPassName, bloomTexture,
-            { {"post.bloom", RenderGraphAccess::Read}, {"post.cartoon", RenderGraphAccess::Write} },
-            [this](RenderContext* renderContext) {
+            { {bloomTargetHandle, RenderGraphAccess::Read}, {cartoonTargetHandle, RenderGraphAccess::Write} },
+            [this, &rg, cartoonTargetHandle](RenderContext* renderContext) {
         PostProcessRenderer_graphicsPipeline.shader = CartoonShader.get();
-        renderContext->beginRendering(cartoonTarget_->framebuffer());
-        glViewport(0, 0, cartoonTarget_->width(), cartoonTarget_->height());
+        RenderTarget* cartoonTarget = rg.getRenderTarget(cartoonTargetHandle);
+        if (!cartoonTarget) return;
+        renderContext->beginRendering(cartoonTarget->framebuffer());
+        glViewport(0, 0, cartoonTarget->width(), cartoonTarget->height());
         renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
         CartoonShader.get()->use();
         LogOpenGLErrorIfAny("post cartoon");
@@ -301,6 +327,7 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
         renderContext->bindTexture(bloomTexture->id, 0);
         renderContext->drawArrays(0, 6);
         renderContext->endRendering();
+        cartoonTarget_ = cartoonTarget;
         });
         return;
     }
@@ -308,13 +335,17 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
     //Ripple effect
     if (effectNo == 5) {
         const char* RipplePassName = "RipplePass";
+        const RenderGraphResourceHandle rippleTargetHandle = rg.createTransientRenderTarget("post.ripple",
+            CreateTransientColorDesc("post/ripple", width, height, bloomSampler));
         rg.addPass(RipplePassName, bloomTexture,
-            { {"post.bloom", RenderGraphAccess::Read}, {"post.ripple", RenderGraphAccess::Write} },
-            [this](RenderContext* renderContext) {
+            { {bloomTargetHandle, RenderGraphAccess::Read}, {rippleTargetHandle, RenderGraphAccess::Write} },
+            [this, &rg, rippleTargetHandle](RenderContext* renderContext) {
         //Radial Blur
         PostProcessRenderer_graphicsPipeline.shader = RippleShader.get();
-        renderContext->beginRendering(rippleTarget_->framebuffer());
-        glViewport(0, 0, rippleTarget_->width(), rippleTarget_->height());
+        RenderTarget* rippleTarget = rg.getRenderTarget(rippleTargetHandle);
+        if (!rippleTarget) return;
+        renderContext->beginRendering(rippleTarget->framebuffer());
+        glViewport(0, 0, rippleTarget->width(), rippleTarget->height());
         renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
         LogOpenGLErrorIfAny("post ripple after bind pipeline");
         RippleShader.get()->use();
@@ -329,6 +360,7 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
         renderContext->bindTexture(bloomTexture->id, 0);
         renderContext->drawArrays(0, 6);
         renderContext->endRendering();
+        rippleTarget_ = rippleTarget;
         });
     }
 
@@ -338,10 +370,10 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int
 RenderTarget* PostProcessRenderer::targetForEffect(int effectNo) {
     switch (effectNo) {
     case 1: return bloomTarget_;
-    case 2: return radialTarget_.get();
+    case 2: return radialTarget_;
     case 3: return nowTarget_ ? nowTarget_ : motionTargetA_.get();
-    case 4: return cartoonTarget_.get();
-    case 5: return rippleTarget_.get();
+    case 4: return cartoonTarget_;
+    case 5: return rippleTarget_;
     default: return nullptr;
     }
 }

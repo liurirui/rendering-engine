@@ -1114,6 +1114,33 @@ MeshRenderer::render(scene)
 - 当前仅 Bloom 合成输出使用 transient Pool；其余 Bloom mip、Radial/Motion/Cartoon/Ripple 目标仍是 PostProcessRenderer 长期目标，需在下一切片迁移。
 - 资源别名、texture/buffer 子资源、GPU barrier 和跨队列调度尚未实现。
 
+## 迁移后处理临时目标至 RenderTargetPool
+
+- 改动类型：后处理重构 / GPU 资源生命周期
+- 建议提交标题：`refactor(postprocess): 迁移后处理临时目标至 RenderTargetPool`
+
+### 动机与根因
+
+- 首期 Pool 只迁移了 Bloom 合成结果；高光提取、Bloom mip 和无状态后处理仍由 `PostProcessRenderer` 长期持有，资源生命周期仍不符合“单帧 Graph 管理、跨帧 Pool 复用”的边界。
+- Motion Blur 的 A/B 纹理与其不同：它们会读取上一帧输出，若随 Graph 归还，历史语义和结果都会被破坏。
+
+### 关键实现
+
+- Bloom high-light、五级 downsample/upsample、Radial、Cartoon 和 Ripple 输出均改为 Graph transient RenderTarget。
+- 后处理 Pass 通过 Handle 查询目标，输出只在本帧结束后以非拥有指针提供给 tone mapping screen pass。
+- 删除无状态目标的构造与 resize 逻辑；窗口 resize 不再逐个重分配它们，Pool 会根据新描述惰性分配兼容目标。
+- Motion Blur A/B 保持 `PostProcessRenderer` 持久所有权，并继续在 resize 时重置历史状态。
+
+### 验证
+
+- `cmake --build build --config Release` 通过。
+- 临时以 Radial（含 Bloom）和 Motion Blur 作为默认效果分别启动 Release `example.exe` 8 秒，进程保持存活；日志确认 Pool 为 Bloom 链和 Radial 分配资源，未出现新的 Shader 编译失败、Framebuffer 不完整、Graph 循环或 `[ERROR]`。
+
+### 限制与后续
+
+- 当前 Graph 仍将整条 Bloom mip 链作为单个 Bloom Pass 内部步骤执行，尚未拆成独立 Pass，因此不能对单个 mip 做生命周期别名。
+- 下一阶段应补充资源别名/生命周期区间分析，或将 Bloom 子步骤拆为细粒度 Pass；不要把 Motion 的 temporal history 混入 transient Pool。
+
 ## 引入材质实例覆盖与 Mesh Inspector
 
 - 改动类型：材质系统 / 编辑器功能 / 渲染数据流

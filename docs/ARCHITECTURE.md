@@ -307,7 +307,8 @@ Pass C --write--> shadow.depth --read--> scenePass
 
 - `RenderGraphResourceAccess` 可描述兼容的资源名/身份指针，也可直接引用 `RenderGraphResourceHandle`。
 - 同一外部 FBO/目标的多次导入会按 identity 去重，Scene 与 PostProcess 不会再因不同调用点生成虚假的独立依赖。
-- 首个实际 transient 迁移目标是 Bloom 合成输出；其 HDR attachment 在 Graph 编译时从 Pool 获取，Graph 销毁后归还，同时保留给本帧 screen pass 使用的非拥有视图。
+- Bloom 的高光提取、全部 down/up mip、合成输出，以及 Radial、Cartoon、Ripple 的输出均已迁移为 transient 资源；它们在 Graph 编译时从 Pool 获取，Graph 销毁后归还，同时保留给本帧 screen pass 使用的非拥有视图。
+- Motion Blur 的 A/B 目标刻意不进入 transient Pool：它们是读取上一帧结果的 temporal history，必须由 PostProcessRenderer 持久拥有并在 resize 时显式清空历史。
 - `RenderTargetPool` 按尺寸、颜色/深度格式和采样器匹配资源；清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
 - 没有资源声明的旧 `addPass` 接口仍保留，保证旧调用代码可以渐进迁移。
 - `RenderGraph::Stats` 记录 Pass 数量、依赖边数量、重排数量和循环依赖数量。
