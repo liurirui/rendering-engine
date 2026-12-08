@@ -12,7 +12,7 @@
 #include <Engine/Base/Mesh.h>
 #include <Engine/Base/Material.h>
 #include <Engine/Base/Scene.h>
-#include <Engine/Renderer/MeshRenderer.h>
+#include <Engine/Renderer/RenderQueue.h>
 #include <Engine/Renderer/Renderer.h>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -86,13 +86,13 @@ bool intersectMouseRayPlane(const Camera& camera, const glm::vec2& mousePosition
 
 void appendObjectBounds(const GameObject* object, Bounds& result) {
     if (!object || !object->GetTransform()) return;
-    for (const Mesh* mesh : object->meshes) {
+    for (const Mesh* mesh : object->getMeshes()) {
         if (!mesh || !mesh->localBounds.isValid()) continue;
         const Bounds worldBounds = mesh->localBounds.transformed(object->GetTransform()->worldMaterix);
         result.encapsulate(worldBounds.min);
         result.encapsulate(worldBounds.max);
     }
-    for (const GameObject* child : object->child) {
+    for (const GameObject* child : object->getChildren()) {
         appendObjectBounds(child, result);
     }
 }
@@ -161,7 +161,7 @@ void EditorUI::drawHierarchyNode(GameObject* object) {
         return;
     }
 
-    const bool hasChildren = !object->child.empty() || !object->meshes.empty();
+    const bool hasChildren = !object->getChildren().empty() || !object->getMeshes().empty();
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
     if (!hasChildren) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     if (selectedObject_ == object && !selectedMesh_) flags |= ImGuiTreeNodeFlags_Selected;
@@ -176,8 +176,8 @@ void EditorUI::drawHierarchyNode(GameObject* object) {
     }
 
     if (isOpen && hasChildren) {
-        for (size_t index = 0; index < object->meshes.size(); ++index) {
-            Mesh* mesh = object->meshes[index];
+        for (size_t index = 0; index < object->getMeshes().size(); ++index) {
+            Mesh* mesh = object->getMeshes()[index];
             if (!mesh) continue;
             const std::string meshName = mesh->name.empty() ? "Mesh " + std::to_string(index) : mesh->name;
             ImGui::PushID(mesh);
@@ -187,7 +187,7 @@ void EditorUI::drawHierarchyNode(GameObject* object) {
             }
             ImGui::PopID();
         }
-        for (GameObject* child : object->child) {
+        for (GameObject* child : object->getChildren()) {
             drawHierarchyNode(child);
         }
         ImGui::TreePop();
@@ -215,8 +215,8 @@ void EditorUI::applyGizmoDelta(const Camera& camera, int viewportWidth, int view
     if (gizmoOperation_ == GizmoOperation::Translate) {
         const glm::vec3 worldDelta = gizmoAxisWorld_ * (axisPixels * gizmoWorldPerPixel_);
         glm::vec3 localDelta = worldDelta;
-        if (selectedObject_->parent && selectedObject_->parent->GetTransform()) {
-            const glm::mat4 parentInverse = glm::inverse(selectedObject_->parent->GetTransform()->worldMaterix);
+        if (selectedObject_->getParent() && selectedObject_->getParent()->GetTransform()) {
+            const glm::mat4 parentInverse = glm::inverse(selectedObject_->getParent()->GetTransform()->worldMaterix);
             localDelta = glm::vec3(parentInverse * glm::vec4(worldDelta, 0.0f));
         }
         transform->localPosition = gizmoDragStartPosition_ + localDelta;
@@ -397,7 +397,8 @@ bool EditorUI::drawTransformGizmo(const Camera& camera, int viewportWidth, int v
 
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     Camera& camera, int viewportWidth, int viewportHeight, bool cameraIsLooking,
-    glm::vec4& clearColor, float& exposure, int& postProcessEffect) {
+    RenderFrameOptions& frameOptions, float& exposure,
+    const MaterialTextureAction& textureAction) {
     if (!initialized_) return;
 
     // 当鼠标没有被 ImGui 控件占用时，点击场景背景即可进行 Bounds 拾取。
@@ -433,11 +434,12 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::SameLine();
         if (ImGui::RadioButton("Scale (R)", gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
 
-        ImGui::ColorEdit3("Scene Clear Color", &clearColor.x);
+        ImGui::Checkbox("Light Markers", &frameOptions.debugLightMarkers);
+        ImGui::ColorEdit3("Scene Clear Color", &frameOptions.clearColor.x);
         ImGui::SliderFloat("Exposure", &exposure, 0.1f, 5.0f, "%.2f");
 
         if (ImGui::CollapsingHeader("Render Statistics")) {
-            const RenderStats& stats = renderer.getMeshRenderer().getRenderStats();
+            const RenderStats& stats = renderer.getRenderStats();
             ImGui::Text("Submitted: %u", stats.submittedItems);
             ImGui::Text("Visible: %u", stats.visibleItems);
             ImGui::Text("Culled: %u", stats.culledItems);
@@ -500,7 +502,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
 
         pushActionButtonStyle();
-        if (ImGui::Button("Change Floor Texture", ImVec2(160, 30))) openTextureDialog_ = true;
+        if (textureAction.mesh && textureAction.label && ImGui::Button(textureAction.label, ImVec2(160, 30))) openTextureDialog_ = true;
         ImGui::PopStyleColor(3);
         if (openTextureDialog_) {
             IGFD::FileDialogConfig config;
@@ -510,14 +512,15 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             openTextureDialog_ = false;
         }
         if (ImGuiFileDialog::Instance()->Display("ChooseTextureDlgKey")) {
-            if (ImGuiFileDialog::Instance()->IsOk()) {
-                renderer.getMeshRenderer().setFloorTexture(assetManager.loadTexture2D(ImGuiFileDialog::Instance()->GetFilePathName(), true));
+            if (textureAction.mesh && ImGuiFileDialog::Instance()->IsOk()) {
+                auto texture = assetManager.loadTexture2D(ImGuiFileDialog::Instance()->GetFilePathName(), true);
+                if (texture) textureAction.mesh->ensureMaterialInstance().material.setDiffuseMap(texture);
             }
             ImGuiFileDialog::Instance()->Close();
         }
 
         if (ImGui::CollapsingHeader("Scene Hierarchy", ImGuiTreeNodeFlags_DefaultOpen)) {
-            for (GameObject* object : scene.root->child) {
+            for (GameObject* object : scene.getRootChildren()) {
                 drawHierarchyNode(object);
             }
         }
@@ -571,12 +574,15 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
 
         ImGui::Text("Post-processing");
-        ImGui::RadioButton("Origin", &postProcessEffect, 0); ImGui::SameLine();
-        ImGui::RadioButton("Bloom", &postProcessEffect, 1); ImGui::SameLine();
-        ImGui::RadioButton("Radial", &postProcessEffect, 2); ImGui::SameLine();
-        ImGui::RadioButton("Motion", &postProcessEffect, 3); ImGui::SameLine();
-        ImGui::RadioButton("Cartoon", &postProcessEffect, 4); ImGui::SameLine();
-        ImGui::RadioButton("Ripple", &postProcessEffect, 5);
+        const auto selectEffect = [&](const char* label, PostProcessEffect effect) {
+            if (ImGui::RadioButton(label, frameOptions.effect == effect)) frameOptions.effect = effect;
+        };
+        selectEffect("Origin", PostProcessEffect::None); ImGui::SameLine();
+        selectEffect("Bloom", PostProcessEffect::Bloom); ImGui::SameLine();
+        selectEffect("Radial", PostProcessEffect::RadialBlur); ImGui::SameLine();
+        selectEffect("Motion", PostProcessEffect::MotionBlur); ImGui::SameLine();
+        selectEffect("Cartoon", PostProcessEffect::Cartoon); ImGui::SameLine();
+        selectEffect("Ripple", PostProcessEffect::Ripple);
         ImGui::Text("%.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
     }
     ImGui::End();

@@ -6,6 +6,8 @@ include_directories("${CURRENT_DIR}/..")
 
 set(Main_SOURCES
         "${CURRENT_DIR}/main.cpp"
+        "${CURRENT_DIR}/ViewerScene.cpp"
+        "${CURRENT_DIR}/ViewerScene.h"
         )
 
 FilterFolder("${Main_SOURCES}")

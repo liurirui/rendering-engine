@@ -4,13 +4,18 @@
 #include <Engine/Base/AssetManager.h>
 #include <Engine/Base/AssetTypes.h>
 #include <Engine/Base/Scene.h>
+#include <Engine/Base/Model.h>
 #include <Engine/Base/Camera.h>
 #include <Engine/Base/Shader.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Renderer/MaterialSystem.h>
 #include <Engine/Renderer/IBLSystem.h>
 #include <Engine/Renderer/Renderer.h>
+#include <Engine/Renderer/RenderQueue.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
+#include "../src/Example/ViewerScene.h"
+#include <chrono>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <iostream>
@@ -25,6 +30,19 @@ static std::string read(const char* path) {
     std::ifstream file(path); std::ostringstream stream; stream << file.rdbuf();
     require(file.good() || file.eof(), "shader file missing"); return stream.str();
 }
+struct RecoveryShaderSource {
+    explicit RecoveryShaderSource(const char* label)
+        : path(std::string("logs/material-regression/recover-") + label + "-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".frag") {}
+    ~RecoveryShaderSource() { std::remove(path.c_str()); }
+    void restore(const char* original) const {
+        std::ofstream file(path, std::ios::binary);
+        file << read(original);
+        require(file.good(), "could not restore test shader");
+    }
+    std::string path;
+};
+
 static int uniform(const Shader& shader, const char* name) {
     GLint location = glGetUniformLocation(shader.ID, name), value = -1;
     require(location >= 0, "expected active uniform missing");
@@ -113,7 +131,7 @@ static void run() {
         Texture2D missing("tests/fixtures/missing-resize.png"); missing.resize(2, 2);
         require(!missing.isValid(), "resize made failed texture valid");
     }
-    IBLSystem disabledIBL; disabledIBL.bindToShader(*shader);
+    shader->use(); IBLSystem::bindToShader(*shader, nullptr);
     Material full; full.workflow = MaterialWorkflow::MetallicRoughness;
     full.diffuseMap = r.diffuseMap; full.normalMap = r.diffuseMap;
     full.metallicMap = r.diffuseMap; full.roughnessMap = r.diffuseMap;
@@ -179,7 +197,7 @@ void main() {
     require(std::abs(result[2]-(.6f+.4f*32.f/255.f))<.001f, "AO channel/strength incorrect");
     Shader surface(surfaceVertex, read("resources/shaders/default_lit.frag").c_str());
     require(surface.isValid(), "surface shader failed");
-    disabledIBL.bindToShader(surface); surface.setVec3("viewPos",0,0,1);
+    IBLSystem::bindToShader(surface, nullptr); surface.setVec3("viewPos",0,0,1);
     Material plain; plain.ambientColor=glm::vec3(1); plain.diffuseColor=glm::vec3(.2f,.4f,.6f); plain.opacity=.25f;
     for (auto mode : {MaterialAlphaMode::Opaque, MaterialAlphaMode::Blend, MaterialAlphaMode::Mask}) {
         plain.alphaMode=mode; context.beginRendering(fbo); MaterialSystem::bindMaterial(plain,surface);
@@ -194,15 +212,234 @@ void main() {
     require(glGetError() == GL_NO_ERROR, "GL error during binding/numeric tests");
     {
         Renderer renderer(context, assets); Scene scene("material regression"); scene.setAssetManager(&assets);
+        Camera camera(glm::vec3(0,0,3));
+        auto& shaders = assets.getShaderLibrary();
+        const glm::vec4 clearColor(.125f, .25f, .5f, 1.0f);
+        RenderFrameOptions options;
+        options.clearColor = clearColor;
+        const auto* frameColor = renderer.render(scene, camera, options);
+        require(frameColor && frameColor->isValid(), "empty scene has no frame output");
+        require(renderer.getRenderStats().submittedItems == 0, "empty scene submitted geometry");
+        std::vector<glm::vec4> pixels(64 * 64);
+        glBindTexture(GL_TEXTURE_2D, frameColor->id);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
+        for (const auto& pixel : pixels)
+            require(glm::length(pixel - clearColor) < 1e-5f, "empty scene changed the clear color");
+
+        auto readFrame = [](const Texture2D* texture) {
+            require(texture && texture->isValid(), "missing HDR color texture");
+            std::vector<glm::vec4> color(texture->width * texture->height);
+            glBindTexture(GL_TEXTURE_2D, texture->id);
+            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, color.data());
+            return color;
+        };
+        auto centerPixel = [&](const Texture2D* texture) {
+            const auto color = readFrame(texture);
+            return color[(texture->height / 2) * texture->width + texture->width / 2];
+        };
+        const auto expectCenter = [&](const glm::vec4& expected) {
+            require(glm::length(centerPixel(renderer.render(scene, camera, options)) - expected) < 1e-4f,
+                "unexpected HDR center pixel");
+        };
+
+        options.effect = PostProcessEffect::MotionBlur;
+        expectCenter(clearColor);
+        options.clearColor = glm::vec4(.75f, .5f, .25f, 1.0f);
+        expectCenter(glm::mix(options.clearColor, clearColor, .9f));
+        options.effect = PostProcessEffect::None;
+        expectCenter(options.clearColor);
+        options.effect = PostProcessEffect::MotionBlur;
+        expectCenter(options.clearColor);
+        options.clearColor = clearColor;
+        renderer.resize(65, 63);
+        expectCenter(clearColor);
+        renderer.resize(64, 64);
+        expectCenter(clearColor);
+        const glm::vec4 newViewColor(.5f, .75f, .125f, 1);
+        options.clearColor = newViewColor;
+        {
+            Scene otherScene("separate temporal view");
+            require(glm::length(centerPixel(renderer.render(otherScene, camera, options)) - newViewColor) < 1e-4f,
+                "Motion Blur mixed the previous scene into a new scene");
+        }
+        options.clearColor = clearColor;
+        expectCenter(clearColor);
+        options.clearColor = newViewColor;
+        {
+            Camera otherCamera(glm::vec3(0, 0, 3));
+            require(glm::length(centerPixel(renderer.render(scene, otherCamera, options)) - newViewColor) < 1e-4f,
+                "Motion Blur mixed frames across cameras");
+            context.deleteUniformBuffer(otherCamera.uboID);
+        }
+        expectCenter(newViewColor);
+        options.clearColor = clearColor;
+        options.resetMotionHistory = true;
+        expectCenter(clearColor);
+        options.resetMotionHistory = false;
+        options.effect = PostProcessEffect::None;
+
+        {
+            std::unique_ptr<GameObject> firstParent(new GameObject("first parent"));
+            std::unique_ptr<GameObject> nextParent(new GameObject("next parent"));
+            std::unique_ptr<GameObject> model(Model::instantiate(red));
+            auto* first = firstParent.get();
+            auto* next = nextParent.get();
+            auto* subtree = model.get();
+            require(model && scene.attach(first), "mounting first parent failed");
+            firstParent.release();
+            require(scene.attach(next), "mounting next parent failed");
+            nextParent.release();
+            require(scene.attach(subtree, first), "could not attach a subtree to a mounted parent");
+            model.release();
+            require(scene.GetRenderableObjects().size() == 2, "mounted subtree lost renderables");
+            require(scene.pickObject(camera, 32, 32, 64, 64) == subtree->getChildren().front(),
+                "mounted subtree could not be picked");
+            require(!scene.reparent(first, subtree), "cyclic reparent was accepted");
+            next->GetTransform()->localPosition.x = 3.0f;
+            require(scene.reparent(subtree, next) && first->getChildren().empty() && subtree->getParent() == next,
+                "reparent did not update both sides");
+            require(!scene.pickObject(camera, 32, 32, 64, 64), "picking used the previous parent's transform");
+            {
+                Scene otherScene("foreign scene");
+                require(!otherScene.attach(subtree) && !otherScene.reparent(subtree), "foreign scene took a mounted node");
+                require(!otherScene.attach(next->getParent()), "foreign scene took another scene's root");
+            }
+            require(scene.detach(subtree).get() == subtree, "detach did not transfer ownership");
+            require(scene.GetRenderableObjects().empty(), "deleted subtree left stale renderables");
+            renderer.render(scene, camera, options);
+            require(renderer.getRenderStats().submittedItems == 0, "deleted subtree remained in the render queue");
+            scene.detach(first);
+            scene.detach(next);
+        }
+
+        RecoveryShaderSource debugSource("debug");
+        const ShaderHandle debugHandle(ShaderLibrary::LightDebugShaderName());
+        shaders.registerPass(debugHandle.name, ShaderPassType::Debug,
+            {"resources/shaders/light_debug.vert", debugSource.path, ""});
+        scene.AddLight(LightType::Point, glm::vec3(0, 0, -1), glm::vec3(0, 0, 1), 0);
+        const auto withoutMarker = readFrame(renderer.render(scene, camera, options));
+        const auto passCount = renderer.getLastRenderGraphStats().passCount;
+        options.debugLightMarkers = true;
+        require(readFrame(renderer.render(scene, camera, options)) == withoutMarker &&
+            renderer.getLastRenderGraphStats().passCount == passCount, "unavailable debug shader affected the frame");
+        require(!shaders.getPassStrict(debugHandle, ShaderPassType::Debug), "strict lookup returned an invalid debug shader");
+        debugSource.restore("resources/shaders/light_debug.frag");
+        shaders.requestReload();
+        const auto withMarker = readFrame(renderer.render(scene, camera, options));
+        require(renderer.getLastRenderGraphStats().passCount == passCount + 1, "missing separate light debug pass");
+        require(withMarker[32 * 64 + 32].b > 3.0f &&
+            withMarker[0] == withoutMarker[0], "light marker missing or changed other scene pixels");
+
+        options.effect = PostProcessEffect::Bloom;
+        const auto bloomWithMarker = readFrame(renderer.render(scene, camera, options));
+        options.debugLightMarkers = false;
+        const auto bloomWithoutMarker = readFrame(renderer.render(scene, camera, options));
+        for (size_t i = 0; i < withMarker.size(); ++i) {
+            const auto bloomDelta = (bloomWithMarker[i] - withMarker[i]) -
+                (bloomWithoutMarker[i] - withoutMarker[i]);
+            require(glm::length(bloomDelta) < 1e-4f, "light debug pass wrote to the bloom mask");
+        }
+
+        options.effect = PostProcessEffect::None;
+        scene.createModel("tests/fixtures/red.gltf");
+        auto* occluder = scene.GetRenderableObjects().front();
+        auto* importedRoot = scene.getRootChildren().front();
+        importedRoot->GetTransform()->localPosition.x = .05f;
+        const auto noDebugOccluded = centerPixel(renderer.render(scene, camera, options));
+        require(scene.pickObject(camera, 32, 32, 64, 64) == occluder, "pick did not use the renderer's world transform");
+        require(std::abs(scene.GetRenderableObjects().back()->GetTransform()->worldMaterix[3].x - 2.05f) < 1e-5f,
+            "renderer did not propagate instance transform through the imported hierarchy");
+        options.debugLightMarkers = true;
+        expectCenter(noDebugOccluded);
+        renderer.resize(97, 61);
+        const auto resizedOccluded = centerPixel(renderer.render(scene, camera, options));
+        options.debugLightMarkers = false;
+        expectCenter(resizedOccluded);
+        for (auto* object : scene.GetRenderableObjects()) object->SetActive(false);
+        options.debugLightMarkers = true;
+        require(centerPixel(renderer.render(scene, camera, options)).b > 3.0f, "resized debug FBO lost its color attachment");
+        renderer.resize(64, 64);
+        options.debugLightMarkers = false;
+
+        Mesh* floor = createViewerFloor(scene, assets);
+        require(floor && floor->resolvedMaterial().hasDiffuseMap(), "Viewer floor failed to load");
+        require(!scene.attach(scene.GetRenderableObjects().back()), "already mounted node registered twice");
+        scene.AddLight(LightType::Direction, glm::vec3(-.5f,-.8f,-.5f), glm::vec3(1), 2);
+        renderer.render(scene, camera, options);
+        const auto& floorStats = renderer.getRenderStats();
+        require(floorStats.visibleItems == 1 && floorStats.shadowItems == 1,
+            "Viewer floor must be submitted once to each queue");
+        const auto lit = shaders.getPassStrict(ShaderHandle(ShaderLibrary::DefaultLitShaderName()), ShaderPassType::Forward);
+        require(lit && uniform(*lit, "hasIBL") == 0, "scene without an HDR path used IBL");
+        scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
+        renderer.render(scene, camera, options);
+        require(uniform(*lit, "hasIBL") == 1, "valid environment did not enable IBL");
+        glActiveTexture(GL_TEXTURE12);
+        GLint irradiance = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP, &irradiance);
+        require(irradiance != 0, "IBL did not bind irradiance");
+
+        scene.setEnvironmentHdrPath("./resources/textures/hdr/newport_loft.hdr");
+        renderer.render(scene, camera, options);
+        glActiveTexture(GL_TEXTURE12);
+        GLint reused = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP, &reused);
+        require(reused == irradiance, "unchanged resolved HDR path re-baked IBL");
+
+        scene.setEnvironmentHdrPath("tests/fixtures/missing-environment.hdr");
+        renderer.render(scene, camera, options);
+        renderer.render(scene, camera, options);
+        require(uniform(*lit, "hasIBL") == 0, "failed HDR path kept prior IBL");
+        glActiveTexture(GL_TEXTURE12);
+        glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP, &reused);
+        require(reused == 0, "disabled IBL retained the irradiance binding");
+        scene.setEnvironmentHdrPath("");
+        renderer.render(scene, camera, options);
+        require(uniform(*lit, "hasIBL") == 0, "clearing HDR path kept IBL");
+        require(!shaders.getPassStrict(ShaderHandle(ShaderLibrary::LightDebugShaderName()), ShaderPassType::Shadow),
+            "strict pass lookup returned a different technique");
+        floor->ensureMaterialInstance().material.setDiffuseMap(r.diffuseMap);
+        require(floor->resolvedMaterial().diffuseMap == r.diffuseMap &&
+            floor->materialAsset->material.diffuseMap != r.diffuseMap, "floor override changed its base asset");
+
         g.alphaMode=MaterialAlphaMode::Blend; g.opacity=.5f;
         scene.createModel("tests/fixtures/red.gltf"); scene.createModel("tests/fixtures/green.gltf");
-        scene.AddLight(LightType::Direction, glm::vec3(-.5f,-.8f,-.5f), glm::vec3(1), 2);
-        Camera camera(glm::vec3(0,0,3));
-        for (int effect=0; effect<=5; ++effect) {
-            renderer.render(scene,camera,effect);
+        renderer.render(scene, camera, options);
+        auto* secondRed = scene.GetRenderableObjects()[3];
+        require(secondRed->getMeshes().front()->resource == occluder->getMeshes().front()->resource &&
+            std::abs(secondRed->GetTransform()->worldMaterix[3].x) < 1e-5f,
+            "repeated model did not share geometry with independent world transforms");
+        RecoveryShaderSource radialSource("radial");
+        const std::string radialTechnique = std::string(ShaderLibrary::PostProcessShaderName()) + "/radial-blur";
+        shaders.registerPass(radialTechnique, ShaderPassType::Forward,
+            {"resources/shaders/fullscreen.vert", radialSource.path, ""});
+        options.effect = PostProcessEffect::Bloom;
+        const auto bloomPixels = readFrame(renderer.render(scene, camera, options));
+        const auto bloomPasses = renderer.getLastRenderGraphStats().passCount;
+        options.effect = PostProcessEffect::RadialBlur;
+        require(readFrame(renderer.render(scene, camera, options)) == bloomPixels &&
+            renderer.getLastRenderGraphStats().passCount == bloomPasses, "missing radial shader did not return Bloom output");
+        radialSource.restore("resources/shaders/post_radial_blur.frag");
+        shaders.requestReload();
+        require(readFrame(renderer.render(scene, camera, options)) != bloomPixels &&
+            renderer.getLastRenderGraphStats().passCount == bloomPasses + 1, "radial pass did not recover after reload");
+
+        for (const auto effect : {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
+            PostProcessEffect::MotionBlur, PostProcessEffect::Cartoon, PostProcessEffect::Ripple}) {
+            options.effect = effect;
+            frameColor = renderer.render(scene, camera, options);
+            require(frameColor && frameColor->width == 64 && frameColor->height == 64, "invalid HDR frame output");
+            const auto extraPasses = effect == PostProcessEffect::None ? 0 : effect == PostProcessEffect::Bloom ? 1 : 2;
+            require(renderer.getLastRenderGraphStats().passCount == bloomPasses - 1 + extraPasses,
+                "post effect was not scheduled");
+            const auto active = renderer.getRenderTargetPoolStats().inUseTargets;
+            require((active != 0) == (effect != PostProcessEffect::None), "frame lost its transient targets");
             require(glGetError() == GL_NO_ERROR, "GL error in material rendering scene");
         }
-        renderer.resize(97,61); renderer.render(scene,camera,1);
+        renderer.resize(97,61);
+        options.effect = PostProcessEffect::Bloom;
+        frameColor = renderer.render(scene, camera, options);
+        require(frameColor && frameColor->width == 97 && frameColor->height == 61, "invalid resized HDR output");
         require(glGetError() == GL_NO_ERROR, "GL error after resize");
         context.deleteUniformBuffer(camera.uboID); camera.uboID=0;
     }

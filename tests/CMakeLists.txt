@@ -1,5 +1,5 @@
 find_package(glfw REQUIRED)
-add_executable(material_pipeline_tests material_pipeline_tests.cpp)
+add_executable(material_pipeline_tests material_pipeline_tests.cpp ../src/Example/ViewerScene.cpp)
 target_include_directories(material_pipeline_tests PRIVATE ${glfw_INCLUDE_DIRS})
 target_link_libraries(material_pipeline_tests PRIVATE engine ${glfw_LIBRARIES})
 if(MSVC)

@@ -147,24 +147,39 @@ std::shared_ptr<Shader> ShaderLibrary::getOrCreate(const std::string& name) {
 
 std::shared_ptr<Shader> ShaderLibrary::getPass(const ShaderHandle& handle, ShaderPassType pass,
     const std::vector<std::string>& defines) {
+    ShaderHandle requested = handle;
+    if (!requested.isValid()) {
+        requested.name = DefaultLitShaderName();
+    }
+    auto shader = findPass(requested, pass, defines);
+    if (shader || requested.name == DefaultLitShaderName()) {
+        return shader;
+    }
+    Logger::Warn("Shader pass unavailable. technique=" + requested.name + ", pass=" + passName(pass) +
+        ", fallback=" + DefaultLitShaderName());
+    requested.name = DefaultLitShaderName();
+    return findPass(requested, ShaderPassType::Forward, defines);
+}
+
+std::shared_ptr<Shader> ShaderLibrary::getPassStrict(const ShaderHandle& handle, ShaderPassType pass,
+    const std::vector<std::string>& defines) {
+    return handle.isValid() ? findPass(handle, pass, defines) : nullptr;
+}
+
+std::shared_ptr<Shader> ShaderLibrary::findPass(const ShaderHandle& handle, ShaderPassType pass,
+    const std::vector<std::string>& defines) {
     std::vector<std::string> resolvedDefines = handle.defines;
     resolvedDefines.insert(resolvedDefines.end(), defines.begin(), defines.end());
     std::sort(resolvedDefines.begin(), resolvedDefines.end());
     resolvedDefines.erase(std::unique(resolvedDefines.begin(), resolvedDefines.end()), resolvedDefines.end());
-    const std::string techniqueName = handle.isValid() ? handle.name : DefaultLitShaderName();
+    const std::string& techniqueName = handle.name;
     const std::string key = buildProgramKey(techniqueName, pass, resolvedDefines);
     auto existing = programs_.find(key);
     if (existing != programs_.end()) {
-        return existing->second.shader;
+        return existing->second.shader->isValid() ? existing->second.shader : nullptr;
     }
 
-    std::shared_ptr<Shader> shader = createProgram(techniqueName, pass, resolvedDefines);
-    if (!shader && techniqueName != DefaultLitShaderName()) {
-        Logger::Warn("Shader pass unavailable. technique=" + techniqueName + ", pass=" + passName(pass) +
-            ", fallback=" + DefaultLitShaderName());
-        return getPass(ShaderHandle(DefaultLitShaderName()), ShaderPassType::Forward, resolvedDefines);
-    }
-    return shader;
+    return createProgram(techniqueName, pass, resolvedDefines);
 }
 
 std::shared_ptr<Shader> ShaderLibrary::createProgram(const std::string& techniqueName, ShaderPassType pass,
@@ -188,18 +203,15 @@ std::shared_ptr<Shader> ShaderLibrary::createProgram(const std::string& techniqu
     record.defines = defines;
     record.shader = std::make_shared<Shader>();
     record.shader->setDebugName(record.key);
-    if (!compileRecord(record, false)) {
-        return nullptr;
-    }
-
+    const bool valid = compileRecord(record, false);
     const std::string key = record.key;
-    programs_[key] = std::move(record);
-    stats_.programCount = programs_.size();
-    if (!defines.empty()) ++stats_.variantCount;
-    return programs_[key].shader;
+    const auto& stored = programs_.emplace(key, std::move(record)).first->second;
+    return valid ? stored.shader : nullptr;
 }
 
 bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
+    updateRecordTimestamps(record);
+    const bool hadProgram = record.shader->isValid();
     const std::string vertexPath = resolvePath(record.source.vertexPath);
     const std::string fragmentPath = resolvePath(record.source.fragmentPath);
     const std::string geometryPath = resolvePath(record.source.geometryPath);
@@ -210,7 +222,6 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
             ", fragment=" + fragmentPath + ", geometry=" + geometryPath);
         if (isReload) {
             ++stats_.failedReloads;
-            updateRecordTimestamps(record);
         }
         return false;
     }
@@ -224,14 +235,16 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     if (!success) {
         if (isReload) {
             ++stats_.failedReloads;
-            // 记住失败文件版本，避免每 500ms 对同一错误重复编译和刷日志。
-            updateRecordTimestamps(record);
         }
-        Logger::Error("Shader reload rejected; previous program remains active. name=" + record.key);
+        Logger::Error(std::string(hadProgram ? "Shader reload rejected; previous program remains active. name=" :
+            "Shader program unavailable. name=") + record.key);
         return false;
     }
 
-    updateRecordTimestamps(record);
+    if (!hadProgram) {
+        ++stats_.programCount;
+        if (!record.defines.empty()) ++stats_.variantCount;
+    }
     if (isReload) {
         ++stats_.successfulReloads;
         Logger::Info("Shader hot reload succeeded. name=" + record.key);
@@ -251,8 +264,10 @@ std::shared_ptr<Shader> ShaderLibrary::registerShader(const std::string& name, c
     record.key = name;
     record.techniqueName = name;
     record.shader = shader;
-    programs_[name] = record;
-    stats_.programCount = programs_.size();
+    const auto existing = programs_.find(name);
+    if (existing == programs_.end() || !existing->second.shader->isValid()) ++stats_.programCount;
+    else if (!existing->second.defines.empty()) --stats_.variantCount;
+    programs_[name] = std::move(record);
     return shader;
 }
 
@@ -282,7 +297,6 @@ void ShaderLibrary::updateHotReload(bool force) {
 ShaderLibraryStats ShaderLibrary::getStats() const {
     ShaderLibraryStats result = stats_;
     result.techniqueCount = techniques_.size();
-    result.programCount = programs_.size();
     return result;
 }
 

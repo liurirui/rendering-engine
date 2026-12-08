@@ -3,6 +3,8 @@
 #include <Base/Constants.h>
 #include <Renderer/RenderGraph/RenderGraph.h>
 #include <Renderer/RenderTargetPool.h>
+#include <Renderer/RenderFrameOptions.h>
+#include <cstdint>
 #include <memory>
 
 NAMESPACE_START
@@ -13,17 +15,19 @@ class MeshRenderer;
 class PostProcessRenderer;
 class RenderContext;
 class Scene;
+class Texture2D;
+struct RenderStats;
 
 class Renderer {
 public:
     Renderer(RenderContext& renderContext, AssetManager& assetManager);
     ~Renderer();
 
-    void render(Scene& scene, Camera& camera, int postProcessEffect);
+    // Borrowed linear HDR color, valid until the next render, resize, or destruction.
+    const Texture2D* render(Scene& scene, Camera& camera, const RenderFrameOptions& options = {});
     void resize(int width, int height);
 
-    MeshRenderer& getMeshRenderer();
-    PostProcessRenderer& getPostProcessRenderer();
+    const RenderStats& getRenderStats() const;
     const RenderGraph::Stats& getLastRenderGraphStats() const { return lastRenderGraphStats_; }
     const RenderTargetPool::Stats& getRenderTargetPoolStats() const { return renderTargetPool_.stats(); }
 
@@ -34,7 +38,10 @@ private:
     std::unique_ptr<PostProcessRenderer> postProcessRenderer_;
     // Renderer 是跨帧 transient GPU 资源缓存的唯一所有者；每帧 RenderGraph 只借用它。
     RenderTargetPool renderTargetPool_;
+    RenderGraph frameGraph_;
     RenderGraph::Stats lastRenderGraphStats_;
+    std::uint64_t previousSceneId_ = 0;
+    std::uintptr_t previousCameraAddress_ = 0;
 };
 
 NAMESPACE_END

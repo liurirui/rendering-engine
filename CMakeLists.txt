@@ -25,13 +25,15 @@ include ("${PROJECT_SOURCE_DIR}/FilterFolder.cmake")
 
 add_subdirectory("${THIRDPARTY_PATH}/glad")
 add_subdirectory("${THIRDPARTY_PATH}/stb_image")
-add_subdirectory("${THIRDPARTY_PATH}/imgui")
-add_subdirectory("${THIRDPARTY_PATH}/ImGuiFileDialog")
-
 add_subdirectory("${PROJECT_SOURCE_DIR}/src/Engine")
-add_subdirectory("${PROJECT_SOURCE_DIR}/src/Editor")
 
-add_subdirectory("${PROJECT_SOURCE_DIR}/src/Example")
+option(BUILD_VIEWER "Build the model viewer and editor" ON)
+if(BUILD_VIEWER)
+    add_subdirectory("${THIRDPARTY_PATH}/imgui")
+    add_subdirectory("${THIRDPARTY_PATH}/ImGuiFileDialog")
+    add_subdirectory("${PROJECT_SOURCE_DIR}/src/Editor")
+    add_subdirectory("${PROJECT_SOURCE_DIR}/src/Example")
+endif()
 
 include(CTest)
 if(BUILD_TESTING)

@@ -65,7 +65,7 @@ void RenderQueueBuilder::build(const Scene& scene, const Camera& camera, const g
         }
 
         const glm::mat4 worldMatrix = gameObject->GetTransform()->worldMaterix;
-        for (Mesh* mesh : gameObject->meshes) {
+        for (Mesh* mesh : gameObject->getMeshes()) {
             if (!mesh) {
                 continue;
             }

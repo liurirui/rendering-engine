@@ -282,15 +282,13 @@ bool checkFramebufferComplete(const std::string& context) {
     return false;
 }
 
-void logGLErrorIfAny(const std::string& context) {
+bool checkNoGLErrors(const std::string& context) {
     bool hasError = false;
     for (GLenum error = glGetError(); error != GL_NO_ERROR; error = glGetError()) {
         hasError = true;
         Logger::Warn("OpenGL error during IBL. context=" + context + ", error=" + std::to_string(error));
     }
-    if (hasError) {
-        Logger::Warn("IBL OpenGL error check finished. context=" + context);
-    }
+    return !hasError;
 }
 
 }
@@ -310,33 +308,49 @@ bool IBLSystem::initialize(const std::string& hdrPath, ShaderLibrary& shaderLibr
 
     Logger::Info("Initializing IBL. hdr=" + hdrPath);
 
-    hdrTexture_ = loadHDRTexture(hdrPath);
-    if (hdrTexture_ == 0) {
-        Logger::Error("IBL initialization failed: HDR texture could not be loaded. path=" + hdrPath);
-        return false;
-    }
-
-    createCaptureResources();
-    createCubeGeometry();
-    createQuadGeometry();
-
     auto loadPass = [&](const char* name, const char* vertex, const char* fragment) {
         const std::string technique = std::string(ShaderLibrary::IBLShaderName()) + "/" + name;
         shaderLibrary.registerPass(technique, ShaderPassType::Forward, { vertex, fragment, "" });
-        return shaderLibrary.getPass(ShaderHandle(technique), ShaderPassType::Forward);
+        return shaderLibrary.getPassStrict(ShaderHandle(technique), ShaderPassType::Forward);
     };
     equirectangularToCubemapShader_ = loadPass("equirectangular", "resources/shaders/ibl_cubemap.vert", "resources/shaders/ibl_equirectangular.frag");
     irradianceShader_ = loadPass("irradiance", "resources/shaders/ibl_cubemap.vert", "resources/shaders/ibl_irradiance.frag");
     prefilterShader_ = loadPass("prefilter", "resources/shaders/ibl_cubemap.vert", "resources/shaders/ibl_prefilter.frag");
     brdfShader_ = loadPass("brdf-lut", "resources/shaders/ibl_brdf.vert", "resources/shaders/ibl_brdf.frag");
 
+    needsShaders_ = !equirectangularToCubemapShader_ || !irradianceShader_ || !prefilterShader_ || !brdfShader_;
+    if (needsShaders_) return false;
+
+    hdrTexture_ = loadHDRTexture(hdrPath);
+    if (hdrTexture_ == 0) {
+        Logger::Error("IBL initialization failed: HDR texture could not be loaded. path=" + hdrPath);
+        return false;
+    }
+
     GLint previousViewport[4] = {};
+    GLint previousDrawFramebuffer = 0;
+    GLint previousReadFramebuffer = 0;
+    GLint previousRenderbuffer = 0;
+    GLboolean previousDepthWrite = GL_TRUE;
+    const GLboolean wasDepthEnabled = glIsEnabled(GL_DEPTH_TEST);
+    const GLboolean wasBlendEnabled = glIsEnabledi(GL_BLEND, 0);
+    const GLboolean wasScissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDrawFramebuffer);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousReadFramebuffer);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &previousRenderbuffer);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &previousDepthWrite);
     GLint previousDepthFunc = GL_LESS;
     GLboolean wasCullFaceEnabled = glIsEnabled(GL_CULL_FACE);
     glGetIntegerv(GL_VIEWPORT, previousViewport);
     glGetIntegerv(GL_DEPTH_FUNC, &previousDepthFunc);
     auto restoreCaptureState = [&]() {
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDrawFramebuffer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, previousReadFramebuffer);
+        glBindRenderbuffer(GL_RENDERBUFFER, previousRenderbuffer);
+        glDepthMask(previousDepthWrite);
+        if (!wasDepthEnabled) glDisable(GL_DEPTH_TEST);
+        if (wasBlendEnabled) glEnablei(GL_BLEND, 0);
+        if (wasScissorEnabled) glEnable(GL_SCISSOR_TEST);
         glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
         glDepthFunc(previousDepthFunc);
         if (wasCullFaceEnabled) {
@@ -347,6 +361,18 @@ bool IBLSystem::initialize(const std::string& hdrPath, ShaderLibrary& shaderLibr
         }
     };
 
+    createCaptureResources();
+    createCubeGeometry();
+    createQuadGeometry();
+    if (!checkNoGLErrors("capture setup")) {
+        restoreCaptureState();
+        return false;
+    }
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisablei(GL_BLEND, 0);
+    glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
     glDepthFunc(GL_LEQUAL);
 
@@ -386,7 +412,10 @@ bool IBLSystem::initialize(const std::string& hdrPath, ShaderLibrary& shaderLibr
     }
     glBindTexture(GL_TEXTURE_CUBE_MAP, environmentMap_);
     glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
-    logGLErrorIfAny("environment cubemap generation");
+    if (!checkNoGLErrors("environment cubemap generation")) {
+        restoreCaptureState();
+        return false;
+    }
 
     const unsigned int irradianceResolution = 32;
     glGenTextures(1, &irradianceMap_);
@@ -418,7 +447,10 @@ bool IBLSystem::initialize(const std::string& hdrPath, ShaderLibrary& shaderLibr
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         renderCube();
     }
-    logGLErrorIfAny("irradiance cubemap generation");
+    if (!checkNoGLErrors("irradiance cubemap generation")) {
+        restoreCaptureState();
+        return false;
+    }
 
     const unsigned int prefilterResolution = 128;
     const unsigned int maxMipLevels = 5;
@@ -463,7 +495,10 @@ bool IBLSystem::initialize(const std::string& hdrPath, ShaderLibrary& shaderLibr
             renderCube();
         }
     }
-    logGLErrorIfAny("prefilter cubemap generation");
+    if (!checkNoGLErrors("prefilter cubemap generation")) {
+        restoreCaptureState();
+        return false;
+    }
 
     const unsigned int brdfResolution = 512;
     glGenTextures(1, &brdfLUTTexture_);
@@ -486,7 +521,10 @@ bool IBLSystem::initialize(const std::string& hdrPath, ShaderLibrary& shaderLibr
     brdfShader_->use();
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     renderQuad();
-    logGLErrorIfAny("BRDF LUT generation");
+    if (!checkNoGLErrors("BRDF LUT generation")) {
+        restoreCaptureState();
+        return false;
+    }
 
     restoreCaptureState();
 
@@ -498,20 +536,24 @@ bool IBLSystem::initialize(const std::string& hdrPath, ShaderLibrary& shaderLibr
     return true;
 }
 
-void IBLSystem::bindToShader(const Shader& shader, int irradianceSlot, int prefilterSlot, int brdfLutSlot) const {
+void IBLSystem::bindToShader(const Shader& shader, const IBLSystem* environment) {
+    constexpr int irradianceSlot = 12;
+    constexpr int prefilterSlot = 13;
+    constexpr int brdfLutSlot = 14;
     shader.use();
-    shader.setBool("hasIBL", initialized_);
-    shader.setFloat("iblIntensity", initialized_ ? 1.0f : 0.0f);
+    const bool enabled = environment && environment->initialized_;
+    shader.setBool("hasIBL", enabled);
+    shader.setFloat("iblIntensity", enabled ? 1.0f : 0.0f);
     shader.setInt("irradianceMap", irradianceSlot);
     shader.setInt("prefilterMap", prefilterSlot);
     shader.setInt("brdfLUT", brdfLutSlot);
 
     glActiveTexture(GL_TEXTURE0 + irradianceSlot);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, initialized_ ? irradianceMap_ : 0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, enabled ? environment->irradianceMap_ : 0);
     glActiveTexture(GL_TEXTURE0 + prefilterSlot);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, initialized_ ? prefilterMap_ : 0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, enabled ? environment->prefilterMap_ : 0);
     glActiveTexture(GL_TEXTURE0 + brdfLutSlot);
-    glBindTexture(GL_TEXTURE_2D, initialized_ ? brdfLUTTexture_ : 0);
+    glBindTexture(GL_TEXTURE_2D, enabled ? environment->brdfLUTTexture_ : 0);
 }
 
 unsigned int IBLSystem::loadHDRTexture(const std::string& hdrPath) {

@@ -2,6 +2,36 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 分离渲染引擎与模型查看器
+
+- Engine 提供通用场景、渲染调度与 HDR 帧输出，Viewer 组装和呈现默认展示场景。Editor 通过场景和帧选项操作引擎。
+- 交付验证运行 `cmake --build build --config Release`、`ctest --test-dir build -C Release --output-on-failure`（1/1）和 `git diff --check`，并构建关闭 Viewer 与测试的 Release Engine。隐藏 OpenGL 场景覆盖程序化地板与导入模型，Viewer 的视觉对照及文件对话框未手工复验。
+
+### Viewer 默认地板走通用渲染队列
+
+- 地板专用绘制绕过了场景登记和材质实例。Viewer 现在以普通 Mesh 创建木地板，模型和地板共用场景挂载入口。Editor 只在图片加载成功后替换地板实例的贴图。
+- GPU 回归覆盖空场景清屏、地板在主队列和阴影队列各登记一次，以及材质覆盖的实例隔离。
+
+### HDR 环境与 Shader 恢复
+
+- 原先 Renderer 初始化时固定加载 Viewer 的 HDR。Scene 现在声明可选路径，Renderer 按路径复用 IBL，严格获取烘焙程序并检查各阶段。缺失或失败时清空采样槽，同一失败路径集中记录一次加载诊断。
+- 严格查询会保留首次失败的 Shader 编译记录，并在文件改动或手动重载时重试。GPU 回归覆盖真实 HDR 烘焙和禁用、灯光调试首次缺失及恢复、Radial Blur 回退到 Bloom 及恢复。
+
+### Renderer 帧选项、HDR 输出与跨帧历史
+
+- 调用方通过 RenderFrameOptions 设置清屏色、后处理、时间和调试开关。Renderer 返回本帧最后成功阶段的借用 HDR 纹理，并保留其临时资源到下一次渲染或 resize。
+- GPU 回归覆盖六种模式、图资源保留和缩放后的输出，以及 Motion Blur 的连续帧、场景和相机切换、镜头跳切及 resize 首帧。
+
+### 可选灯光调试 Pass
+
+- 场景中的调试灯光会污染材质 Bloom 输入。Editor 以 Light Markers 开关控制独立的调试 Pass，默认关闭。该 Pass 用已有深度测试遮挡，仅叠加场景颜色。
+- GPU 回归覆盖默认 Pass 数量、标记可见性、深度遮挡、Bloom 贡献隔离以及 resize 后的共享附件。
+
+### 场景所有权和独立 Engine 构建
+
+- Scene 统一挂载、换父节点和摘除。渲染与拾取以场景树为数据来源，删除子树后不会留下独立登记。`BUILD_VIEWER` 选项允许独立构建 Engine。
+- GPU 回归覆盖导入层级、父节点编辑、重复实例、摘除后的队列与拾取，以及拒绝循环和跨场景换父节点。
+
 ## 修复模型材质导入、纹理绑定与 PBR 计算
 
 - 根因：失败图片仍开启通道、跨模型 embedded 缓存身份冲突、旧格式贴图语义猜测、颜色空间和 Alpha 契约缺失，以及 GGX 分母钳制失真。

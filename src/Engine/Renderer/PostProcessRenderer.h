@@ -3,28 +3,37 @@
 #include <Base/Constants.h>
 #include <Base/Shader.h>
 #include <RHI/RenderContext.h>
+#include <Renderer/RenderFrameOptions.h>
 #include <array>
 #include <memory>
 class RenderGraph;
 NAMESPACE_START
 class RenderTarget;
 class AssetManager;
+class ShaderLibrary;
 class PostProcessRenderer {
 public:
     PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~PostProcessRenderer();
-    virtual void render(RenderGraph& rg, FrameBufferInfo* sceneFBO, int effectNo);
+    void render(RenderGraph& graph, FrameBufferInfo& sceneFBO, const RenderFrameOptions& options);
     void resize(int width, int height);
-    unsigned int getTargetColorTextureID(int  attachment,int effectNo );
-    float time=0;
+    void invalidateMotionHistory() { motionHistoryValid_ = false; }
+    const Texture2D* frameColor() const { return frameColor_; }
+
 private:
-    RenderTarget* targetForEffect(int effectNo);
+    struct EffectPass {
+        const char* name = nullptr;
+        Shader* shader = nullptr;
+    };
+    EffectPass effectPass(PostProcessEffect effect);
+    Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
+    bool drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
+        const RenderFrameOptions& options, const Texture2D* previous = nullptr);
 
     RenderContext& renderContext_;
-    AssetManager& assetManager_;
+    ShaderLibrary& shaders_;
     //shader
     std::shared_ptr<Shader> HightLightShader;
-    std::shared_ptr<Shader> BlurShader;
     std::shared_ptr<Shader> DownSampleShader;
     std::shared_ptr<Shader> UpSampleShader;
     std::shared_ptr<Shader> RadialBlurShader;
@@ -36,22 +45,15 @@ private:
     // Motion Blur 的 A/B 目标是跨帧历史，必须保持持久所有权；其余后处理目标均为
     // 当前 Graph 的 transient 资源，只在完成后以非拥有视图保留给 screen pass。
     static const int bloomLevel = 5;
-    RenderTarget* bloomTarget_ = nullptr;
-    RenderTarget* radialTarget_ = nullptr;
     std::unique_ptr<RenderTarget> motionTargetA_;
     std::unique_ptr<RenderTarget> motionTargetB_;
-    RenderTarget* cartoonTarget_ = nullptr;
-    RenderTarget* rippleTarget_ = nullptr;
-    RenderTarget* nowTarget_ = nullptr;
 
     GraphicsPipeline PostProcessRenderer_graphicsPipeline;
     DepthStencilState PostProcessRenderer_depthStencilState;
 
-    Texture2D* bloomTexture = nullptr;
-    Texture2D* lastTexture=nullptr;
-
-    bool firstRender = true;
-    bool useFramebufferA = true;
+    const Texture2D* frameColor_ = nullptr;
+    bool motionHistoryValid_ = false;
+    bool motionWriteA_ = true;
 
     unsigned int VBO = 0, quadVAO = 0;
     float quadVertices[24] = {

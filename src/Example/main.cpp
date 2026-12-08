@@ -1,3 +1,5 @@
+#include "ViewerScene.h"
+
 #include <glad.h>
 #include <glfw3.h>
 
@@ -9,9 +11,6 @@
 #include <Engine/Base/Camera.h>
 #include<Engine/Base/Light.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
-#include<Engine/Renderer/RenderGraph/RenderGraph.h>
-#include<Engine/Renderer/MeshRenderer.h>
-#include<Engine/Renderer/PostProcessRenderer.h>
 #include<Engine/Renderer/Renderer.h>
 #include<Engine/Base/AssetManager.h>
 #include<Engine/Base/Logger.h>
@@ -81,7 +80,6 @@ float quadVertices[] = { // 全屏 NDC 四边形：位置和 UV 交错排列，�
          1.0f,  1.0f,  1.0f, 1.0f
 };
 
-Shader* screenShader = nullptr;
 
 static bool directoryExists(const std::string& path)
 {
@@ -220,11 +218,11 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     }
 
     //Decide which effect to use
-    int useEffect = 0;
+    RenderFrameOptions frameOptions;
     float exposure = 1.35f;
     
     // 清屏颜色属于窗口/应用状态，不属于 EditorUI。
-    glm::vec4 clearColor(0.45f, 0.55f, 0.60f, 1.00f);
+    frameOptions.clearColor = glm::vec4(0.45f, 0.55f, 0.60f, 1.00f);
 
 
     // screen quad VAO
@@ -245,16 +243,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     AssetManager* assetManager = new AssetManager(*openGLRenderContext, rootPath);
     assetManager->getShaderLibrary().registerPass(ShaderLibrary::ScreenShaderName(), ShaderPassType::Forward,
         { "resources/shaders/fullscreen.vert", "resources/shaders/screen_tonemap.frag", "" });
-    std::shared_ptr<Shader> sharedScreenShader = assetManager->getShaderLibrary().getPass(
-        ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
-    screenShader = sharedScreenShader.get();
-    screenShader->use();
-    screenShader->setInt("screenTexture", 0);
-    screenShader->setFloat("exposure", exposure);
-    GLenum screenShaderError = glGetError();
-    if (screenShaderError != GL_NO_ERROR) {
-        Logger::Warn("OpenGL error after screen shader setup. error=" + std::to_string(screenShaderError));
-    }
+    std::shared_ptr<Shader> screenShader;
     Renderer* renderer = new Renderer(*openGLRenderContext, *assetManager);
     WindowRenderState windowRenderState;
     windowRenderState.renderer = renderer;
@@ -268,7 +257,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     
     Scene* scene = new Scene("scene");
     scene->setAssetManager(assetManager);
-    scene->Start();
+    MaterialTextureAction textureAction;
+    textureAction.label = "Change Floor Texture";
+    scene->setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
+    textureAction.mesh = createViewerFloor(*scene, *assetManager);
     scene->AddLight(LightType::Direction, glm::vec3(-0.5f, -0.8f, -0.5f), glm::vec3(1.0f), 2.0f);
     auto addPointLight = [scene](const glm::vec3& position, const glm::vec3& color, float intensity, float range) {
         PointLight* light = static_cast<PointLight*>(scene->AddLight(LightType::Point, position, color, intensity));
@@ -303,6 +295,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         int display_w, display_h;
         glfwGetFramebufferSize(window, &display_w, &display_h);
         glViewport(0, 0, display_w, display_h);
+        const auto& clearColor = frameOptions.clearColor;
         glClearColor(clearColor.x * clearColor.w, clearColor.y * clearColor.w, clearColor.z * clearColor.w, clearColor.w);
         glClear(GL_COLOR_BUFFER_BIT);
 
@@ -313,30 +306,32 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         float currentFrame = static_cast<float>(glfwGetTime());
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
-        renderer->getPostProcessRenderer().time = lastFrame;
-        // 场景最终显示的是 HDR Scene Target，而不是默认 framebuffer；因此清屏颜色必须同步到 Renderer。
-        renderer->getMeshRenderer().setSceneClearColor(clearColor);
+        frameOptions.time = lastFrame;
         // input
         // -----
         processInput(window);
-        renderer->render(*scene, camera, useEffect);
+        const Texture2D* frameColor = renderer->render(*scene, camera, frameOptions);
+        glViewport(0, 0, display_w, display_h);
 
         glDisable(GL_DEPTH_TEST); // disable depth test so screen-space quad isn't discarded due to depth test.
         glDepthMask(GL_FALSE);
         glDisable(GL_CULL_FACE);
-        screenShader->use();
-        screenShader->setFloat("exposure", exposure);
-        glBindVertexArray(quadVAO);
-
-        glActiveTexture(GL_TEXTURE0);
-        if(useEffect==0)
-        glBindTexture(GL_TEXTURE_2D, renderer->getMeshRenderer().getTargetColorTextureID(0));
-        else 
-        glBindTexture(GL_TEXTURE_2D, renderer->getPostProcessRenderer().getTargetColorTextureID(0,useEffect));
-        glDrawArrays(GL_TRIANGLES, 0, 6);
+        if (!screenShader) {
+            screenShader = assetManager->getShaderLibrary().getPassStrict(
+                ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
+        }
+        if (frameColor && screenShader) {
+            screenShader->use();
+            screenShader->setInt("screenTexture", 0);
+            screenShader->setFloat("exposure", exposure);
+            glBindVertexArray(quadVAO);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, frameColor->id);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+        }
         editorUI.beginFrame();
         editorUI.draw(*renderer, *scene, *assetManager, camera, display_w, display_h, isCameraLooking,
-            clearColor, exposure, useEffect);
+            frameOptions, exposure, textureAction);
         editorUI.render();
 
         glfwSwapBuffers(window);
@@ -348,8 +343,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     windowRenderState.renderer = nullptr;
     delete scene;
     delete renderer;
-    screenShader = nullptr;
-    sharedScreenShader.reset();
+    screenShader.reset();
     delete assetManager;
     glDeleteVertexArrays(1, &quadVAO);
 

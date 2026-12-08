@@ -4,8 +4,11 @@
 #include "Mesh.h"
 #include "Transform.h"
 #include <glm/glm.hpp>
+#include <algorithm>
+#include <memory>
 NAMESPACE_START
 class Model;
+class Scene;
 class GameObject : public Object
 {
 public:
@@ -18,6 +21,9 @@ public:
         m_Components.push_back(m_Transform);
     }
 
+    GameObject(const GameObject&) = delete;
+    GameObject& operator=(const GameObject&) = delete;
+
     ~GameObject() override
     {
         for (auto comp : m_Components)
@@ -28,25 +34,19 @@ public:
         {
             delete mesh;
         }
-        for (auto children : child)
+        for (auto* children : children_)
         {
             delete children;
         }
     }
 
-    void setParent(GameObject* p) { parent = p; }
-    void addChildren(GameObject* children) { 
-        child.emplace_back(children);
-        children->parent = this;
-    }
-    void removeChildren(std::string name) {
-        for (auto it = child.begin(); it != child.end(); it++) {
-            auto children = *it;
-            if (children->m_Name == name) {
-                children->parent = nullptr;
-                child.erase(it);
-            }
-        }
+    const std::vector<Mesh*>& getMeshes() const { return meshes; }
+    const std::vector<GameObject*>& getChildren() const { return children_; }
+    GameObject* getParent() const { return parent_; }
+    void addMesh(std::unique_ptr<Mesh> mesh) {
+        if (!mesh) return;
+        meshes.push_back(mesh.get());
+        mesh.release();
     }
 
     // 快捷访问 Transform
@@ -56,16 +56,23 @@ public:
     bool IsActiveSelf() const { return m_ActiveSelf; }
     void SetActive(bool active) { m_ActiveSelf = active; }
 
-    // 生命周期
-    void Awake();
-    void Start();
-    void Update();
-    void LateUpdate();
+private:
+    friend class Model;
+    friend class Scene;
+    void linkChild(GameObject* child) {
+        children_.push_back(child);
+        child->parent_ = this;
+    }
+    void unlinkChild(GameObject* child) {
+        const auto found = std::find(children_.begin(), children_.end(), child);
+        children_.erase(found);
+        child->parent_ = nullptr;
+    }
 
     std::vector<Mesh*> meshes;
-    GameObject* parent = nullptr;
-    std::vector<GameObject*> child;
-private:
+    GameObject* parent_ = nullptr;
+    bool sceneRoot_ = false;
+    std::vector<GameObject*> children_;
     Transform* m_Transform = nullptr;
     std::vector<Component*> m_Components;
     bool m_ActiveSelf = true;

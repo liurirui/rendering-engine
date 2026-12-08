@@ -1,12 +1,11 @@
-#include"Scene.h"
-#include<iostream>
-#include <algorithm>
+#include "Scene.h"
+#include "Camera.h"
 #include "AssetManager.h"
 #include "Model.h"
-#include "Base/Shader.h"
 #include "Logger.h"
-#include <limits>
 #include <algorithm>
+#include <atomic>
+#include <limits>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
 NAMESPACE_START
@@ -47,39 +46,74 @@ bool intersectRayBounds(const glm::vec3& origin, const glm::vec3& direction,
 
 } // namespace
 
+namespace {
+std::uint64_t nextSceneInstanceId() {
+	static std::atomic<std::uint64_t> next{1};
+	return next.fetch_add(1, std::memory_order_relaxed);
+}
+}
+
+Scene::Scene(const std::string& sceneName)
+	: root_(new GameObject(sceneName)), instanceId_(nextSceneInstanceId()) {
+	root_->sceneRoot_ = true;
+}
+
 // Scene 管理世界对象、灯光和资源引用；具体渲染 pass 由 Renderer 负责。
 Scene::~Scene() {
 	for (auto light : lights) {
 		delete light;
 	}
-	lights.clear();
-	mainDirectionalLight = nullptr;
-
-	modelAssets.clear();
-
-	delete root;
-	root = nullptr;
-	renderableObjects.clear();
-}
-void Scene::addRenderable(Renderable* newRenderable) {
-	
+	delete root_;
 }
 
-float Scene::calculateDistance(glm::vec3 cameraPosition,glm::vec3 meshPosition) {
-	return glm::length(cameraPosition - meshPosition);
-}
-
-// sort translucent meshes by their distance to the camera (far to near)
-void Scene::sortTranslucentMeshes(glm::vec3 cameraPosition) {
-	
-}
-
-void Scene::storeObjectMeshes(GameObject* go) {
-	// 预先收集包含 Mesh 的节点，Renderer 每帧无需重复遍历完整场景树。
-	if (!go->meshes.empty()) renderableObjects.emplace_back(go);
-	for (auto children : go->child) {
-		storeObjectMeshes(children);
+void Scene::collectRenderableObjects(GameObject* node, std::vector<GameObject*>& objects) {
+	if (!node->getMeshes().empty()) objects.push_back(node);
+	for (auto* child : node->getChildren()) {
+		collectRenderableObjects(child, objects);
 	}
+}
+
+std::vector<GameObject*> Scene::GetRenderableObjects() const {
+	std::vector<GameObject*> objects;
+	collectRenderableObjects(root_, objects);
+	return objects;
+}
+
+bool Scene::owns(const GameObject* node) const {
+	for (auto* ancestor = node; ancestor; ancestor = ancestor->getParent()) {
+		if (ancestor == root_) return true;
+	}
+	return false;
+}
+
+bool Scene::attach(GameObject* node, GameObject* parent) {
+	if (!parent) parent = root_;
+	if (!node || node->sceneRoot_ || node->getParent() || !owns(parent)) return false;
+	parent->linkChild(node);
+	return true;
+}
+
+bool Scene::reparent(GameObject* node, GameObject* parent) {
+	if (!parent) parent = root_;
+	if (!node || node == root_ || !owns(node) || !owns(parent)) return false;
+
+	for (auto* ancestor = parent; ancestor; ancestor = ancestor->getParent()) {
+		if (ancestor == node) return false;
+	}
+	auto* previousParent = node->getParent();
+	if (previousParent != parent) {
+		// Allocate before unlinking so the original tree survives an allocation failure.
+		parent->children_.push_back(node);
+		previousParent->unlinkChild(node);
+		node->parent_ = parent;
+	}
+	return true;
+}
+
+std::unique_ptr<GameObject> Scene::detach(GameObject* node) {
+	if (!node || node == root_ || !owns(node)) return {};
+	node->getParent()->unlinkChild(node);
+	return std::unique_ptr<GameObject>(node);
 }
 
 // 通过 AssetManager 获取可共享资源，再实例化为场景 GameObject 树。
@@ -92,26 +126,19 @@ void Scene::createModel(const std::string& modelPath){
 		return;
 	}
 
-	GameObject* modelGo = Model::instantiate(modelAsset);
-	if (!modelGo) {
-		Logger::Error("Scene createModel failed: instantiate returned null. path=" + modelPath);
+	std::unique_ptr<GameObject> modelGo(Model::instantiate(modelAsset));
+	if (!attach(modelGo.get())) {
+		Logger::Error("Scene createModel failed: could not attach model. path=" + modelPath);
 		return;
 	}
-
+	modelGo.release();
 	modelAssets.emplace_back(modelAsset);
-	addRootChild(modelGo);
-	storeObjectMeshes(modelGo);
 	Logger::Info("Scene model created. path=" + modelPath);
 }
 
 
-void Scene::updateMeshTransform() {
-	
-}
-
-DirectionLight* Scene::GetMainDirectionalLight()const {
-	if (mainDirectionalLight != nullptr) return mainDirectionalLight;
-	else return nullptr;
+DirectionLight* Scene::GetMainDirectionalLight() const {
+	return mainDirectionalLight;
 }
 
 Light* Scene::AddLight(LightType type, const glm::vec3& param, const glm::vec3& color, float intensity) {
@@ -143,17 +170,12 @@ Light* Scene::AddLight(LightType type, const glm::vec3& param, const glm::vec3& 
 	return newLight;
 }
 
-void Scene::Start() {
-	
-}
-
-void Scene::Update() {
-	UpdateTransform(root);
-	//updateMeshTransform();
+void Scene::updateWorldTransforms() {
+	updateWorldTransform(root_);
 }
 
 GameObject* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
-    int viewportWidth, int viewportHeight, Mesh** pickedMesh) const {
+    int viewportWidth, int viewportHeight, Mesh** pickedMesh) {
     if (pickedMesh) {
         *pickedMesh = nullptr;
     }
@@ -179,11 +201,12 @@ GameObject* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
     GameObject* closestObject = nullptr;
     Mesh* closestMesh = nullptr;
 
-    for (GameObject* object : renderableObjects) {
+    updateWorldTransforms();
+    for (GameObject* object : GetRenderableObjects()) {
         if (!object || !object->IsActiveSelf() || !object->GetTransform()) {
             continue;
         }
-        for (Mesh* mesh : object->meshes) {
+        for (Mesh* mesh : object->getMeshes()) {
             if (!mesh || !mesh->localBounds.isValid()) {
                 continue;
             }
@@ -205,31 +228,14 @@ GameObject* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
 }
 
 // 父节点矩阵递归向下传播，Transform 内部再组合运行时 TRS 与导入矩阵。
-void Scene::UpdateTransform(GameObject* go) {
+void Scene::updateWorldTransform(GameObject* go) {
 	if (!go->GetTransform()) return;
 	glm::mat4 parentWorldMaterix = glm::mat4(1.0);
-	if (go->parent) parentWorldMaterix = go->parent->GetTransform()->worldMaterix;
+	if (go->getParent()) parentWorldMaterix = go->getParent()->GetTransform()->worldMaterix;
 	go->GetTransform()->worldMaterix = parentWorldMaterix * go->GetTransform()->getLocalMatrix();
-	for (auto children : go->child) {
-		UpdateTransform(children);
+	for (auto children : go->getChildren()) {
+		updateWorldTransform(children);
 	}
-	//updateMeshTransform();
-}
-
-void Scene::DrawObjects(Shader& shader) {
-	// 该接口主要供 depth/shadow pass 使用，只设置 model matrix，不绑定材质。
-	shader.use();
-	for (auto go : renderableObjects) {
-		for (auto mesh : go->meshes) {
-			shader.setMat4("model", go->GetTransform()->worldMaterix);
-			mesh->draw();
-		}
-	}
-}
-
-void Scene::Render(Camera* camera, RenderGraph& rg) {
-
-	
 }
 
 NAMESPACE_END

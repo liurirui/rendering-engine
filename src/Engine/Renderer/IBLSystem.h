@@ -15,9 +15,10 @@ public:
     ~IBLSystem();
 
     bool initialize(const std::string& hdrPath, ShaderLibrary& shaderLibrary);
-    void bindToShader(const Shader& shader, int irradianceSlot = 12, int prefilterSlot = 13, int brdfLutSlot = 14) const;
+    static void bindToShader(const Shader& shader, const IBLSystem* environment);
 
     bool isInitialized() const { return initialized_; }
+    bool needsShaders() const { return needsShaders_; }
     unsigned int getEnvironmentMap() const { return environmentMap_; }
     unsigned int getIrradianceMap() const { return irradianceMap_; }
     unsigned int getPrefilterMap() const { return prefilterMap_; }
@@ -33,6 +34,7 @@ private:
     void destroy();
 
     bool initialized_ = false;
+    bool needsShaders_ = false;
     unsigned int hdrTexture_ = 0;
     unsigned int environmentMap_ = 0;
     unsigned int irradianceMap_ = 0;

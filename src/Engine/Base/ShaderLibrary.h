@@ -67,6 +67,9 @@ public:
     std::shared_ptr<Shader> getPass(const ShaderHandle& handle, ShaderPassType pass,
         const std::vector<std::string>& defines = {});
 
+    std::shared_ptr<Shader> getPassStrict(const ShaderHandle& handle, ShaderPassType pass,
+        const std::vector<std::string>& defines = {});
+
     // 保留内存源码注册接口，供 IBL 或未来运行时生成 Shader 使用。
     std::shared_ptr<Shader> registerShader(const std::string& name, const char* vertexCode,
         const char* fragmentCode, const char* geometryCode = nullptr);
@@ -88,6 +91,8 @@ private:
         uint64_t geometryTimestamp = 0;
     };
 
+    std::shared_ptr<Shader> findPass(const ShaderHandle& handle, ShaderPassType pass,
+        const std::vector<std::string>& defines);
     void registerBuiltinTechniques();
     std::shared_ptr<Shader> createProgram(const std::string& techniqueName, ShaderPassType pass,
         const std::vector<std::string>& defines);

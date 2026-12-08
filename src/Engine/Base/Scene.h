@@ -1,80 +1,58 @@
 #pragma once
-#include "Object.h"
-#include <RHI/RenderContext.h>
+#include "Renderable.h"
+#include "Light.h"
+#include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
-#include <unordered_map>
-#include <glm/glm.hpp>
-#include<string>
-#include<memory>
-#include "Base/Light.h"
-#include "Mesh.h"
-#include "Base/AssetTypes.h"
-#include"Base/Renderable.h"
-#include"Camera.h"
-class RenderGraph;
+
 NAMESPACE_START
 class AssetManager;
-class Shader;
+class Camera;
+struct ModelAsset;
+
 // Scene 描述“世界中有什么”，不负责选择 Shader 或绑定材质。
 class Scene {
 public:
-	Scene(const std::string& sceneName) {
-		name = sceneName;
-		root = new GameObject(name);
-	};
+	explicit Scene(const std::string& sceneName);
 	~Scene();
-	void addRenderable(Renderable* newMesh);
-	void storeObjectMeshes(GameObject* go);
+	Scene(const Scene&) = delete;
+	Scene& operator=(const Scene&) = delete;
+
+	void setEnvironmentHdrPath(const std::string& path) { environmentHdrPath_ = path; }
+	const std::string& getEnvironmentHdrPath() const { return environmentHdrPath_; }
 	void setAssetManager(AssetManager* manager) { assetManager = manager; }
 	void createModel(const std::string& modelPath);
-	void updateMeshTransform();
-
-	float calculateDistance(glm::vec3 cameraPosition, glm::vec3 meshPosition);
-	void sortTranslucentMeshes(glm::vec3 cameraPosition);
-
-	// 场景生命周期接口。
-	void Start();
-	void Update();
+	void updateWorldTransforms();
+	std::uint64_t getInstanceId() const { return instanceId_; }
 	// 从屏幕像素生成拾取结果。第一版使用 Mesh 的世界空间 AABB，避免编辑器依赖 GPU ID Pass。
 	GameObject* pickObject(const Camera& camera, float mouseX, float mouseY,
-		int viewportWidth, int viewportHeight, Mesh** pickedMesh = nullptr) const;
-	// 从 root 开始递归计算所有 GameObject 的 world matrix。
-	void UpdateTransform(GameObject* go);
-	void Render(Camera* camera, RenderGraph& rg);
-	void DrawObjects(Shader& shader);
-
-	void clear(); 
-
-	// 添加/删除物体
-	void addRootChild(GameObject* go) {
-		root->addChildren(go);
-	}
-	void removeRootChild(const std::string name) {
-		root->removeChildren(name);
-	};
+		int viewportWidth, int viewportHeight, Mesh** pickedMesh = nullptr);
+	// Ownership transfers on success. Pass nullptr for the scene root.
+	bool attach(GameObject* node, GameObject* parent = nullptr);
+	// Keep the local transform when moving a node to a new parent.
+	bool reparent(GameObject* node, GameObject* parent = nullptr);
+	std::unique_ptr<GameObject> detach(GameObject* node);
 	Light* AddLight(LightType type, const glm::vec3& param,
 		const glm::vec3& color, float intensity);
-	void RemoveLight(Light* light);
 
 	const std::vector<Light*>& GetAllLights() const { return lights; }
-	const std::vector<GameObject*>& GetRenderableObjects() const { return renderableObjects; }
+	const std::vector<GameObject*>& getRootChildren() const { return root_->getChildren(); }
+	std::vector<GameObject*> GetRenderableObjects() const;
 	DirectionLight* GetMainDirectionalLight() const;
-	std::vector<PointLight*> GetPointLights() const;
 
-	// 光源统一缓冲区管理
-	void UpdateLightUBO();
-	void addLight(Light* light) {
-		lights.emplace_back(light);
-	}
-	GameObject* root = nullptr;
-	Camera* mainCamera = nullptr;
+private:
+	GameObject* root_;
+	const std::uint64_t instanceId_;
+	bool owns(const GameObject* node) const;
 	std::vector<Light*> lights;
 	DirectionLight* mainDirectionalLight = nullptr;
-	std::vector<GameObject*> renderableObjects;
-	// 保持模型资产、材质和 MeshResource 的共享生命周期。
+	// 保持已实例化模型的共享资产生命周期。
 	std::vector<std::shared_ptr<ModelAsset>> modelAssets;
-	std::string name = "scene";
-private:
+
+	void updateWorldTransform(GameObject* node);
+	static void collectRenderableObjects(GameObject* node, std::vector<GameObject*>& objects);
+	std::string environmentHdrPath_;
 	AssetManager* assetManager = nullptr;
 };
 

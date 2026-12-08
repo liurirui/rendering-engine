@@ -37,18 +37,9 @@ public:
 
     void SetEnabled(bool enabled);
 
-    virtual void Awake() {}    
-    virtual void Start() {}   
-    virtual void Update() {}   
-    virtual void LateUpdate() {} 
-    virtual void OnDestroy() {} 
-    virtual void OnEnable() {}  
-    virtual void OnDisable() {} 
-
 protected:
     GameObject* m_GameObject = nullptr;
     bool m_Enabled = true;
-    bool m_Started = false;
 };
 
 NAMESPACE_END

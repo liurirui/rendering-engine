@@ -362,7 +362,7 @@ GameObject* Model::instantiate(const std::shared_ptr<ModelAsset>& asset) {
 
 GameObject* Model::instantiateNode(const std::shared_ptr<ModelNodeAsset>& node, const std::shared_ptr<ModelAsset>& asset) {
     // 实例化只创建场景树和实例状态；MeshAsset 的 GPU resource 通过 shared_ptr 复用。
-    GameObject* go = new GameObject(node->name);
+    std::unique_ptr<GameObject> go(new GameObject(node->name));
     go->GetTransform()->SetSourceLocalMatrix(node->localTransform);
 
     for (size_t meshIndex : node->meshIndices) {
@@ -370,7 +370,7 @@ GameObject* Model::instantiateNode(const std::shared_ptr<ModelNodeAsset>& node, 
             continue;
         }
         const std::shared_ptr<MeshAsset>& meshAsset = asset->meshes[meshIndex];
-        Mesh* mesh = new Mesh();
+        std::unique_ptr<Mesh> mesh(new Mesh());
         mesh->name = meshAsset->name;
         // 实例只保存轻量 Bounds、材质与共享 GPU resource；正常路径不再复制整份 CPU 几何。
         mesh->localBounds = meshAsset->localBounds;
@@ -389,17 +389,18 @@ GameObject* Model::instantiateNode(const std::shared_ptr<ModelNodeAsset>& node, 
             mesh->indices = meshAsset->indices;
             mesh->setupMesh();
         }
-        go->meshes.push_back(mesh);
+        go->addMesh(std::move(mesh));
     }
 
     for (const auto& child : node->children) {
-        GameObject* childGo = instantiateNode(child, asset);
+        std::unique_ptr<GameObject> childGo(instantiateNode(child, asset));
         if (childGo) {
-            go->addChildren(childGo);
+            go->linkChild(childGo.get());
+            childGo.release();
         }
     }
 
-    return go;
+    return go.release();
 }
 
 NAMESPACE_END
