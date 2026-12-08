@@ -2,6 +2,15 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 修复模型材质导入、纹理绑定与 PBR 计算
+
+- 根因：失败图片仍开启通道、跨模型 embedded 缓存身份冲突、旧格式贴图语义猜测、颜色空间和 Alpha 契约缺失，以及 GGX 分母钳制失真。
+- 实现：纹理有效性与 sRGB 缓存，完整模型图片身份，源 Mesh 共享，按格式导入因子，固定纹理槽，完整 Pipeline 状态与 Mask/Blend/双面处理，GGX/TBN/IBL sampler 修正；Inspector 增加 Alpha/双面控制。
+- 补修：按最终材质实例和 Mesh 能力选择法线变体，统一 getPass 的 Handle 宏合并与去重。纹理 resize 保持 sRGB 格式并拒绝无效纹理。OpenGL 后端在关闭剔除时也设置正面绕序，双面材质的法线方向不再受上一绘制项影响。回归覆盖变体、纹理重分配和绘制状态切换。
+- 验证：在 `build/verify-material-publish` 全新配置 VS 2019 x64 并构建 Release，`ctest --test-dir build/verify-material-publish -C Release --output-on-failure` 通过 1/1。回归运行了包含 Mask 和 Blend 的场景、后处理和 resize。已核对 `logs/material-regression/engine.log`，只有预期的缺图和坏图错误。主仓库和资源子模块均通过 Git 差异检查。
+- 限制：多 UV/UV 变换、未压缩 embedded、蒙皮/transmission 未实现；旧 HEIGHT/AMBIENT 不再猜测为 normal/reflection；Phong 转换仍为近似，人工 UI 操作及多 GPU 未覆盖。见 MATERIAL_PIPELINE.md。
+
+
 ## 未提交 - 修正渲染架构与资源管理中的过时注释
 
 - 改动类型：文档 / 注释维护

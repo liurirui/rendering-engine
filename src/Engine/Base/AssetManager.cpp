@@ -8,6 +8,7 @@
 #include <RHI/RenderContext.h>
 #include <algorithm>
 #include <utility>
+#include <cstdlib>
 
 NAMESPACE_START
 
@@ -21,36 +22,40 @@ AssetManager::AssetManager(RenderContext& renderContext, std::string rootPath)
 }
 
 std::string AssetManager::resolvePath(const std::string& relativePath) const {
-    // 目前只做斜杠和根目录拼接；后续应补充 canonical/大小写归一化，
-    // 彻底消除 "../a.obj" 与 "objects/a.obj" 产生重复缓存的可能。
     std::string normalized = relativePath;
     std::replace(normalized.begin(), normalized.end(), '\\', '/');
-
-    if (normalized.size() > 1 && normalized[1] == ':') {
+    const bool absolute = (!normalized.empty() && normalized.front() == '/') ||
+        (normalized.size() > 1 && normalized[1] == ':');
+    const std::string combined = absolute ? normalized : rootPath_ + "/" + normalized;
+    char fullPath[32768];
+    if (_fullpath(fullPath, combined.c_str(), sizeof(fullPath))) {
+        normalized = fullPath;
+        std::replace(normalized.begin(), normalized.end(), '\\', '/');
         return normalized;
     }
-    while (!normalized.empty() && normalized.front() == '/') {
-        normalized.erase(normalized.begin());
-    }
-    return rootPath_ + "/" + normalized;
+    return combined;
+
 }
 
-std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path) {
+std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, bool useSrgb) {
     // 纹理缓存返回 shared_ptr，材质和 IBL 等多个消费者可以安全共享同一 Texture2D。
     std::string resolvedPath = resolvePath(path);
-    auto it = textureCache_.find(resolvedPath);
+    const std::string key = resolvedPath + (useSrgb ? "#srgb" : "#linear");
+    auto it = textureCache_.find(key);
     if (it != textureCache_.end()) {
         Logger::Info("Texture cache hit. path=" + resolvedPath);
         return it->second;
     }
 
     Logger::Info("Loading texture. path=" + resolvedPath);
-    std::shared_ptr<Texture2D> texture(renderContext_.loadTexture2D(resolvedPath.c_str()));
-    textureCache_[resolvedPath] = texture;
+    std::shared_ptr<Texture2D> texture(renderContext_.loadTexture2D(resolvedPath.c_str(), useSrgb));
+    if (!texture || !texture->isValid()) return nullptr;
+    textureCache_[key] = texture;
     return texture;
 }
 
-std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string& key, const unsigned char* encodedData, int dataSize) {
+std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string& imageKey, const unsigned char* encodedData, int dataSize, bool useSrgb) {
+    const std::string key = imageKey + (useSrgb ? "#srgb" : "#linear");
     auto it = textureCache_.find(key);
     if (it != textureCache_.end()) {
         Logger::Info("Embedded texture cache hit. key=" + key);
@@ -58,7 +63,8 @@ std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string
     }
 
     Logger::Info("Loading embedded texture. key=" + key + ", bytes=" + std::to_string(dataSize));
-    std::shared_ptr<Texture2D> texture(new Texture2D(encodedData, dataSize));
+    std::shared_ptr<Texture2D> texture(new Texture2D(encodedData, dataSize, useSrgb));
+    if (!texture || !texture->isValid()) return nullptr;
     textureCache_[key] = texture;
     return texture;
 }

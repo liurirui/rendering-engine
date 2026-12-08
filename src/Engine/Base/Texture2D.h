@@ -104,7 +104,9 @@ class Texture2D
 {
 public:
 
-    unsigned int id = -1;
+    unsigned int id = 0;
+    bool isValid() const { return id != 0 && width > 0 && height > 0; }
+    bool srgb = false;
 
     unsigned int width = 0;
     unsigned int height = 0;
@@ -119,9 +121,9 @@ public:
 
     // constructor generates the shader on the fly
     // ------------------------------------------------------------------------
-    Texture2D(const char* path);
+    Texture2D(const char* path, bool useSrgb = false);
 
-    Texture2D(const unsigned char* encodedData, int dataSize);
+    Texture2D(const unsigned char* encodedData, int dataSize, bool useSrgb = false);
 
     Texture2D(const TextureUsage & usage, const TextureFormat & textureFormat, SamplerInfo sampler, const int width, const int height, const unsigned char* data = nullptr);
 

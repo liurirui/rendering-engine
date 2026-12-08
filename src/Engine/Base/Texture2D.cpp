@@ -5,11 +5,6 @@
 
 NAMESPACE_START
 
-unsigned char transparentData[64] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-
 static const char* getStbiFailureReason() {
     const char* reason = stbi_failure_reason();
     return reason ? reason : "unknown";
@@ -114,15 +109,14 @@ GLint getAddressMode(const SamplerAddressMode& addressMode) {
 }
 
 
-Texture2D::Texture2D(const char* path) {
+Texture2D::Texture2D(const char* path, bool useSrgb) {
+    srgb = useSrgb;
 
     int width, height, nrChannels;
     unsigned char* data = stbi_load(path, &width, &height, &nrChannels, STBI_rgb_alpha);
     if (!data) {
         Logger::Error(std::string("Texture load failed. path=") + path + ", reason=" + getStbiFailureReason());
-        width = 4;
-        height = 4;
-        this->initTexture(TextureUsage::ShaderRead, TextureFormat::RGBA, width, height, transparentData);
+        return;
     }
     else {
         this->initTexture(TextureUsage::ShaderRead, TextureFormat::RGBA, width, height, data);
@@ -133,15 +127,14 @@ Texture2D::Texture2D(const char* path) {
 };
 
 
-Texture2D::Texture2D(const unsigned char* encodedData, int dataSize) {
+Texture2D::Texture2D(const unsigned char* encodedData, int dataSize, bool useSrgb) {
+    srgb = useSrgb;
 
     int width, height, nrChannels;
     unsigned char* data = stbi_load_from_memory(encodedData, dataSize, &width, &height, &nrChannels, STBI_rgb_alpha);
     if (!data) {
         Logger::Error("Embedded texture decode failed. dataSize=" + std::to_string(dataSize) + ", reason=" + getStbiFailureReason());
-        width = 4;
-        height = 4;
-        this->initTexture(TextureUsage::ShaderRead, TextureFormat::RGBA, width, height, transparentData);
+        return;
     }
     else {
         this->initTexture(TextureUsage::ShaderRead, TextureFormat::RGBA, width, height, data);
@@ -168,7 +161,7 @@ void Texture2D::initTexture(const TextureUsage& usage, const TextureFormat& text
     if (useCubeMap) {
         glBindTexture(GL_TEXTURE_CUBE_MAP, id);
 
-        for (unsigned int i = 0; i < 6; ++i)  glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, getInternalformat(textureFormat), width, height, 0, getFormat(textureFormat), getDataType(textureFormat), data);
+        for (unsigned int i = 0; i < 6; ++i)  glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, (srgb ? GL_SRGB8_ALPHA8 : getInternalformat(textureFormat)), width, height, 0, getFormat(textureFormat), getDataType(textureFormat), data);
         glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, getTexelFilter(sampler.minFilter, sampler.mipmapMode));
         glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, getMagnificationFilter(sampler.magFilter));
         glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -179,7 +172,7 @@ void Texture2D::initTexture(const TextureUsage& usage, const TextureFormat& text
     else {
         glBindTexture(GL_TEXTURE_2D, id);
         //GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void* pixels
-        glTexImage2D(GL_TEXTURE_2D, 0, getInternalformat(textureFormat), width, height, 0, getFormat(textureFormat), getDataType(textureFormat), data);
+        glTexImage2D(GL_TEXTURE_2D, 0, (srgb ? GL_SRGB8_ALPHA8 : getInternalformat(textureFormat)), width, height, 0, getFormat(textureFormat), getDataType(textureFormat), data);
 
         //GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void* pixels
         //glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, getFormat(textureFormat), getDataType(textureFormat), data);
@@ -199,7 +192,7 @@ void Texture2D::initTexture(const TextureUsage& usage, const TextureFormat& text
 
 void Texture2D::resize(int newWidth, int newHeight) {
     // resize 只适用于 2D render target；外部材质纹理和 cubemap 不在窗口 resize 链路中。
-    if (useCubeMap || newWidth <= 0 || newHeight <= 0 ||
+    if (!isValid() || useCubeMap || newWidth <= 0 || newHeight <= 0 ||
         (width == static_cast<unsigned int>(newWidth) && height == static_cast<unsigned int>(newHeight))) {
         return;
     }
@@ -207,7 +200,7 @@ void Texture2D::resize(int newWidth, int newHeight) {
     width = static_cast<unsigned int>(newWidth);
     height = static_cast<unsigned int>(newHeight);
     glBindTexture(GL_TEXTURE_2D, id);
-    glTexImage2D(GL_TEXTURE_2D, 0, getInternalformat(textureFormat), newWidth, newHeight, 0,
+    glTexImage2D(GL_TEXTURE_2D, 0, srgb ? GL_SRGB8_ALPHA8 : getInternalformat(textureFormat), newWidth, newHeight, 0,
         getFormat(textureFormat), getDataType(textureFormat), nullptr);
     if (sampler.mipmapMode != MipmapMode::None) {
         glGenerateMipmap(GL_TEXTURE_2D);
@@ -217,7 +210,7 @@ void Texture2D::resize(int newWidth, int newHeight) {
 
 Texture2D::~Texture2D() {
 
-    if (id >= 0) {
+    if (id != 0) {
         glDeleteTextures(1, &id);
     }
     

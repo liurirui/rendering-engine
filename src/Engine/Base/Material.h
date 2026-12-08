@@ -14,6 +14,8 @@ enum class MaterialWorkflow {
     SpecularGlossiness
 };
 
+enum class MaterialAlphaMode { Auto, Opaque, Mask, Blend };
+
 class Material {
 public:
     // Material 是纯材质数据，不持有具体 Shader program，也不直接调用 OpenGL。
@@ -32,25 +34,33 @@ public:
 
     glm::vec3 ambientColor = glm::vec3(0.1f);
     glm::vec3 diffuseColor = glm::vec3(1.0f);
-    glm::vec3 specularColor = glm::vec3(1.0f);
+    glm::vec3 specularColor = glm::vec3(0.04f);
     glm::vec3 emissiveColor = glm::vec3(0.0f);
     float metallic = 0.0f;
     float roughness = 1.0f;
     float shininess = 32.0f;
     float opacity = 1.0f;
     float refractiveIndex = 1.0f;
+    MaterialAlphaMode alphaMode = MaterialAlphaMode::Auto;
+    float alphaCutoff = 0.5f;
+    float normalScale = 1.0f;
+    float occlusionStrength = 1.0f;
+    bool doubleSided = false;
+    bool isTransparent() const { return alphaMode == MaterialAlphaMode::Blend ||
+        (alphaMode == MaterialAlphaMode::Auto && opacity < 0.999f); }
+
     MaterialWorkflow workflow = MaterialWorkflow::EngineDefault;
 
-    bool hasDiffuseMap() const { return diffuseMap != nullptr; }
-    bool hasNormalMap() const { return normalMap != nullptr; }
-    bool hasSpecularMap() const { return specularMap != nullptr; }
-    bool hasReflectionMap() const { return reflectionMap != nullptr; }
-    bool hasMetallicMap() const { return metallicMap != nullptr; }
-    bool hasRoughnessMap() const { return roughnessMap != nullptr; }
-    bool hasMetallicRoughnessMap() const { return metallicRoughnessMap != nullptr; }
-    bool hasAoMap() const { return aoMap != nullptr; }
-    bool hasEmissiveMap() const { return emissiveMap != nullptr; }
-    bool hasHeightMap() const { return heightMap != nullptr; }
+    bool hasDiffuseMap() const { return diffuseMap && diffuseMap->isValid(); }
+    bool hasNormalMap() const { return normalMap && normalMap->isValid(); }
+    bool hasSpecularMap() const { return specularMap && specularMap->isValid(); }
+    bool hasReflectionMap() const { return reflectionMap && reflectionMap->isValid(); }
+    bool hasMetallicMap() const { return metallicMap && metallicMap->isValid(); }
+    bool hasRoughnessMap() const { return roughnessMap && roughnessMap->isValid(); }
+    bool hasMetallicRoughnessMap() const { return metallicRoughnessMap && metallicRoughnessMap->isValid(); }
+    bool hasAoMap() const { return aoMap && aoMap->isValid(); }
+    bool hasEmissiveMap() const { return emissiveMap && emissiveMap->isValid(); }
+    bool hasHeightMap() const { return heightMap && heightMap->isValid(); }
 
     void setDiffuseMap(std::shared_ptr<Texture2D> diffuse) { diffuseMap = diffuse; }
     void setNormalMap(std::shared_ptr<Texture2D> normal) { normalMap = normal; }

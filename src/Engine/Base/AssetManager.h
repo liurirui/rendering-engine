@@ -32,8 +32,8 @@ public:
     const std::string& getRootPath() const { return rootPath_; }
     std::string resolvePath(const std::string& relativePath) const;
 
-    std::shared_ptr<Texture2D> loadTexture2D(const std::string& path);
-    std::shared_ptr<Texture2D> loadEmbeddedTexture2D(const std::string& key, const unsigned char* encodedData, int dataSize);
+    std::shared_ptr<Texture2D> loadTexture2D(const std::string& path, bool useSrgb = false);
+    std::shared_ptr<Texture2D> loadEmbeddedTexture2D(const std::string& key, const unsigned char* encodedData, int dataSize, bool useSrgb = false);
     std::shared_ptr<ModelAsset> loadModelAsset(const std::string& path);
     std::shared_ptr<MeshResource> loadMeshResource(const std::string& key, const MeshAsset& meshAsset);
     MeshResourceStats getMeshResourceStats() const;
@@ -45,8 +45,7 @@ private:
     RenderContext& renderContext_;
     std::string rootPath_;
     ShaderLibrary shaderLibrary_;
-    // 缓存 key 当前使用 resolvePath() 生成的统一根路径；该路径尚未完成
-    // canonical 和大小写归一化，不能保证所有等价路径都合并为同一个资源。
+    // Windows absolute lexical paths plus color-space identity; case/symlink aliases remain distinct.
     std::unordered_map<std::string, std::shared_ptr<Texture2D>> textureCache_;
     std::unordered_map<std::string, std::shared_ptr<ModelAsset>> modelCache_;
     // MeshResource 的生命周期由缓存和 Mesh 实例共同持有，多个实例共享 GPU buffer。

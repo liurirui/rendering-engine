@@ -24,11 +24,10 @@ constexpr float kLightDebugBloomIntensity = 8.0f;
 
 static Shader& resolveMaterialShader(AssetManager& assetManager, const RenderItem& item, const std::shared_ptr<Shader>& fallbackShader) {
     // 材质只保存 ShaderHandle；实际 program 从 ShaderLibrary 查找，找不到时回退默认 lit。
-    if (item.materialAsset && item.materialAsset->shader.isValid()) {
-        if (std::shared_ptr<Shader> shader = assetManager.getShaderLibrary().get(item.materialAsset->shader)) {
-            return *shader;
-        }
-    }
+    const ShaderHandle handle = MaterialSystem::resolveShaderHandle(item.materialAsset.get(),
+        item.materialInstance.get(), item.mesh && item.mesh->hasTexCoords && item.mesh->hasTangents);
+    if (std::shared_ptr<Shader> shader = assetManager.getShaderLibrary().get(handle))
+        return *shader;
     return *fallbackShader;
 }
 
@@ -103,8 +102,22 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
             boundShader = &shader;
         }
 
+        const Material& material = item.mesh->resolvedMaterial();
+        basePipeline.shader = &shader;
+        basePipeline.rasterizationState.cullMode = material.doubleSided ? CullMode::None : CullMode::Back;
+        basePipeline.rasterizationState.frontFaceDir = glm::determinant(glm::mat3(item.worldMatrix)) < 0.0f ? FrontFaceDir::CW : FrontFaceDir::CCW;
+        basePipeline.rasterizationState.blendState.attachmentsBlendState.clear();
+        for (unsigned int index = 0; index < 2; ++index) {
+            PipelineColorBlendAttachment blend;
+            blend.attachment = index;
+            blend.blendState.enabled = material.isTransparent();
+            blend.blendState.srcColor = BlendFactor::SrcAlpha;
+            basePipeline.rasterizationState.blendState.attachmentsBlendState.push_back(blend);
+        }
+        renderContext->bindPipeline(basePipeline);
         shader.setBool("receiveShadows", item.receiveShadows && mainLight != nullptr);
         MaterialSystem::bindResolvedMaterial(item.materialAsset.get(), item.materialInstance.get(), shader, 2);
+        shader.setBool("hasNormalMap", material.hasNormalMap() && item.mesh->hasTexCoords && item.mesh->hasTangents);
         shader.setMat4("model", item.worldMatrix);
         item.mesh->draw();
     }
@@ -157,13 +170,13 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
     Logger::Info("Scene HDR target configured. colorAttachment=0, bloomMaskAttachment=1");
     graphicsPipeline.shader = defaultLitShader.get();
     PipelineColorBlendAttachment pipelineColorBlendAttachment;
-    pipelineColorBlendAttachment.blendState.enabled = true;
+    pipelineColorBlendAttachment.blendState.enabled = false;
     graphicsPipeline.rasterizationState.blendState.attachmentsBlendState.push_back(pipelineColorBlendAttachment);
 
 
     graphicsPipeline_DepthMap.shader = depthMapShader.get();
     PipelineColorBlendAttachment pipelineColorBlendAttachment_DepthMap;
-    pipelineColorBlendAttachment_DepthMap.blendState.enabled = true;
+    pipelineColorBlendAttachment_DepthMap.blendState.enabled = false;
     graphicsPipeline_DepthMap.rasterizationState.blendState.attachmentsBlendState.push_back(pipelineColorBlendAttachment);
     graphicsPipeline_DepthMap.rasterizationState.cullMode = CullMode::Back;
 
@@ -248,8 +261,11 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(Scene& scene, const std::s
         glPolygonOffset(2.0f, 4.0f);
 
         renderContext->setDepthStencilState(depthStencilState);
+        graphicsPipeline_DepthMap.rasterizationState.cullMode = CullMode::Back;
+        graphicsPipeline_DepthMap.rasterizationState.frontFaceDir = FrontFaceDir::CCW;
         renderContext->bindPipeline(graphicsPipeline_DepthMap);
         depthMapShader->setMat4("lightSpaceMatrix", light->LightSpaceMatrix);
+        MaterialSystem::bindMaterialAsset(floorMaterial_.get(), *depthMapShader, 2);
         depthMapShader->setMat4("model", glm::mat4(1.0f));
         renderContext->bindVertexArray(planeVAO);
         renderContext->drawArrays(0, 6);
@@ -257,6 +273,11 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(Scene& scene, const std::s
             if (!item.mesh) {
                 continue;
             }
+            const Material& material = item.mesh->resolvedMaterial();
+            graphicsPipeline_DepthMap.rasterizationState.cullMode = material.doubleSided ? CullMode::None : CullMode::Back;
+            graphicsPipeline_DepthMap.rasterizationState.frontFaceDir = glm::determinant(glm::mat3(item.worldMatrix)) < 0.0f ? FrontFaceDir::CW : FrontFaceDir::CCW;
+            renderContext->bindPipeline(graphicsPipeline_DepthMap);
+            MaterialSystem::bindResolvedMaterial(item.materialAsset.get(), item.materialInstance.get(), *depthMapShader, 2);
             depthMapShader->setMat4("model", item.worldMatrix);
             item.mesh->draw();
         }

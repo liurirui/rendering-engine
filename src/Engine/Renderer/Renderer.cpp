@@ -14,7 +14,7 @@ NAMESPACE_START
 Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
     : renderContext_(renderContext), assetManager_(assetManager), renderTargetPool_(renderContext) {
     meshRenderer_.reset(new MeshRenderer(renderContext_, assetManager_));
-    meshRenderer_->setFloorTexture(assetManager_.loadTexture2D("resources/textures/wood.png"));
+    meshRenderer_->setFloorTexture(assetManager_.loadTexture2D("resources/textures/wood.png", true));
     postProcessRenderer_.reset(new PostProcessRenderer(renderContext_, assetManager_));
 }
 

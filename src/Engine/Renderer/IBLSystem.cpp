@@ -502,20 +502,16 @@ void IBLSystem::bindToShader(const Shader& shader, int irradianceSlot, int prefi
     shader.use();
     shader.setBool("hasIBL", initialized_);
     shader.setFloat("iblIntensity", initialized_ ? 1.0f : 0.0f);
-    if (!initialized_) {
-        return;
-    }
-
     shader.setInt("irradianceMap", irradianceSlot);
     shader.setInt("prefilterMap", prefilterSlot);
     shader.setInt("brdfLUT", brdfLutSlot);
 
     glActiveTexture(GL_TEXTURE0 + irradianceSlot);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, irradianceMap_);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, initialized_ ? irradianceMap_ : 0);
     glActiveTexture(GL_TEXTURE0 + prefilterSlot);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, prefilterMap_);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, initialized_ ? prefilterMap_ : 0);
     glActiveTexture(GL_TEXTURE0 + brdfLutSlot);
-    glBindTexture(GL_TEXTURE_2D, brdfLUTTexture_);
+    glBindTexture(GL_TEXTURE_2D, initialized_ ? brdfLUTTexture_ : 0);
 }
 
 unsigned int IBLSystem::loadHDRTexture(const std::string& hdrPath) {

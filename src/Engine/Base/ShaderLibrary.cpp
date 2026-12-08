@@ -135,8 +135,7 @@ void ShaderLibrary::registerPass(const std::string& techniqueName, ShaderPassTyp
 }
 
 std::shared_ptr<Shader> ShaderLibrary::get(const ShaderHandle& handle) {
-    return getPass(handle.isValid() ? handle : ShaderHandle(DefaultLitShaderName()), ShaderPassType::Forward,
-        handle.defines);
+    return getPass(handle, ShaderPassType::Forward);
 }
 
 std::shared_ptr<Shader> ShaderLibrary::getOrCreate(const std::string& name) {
@@ -148,18 +147,22 @@ std::shared_ptr<Shader> ShaderLibrary::getOrCreate(const std::string& name) {
 
 std::shared_ptr<Shader> ShaderLibrary::getPass(const ShaderHandle& handle, ShaderPassType pass,
     const std::vector<std::string>& defines) {
+    std::vector<std::string> resolvedDefines = handle.defines;
+    resolvedDefines.insert(resolvedDefines.end(), defines.begin(), defines.end());
+    std::sort(resolvedDefines.begin(), resolvedDefines.end());
+    resolvedDefines.erase(std::unique(resolvedDefines.begin(), resolvedDefines.end()), resolvedDefines.end());
     const std::string techniqueName = handle.isValid() ? handle.name : DefaultLitShaderName();
-    const std::string key = buildProgramKey(techniqueName, pass, defines);
+    const std::string key = buildProgramKey(techniqueName, pass, resolvedDefines);
     auto existing = programs_.find(key);
     if (existing != programs_.end()) {
         return existing->second.shader;
     }
 
-    std::shared_ptr<Shader> shader = createProgram(techniqueName, pass, defines);
+    std::shared_ptr<Shader> shader = createProgram(techniqueName, pass, resolvedDefines);
     if (!shader && techniqueName != DefaultLitShaderName()) {
         Logger::Warn("Shader pass unavailable. technique=" + techniqueName + ", pass=" + passName(pass) +
             ", fallback=" + DefaultLitShaderName());
-        return getPass(ShaderHandle(DefaultLitShaderName()), ShaderPassType::Forward, defines);
+        return getPass(ShaderHandle(DefaultLitShaderName()), ShaderPassType::Forward, resolvedDefines);
     }
     return shader;
 }

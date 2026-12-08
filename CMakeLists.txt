@@ -32,3 +32,8 @@ add_subdirectory("${PROJECT_SOURCE_DIR}/src/Engine")
 add_subdirectory("${PROJECT_SOURCE_DIR}/src/Editor")
 
 add_subdirectory("${PROJECT_SOURCE_DIR}/src/Example")
+
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

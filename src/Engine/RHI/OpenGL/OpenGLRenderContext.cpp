@@ -20,9 +20,9 @@ Texture2D* OpenGLRenderContext::createTexture2D(const TextureUsage& usage, const
     return texture2D;
 }
 
-Texture2D * OpenGLRenderContext::loadTexture2D(const char* path) {
+Texture2D * OpenGLRenderContext::loadTexture2D(const char* path, bool useSrgb) {
 
-    Texture2D* texture2D = new Texture2D(path);
+    Texture2D* texture2D = new Texture2D(path, useSrgb);
 
     return texture2D;
 }
@@ -183,31 +183,34 @@ void OpenGLRenderContext::bindPipeline(GraphicsPipeline& pipeline) {
 
     pipeline.shader->use();
 
+    // gl_FrontFacing still depends on the winding when face culling is disabled.
+    glFrontFace(pipeline.rasterizationState.frontFaceDir == FrontFaceDir::CCW ? GL_CCW : GL_CW);
     if (pipeline.rasterizationState.cullMode != CullMode::None) {
-
         glEnable(GL_CULL_FACE);
         glCullFace(pipeline.rasterizationState.cullMode == CullMode::Back ? GL_BACK : GL_FRONT);
-        glFrontFace(pipeline.rasterizationState.frontFaceDir == FrontFaceDir::CCW ? GL_CCW : GL_CW);
+    } else {
+        glDisable(GL_CULL_FACE);
     }
 
-    for(auto & attachment : pipeline.rasterizationState.blendState.attachmentsBlendState) {
-        if (attachment.blendState.enabled) {
-            glEnable(GL_BLEND);
-            //glBlendFuncSeparatei(attachment.attachment, getBlendFactor(attachment.blendState.srcColor),
-            //    getBlendFactor(attachment.blendState.destColor),
-            //    getBlendFactor(attachment.blendState.srcAlpha),
-            //    getBlendFactor(attachment.blendState.destAlpha)
-            //    );
-            // don't support multiple attachment blend state
-            glBlendFuncSeparate(getBlendFactor(attachment.blendState.srcColor),
-                getBlendFactor(attachment.blendState.destColor),
-                getBlendFactor(attachment.blendState.srcAlpha),
-                getBlendFactor(attachment.blendState.destAlpha)
-            );
+    glDisable(GL_BLEND);
+    auto blendOp = [](BlendOp op) -> GLenum {
+        switch (op) {
+        case BlendOp::Subtract: return GL_FUNC_SUBTRACT;
+        case BlendOp::ReverseSubtract: return GL_FUNC_REVERSE_SUBTRACT;
+        case BlendOp::Min: return GL_MIN;
+        case BlendOp::Max: return GL_MAX;
+        default: return GL_FUNC_ADD;
         }
-        break;
+    };
+    for (auto& attachment : pipeline.rasterizationState.blendState.attachmentsBlendState) {
+        auto& state = attachment.blendState;
+        if (!state.enabled) { glDisablei(GL_BLEND, attachment.attachment); continue; }
+        glEnablei(GL_BLEND, attachment.attachment);
+        glBlendFuncSeparatei(attachment.attachment, getBlendFactor(state.srcColor),
+            getBlendFactor(state.destColor), getBlendFactor(state.srcAlpha), getBlendFactor(state.destAlpha));
+        glBlendEquationSeparatei(attachment.attachment, blendOp(state.colorOp), blendOp(state.alphaOp));
     }
-    
+
 }
 
 void OpenGLRenderContext::bindIndexBuffer(unsigned int bufferID) {
@@ -215,12 +218,11 @@ void OpenGLRenderContext::bindIndexBuffer(unsigned int bufferID) {
 }
 
 unsigned int OpenGLRenderContext::createIndexBuffer(const void* data, int sizeInByte) {
-    glBindVertexArray(0);
     unsigned int bufferID;
     glGenBuffers(1, &bufferID);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, bufferID);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeInByte, data, GL_STATIC_DRAW);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, bufferID);
+    glBufferData(GL_COPY_WRITE_BUFFER, sizeInByte, data, GL_STATIC_DRAW);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
     return bufferID;
 }
 

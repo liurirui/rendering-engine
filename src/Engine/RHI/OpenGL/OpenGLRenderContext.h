@@ -1,6 +1,6 @@
 #pragma once
 
-#include "RenderContext.h"
+#include "../RenderContext.h"
 
 NAMESPACE_START
 
@@ -14,7 +14,7 @@ public:
     OpenGLRenderContext();
 
     virtual Texture2D* createTexture2D(const TextureUsage& usage, const TextureFormat& textureFormat, const int width, const int height, const SamplerInfo& samplerInfo = defaultSampler) override;
-    virtual Texture2D* loadTexture2D(const char* path) override;
+    virtual Texture2D* loadTexture2D(const char* path, bool useSrgb = false) override;
     virtual void bindTexture(unsigned int bufferID, unsigned int bindingIndex) override;
 
     virtual void beginRendering(FrameBufferInfo& fbo) override;

@@ -511,7 +511,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
         if (ImGuiFileDialog::Instance()->Display("ChooseTextureDlgKey")) {
             if (ImGuiFileDialog::Instance()->IsOk()) {
-                renderer.getMeshRenderer().setFloorTexture(assetManager.loadTexture2D(ImGuiFileDialog::Instance()->GetFilePathName()));
+                renderer.getMeshRenderer().setFloorTexture(assetManager.loadTexture2D(ImGuiFileDialog::Instance()->GetFilePathName(), true));
             }
             ImGuiFileDialog::Instance()->Close();
         }
@@ -537,6 +537,14 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 materialChanged |= ImGui::ColorEdit3("Emissive Color", &editableMaterial.emissiveColor.x);
                 materialChanged |= ImGui::SliderFloat("Metallic", &editableMaterial.metallic, 0.0f, 1.0f);
                 materialChanged |= ImGui::SliderFloat("Roughness", &editableMaterial.roughness, 0.0f, 1.0f);
+                int alphaMode = static_cast<int>(editableMaterial.alphaMode);
+                if (ImGui::Combo("Alpha Mode", &alphaMode, "Auto\0Opaque\0Mask\0Blend\0")) {
+                    editableMaterial.alphaMode = static_cast<MaterialAlphaMode>(alphaMode);
+                    materialChanged = true;
+                }
+                if (editableMaterial.alphaMode == MaterialAlphaMode::Mask)
+                    materialChanged |= ImGui::SliderFloat("Alpha Cutoff", &editableMaterial.alphaCutoff, 0.0f, 1.0f);
+                materialChanged |= ImGui::Checkbox("Double Sided", &editableMaterial.doubleSided);
                 materialChanged |= ImGui::SliderFloat("Opacity", &editableMaterial.opacity, 0.0f, 1.0f);
 
                 if (materialChanged) {

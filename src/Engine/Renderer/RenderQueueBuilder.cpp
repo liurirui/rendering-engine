@@ -79,7 +79,7 @@ void RenderQueueBuilder::build(const Scene& scene, const Camera& camera, const g
             item.worldMatrix = worldMatrix;
             item.castShadows = mesh->castShadows;
             item.receiveShadows = mesh->receiveShadows;
-            item.transparent = mesh->resolvedMaterial().opacity < 0.999f;
+            item.transparent = mesh->resolvedMaterial().isTransparent();
 
             if (mesh->localBounds.isValid()) {
                 item.worldBounds = mesh->localBounds.transformed(worldMatrix);
@@ -91,7 +91,7 @@ void RenderQueueBuilder::build(const Scene& scene, const Camera& camera, const g
             }
 
             // Shadow caster 不能简单按相机视锥裁掉：视野外物体仍可能把阴影投进画面。
-            if (item.castShadows) {
+            if (item.castShadows && !item.transparent) {
                 output.shadowCasters.push_back(item);
             }
 

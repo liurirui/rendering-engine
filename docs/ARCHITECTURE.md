@@ -136,6 +136,20 @@ MeshRenderer
 
 `MaterialAsset` 是共享导入资产，场景 `Mesh` 只在用户编辑时按需创建 `MaterialInstance`。实例复制基础参数并覆盖该 Mesh 的最终渲染数据，`MaterialSystem` 优先绑定实例数据；因此编辑一个实例不会污染其他模型实例。当前覆盖范围是颜色、metallic、roughness 和 opacity，贴图覆盖与序列化仍在规划中。
 
+### 当前材质导入与绑定契约
+
+- 外部图片缓存键为 Windows 绝对词法路径加 sRGB/Linear；内嵌图片键包含完整模型路径和图片引用，避免同目录 GLB 的 `*0` 串图。大小写和符号链接别名尚未合并。
+- 图片加载失败返回不可用结果；AssetManager 不缓存失败项。`Material::has*Map()` 检查资源有效性，不能用失败黑图开启通道。
+- BaseColor、Emissive、旧式 Specular 图片使用 sRGB storage，硬件解码与过滤；Normal、Metallic、Roughness、AO 保持 Linear。Shader 不重复 gamma 解码。
+- 通道固定槽位：BaseColor=2、Normal=3、Specular=4、Reflection=5、Metallic=6、Roughness=7、CombinedMR=8、AO=9、Emissive=10、Height=11；缺图解绑并更新 sampler/hasMap。Shadow=1，IBL=12/13/14（禁用时仍初始化 sampler）。
+- glTF 的 UNKNOWN[0] MR 与 DIFFUSE[1] BaseColor 别名只用于 glTF；不再因 UNKNOWN 或多张 Diffuse 推断其他格式的 PBR 工作流。旧 HEIGHT/AMBIENT 不自动解释成 Normal/Reflection；本版 Assimp 的 glTF LIGHTMAP 按其格式约定读取为 AO。
+- 读取基础色、自发光、透明度和 double-sided，glTF 保留 Opaque/Mask/Blend；Auto 仅用于旧材质/人工编辑。Mask 在 Forward 和 Shadow 使用相同 alpha cutoff；Blend 关闭深度写入并使用 straight-alpha over，不生成二值阴影。
+- Renderer 根据材质设置剔除和混合，并根据世界矩阵设置镜像网格的正面绕序。即使关闭剔除，OpenGL 后端也更新绕序，以便双面 Shader 正确判断正反面。法线贴图仅在 Mesh 具有 UV 与切线基时启用。
+- Renderer 通过 MaterialSystem 从最终 MaterialInstance/MaterialAsset 和 Mesh 能力计算 ShaderHandle，法线变体随实例贴图增删变化；ShaderLibrary 的 get/getPass 都使用 Handle 宏，额外宏合并去重。导入阶段记录的宏不是实例渲染的唯一依据。
+- 当前仅支持 UV0；非 UV0 和非恒等纹理 UV 变换会记录警告并跳过该图。多 UV、纹理 UV 变换、未压缩内嵌图片、蒙皮与标准 glTF specular-glossiness 扩展仍未实现。旧 Phong→PBR 仍是近似转换。
+
+实现说明、兼容性变化和回归方式见 [MATERIAL_PIPELINE.md](MATERIAL_PIPELINE.md)。
+
 ### Shader Technique、Pass 与 Variant
 
 运行时 Shader 源码已经从 `ShaderCode.cpp` 迁移到 `resources/shaders/`。`ShaderLibrary` 使用三层资源模型：
@@ -223,10 +237,10 @@ Asset 保存可缓存、可共享的导入数据；GameObject/Mesh/Transform 保
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
 4. RenderGraph 已有资源句柄、外部资源导入、逻辑读写依赖和稳定拓扑排序；临时 RenderTarget 已可由 Pool 复用，但尚没有跨资源别名、texture/buffer 子资源生命周期和 GPU barrier。
 5. 方向光阴影没有相机视锥拟合、CSM 和完善调试工具。
-6. glTF alpha mode、double-sided、transmission、skin animation 尚未完整实现。
+6. glTF alpha mode 和 double-sided 已接入；transmission、skin animation、多 UV 与纹理 UV 变换尚未实现。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
 8. 尚无 draw call、显存、GPU timestamp 等完整渲染统计。
-9. CMake 仍使用全局 include 和 GLOB，自动测试/CI 尚未建立。
+9. CMake 仍使用全局 include 和 GLOB，已接入材质链路 CTest GPU 回归，通用 CPU 测试与 CI 仍待建立。
 
 ## 11. 推荐后续路线
 
