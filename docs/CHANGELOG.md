@@ -2,6 +2,12 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 将引擎构建基线升级到 C++17
+
+- 构建声明同步到引擎代码使用的语言特性。CMake 通过 `engine` 的公开编译特性传递 C++17 要求，后端、Editor、Viewer 和测试沿用此要求，第三方目标保留其各自的构建设置。最低 CMake 版本调整为支持该特性的 3.8。
+- README 区分项目配置下限、构建与测试命令，以及 VS2022 生成器和 Vulkan SDK 版本检查的 CMake 要求。
+- VS2019 x64 生成的引擎、后端、Viewer、Editor 和测试工程使用 `stdcpp17`。OpenGL 和 Vulkan Release 构建及回归均通过。关闭 Viewer 和测试后，独立 Engine 也通过全新目录的 Release 配置和构建。
+
 ## 添加显示阶段 FXAA
 
 - FXAA 独立于 HDR 后处理选项，使用映射后的感知亮度寻找边缘，并从线性颜色纹理采样。Shader 或临时目标不可用时，返回同帧 Tone Mapping 颜色。两个 Viewer 支持启动参数，OpenGL Editor 可以在运行时切换。

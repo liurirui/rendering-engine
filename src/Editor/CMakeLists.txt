@@ -38,6 +38,7 @@ target_include_directories(editor_ui
 target_compile_definitions(editor_ui PRIVATE IMGUI_IMPL_OPENGL_LOADER_GLAD)
 target_link_libraries(editor_ui
     PUBLIC
+        engine
         imgui
         ImGuiFileDialog
         ${glfw_LIBRARIES}

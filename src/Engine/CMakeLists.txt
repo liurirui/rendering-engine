@@ -57,6 +57,7 @@ list(APPEND SOURCES ${Renderer_SOURCES} ${Base_SOURCES} ${RHI_SOURCES} ${Scene_S
 
 # 生成链接库
 add_library(engine ${SOURCES})
+target_compile_features(engine PUBLIC cxx_std_17)
 
 # 源码和注释统一保存为 UTF-8；显式指定后，MSVC 不再按系统 CP936 误解析中文。
 if(MSVC)

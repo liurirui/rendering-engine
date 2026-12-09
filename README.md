@@ -1,8 +1,10 @@
 # Render Engine
 
-一个基于 C++11、GLFW 和 Assimp 实现的中小型实时渲染引擎。OpenGL 与可选的 Vulkan 1.3 后端共用模型导入、metallic-roughness PBR、IBL、阴影、HDR/Bloom 和后处理。模型查看器是独立的应用目标。
+一个基于 C++17、GLFW 和 Assimp 实现的中小型实时渲染引擎。OpenGL 与可选的 Vulkan 1.3 后端共用模型导入、metallic-roughness PBR、IBL、阴影、HDR/Bloom 和后处理。模型查看器是独立的应用目标。
 
 ## 构建
+
+需要支持 C++17 的编译器。项目声明的 CMake 配置下限是 3.8，本文的构建和测试命令需要 CMake 3.20 或更高版本。使用 Visual Studio 2022 生成工程时需要 CMake 3.21 或更高版本。
 
 双击 `build_project.bat` 生成 Visual Studio 工程，或执行：
 
@@ -25,7 +27,7 @@ cmake --build build --config Release
 
 ### Vulkan 后端
 
-使用 Vulkan 1.3 驱动和带 shaderc、SPIRV-Cross 的 LunarG Vulkan SDK。设置 `VULKAN_SDK` 指向 SDK 后，在独立构建目录启用 Vulkan。
+使用 Vulkan 1.3 驱动和带 shaderc、SPIRV-Cross 的 LunarG Vulkan SDK，并使用 CMake 3.23 或更高版本校验 SDK 版本。设置 `VULKAN_SDK` 指向 SDK 后，在独立构建目录启用 Vulkan。
 
 ```powershell
 cmake -S . -B build/vulkan -DBUILD_VULKAN=ON
