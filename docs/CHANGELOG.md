@@ -2,6 +2,11 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 将 Tone Mapping 收敛为引擎共享显示阶段
+
+- 在 RenderGraph 建图时登记 HDR 候选，供 `RenderedFrame::color` 和显示 Pass 共用。通过可选的 `displayColor` 返回映射后的线性颜色，窗口呈现负责显示编码。Vulkan 读回覆盖显示目标的 RGBA16F 格式。
+- 在加入 FXAA 前独立验证了 Release OpenGL CTest 1/1 和 Vulkan CTest 3/3。曝光数值、HDR 保留、后处理回退、resize 和两个 Viewer 的显示路径均有回归或运行日志。
+
 ## 精简 Visual Studio 构建目标与 Viewer 部署
 
 - 首次打开启用 Viewer 的解决方案时，默认启动项为 `example`。构建目标按 Engine、Viewer、Third Party、Tests 和 Build Tools 分组。顶层通过 `BUILD_TESTING` 注册回归。方案包含 `RUN_TESTS`，去掉了四个 CTest 仪表盘项目。

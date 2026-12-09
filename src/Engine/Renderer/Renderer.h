@@ -12,6 +12,7 @@
 NAMESPACE_START
 
 class AssetManager;
+class DisplayRenderer;
 class MeshRenderer;
 class PostProcessRenderer;
 class RenderContext;
@@ -24,6 +25,8 @@ struct RenderedFrame {
     const Texture2D* color = nullptr;
     // The camera snapshot used to render color. Meaningful only when color is present.
     CameraView view;
+    // Borrowed tone-mapped linear color, valid for the same interval as color.
+    const Texture2D* displayColor = nullptr;
 };
 
 class Renderer {
@@ -48,6 +51,7 @@ private:
     AssetManager& assetManager_;
     std::unique_ptr<MeshRenderer> meshRenderer_;
     std::unique_ptr<PostProcessRenderer> postProcessRenderer_;
+    std::unique_ptr<DisplayRenderer> displayRenderer_;
     // Renderer 是跨帧 transient GPU 资源缓存的唯一所有者；每帧 RenderGraph 只借用它。
     RenderTargetPool renderTargetPool_;
     RenderGraph frameGraph_;

@@ -1,5 +1,6 @@
 #include "Renderer.h"
 
+#include "Display/DisplayRenderer.h"
 #include "MeshRenderer.h"
 #include "PostProcessRenderer.h"
 #include "RenderGraph/RenderGraph.h"
@@ -12,6 +13,7 @@ Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
     : renderContext_(renderContext), assetManager_(assetManager), renderTargetPool_(renderContext), frameGraph_(&renderTargetPool_) {
     meshRenderer_.reset(new MeshRenderer(renderContext_, assetManager_));
     postProcessRenderer_.reset(new PostProcessRenderer(renderContext_, assetManager_));
+    displayRenderer_.reset(new DisplayRenderer(renderContext_, assetManager_.getShaderLibrary()));
 }
 
 Renderer::~Renderer() = default;
@@ -46,7 +48,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.view = camera.getView(static_cast<float>(sceneColor->width()) / sceneColor->height());
     meshRenderer_->setSceneClearColor(options.clearColor);
     const auto sceneOutput = meshRenderer_->render(input, frame.view, frameGraph_, options.debugLightMarkers);
-    postProcessRenderer_->render(frameGraph_, sceneTarget, options);
+    const auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneTarget, sceneOutput, options);
+    const auto displayOutput = displayRenderer_->render(frameGraph_, hdrOutputs,
+        sceneColor->width(), sceneColor->height(), options.display);
 
     frameGraph_.execute(&renderContext_);
     lastRenderGraphStats_ = frameGraph_.stats();
@@ -57,8 +61,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     }
 
     if (!frameGraph_.wasWritten(sceneOutput)) return {};
-    const auto* postColor = postProcessRenderer_->frameColor();
-    frame.color = postColor ? postColor : sceneColor;
+    frame.color = resolveFrameColor(frameGraph_, hdrOutputs);
+    if (frameGraph_.wasWritten(displayOutput)) frame.displayColor = frameGraph_.getTexture(displayOutput);
     return frame;
 }
 

@@ -76,6 +76,7 @@ const char* ShaderLibrary::DefaultLitShaderName() { return "engine/default-lit";
 const char* ShaderLibrary::DepthOnlyShaderName() { return "engine/depth-only"; }
 const char* ShaderLibrary::LightDebugShaderName() { return "engine/light-debug"; }
 const char* ShaderLibrary::ScreenShaderName() { return "engine/screen"; }
+const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::PostProcessShaderName() { return "engine/post-process"; }
 const char* ShaderLibrary::IBLShaderName() { return "engine/ibl"; }
 
@@ -111,6 +112,11 @@ void ShaderLibrary::registerBuiltinTechniques() {
     lightDebug.passes[passKey(ShaderPassType::Debug)] = {
         "resources/shaders/light_debug.vert", "resources/shaders/light_debug.frag", "" };
     registerTechnique(lightDebug);
+
+    registerPass(ToneMapShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/display_tonemap.frag", ""});
+    registerPass(ScreenShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/screen_present.frag", ""});
 }
 
 void ShaderLibrary::registerTechnique(const ShaderTechniqueDesc& technique) {

@@ -10,12 +10,13 @@
 
 ```text
 Viewer
-  ├─ Example：GLFW 窗口与输入、FlyCameraController、木地板、HDR 与灯光、Tone Mapping
-  └─ Editor：模型选择与导入、Inspector、Gizmo、后处理和调试开关
+  ├─ Example：GLFW 窗口与输入、FlyCameraController、默认场景和窗口呈现
+  └─ Editor：模型选择与导入、Inspector、Gizmo、曝光和后处理设置
 
 Renderer
   ├─ MeshRenderer：拥有方向光阴影目标、计算光空间矩阵，调度 PBR、灯光调试和 IBL
-  ├─ PostProcessRenderer：Bloom 与屏幕后处理
+  ├─ PostProcessRenderer：Bloom 与其他 HDR 后处理
+  ├─ DisplayRenderer：曝光映射到线性显示颜色
   ├─ RenderGraph：分析资源依赖并执行当前帧 Pass
   ├─ RenderQueueBuilder：从 RenderFrameInput 构建 RenderItem，执行视锥裁剪与分类
   ├─ RenderQueue：保存 shadow / opaque / transparent 队列并完成排序
@@ -69,14 +70,17 @@ Viewer
           -> bloom upsample chain
           -> bloom composite
           -> radial / motion / cartoon / ripple
-      -> RenderGraph::execute()，返回本帧最终线性 HDR 颜色
-  -> screen quad tone mapping + gamma
+      -> Display [可选]：Tone Mapping
+      -> RenderGraph::execute()，返回线性 HDR 与可选的线性显示颜色
+  -> screen quad 执行目标格式所需的显示编码
   -> ImGui -> swap buffers
 ```
 
-帧选项包含清屏颜色、后处理枚举、时间和灯光标记开关。Renderer 以借用指针返回线性 HDR 颜色。调用方应在下一次 `render`、`resize` 或 Renderer 析构前消费。关闭后处理时返回场景颜色，启用后处理时返回最后一个成功阶段的颜色。仅在场景 Pass 实际写入颜色后返回帧。阴影或后处理失败时，使用可用的直接光照和已有颜色结果。灯光调试默认关闭。开启时使用共享场景颜色与深度的独立 framebuffer，保留附件内容、关闭深度写入，场景、调试和后处理共用同一个 Graph 资源身份。
+帧选项包含清屏颜色、HDR 后处理、时间、灯光标记和显示设置。后处理阶段在建图时登记场景、Bloom 和所选效果的候选句柄。HDR 返回值和 Tone Mapping 使用同一候选顺序，从成功写入的候选中优先选取所选效果，其次选 Bloom，最后选场景颜色。显示 Pass 仍依赖所有候选的生产 Pass，只有本帧成功写入的候选才参与采样布局转换。场景 Pass 未写入时返回空帧。灯光调试默认关闭，开启时使用共享场景颜色与深度的独立 framebuffer，保留附件内容并关闭深度写入。
 
-`renderFrame()` 同时返回 HDR 颜色和这帧实际使用的 `CameraView`。Renderer 根据有效场景目标尺寸生成投影，裁剪、场景绘制和灯光调试共同使用该视图。Viewer 将 HDR 帧铺满窗口 framebuffer，Editor 用对应的 ImGui 逻辑尺寸映射鼠标和叠加绘制。即使 resize 回退到旧宽高比，拾取、选框和 Gizmo 也会跟随实际帧投影。宿主可继续通过 `render()` 仅获取颜色。任一渲染入口都会使上一帧的颜色借用失效。
+`RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。
+
+两个 Viewer 都显式启用显示输出。窗口呈现负责显示编码，Vulkan 的 sRGB 附件自动编码，线性窗口目标使用现有 Gamma 2.2 近似。OpenGL 的 ImGui 在画面呈现之后绘制。Renderer 根据有效目标生成实际帧的 `CameraView`。即使 resize 回退到旧宽高比，Editor 的拾取、选框和 Gizmo 也会使用这份帧视图。
 
 具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。两种输入入口共用渲染队列、Pass 和帧输出。
 
@@ -294,7 +298,9 @@ OpenGL 和 Vulkan 1.3 均已接入同一个 Renderer。Example 通过 `--backend
 - P1（已完成）：引入 Bounds，移除实例 CPU 几何副本，并构建 `RenderItem`、视锥裁剪和按 pipeline/material 排序的渲染队列。
 - P2（已完成）：Shader 外置，增加 Technique/ShaderPass、宏变体与安全热重载。
 - P3（基础路径已完成）：RenderGraph 支持纹理子资源与用途、OpenGL 顺序提交和 Vulkan barrier。Bloom 和无历史的屏幕效果使用临时目标。buffer 子资源、内存别名及多队列调度仍在规划中。
-- P4：CSM、glTF skin/alpha/transmission、SSAO、TAA、自动曝光和 GPU profiler。
+- 显示处理已支持手动曝光和 Tone Mapping。
+- MSAA 为规划能力，需要 RHI 采样数协商、多采样附件和 resolve。TAA 为规划能力，需要投影抖动、运动矢量、深度与独立历史，场景交互继续使用稳定投影。
+- 其他规划包括 CSM、glTF skin/alpha/transmission、SSAO、自动曝光和 GPU profiler。
 
 ## 12. RenderTarget 迁移阶段的历史验证
 
@@ -368,7 +374,7 @@ Pass C --write--> shadow.depth --read--> scenePass
 - `RenderGraphResourceAccess` 可描述兼容的资源名/身份指针，也可直接引用 `RenderGraphResourceHandle`。
 - 同一外部 FBO/目标的多次导入会按 identity 去重，Scene 与 PostProcess 不会再因不同调用点生成虚假的独立依赖。
 - Bloom 的高光提取、down/up mip、合成输出，以及 Radial、Cartoon、Ripple 的输出均为临时资源。当前帧保留 Graph 的借用，使调用方可以消费最终 HDR 输出。
-- Motion Blur 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。有效场景尺寸变化时释放旧目标，在启用 Motion Blur 时按需成组分配。分配失败时显示 Bloom，保持效果开启即可在至少 500 毫秒后重试。分配恢复后的首帧只使用当前颜色。场景、相机或效果切换及渲染失败同样会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
+- Motion Blur 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。有效场景尺寸变化时释放旧目标，在启用 Motion Blur 时按需成组分配。分配失败时返回 Bloom 候选，保持效果开启即可在至少 500 毫秒后重试。分配恢复后的首帧只使用当前颜色。场景、相机或效果切换及渲染失败同样会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
 - `RenderTargetPool` 按尺寸、颜色/深度格式和采样器匹配资源；清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
 - 没有资源声明的旧 `addPass` 接口仍保留，保证旧调用代码可以渐进迁移。
 - `RenderGraph::Stats` 记录 Pass 数量、依赖边数量、重排数量和循环依赖数量。

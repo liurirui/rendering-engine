@@ -35,6 +35,8 @@ cmake --build build/vulkan --config Release
 
 每次启动固定选择一个后端。默认是 OpenGL，使用 `--vk-validation` 可开启 Vulkan 验证层。Vulkan Viewer 呈现共享渲染流程的输出，ImGui 编辑面板由 OpenGL Viewer 提供。
 
+两个后端共用 Tone Mapping，启动时可用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板也可以在运行时调整曝光。
+
 启用 Vulkan 的构建会注册双后端像素对照和 Vulkan Viewer 冒烟测试。运行 `ctest --test-dir build/vulkan -C Release --output-on-failure` 时，Vulkan Loader 需要能定位 SDK 的 Khronos 验证层。
 
 ## 当前能力

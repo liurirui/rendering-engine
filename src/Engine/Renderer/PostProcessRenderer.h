@@ -4,6 +4,7 @@
 #include <RHI/Shader.h>
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderFrameOptions.h>
+#include "FrameColorCandidates.h"
 #include <array>
 #include <chrono>
 #include <memory>
@@ -16,10 +17,10 @@ class PostProcessRenderer {
 public:
     PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~PostProcessRenderer();
-    void render(RenderGraph& graph, FrameBufferInfo& sceneFBO, const RenderFrameOptions& options);
+    FrameColorCandidates render(RenderGraph& graph, FrameBufferInfo& sceneFBO,
+        RenderGraphResourceHandle sceneOutput, const RenderFrameOptions& options);
     void releaseMotionTargets();
     void invalidateMotionHistory() { motionHistoryValid_ = false; }
-    const Texture2D* frameColor() const { return frameColor_; }
 
 private:
     struct EffectPass {
@@ -30,7 +31,7 @@ private:
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
     bool allocateMotionTargets(int width, int height);
     bool drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
-        const RenderFrameOptions& options, const Texture2D* previous = nullptr);
+        const RenderFrameOptions& options, const Texture2D& input, const Texture2D* previous = nullptr);
 
     RenderContext& renderContext_;
     ShaderLibrary& shaders_;
@@ -45,7 +46,7 @@ private:
     std::shared_ptr<Shader> RippleShader;
 
     // Motion Blur 的 A/B 目标是跨帧历史，必须保持持久所有权；其余后处理目标均为
-    // 当前 Graph 的 transient 资源，只在完成后以非拥有视图保留给 screen pass。
+    // 当前 Graph 的 transient 资源。
     static const int bloomLevel = 5;
     std::unique_ptr<RenderTarget> motionTargetA_;
     std::unique_ptr<RenderTarget> motionTargetB_;
@@ -54,7 +55,6 @@ private:
     GraphicsPipeline PostProcessRenderer_graphicsPipeline;
     DepthStencilState PostProcessRenderer_depthStencilState;
 
-    const Texture2D* frameColor_ = nullptr;
     bool motionHistoryValid_ = false;
     bool motionWriteA_ = true;
 

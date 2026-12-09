@@ -496,6 +496,45 @@ void main() {
         };
 
         {
+            require(!renderer.renderFrame(scene, camera, options).displayColor, "legacy frame unexpectedly allocated display output");
+            RenderFrameOptions displayOptions = options;
+            displayOptions.display.enabled = true;
+            displayOptions.clearColor = glm::vec4(3.0f, .5f, .125f, .75f);
+            const auto checkDisplay = [&](const RenderedFrame& frame) {
+                require(frame.color && frame.displayColor && frame.color != frame.displayColor &&
+                    frame.displayColor->desc().format == TextureFormat::RGBA16_Float, "display output contract changed");
+                const glm::vec3 hdr(centerPixel(frame.color));
+                const auto expected = glm::vec3(1.0f) - glm::exp(-hdr * displayOptions.display.exposure);
+                require(glm::length(centerPixel(frame.displayColor) - glm::vec4(expected, 1.0f)) < .001f,
+                    "display color did not tone map the selected HDR output");
+            };
+            context.failTexture = "display/tone-map:color0";
+            const auto noDisplay = renderer.renderFrame(scene, camera, displayOptions);
+            require(noDisplay.color && !noDisplay.displayColor &&
+                glm::length(centerPixel(noDisplay.color) - displayOptions.clearColor) < 1e-5f,
+                "failed display allocation invalidated HDR output");
+            context.failTexture.clear();
+            const auto mapped = renderer.renderFrame(scene, camera, displayOptions);
+            require(glm::length(centerPixel(mapped.color) - displayOptions.clearColor) < 1e-5f,
+                "tone mapping changed the borrowed HDR texture");
+            checkDisplay(mapped);
+            displayOptions.display.exposure = .75f;
+            displayOptions.effect = PostProcessEffect::Cartoon;
+            context.failTexture = "post.cartoon:color0";
+            const auto bloomFallback = renderer.renderFrame(scene, camera, displayOptions);
+            require(bloomFallback.color && bloomFallback.color->desc().debugName == "post/bloom:color0",
+                "failed effect allocation did not fall back to Bloom");
+            checkDisplay(bloomFallback);
+            context.failTexture.clear();
+            context.failPass = "post/bloom:color0";
+            const auto sceneFallback = renderer.renderFrame(scene, camera, displayOptions);
+            require(sceneFallback.color && glm::length(centerPixel(sceneFallback.color) - displayOptions.clearColor) < 1e-5f,
+                "failed Bloom pass did not fall back to the scene");
+            checkDisplay(sceneFallback);
+            context.failPass.clear();
+        }
+
+        {
             Scene resizeScene("resize and picking");
             resizeScene.createModel("tests/fixtures/red.gltf", assets);
             require(!resizeScene.getMeshNodes().empty(), "resize fixture failed to load");
@@ -519,16 +558,22 @@ void main() {
             };
 
             context.failTexture = "scene/hdr:color1";
+            RenderFrameOptions displayOptions = options;
+            displayOptions.display.enabled = true;
             renderer.resize(160, 96);
-            const auto preserved = renderer.renderFrame(resizeScene, camera, options);
+            const auto preserved = renderer.renderFrame(resizeScene, camera, displayOptions);
             require(preserved.color && preserved.color->width() == 64 && preserved.color->height() == 64,
                 "renderer stopped producing frames after resize failed");
+            require(preserved.displayColor && preserved.displayColor->width() == 64 && preserved.displayColor->height() == 64,
+                "display targets changed after the scene resize failed");
             verifyPick(preserved);
             context.failTexture.clear();
             renderer.resize(160, 96);
-            const auto resized = renderer.renderFrame(resizeScene, camera, options);
+            const auto resized = renderer.renderFrame(resizeScene, camera, displayOptions);
             require(resized.color && resized.color->width() == 160 && resized.color->height() == 96,
                 "renderer resize retry failed");
+            require(resized.displayColor && resized.displayColor->width() == 160 && resized.displayColor->height() == 96,
+                "display targets did not resize with the scene");
             verifyPick(resized);
         }
         renderer.resize(64, 64);

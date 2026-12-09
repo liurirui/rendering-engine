@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <glm/gtc/packing.hpp>
 
 NAMESPACE_START
 
@@ -17,6 +18,10 @@ std::size_t texelBytes(TextureFormat format) {
     case TextureFormat::RGBA16_Float: return 8;
     default: return 4;
     }
+}
+
+bool supportsColorReadback(TextureFormat format) {
+    return format == TextureFormat::RGBA16_Float || format == TextureFormat::RGBA32_Float;
 }
 
 VkImageAspectFlags imageAspects(TextureFormat format) {
@@ -247,7 +252,7 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
         if (hasUsage(desc.usage, TextureUsage::Sampled)) info.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
         if (hasUsage(desc.usage, TextureUsage::ColorAttachment)) {
             info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-            if (desc.format == TextureFormat::RGBA32_Float) info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            if (supportsColorReadback(desc.format)) info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         }
         if (hasUsage(desc.usage, TextureUsage::DepthStencilAttachment)) info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         if (upload || levelCount > 1) info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -333,15 +338,16 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
 glm::vec4 VulkanRenderContext::readColorPixel(const Texture2D& source, std::uint32_t x, std::uint32_t y) {
     auto& s = *state_;
     const auto* texture = dynamic_cast<const State::Texture*>(&source);
+    const auto format = source.desc().format;
     if (!texture || &texture->owner != &s || s.recording || !texture->ownsImage ||
-        source.desc().format != TextureFormat::RGBA32_Float ||
+        !supportsColorReadback(format) ||
         !hasUsage(source.desc().usage, TextureUsage::ColorAttachment) || x >= source.width() || y >= source.height() ||
         texture->layouts.front() == VK_IMAGE_LAYOUT_UNDEFINED) {
-        throw std::invalid_argument("Vulkan pixel readback requires a completed RGBA32F attachment and a valid pixel.");
+        throw std::invalid_argument("Vulkan pixel readback requires a completed RGBA16F or RGBA32F attachment and a valid pixel.");
     }
     waitIdle();
     glm::vec4 result(0.0f);
-    const auto bytes = 4 * sizeof(float);
+    const auto bytes = texelBytes(format);
     const auto staging = s.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, nullptr);
     try {
         s.submitUpload([&](VkCommandBuffer command) {
@@ -368,7 +374,14 @@ glm::vec4 VulkanRenderContext::readColorPixel(const Texture2D& source, std::uint
         });
         void* pixels = nullptr;
         requireVulkan(vkMapMemory(s.device, staging.memory, 0, bytes, 0, &pixels), "Map Vulkan image readback");
-        std::memcpy(&result.x, pixels, bytes);
+        if (format == TextureFormat::RGBA16_Float) {
+            glm::uint64 packed = 0;
+            std::memcpy(&packed, pixels, sizeof(packed));
+            result = glm::unpackHalf4x16(packed);
+        }
+        else {
+            std::memcpy(&result.x, pixels, bytes);
+        }
         vkUnmapMemory(s.device, staging.memory);
     }
     catch (...) {

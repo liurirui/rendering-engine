@@ -25,9 +25,9 @@ bool presentFrame(VulkanRenderContext& context, const Texture2D& color, Shader& 
     attachment.clearColor = glm::vec4(0.0f);
     screen.colorAttachments.push_back(attachment);
 
-    const auto input = graph.importTexture("renderer.hdr", color);
+    const auto input = graph.importTexture("renderer.display", color);
     const auto output = graph.importTexture("present.color", context.backbuffer());
-    graph.addPass("tone map", &screen, {{input, TextureAccess::ShaderSample}, {output, TextureAccess::ColorAttachment}},
+    graph.addPass("present color", &screen, {{input, TextureAccess::ShaderSample}, {output, TextureAccess::ColorAttachment}},
         [&](RenderContext* commands) {
         if (!commands->beginRendering(screen)) return;
         GraphicsPipeline pipeline;
@@ -38,7 +38,6 @@ bool presentFrame(VulkanRenderContext& context, const Texture2D& color, Shader& 
         commands->setDepthStencilState(depth);
         commands->bindPipeline(pipeline);
         shader.setInt("screenTexture", 0);
-        shader.setFloat("exposure", 1.35f);
         commands->bindTexture2D(0, &color);
         commands->draw(quad, 0, 6);
         commands->endRendering();
@@ -52,7 +51,7 @@ bool presentFrame(VulkanRenderContext& context, const Texture2D& color, Shader& 
 }
 } // namespace
 
-int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke) {
+int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const realtimerenderingengine::DisplayOptions& display) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -77,8 +76,6 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke) {
         if (smoke) scene.createModel("tests/fixtures/packed.gltf", assets);
 
         auto& shaders = assets.getShaderLibrary();
-        shaders.registerPass(ShaderLibrary::ScreenShaderName(), ShaderPassType::Forward,
-            {"resources/shaders/fullscreen.vert", "resources/shaders/screen_tonemap.frag", ""});
         const auto quad = createFullscreenQuad(context);
         if (!quad) throw std::runtime_error("Vulkan viewer presentation geometry failed to initialize.");
 
@@ -86,6 +83,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke) {
         Renderer renderer(context, assets);
         Camera camera(glm::vec3(0, 1.75f, 2.0f), glm::vec3(0, 1, 0), -90.0f, -26.0f);
         RenderFrameOptions options;
+        options.display = display;
         options.clearColor = glm::vec4(.45f, .55f, .60f, 1.0f);
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
             PostProcessEffect::MotionBlur, PostProcessEffect::MotionBlur, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
@@ -122,12 +120,16 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke) {
             }
             options.time = static_cast<float>(glfwGetTime());
             const auto frame = renderer.renderFrame(scene, camera, options);
-            if (!frame.color || !screenShader || !presentFrame(context, *frame.color, *screenShader, *quad)) {
+            if (!frame.displayColor || !screenShader || !presentFrame(context, *frame.displayColor, *screenShader, *quad)) {
                 throw std::runtime_error("Vulkan frame did not complete.");
             }
-            if (smoke && options.effect != PostProcessEffect::None &&
-                frame.color->desc().debugName.find("post") != 0) {
-                throw std::runtime_error("Vulkan post-process pass did not write a frame color.");
+            if (smoke) {
+                const bool hasExpectedHdr = frame.color && (options.effect == PostProcessEffect::None ||
+                    frame.color->desc().debugName.find("post") == 0);
+                if (!hasExpectedHdr || frame.displayColor->width() != backbuffer.width() ||
+                    frame.displayColor->height() != backbuffer.height()) {
+                    throw std::runtime_error("Vulkan smoke frame has invalid HDR output or display dimensions.");
+                }
             }
             ++frames;
             if (smoke && frames == 2) glfwSetWindowSize(window.get(), 640, 360);

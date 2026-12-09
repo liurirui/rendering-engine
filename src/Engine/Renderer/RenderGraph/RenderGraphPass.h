@@ -23,6 +23,14 @@ struct RenderGraphResourceAccess {
     RenderGraphAccess access = RenderGraphAccess::Read;
     TextureAccess textureAccess = TextureAccess::Undefined;
     TextureSubresourceRange range;
+    bool sampleOnlyWhenWritten = false;
+
+    // Keeps the reader dependency while allowing an unwritten fallback candidate.
+    static RenderGraphResourceAccess sampleIfWritten(RenderGraphResourceHandle handle) {
+        RenderGraphResourceAccess use(handle, TextureAccess::ShaderSample);
+        use.sampleOnlyWhenWritten = true;
+        return use;
+    }
 
     RenderGraphResourceAccess() = default;
     RenderGraphResourceAccess(const char* resourceName, RenderGraphAccess resourceAccess,

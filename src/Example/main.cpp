@@ -22,6 +22,7 @@
 
 #include <iostream>
 #include<algorithm>
+#include <cmath>
 
 #include<Engine/Base/Constants.h>
 
@@ -37,7 +38,7 @@ using namespace realtimerenderingengine;
 using std::to_string;
 
 #ifdef RENDER_ENGINE_VULKAN
-int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke);
+int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const DisplayOptions& display);
 #endif
 
 void framebuffer_size_callback(GLFWwindow* window, int width, int height);
@@ -144,18 +145,30 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 
     bool validation = false;
     bool smoke = false;
+    DisplayOptions display;
+    display.enabled = true;
     std::string backend = "opengl";
     std::istringstream arguments(lpCmdLine ? lpCmdLine : "");
     for (std::string argument; arguments >> argument;) {
         if (argument.compare(0, 10, "--backend=") == 0) backend = argument.substr(10);
         else if (argument == "--vk-validation") validation = true;
         else if (argument == "--vulkan-smoke") smoke = true;
+        else if (argument.compare(0, 11, "--exposure=") == 0) {
+            std::istringstream value(argument.substr(11));
+            float exposure = 0.0f;
+            if ((value >> exposure) && value.eof() && std::isfinite(exposure) && exposure > 0.0f) {
+                display.exposure = exposure;
+            }
+            else {
+                Logger::Warn("Expected a positive exposure in " + argument);
+            }
+        }
     }
     if (backend != "opengl") {
         int result = 1;
         if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
-            result = runVulkanViewer(rootPath, validation || smoke, smoke);
+            result = runVulkanViewer(rootPath, validation || smoke, smoke, display);
 #else
             Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
@@ -241,7 +254,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 
     //Decide which effect to use
     RenderFrameOptions frameOptions;
-    float exposure = 1.35f;
+    frameOptions.display = display;
     
     // 清屏颜色属于窗口/应用状态，不属于 EditorUI。
     frameOptions.clearColor = glm::vec4(0.45f, 0.55f, 0.60f, 1.00f);
@@ -252,8 +265,6 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     openGLRenderContext->windowsWidth = SRC_WIDTH;
     openGLRenderContext->windowsHeight = SRC_HEIGHT;
     AssetManager* assetManager = new AssetManager(*openGLRenderContext, rootPath);
-    assetManager->getShaderLibrary().registerPass(ShaderLibrary::ScreenShaderName(), ShaderPassType::Forward,
-        { "resources/shaders/fullscreen.vert", "resources/shaders/screen_tonemap.frag", "" });
     std::shared_ptr<Shader> screenShader;
     Renderer* renderer = new Renderer(*openGLRenderContext, *assetManager);
     WindowRenderState windowRenderState;
@@ -330,17 +341,16 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             screenShader = assetManager->getShaderLibrary().getPassStrict(
                 ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
         }
-        const bool displayedFrame = frame.color && screenShader && screenQuad && display_w > 0 && display_h > 0;
+        const bool displayedFrame = frame.displayColor && screenShader && screenQuad && display_w > 0 && display_h > 0;
         if (displayedFrame) {
             screenShader->use();
             screenShader->setInt("screenTexture", 0);
-            screenShader->setFloat("exposure", exposure);
-            openGLRenderContext->bindTexture2D(0, frame.color);
+            openGLRenderContext->bindTexture2D(0, frame.displayColor);
             openGLRenderContext->draw(*screenQuad, 0, 6);
         }
         editorUI.beginFrame();
         editorUI.draw(*renderer, *scene, *assetManager, displayedFrame ? &frame.view : nullptr, isCameraLooking,
-            frameOptions, exposure, textureAction);
+            frameOptions, textureAction);
         editorUI.render();
 
         glfwSwapBuffers(window);

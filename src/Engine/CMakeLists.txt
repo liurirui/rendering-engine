@@ -18,6 +18,10 @@ file(GLOB Renderer_SOURCES
         "${CURRENT_DIR}/Renderer/RenderGraph/*.inl"
         )
 
+list(APPEND Renderer_SOURCES
+    "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.cpp"
+    "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.h"
+)
 FilterFolder("${Renderer_SOURCES}")
 
 file(GLOB RHI_SOURCES

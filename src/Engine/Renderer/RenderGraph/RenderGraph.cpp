@@ -37,6 +37,7 @@ void RenderGraph::execute(RenderContext* renderContext) {
 		bool ready = true;
 		for (const auto& use : pass->resources()) {
 			if (use.textureAccess == TextureAccess::Undefined) continue;
+			if (use.sampleOnlyWhenWritten && !wasWritten(use.handle)) continue;
 			const auto* texture = isValidHandle(use.handle) ? resources_[use.handle.index].texture : nullptr;
 			std::uint32_t mips = 0, layers = 0;
 			if (!renderContext || !texture || !resolveTextureRange(*texture, use.range, mips, layers) ||
