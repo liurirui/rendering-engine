@@ -3,6 +3,7 @@
 
 #include <Base/Logger.h>
 #include <glad.h>
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -103,7 +104,31 @@ OpenGLRenderContext::Texture::Texture(const OpenGLRenderContext& owner, const Te
     : Texture2D(desc), owner_(owner) {}
 
 OpenGLRenderContext::Texture::~Texture() {
-    if (name_) glDeleteTextures(1, &name_);
+    if (!name_) return;
+    if (desc_.samples > 1) glDeleteRenderbuffers(1, &name_);
+    else glDeleteTextures(1, &name_);
+}
+
+bool OpenGLRenderContext::supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const {
+    TextureDesc desc;
+    desc.format = format;
+    desc.usage = usage;
+    desc.samples = samples;
+    const bool depth = format == TextureFormat::D24_UNorm || format == TextureFormat::D24_UNorm_S8_UInt;
+    const auto storage = formatInfo(format).storage;
+    if (!storage || !validTextureSamples(desc, false) ||
+        hasUsage(usage, TextureUsage::ColorAttachment) == depth ||
+        hasUsage(usage, TextureUsage::DepthStencilAttachment) != depth) return false;
+    if (samples == 1) return true;
+    if (!glGetInternalformativ) return false;
+    const std::string operation = "multisample format query";
+    reportPendingOpenGLErrors(operation);
+    GLint count = 0;
+    glGetInternalformativ(GL_RENDERBUFFER, storage, GL_NUM_SAMPLE_COUNTS, 1, &count);
+    std::vector<GLint> counts(count > 0 ? count : 0);
+    if (count > 0) glGetInternalformativ(GL_RENDERBUFFER, storage, GL_SAMPLES, count, counts.data());
+    return checkOpenGLErrors(operation) &&
+        std::find(counts.begin(), counts.end(), static_cast<GLint>(samples)) != counts.end();
 }
 
 bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
@@ -114,12 +139,14 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
         return false;
     };
 
+    if (!validTextureSamples(desc, upload != nullptr)) return fail("invalid multisample or resolve descriptor");
     GLint maxSize = 0;
     const bool cube = desc.kind == TextureKind::Cube;
-    glGetIntegerv(cube ? GL_MAX_CUBE_MAP_TEXTURE_SIZE : GL_MAX_TEXTURE_SIZE, &maxSize);
+    glGetIntegerv(desc.samples > 1 ? GL_MAX_RENDERBUFFER_SIZE :
+        (cube ? GL_MAX_CUBE_MAP_TEXTURE_SIZE : GL_MAX_TEXTURE_SIZE), &maxSize);
     if (!desc.width || !desc.height || maxSize <= 0 ||
         desc.width > static_cast<std::uint32_t>(maxSize) || desc.height > static_cast<std::uint32_t>(maxSize)) {
-        return fail("invalid dimensions or exceeds GL_MAX_TEXTURE_SIZE");
+        return fail("invalid dimensions or exceeds the storage limit");
     }
 
     const FormatInfo format = formatInfo(desc.format);
@@ -128,6 +155,25 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
     const bool depthAttachment = hasUsage(desc.usage, TextureUsage::DepthStencilAttachment);
     if (!format.storage || (depthFormat && colorAttachment) || (!depthFormat && depthAttachment)) {
         return fail("format does not support the requested attachment usage");
+    }
+    if (desc.samples > 1) {
+        if (!owner_.supportsAttachmentSamples(desc.format, desc.usage, desc.samples)) {
+            return fail("unsupported sample count");
+        }
+        const auto operation = "multisample storage for " + desc.debugName;
+        reportPendingOpenGLErrors(operation);
+        GLint previous = 0;
+        GLint samples = 0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &previous);
+        glGenRenderbuffers(1, &name_);
+        if (name_) {
+            glBindRenderbuffer(GL_RENDERBUFFER, name_);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, desc.samples, format.storage, desc.width, desc.height);
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &samples);
+            glBindRenderbuffer(GL_RENDERBUFFER, previous);
+        }
+        return checkOpenGLErrors(operation) && (samples == static_cast<GLint>(desc.samples) ||
+            fail("renderbuffer storage did not provide the requested sample count"));
     }
     const auto levelCount = textureMipCount(desc);
     if (levelCount > 32 ||

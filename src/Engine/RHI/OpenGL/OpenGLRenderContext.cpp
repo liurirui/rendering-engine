@@ -21,6 +21,8 @@ public:
     GLuint name = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
+    std::uint32_t samples = 1;
+    std::array<GLenum, 8> drawBuffers{};
 };
 
 GLenum attachmentTarget(const TextureDesc& desc, const TextureSubresource& view) {
@@ -28,7 +30,12 @@ GLenum attachmentTarget(const TextureDesc& desc, const TextureSubresource& view)
     if (desc.kind == TextureKind::Cube) {
         return view.layer < 6 ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + view.layer : 0;
     }
-    return view.layer == 0 ? GL_TEXTURE_2D : 0;
+    return view.layer == 0 ? (desc.samples > 1 ? GL_RENDERBUFFER : GL_TEXTURE_2D) : 0;
+}
+
+void attachImage(GLenum slot, GLenum target, GLuint image, GLuint mip) {
+    if (target == GL_RENDERBUFFER) glFramebufferRenderbuffer(GL_FRAMEBUFFER, slot, target, image);
+    else glFramebufferTexture2D(GL_FRAMEBUFFER, slot, target, image, mip);
 }
 
 bool addExtent(OpenGLFramebuffer& frame, const TextureDesc& desc, const TextureSubresource& view) {
@@ -37,8 +44,9 @@ bool addExtent(OpenGLFramebuffer& frame, const TextureDesc& desc, const TextureS
     if (!frame.width) {
         frame.width = width;
         frame.height = height;
+        frame.samples = desc.samples;
     }
-    return width == frame.width && height == frame.height;
+    return width == frame.width && height == frame.height && desc.samples == frame.samples;
 }
 
 void setEnabled(GLenum capability, bool enabled) {
@@ -59,7 +67,7 @@ bool OpenGLRenderContext::prepareFramebuffer(FrameBufferInfo& fbo) {
 
     std::unique_ptr<OpenGLFramebuffer> frame(new OpenGLFramebuffer(*this));
     std::array<GLuint, 8> colorTextures{};
-    std::array<GLenum, 8> drawBuffers{};
+    auto& drawBuffers = frame->drawBuffers;
     std::array<GLenum, 8> colorTargets{};
     const auto colorCount = fbo.colorAttachments.size();
     if (colorCount > drawBuffers.size() || (colorCount == 0 && !fbo.depthStencilAttachment.texture)) {
@@ -104,12 +112,12 @@ bool OpenGLRenderContext::prepareFramebuffer(FrameBufferInfo& fbo) {
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousRead);
     glBindFramebuffer(GL_FRAMEBUFFER, frame->name);
     for (std::size_t i = 0; i < colorCount; ++i) {
-        glFramebufferTexture2D(GL_FRAMEBUFFER, drawBuffers[i], colorTargets[i], colorTextures[i],
+        attachImage(drawBuffers[i], colorTargets[i], colorTextures[i],
             fbo.colorAttachments[i].subresource.mipLevel);
     }
     if (depthTexture) {
         const auto attachment = depth.useStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
-        glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, depthTarget, depthTexture, depth.subresource.mipLevel);
+        attachImage(attachment, depthTarget, depthTexture, depth.subresource.mipLevel);
     }
     if (colorCount) {
         glDrawBuffers(static_cast<GLsizei>(colorCount), drawBuffers.data());
@@ -134,7 +142,41 @@ bool OpenGLRenderContext::prepareFramebuffer(FrameBufferInfo& fbo) {
     return true;
 }
 
+bool OpenGLRenderContext::resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) {
+    const auto* src = dynamic_cast<const OpenGLFramebuffer*>(source.resource.get());
+    const auto* dst = dynamic_cast<const OpenGLFramebuffer*>(destination.resource.get());
+    if (!src || !dst || &src->context != this || &dst->context != this ||
+        !compatibleColorResolve(source, destination)) return false;
+
+    const std::string operation = "scene color resolve";
+    reportPendingOpenGLErrors(operation);
+    GLint previousDraw = 0, previousRead = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDraw);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousRead);
+    const bool scissor = glIsEnabled(GL_SCISSOR_TEST);
+    const bool srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_FRAMEBUFFER_SRGB);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, src->name);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst->name);
+    const auto count = destination.colorAttachments.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        glReadBuffer(src->drawBuffers[i]);
+        glDrawBuffer(dst->drawBuffers[i]);
+        glBlitFramebuffer(0, 0, src->width, src->height, 0, 0, dst->width, dst->height,
+            GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    glReadBuffer(src->drawBuffers.front());
+    glDrawBuffers(static_cast<GLsizei>(count), dst->drawBuffers.data());
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDraw);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
+    setEnabled(GL_SCISSOR_TEST, scissor);
+    setEnabled(GL_FRAMEBUFFER_SRGB, srgb);
+    return checkOpenGLErrors(operation);
+}
+
 bool OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
+    if (passStates_.empty()) reportPendingOpenGLErrors("render pass");
     if (!prepareFramebuffer(fbo)) return false;
     const auto& framebuffer = static_cast<const OpenGLFramebuffer&>(*fbo.resource);
     RenderArea area;
@@ -149,6 +191,7 @@ bool OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
     glGetIntegerv(GL_VIEWPORT, state.viewport);
     glGetIntegerv(GL_SCISSOR_BOX, state.scissor);
     state.scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
+    state.multisample = glIsEnabled(GL_MULTISAMPLE);
     state.depthTest = glIsEnabled(GL_DEPTH_TEST);
     state.cull = glIsEnabled(GL_CULL_FACE);
     state.depthBias = glIsEnabled(GL_POLYGON_OFFSET_FILL);
@@ -160,6 +203,20 @@ bool OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
     glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &state.depthBiasSlope);
     glGetFloatv(GL_POLYGON_OFFSET_UNITS, &state.depthBiasConstant);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer.name);
+    state.multisampledTarget = framebuffer.samples > 1;
+    if (state.multisampledTarget) {
+        state.sampleMask = glIsEnabled(GL_SAMPLE_MASK);
+        state.sampleCoverage = glIsEnabled(GL_SAMPLE_COVERAGE);
+        state.alphaToCoverage = glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        state.alphaToOne = glIsEnabled(GL_SAMPLE_ALPHA_TO_ONE);
+        state.sampleShading = glIsEnabled(GL_SAMPLE_SHADING);
+        glEnable(GL_MULTISAMPLE);
+        glDisable(GL_SAMPLE_MASK);
+        glDisable(GL_SAMPLE_COVERAGE);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_SAMPLE_ALPHA_TO_ONE);
+        glDisable(GL_SAMPLE_SHADING);
+    }
     glViewport(area.x, area.y, area.width, area.height);
     glEnable(GL_SCISSOR_TEST);
     glScissor(area.x, area.y, area.width, area.height);
@@ -188,6 +245,14 @@ void OpenGLRenderContext::endRendering() {
     glViewport(state.viewport[0], state.viewport[1], state.viewport[2], state.viewport[3]);
     glScissor(state.scissor[0], state.scissor[1], state.scissor[2], state.scissor[3]);
     setEnabled(GL_SCISSOR_TEST, state.scissorEnabled);
+    setEnabled(GL_MULTISAMPLE, state.multisample);
+    if (state.multisampledTarget) {
+        setEnabled(GL_SAMPLE_MASK, state.sampleMask);
+        setEnabled(GL_SAMPLE_COVERAGE, state.sampleCoverage);
+        setEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE, state.alphaToCoverage);
+        setEnabled(GL_SAMPLE_ALPHA_TO_ONE, state.alphaToOne);
+        setEnabled(GL_SAMPLE_SHADING, state.sampleShading);
+    }
     setEnabled(GL_DEPTH_TEST, state.depthTest);
     glDepthMask(state.depthWrite);
     setEnabled(GL_CULL_FACE, state.cull);

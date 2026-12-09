@@ -24,6 +24,10 @@ public:
     // Synchronous diagnostics for a rendered RGBA8, RGBA16F or RGBA32F image.
     // Values are returned in the stored encoding, outside frame recording.
     glm::vec4 readColorPixel(const Texture2D& texture, std::uint32_t x, std::uint32_t y);
+    // Optional synchronous diagnostics. Record one interval per frame and read it after submission.
+    bool beginGpuTiming();
+    void endGpuTiming();
+    bool readGpuMilliseconds(double& milliseconds) const;
 
     std::unique_ptr<Shader> createShader(const std::string& debugName) override;
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
@@ -32,6 +36,8 @@ public:
     bool generateMipmaps(const Texture2D& texture) override;
     bool checkErrors(const char* operation) override;
     bool transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange& range) override;
+    bool supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const override;
+    bool resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) override;
     bool prepareFramebuffer(FrameBufferInfo& framebuffer) override;
     bool beginRendering(FrameBufferInfo& framebuffer) override;
     void endRendering() override;

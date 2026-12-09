@@ -12,6 +12,7 @@
 #include "Renderer/RenderTarget.h"
 #include "Renderer/RenderQueueBuilder.h"
 #include "RenderFrameInput.h"
+#include "RenderFrameOptions.h"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -143,11 +144,13 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
     RenderTargetColorDesc sceneColor;
     sceneColor.format = TextureFormat::RGBA32_Float;
     sceneColor.clearColor = glm::vec4(0.1f, 0.05f, 0.15f, 1.0f);
+    sceneColor.resolveDestination = true;
     sceneTargetDesc.colors.emplace_back(sceneColor);
     // Bloom reads the material emissive mask independently of the scene color.
     RenderTargetColorDesc bloomMask;
     bloomMask.format = TextureFormat::RGBA32_Float;
     bloomMask.clearColor = glm::vec4(0.0f);
+    bloomMask.resolveDestination = true;
     sceneTargetDesc.colors.emplace_back(bloomMask);
     sceneTargetDesc.depth.enabled = true;
     sceneTargetDesc.depth.format = TextureFormat::D24_UNorm_S8_UInt;
@@ -170,21 +173,54 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
 
 }
 
-void MeshRenderer::setSceneClearColor(const glm::vec4& color) {
-    if (!sceneTarget_ || sceneTarget_->framebuffer().colorAttachments.empty()) {
-        return;
+RenderTarget& MeshRenderer::selectSceneTarget(std::uint32_t requested) {
+    if (!validAttachmentSamples(requested)) requested = 1;
+    const bool requestChanged = requested != requestedSamples_;
+    if (!requestChanged && !resolveFailed_) return multisampleTarget_ ? *multisampleTarget_ : *sceneTarget_;
+
+    requestedSamples_ = requested;
+    lightDebugFramebuffer_ = {};
+    multisampleTarget_.reset();
+    resolveFailed_ = false;
+    if (requested == 1 || !requestChanged) return *sceneTarget_;
+
+    auto desc = sceneTarget_->desc();
+    desc.debugName = "scene/msaa";
+    for (std::uint32_t samples = requested; samples > 1; samples /= 2) {
+        desc.samples = samples;
+        if (!SupportsRenderTargetSamples(renderContext_, desc)) continue;
+        auto candidate = std::make_unique<RenderTarget>(renderContext_, desc);
+        if (candidate->isValid()) {
+            multisampleTarget_ = std::move(candidate);
+            break;
+        }
     }
-    // RenderTarget 在 beginRendering 时使用 attachment.clearColor 调用 glClearBufferfv。
-    sceneTarget_->framebuffer().colorAttachments[0].clearColor = color;
+    const auto actual = sceneSamples();
+    if (actual != requested) {
+        Logger::Warn("Scene MSAA fallback. requested=" + std::to_string(requested) + ", actual=" + std::to_string(actual));
+    } else {
+        Logger::Info("Scene MSAA configured. samples=" + std::to_string(actual));
+    }
+    return multisampleTarget_ ? *multisampleTarget_ : *sceneTarget_;
+}
+
+std::uint32_t MeshRenderer::sceneSamples() const {
+    return multisampleTarget_ ? multisampleTarget_->desc().samples : 1;
+}
+
+std::size_t MeshRenderer::sceneAttachmentBytes() const {
+    const auto resolvedBytes = EstimateRenderTargetBytes(sceneTarget_->desc());
+    return resolvedBytes + (multisampleTarget_ ? EstimateRenderTargetBytes(multisampleTarget_->desc()) : 0);
 }
 
 bool MeshRenderer::resize(int width, int height) {
     if (hasValidTarget() && sceneTarget_->width() == width && sceneTarget_->height() == height) return true;
+    // Drop the debug views before any of the attachments they reference are replaced.
+    lightDebugFramebuffer_ = {};
     if (!sceneTarget_->resize(width, height)) return false;
-
-    // The debug framebuffer borrows scene attachments. Rebind it on its next use.
-    FrameBufferInfo oldDebug;
-    lightDebugFramebuffer_.swap(oldDebug);
+    multisampleTarget_.reset();
+    requestedSamples_ = 1;
+    resolveFailed_ = false;
     return true;
 }
 
@@ -291,8 +327,8 @@ void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
     }
 }
 
-RenderGraphResourceHandle MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
-    RenderGraph& rg, bool debugLightMarkers) {
+ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
+    RenderGraph& rg, const RenderFrameOptions& options) {
     // Forward PBR pass 将场景数据、材质数据和共享 GPU MeshResource 组合后提交绘制。
     updateEnvironment(input.environmentHdrPath);
     std::shared_ptr<RenderQueue> renderQueue(new RenderQueue());
@@ -315,9 +351,12 @@ RenderGraphResourceHandle MeshRenderer::render(const RenderFrameInput& input, co
     const auto* mainLight = input.directionalLight;
     glm::mat4 lightSpaceMatrix(1.0f);
     const auto shadowTarget = addShadowPass(mainLight, renderQueue, rg, lightSpaceMatrix);
-    const auto sceneTarget = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
-    const auto bloomMask = rg.importTexture("scene.bloomMask", *sceneTarget_->colorTexture(1));
-    const auto depth = rg.importTexture("scene.depth", *sceneTarget_->depthTexture());
+    auto& drawTarget = selectSceneTarget(options.sceneSamples);
+    const bool multisampled = &drawTarget != sceneTarget_.get();
+    drawTarget.framebuffer().colorAttachments.front().clearColor = options.clearColor;
+    const auto sceneTarget = rg.importTexture(multisampled ? "scene.msaa.hdr" : "scene.hdr", *drawTarget.colorTexture());
+    const auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
+    const auto depth = rg.importTexture("scene.depth", *drawTarget.depthTexture());
 
     std::vector<RenderGraphResourceAccess> sceneResources = {
         {sceneTarget, TextureAccess::ColorAttachment},
@@ -327,9 +366,9 @@ RenderGraphResourceHandle MeshRenderer::render(const RenderFrameInput& input, co
     if (shadowTarget.isValid()) sceneResources.emplace_back(shadowTarget, TextureAccess::ShaderSample);
     const auto& pointLights = input.pointLights;
     rg.addPass("scenePass", renderQueue.get(), std::move(sceneResources),
-        [this, &rg, view, renderQueue, mainLight, pointLights, lightSpaceMatrix,
+        [this, &rg, &drawTarget, view, renderQueue, mainLight, pointLights, lightSpaceMatrix,
             sceneTarget, bloomMask, shadowTarget](RenderContext* renderContext) {
-        if (!renderContext->beginRendering(sceneTarget_->framebuffer())) return;
+        if (!renderContext->beginRendering(drawTarget.framebuffer())) return;
         const auto* shadowDepth = rg.wasWritten(shadowTarget) ? shadowTarget_->depthTexture() : nullptr;
 
         depthStencilState.depthTest = true;
@@ -349,24 +388,47 @@ RenderGraphResourceHandle MeshRenderer::render(const RenderFrameInput& input, co
         }
 
         renderContext->endRendering();
-        rg.markWritten(sceneTarget);
-        rg.markWritten(bloomMask);
+        if (renderContext->checkErrors("scene pass")) {
+            rg.markWritten(sceneTarget);
+            rg.markWritten(bloomMask);
+        }
         });
-    if (debugLightMarkers && (mainLight || !input.pointLights.empty())) {
-        addLightDebugPass(input, view, rg, sceneTarget);
+    if (options.debugLightMarkers && (mainLight || !input.pointLights.empty())) {
+        addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
     }
-    return sceneTarget;
+    if (!multisampled) return {sceneTarget, {}};
+
+    const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
+    const auto resolvedBloom = rg.importTexture("scene.bloomMask", *sceneTarget_->colorTexture(1));
+    rg.addPass("sceneResolve", &drawTarget,
+        {{sceneTarget, TextureAccess::ResolveSource}, {bloomMask, TextureAccess::ResolveSource},
+            {resolvedHdr, TextureAccess::ResolveDestination}, {resolvedBloom, TextureAccess::ResolveDestination}},
+        [this, &rg, &drawTarget, sceneTarget, bloomMask, resolvedHdr, resolvedBloom](RenderContext* context) {
+            if (!rg.wasWritten(sceneTarget) || !rg.wasWritten(bloomMask)) return;
+            if (context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())) {
+                rg.markWritten(resolvedHdr);
+                rg.markWritten(resolvedBloom);
+            }
+        });
+    return {resolvedHdr, sceneTarget};
+}
+
+void MeshRenderer::handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output) {
+    if (!graph.wasWritten(output.multisampledHdr)) return;
+    // The graph still references the attachments. Release them when selecting the next frame's target.
+    resolveFailed_ = true;
+    Logger::Error("Scene MSAA resolve did not write a frame. Falling back to 1x until the request or size changes.");
 }
 
 void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const CameraView& view, RenderGraph& graph,
-    RenderGraphResourceHandle sceneResource) {
+    RenderTarget& colorTarget, RenderGraphResourceHandle sceneResource, RenderGraphResourceHandle sceneDepth) {
     if (!lightDebugShader) {
         lightDebugShader = assetManager_.getShaderLibrary().getPassStrict(
             ShaderHandle(ShaderLibrary::LightDebugShaderName()), ShaderPassType::Debug);
         if (!lightDebugShader) return;
     }
     if (lightDebugFramebuffer_.colorAttachments.empty()) {
-        auto& framebuffer = sceneTarget_->framebuffer();
+        auto& framebuffer = colorTarget.framebuffer();
         if (framebuffer.colorAttachments.empty() || !framebuffer.depthStencilAttachment.texture) {
             Logger::Warn("Light debug pass skipped: scene color or depth attachment unavailable.");
             return;
@@ -387,7 +449,6 @@ void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const Camera
         if (!lightDebugGeometry_) return;
     }
 
-    const auto sceneDepth = graph.importTexture("scene.depth", *sceneTarget_->depthTexture());
     const auto* direction = input.directionalLight;
     const auto& pointLights = input.pointLights;
     graph.addPass("lightDebugPass", &lightDebugFramebuffer_,

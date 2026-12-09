@@ -34,6 +34,11 @@ struct VulkanRenderContext::State {
     VkFence fence = VK_NULL_HANDLE;
     VkSemaphore acquired = VK_NULL_HANDLE;
     VkDescriptorPool descriptors = VK_NULL_HANDLE;
+    VkQueryPool timingQueries = VK_NULL_HANDLE;
+    std::uint32_t timestampBits = 0;
+    double timestampNanoseconds = 0.0;
+    bool timingActive = false;
+    bool timingFinished = false;
     static constexpr VkDeviceSize uniformCapacity = 16 * 1024 * 1024;
     VulkanBuffer uniforms;
     VulkanBuffer defaultVertexAttribute;
@@ -107,6 +112,7 @@ struct VulkanRenderContext::State::Attachments final : FramebufferResource {
     VkImageView depth = VK_NULL_HANDLE;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     VkFormat stencilFormat = VK_FORMAT_UNDEFINED;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
 };
 
 struct VulkanRenderContext::State::Mesh final : Geometry {

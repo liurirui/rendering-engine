@@ -20,15 +20,27 @@ size_t bytesPerPixel(TextureFormat format) {
     default: return 0;
     }
 }
+
+TextureUsage colorUsage(const RenderTargetColorDesc& color, std::uint32_t samples) {
+    if (samples > 1) return TextureUsage::ColorAttachment | TextureUsage::ResolveSource;
+    const auto usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+    return color.resolveDestination ? usage | TextureUsage::ResolveDestination : usage;
+}
+
+TextureUsage depthUsage(std::uint32_t samples) {
+    return samples > 1 ? TextureUsage::DepthStencilAttachment :
+        TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
+}
 }
 
 bool IsRenderTargetAllocationCompatible(const RenderTargetDesc& lhs, const RenderTargetDesc& rhs) {
     if (lhs.width != rhs.width || lhs.height != rhs.height || lhs.colors.size() != rhs.colors.size() ||
-        lhs.depth.enabled != rhs.depth.enabled) {
+        lhs.depth.enabled != rhs.depth.enabled || lhs.samples != rhs.samples) {
         return false;
     }
     for (size_t index = 0; index < lhs.colors.size(); ++index) {
-        if (lhs.colors[index].format != rhs.colors[index].format || lhs.colors[index].sampler != rhs.colors[index].sampler) {
+        if (lhs.colors[index].format != rhs.colors[index].format || lhs.colors[index].sampler != rhs.colors[index].sampler ||
+            colorUsage(lhs.colors[index], lhs.samples) != colorUsage(rhs.colors[index], rhs.samples)) {
             return false;
         }
     }
@@ -41,7 +53,14 @@ size_t EstimateRenderTargetBytes(const RenderTargetDesc& desc) {
     size_t bytes = 0;
     for (const RenderTargetColorDesc& color : desc.colors) bytes += pixelCount * bytesPerPixel(color.format);
     if (desc.depth.enabled) bytes += pixelCount * bytesPerPixel(desc.depth.format);
-    return bytes;
+    return bytes * desc.samples;
+}
+
+bool SupportsRenderTargetSamples(const RenderContext& context, const RenderTargetDesc& desc) {
+    for (const auto& color : desc.colors) {
+        if (!context.supportsAttachmentSamples(color.format, colorUsage(color, desc.samples), desc.samples)) return false;
+    }
+    return !desc.depth.enabled || context.supportsAttachmentSamples(desc.depth.format, depthUsage(desc.samples), desc.samples);
 }
 
 RenderTarget::RenderTarget(RenderContext& renderContext, const RenderTargetDesc& desc)
@@ -55,6 +74,7 @@ bool RenderTarget::createAttachments(int width, int height) {
     TextureDesc desc;
     desc.width = width;
     desc.height = height;
+    desc.samples = desc_.samples;
 
     std::vector<std::unique_ptr<Texture2D>> colors;
     std::unique_ptr<Texture2D> depth;
@@ -64,7 +84,7 @@ bool RenderTarget::createAttachments(int width, int height) {
         const auto& color = desc_.colors[i];
         desc.debugName = debugName + ":color" + std::to_string(i);
         desc.format = color.format;
-        desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+        desc.usage = colorUsage(color, desc.samples);
         desc.sampler = color.sampler;
         auto texture = renderContext_.createTexture2D(desc);
         if (!texture) return false;
@@ -82,7 +102,7 @@ bool RenderTarget::createAttachments(int width, int height) {
     if (desc_.depth.enabled) {
         desc.debugName = debugName + ":depth";
         desc.format = desc_.depth.format;
-        desc.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
+        desc.usage = depthUsage(desc.samples);
         desc.sampler = desc_.depth.sampler;
         depth = renderContext_.createTexture2D(desc);
         if (!depth) return false;

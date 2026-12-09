@@ -38,7 +38,7 @@ using namespace realtimerenderingengine;
 using std::to_string;
 
 #ifdef RENDER_ENGINE_VULKAN
-int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const DisplayOptions& display);
+int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions);
 #endif
 
 void framebuffer_size_callback(GLFWwindow* window, int width, int height);
@@ -145,20 +145,28 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 
     bool validation = false;
     bool smoke = false;
-    DisplayOptions display;
-    display.enabled = true;
+    RenderFrameOptions frameOptions;
+    frameOptions.display.enabled = true;
     std::string backend = "opengl";
     std::istringstream arguments(lpCmdLine ? lpCmdLine : "");
     for (std::string argument; arguments >> argument;) {
         if (argument.compare(0, 10, "--backend=") == 0) backend = argument.substr(10);
         else if (argument == "--vk-validation") validation = true;
         else if (argument == "--vulkan-smoke") smoke = true;
-        else if (argument == "--fxaa") display.antiAliasing = DisplayAntiAliasing::FXAA;
+        else if (argument == "--fxaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::FXAA;
+        else if (argument.compare(0, 7, "--msaa=") == 0) {
+            const auto value = argument.substr(7);
+            if (value == "1" || value == "2" || value == "4") {
+                frameOptions.sceneSamples = static_cast<std::uint32_t>(value.front() - '0');
+            } else {
+                Logger::Warn("Expected --msaa=1, --msaa=2 or --msaa=4. argument=" + argument);
+            }
+        }
         else if (argument.compare(0, 11, "--exposure=") == 0) {
             std::istringstream value(argument.substr(11));
             float exposure = 0.0f;
             if ((value >> exposure) && value.eof() && std::isfinite(exposure) && exposure > 0.0f) {
-                display.exposure = exposure;
+                frameOptions.display.exposure = exposure;
             }
             else {
                 Logger::Warn("Expected a positive exposure in " + argument);
@@ -169,7 +177,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         int result = 1;
         if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
-            result = runVulkanViewer(rootPath, validation || smoke, smoke, display);
+            result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions);
 #else
             Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
@@ -254,8 +262,6 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     }
 
     //Decide which effect to use
-    RenderFrameOptions frameOptions;
-    frameOptions.display = display;
     
     // 清屏颜色属于窗口/应用状态，不属于 EditorUI。
     frameOptions.clearColor = glm::vec4(0.45f, 0.55f, 0.60f, 1.00f);
@@ -351,7 +357,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         }
         editorUI.beginFrame();
         editorUI.draw(*renderer, *scene, *assetManager, displayedFrame ? &frame.view : nullptr, isCameraLooking,
-            frameOptions, textureAction);
+            frameOptions, frame.color ? frame.sceneSamples : 0, textureAction);
         editorUI.render();
 
         glfwSwapBuffers(window);

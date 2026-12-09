@@ -25,6 +25,25 @@ bool supportsColorReadback(TextureFormat format) {
         format == TextureFormat::RGBA8_UNorm || format == TextureFormat::RGBA8_SRGB;
 }
 
+// The RHI supports sample counts whose numeric values match Vulkan's flag bits.
+VkSampleCountFlagBits vulkanSamples(std::uint32_t samples) {
+    return static_cast<VkSampleCountFlagBits>(samples);
+}
+
+VkImageUsageFlags imageUsage(const TextureDesc& desc, bool hasUpload) {
+    VkImageUsageFlags usage = 0;
+    if (hasUsage(desc.usage, TextureUsage::Sampled)) usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (hasUsage(desc.usage, TextureUsage::ColorAttachment)) {
+        usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        if (desc.samples == 1 && supportsColorReadback(desc.format)) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    }
+    if (hasUsage(desc.usage, TextureUsage::DepthStencilAttachment)) usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    const bool mipmapped = textureMipCount(desc) > 1;
+    if (mipmapped || hasUsage(desc.usage, TextureUsage::ResolveSource)) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (hasUpload || mipmapped || hasUsage(desc.usage, TextureUsage::ResolveDestination)) usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    return usage;
+}
+
 VkImageAspectFlags imageAspects(TextureFormat format) {
     if (format == TextureFormat::D24_UNorm) return VK_IMAGE_ASPECT_DEPTH_BIT;
     if (format == TextureFormat::D24_UNorm_S8_UInt) return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -230,6 +249,21 @@ VkImageView VulkanRenderContext::State::Texture::view(std::uint32_t mip, std::ui
     return attachment;
 }
 
+bool VulkanRenderContext::supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const {
+    TextureDesc desc;
+    desc.format = format;
+    desc.usage = usage;
+    desc.samples = samples;
+    const bool depth = imageAspects(format) != VK_IMAGE_ASPECT_COLOR_BIT;
+    if (!validTextureSamples(desc, false) ||
+        hasUsage(usage, TextureUsage::ColorAttachment) == depth ||
+        hasUsage(usage, TextureUsage::DepthStencilAttachment) != depth) return false;
+    VkImageFormatProperties supported{};
+    return vkGetPhysicalDeviceImageFormatProperties(state_->physical, vulkanFormat(format), VK_IMAGE_TYPE_2D,
+        VK_IMAGE_TILING_OPTIMAL, imageUsage(desc, false), 0, &supported) == VK_SUCCESS &&
+        (supported.sampleCounts & vulkanSamples(samples));
+}
+
 std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc& desc, const TextureUpload2D* upload) {
     auto& s = *state_;
     std::unique_ptr<State::Texture> texture(new State::Texture(s, desc));
@@ -237,6 +271,9 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
         const auto levelCount = textureMipCount(desc);
         const bool cube = desc.kind == TextureKind::Cube;
         const auto maxExtent = (std::max)(desc.width, desc.height);
+        if (!validTextureSamples(desc, upload != nullptr)) {
+            throw std::runtime_error("Invalid Vulkan multisample or resolve descriptor.");
+        }
         if (!desc.width || !desc.height || levelCount > 32 || maxExtent >> (levelCount - 1) == 0 ||
             (cube && (desc.width != desc.height || upload))) {
             throw std::runtime_error("Invalid Vulkan texture extent, mip count or cube upload.");
@@ -249,21 +286,15 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
         info.extent = {desc.width, desc.height, 1};
         info.mipLevels = levelCount;
         info.arrayLayers = layers(desc);
-        info.samples = VK_SAMPLE_COUNT_1_BIT;
-        if (hasUsage(desc.usage, TextureUsage::Sampled)) info.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
-        if (hasUsage(desc.usage, TextureUsage::ColorAttachment)) {
-            info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-            if (supportsColorReadback(desc.format)) info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        }
-        if (hasUsage(desc.usage, TextureUsage::DepthStencilAttachment)) info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-        if (upload || levelCount > 1) info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        if (levelCount > 1) info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        info.samples = vulkanSamples(desc.samples);
+        info.usage = imageUsage(desc, upload != nullptr);
         VkImageFormatProperties supported{};
         requireVulkan(vkGetPhysicalDeviceImageFormatProperties(s.physical, info.format, info.imageType,
             info.tiling, info.usage, info.flags, &supported), "Check Vulkan texture format");
         if (desc.width > supported.maxExtent.width || desc.height > supported.maxExtent.height ||
-            levelCount > supported.maxMipLevels || info.arrayLayers > supported.maxArrayLayers) {
-            throw std::runtime_error("Vulkan texture extent exceeds the device limits.");
+            levelCount > supported.maxMipLevels || info.arrayLayers > supported.maxArrayLayers ||
+            !(supported.sampleCounts & info.samples)) {
+            throw std::runtime_error("Vulkan texture extent or sample count exceeds the device limits.");
         }
         requireVulkan(vkCreateImage(s.device, &info, nullptr, &texture->image), "Create Vulkan image");
         texture->ownsImage = true;
@@ -336,13 +367,57 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
     }
 }
 
+bool VulkanRenderContext::beginGpuTiming() {
+    auto& s = *state_;
+    if (!s.recording || s.rendering || s.timingActive || s.timingFinished) return false;
+    if (!s.timingQueries) {
+        std::uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(s.physical, &count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(s.physical, &count, families.data());
+        s.timestampBits = families[s.queueFamily].timestampValidBits;
+        if (!s.timestampBits) return false;
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(s.physical, &properties);
+        s.timestampNanoseconds = properties.limits.timestampPeriod;
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = 2;
+        requireVulkan(vkCreateQueryPool(s.device, &info, nullptr, &s.timingQueries), "Create Vulkan timestamp queries");
+    }
+    vkCmdResetQueryPool(s.frame, s.timingQueries, 0, 2);
+    vkCmdWriteTimestamp2(s.frame, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, s.timingQueries, 0);
+    s.timingActive = true;
+    return true;
+}
+
+void VulkanRenderContext::endGpuTiming() {
+    auto& s = *state_;
+    if (!s.recording || s.rendering || !s.timingActive) return;
+    vkCmdWriteTimestamp2(s.frame, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, s.timingQueries, 1);
+    s.timingActive = false;
+    s.timingFinished = true;
+}
+
+bool VulkanRenderContext::readGpuMilliseconds(double& milliseconds) const {
+    const auto& s = *state_;
+    if (s.recording || !s.timingFinished) return false;
+    std::uint64_t ticks[2]{};
+    requireVulkan(vkGetQueryPoolResults(s.device, s.timingQueries, 0, 2, sizeof(ticks), ticks, sizeof(ticks[0]),
+        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "Read Vulkan timestamp queries");
+    auto elapsed = ticks[1] - ticks[0];
+    if (s.timestampBits < 64) elapsed &= (std::uint64_t{1} << s.timestampBits) - 1;
+    milliseconds = elapsed * s.timestampNanoseconds / 1.0e6;
+    return true;
+}
+
 glm::vec4 VulkanRenderContext::readColorPixel(const Texture2D& source, std::uint32_t x, std::uint32_t y) {
     auto& s = *state_;
     const auto* texture = dynamic_cast<const State::Texture*>(&source);
     const auto format = source.desc().format;
     if (!texture || &texture->owner != &s || s.recording || !texture->ownsImage ||
         !supportsColorReadback(format) ||
-        !hasUsage(source.desc().usage, TextureUsage::ColorAttachment) ||
+        source.desc().samples != 1 || !hasUsage(source.desc().usage, TextureUsage::ColorAttachment) ||
         x >= source.width() || y >= source.height() ||
         texture->layouts.front() == VK_IMAGE_LAYOUT_UNDEFINED) {
         throw std::invalid_argument("Vulkan pixel readback requires a completed supported RGBA attachment and a valid pixel.");
@@ -459,6 +534,14 @@ bool VulkanRenderContext::transitionTexture(const Texture2D& source, TextureAcce
     case TextureAccess::ColorAttachment: next = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; break;
     case TextureAccess::DepthAttachment: next = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; break;
     case TextureAccess::Present: next = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; break;
+    case TextureAccess::ResolveSource:
+        if (!hasUsage(source.desc().usage, TextureUsage::ResolveSource)) return false;
+        next = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        break;
+    case TextureAccess::ResolveDestination:
+        if (!hasUsage(source.desc().usage, TextureUsage::ResolveDestination)) return false;
+        next = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        break;
     default: return false;
     }
     for (auto layer = range.firstLayer; layer < range.firstLayer + faces; ++layer) {
@@ -469,6 +552,30 @@ bool VulkanRenderContext::transitionTexture(const Texture2D& source, TextureAcce
         }
     }
     return true;
+}
+
+bool VulkanRenderContext::resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) {
+    auto& s = *state_;
+    const char* operation = "Vulkan color resolve";
+    if (!s.recording || s.rendering || !compatibleColorResolve(source, destination) ||
+        !checkErrors(operation)) return false;
+    for (std::size_t i = 0; i < source.colorAttachments.size(); ++i) {
+        const auto* src = dynamic_cast<const State::Texture*>(source.colorAttachments[i].texture);
+        const auto* dst = dynamic_cast<const State::Texture*>(destination.colorAttachments[i].texture);
+        if (!src || !dst || &src->owner != &s || &dst->owner != &s ||
+            src->layouts.front() != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ||
+            dst->layouts.front() != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) return false;
+    }
+    for (std::size_t i = 0; i < source.colorAttachments.size(); ++i) {
+        const auto& src = static_cast<const State::Texture&>(*source.colorAttachments[i].texture);
+        const auto& dst = static_cast<const State::Texture&>(*destination.colorAttachments[i].texture);
+        VkImageResolve region{};
+        region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.extent = {src.width(), src.height(), 1};
+        vkCmdResolveImage(s.frame, src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    }
+    return checkErrors(operation);
 }
 
 void VulkanRenderContext::bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) {
@@ -497,9 +604,13 @@ bool VulkanRenderContext::prepareFramebuffer(FrameBufferInfo& framebuffer) {
                 throw std::runtime_error("Vulkan attachment view refers to an invalid resource, mip or layer.");
             }
             const VkExtent2D extent{mipExtent(image->width(), view.mipLevel), mipExtent(image->height(), view.mipLevel)};
-            if (!attachments->extent.width) attachments->extent = extent;
-            if (attachments->extent.width != extent.width || attachments->extent.height != extent.height) {
-                throw std::runtime_error("Vulkan attachment extents do not match.");
+            if (!attachments->extent.width) {
+                attachments->extent = extent;
+                attachments->samples = vulkanSamples(image->desc().samples);
+            }
+            if (attachments->extent.width != extent.width || attachments->extent.height != extent.height ||
+                attachments->samples != vulkanSamples(image->desc().samples)) {
+                throw std::runtime_error("Vulkan attachment extents or sample counts do not match.");
             }
             return *image;
         };

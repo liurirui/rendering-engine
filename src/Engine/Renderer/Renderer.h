@@ -27,6 +27,10 @@ struct RenderedFrame {
     CameraView view;
     // Borrowed tone-mapped linear color, valid for the same interval as color.
     const Texture2D* displayColor = nullptr;
+    // Actual scene samples before resolve. The exported textures are single-sampled.
+    std::uint32_t sceneSamples = 1;
+    // Estimated storage for persistent scene color, Bloom mask and depth attachments.
+    std::size_t sceneAttachmentBytes = 0;
 };
 
 class Renderer {

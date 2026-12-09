@@ -46,9 +46,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     const auto* sceneColor = sceneTarget.colorAttachments.front().texture;
     RenderedFrame frame;
     frame.view = camera.getView(static_cast<float>(sceneColor->width()) / sceneColor->height());
-    meshRenderer_->setSceneClearColor(options.clearColor);
-    const auto sceneOutput = meshRenderer_->render(input, frame.view, frameGraph_, options.debugLightMarkers);
-    const auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneTarget, sceneOutput, options);
+    const auto sceneOutput = meshRenderer_->render(input, frame.view, frameGraph_, options);
+    const auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneTarget, sceneOutput.hdr, options);
     const auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         sceneColor->width(), sceneColor->height(), options.display);
 
@@ -60,9 +59,14 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             ", moved=" + std::to_string(lastRenderGraphStats_.reorderedPassCount));
     }
 
-    if (!frameGraph_.wasWritten(sceneOutput)) return {};
+    if (!frameGraph_.wasWritten(sceneOutput.hdr)) {
+        meshRenderer_->handleUnwrittenScene(frameGraph_, sceneOutput);
+        return {};
+    }
     frame.color = resolveFrameColor(frameGraph_, hdrOutputs);
     frame.displayColor = resolveFrameColor(frameGraph_, displayOutputs);
+    frame.sceneSamples = meshRenderer_->sceneSamples();
+    frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();
     return frame;
 }
 

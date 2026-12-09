@@ -64,6 +64,7 @@ Viewer
       -> Shadow Pass：方向光 depth-only shadow map
       -> Scene Pass：HDR 场景颜色、深度与材质 Bloom Mask
       -> Light Debug Pass [可选]：读场景深度，叠加到场景颜色
+      -> Scene Resolve [启用 MSAA 时]：输出单采样 HDR 与 Bloom Mask
       -> Post Process [可选]
           -> highlight extraction
           -> bloom downsample mip chain
@@ -82,11 +83,19 @@ Viewer
 
 两个 Viewer 都显式启用显示输出。窗口呈现负责一次 sRGB 编码，Vulkan 的 sRGB 附件使用硬件转换，普通目标由呈现 Shader 应用标准分段函数。Vulkan Viewer 单帧缺少显示结果或无法绘制呈现画面时，对已获取的交换链图像清屏并提交呈现，下一帧继续尝试。Vulkan Viewer 每次取得交换链图像时都同步其尺寸，Renderer 对已经有效的同尺寸请求直接返回，首次分配或后续 resize 失败时会继续尝试。OpenGL 的 ImGui 在画面呈现之后绘制。Renderer 根据有效目标生成实际帧的 `CameraView`，resize 回退时 Editor 仍使用实际显示帧的视图进行拾取、选框和 Gizmo 操作。
 
-Vulkan RHI 每帧记录验证错误计数基线，只用相对该基线新增的错误判断当前输出。Context 的累计诊断仍用于日志和测试。
+`RenderFrameOptions::sceneSamples` 可请求 1×、2× 或 4×，默认为 1×。Renderer 根据两张 `RGBA32_Float` 颜色附件和 `D24_UNorm_S8_UInt` 深度模板附件的实际用途，选取共同支持且可成功分配的最高档位。帧输出报告实际采样数与常驻场景附件的估算字节数。单采样目标同时用于 1× 绘制及接收 resolve 结果，供后处理和宿主消费。
+
+MSAA 开启时，Scene Pass 写入多采样 HDR、Bloom mask 和深度。Light Debug Pass 使用同一多采样颜色与深度，随后 RenderGraph 调度 HDR 和 Bloom mask 的成组 resolve，仅在两者成功后发布结果。OpenGL 使用按格式查询的 renderbuffer 与 framebuffer blit，Vulkan 使用图像采样数、兼容的图形管线和显式 resolve 访问状态。Bloom、Tone Mapping 和 FXAA 继续消费单采样纹理，阴影与显示阶段使用单采样。FXAA 可独立开关。
+
+成组颜色 resolve 接受线性颜色格式，每个单采样目标子资源在同一组中只出现一次。两套后端的能力查询和纹理创建共用这套格式与用途规则。宿主直接调用 RHI 时，先准备两个 framebuffer，在源 Pass 结束后将颜色附件分别转换为 `ResolveSource` 和 `ResolveDestination`，随后在 Pass 外执行 resolve，Vulkan 还需要处于帧录制中。Vulkan 在录制整组 resolve 前后检查本帧的新增验证错误，只有 RHI 返回成功时 Renderer 才发布目标。
+
+多采样场景已写入而 resolve 未产生最终颜色时，本帧返回空结果，下一帧以 1× 直接绘制。Renderer 在释放多采样附件前先清理上帧 RenderGraph 对它们的引用。分配或 resolve 回退后，变更请求档位或成功调整尺寸会触发重新协商。
+
+OpenGL RHI 在顶层 Pass 开始时报告并清除遗留错误。多采样 Pass 临时禁用宿主的 sample mask、sample coverage、alpha-to-coverage、alpha-to-one 和 sample shading，结束后恢复其开关，保留宿主设定的覆盖值和最小逐采样着色比例。Vulkan RHI 每帧记录验证错误计数基线，只用相对该基线新增的错误判断当前输出。Context 的累计诊断仍用于日志和测试。
 
 具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。两种输入入口共用渲染队列、Pass 和帧输出。
 
-当前 `RenderGraph` 分析写后读、读后写和写后写关系，并使用稳定拓扑排序。纹理可声明颜色附件、深度附件、采样或呈现用途，依赖按 mip 和层计算。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从帧输入构建的 `RenderItem`。
+当前 `RenderGraph` 分析写后读、读后写和写后写关系，并使用稳定拓扑排序。纹理可声明颜色附件、深度附件、采样、resolve 源或目标以及呈现用途，依赖按 mip 和层计算。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从帧输入构建的 `RenderItem`。
 
 ```text
 RenderFrameInput
@@ -291,7 +300,7 @@ OpenGL 和 Vulkan 1.3 均已接入同一个 Renderer。Example 通过 `--backend
 
 1. **几何与附件。** MeshResource 持有共享 Geometry。多个渲染 Pass 使用 RHI 的附件视图、绘制范围和深度偏移。调试绘制只写场景颜色，复用深度且保持 Bloom mask。
 2. **Vulkan 设备与坐标约定。** 当前使用 Vulkan 1.3 动态渲染和 Synchronization2。保留 CameraView 的投影、视锥与拾取约定，由 Vulkan 后端将顶点深度映射到 `[0, 1]`。中间图像保留引擎的 UV 方向，最终呈现适配窗口的 Y 方向。
-3. **RenderGraph 与资源释放。** 阴影、场景、后处理和显示 Pass 在 RenderGraph 声明纹理用途。Vulkan 按子资源计算布局和同步，Viewer 通过 RHI 将最终显示颜色交给窗口呈现。在飞帧引用的资源延后到 fence 完成后释放，交换链呈现按图像持有完成信号量。
+3. **RenderGraph 与资源释放。** 阴影、场景、resolve、后处理和显示 Pass 在 RenderGraph 声明纹理用途。Vulkan 按子资源计算布局和同步，Viewer 通过 RHI 将最终显示颜色交给窗口呈现。在飞帧引用的资源延后到 fence 完成后释放，交换链呈现按图像持有完成信号量。
 4. **后续范围。** Vulkan 编辑器界面、多在飞帧、跨队列同步、buffer 子资源与跨目标内存别名仍可独立推进。
 
 ### 已有能力与功能规划
@@ -301,7 +310,8 @@ OpenGL 和 Vulkan 1.3 均已接入同一个 Renderer。Example 通过 `--backend
 - P2（已完成）：Shader 外置，增加 Technique/ShaderPass、宏变体与安全热重载。
 - P3（基础路径已完成）：RenderGraph 支持纹理子资源与用途、OpenGL 顺序提交和 Vulkan barrier。Bloom 和无历史的屏幕效果使用临时目标。buffer 子资源、内存别名及多队列调度仍在规划中。
 - 显示处理已支持手动曝光、Tone Mapping 和可选 FXAA。
-- MSAA 为规划能力，需要 RHI 采样数协商、多采样附件和 resolve。TAA 为规划能力，需要投影抖动、运动矢量、深度与独立历史，场景交互继续使用稳定投影。
+- 场景 MSAA 已支持双后端 1×、2×、4× 档位协商以及 HDR 和 Bloom mask resolve。
+- TAA 为规划能力，需要投影抖动、运动矢量、深度与独立历史，场景交互继续使用稳定投影。
 - 其他规划包括 CSM、glTF skin/alpha/transmission、SSAO、自动曝光和 GPU profiler。
 
 ## 12. RenderTarget 迁移阶段的历史验证
@@ -377,7 +387,7 @@ Pass C --write--> shadow.depth --read--> scenePass
 - 同一外部 FBO/目标的多次导入会按 identity 去重，Scene 与 PostProcess 不会再因不同调用点生成虚假的独立依赖。
 - Bloom 的高光提取、down/up mip、合成输出，以及 Radial、Cartoon、Ripple 的输出均为临时资源。当前帧保留 Graph 的借用，使调用方可以消费最终 HDR 输出。
 - Motion Blur 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。有效场景尺寸变化时释放旧目标，在启用 Motion Blur 时按需成组分配。分配失败时返回 Bloom 候选，保持效果开启即可在至少 500 毫秒后重试。分配恢复后的首帧只使用当前颜色。场景、相机或效果切换及渲染失败同样会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
-- `RenderTargetPool` 按尺寸、颜色/深度格式和采样器匹配资源；清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
+- `RenderTargetPool` 按尺寸、颜色与深度格式、采样数、采样器以及 resolve 分配用途匹配资源。清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
 - 没有资源声明的旧 `addPass` 接口仍保留，保证旧调用代码可以渐进迁移。
 - `RenderGraph::Stats` 记录 Pass 数量、依赖边数量、重排数量和循环依赖数量。
 - 资源依赖覆盖 Shadow、Scene、可选 Light Debug、Bloom 和后续屏幕效果。

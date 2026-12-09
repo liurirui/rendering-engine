@@ -23,7 +23,9 @@ enum class TextureFormat {
 enum class TextureUsage : std::uint32_t {
     Sampled = 1u << 0,
     ColorAttachment = 1u << 1,
-    DepthStencilAttachment = 1u << 2
+    DepthStencilAttachment = 1u << 2,
+    ResolveSource = 1u << 3,
+    ResolveDestination = 1u << 4
 };
 
 inline TextureUsage operator|(TextureUsage lhs, TextureUsage rhs) {
@@ -64,6 +66,7 @@ struct TextureDesc {
     TextureUsage usage = TextureUsage::Sampled;
     SamplerInfo sampler;
     std::string debugName;
+    std::uint32_t samples = 1;
 };
 
 struct TextureUpload2D {
@@ -90,7 +93,9 @@ enum class TextureAccess {
     ColorAttachment,
     DepthAttachment,
     ShaderSample,
-    Present
+    Present,
+    ResolveSource,
+    ResolveDestination
 };
 
 inline std::uint32_t mipExtent(std::uint32_t extent, std::uint32_t level) {
@@ -104,6 +109,35 @@ inline std::uint32_t textureMipCount(const TextureDesc& desc) {
     std::uint32_t count = 1;
     while (extent >>= 1) ++count;
     return count;
+}
+
+inline bool validAttachmentSamples(std::uint32_t samples) {
+    return samples == 1 || samples == 2 || samples == 4;
+}
+
+inline bool isLinearColorFormat(TextureFormat format) {
+    switch (format) {
+    case TextureFormat::RGBA8_UNorm:
+    case TextureFormat::BGRA8_UNorm:
+    case TextureFormat::RG16_Float:
+    case TextureFormat::RGBA16_Float:
+    case TextureFormat::RGBA32_Float:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline bool validTextureSamples(const TextureDesc& desc, bool hasUpload) {
+    const bool src = hasUsage(desc.usage, TextureUsage::ResolveSource);
+    const bool dst = hasUsage(desc.usage, TextureUsage::ResolveDestination);
+    const bool color = hasUsage(desc.usage, TextureUsage::ColorAttachment);
+    if (!validAttachmentSamples(desc.samples) || ((src || dst) && !isLinearColorFormat(desc.format))) return false;
+    if (desc.samples == 1 && !dst) return !src;
+    if (desc.kind != TextureKind::TwoD || textureMipCount(desc) != 1 || hasUpload) return false;
+    if (desc.samples == 1) return color && !src;
+    return !dst && (!src || color) && !hasUsage(desc.usage, TextureUsage::Sampled) &&
+        (color || hasUsage(desc.usage, TextureUsage::DepthStencilAttachment));
 }
 
 class Texture2D {

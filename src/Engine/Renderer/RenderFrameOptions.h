@@ -2,6 +2,7 @@
 
 #include <Base/Constants.h>
 #include <glm/vec4.hpp>
+#include <cstdint>
 
 NAMESPACE_START
 
@@ -30,6 +31,8 @@ struct RenderFrameOptions {
     // Set for a camera cut or other discontinuity in the current view.
     bool resetMotionHistory = false;
     DisplayOptions display;
+    // Maximum scene sample count. One of 1, 2 or 4.
+    std::uint32_t sceneSamples = 1;
 };
 
 NAMESPACE_END

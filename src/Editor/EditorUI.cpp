@@ -382,7 +382,7 @@ bool EditorUI::drawTransformGizmo(const CameraView& view, const glm::vec2& viewp
 
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     const CameraView* displayedView, bool cameraIsLooking,
-    RenderFrameOptions& frameOptions,
+    RenderFrameOptions& frameOptions, std::uint32_t sceneSamples,
     const MaterialTextureAction& textureAction) {
     if (!initialized_) return;
 
@@ -431,9 +431,14 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::ColorEdit3("Scene Clear Color", &frameOptions.clearColor.x);
         ImGui::SliderFloat("Exposure", &frameOptions.display.exposure, 0.1f, 5.0f, "%.2f");
         int antiAliasing = frameOptions.display.antiAliasing == DisplayAntiAliasing::FXAA ? 1 : 0;
-        if (ImGui::Combo("Anti-aliasing", &antiAliasing, "None\0FXAA\0")) {
+        if (ImGui::Combo("Display anti-aliasing", &antiAliasing, "None\0FXAA\0")) {
             frameOptions.display.antiAliasing = antiAliasing == 1 ? DisplayAntiAliasing::FXAA : DisplayAntiAliasing::None;
         }
+        int requestedSamples = frameOptions.sceneSamples == 4 ? 2 : (frameOptions.sceneSamples == 2 ? 1 : 0);
+        if (ImGui::Combo("Scene MSAA", &requestedSamples, "1x\0" "2x\0" "4x\0")) {
+            frameOptions.sceneSamples = 1u << requestedSamples;
+        }
+        if (sceneSamples) ImGui::Text("Active scene samples: %ux", sceneSamples);
 
         if (ImGui::CollapsingHeader("Render Statistics")) {
             const RenderStats& stats = renderer.getRenderStats();

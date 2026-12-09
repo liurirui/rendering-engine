@@ -367,7 +367,7 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
         static_cast<std::uint32_t>(raster.cullMode), static_cast<std::uint32_t>(raster.frontFaceDir),
         bits(raster.depthBiasConstant), bits(raster.depthBiasSlope), depth.depthTest, depth.depthWrite,
         static_cast<std::uint32_t>(extent.depthFormat), static_cast<std::uint32_t>(extent.stencilFormat),
-        static_cast<std::uint32_t>(extent.colorFormats.size()), owner.presenting};
+        static_cast<std::uint32_t>(extent.colorFormats.size()), static_cast<std::uint32_t>(extent.samples), owner.presenting};
     for (auto format : extent.colorFormats) key.push_back(format);
     key.push_back(static_cast<std::uint32_t>(layout.attributes.size()));
     for (const auto& attribute : layout.attributes) {
@@ -426,7 +426,7 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
     rasterizer.depthBiasConstantFactor = raster.depthBiasConstant;
     rasterizer.depthBiasSlopeFactor = raster.depthBiasSlope;
     VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    samples.rasterizationSamples = extent.samples;
     VkPipelineDepthStencilStateCreateInfo depthState{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     depthState.depthTestEnable = depth.depthTest && extent.depth;
     depthState.depthWriteEnable = depth.depthWrite && extent.depth;

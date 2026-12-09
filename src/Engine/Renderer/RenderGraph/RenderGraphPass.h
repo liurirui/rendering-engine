@@ -40,7 +40,8 @@ struct RenderGraphResourceAccess {
         : handle(resourceHandle), access(resourceAccess) {}
     RenderGraphResourceAccess(RenderGraphResourceHandle resourceHandle, TextureAccess usage,
         const TextureSubresourceRange& subresources = {})
-        : handle(resourceHandle), access(usage == TextureAccess::ColorAttachment || usage == TextureAccess::DepthAttachment
+        : handle(resourceHandle), access(usage == TextureAccess::ColorAttachment || usage == TextureAccess::DepthAttachment ||
+            usage == TextureAccess::ResolveDestination
             ? RenderGraphAccess::Write : RenderGraphAccess::Read), textureAccess(usage), range(subresources) {}
     RenderGraphResourceAccess(RenderGraphResourceHandle resourceHandle, RenderGraphAccess resourceAccess,
         TextureAccess usage, const TextureSubresourceRange& subresources = {})

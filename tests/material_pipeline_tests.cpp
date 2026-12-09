@@ -17,6 +17,7 @@
 #include "../src/Example/ViewerScene.h"
 #include "../src/Example/FlyCameraController.h"
 #include "display_test_scene.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -35,6 +36,11 @@ public:
     int geometryUploadsBeforeFailure = -1;
     unsigned int beginCount = 0;
     unsigned int failedTextureCount = 0;
+    unsigned int resolveAttempts = 0;
+    bool failResolve = false;
+    bool failResolveTransition = false;
+    bool injectSceneError = false;
+    bool sawMultisampleShading = false;
 
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* upload = nullptr) override {
@@ -61,7 +67,24 @@ public:
             fbo.colorAttachments.front().texture->desc().debugName == failPass) {
             return false;
         }
-        return OpenGLRenderContext::beginRendering(fbo);
+        const bool started = OpenGLRenderContext::beginRendering(fbo);
+        if (started && !fbo.colorAttachments.empty()) {
+            const auto& color = fbo.colorAttachments.front().texture->desc();
+            if (injectSceneError && color.debugName == "scene/hdr:color0") glEnable(GL_TEXTURE_2D);
+            if (color.samples > 1 && glIsEnabled(GL_SAMPLE_SHADING)) sawMultisampleShading = true;
+        }
+        return started;
+    }
+
+    bool transitionTexture(const Texture2D& texture, TextureAccess access,
+        const TextureSubresourceRange& range) override {
+        return (!failResolveTransition || access != TextureAccess::ResolveSource) &&
+            OpenGLRenderContext::transitionTexture(texture, access, range);
+    }
+
+    bool resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) override {
+        ++resolveAttempts;
+        return !failResolve && OpenGLRenderContext::resolveColors(source, destination);
     }
 };
 static void require(bool value, const char* message) {
@@ -108,6 +131,143 @@ static std::vector<glm::vec4> readColor(RenderContext& context, const Texture2D*
     context.bindTexture2D(0, texture);
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
     return pixels;
+}
+
+static void verifySceneErrorBoundary(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    const RenderFrameInput input;
+    RenderFrameOptions options;
+    require(renderer.renderFrame(input, camera, options).color, "scene framebuffer warmup failed");
+    require(glGetError() == GL_NO_ERROR, "unexpected GL error before the scene boundary test");
+
+    options.clearColor = glm::vec4(.1f, .2f, .3f, 1.0f);
+    glEnable(GL_TEXTURE_2D); // A core-profile host error before a draw with a cached framebuffer.
+    const auto frame = renderer.renderFrame(input, camera, options);
+    require(frame.color && glm::length(readColor(context, frame.color).front() - options.clearColor) < .001f,
+        "a pending host GL error rejected a current scene frame");
+
+    context.injectSceneError = true;
+    const auto failed = renderer.renderFrame(input, camera, options);
+    context.injectSceneError = false;
+    require(!failed.color, "a current scene GL error was treated as a written frame");
+    require(renderer.renderFrame(input, camera, options).color, "scene did not recover from an in-pass error");
+}
+
+static void verifyMsaaRecovery(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    const auto input = display_tests::createEdgeScene(assets);
+    const int width = context.windowsWidth, height = context.windowsHeight;
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.sceneSamples = 4;
+    const auto baseline = renderer.renderFrame(input, camera, options);
+    require(baseline.color && baseline.displayColor, "MSAA did not produce a frame");
+    if (baseline.sceneSamples == 1) return;
+
+    const auto reference = readColor(context, baseline.color);
+    require(std::any_of(reference.begin(), reference.end(), [](const glm::vec4& color) { return color.r > 1.0f; }),
+        "MSAA coverage fixture did not draw geometry");
+    const bool multisampleEnabled = glIsEnabled(GL_MULTISAMPLE);
+    glDisable(GL_MULTISAMPLE);
+    glSampleMaski(0, 0);
+    glSampleCoverage(1.0f, GL_TRUE);
+    glEnable(GL_SAMPLE_MASK);
+    glEnable(GL_SAMPLE_COVERAGE);
+    glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    glEnable(GL_SAMPLE_ALPHA_TO_ONE);
+    glMinSampleShading(1.0f);
+    glEnable(GL_SAMPLE_SHADING);
+    context.sawMultisampleShading = false;
+    const auto sharedContext = renderer.renderFrame(input, camera, options);
+    require(!context.sawMultisampleShading, "MSAA pass inherited the host's sample shading");
+    require(sharedContext.sceneSamples == baseline.sceneSamples && readColor(context, sharedContext.color) == reference,
+        "MSAA scene inherited the host's sample mask or coverage");
+    GLint mask = -1;
+    GLfloat coverage = 0.0f;
+    GLfloat minSampleShading = 0.0f;
+    GLboolean inverted = GL_FALSE;
+    glGetIntegeri_v(GL_SAMPLE_MASK_VALUE, 0, &mask);
+    glGetFloatv(GL_SAMPLE_COVERAGE_VALUE, &coverage);
+    glGetFloatv(GL_MIN_SAMPLE_SHADING_VALUE, &minSampleShading);
+    glGetBooleanv(GL_SAMPLE_COVERAGE_INVERT, &inverted);
+    require(!glIsEnabled(GL_MULTISAMPLE) && glIsEnabled(GL_SAMPLE_MASK) && glIsEnabled(GL_SAMPLE_COVERAGE) &&
+        glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE) && glIsEnabled(GL_SAMPLE_ALPHA_TO_ONE) &&
+        mask == 0 && coverage == 1.0f && inverted, "MSAA pass did not restore the host's sample coverage state");
+    require(glIsEnabled(GL_SAMPLE_SHADING) && minSampleShading == 1.0f,
+        "MSAA pass did not restore the host's sample shading state");
+    glDisable(GL_SAMPLE_MASK);
+    glDisable(GL_SAMPLE_COVERAGE);
+    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    glDisable(GL_SAMPLE_ALPHA_TO_ONE);
+    glDisable(GL_SAMPLE_SHADING);
+    glSampleMaski(0, ~0u);
+    glSampleCoverage(1.0f, GL_FALSE);
+    glMinSampleShading(0.0f);
+    if (multisampleEnabled) glEnable(GL_MULTISAMPLE);
+
+    options.sceneSamples = 1;
+    require(renderer.renderFrame(input, camera, options).sceneSamples == 1, "single sample switch failed");
+    options.sceneSamples = 4;
+    context.failTexture = "scene/msaa:color1";
+    const auto previousFailures = context.failedTextureCount;
+    const auto fallback = renderer.renderFrame(input, camera, options);
+    require(fallback.color && fallback.displayColor && fallback.sceneSamples == 1 &&
+        context.failedTextureCount > previousFailures, "partial MSAA allocation did not retain the single-sample scene");
+    const auto failedAllocation = context.failedTextureCount;
+    require(renderer.renderFrame(input, camera, options).color && context.failedTextureCount == failedAllocation,
+        "MSAA allocation fallback retried immediately at the same extent");
+    context.failTexture.clear();
+
+    renderer.resize(width + 13, height + 7);
+    const auto recovered = renderer.renderFrame(input, camera, options);
+    require(recovered.color && recovered.sceneSamples == baseline.sceneSamples &&
+        recovered.color->width() == width + 13 && recovered.color->height() == height + 7,
+        "MSAA did not recover on resize");
+    context.failTexture = "scene/hdr:color1";
+    renderer.resize(width, height);
+    const auto preserved = renderer.renderFrame(input, camera, options);
+    require(preserved.color && preserved.sceneSamples == baseline.sceneSamples &&
+        preserved.color->width() == width + 13 && preserved.color->height() == height + 7,
+        "failed resize did not preserve the active scene and resolve attachments");
+    context.failTexture.clear();
+    context.failResolve = true;
+    const auto previousResolveAttempts = context.resolveAttempts;
+    const auto unwritten = renderer.renderFrame(input, camera, options);
+    require(!unwritten.color && !unwritten.displayColor, "resolve failure published a stale frame");
+    for (float clear : {.2f, .4f}) {
+        options.clearColor = glm::vec4(clear, 0.0f, 0.0f, 1.0f);
+        const auto singleSample = renderer.renderFrame(input, camera, options);
+        require(singleSample.color && singleSample.displayColor && singleSample.sceneSamples == 1 &&
+            glm::length(readColor(context, singleSample.color).front() - options.clearColor) < .001f &&
+            context.resolveAttempts == previousResolveAttempts + 1,
+            "persistent resolve failure did not keep rendering new 1x frames");
+    }
+    context.failResolve = false;
+    require(renderer.renderFrame(input, camera, options).sceneSamples == 1,
+        "MSAA retried a failed resolve without a new sample request or size");
+
+    options.sceneSamples = 1;
+    require(renderer.renderFrame(input, camera, options).displayColor, "1x frame was lost while changing the request");
+    options.sceneSamples = 4;
+    require(renderer.renderFrame(input, camera, options).sceneSamples == baseline.sceneSamples,
+        "MSAA did not recover after changing the sample request");
+
+    const auto drawsBeforeTransitionFailure = context.resolveAttempts;
+    context.failResolveTransition = true;
+    const auto skippedResolve = renderer.renderFrame(input, camera, options);
+    require(!skippedResolve.color && context.resolveAttempts == drawsBeforeTransitionFailure,
+        "a failed resolve transition still executed the resolve pass");
+    const auto afterTransitionFailure = renderer.renderFrame(input, camera, options);
+    require(afterTransitionFailure.color && afterTransitionFailure.sceneSamples == 1,
+        "a skipped resolve pass did not fall back to 1x on the next frame");
+    context.failResolveTransition = false;
+    renderer.resize(width, height);
+    require(renderer.renderFrame(input, camera, options).sceneSamples == baseline.sceneSamples,
+        "MSAA did not recover from a failed resolve after resize");
 }
 
 static void verifyInitialSceneTargetRetry(FaultInjectingContext& context) {
@@ -350,6 +510,7 @@ static void checkOpenGLFailureBoundaries(OpenGLRenderContext& context) {
     incompatible.depthStencilAttachment.useStencil = false;
     require(context.beginRendering(incompatible), "corrected framebuffer did not retry preparation");
     context.endRendering();
+    context.endRendering(); // Close the enclosing baseline pass.
     require(glGetError() == GL_NO_ERROR, "unexpected error after framebuffer retry");
 }
 
@@ -405,6 +566,7 @@ static void run() {
     context.windowsWidth = context.windowsHeight = 64;
     // Exercise deliberately invalid GL input before counting unexpected debug errors.
     checkOpenGLFailureBoundaries(context);
+    verifySceneErrorBoundary(context);
     if (glDebugMessageCallback) {
         glEnable(GL_DEBUG_OUTPUT); glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
         glDebugMessageCallback([](GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* message, const void*) {
@@ -640,6 +802,7 @@ void main() {
             context.failPass.clear();
         }
         verifyFxaa(context);
+        verifyMsaaRecovery(context);
         verifyInitialSceneTargetRetry(context);
 
         {

@@ -28,7 +28,7 @@ public:
     void beginFrame();
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
         const CameraView* displayedView, bool cameraIsLooking,
-        RenderFrameOptions& frameOptions,
+        RenderFrameOptions& frameOptions, std::uint32_t sceneSamples,
         const MaterialTextureAction& textureAction = {});
     void render();
     void shutdown();

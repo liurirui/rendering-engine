@@ -59,7 +59,7 @@ Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, 
 }
 } // namespace
 
-int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const realtimerenderingengine::DisplayOptions& display) {
+int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -90,8 +90,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         glfwGetFramebufferSize(window.get(), &context.windowsWidth, &context.windowsHeight);
         Renderer renderer(context, assets);
         Camera camera(glm::vec3(0, 1.75f, 2.0f), glm::vec3(0, 1, 0), -90.0f, -26.0f);
-        RenderFrameOptions options;
-        options.display = display;
+        RenderFrameOptions options = initialOptions;
         options.clearColor = glm::vec4(.45f, .55f, .60f, 1.0f);
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
             PostProcessEffect::MotionBlur, PostProcessEffect::MotionBlur, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
@@ -99,6 +98,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         unsigned int frames = 0;
         unsigned int targetExtents = 0;
         unsigned int clearFrames = 0;
+        std::uint32_t displayedSamples = 0;
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
@@ -126,11 +126,18 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             if (smoke) {
                 options.effect = effects[frames];
+                options.debugLightMarkers = frames == 1;
+                options.sceneSamples = frames == 0 || frames == 5 ? 1 : (frames == 6 ? 2 : 4);
                 options.display.antiAliasing = frames % 2 == 0 ? DisplayAntiAliasing::None : DisplayAntiAliasing::FXAA;
                 options.display.enabled = frames != 1;
             }
             options.time = static_cast<float>(glfwGetTime());
             const auto frame = renderer.renderFrame(scene, camera, options);
+            if (frame.color && frame.sceneSamples != displayedSamples) {
+                displayedSamples = frame.sceneSamples;
+                const auto title = "Render Engine | Vulkan | " + std::to_string(displayedSamples) + "x scene samples";
+                glfwSetWindowTitle(window.get(), title.c_str());
+            }
             const auto presentation = presentFrame(context, frame.displayColor,
                 smoke && frames == 4 ? nullptr : screenShader.get(), *quad);
             const bool cleared = presentation == Presentation::Clear;

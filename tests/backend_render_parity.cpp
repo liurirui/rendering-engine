@@ -15,6 +15,7 @@
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -154,6 +155,150 @@ FxaaSamples captureFxaa(RenderContext& context, const FrameCallback& beginFrame,
     return samples;
 }
 
+void verifyMsaa(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    auto input = display_tests::createEdgeScene(assets);
+    require(input.instances.front().meshResource != nullptr, "backend could not upload the MSAA fixture");
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.clearColor = glm::vec4(0.0f);
+    options.display.enabled = true;
+    const auto draw = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        require(frame.color && frame.displayColor && frame.color->desc().samples == 1 &&
+            frame.displayColor->desc().samples == 1, "backend did not export single-sampled frame colors");
+        endFrame();
+        return frame;
+    };
+    const auto hasFractionalCoverage = [&](const Texture2D& color, float solid) {
+        for (int x = 19; x <= 28; ++x) {
+            const auto pixel = readPixel(color, x, 32);
+            if (pixel.r > .05f && pixel.r < solid - .05f) return true;
+        }
+        return false;
+    };
+    const auto baseline = draw();
+    require(baseline.sceneSamples == 1 && baseline.sceneAttachmentBytes == extent * extent * 36 &&
+        !hasFractionalCoverage(*baseline.color, 3.0f), "invalid single-sample baseline");
+
+    std::uint32_t best = 1;
+    for (std::uint32_t requested : {2u, 4u}) {
+        if (context.supportsAttachmentSamples(TextureFormat::RGBA32_Float,
+                TextureUsage::ColorAttachment | TextureUsage::ResolveSource, requested) &&
+            context.supportsAttachmentSamples(TextureFormat::D24_UNorm_S8_UInt,
+                TextureUsage::DepthStencilAttachment, requested)) best = requested;
+        options.sceneSamples = requested;
+        const auto frame = draw();
+        require(frame.sceneSamples == best, "scene did not select the best shared attachment sample count");
+        const auto bytes = baseline.sceneAttachmentBytes * (best == 1 ? 1 : 1 + best);
+        require(frame.sceneAttachmentBytes == bytes, "multisampled attachment estimate is wrong");
+        require(std::abs(readPixel(*frame.color, 14, 24).r - 3.0f) < .001f &&
+            std::abs(readPixel(*frame.color, 2, 2).r) < .001f, "MSAA changed the sampled solid colors");
+        if (best > 1) require(hasFractionalCoverage(*frame.color, 3.0f), "MSAA did not resolve partial edge coverage");
+    }
+    if (best == 1) {
+        std::cout << "Scene MSAA coverage skipped: backend exposes only 1x for the scene formats.\n";
+        return;
+    }
+
+    const auto original = input.instances.front().materialAsset;
+    auto cutout = std::make_shared<MaterialAsset>(*original);
+    cutout->material.alphaMode = MaterialAlphaMode::Mask;
+    cutout->material.opacity = .25f;
+    input.instances.front().materialAsset = cutout;
+    auto frame = draw();
+    require(std::abs(readPixel(*frame.color, 14, 24).r) < .001f, "MSAA lost alpha mask discard");
+    cutout->material.opacity = .75f;
+    frame = draw();
+    require(std::abs(readPixel(*frame.color, 14, 24).r - 3.0f) < .001f &&
+        hasFractionalCoverage(*frame.color, 3.0f), "MSAA did not resolve the accepted alpha mask edge");
+    auto blended = std::make_shared<MaterialAsset>(*original);
+    blended->material.alphaMode = MaterialAlphaMode::Blend;
+    blended->material.opacity = .5f;
+    input.instances.front().materialAsset = blended;
+    frame = draw();
+    require(std::abs(readPixel(*frame.color, 14, 24).r - 1.5f) < .001f &&
+        hasFractionalCoverage(*frame.color, 1.5f), "MSAA changed transparent blending or lost transparent edge coverage");
+    input.instances.front().materialAsset = original;
+
+    PointLight hidden(glm::vec3(-.7f, -.35f, -.4f), glm::vec3(1.0f, 0.0f, 0.0f), 0.0f);
+    PointLight visible(glm::vec3(.32f, .32f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 0.0f);
+    input.pointLights = {&hidden, &visible};
+    options.effect = PostProcessEffect::Bloom;
+    frame = draw();
+    const auto bloomSolid = readPixel(*frame.color, 14, 24);
+    const auto bloomBackground = readPixel(*frame.color, 40, 40);
+    const auto bloomNextToMarker = readPixel(*frame.color, 44, 40);
+    const auto bloomAtOccludedMarker = readPixel(*frame.color, 15, 24);
+    require(bloomSolid.r > 3.01f, "MSAA Bloom did not consume the resolved emissive mask");
+    options.debugLightMarkers = true;
+    frame = draw();
+    const auto visibleMarker = readPixel(*frame.color, 40, 40);
+    require(glm::length(readPixel(*frame.color, 15, 24) - bloomAtOccludedMarker) < .02f &&
+        visibleMarker.g - bloomBackground.g > .5f &&
+        glm::length(readPixel(*frame.color, 44, 40) - bloomNextToMarker) < .02f,
+        "MSAA debug markers lost scene depth or changed nearby Bloom");
+    options.display.antiAliasing = DisplayAntiAliasing::FXAA;
+    frame = draw();
+    require(frame.sceneSamples == best && frame.color->desc().debugName == "post/bloom:color0" &&
+        frame.displayColor->desc().debugName == "display/fxaa:color0", "MSAA, Bloom and FXAA did not compose");
+
+    options.debugLightMarkers = false;
+    options.effect = PostProcessEffect::None;
+    renderer.resize(48, 40);
+    frame = draw();
+    require(frame.sceneSamples == best && frame.color->width() == 48 && frame.color->height() == 40,
+        "MSAA did not survive resize");
+    options.sceneSamples = 1;
+    require(draw().sceneSamples == 1, "switching back to 1x retained multisample attachments");
+}
+
+void measureAntiAliasing(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const std::function<bool()>& beginTiming, const FrameCallback& endTiming,
+    const std::function<bool(double&)>& elapsedMilliseconds) {
+    constexpr int width = 1280, height = 720;
+    constexpr int warmupFrames = 5, measuredFrames = 15;
+    context.windowsWidth = width;
+    context.windowsHeight = height;
+    AssetManager assets(context, ".");
+    const auto input = display_tests::createEdgeScene(assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    const char* names[] = {"1x", "FXAA", "2x", "4x"};
+    for (int mode = 0; mode < 4; ++mode) {
+        Renderer renderer(context, assets);
+        RenderFrameOptions options;
+        options.display.enabled = true;
+        options.display.antiAliasing = mode == 1 ? DisplayAntiAliasing::FXAA : DisplayAntiAliasing::None;
+        options.sceneSamples = mode < 2 ? 1 : static_cast<std::uint32_t>(mode == 2 ? 2 : 4);
+        std::vector<double> times;
+        RenderedFrame frame;
+        for (int i = 0; i < warmupFrames + measuredFrames; ++i) {
+            beginFrame();
+            const bool timing = i >= warmupFrames && beginTiming();
+            frame = renderer.renderFrame(input, camera, options);
+            if (timing) endTiming();
+            endFrame();
+            require(frame.color && frame.displayColor, "AA benchmark frame is missing");
+            if (timing) {
+                double elapsed = 0.0;
+                require(elapsedMilliseconds(elapsed) && std::isfinite(elapsed), "AA benchmark GPU time is unavailable");
+                times.push_back(elapsed);
+            }
+        }
+        std::sort(times.begin(), times.end());
+        std::cout << "AA GPU " << backend << " " << width << "x" << height << " requested=" << names[mode]
+                  << " actual=" << frame.sceneSamples << "x sceneBytes=" << frame.sceneAttachmentBytes
+                  << " displayPoolBytes=" << renderer.getRenderTargetPoolStats().estimatedBytes;
+        if (!times.empty()) std::cout << " medianMs=" << times[times.size() / 2];
+        else std::cout << " GPU timer unavailable";
+        std::cout << '\n';
+    }
+}
+
 void verifyPresentationEncoding(RenderContext& context,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel,
     const std::function<void(bool)>& setFramebufferSrgb) {
@@ -213,6 +358,83 @@ void verifyPresentationEncoding(RenderContext& context,
     }
 }
 
+void verifyColorResolve(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel, const FrameCallback& injectFrameError = {}) {
+    TextureDesc rejected;
+    rejected.width = rejected.height = extent;
+    rejected.format = TextureFormat::RGBA32_Float;
+    rejected.usage = TextureUsage::ColorAttachment | TextureUsage::ResolveSource;
+    require(!context.supportsAttachmentSamples(rejected.format, rejected.usage, 1) && !context.createTexture(rejected),
+        "a single-sample resolve source passed capability or allocation validation");
+    for (TextureFormat format : {TextureFormat::RGBA8_SRGB, TextureFormat::BGRA8_SRGB}) {
+        rejected.format = format;
+        rejected.samples = 1;
+        rejected.usage = TextureUsage::ColorAttachment | TextureUsage::ResolveDestination;
+        require(!context.supportsAttachmentSamples(format, rejected.usage, rejected.samples) && !context.createTexture(rejected),
+            "an sRGB resolve destination passed capability or allocation validation");
+        rejected.samples = 4;
+        rejected.usage = TextureUsage::ColorAttachment | TextureUsage::ResolveSource;
+        require(!context.supportsAttachmentSamples(format, rejected.usage, rejected.samples) && !context.createTexture(rejected),
+            "an sRGB resolve source passed capability or allocation validation");
+    }
+
+    constexpr auto format = TextureFormat::RGBA32_Float;
+    const auto sourceUsage = TextureUsage::ColorAttachment | TextureUsage::ResolveSource;
+    unsigned int samples = 4;
+    while (samples > 1 && !context.supportsAttachmentSamples(format, sourceUsage, samples)) samples /= 2;
+    if (samples == 1) {
+        std::cout << "Color resolve draw skipped: multisampled RGBA32F attachment unavailable.\n";
+        return;
+    }
+    const glm::vec4 clearColors[] = {{.25f, .5f, .75f, 1.0f}, {.75f, .25f, .5f, 1.0f}};
+    RenderTargetDesc desc;
+    desc.debugName = "test/resolve-source";
+    desc.width = desc.height = extent;
+    desc.samples = samples;
+    for (const auto& clear : clearColors) {
+        auto& color = desc.colors.emplace_back();
+        color.format = format;
+        color.clearColor = clear;
+    }
+    RenderTarget source(context, desc);
+    desc.debugName = "test/resolve-destination";
+    desc.samples = 1;
+    for (auto& color : desc.colors) color.resolveDestination = true;
+    RenderTarget destination(context, desc);
+    require(source.isValid() && destination.isValid(), "could not allocate the color resolve test targets");
+
+    FrameBufferInfo repeated;
+    repeated.colorAttachments = destination.framebuffer().colorAttachments;
+    repeated.colorAttachments[1].texture = repeated.colorAttachments[0].texture;
+    require(!compatibleColorResolve(source.framebuffer(), repeated), "two resolve outputs reference the same texture");
+    context.prepareFramebuffer(repeated);
+    const auto beginResolveFrame = [&] {
+        beginFrame();
+        require(context.beginRendering(source.framebuffer()), "could not begin the multisampled test pass");
+        context.endRendering();
+        for (std::size_t i = 0; i < desc.colors.size(); ++i) {
+            require(context.transitionTexture(*source.colorTexture(i), TextureAccess::ResolveSource, {}) &&
+                context.transitionTexture(*destination.colorTexture(i), TextureAccess::ResolveDestination, {}),
+                "could not prepare color resolve access");
+        }
+    };
+    beginResolveFrame();
+    require(!context.resolveColors(source.framebuffer(), repeated), "backend resolved into a repeated destination");
+    require(context.resolveColors(source.framebuffer(), destination.framebuffer()), "valid two-color resolve failed");
+    endFrame();
+    for (std::size_t i = 0; i < desc.colors.size(); ++i) {
+        const auto pixel = readPixel(*destination.colorTexture(i), extent / 2, extent / 2);
+        require(glm::length(pixel - clearColors[i]) < .001f, "color resolve did not preserve each attachment's contents");
+    }
+    if (injectFrameError) {
+        beginResolveFrame();
+        injectFrameError();
+        const bool resolved = context.resolveColors(source.framebuffer(), destination.framebuffer());
+        endFrame();
+        require(!resolved, "Vulkan accepted a color resolve after a current-frame validation error");
+    }
+}
+
 void submitVulkanDiagnostic(VkInstance instance, const char* message) {
     // Exercise the real debug callback without recording an invalid GPU command.
     const auto submitDiagnostic = reinterpret_cast<PFN_vkSubmitDebugUtilsMessageEXT>(
@@ -240,8 +462,8 @@ void verifyVulkanValidationRecovery(VulkanRenderContext& context, VkInstance ins
     submitVulkanDiagnostic(instance, "Expected injected diagnostic for Vulkan frame recovery");
     const auto failed = renderer.renderFrame(input, camera, options);
     endFrame();
-    require(!failed.displayColor && context.validationErrors() == 1,
-        "the Vulkan frame with an injected validation error published display colors");
+    require(!failed.color && !failed.displayColor && context.validationErrors() == 1,
+        "the Vulkan frame with an injected validation error published colors");
 
     beginFrame();
     const auto recovered = renderer.renderFrame(input, camera, options);
@@ -255,7 +477,7 @@ void verifyVulkanValidationRecovery(VulkanRenderContext& context, VkInstance ins
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     if (!glfwInit()) return 1;
     Logger::Initialize("logs/backend-parity", false);
     int result = 0;
@@ -344,8 +566,41 @@ int main() {
                     "FXAA fixture differed between OpenGL and Vulkan");
             }
         }
+        verifyMsaa(gl, noop, noop, readGL);
+        verifyMsaa(vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyColorResolve(gl, noop, noop, readGL);
+        if (argc == 2 && std::string(argv[1]) == "--measure-aa") {
+            GLint timerBits = 0;
+            glGetQueryiv(GL_TIME_ELAPSED, GL_QUERY_COUNTER_BITS, &timerBits);
+            GLuint timer = 0;
+            if (timerBits > 0) glGenQueries(1, &timer);
+            measureAntiAliasing("OpenGL", gl, noop, noop,
+                [&] {
+                    if (!timer) return false;
+                    glBeginQuery(GL_TIME_ELAPSED, timer);
+                    return true;
+                },
+                [] { glEndQuery(GL_TIME_ELAPSED); },
+                [&](double& milliseconds) {
+                    GLuint64 nanoseconds = 0;
+                    glGetQueryObjectui64v(timer, GL_QUERY_RESULT, &nanoseconds);
+                    milliseconds = nanoseconds / 1.0e6;
+                    return true;
+                });
+            glDeleteQueries(1, &timer);
+            measureAntiAliasing("Vulkan", vulkan, beginVulkan, endVulkan,
+                [&] { return vulkan.beginGpuTiming(); }, [&] { vulkan.endGpuTiming(); },
+                [&](double& milliseconds) { return vulkan.readGpuMilliseconds(milliseconds); });
+        }
         require(vulkan.validationErrors() == 0, "Vulkan validation reported errors");
         verifyVulkanValidationRecovery(vulkan, vkInstance, beginVulkan, endVulkan);
+        unsigned int expectedDiagnostics = vulkan.validationErrors();
+        verifyColorResolve(vulkan, beginVulkan, endVulkan, readVulkan, [&] {
+            submitVulkanDiagnostic(vkInstance, "Expected injected diagnostic before Vulkan color resolve");
+            ++expectedDiagnostics;
+        });
+        vulkan.waitIdle();
+        require(vulkan.validationErrors() == expectedDiagnostics, "color resolve produced unexpected validation errors");
         Logger::Info("OpenGL and Vulkan HDR and display pixels, FXAA, winding, culling and picking agree. Direct host submission passed.");
     }
     catch (const std::exception& error) {

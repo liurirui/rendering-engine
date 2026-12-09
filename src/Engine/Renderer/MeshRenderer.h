@@ -14,18 +14,27 @@ class DirectionLight;
 class Shader;
 class Texture2D;
 struct RenderFrameInput;
+struct RenderFrameOptions;
 class IBLSystem;
 class RenderTarget;
+
+struct ScenePassOutput {
+    RenderGraphResourceHandle hdr;
+    RenderGraphResourceHandle multisampledHdr;
+};
+
 class MeshRenderer {
 public:
     MeshRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~MeshRenderer();
-    RenderGraphResourceHandle render(const RenderFrameInput& input, const CameraView& view, RenderGraph& rg, bool debugLightMarkers);
+    ScenePassOutput render(const RenderFrameInput& input, const CameraView& view, RenderGraph& rg,
+        const RenderFrameOptions& options);
+    void handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output);
     bool resize(int width, int height);
-    // 设置场景 HDR 颜色附件的清屏颜色；最终画面由该附件经过 Tone Mapping 输出。
-    void setSceneClearColor(const glm::vec4& color);
     bool hasValidTarget() const;
     FrameBufferInfo& getTargetFrameBuffer();
+    std::uint32_t sceneSamples() const;
+    std::size_t sceneAttachmentBytes() const;
     const RenderStats& getRenderStats() const { return lastRenderStats_; }
 
 private:
@@ -40,12 +49,16 @@ private:
 
     // Main HDR scene target. Attachment ownership and resizing are centralized here.
     std::unique_ptr<RenderTarget> sceneTarget_;
+    std::unique_ptr<RenderTarget> multisampleTarget_;
+    std::uint32_t requestedSamples_ = 1;
+    bool resolveFailed_ = false;
+    RenderTarget& selectSceneTarget(std::uint32_t requestedSamples);
     std::unique_ptr<RenderTarget> shadowTarget_;
     FrameBufferInfo lightDebugFramebuffer_;
     std::shared_ptr<Shader> lightDebugShader;
     std::unique_ptr<Geometry> lightDebugGeometry_;
     void addLightDebugPass(const RenderFrameInput& input, const CameraView& view, RenderGraph& graph,
-        RenderGraphResourceHandle sceneResource);
+        RenderTarget& colorTarget, RenderGraphResourceHandle sceneResource, RenderGraphResourceHandle sceneDepth);
 
     void updateEnvironment(const std::string& hdrPath);
     std::string environmentPath_;

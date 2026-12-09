@@ -15,6 +15,8 @@ public:
     void bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) override;
     bool generateMipmaps(const Texture2D& texture) override;
     bool checkErrors(const char* operation) override;
+    bool supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const override;
+    bool resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) override;
 
     bool prepareFramebuffer(FrameBufferInfo& fbo) override;
     bool beginRendering(FrameBufferInfo& fbo) override;
@@ -42,6 +44,13 @@ private:
         int viewport[4]{};
         int scissor[4]{};
         bool scissorEnabled = false;
+        bool multisample = false;
+        bool multisampledTarget = false;
+        bool sampleMask = false;
+        bool sampleCoverage = false;
+        bool alphaToCoverage = false;
+        bool alphaToOne = false;
+        bool sampleShading = false;
         bool depthTest = false;
         bool depthWrite = false;
         bool cull = false;

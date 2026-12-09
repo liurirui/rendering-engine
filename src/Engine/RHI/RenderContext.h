@@ -158,6 +158,28 @@ struct FrameBufferInfo {
 
 };
 
+inline bool compatibleColorResolve(const FrameBufferInfo& source, const FrameBufferInfo& destination) {
+    if (source.colorAttachments.empty() ||
+        source.colorAttachments.size() != destination.colorAttachments.size()) return false;
+    for (std::size_t index = 0; index < source.colorAttachments.size(); ++index) {
+        const auto& src = source.colorAttachments[index];
+        const auto& dst = destination.colorAttachments[index];
+        if (!src.texture || !dst.texture || src.subresource.mipLevel || src.subresource.layer ||
+            dst.subresource.mipLevel || dst.subresource.layer) return false;
+        const auto& a = src.texture->desc();
+        const auto& b = dst.texture->desc();
+        if (!validTextureSamples(a, false) || !validTextureSamples(b, false) ||
+            a.format != b.format || a.width != b.width || a.height != b.height ||
+            !hasUsage(a.usage, TextureUsage::ResolveSource) ||
+            !hasUsage(b.usage, TextureUsage::ResolveDestination)) return false;
+        // This resolve only addresses mip zero, layer zero of each destination.
+        for (std::size_t previous = 0; previous < index; ++previous) {
+            if (destination.colorAttachments[previous].texture == dst.texture) return false;
+        }
+    }
+    return true;
+}
+
 class RenderContext
 {
 
@@ -176,6 +198,15 @@ public:
     virtual bool generateMipmaps(const Texture2D& texture) = 0;
     virtual bool checkErrors(const char* operation) = 0;
     virtual bool transitionTexture(const Texture2D&, TextureAccess, const TextureSubresourceRange&) { return true; }
+    virtual bool supportsAttachmentSamples(TextureFormat, TextureUsage, std::uint32_t samples) const {
+        return samples == 1;
+    }
+    // Resolve matching full-size linear color attachments into distinct single-sample destinations.
+    // Prepare both framebuffers first. After ending the source pass, transition each color attachment
+    // to ResolveSource or ResolveDestination as appropriate. Call outside a render pass
+    // and within an active frame on Vulkan.
+    // The caller may publish the destinations only if recording succeeds for the entire set.
+    virtual bool resolveColors(const FrameBufferInfo&, const FrameBufferInfo&) { return false; }
 
     // Prepare without clearing attachments or changing the caller's current framebuffer.
     virtual bool prepareFramebuffer(FrameBufferInfo& fbo) = 0;

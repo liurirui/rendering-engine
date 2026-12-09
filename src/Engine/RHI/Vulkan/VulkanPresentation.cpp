@@ -244,6 +244,7 @@ VulkanRenderContext::State::~State() {
         fallback.reset();
         cubeFallback.reset();
         destroySwapchain();
+        if (timingQueries) vkDestroyQueryPool(device, timingQueries, nullptr);
         if (descriptors) vkDestroyDescriptorPool(device, descriptors, nullptr);
         if (mappedUniforms) vkUnmapMemory(device, uniforms.memory);
         destroyBuffer(uniforms);
@@ -369,6 +370,8 @@ bool VulkanRenderContext::beginFrame(int width, int height) {
     s.uniformOffset = 0;
     s.frameValidationErrorBaseline = validationBaseline;
     s.recording = true;
+    s.timingActive = false;
+    s.timingFinished = false;
     return true;
 }
 
