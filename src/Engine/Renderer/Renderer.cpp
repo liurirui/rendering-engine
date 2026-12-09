@@ -5,7 +5,6 @@
 #include "RenderGraph/RenderGraph.h"
 #include <Assets/AssetManager.h>
 #include <Base/Logger.h>
-#include <Scene/Scene.h>
 
 NAMESPACE_START
 
@@ -17,11 +16,12 @@ Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
 
 Renderer::~Renderer() = default;
 
-const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFrameOptions& options) {
-    return renderFrame(scene, camera, options).color;
+RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options) {
+    return renderFrame(input, camera, options, false);
 }
 
-RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options) {
+RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
+    const RenderFrameOptions& options, bool sceneInput) {
     // 每帧由 Renderer 组织完整流程；Example 不再直接拼接 shadow、scene 和 post pass。
     // 500ms 节流检查外置 Shader 文件；成功时原子替换 program，失败保留上一版。
     assetManager_.getShaderLibrary().updateHotReload();
@@ -32,19 +32,20 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
     }
 
     const auto cameraAddress = reinterpret_cast<std::uintptr_t>(&camera);
-    if (previousSceneId_ != scene.getInstanceId() || previousCameraAddress_ != cameraAddress || options.resetMotionHistory) {
+    if (input.historyKey == 0 || previousHistoryKey_ != input.historyKey || previousSceneInput_ != sceneInput ||
+        previousCameraAddress_ != cameraAddress || options.resetMotionHistory) {
         postProcessRenderer_->invalidateMotionHistory();
     }
-    previousSceneId_ = scene.getInstanceId();
+    previousHistoryKey_ = input.historyKey;
+    previousSceneInput_ = sceneInput;
     previousCameraAddress_ = cameraAddress;
 
-    scene.updateWorldTransforms();
     auto& sceneTarget = meshRenderer_->getTargetFrameBuffer();
     const auto* sceneColor = sceneTarget.colorAttachments.front().texture;
     RenderedFrame frame;
     frame.view = camera.getView(static_cast<float>(sceneColor->width()) / sceneColor->height());
     meshRenderer_->setSceneClearColor(options.clearColor);
-    const auto sceneOutput = meshRenderer_->render(scene, frame.view, frameGraph_, options.debugLightMarkers);
+    const auto sceneOutput = meshRenderer_->render(input, frame.view, frameGraph_, options.debugLightMarkers);
     postProcessRenderer_->render(frameGraph_, sceneTarget, options);
 
     frameGraph_.execute(&renderContext_);

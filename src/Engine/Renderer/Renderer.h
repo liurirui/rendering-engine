@@ -4,6 +4,7 @@
 #include <Base/Camera.h>
 #include <Renderer/RenderGraph/RenderGraph.h>
 #include <Renderer/RenderTargetPool.h>
+#include <Renderer/RenderFrameInput.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <cstdint>
 #include <memory>
@@ -33,6 +34,7 @@ public:
     // Borrowed linear HDR color, valid until the next render, resize, or destruction.
     const Texture2D* render(Scene& scene, Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options = {});
+    RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options = {});
     void resize(int width, int height);
 
     const RenderStats& getRenderStats() const;
@@ -40,6 +42,8 @@ public:
     const RenderTargetPool::Stats& getRenderTargetPoolStats() const { return renderTargetPool_.stats(); }
 
 private:
+    RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera,
+        const RenderFrameOptions& options, bool sceneInput);
     RenderContext& renderContext_;
     AssetManager& assetManager_;
     std::unique_ptr<MeshRenderer> meshRenderer_;
@@ -48,7 +52,8 @@ private:
     RenderTargetPool renderTargetPool_;
     RenderGraph frameGraph_;
     RenderGraph::Stats lastRenderGraphStats_;
-    std::uint64_t previousSceneId_ = 0;
+    std::uint64_t previousHistoryKey_ = 0;
+    bool previousSceneInput_ = false;
     std::uintptr_t previousCameraAddress_ = 0;
 };
 

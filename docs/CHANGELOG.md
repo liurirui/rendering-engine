@@ -2,6 +2,12 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 新增独立于 Scene 的渲染提交入口
+
+- 自行管理世界的宿主可直接提交 `RenderFrameInput`，提供网格、材质、世界矩阵、局部 Bounds、灯光和可选 HDR 环境。Viewer 的 Scene 入口适配为同一输入，共用队列、渲染 Pass 和帧输出。
+- 宿主可用非零 `historyKey` 关联连续帧。切换到不同输入来源、世界或相机时清理旧历史。零键每帧重新建立历史。
+- Release 下 OpenGL CTest 通过 1/1，Vulkan 配置通过 3/3。以 `BUILD_VIEWER=OFF` 单独构建并运行 `backend_render_parity`，宿主直接提交 packed glTF 网格，验证两后端 HDR 像素、视锥裁剪和阴影候选，Vulkan 验证层未报错。
+
 ## 分离模型导入、资源准备与场景实例化
 
 - `Engine/Assets` 包含 Assimp 导入器、AssetManager、材质、共享几何和 ShaderLibrary。导入器用文件与压缩内嵌纹理请求回调访问资源，AssetManager 保存缓存并在全部网格上传后发布。Scene 从已准备的模型资产实例化节点树。

@@ -13,14 +13,14 @@ struct CameraView;
 class DirectionLight;
 class Shader;
 class Texture2D;
-class Scene;
+struct RenderFrameInput;
 class IBLSystem;
 class RenderTarget;
 class MeshRenderer {
 public:
     MeshRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~MeshRenderer();
-    RenderGraphResourceHandle render(Scene& scene, const CameraView& view, RenderGraph& rg, bool debugLightMarkers);
+    RenderGraphResourceHandle render(const RenderFrameInput& input, const CameraView& view, RenderGraph& rg, bool debugLightMarkers);
     bool resize(int width, int height);
     // 设置场景 HDR 颜色附件的清屏颜色；最终画面由该附件经过 Tone Mapping 输出。
     void setSceneClearColor(const glm::vec4& color);
@@ -44,10 +44,10 @@ private:
     FrameBufferInfo lightDebugFramebuffer_;
     std::shared_ptr<Shader> lightDebugShader;
     std::unique_ptr<Geometry> lightDebugGeometry_;
-    void addLightDebugPass(const Scene& scene, const CameraView& view, RenderGraph& graph,
+    void addLightDebugPass(const RenderFrameInput& input, const CameraView& view, RenderGraph& graph,
         RenderGraphResourceHandle sceneResource);
 
-    void updateEnvironment(const Scene& scene);
+    void updateEnvironment(const std::string& hdrPath);
     std::string environmentPath_;
     std::unique_ptr<IBLSystem> iblSystem_;
     bool environmentNeedsShaders_ = false;

@@ -2,7 +2,7 @@
 
 ## 1. 项目定位
 
-项目包含可独立链接的实时渲染引擎 Engine，以及由 Example 和 Editor 组成的模型查看器。Viewer 提供窗口、输入、默认展示场景和帧呈现，OpenGL Viewer 还提供编辑交互。宿主链接 `engine` 和所选后端目标（`engine_opengl` 或 `engine_vulkan`），自行提供场景、相机和窗口。GPU 资源、Renderer、场景资源与 AssetManager 需要先于上下文释放。OpenGL 宿主在资源创建、使用及销毁时绑定对应上下文。Vulkan 宿主在 `beginFrame()` 和 `present()` 之间提交帧。仅构建引擎可配置 `-DBUILD_VIEWER=OFF -DBUILD_TESTING=OFF`。
+项目包含可独立链接的实时渲染引擎 Engine，以及由 Example 和 Editor 组成的模型查看器。Viewer 提供窗口、输入、默认展示场景和帧呈现，OpenGL Viewer 还提供编辑交互。宿主链接 `engine` 和所选后端目标（`engine_opengl` 或 `engine_vulkan`），自行提供相机和窗口，并可使用 Scene 或直接提交渲染数据。GPU 资源、Renderer、场景资源与 AssetManager 需要先于上下文释放。OpenGL 宿主在资源创建、使用及销毁时绑定对应上下文。Vulkan 宿主在 `beginFrame()` 和 `present()` 之间提交帧。仅构建引擎可配置 `-DBUILD_VIEWER=OFF -DBUILD_TESTING=OFF`。
 
 技术栈包括 C++、OpenGL、Vulkan、GLFW/GLAD、Assimp、GLM、ImGui 和 CMake。
 
@@ -17,15 +17,15 @@ Renderer
   ├─ MeshRenderer：拥有方向光阴影目标、计算光空间矩阵，调度 PBR、灯光调试和 IBL
   ├─ PostProcessRenderer：Bloom 与屏幕后处理
   ├─ RenderGraph：分析资源依赖并执行当前帧 Pass
-  ├─ RenderQueueBuilder：从 Scene 构建 RenderItem，执行视锥裁剪与分类
+  ├─ RenderQueueBuilder：从 RenderFrameInput 构建 RenderItem，执行视锥裁剪与分类
   ├─ RenderQueue：保存 shadow / opaque / transparent 队列并完成排序
   ├─ RenderTarget：拥有 framebuffer attachment 和尺寸
   └─ MaterialSystem：把材质数据绑定到 Shader
 
-Scene
+Scene（可选）
   ├─ SceneNode 层级树、局部可见性和 Transform，节点持有 Mesh 实例
   ├─ Light、阴影配置、可选 HDR 路径与拾取
-  └─ ModelAsset 实例化与生命周期引用
+  └─ ModelAsset 实例化与 Scene 到 RenderFrameInput 的适配
 
 Assets
   ├─ ModelImporter：Assimp 模型解析与纹理请求
@@ -56,8 +56,10 @@ RHI
 Viewer
   -> 收集输入，提供 RenderFrameOptions
   -> Renderer::renderFrame(scene, camera, options)
-      -> 更新 Scene 世界矩阵，从可见节点构建 RenderQueue
-      -> 解析场景 HDR 路径，按需准备 IBL
+      -> 更新 Scene 世界矩阵，从可见节点生成 RenderFrameInput
+  -> Renderer::renderFrame(input, camera, options) 的共用渲染流程
+      -> 构建 RenderQueue
+      -> 解析输入的 HDR 路径，按需准备 IBL
       -> Shadow Pass：方向光 depth-only shadow map
       -> Scene Pass：HDR 场景颜色、深度与材质 Bloom Mask
       -> Light Debug Pass [可选]：读场景深度，叠加到场景颜色
@@ -76,10 +78,12 @@ Viewer
 
 `renderFrame()` 同时返回 HDR 颜色和这帧实际使用的 `CameraView`。Renderer 根据有效场景目标尺寸生成投影，裁剪、场景绘制和灯光调试共同使用该视图。Viewer 将 HDR 帧铺满窗口 framebuffer，Editor 用对应的 ImGui 逻辑尺寸映射鼠标和叠加绘制。即使 resize 回退到旧宽高比，拾取、选框和 Gizmo 也会跟随实际帧投影。宿主可继续通过 `render()` 仅获取颜色。任一渲染入口都会使上一帧的颜色借用失效。
 
-当前 `RenderGraph` 分析写后读、读后写和写后写关系，并使用稳定拓扑排序。纹理可声明颜色附件、深度附件、采样或呈现用途，依赖按 mip 和层计算。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从 Scene 构建的 `RenderItem`。
+具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。两种输入入口共用渲染队列、Pass 和帧输出。
+
+当前 `RenderGraph` 分析写后读、读后写和写后写关系，并使用稳定拓扑排序。纹理可声明颜色附件、深度附件、采样或呈现用途，依赖按 mip 和层计算。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从帧输入构建的 `RenderItem`。
 
 ```text
-Scene / SceneNode
+RenderFrameInput
   -> RenderQueueBuilder
       -> local Bounds × world matrix
       -> camera frustum culling
@@ -191,7 +195,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 ## 7. IBL 原理
 
-Scene 保存可选 HDR 路径，Viewer 将默认环境设置在 Scene 中。Renderer 通过 AssetManager 解析路径，相同路径复用已有烘焙结果。候选的各个阶段完成后才启用。空路径或失败时，渲染继续并显式清空 IBL 采样槽。缺失或无效的 HDR 等待路径变化。若烘焙程序首次加载失败，Shader 恢复后同一路径也可以重新烘焙。
+帧输入提供可选 HDR 路径，Viewer 将默认环境设置在 Scene 中。Renderer 通过 AssetManager 解析路径，相同路径复用已有烘焙结果。候选的各个阶段完成后才启用。空路径或失败时，渲染继续并显式清空 IBL 采样槽。缺失或无效的 HDR 等待路径变化。若烘焙程序首次加载失败，Shader 恢复后同一路径也可以重新烘焙。
 
 `IBLSystem` 从 equirectangular HDR 生成：
 

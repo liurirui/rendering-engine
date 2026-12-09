@@ -1,10 +1,9 @@
 #include "RenderQueueBuilder.h"
 
 #include "RenderQueue.h"
+#include "RenderFrameInput.h"
 #include <Base/Camera.h>
 #include <Assets/Material.h>
-#include <Scene/SceneNode.h>
-#include <Scene/Scene.h>
 #include <Assets/MeshResource.h>
 #include <cmath>
 
@@ -48,56 +47,51 @@ bool Frustum::intersects(const Bounds& bounds) const {
     return true;
 }
 
-void RenderQueueBuilder::build(const Scene& scene, const CameraView& view, RenderQueue& output) const {
+void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output) const {
     output.clear();
     const Frustum frustum(view.viewProjection());
 
-    for (SceneNode* gameObject : scene.getVisibleMeshNodes()) {
-        const glm::mat4 worldMatrix = gameObject->getTransform().worldMatrix;
-        for (Mesh* mesh : gameObject->getMeshes()) {
-            if (!mesh || !mesh->resource) {
-                continue;
-            }
+    for (const RenderInstance& instance : input.instances) {
+        if (!instance.meshResource || !instance.meshResource->isValid()) continue;
 
-            ++output.stats.submittedItems;
-            RenderItem item;
-            item.meshResource = mesh->resource;
-            item.materialAsset = mesh->materialAsset;
-            item.materialInstance = mesh->materialInstance;
-            item.worldMatrix = worldMatrix;
-            item.castShadows = mesh->castShadows;
-            item.receiveShadows = mesh->receiveShadows;
-            item.material = &mesh->resolvedMaterial();
-            item.supportsNormalMapping = mesh->hasTexCoords && mesh->hasTangents;
-            item.transparent = item.material->isTransparent();
+        ++output.stats.submittedItems;
+        RenderItem item;
+        item.meshResource = instance.meshResource;
+        item.materialAsset = instance.materialAsset;
+        item.materialInstance = instance.materialInstance;
+        item.worldMatrix = instance.worldMatrix;
+        item.castShadows = instance.castShadows;
+        item.receiveShadows = instance.receiveShadows;
+        item.material = &resolveMaterial(instance.materialAsset.get(), instance.materialInstance.get());
+        item.supportsNormalMapping = instance.supportsNormalMapping;
+        item.transparent = item.material->isTransparent();
 
-            if (mesh->localBounds.isValid()) {
-                item.worldBounds = mesh->localBounds.transformed(worldMatrix);
-                item.cameraDistance = glm::length(item.worldBounds.center() - view.position);
-            }
-            else {
-                ++output.stats.invalidBoundsItems;
-                item.cameraDistance = glm::length(glm::vec3(worldMatrix[3]) - view.position);
-            }
+        if (instance.localBounds.isValid()) {
+            item.worldBounds = instance.localBounds.transformed(instance.worldMatrix);
+            item.cameraDistance = glm::length(item.worldBounds.center() - view.position);
+        }
+        else {
+            ++output.stats.invalidBoundsItems;
+            item.cameraDistance = glm::length(glm::vec3(instance.worldMatrix[3]) - view.position);
+        }
 
-            // Shadow caster 不能简单按相机视锥裁掉：视野外物体仍可能把阴影投进画面。
-            if (item.castShadows && !item.transparent) {
-                output.shadowCasters.push_back(item);
-            }
+        // 相机视野外的物体仍可能向画面内投影。
+        if (item.castShadows && !item.transparent) {
+            output.shadowCasters.push_back(item);
+        }
 
-            if (!frustum.intersects(item.worldBounds)) {
-                ++output.stats.culledItems;
-                continue;
-            }
+        if (!frustum.intersects(item.worldBounds)) {
+            ++output.stats.culledItems;
+            continue;
+        }
 
-            ++output.stats.visibleItems;
-            output.stats.visibleTriangles += item.meshResource->indexCount() / 3;
-            if (item.transparent) {
-                output.transparentItems.push_back(item);
-            }
-            else {
-                output.opaqueItems.push_back(item);
-            }
+        ++output.stats.visibleItems;
+        output.stats.visibleTriangles += item.meshResource->indexCount() / 3;
+        if (item.transparent) {
+            output.transparentItems.push_back(item);
+        }
+        else {
+            output.opaqueItems.push_back(item);
         }
     }
 

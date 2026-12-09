@@ -1,0 +1,40 @@
+#include "Scene.h"
+#include <Renderer/Renderer.h>
+#include <utility>
+
+NAMESPACE_START
+
+const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFrameOptions& options) {
+    return renderFrame(scene, camera, options).color;
+}
+
+RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options) {
+    scene.updateWorldTransforms();
+    RenderFrameInput input;
+    input.historyKey = scene.getInstanceId();
+    input.environmentHdrPath = scene.getEnvironmentHdrPath();
+    input.directionalLight = scene.GetMainDirectionalLight();
+    for (const Light* light : scene.GetAllLights()) {
+        if (const auto* point = dynamic_cast<const PointLight*>(light)) {
+            input.pointLights.push_back(point);
+        }
+    }
+    for (const SceneNode* node : scene.getVisibleMeshNodes()) {
+        for (const Mesh* mesh : node->getMeshes()) {
+            if (!mesh || !mesh->resource) continue;
+            RenderInstance instance;
+            instance.meshResource = mesh->resource;
+            instance.materialAsset = mesh->materialAsset;
+            instance.materialInstance = mesh->materialInstance;
+            instance.worldMatrix = node->getTransform().worldMatrix;
+            instance.localBounds = mesh->localBounds;
+            instance.supportsNormalMapping = mesh->hasTexCoords && mesh->hasTangents;
+            instance.castShadows = mesh->castShadows;
+            instance.receiveShadows = mesh->receiveShadows;
+            input.instances.push_back(std::move(instance));
+        }
+    }
+    return renderFrame(input, camera, options, true);
+}
+
+NAMESPACE_END

@@ -1,5 +1,6 @@
 #include <glad.h>
 #include <Engine/Assets/AssetManager.h>
+#include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Camera.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>
@@ -49,7 +50,6 @@ std::array<Sample, 3> capture(RenderContext& context, const std::function<void()
     for (std::size_t index = 0; index < samples.size(); ++index) {
         transform.localScale.x = index == 1 ? -1.0f : 1.0f;
         transform.localPosition.x = index == 2 ? 30.0f : 0.0f;
-        transform->SetDirty();
         beginFrame();
         const auto frame = renderer.renderFrame(scene, camera, options);
         require(frame.color != nullptr, "renderer did not write a frame");
@@ -67,6 +67,45 @@ std::array<Sample, 3> capture(RenderContext& context, const std::function<void()
         }
     }
     return samples;
+}
+
+std::array<glm::vec4, 2> captureDirect(RenderContext& context, const std::function<void()>& beginFrame,
+    const std::function<glm::vec4(const Texture2D&)>& finishFrame) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    const auto model = assets.loadModelAsset("tests/fixtures/packed.gltf");
+    require(model && !model->meshes.empty(), "host could not prepare the model asset");
+    const auto& mesh = *model->meshes.front();
+    DirectionLight sun(glm::vec3(0.0f, -.4f, -1.0f), glm::vec3(1.0f), 2.0f);
+    PointLight lamp(glm::vec3(-.3f, .4f, 1.5f), glm::vec3(.4f, .8f, .6f), .5f);
+    RenderFrameInput input;
+    input.directionalLight = &sun;
+    input.pointLights.push_back(&lamp);
+    input.instances.emplace_back();
+    auto& instance = input.instances.back();
+    instance.meshResource = mesh.resource;
+    instance.materialAsset = mesh.material;
+    instance.localBounds = mesh.localBounds;
+    instance.supportsNormalMapping = mesh.hasTexCoords && mesh.hasTangents;
+
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.clearColor = glm::vec4(.03f, .07f, .11f, 1.0f);
+    std::array<glm::vec4, 2> pixels;
+    for (std::size_t index = 0; index < pixels.size(); ++index) {
+        instance.worldMatrix[3].x = index == 0 ? 0.0f : 30.0f;
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        require(frame.color != nullptr, "host submission did not produce a frame");
+        pixels[index] = finishFrame(*frame.color);
+        const auto& stats = renderer.getRenderStats();
+        require(stats.submittedItems == 1 && stats.shadowItems == 1, "host submission lost its geometry or shadow candidate");
+        require(stats.visibleItems == (index == 0 ? 1 : 0), "host transform did not control culling");
+    }
+    require(glm::length(pixels[0] - options.clearColor) > .025f, "host geometry did not cover the sampled pixel");
+    require(glm::length(pixels[1] - options.clearColor) < 1e-5f, "culled host geometry affected the frame");
+    return pixels;
 }
 } // namespace
 
@@ -96,17 +135,18 @@ int main() {
                 return glfwCreateWindowSurface(instance, vkWindow.get(), nullptr, surface);
             }, true);
         OpenGLRenderContext gl;
-        const auto openGL = capture(gl, [] {}, [&](const Texture2D& texture) {
+        const auto readGL = [&](const Texture2D& texture) {
             std::array<glm::vec4, extent * extent> pixels;
             gl.bindTexture2D(0, &texture);
             glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
             require(glGetError() == GL_NO_ERROR, "OpenGL readback failed");
             return pixels[(extent / 2) * extent + extent / 2];
-        });
-        const auto explicitApi = capture(vulkan, [&] {
+        };
+        const auto beginVulkan = [&] {
             glfwPollEvents();
             require(vulkan.beginFrame(extent, extent), "Vulkan regression could not acquire a frame");
-        }, [&](const Texture2D& texture) {
+        };
+        const auto readVulkan = [&](const Texture2D& texture) {
             FrameBufferInfo screen;
             ColorAttachment color;
             color.texture = &vulkan.backbuffer();
@@ -116,7 +156,9 @@ int main() {
             vulkan.endRendering();
             vulkan.present();
             return vulkan.readColorPixel(texture, extent / 2, extent / 2);
-        });
+        };
+        const auto openGL = capture(gl, [] {}, readGL);
+        const auto explicitApi = capture(vulkan, beginVulkan, readVulkan);
         for (std::size_t index = 0; index < openGL.size(); ++index) {
             const auto& reference = openGL[index];
             const auto& candidate = explicitApi[index];
@@ -130,8 +172,14 @@ int main() {
                 throw std::runtime_error("OpenGL and Vulkan PBR colors differed");
             }
         }
+        const auto openGLHost = captureDirect(gl, [] {}, readGL);
+        const auto vulkanHost = captureDirect(vulkan, beginVulkan, readVulkan);
+        for (std::size_t index = 0; index < openGLHost.size(); ++index) {
+            const float delta = glm::length(openGLHost[index] - vulkanHost[index]);
+            require(std::isfinite(delta) && delta < .025f, "direct submission differed between OpenGL and Vulkan");
+        }
         require(vulkan.validationErrors() == 0, "Vulkan validation reported errors");
-        Logger::Info("OpenGL and Vulkan HDR pixels, winding, culling and picking agree.");
+        Logger::Info("OpenGL and Vulkan HDR pixels, winding, culling and picking agree. Direct host submission passed.");
     }
     catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

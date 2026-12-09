@@ -71,6 +71,7 @@ public:
     ~PointLight();
 
     glm::vec3& getPosition();
+    const glm::vec3& getPosition() const { return position; }
     void setPosition(const glm::vec3& position);
 
     float getConstantAttenuation() const;

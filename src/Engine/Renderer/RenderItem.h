@@ -12,12 +12,11 @@ class MeshResource;
 struct MaterialAsset;
 struct MaterialInstance;
 
-// RenderItem 是 Scene 提交给 Renderer 的轻量快照，不拥有 GameObject，也不暴露场景树结构。
-// 当前帧绘制只需要几何、材质、世界矩阵、包围盒和少量渲染标记。
+// 队列项保存共享资源，以及从帧输入计算出的世界包围盒和排序信息。
 struct RenderItem {
-    std::shared_ptr<MeshResource> meshResource;
-    std::shared_ptr<MaterialAsset> materialAsset;
-    std::shared_ptr<MaterialInstance> materialInstance;
+    std::shared_ptr<const MeshResource> meshResource;
+    std::shared_ptr<const MaterialAsset> materialAsset;
+    std::shared_ptr<const MaterialInstance> materialInstance;
     // Points to the material held by one of the shared references above, or to the static default.
     const Material* material = nullptr;
     bool supportsNormalMapping = false;
