@@ -41,6 +41,8 @@ public:
 	const std::vector<Light*>& GetAllLights() const { return lights; }
 	const std::vector<SceneNode*>& getRootChildren() const { return root_->getChildren(); }
 	std::vector<SceneNode*> getMeshNodes() const;
+	std::vector<SceneNode*> getVisibleMeshNodes() const;
+	bool isVisibleInHierarchy(const SceneNode* node) const;
 	DirectionLight* GetMainDirectionalLight() const;
 
 private:
@@ -53,7 +55,7 @@ private:
 	std::vector<std::shared_ptr<ModelAsset>> modelAssets;
 
 	void updateWorldTransform(SceneNode* node);
-	static void collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects);
+	static void collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly);
 	std::string environmentHdrPath_;
 };
 

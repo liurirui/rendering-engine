@@ -113,7 +113,7 @@ Scene::createModel(path, assets)
 
 Viewer 创建的默认地板经同一个 `Scene::attach` 入树。Example 用 `MeshAsset` 描述几何，经 AssetManager 创建 `MeshResource` 并加载 sRGB 木纹。换图时 Editor 将成功加载的贴图应用到地板的 `MaterialInstance`。
 
-`Scene::attach` 接收脱离场景的子树。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点的局部矩阵。`Scene::detach` 把子树所有权交回调用方。渲染队列和拾取直接遍历 Scene 树上的网格，拾取前会刷新世界矩阵。
+`Scene::attach` 接收脱离场景的子树。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点的局部矩阵。`Scene::detach` 把子树所有权交回调用方。节点只保存自身的可见开关。生成绘制、阴影候选和拾取时统一遍历可见网格，隐藏父节点会跳过整棵子树。恢复父节点时仍遵守子节点自己的开关。Editor 的场景树始终列出隐藏节点。
 
 模型导入的调用方显式提供 AssetManager。`Model` 通过它解析并加载外部和压缩内嵌图片，`AssetManager` 为资产准备共享几何与贴图。实例化消费已准备的资源，场景节点持有共享引用。旧的无 AssetManager 模型与纹理构造入口已移除。导入期间新加载的贴图和新上传的网格由本次导入持有，全部必需网格成功后才发布模型和贴图缓存。重试仍可复用此前成功发布的共享贴图。
 

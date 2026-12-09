@@ -74,7 +74,7 @@ bool intersectMouseRayPlane(const CameraView& view, const glm::vec2& mousePositi
 }
 
 void appendObjectBounds(const SceneNode* object, Bounds& result) {
-    if (!object) return;
+    if (!object || !object->isVisibleSelf()) return;
     for (const Mesh* mesh : object->getMeshes()) {
         if (!mesh || !mesh->localBounds.isValid()) continue;
         const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix);
@@ -398,7 +398,9 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
 
     const glm::vec2 viewportSize(io.DisplaySize.x, io.DisplaySize.y);
     if (displayedView && viewportSize.x > 0.0f && viewportSize.y > 0.0f) {
-        const bool gizmoCapturedMouse = drawTransformGizmo(*displayedView, viewportSize);
+        const bool selectedNodeVisible = scene.isVisibleInHierarchy(selectedObject_);
+        if (!selectedNodeVisible) activeGizmoAxis_ = -1;
+        const bool gizmoCapturedMouse = selectedNodeVisible && drawTransformGizmo(*displayedView, viewportSize);
         const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoCapturedMouse &&
             mouse.x >= 0.0f && mouse.x < viewportSize.x && mouse.y >= 0.0f && mouse.y < viewportSize.y) {
@@ -519,6 +521,8 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (selectedObject_) {
             ImGui::Separator();
             ImGui::Text("Selected Node: %s", selectedObject_->GetName().c_str());
+            bool visible = selectedObject_->isVisibleSelf();
+            if (ImGui::Checkbox("Visible", &visible)) selectedObject_->setVisible(visible);
             ImGui::Text("Selected Mesh: %s", selectedMesh_ ? selectedMesh_->name.c_str() : "None");
             if (selectedMesh_ && selectedMesh_->materialAsset) {
                 ImGui::Text("Material: %s", selectedMesh_->materialAsset->name.c_str());

@@ -52,11 +52,7 @@ void RenderQueueBuilder::build(const Scene& scene, const CameraView& view, Rende
     output.clear();
     const Frustum frustum(view.viewProjection());
 
-    for (SceneNode* gameObject : scene.getMeshNodes()) {
-        if (!gameObject->isVisibleSelf()) {
-            continue;
-        }
-
+    for (SceneNode* gameObject : scene.getVisibleMeshNodes()) {
         const glm::mat4 worldMatrix = gameObject->getTransform().worldMatrix;
         for (Mesh* mesh : gameObject->getMeshes()) {
             if (!mesh || !mesh->resource) {

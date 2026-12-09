@@ -64,17 +64,32 @@ Scene::~Scene() {
 	delete root_;
 }
 
-void Scene::collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects) {
+void Scene::collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly) {
+	if (visibleOnly && !node->isVisibleSelf()) return;
 	if (!node->getMeshes().empty()) objects.push_back(node);
 	for (auto* child : node->getChildren()) {
-		collectMeshNodes(child, objects);
+		collectMeshNodes(child, objects, visibleOnly);
 	}
 }
 
 std::vector<SceneNode*> Scene::getMeshNodes() const {
 	std::vector<SceneNode*> objects;
-	collectMeshNodes(root_, objects);
+	collectMeshNodes(root_, objects, false);
 	return objects;
+}
+
+std::vector<SceneNode*> Scene::getVisibleMeshNodes() const {
+	std::vector<SceneNode*> objects;
+	collectMeshNodes(root_, objects, true);
+	return objects;
+}
+
+bool Scene::isVisibleInHierarchy(const SceneNode* node) const {
+	for (auto* ancestor = node; ancestor; ancestor = ancestor->getParent()) {
+		if (!ancestor->isVisibleSelf()) return false;
+		if (ancestor == root_) return true;
+	}
+	return false;
 }
 
 bool Scene::owns(const SceneNode* node) const {
@@ -195,8 +210,7 @@ SceneNode* Scene::pickObject(const CameraView& view, const glm::vec2& point,
     Mesh* closestMesh = nullptr;
 
     updateWorldTransforms();
-    for (SceneNode* object : getMeshNodes()) {
-        if (!object->isVisibleSelf()) continue;
+    for (SceneNode* object : getVisibleMeshNodes()) {
         for (Mesh* mesh : object->getMeshes()) {
             if (!mesh || !mesh->localBounds.isValid()) {
                 continue;

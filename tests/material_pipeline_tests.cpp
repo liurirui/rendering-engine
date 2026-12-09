@@ -612,6 +612,51 @@ void main() {
             scene.detach(next);
         }
 
+        {
+            Scene visibilityScene("hierarchy visibility");
+            std::unique_ptr<SceneNode> shown(new SceneNode("visible parent"));
+            std::unique_ptr<SceneNode> hidden(new SceneNode("hidden parent"));
+            std::unique_ptr<SceneNode> model(Model::instantiate(red));
+            auto* shownParent = shown.get();
+            auto* hiddenParent = hidden.get();
+            auto* modelRoot = model.get();
+            require(model && visibilityScene.attach(shownParent), "could not attach visible branch");
+            shown.release();
+            require(visibilityScene.attach(hiddenParent), "could not attach hidden branch");
+            hidden.release();
+            require(visibilityScene.attach(modelRoot, shownParent), "could not attach visibility fixture");
+            model.release();
+            hiddenParent->setVisible(false);
+            auto* center = modelRoot->getChildren().front();
+            auto* independentlyHidden = modelRoot->getChildren().back();
+            require(center != independentlyHidden, "visibility fixture must have two children");
+            independentlyHidden->setVisible(false);
+            RenderFrameOptions visibilityOptions;
+            visibilityOptions.clearColor = clearColor;
+            visibilityScene.AddLight(LightType::Direction, glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1), 2.0f);
+            const auto expectVisibility = [&](bool visible) {
+                const auto* frame = renderer.render(visibilityScene, camera, visibilityOptions);
+                const auto& stats = renderer.getRenderStats();
+                require(frame && stats.submittedItems == (visible ? 1u : 0u) &&
+                    stats.shadowItems == (visible ? 1u : 0u), "hierarchy visibility was not shared by render and shadow");
+                require(visibilityScene.pickObject(camera, 32, 32, 64, 64) == (visible ? center : nullptr),
+                    "picking did not respect hierarchy visibility");
+                require(visibilityScene.isVisibleInHierarchy(center) == visible &&
+                    !visibilityScene.isVisibleInHierarchy(independentlyHidden), "hierarchy overwrote a node's own visibility");
+                if (!visible) require(glm::length(centerPixel(frame) - clearColor) < 1e-4f,
+                    "hidden subtree changed the frame color");
+            };
+            expectVisibility(true);
+            shownParent->setVisible(false);
+            expectVisibility(false);
+            shownParent->setVisible(true);
+            expectVisibility(true);
+            require(visibilityScene.reparent(modelRoot, hiddenParent), "could not reparent into a hidden branch");
+            expectVisibility(false);
+            require(visibilityScene.reparent(modelRoot, shownParent), "could not reparent into a visible branch");
+            expectVisibility(true);
+        }
+
         RecoveryShaderSource debugSource("debug");
         const ShaderHandle debugHandle(ShaderLibrary::LightDebugShaderName());
         shaders.registerPass(debugHandle.name, ShaderPassType::Debug,
