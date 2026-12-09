@@ -12,6 +12,7 @@
 NAMESPACE_START
 
 class Shader;
+class RenderContext;
 
 struct ShaderHandle {
     std::string name;
@@ -51,6 +52,7 @@ struct ShaderLibraryStats {
 
 class ShaderLibrary {
 public:
+    explicit ShaderLibrary(RenderContext& context) : renderContext_(context) {}
     static const char* DefaultLitShaderName();
     static const char* DepthOnlyShaderName();
     static const char* LightDebugShaderName();
@@ -102,6 +104,7 @@ private:
     static std::string buildProgramKey(const std::string& techniqueName, ShaderPassType pass,
         std::vector<std::string> defines);
 
+    RenderContext& renderContext_;
     std::string rootPath_;
     bool builtinsRegistered_ = false;
     std::unordered_map<std::string, ShaderTechniqueDesc> techniques_;

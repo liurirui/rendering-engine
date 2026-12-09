@@ -1,10 +1,11 @@
 #pragma once
 
 #include <Base/Constants.h>
-#include <Base/Shader.h>
+#include <RHI/Shader.h>
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <array>
+#include <chrono>
 #include <memory>
 class RenderGraph;
 NAMESPACE_START
@@ -16,7 +17,7 @@ public:
     PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~PostProcessRenderer();
     void render(RenderGraph& graph, FrameBufferInfo& sceneFBO, const RenderFrameOptions& options);
-    void resize(int width, int height);
+    void releaseMotionTargets();
     void invalidateMotionHistory() { motionHistoryValid_ = false; }
     const Texture2D* frameColor() const { return frameColor_; }
 
@@ -27,6 +28,7 @@ private:
     };
     EffectPass effectPass(PostProcessEffect effect);
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
+    bool allocateMotionTargets(int width, int height);
     bool drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
         const RenderFrameOptions& options, const Texture2D* previous = nullptr);
 
@@ -47,6 +49,7 @@ private:
     static const int bloomLevel = 5;
     std::unique_ptr<RenderTarget> motionTargetA_;
     std::unique_ptr<RenderTarget> motionTargetB_;
+    std::chrono::steady_clock::time_point retryMotionTargetsAt_ = (std::chrono::steady_clock::time_point::min)();
 
     GraphicsPipeline PostProcessRenderer_graphicsPipeline;
     DepthStencilState PostProcessRenderer_depthStencilState;

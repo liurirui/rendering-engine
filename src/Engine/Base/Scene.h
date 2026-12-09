@@ -9,6 +9,7 @@
 NAMESPACE_START
 class AssetManager;
 class Camera;
+struct CameraView;
 struct ModelAsset;
 
 // Scene 描述“世界中有什么”，不负责选择 Shader 或绑定材质。
@@ -21,13 +22,14 @@ public:
 
 	void setEnvironmentHdrPath(const std::string& path) { environmentHdrPath_ = path; }
 	const std::string& getEnvironmentHdrPath() const { return environmentHdrPath_; }
-	void setAssetManager(AssetManager* manager) { assetManager = manager; }
-	void createModel(const std::string& modelPath);
+	void createModel(const std::string& modelPath, AssetManager& assets);
 	void updateWorldTransforms();
 	std::uint64_t getInstanceId() const { return instanceId_; }
 	// 从屏幕像素生成拾取结果。第一版使用 Mesh 的世界空间 AABB，避免编辑器依赖 GPU ID Pass。
 	GameObject* pickObject(const Camera& camera, float mouseX, float mouseY,
 		int viewportWidth, int viewportHeight, Mesh** pickedMesh = nullptr);
+	GameObject* pickObject(const CameraView& view, const glm::vec2& point,
+		const glm::vec2& viewportSize, Mesh** pickedMesh = nullptr);
 	// Ownership transfers on success. Pass nullptr for the scene root.
 	bool attach(GameObject* node, GameObject* parent = nullptr);
 	// Keep the local transform when moving a node to a new parent.
@@ -53,7 +55,6 @@ private:
 	void updateWorldTransform(GameObject* node);
 	static void collectRenderableObjects(GameObject* node, std::vector<GameObject*>& objects);
 	std::string environmentHdrPath_;
-	AssetManager* assetManager = nullptr;
 };
 
 NAMESPACE_END

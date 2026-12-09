@@ -1,7 +1,7 @@
 #include "IBLSystem.h"
 
 #include <Base/Logger.h>
-#include <Base/Shader.h>
+#include <RHI/Shader.h>
 #include <Base/ShaderLibrary.h>
 #include <glad.h>
 #include <stb_image.h>

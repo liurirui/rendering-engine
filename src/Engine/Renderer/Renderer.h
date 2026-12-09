@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Base/Constants.h>
+#include <Base/Camera.h>
 #include <Renderer/RenderGraph/RenderGraph.h>
 #include <Renderer/RenderTargetPool.h>
 #include <Renderer/RenderFrameOptions.h>
@@ -10,13 +11,19 @@
 NAMESPACE_START
 
 class AssetManager;
-class Camera;
 class MeshRenderer;
 class PostProcessRenderer;
 class RenderContext;
 class Scene;
 class Texture2D;
 struct RenderStats;
+
+struct RenderedFrame {
+    // Borrowed linear HDR color, valid until the next render, resize, or destruction.
+    const Texture2D* color = nullptr;
+    // The camera snapshot used to render color. Meaningful only when color is present.
+    CameraView view;
+};
 
 class Renderer {
 public:
@@ -25,6 +32,7 @@ public:
 
     // Borrowed linear HDR color, valid until the next render, resize, or destruction.
     const Texture2D* render(Scene& scene, Camera& camera, const RenderFrameOptions& options = {});
+    RenderedFrame renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options = {});
     void resize(int width, int height);
 
     const RenderStats& getRenderStats() const;

@@ -37,7 +37,6 @@ Mesh* createViewerFloor(Scene& scene, AssetManager& assets) {
     mesh->hasNormals = floor.hasNormals;
     mesh->hasTexCoords = floor.hasTexCoords;
     mesh->hasTangents = floor.hasTangents;
-    mesh->numVertex = static_cast<unsigned int>(floor.vertices.size());
     mesh->resource = resource;
     mesh->materialAsset = material;
     Mesh* result = mesh.get();

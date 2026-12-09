@@ -15,7 +15,6 @@
 #include <Engine/Renderer/RenderQueue.h>
 #include <Engine/Renderer/Renderer.h>
 
-#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
 
 #include <array>
@@ -40,12 +39,12 @@ const std::array<std::array<glm::vec3, 2>, 3> kRotationPlaneBases = {{
 }};
 
 bool projectWorldPoint(const glm::vec3& worldPoint, const glm::mat4& viewProjection,
-    int viewportWidth, int viewportHeight, ImVec2& screenPoint) {
+    const glm::vec2& viewportSize, ImVec2& screenPoint) {
     const glm::vec4 clip = viewProjection * glm::vec4(worldPoint, 1.0f);
     if (clip.w <= 1e-5f) return false;
     const glm::vec3 ndc = glm::vec3(clip) / clip.w;
-    screenPoint.x = (ndc.x * 0.5f + 0.5f) * static_cast<float>(viewportWidth);
-    screenPoint.y = (1.0f - (ndc.y * 0.5f + 0.5f)) * static_cast<float>(viewportHeight);
+    screenPoint.x = (ndc.x * 0.5f + 0.5f) * viewportSize.x;
+    screenPoint.y = (0.5f - ndc.y * 0.5f) * viewportSize.y;
     return true;
 }
 
@@ -59,28 +58,18 @@ float distanceToSegment(const ImVec2& point, const ImVec2& a, const ImVec2& b) {
     return std::sqrt(dx * dx + dy * dy);
 }
 
-glm::vec3 mouseRayDirection(const Camera& camera, float mouseX, float mouseY, int viewportWidth, int viewportHeight) {
-    const float ndcX = 2.0f * mouseX / static_cast<float>(viewportWidth) - 1.0f;
-    const float ndcY = 1.0f - 2.0f * mouseY / static_cast<float>(viewportHeight);
-    const glm::mat4 projection = glm::perspective(glm::radians(camera.Zoom),
-        static_cast<float>(viewportWidth) / static_cast<float>(viewportHeight), 0.1f, 1000.0f);
-    const glm::mat4 inverseViewProjection = glm::inverse(projection * camera.GetViewMatrix());
-    const glm::vec4 nearPoint = inverseViewProjection * glm::vec4(ndcX, ndcY, -1.0f, 1.0f);
-    const glm::vec4 farPoint = inverseViewProjection * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
-    return glm::normalize(glm::vec3(farPoint) / farPoint.w - glm::vec3(nearPoint) / nearPoint.w);
-}
-
-bool intersectMouseRayPlane(const Camera& camera, const glm::vec2& mousePosition,
-    int viewportWidth, int viewportHeight, const glm::vec3& planePoint,
+bool intersectMouseRayPlane(const CameraView& view, const glm::vec2& mousePosition,
+    const glm::vec2& viewportSize, const glm::vec3& planePoint,
     const glm::vec3& planeNormal, glm::vec3& intersection) {
-    const glm::vec3 rayDirection = mouseRayDirection(camera, mousePosition.x, mousePosition.y,
-        viewportWidth, viewportHeight);
+    glm::vec3 rayOrigin;
+    glm::vec3 rayDirection;
+    if (!view.screenRay(mousePosition, viewportSize, rayOrigin, rayDirection)) return false;
     const float denominator = glm::dot(planeNormal, rayDirection);
     // 相机几乎沿旋转平面观察时，求交距离不稳定；保留上一帧角度即可。
     if (glm::abs(denominator) < 1e-5f) return false;
-    const float distance = glm::dot(planePoint - camera.Position, planeNormal) / denominator;
+    const float distance = glm::dot(planePoint - rayOrigin, planeNormal) / denominator;
     if (distance < 0.0f) return false;
-    intersection = camera.Position + rayDirection * distance;
+    intersection = rayOrigin + rayDirection * distance;
     return true;
 }
 
@@ -98,7 +87,7 @@ void appendObjectBounds(const GameObject* object, Bounds& result) {
 }
 
 void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
-    int viewportWidth, int viewportHeight, const GameObject* object, const Mesh* mesh) {
+    const glm::vec2& viewportSize, const GameObject* object, const Mesh* mesh) {
     if (!object || !object->GetTransform()) return;
     Bounds bounds;
     if (mesh && mesh->localBounds.isValid()) {
@@ -118,7 +107,7 @@ void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
     std::array<ImVec2, 8> projected;
     std::array<bool, 8> visible = {};
     for (size_t index = 0; index < corners.size(); ++index) {
-        visible[index] = projectWorldPoint(corners[index], viewProjection, viewportWidth, viewportHeight, projected[index]);
+        visible[index] = projectWorldPoint(corners[index], viewProjection, viewportSize, projected[index]);
     }
     constexpr int edges[][2] = {
         {0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4},
@@ -195,7 +184,7 @@ void EditorUI::drawHierarchyNode(GameObject* object) {
     ImGui::PopID();
 }
 
-void EditorUI::applyGizmoDelta(const Camera& camera, int viewportWidth, int viewportHeight,
+void EditorUI::applyGizmoDelta(const CameraView& view, const glm::vec2& viewportSize,
     const glm::vec2& mousePosition) {
     if (!selectedObject_ || activeGizmoAxis_ < 0 || activeGizmoAxis_ > 3) {
         return;
@@ -223,7 +212,7 @@ void EditorUI::applyGizmoDelta(const Camera& camera, int viewportWidth, int view
     }
     else if (gizmoOperation_ == GizmoOperation::Rotate) {
         glm::vec3 hitPoint;
-        if (!intersectMouseRayPlane(camera, mousePosition, viewportWidth, viewportHeight,
+        if (!intersectMouseRayPlane(view, mousePosition, viewportSize,
             gizmoPivot_, gizmoRotationPlaneNormal_, hitPoint)) {
             return;
         }
@@ -247,35 +236,33 @@ void EditorUI::applyGizmoDelta(const Camera& camera, int viewportWidth, int view
     transform->SetDirty();
 }
 
-bool EditorUI::drawTransformGizmo(const Camera& camera, int viewportWidth, int viewportHeight) {
-    if (!selectedObject_ || viewportWidth <= 0 || viewportHeight <= 0) return false;
+bool EditorUI::drawTransformGizmo(const CameraView& view, const glm::vec2& viewportSize) {
+    if (!selectedObject_) return false;
     Transform* transform = selectedObject_->GetTransform();
     if (!transform) return false;
 
-    const glm::mat4 projection = glm::perspective(glm::radians(camera.Zoom),
-        static_cast<float>(viewportWidth) / static_cast<float>(viewportHeight), 0.1f, 1000.0f);
-    const glm::mat4 viewProjection = projection * camera.GetViewMatrix();
+    const glm::mat4 viewProjection = view.viewProjection();
     gizmoPivot_ = glm::vec3(transform->worldMaterix[3]);
-    const float cameraDistance = glm::max(glm::length(camera.Position - gizmoPivot_), 0.25f);
+    const float cameraDistance = glm::max(glm::length(view.position - gizmoPivot_), 0.25f);
     const float axisLength = cameraDistance * 0.16f;
-    const float worldPerPixel = 2.0f * cameraDistance * std::tan(glm::radians(camera.Zoom) * 0.5f) /
-        static_cast<float>(viewportHeight);
 
     ImDrawList* drawList = ImGui::GetForegroundDrawList();
-    drawSelectionOutline(drawList, viewProjection, viewportWidth, viewportHeight, selectedObject_, selectedMesh_);
+    drawSelectionOutline(drawList, viewProjection, viewportSize, selectedObject_, selectedMesh_);
     if (gizmoOperation_ == GizmoOperation::Select) return false;
 
     ImVec2 pivotScreen;
-    if (!projectWorldPoint(gizmoPivot_, viewProjection, viewportWidth, viewportHeight, pivotScreen)) return false;
+    if (!projectWorldPoint(gizmoPivot_, viewProjection, viewportSize, pivotScreen)) return false;
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     std::array<ImVec2, 3> endPoints;
     std::array<glm::vec2, 3> dragDirections;
     std::array<std::vector<ImVec2>, 3> rotationRings;
+    std::array<bool, 3> visibleAxes{};
     int hoveredAxis = -1;
     float nearestDistance = 10.0f;
     for (int axis = 0; axis < 3; ++axis) {
         if (!projectWorldPoint(gizmoPivot_ + kWorldAxes[axis] * axisLength, viewProjection,
-            viewportWidth, viewportHeight, endPoints[axis])) continue;
+            viewportSize, endPoints[axis])) continue;
+        visibleAxes[axis] = true;
         dragDirections[axis] = glm::vec2(endPoints[axis].x - pivotScreen.x, endPoints[axis].y - pivotScreen.y);
         float distance = distanceToSegment(mouse, pivotScreen, endPoints[axis]);
         if (gizmoOperation_ == GizmoOperation::Rotate) {
@@ -286,7 +273,7 @@ bool EditorUI::drawTransformGizmo(const Camera& camera, int viewportWidth, int v
                 const glm::vec3 ringPoint = gizmoPivot_ + ringRadius *
                     (std::cos(angle) * kRotationPlaneBases[axis][0] + std::sin(angle) * kRotationPlaneBases[axis][1]);
                 ImVec2 screenPoint;
-                if (projectWorldPoint(ringPoint, viewProjection, viewportWidth, viewportHeight, screenPoint)) {
+                if (projectWorldPoint(ringPoint, viewProjection, viewportSize, screenPoint)) {
                     rotationRings[axis].push_back(screenPoint);
                 }
             }
@@ -296,7 +283,7 @@ bool EditorUI::drawTransformGizmo(const Camera& camera, int viewportWidth, int v
             }
             ImVec2 dragPoint;
             if (projectWorldPoint(gizmoPivot_ + ringRadius * kRotationPlaneBases[axis][0], viewProjection,
-                viewportWidth, viewportHeight, dragPoint)) {
+                viewportSize, dragPoint)) {
                 dragDirections[axis] = glm::vec2(dragPoint.x - pivotScreen.x, dragPoint.y - pivotScreen.y);
             }
         }
@@ -313,6 +300,7 @@ bool EditorUI::drawTransformGizmo(const Camera& camera, int viewportWidth, int v
     }
 
     for (int axis = 0; axis < 3; ++axis) {
+        if (!visibleAxes[axis]) continue;
         const ImU32 color = activeGizmoAxis_ == axis ? IM_COL32(255, 220, 70, 255) : kAxisColors[axis];
         if (gizmoOperation_ == GizmoOperation::Rotate) {
             // 旋转模式以屏幕圆环作为可视提示；拖动轴向投影可调整相应 Euler 分量。
@@ -364,11 +352,12 @@ bool EditorUI::drawTransformGizmo(const Camera& camera, int viewportWidth, int v
         gizmoDragStartPosition_ = transform->localPosition;
         gizmoDragStartRotation_ = transform->localRotation;
         gizmoDragStartScale_ = transform->localScale;
-        gizmoWorldPerPixel_ = worldPerPixel;
+        gizmoWorldPerPixel_ = hoveredAxis != 3 && projectedAxisLength > 1e-4f
+            ? axisLength / projectedAxisLength : 0.0f;
         if (gizmoOperation_ == GizmoOperation::Rotate) {
             gizmoRotationPlaneNormal_ = kWorldAxes[hoveredAxis];
             glm::vec3 hitPoint;
-            if (!intersectMouseRayPlane(camera, gizmoDragStartMouse_, viewportWidth, viewportHeight,
+            if (!intersectMouseRayPlane(view, gizmoDragStartMouse_, viewportSize,
                 gizmoPivot_, gizmoRotationPlaneNormal_, hitPoint)) {
                 activeGizmoAxis_ = -1;
                 return false;
@@ -385,7 +374,7 @@ bool EditorUI::drawTransformGizmo(const Camera& camera, int viewportWidth, int v
 
     if (activeGizmoAxis_ >= 0) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            applyGizmoDelta(camera, viewportWidth, viewportHeight, glm::vec2(mouse.x, mouse.y));
+            applyGizmoDelta(view, viewportSize, glm::vec2(mouse.x, mouse.y));
         }
         else {
             activeGizmoAxis_ = -1;
@@ -396,7 +385,7 @@ bool EditorUI::drawTransformGizmo(const Camera& camera, int viewportWidth, int v
 }
 
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
-    Camera& camera, int viewportWidth, int viewportHeight, bool cameraIsLooking,
+    const CameraView* displayedView, bool cameraIsLooking,
     RenderFrameOptions& frameOptions, float& exposure,
     const MaterialTextureAction& textureAction) {
     if (!initialized_) return;
@@ -411,11 +400,17 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (ImGui::IsKeyPressed(ImGuiKey_R)) gizmoOperation_ = GizmoOperation::Scale;
     }
 
-    const bool gizmoCapturedMouse = drawTransformGizmo(camera, viewportWidth, viewportHeight);
-    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoCapturedMouse) {
-        const ImVec2 mouse = ImGui::GetIO().MousePos;
-        selectedObject_ = scene.pickObject(camera, mouse.x, mouse.y,
-            viewportWidth, viewportHeight, &selectedMesh_);
+    const glm::vec2 viewportSize(io.DisplaySize.x, io.DisplaySize.y);
+    if (displayedView && viewportSize.x > 0.0f && viewportSize.y > 0.0f) {
+        const bool gizmoCapturedMouse = drawTransformGizmo(*displayedView, viewportSize);
+        const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoCapturedMouse &&
+            mouse.x >= 0.0f && mouse.x < viewportSize.x && mouse.y >= 0.0f && mouse.y < viewportSize.y) {
+            selectedObject_ = scene.pickObject(*displayedView, mouse, viewportSize, &selectedMesh_);
+        }
+    }
+    else {
+        activeGizmoAxis_ = -1;
     }
 
     if (showDemoWindow_) ImGui::ShowDemoWindow(&showDemoWindow_);
@@ -497,7 +492,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             openModelDialog_ = false;
         }
         if (ImGuiFileDialog::Instance()->Display("ChooseModelDlgKey")) {
-            if (ImGuiFileDialog::Instance()->IsOk()) scene.createModel(ImGuiFileDialog::Instance()->GetFilePathName());
+            if (ImGuiFileDialog::Instance()->IsOk()) scene.createModel(ImGuiFileDialog::Instance()->GetFilePathName(), assetManager);
             ImGuiFileDialog::Instance()->Close();
         }
 

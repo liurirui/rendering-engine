@@ -1,5 +1,4 @@
 #include"Renderable.h"
-#include"Model.h"
 NAMESPACE_START
 Renderable::Renderable() {}
 
@@ -11,13 +10,6 @@ Renderable::Renderable(Mesh* meshNow, bool NowisTranslucentNow) {
 	mesh = meshNow;
 	isTranslucent = NowisTranslucentNow;
     //calculateCenter();
-}
-
-void Renderable::setTransformFromModel(Model* model) {
-    if (!model || !model->model_go || !model->model_go->GetTransform()) {
-        return;
-    }
-    *transform = *model->model_go->GetTransform();
 }
 
 void Renderable::calculateCenter() {

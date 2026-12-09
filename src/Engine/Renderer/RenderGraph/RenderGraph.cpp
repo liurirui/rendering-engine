@@ -20,10 +20,19 @@ RenderGraph::~RenderGraph() {
 
 void RenderGraph::execute(RenderContext* renderContext) {
 	compile();
+	for (auto& resource : resources_) resource.written = false;
 	for (const RenderGraphPass* pass : executionOrder_)
 	{
 		const_cast<RenderGraphPass*>(pass)->execute(renderContext);
 	}
+}
+
+void RenderGraph::markWritten(RenderGraphResourceHandle handle) {
+	if (isValidHandle(handle)) resources_[handle.index].written = true;
+}
+
+bool RenderGraph::wasWritten(RenderGraphResourceHandle handle) const {
+	return isValidHandle(handle) && resources_[handle.index].written;
 }
 
 void RenderGraph::compile() {

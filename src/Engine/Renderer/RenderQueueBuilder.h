@@ -6,7 +6,7 @@
 
 NAMESPACE_START
 
-class Camera;
+struct CameraView;
 class Scene;
 class RenderQueue;
 
@@ -21,7 +21,7 @@ private:
 
 class RenderQueueBuilder {
 public:
-    void build(const Scene& scene, const Camera& camera, const glm::mat4& projection, RenderQueue& output) const;
+    void build(const Scene& scene, const CameraView& view, RenderQueue& output) const;
 };
 
 NAMESPACE_END

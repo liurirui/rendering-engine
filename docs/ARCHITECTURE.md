@@ -2,7 +2,7 @@
 
 ## 1. 项目定位
 
-项目包含可独立链接的实时渲染引擎 Engine，以及由 Example 和 Editor 组成的模型查看器。Viewer 提供窗口、输入、默认展示场景、模型导入和编辑交互。其他宿主可以链接 `engine`，自行提供图形上下文、场景、相机和呈现方式。仅构建引擎时，配置 CMake 选项 `-DBUILD_VIEWER=OFF -DBUILD_TESTING=OFF`。
+项目包含可独立链接的实时渲染引擎 Engine，以及由 Example 和 Editor 组成的模型查看器。Viewer 提供窗口、输入、默认展示场景、模型导入和编辑交互。其他宿主可以链接 `engine`，自行提供图形上下文、场景、相机和呈现方式。宿主须在当前线程绑定对应的 OpenGL 上下文后创建、使用和销毁 GPU 资源，先释放 Renderer、场景资源和 AssetManager，再销毁上下文。仅构建引擎时，配置 CMake 选项 `-DBUILD_VIEWER=OFF -DBUILD_TESTING=OFF`。
 
 技术栈：C++11、OpenGL、GLFW/GLAD、Assimp、GLM、ImGui、CMake。
 
@@ -14,7 +14,7 @@ Viewer
   └─ Editor：模型选择与导入、Inspector、Gizmo、后处理和调试开关
 
 Renderer
-  ├─ MeshRenderer：阴影、PBR 场景、可选灯光调试以及 IBL 资源
+  ├─ MeshRenderer：拥有方向光阴影目标、计算光空间矩阵，调度 PBR、灯光调试和 IBL
   ├─ PostProcessRenderer：Bloom 与屏幕后处理
   ├─ RenderGraph：分析资源依赖并执行当前帧 Pass
   ├─ RenderQueueBuilder：把场景对象转换成轻量 RenderItem，执行视锥裁剪与分类
@@ -24,7 +24,7 @@ Renderer
 
 Scene
   ├─ GameObject 层级树与 Transform
-  ├─ 可渲染对象列表、Light 与可选 HDR 路径
+  ├─ Camera、Light 与阴影配置、可选 HDR 路径
   └─ ModelAsset 生命周期引用
 
 AssetManager
@@ -32,7 +32,8 @@ AssetManager
   └─ ShaderLibrary
 
 RHI / OpenGL
-  ├─ RenderContext 抽象资源与绘制接口
+  ├─ Texture2D 和 Shader 是上层持有的资源接口，格式与上传跨度由描述参数提供
+  ├─ RenderContext 负责资源创建、绑定和现有绘制接口
   └─ OpenGLRenderContext 实现 OpenGL 命令
 ```
 
@@ -44,7 +45,8 @@ RHI / OpenGL
 - `MaterialAsset` 描述 Shader 引用和参数，不直接调用 OpenGL。
 - `MaterialSystem` 把材质映射为 uniform 与 texture slot。
 - `RenderTarget` 负责 attachment 所有权、Framebuffer 描述和 resize。
-- `RenderContext` 隔离上层流程和具体 OpenGL API。
+- `RenderContext` 以显式注入的方式提供 GPU 资源创建和渲染命令。Base 的相机、灯光、Transform 和 Mesh 实例保存场景数据及资源引用；AssetManager 和 ShaderLibrary 通过 RHI 创建资源。
+- 方向光在 Scene 内保存方向与阴影配置。Renderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。相机和灯光由 pass 直接使用 CPU 数据。
 
 ## 3. 每帧渲染流程
 
@@ -68,7 +70,9 @@ Viewer
   -> ImGui -> swap buffers
 ```
 
-帧选项包含清屏颜色、后处理枚举、时间和灯光标记开关。Renderer 以借用指针返回线性 HDR 颜色。调用方应在下一次 `render`、`resize` 或 Renderer 析构前消费。关闭后处理时返回场景颜色，启用后处理时返回最后一个成功阶段的颜色。灯光调试默认关闭。开启时使用共享场景颜色与深度的独立 framebuffer，保留附件内容、关闭深度写入，场景、调试和后处理共用同一个 Graph 资源身份。
+帧选项包含清屏颜色、后处理枚举、时间和灯光标记开关。Renderer 以借用指针返回线性 HDR 颜色。调用方应在下一次 `render`、`resize` 或 Renderer 析构前消费。关闭后处理时返回场景颜色，启用后处理时返回最后一个成功阶段的颜色。仅在场景 Pass 实际写入颜色后返回帧。阴影或后处理失败时，使用可用的直接光照和已有颜色结果。灯光调试默认关闭。开启时使用共享场景颜色与深度的独立 framebuffer，保留附件内容、关闭深度写入，场景、调试和后处理共用同一个 Graph 资源身份。
+
+`renderFrame()` 同时返回 HDR 颜色和这帧实际使用的 `CameraView`。Renderer 根据有效场景目标尺寸生成投影，裁剪、场景绘制和灯光调试共同使用该视图。Viewer 将 HDR 帧铺满窗口 framebuffer，Editor 用对应的 ImGui 逻辑尺寸映射鼠标和叠加绘制。即使 resize 回退到旧宽高比，拾取、选框和 Gizmo 也会跟随实际帧投影。宿主可继续通过 `render()` 仅获取颜色。任一渲染入口都会使上一帧的颜色借用失效。
 
 当前 `RenderGraph` 是轻量的 Pass 与资源图：Pass 可以声明资源读写，执行前会分析写后读、读后写和写后写关系并进行稳定拓扑排序。`RenderGraphResourceHandle` 用于描述 Graph 内资源身份；外部 FBO/目标以非拥有方式导入，临时 RenderTarget 则在编译阶段从 Renderer 持有的 `RenderTargetPool` 借用，帧输出有效期间保留借用，在下一帧、resize 或析构时归还。当前尚未实现跨资源别名、texture/buffer 子资源粒度和 GPU barrier 管理。每帧执行前，`RenderQueueBuilder` 从 Scene 收集渲染数据，生成不依赖场景树结构的 `RenderItem` 快照；各 pass 只消费对应队列。
 
@@ -87,7 +91,7 @@ Scene / GameObject
 ## 4. 模型、场景与资源流程
 
 ```text
-Scene::createModel(path)
+Scene::createModel(path, assets)
   -> AssetManager::loadModelAsset(path)
       -> 路径规范化与 model cache
       -> Model::loadAsset()
@@ -110,6 +114,8 @@ Scene::createModel(path)
 Viewer 创建的默认地板经同一个 `Scene::attach` 入树。Example 用 `MeshAsset` 描述几何，经 AssetManager 创建 `MeshResource` 并加载 sRGB 木纹。换图时 Editor 将成功加载的贴图应用到地板的 `MaterialInstance`。
 
 `Scene::attach` 接收脱离场景的子树。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点的局部矩阵。`Scene::detach` 把子树所有权交回调用方。渲染队列和拾取直接遍历 Scene 树上的网格，拾取前会刷新世界矩阵。
+
+模型导入的调用方显式提供 AssetManager。`Model` 通过它解析并加载外部和压缩内嵌图片，`AssetManager` 为资产准备共享几何与贴图。实例化消费已准备的资源，场景节点持有共享引用。旧的无 AssetManager 模型与纹理构造入口已移除。导入期间新加载的贴图和新上传的网格由本次导入持有，全部必需网格成功后才发布模型和贴图缓存。重试仍可复用此前成功发布的共享贴图。
 
 模型导入阶段同时为每个 `MeshAsset` 计算局部轴对齐包围盒。运行时可通过 `localBounds.transformed(worldMatrix)` 得到世界空间 AABB，为 RenderItem、视锥裁剪、透明排序和包围盒调试提供统一数据来源。
 
@@ -173,7 +179,7 @@ ShaderHandle：Technique 名称 + Variant Defines
 - Technique 表示一类渲染能力，例如 `engine/default-lit`、`engine/depth-only`。
 - Pass 表示同一 Technique 在不同渲染阶段使用的 program，例如 Forward、Shadow、Debug。
 - Variant 使用排序后的宏集合参与 program key；当前 `MATERIAL_NORMAL_MAP` 已作为真实材质变体接入。
-- 相同 Technique、Pass 和宏集合只编译一次，MaterialAsset 继续只保存轻量 ShaderHandle。
+- 相同 Technique、Pass 和宏集合共享同一 Shader 对象，MaterialAsset 只保存 ShaderHandle。ShaderLibrary 负责文件、变体与重载调度，通过 RenderContext 创建 RHI Shader。OpenGL 后端负责程序编译、绑定、按名 uniform 和原生句柄生命周期。
 
 IBL 烘焙、灯光调试和后处理通过严格的 Pass 查询获取指定程序。材质仍可在它的 Forward Pass 不可用时回退到默认光照程序。缺失的后处理程序跳过该阶段，返回最后一个有效颜色目标。
 
@@ -194,7 +200,17 @@ Scene 保存可选 HDR 路径，Viewer 显式选择默认环境。Renderer 通�
 
 运行时 Shader 通过预计算纹理近似环境积分，避免逐像素执行高成本采样。
 
-## 8. RenderTarget 升级
+## 8. RHI 纹理与 RenderTarget
+
+### 当前 2D 纹理契约
+
+- `AssetManager` 解码普通图片为 RGBA8，以路径或模型内嵌图片身份和颜色空间缓存。底色等颜色贴图使用 `RGBA8_SRGB`，线性材质数据使用 `RGBA8_UNorm`。同一图片按两种格式加载会得到两个资源。
+- `RenderContext::createTexture2D` 接收尺寸、格式、组合用途和采样参数。若提供初始数据，上传跨度覆盖每行像素，行距可以包含填充。调用返回前后端已接收像素，解码缓冲区随后释放。失败返回空，带资源身份的诊断保留在日志。
+- RHI 返回独占资源。AssetManager 转为共享引用供材质使用，Renderer 通过 RenderTarget 持有场景与方向光阴影附件。`bindTexture2D(slot, texture)` 接收同一上下文产生的采样资源。OpenGL 将空引用绑定为 0，材质的 `has*Map` 仍逐次绘制更新。
+- RenderTarget 的场景色、Bloom 和深度纹理携带附件与采样用途，目前使用 mip 0。创建和 resize 先分配整组候选附件并验证 FBO，再发布。失败时保留原目标。resize 成功会替换纹理对象，借用附件的调试 FBO 会重新绑定。场景目标 resize 失败时，Renderer 继续以之前的有效尺寸产生帧。
+- `prepareFramebuffer` 验证整个附件集合，不清屏，并恢复调用方的读写绑定。已准备的 FBO 固定附件身份。`beginRendering` 返回失败时，Pass 跳过绘制。Shadow 和 Scene 的写入状态随 RenderGraph 执行更新，供后续 Pass 判断本帧资源是否可读。
+- OpenGL 后端在纹理分配前单独记录上下文的遗留错误，分配后的错误用于判断本次操作结果。
+- `Texture2D` 是唯一公开的 2D 纹理资源类型。`TextureDesc` 描述资源，`TextureUpload2D` 描述初始像素和行距。`RGBA8_SRGB`、`RGBA8_UNorm` 和 HDR/深度是格式值。原生纹理对象、存储和销毁位于 OpenGL 后端内部。IBL 烘焙仍保留独立的 HDR 源、Cubemap、BRDF LUT 和专用 FBO，待纹理视图支持面与 mip 后迁移。
 
 ### 原问题
 
@@ -245,7 +261,7 @@ Asset 保存可缓存、可共享的导入数据；GameObject/Mesh/Transform 保
 ## 10. 当前仍存在的问题
 
 1. Scene/GameObject 仍大量使用裸指针，缺少 Entity Handle/Generation 校验。
-2. `RenderContext` singleton 和直接 OpenGL 调用仍存在，RHI 隔离不完整。
+2. Renderer 仍有 viewport、深度偏移、错误检查和 IBL 烘焙的直接 OpenGL 调用。现有几何提交依赖后端缓冲与 VAO 编号，Shader 参数沿用按名 uniform。
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
 4. RenderGraph 已有资源句柄、外部资源导入、逻辑读写依赖和稳定拓扑排序；临时 RenderTarget 已可由 Pool 复用，但尚没有跨资源别名、texture/buffer 子资源生命周期和 GPU barrier。
 5. 方向光阴影没有相机视锥拟合、CSM 和完善调试工具。
@@ -255,6 +271,17 @@ Asset 保存可缓存、可共享的导入数据；GameObject/Mesh/Transform 保
 9. CMake 仍使用全局 include 和 GLOB，已接入材质链路 CTest GPU 回归，通用 CPU 测试与 CI 仍待建立。
 
 ## 11. 后续规划与阶段状态
+
+### 多后端路线
+
+目前运行后端为 OpenGL。Base 的纹理和 Shader 已通过 RHI，Mesh 绘制、场景阴影和帧参数由 Renderer 消费，原全局 RenderContext 与无消费者的相机和灯光 UBO 已移除。后续按可验证的依赖推进：
+
+1. **几何命令。** MeshResource 已持有共享 GPU 几何，Mesh 实例经渲染队列提供资源引用。接下来让索引类型和字节偏移布局进入 RHI，并由 OpenGL 后端内部持有 VAO。
+2. **附件视图、绘制命令和 Shader。** 用 Default Lit 与 Shadow 验证 mip、层、深度偏移、附件保留与清除、管线状态和 Frame/Object/Material 的绑定语义。RenderTarget 已具备成组换尺寸和 OpenGL 的旧附件释放。后续加入显式后端所需的在飞资源回收。再迁移 Debug、后处理和 IBL。投影深度区间与屏幕 Y 方向要在接入第二后端前由渲染、视锥裁剪、拾取和阴影共用。
+3. **Vulkan 最小路径。** 用独立后端目标和验证层跑通交换链、带贴图的索引网格、深度测试与 resize。以单图形队列、单在飞帧和最小显式资源转换验证前两阶段的契约。OpenGL 与 Vulkan 依赖由各自目标引入。
+4. **RenderGraph 双后端。** Graph 声明具体用途、mip/层/深度范围并计算依赖，后端完成同步、布局转换与资源回收。先接 Shadow → Lit、Scene HDR → PostProcess → Present，再接回其余效果；用同一资产核对材质、绕序、裁剪与拾取。
+
+### 已有能力与功能规划
 
 - P0（已完成）：`MeshResource` 和 GPU 资源缓存，多实例共享 VAO/VBO/IBO。
 - P1（已完成）：引入 Bounds，移除实例 CPU 几何副本，并构建 `RenderItem`、视锥裁剪和按 pipeline/material 排序的渲染队列。
@@ -334,7 +361,7 @@ Pass C --write--> shadow.depth --read--> scenePass
 - `RenderGraphResourceAccess` 可描述兼容的资源名/身份指针，也可直接引用 `RenderGraphResourceHandle`。
 - 同一外部 FBO/目标的多次导入会按 identity 去重，Scene 与 PostProcess 不会再因不同调用点生成虚假的独立依赖。
 - Bloom 的高光提取、down/up mip、合成输出，以及 Radial、Cartoon、Ripple 的输出均为临时资源。当前帧保留 Graph 的借用，使调用方可以消费最终 HDR 输出。
-- Motion Blur 的 A/B 目标刻意不进入 transient Pool：它们是读取上一帧结果的 temporal history，由 PostProcessRenderer 持有。场景、相机或效果切换、渲染失败及 resize 会清空历史。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
+- Motion Blur 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。有效场景尺寸变化时释放旧目标，在启用 Motion Blur 时按需成组分配。分配失败时显示 Bloom，保持效果开启即可在至少 500 毫秒后重试。分配恢复后的首帧只使用当前颜色。场景、相机或效果切换及渲染失败同样会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
 - `RenderTargetPool` 按尺寸、颜色/深度格式和采样器匹配资源；清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
 - 没有资源声明的旧 `addPass` 接口仍保留，保证旧调用代码可以渐进迁移。
 - `RenderGraph::Stats` 记录 Pass 数量、依赖边数量、重排数量和循环依赖数量。

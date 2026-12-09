@@ -4,20 +4,18 @@
 
 NAMESPACE_START
 
-class Shader;
-class Camera;
-
 class OpenGLRenderContext : public RenderContext
 {
 public:
 
-    OpenGLRenderContext();
+    std::unique_ptr<Shader> createShader(const std::string& debugName) override;
 
-    virtual Texture2D* createTexture2D(const TextureUsage& usage, const TextureFormat& textureFormat, const int width, const int height, const SamplerInfo& samplerInfo = defaultSampler) override;
-    virtual Texture2D* loadTexture2D(const char* path, bool useSrgb = false) override;
-    virtual void bindTexture(unsigned int bufferID, unsigned int bindingIndex) override;
+    std::unique_ptr<Texture2D> createTexture2D(const TextureDesc& desc,
+        const TextureUpload2D* initialData = nullptr) override;
+    void bindTexture2D(std::uint32_t slot, const Texture2D* texture) override;
 
-    virtual void beginRendering(FrameBufferInfo& fbo) override;
+    bool prepareFramebuffer(FrameBufferInfo& fbo) override;
+    bool beginRendering(FrameBufferInfo& fbo) override;
 
     virtual void endRendering() override;
 
@@ -57,21 +55,9 @@ public:
 
     virtual void deleteVertexArray(unsigned int vaoID) override;
 
-    // UBO
-    virtual unsigned int createUniformBuffer(const void* data, size_t size) override;
-
-    virtual void updateUniformBuffer(unsigned int uboID, const void* data, size_t size, size_t offset = 0) override;
-
-    virtual void bindUniformBuffer(unsigned int uboID, unsigned int bindingPoint) override;
-
-    virtual void deleteUniformBuffer(unsigned int uboID) override;
-
-    virtual void bindUniformBlock(unsigned int programID, const char* blockName, unsigned int bindingPoint) override;
-
-    virtual ~OpenGLRenderContext();
-
-
-
+private:
+    class Texture;
+    unsigned int textureName(const Texture2D* texture, TextureUsage requiredUsage) const;
 };
 
 

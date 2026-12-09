@@ -1,10 +1,7 @@
 #pragma once
-#include "Object.h"
+#include "Constants.h"
 #include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/type_ptr.hpp>
-#include <RHI/RenderContext.h>
-#include <vector>
+
 NAMESPACE_START
 enum class LightType {
     Direction,
@@ -12,22 +9,12 @@ enum class LightType {
     Spot
 };
 
-class Shadow {
-public:
-    Shadow(LightType type);
-    ~Shadow();
-    FrameBufferInfo DepthMapFramebuffer;   
-    Texture2D* depthMap = nullptr;
-    float near_plane = 12.0f, far_plane = 75.0f;
-    const unsigned int SHADOW_WIDTH = 800;
-    const unsigned int SHADOW_HEIGHT = 600;
-    const unsigned int SHADOW_CUBE = 1024;
-
-
-private:
-    void initDirection();   //Creating a shadow map for a directional light
-    void initPoint();       //Creating a cubic shadow map for a point light
-
+struct DirectionalShadowSettings {
+    int width = 800;
+    int height = 600;
+    float extent = 38.0f;
+    float nearPlane = 12.0f;
+    float farPlane = 75.0f;
 };
 
 class Light {
@@ -43,8 +30,6 @@ public:
 
     float getIntensity() const;   //get light intensity
 
-    Shadow* getShadow() const;    //get shadow
-    
     void setColor(const glm::vec3& color);
     
     void setIntensity(float intensity);
@@ -55,16 +40,6 @@ public:
 
     bool Switch = true;         // light status
 
-    // UBO for light data (shared by all lights)
-    static unsigned int uboID;
-    static const unsigned int UBO_BINDING_POINT = 1;
-    static const unsigned int MAX_POINT_LIGHTS = 4;
-
-    static void createUBO();
-    static void updateUBO(const std::vector<Light*>& lights);
-    static void bindUBO();
-    static void deleteUBO();
-
 protected:
     LightType type;
     glm::vec3 color;
@@ -72,7 +47,6 @@ protected:
     glm::vec3 colorOff;          // The color when the light source is off
     float intensity;
     float intensityOrigin;      // the intensity of the light when it is turned on
-    Shadow* shadow = nullptr;
 };
 
 
@@ -84,10 +58,8 @@ public:
     void setDirection(const glm::vec3& direction);
     glm::vec3 getDirection() const;
 
-    // Shadow view matrix calculation for directional light
-    void calculateLightSpaceMatrix();
-    glm::mat4 LightSpaceMatrix;
- 
+    DirectionalShadowSettings shadowSettings;
+
 private:
     glm::vec3 direction;  // Direction of directional light
 };
@@ -108,9 +80,6 @@ public:
     void setRange(float value);
     void setAttenuation(float constant, float linear, float quadratic);
 
-    glm::mat4 calculateShadowViewMatrix(int faceIndex);
-    std::vector<glm::mat4> shadowTransforms;
-    
 private:
     glm::vec3 position;          // The position of the point light source
     float constant = 1.0f;       // Decay constant term

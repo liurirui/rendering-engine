@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Base/Constants.h>
-#include <Base/Texture2D.h>
+#include <RHI/Texture2D.h>
 #include <RHI/RenderContext.h>
 #include <glm/vec4.hpp>
 #include <memory>
@@ -11,7 +11,7 @@
 NAMESPACE_START
 
 struct RenderTargetColorDesc {
-    TextureFormat format = TextureFormat::RGBA32F;
+    TextureFormat format = TextureFormat::RGBA32_Float;
     SamplerInfo sampler;
     AttachmentAction loadAction = AttachmentAction::Clear;
     glm::vec4 clearColor = glm::vec4(0.0f);
@@ -19,7 +19,7 @@ struct RenderTargetColorDesc {
 
 struct RenderTargetDepthDesc {
     bool enabled = false;
-    TextureFormat format = TextureFormat::Depth24_Stencil8;
+    TextureFormat format = TextureFormat::D24_UNorm_S8_UInt;
     SamplerInfo sampler;
     AttachmentAction loadAction = AttachmentAction::Clear;
     double clearDepth = 1.0;
@@ -49,7 +49,8 @@ public:
     RenderTarget(const RenderTarget&) = delete;
     RenderTarget& operator=(const RenderTarget&) = delete;
 
-    void resize(int width, int height);
+    bool resize(int width, int height);
+    bool isValid() const;
     // 池复用 attachment 后，Pass 级 load/clear/debug 描述仍必须刷新；这些字段不影响
     // 分配兼容性，却会直接影响 beginRendering 的清屏行为。
     void updatePassDesc(const RenderTargetDesc& desc);
@@ -67,13 +68,13 @@ public:
     const std::string& debugName() const { return desc_.debugName; }
 
 private:
-    void createAttachments();
+    bool createAttachments(int width, int height);
 
     RenderContext& renderContext_;
     RenderTargetDesc desc_;
-    FrameBufferInfo framebuffer_;
     std::vector<std::unique_ptr<Texture2D>> colorTextures_;
     std::unique_ptr<Texture2D> depthTexture_;
+    FrameBufferInfo framebuffer_;
 };
 
 NAMESPACE_END

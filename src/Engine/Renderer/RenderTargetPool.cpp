@@ -24,6 +24,7 @@ RenderTarget* RenderTargetPool::acquire(const RenderTargetDesc& desc) {
     Slot slot;
     slot.allocationDesc = desc;
     slot.target.reset(new RenderTarget(renderContext_, desc));
+    if (!slot.target->isValid()) return nullptr;
     slot.inUse = true;
     RenderTarget* result = slot.target.get();
     slots_.emplace_back(std::move(slot));

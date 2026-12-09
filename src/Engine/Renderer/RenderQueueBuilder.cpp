@@ -17,13 +17,6 @@ glm::vec4 normalizePlane(const glm::vec4& plane) {
     return length > 0.0f ? plane / length : plane;
 }
 
-uint64_t triangleCount(const Mesh& mesh) {
-    if (mesh.resource) {
-        return static_cast<uint64_t>(mesh.resource->indexCount() / 3);
-    }
-    return static_cast<uint64_t>(mesh.indices.size() / 3);
-}
-
 } // namespace
 
 Frustum::Frustum(const glm::mat4& viewProjection) {
@@ -55,9 +48,9 @@ bool Frustum::intersects(const Bounds& bounds) const {
     return true;
 }
 
-void RenderQueueBuilder::build(const Scene& scene, const Camera& camera, const glm::mat4& projection, RenderQueue& output) const {
+void RenderQueueBuilder::build(const Scene& scene, const CameraView& view, RenderQueue& output) const {
     output.clear();
-    const Frustum frustum(projection * camera.GetViewMatrix());
+    const Frustum frustum(view.viewProjection());
 
     for (GameObject* gameObject : scene.GetRenderableObjects()) {
         if (!gameObject || !gameObject->IsActiveSelf() || !gameObject->GetTransform()) {
@@ -66,28 +59,29 @@ void RenderQueueBuilder::build(const Scene& scene, const Camera& camera, const g
 
         const glm::mat4 worldMatrix = gameObject->GetTransform()->worldMaterix;
         for (Mesh* mesh : gameObject->getMeshes()) {
-            if (!mesh) {
+            if (!mesh || !mesh->resource) {
                 continue;
             }
 
             ++output.stats.submittedItems;
             RenderItem item;
-            item.mesh = mesh;
             item.meshResource = mesh->resource;
             item.materialAsset = mesh->materialAsset;
             item.materialInstance = mesh->materialInstance;
             item.worldMatrix = worldMatrix;
             item.castShadows = mesh->castShadows;
             item.receiveShadows = mesh->receiveShadows;
-            item.transparent = mesh->resolvedMaterial().isTransparent();
+            item.material = &mesh->resolvedMaterial();
+            item.supportsNormalMapping = mesh->hasTexCoords && mesh->hasTangents;
+            item.transparent = item.material->isTransparent();
 
             if (mesh->localBounds.isValid()) {
                 item.worldBounds = mesh->localBounds.transformed(worldMatrix);
-                item.cameraDistance = glm::length(item.worldBounds.center() - camera.Position);
+                item.cameraDistance = glm::length(item.worldBounds.center() - view.position);
             }
             else {
                 ++output.stats.invalidBoundsItems;
-                item.cameraDistance = glm::length(glm::vec3(worldMatrix[3]) - camera.Position);
+                item.cameraDistance = glm::length(glm::vec3(worldMatrix[3]) - view.position);
             }
 
             // Shadow caster 不能简单按相机视锥裁掉：视野外物体仍可能把阴影投进画面。
@@ -101,7 +95,7 @@ void RenderQueueBuilder::build(const Scene& scene, const Camera& camera, const g
             }
 
             ++output.stats.visibleItems;
-            output.stats.visibleTriangles += triangleCount(*mesh);
+            output.stats.visibleTriangles += item.meshResource->indexCount() / 3;
             if (item.transparent) {
                 output.transparentItems.push_back(item);
             }

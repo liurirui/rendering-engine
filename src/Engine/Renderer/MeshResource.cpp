@@ -28,9 +28,12 @@ MeshResource::MeshResource(RenderContext& renderContext,
     // GPU 上传只在资源首次创建时执行；后续实例只持有 shared_ptr。
     vbo_ = renderContext_.createVertexBuffer(vertices.data(),
         static_cast<int>(vertices.size() * sizeof(Mesh::Vertex)));
+    if (!vbo_) return;
     ibo_ = renderContext_.createIndexBuffer(indices.data(),
         static_cast<int>(indices.size() * sizeof(unsigned int)));
+    if (!ibo_) return;
     vao_ = renderContext_.createVertexArray(vbo_, ibo_);
+    if (!vao_) return;
 
     renderContext_.setUpVertexBufferLayoutInfo(vbo_, vao_, 3, sizeof(Mesh::Vertex), 0,
         offsetof(Mesh::Vertex, position) / sizeof(float));

@@ -1,8 +1,10 @@
 #pragma once
 
 #include<Base/Constants.h>
-#include<Base/Texture2D.h>
-#include <mutex>
+#include <RHI/Texture2D.h>
+#include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 NAMESPACE_START
@@ -115,50 +117,42 @@ struct GraphicsPipeline {
 };
 
 struct FrameBufferInfo {
+    FrameBufferInfo() = default;
+    ~FrameBufferInfo();
+    FrameBufferInfo(const FrameBufferInfo&) = delete;
+    FrameBufferInfo& operator=(const FrameBufferInfo&) = delete;
 
-    unsigned int id = 0;
+    // Attachment identity is fixed once prepared. Replace the descriptor to change attachments.
     std::vector<ColorAttachment> colorAttachments;
     DepthStencilAttachment depthStencilAttachment;
-    FrameBufferInfo& operator=(FrameBufferInfo&& other) noexcept {
-    
-        this->id = other.id;
-        this->colorAttachments.swap(other.colorAttachments);
-        this->depthStencilAttachment = other.depthStencilAttachment;
-        other.id = -1;
-        other.colorAttachments.clear();
-    
-        return *this;
-    }
-    FrameBufferInfo() {
-    }
-    ~FrameBufferInfo();
 
+    void swap(FrameBufferInfo& other) noexcept {
+        std::swap(id_, other.id_);
+        colorAttachments.swap(other.colorAttachments);
+        std::swap(depthStencilAttachment, other.depthStencilAttachment);
+    }
+
+private:
+    friend class OpenGLRenderContext;
+    unsigned int id_ = 0;
 };
 
 class RenderContext
 {
 
-protected:
-    static RenderContext* instance;
-    RenderContext() {};
-
 public:
+    // Creates a backend program object before any source is compiled.
+    virtual std::unique_ptr<Shader> createShader(const std::string& debugName) = 0;
 
-    void setCurrentRenderContext(RenderContext* renderContext) {
-        instance = renderContext;
-    };
+    // Returns an owned resource on success. The caller may release initialData after this call.
+    virtual std::unique_ptr<Texture2D> createTexture2D(const TextureDesc& desc,
+        const TextureUpload2D* initialData = nullptr) = 0;
+    virtual void bindTexture2D(std::uint32_t slot, const Texture2D* texture) = 0;
 
-    static RenderContext* getInstance() {
-        return instance;
-    }
-
-    virtual Texture2D * createTexture2D(const TextureUsage& usage, const TextureFormat& textureFormat, const int width, const int height,const SamplerInfo& samplerInfo = defaultSampler) = 0;
-
-    virtual Texture2D * loadTexture2D(const char* path, bool useSrgb = false) = 0;
-
-    virtual void bindTexture(unsigned int bufferID, unsigned int bindingIndex) = 0;
-
-    virtual void beginRendering(FrameBufferInfo& fbo) = 0;
+    // Prepare without clearing attachments or changing the caller's current framebuffer.
+    virtual bool prepareFramebuffer(FrameBufferInfo& fbo) = 0;
+    // On failure the previous framebuffer remains bound and no attachment is cleared.
+    virtual bool beginRendering(FrameBufferInfo& fbo) = 0;
 
     virtual void endRendering() = 0;
 
@@ -198,18 +192,7 @@ public:
 
     virtual void deleteVertexArray(unsigned int vaoID) = 0;
 
-    // UBO
-    virtual unsigned int createUniformBuffer(const void* data, size_t size) = 0;
-
-    virtual void updateUniformBuffer(unsigned int uboID, const void* data, size_t size, size_t offset = 0) = 0;
-
-    virtual void bindUniformBuffer(unsigned int uboID, unsigned int bindingPoint) = 0;
-
-    virtual void deleteUniformBuffer(unsigned int uboID) = 0;
-
-    virtual void bindUniformBlock(unsigned int programID, const char* blockName, unsigned int bindingPoint) = 0;
-
-    virtual ~RenderContext() {};
+    virtual ~RenderContext() = default;
 
     int windowsWidth = 0;
     int windowsHeight = 0;

@@ -1,95 +1,94 @@
-#include"OpenGLRenderContext.h"
+#include "OpenGLRenderContext.h"
+#include "OpenGLErrors.h"
+#include <array>
 #include <glad.h>
-#include<Base/Texture2D.h>
 #include<Base/Logger.h>
-#include<Base/Shader.h>
+#include <RHI/Shader.h>
 #include<iostream>
 #include<string>
 
 
 NAMESPACE_START
 
-OpenGLRenderContext::OpenGLRenderContext(){
-    this->setCurrentRenderContext(this);
-}
-
-Texture2D* OpenGLRenderContext::createTexture2D(const TextureUsage& usage, const TextureFormat& textureFormat, const int width, const int height, const SamplerInfo& samplerInfo) {
-
-    Texture2D* texture2D = new Texture2D(usage, textureFormat, samplerInfo, width, height, nullptr);
-    
-    return texture2D;
-}
-
-Texture2D * OpenGLRenderContext::loadTexture2D(const char* path, bool useSrgb) {
-
-    Texture2D* texture2D = new Texture2D(path, useSrgb);
-
-    return texture2D;
-}
-
-void OpenGLRenderContext::bindTexture(unsigned int bufferID, unsigned int bindingIndex) {
-    glActiveTexture(GL_TEXTURE0 + bindingIndex);
-    glBindTexture(GL_TEXTURE_2D, bufferID);
-}
-
 FrameBufferInfo::~FrameBufferInfo() {
-
-    if (id > 0) {
-        glDeleteFramebuffers(1, &id);
-    }
+    if (id_) glDeleteFramebuffers(1, &id_);
 }
 
-void OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
-	// FrameBufferInfo 由上层描述 attachment，OpenGL backend 在这里懒创建 FBO 并检查完整性。
+bool OpenGLRenderContext::prepareFramebuffer(FrameBufferInfo& fbo) {
+    if (fbo.id_) return true;
 
-    if (!fbo.id) {
-        glGenFramebuffers(1, &fbo.id);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo.id);
-
-        for (auto& colorAttachment : fbo.colorAttachments) {
-            if (!colorAttachment.texture) {
-                Logger::Error("Framebuffer color attachment has null texture. attachment=" + std::to_string(colorAttachment.attachment));
-                continue;
-            }
-            glBindTexture(GL_TEXTURE_2D, colorAttachment.texture->id);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + colorAttachment.attachment, GL_TEXTURE_2D, colorAttachment.texture->id, 0);
-        }
-
-        if (fbo.depthStencilAttachment.texture) {
-            Texture2D* depthTexture = fbo.depthStencilAttachment.texture;
-            glBindTexture(depthTexture->useCubeMap ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D, depthTexture->id);
-
-            GLenum attachment = fbo.depthStencilAttachment.useStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
-            if (depthTexture->useCubeMap) {
-                glFramebufferTexture(GL_FRAMEBUFFER, attachment, depthTexture->id, 0);
-            }
-            else {
-                glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, depthTexture->id, 0);
-            }
-        }
-
-        GLenum framebufferStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-        if (framebufferStatus != GL_FRAMEBUFFER_COMPLETE) {
-            Logger::Error("Framebuffer incomplete. id=" + std::to_string(fbo.id) + ", status=0x" + std::to_string(framebufferStatus));
-        }
-        else {
-            Logger::Info("Framebuffer created. id=" + std::to_string(fbo.id));
-        }
+    std::array<GLuint, 8> colorTextures{};
+    std::array<GLenum, 8> drawBuffers{};
+    const auto colorCount = fbo.colorAttachments.size();
+    if (colorCount > drawBuffers.size() || (colorCount == 0 && !fbo.depthStencilAttachment.texture)) {
+        Logger::Error("Invalid OpenGL framebuffer attachment count.");
+        return false;
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo.id);
+    for (std::size_t i = 0; i < colorCount; ++i) {
+        const auto& attachment = fbo.colorAttachments[i];
+        colorTextures[i] = textureName(attachment.texture, TextureUsage::ColorAttachment);
+        if (attachment.attachment != i || !colorTextures[i]) {
+            Logger::Error("Invalid OpenGL framebuffer color attachment. index=" + std::to_string(i));
+            return false;
+        }
+        drawBuffers[i] = GL_COLOR_ATTACHMENT0 + static_cast<GLenum>(i);
+    }
 
-    if (fbo.colorAttachments.empty()) {
+    GLuint depthTexture = 0;
+    if (fbo.depthStencilAttachment.texture) {
+        depthTexture = textureName(fbo.depthStencilAttachment.texture, TextureUsage::DepthStencilAttachment);
+        if (!depthTexture) return false;
+    }
+
+    const std::string operation = "framebuffer preparation";
+    reportPendingOpenGLErrors(operation);
+    GLuint candidate = 0;
+    glGenFramebuffers(1, &candidate);
+    if (!candidate) {
+        checkOpenGLErrors(operation);
+        Logger::Error("OpenGL framebuffer allocation returned zero.");
+        return false;
+    }
+
+    GLint previousDraw = 0, previousRead = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDraw);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousRead);
+    glBindFramebuffer(GL_FRAMEBUFFER, candidate);
+    for (std::size_t i = 0; i < colorCount; ++i) {
+        glFramebufferTexture2D(GL_FRAMEBUFFER, drawBuffers[i], GL_TEXTURE_2D, colorTextures[i], 0);
+    }
+    if (depthTexture) {
+        const auto attachment = fbo.depthStencilAttachment.useStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+        glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, depthTexture, 0);
+    }
+    if (colorCount) {
+        glDrawBuffers(static_cast<GLsizei>(colorCount), drawBuffers.data());
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+    }
+    else {
         glDrawBuffer(GL_NONE);
         glReadBuffer(GL_NONE);
     }
-    else {
-        static const GLenum kDrawBuffers[] = {
-            GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3,
-            GL_COLOR_ATTACHMENT4, GL_COLOR_ATTACHMENT5, GL_COLOR_ATTACHMENT6, GL_COLOR_ATTACHMENT7
-        };
-        glDrawBuffers(static_cast<GLsizei>(fbo.colorAttachments.size()), kDrawBuffers);
+
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previousDraw);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, previousRead);
+    const bool succeeded = checkOpenGLErrors(operation);
+    if (!succeeded || status != GL_FRAMEBUFFER_COMPLETE) {
+        glDeleteFramebuffers(1, &candidate);
+        Logger::Error("Framebuffer preparation failed. status=" + std::to_string(status));
+        return false;
     }
+
+    fbo.id_ = candidate;
+    Logger::Info("Framebuffer created. id=" + std::to_string(candidate));
+    return true;
+}
+
+bool OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
+    if (!prepareFramebuffer(fbo)) return false;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo.id_);
 
     for (auto& colorAttachment : fbo.colorAttachments) {
         if (colorAttachment.action == AttachmentAction::Clear) {
@@ -104,7 +103,7 @@ void OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
         glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
         glDepthMask(GL_FALSE);
     }
-
+    return true;
 }
 
 void OpenGLRenderContext::endRendering() {
@@ -217,50 +216,53 @@ void OpenGLRenderContext::bindIndexBuffer(unsigned int bufferID) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, bufferID);
 }
 
+namespace {
+GLuint uploadBuffer(GLenum target, GLenum binding, const void* data, int sizeInByte) {
+    const std::string operation = "mesh buffer upload";
+    reportPendingOpenGLErrors(operation);
+    GLint previous = 0;
+    glGetIntegerv(binding, &previous);
+    GLuint buffer = 0;
+    glGenBuffers(1, &buffer);
+    if (buffer) {
+        glBindBuffer(target, buffer);
+        glBufferData(target, sizeInByte, data, GL_STATIC_DRAW);
+        glBindBuffer(target, previous);
+    }
+    const bool success = checkOpenGLErrors(operation);
+    if (!success && buffer) glDeleteBuffers(1, &buffer);
+    return success ? buffer : 0;
+}
+}
+
 unsigned int OpenGLRenderContext::createIndexBuffer(const void* data, int sizeInByte) {
-    unsigned int bufferID;
-    glGenBuffers(1, &bufferID);
-    glBindBuffer(GL_COPY_WRITE_BUFFER, bufferID);
-    glBufferData(GL_COPY_WRITE_BUFFER, sizeInByte, data, GL_STATIC_DRAW);
-    glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-    return bufferID;
+    return uploadBuffer(GL_COPY_WRITE_BUFFER, GL_COPY_WRITE_BUFFER_BINDING, data, sizeInByte);
 }
 
 unsigned int OpenGLRenderContext::createVertexBuffer(const void* data, int sizeInByte) {
-
-    unsigned int bufferID;
-    glGenBuffers(1, &bufferID);
-
-    glBindBuffer(GL_ARRAY_BUFFER, bufferID);
-    glBufferData(GL_ARRAY_BUFFER, sizeInByte, data, GL_STATIC_DRAW);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    return bufferID;
+    return uploadBuffer(GL_ARRAY_BUFFER, GL_ARRAY_BUFFER_BINDING, data, sizeInByte);
 }
 
 unsigned int OpenGLRenderContext::createVertexArray(unsigned int vertexBufferID) {
-
-    glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
-
-    unsigned int vertextBufferAtributeID;
-    glGenVertexArrays(1, &vertextBufferAtributeID);
-    glBindVertexArray(vertextBufferAtributeID);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    return vertextBufferAtributeID;
+    return createVertexArray(vertexBufferID, 0);
 }
 
 unsigned int OpenGLRenderContext::createVertexArray(unsigned int vertexBufferID, unsigned int indexBufferID) {
-    unsigned int vaoID;
-    glGenVertexArrays(1, &vaoID);
-    glBindVertexArray(vaoID);
-
-    glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
-
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-
-    return vaoID;
+    if (!vertexBufferID) return 0;
+    const std::string operation = "vertex array preparation";
+    reportPendingOpenGLErrors(operation);
+    GLint previous = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previous);
+    GLuint vertexArray = 0;
+    glGenVertexArrays(1, &vertexArray);
+    if (vertexArray) {
+        glBindVertexArray(vertexArray);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
+        glBindVertexArray(previous);
+    }
+    const bool success = checkOpenGLErrors(operation);
+    if (!success && vertexArray) glDeleteVertexArrays(1, &vertexArray);
+    return success ? vertexArray : 0;
 }
 
 void OpenGLRenderContext::setUpVertexBufferLayoutInfo(unsigned int vertexBufferID, unsigned int vertexBufferLayoutID, int size, int stride, int location, int offset) {
@@ -326,38 +328,4 @@ void OpenGLRenderContext::deleteVertexArray(unsigned int vaoID) {
 }
 
 // Uniform Buffer Object (UBO) methods implementation
-unsigned int OpenGLRenderContext::createUniformBuffer(const void* data, size_t size) {
-    unsigned int uboID;
-    glGenBuffers(1, &uboID);
-    glBindBuffer(GL_UNIFORM_BUFFER, uboID);
-    glBufferData(GL_UNIFORM_BUFFER, size, data, GL_DYNAMIC_DRAW);
-    glBindBuffer(GL_UNIFORM_BUFFER, 0);
-    return uboID;
-}
-
-void OpenGLRenderContext::updateUniformBuffer(unsigned int uboID, const void* data, size_t size, size_t offset) {
-    glBindBuffer(GL_UNIFORM_BUFFER, uboID);
-    glBufferSubData(GL_UNIFORM_BUFFER, offset, size, data);
-    glBindBuffer(GL_UNIFORM_BUFFER, 0);
-}
-
-void OpenGLRenderContext::bindUniformBuffer(unsigned int uboID, unsigned int bindingPoint) {
-    glBindBufferBase(GL_UNIFORM_BUFFER, bindingPoint, uboID);
-}
-
-void OpenGLRenderContext::deleteUniformBuffer(unsigned int uboID) {
-    glDeleteBuffers(1, &uboID);
-}
-
-void OpenGLRenderContext::bindUniformBlock(unsigned int programID, const char* blockName, unsigned int bindingPoint) {
-    unsigned int blockIndex = glGetUniformBlockIndex(programID, blockName);
-    if (blockIndex != GL_INVALID_INDEX) {
-        glUniformBlockBinding(programID, blockIndex, bindingPoint);
-    }
-}
-
-OpenGLRenderContext::~OpenGLRenderContext() {
-    this->setCurrentRenderContext(nullptr);
-}
-
 NAMESPACE_END

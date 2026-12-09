@@ -8,14 +8,11 @@ NAMESPACE_START
 namespace {
 size_t bytesPerPixel(TextureFormat format) {
     switch (format) {
-    case TextureFormat::RGBA32F: return 16;
-    case TextureFormat::RGBA: return 4;
-    case TextureFormat::RGB: return 3;
-    case TextureFormat::RG: return 2;
-    case TextureFormat::R:
-    case TextureFormat::GRAY: return 1;
-    case TextureFormat::Depth:
-    case TextureFormat::Depth24_Stencil8: return 4;
+    case TextureFormat::RGBA32_Float: return 16;
+    case TextureFormat::RGBA8_UNorm:
+    case TextureFormat::RGBA8_SRGB:
+    case TextureFormat::D24_UNorm:
+    case TextureFormat::D24_UNorm_S8_UInt: return 4;
     default: return 0;
     }
 }
@@ -31,7 +28,8 @@ bool IsRenderTargetAllocationCompatible(const RenderTargetDesc& lhs, const Rende
             return false;
         }
     }
-    return !lhs.depth.enabled || (lhs.depth.format == rhs.depth.format && lhs.depth.sampler == rhs.depth.sampler);
+    return !lhs.depth.enabled || (lhs.depth.format == rhs.depth.format &&
+        lhs.depth.sampler == rhs.depth.sampler && lhs.depth.useStencil == rhs.depth.useStencil);
 }
 
 size_t EstimateRenderTargetBytes(const RenderTargetDesc& desc) {
@@ -46,71 +44,73 @@ RenderTarget::RenderTarget(RenderContext& renderContext, const RenderTargetDesc&
     : renderContext_(renderContext), desc_(desc) {
     desc_.width = (std::max)(1, desc_.width);
     desc_.height = (std::max)(1, desc_.height);
-    createAttachments();
+    createAttachments(desc_.width, desc_.height);
 }
 
-void RenderTarget::createAttachments() {
-    // FrameBufferInfo 中的 texture 指针只是非拥有视图，真正所有权在下面的 unique_ptr 中。
-    framebuffer_.colorAttachments.clear();
-    colorTextures_.clear();
-    colorTextures_.reserve(desc_.colors.size());
+bool RenderTarget::createAttachments(int width, int height) {
+    TextureDesc desc;
+    desc.width = width;
+    desc.height = height;
 
+    std::vector<std::unique_ptr<Texture2D>> colors;
+    std::unique_ptr<Texture2D> depth;
+    FrameBufferInfo candidate;
+    const auto& debugName = desc_.debugName;
     for (size_t i = 0; i < desc_.colors.size(); ++i) {
-        const RenderTargetColorDesc& colorDesc = desc_.colors[i];
-        std::unique_ptr<Texture2D> texture(renderContext_.createTexture2D(
-            TextureUsage::RenderTarget, colorDesc.format, desc_.width, desc_.height, colorDesc.sampler));
-        if (!texture) {
-            Logger::Error("RenderTarget color attachment creation failed. target=" + desc_.debugName +
-                ", attachment=" + std::to_string(i));
-            continue;
-        }
+        const auto& color = desc_.colors[i];
+        desc.debugName = debugName + ":color" + std::to_string(i);
+        desc.format = color.format;
+        desc.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+        desc.sampler = color.sampler;
+        auto texture = renderContext_.createTexture2D(desc);
+        if (!texture) return false;
 
         ColorAttachment attachment;
         attachment.attachment = static_cast<unsigned int>(i);
         attachment.texture = texture.get();
-        attachment.action = colorDesc.loadAction;
-        attachment.clearColor = colorDesc.clearColor;
-        framebuffer_.colorAttachments.emplace_back(attachment);
-        colorTextures_.emplace_back(std::move(texture));
+        attachment.action = color.loadAction;
+        attachment.clearColor = color.clearColor;
+        candidate.colorAttachments.emplace_back(attachment);
+        colors.emplace_back(std::move(texture));
     }
 
-    framebuffer_.depthStencilAttachment = DepthStencilAttachment();
+    auto& depthAttachment = candidate.depthStencilAttachment;
     if (desc_.depth.enabled) {
-        depthTexture_.reset(renderContext_.createTexture2D(
-            TextureUsage::DepthStencil, desc_.depth.format, desc_.width, desc_.height, desc_.depth.sampler));
-        if (!depthTexture_) {
-            Logger::Error("RenderTarget depth attachment creation failed. target=" + desc_.debugName);
-        }
-        else {
-            framebuffer_.depthStencilAttachment.texture = depthTexture_.get();
-            framebuffer_.depthStencilAttachment.action = desc_.depth.loadAction;
-            framebuffer_.depthStencilAttachment.depthClearValue = desc_.depth.clearDepth;
-            framebuffer_.depthStencilAttachment.stencilClearValue = desc_.depth.clearStencil;
-            framebuffer_.depthStencilAttachment.useStencil = desc_.depth.useStencil;
-        }
+        desc.debugName = debugName + ":depth";
+        desc.format = desc_.depth.format;
+        desc.usage = TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
+        desc.sampler = desc_.depth.sampler;
+        depth = renderContext_.createTexture2D(desc);
+        if (!depth) return false;
+        depthAttachment.texture = depth.get();
+        depthAttachment.action = desc_.depth.loadAction;
+        depthAttachment.depthClearValue = desc_.depth.clearDepth;
+        depthAttachment.stencilClearValue = desc_.depth.clearStencil;
+        depthAttachment.useStencil = desc_.depth.useStencil;
     }
 
-    if (framebuffer_.colorAttachments.empty() && !framebuffer_.depthStencilAttachment.texture) {
-        Logger::Error("RenderTarget has no valid attachments. target=" + desc_.debugName);
-    }
-}
-
-void RenderTarget::resize(int width, int height) {
-    // 保留 texture ID，只重新分配 storage；这样引用该 attachment 的 FBO 无需重建。
-    width = (std::max)(1, width);
-    height = (std::max)(1, height);
-    if (desc_.width == width && desc_.height == height) {
-        return;
+    if (!renderContext_.prepareFramebuffer(candidate)) {
+        Logger::Error("RenderTarget framebuffer unavailable. target=" + debugName);
+        return false;
     }
 
+    // Candidate owns the old framebuffer after the swap and releases it before the old textures.
+    framebuffer_.swap(candidate);
+    colorTextures_.swap(colors);
+    depthTexture_.swap(depth);
     desc_.width = width;
     desc_.height = height;
-    for (const std::unique_ptr<Texture2D>& texture : colorTextures_) {
-        texture->resize(width, height);
-    }
-    if (depthTexture_) {
-        depthTexture_->resize(width, height);
-    }
+    return true;
+}
+
+bool RenderTarget::isValid() const {
+    return !colorTextures_.empty() || depthTexture_ != nullptr;
+}
+
+bool RenderTarget::resize(int width, int height) {
+    if (width <= 0 || height <= 0) return false;
+    if (width == desc_.width && height == desc_.height && isValid()) return true;
+    return createAttachments(width, height);
 }
 
 void RenderTarget::updatePassDesc(const RenderTargetDesc& desc) {

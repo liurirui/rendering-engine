@@ -4,7 +4,6 @@
 #include "PostProcessRenderer.h"
 #include "RenderGraph/RenderGraph.h"
 #include <Base/AssetManager.h>
-#include <Base/Camera.h>
 #include <Base/Logger.h>
 #include <Base/Scene.h>
 #include <glad.h>
@@ -20,13 +19,17 @@ Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
 Renderer::~Renderer() = default;
 
 const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFrameOptions& options) {
+    return renderFrame(scene, camera, options).color;
+}
+
+RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options) {
     // 每帧由 Renderer 组织完整流程；Example 不再直接拼接 shadow、scene 和 post pass。
     // 500ms 节流检查外置 Shader 文件；成功时原子替换 program，失败保留上一版。
     assetManager_.getShaderLibrary().updateHotReload();
     frameGraph_.clear();
-    if (renderContext_.windowsWidth <= 0 || renderContext_.windowsHeight <= 0) {
+    if (!meshRenderer_->hasValidTarget()) {
         postProcessRenderer_->invalidateMotionHistory();
-        return nullptr;
+        return {};
     }
 
     const auto cameraAddress = reinterpret_cast<std::uintptr_t>(&camera);
@@ -37,9 +40,12 @@ const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFram
     previousCameraAddress_ = cameraAddress;
 
     scene.updateWorldTransforms();
-    meshRenderer_->setSceneClearColor(options.clearColor);
-    meshRenderer_->render(scene, &camera, frameGraph_, options.debugLightMarkers);
     auto& sceneTarget = meshRenderer_->getTargetFrameBuffer();
+    const auto* sceneColor = sceneTarget.colorAttachments.front().texture;
+    RenderedFrame frame;
+    frame.view = camera.getView(static_cast<float>(sceneColor->width()) / sceneColor->height());
+    meshRenderer_->setSceneClearColor(options.clearColor);
+    const auto sceneOutput = meshRenderer_->render(scene, frame.view, frameGraph_, options.debugLightMarkers);
     postProcessRenderer_->render(frameGraph_, sceneTarget, options);
 
     frameGraph_.execute(&renderContext_);
@@ -54,9 +60,10 @@ const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFram
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
 
+    if (!frameGraph_.wasWritten(sceneOutput)) return {};
     const auto* postColor = postProcessRenderer_->frameColor();
-    if (postColor) return postColor;
-    return sceneTarget.colorAttachments.empty() ? nullptr : sceneTarget.colorAttachments.front().texture;
+    frame.color = postColor ? postColor : sceneColor;
+    return frame;
 }
 
 void Renderer::resize(int width, int height) {
@@ -66,13 +73,19 @@ void Renderer::resize(int width, int height) {
     }
     const bool sizeChanged = renderContext_.windowsWidth != width || renderContext_.windowsHeight != height;
     frameGraph_.clear();
-    if (!sizeChanged) return;
-    renderTargetPool_.clear();
+    if (!meshRenderer_->resize(width, height)) {
+        Logger::Error("Renderer resize failed. Keeping the previous scene target.");
+        return;
+    }
+    if (sizeChanged) {
+        postProcessRenderer_->releaseMotionTargets();
+        renderTargetPool_.clear();
+    }
     renderContext_.windowsWidth = width;
     renderContext_.windowsHeight = height;
-    meshRenderer_->resize(width, height);
-    postProcessRenderer_->resize(width, height);
-    Logger::Info("Renderer resized. width=" + std::to_string(width) + ", height=" + std::to_string(height));
+    if (sizeChanged && meshRenderer_->hasValidTarget()) {
+        Logger::Info("Renderer resized. width=" + std::to_string(width) + ", height=" + std::to_string(height));
+    }
 }
 
 const RenderStats& Renderer::getRenderStats() const {

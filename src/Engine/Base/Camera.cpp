@@ -1,16 +1,35 @@
 #include"Camera.h"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
-#include <RHI/RenderContext.h>
-
-#include <vector>
 
 NAMESPACE_START
 
+bool CameraView::screenRay(const glm::vec2& point, const glm::vec2& viewportSize,
+    glm::vec3& origin, glm::vec3& direction) const {
+    if (viewportSize.x <= 0.0f || viewportSize.y <= 0.0f) return false;
+
+    const glm::vec2 ndc = point / viewportSize * glm::vec2(2.0f, -2.0f) + glm::vec2(-1.0f, 1.0f);
+    const glm::mat4 inverse = glm::inverse(viewProjection());
+    const glm::vec4 nearPoint = inverse * glm::vec4(ndc, -1.0f, 1.0f);
+    const glm::vec4 farPoint = inverse * glm::vec4(ndc, 1.0f, 1.0f);
+    if (glm::abs(nearPoint.w) < 1e-6f || glm::abs(farPoint.w) < 1e-6f) return false;
+
+    origin = glm::vec3(nearPoint) / nearPoint.w;
+    direction = glm::normalize(glm::vec3(farPoint) / farPoint.w - origin);
+    return true;
+}
+
+CameraView Camera::getView(float aspectRatio) const {
+    CameraView result;
+    result.view = GetViewMatrix();
+    result.projection = glm::perspective(glm::radians(Zoom), aspectRatio, 0.1f, 1000.0f);
+    result.position = Position;
+    return result;
+}
+
     // constructor with vectors
 Camera::Camera(glm::vec3 position, glm::vec3 up, float yaw, float pitch)
-    : Front(glm::vec3(0.0f, 0.0f, -1.0f)), MovementSpeed(SPEED), MouseSensitivity(SENSITIVITY), Zoom(ZOOM),
-      uboID(0), projectionMatrix(glm::mat4(1.0f))
+    : Front(glm::vec3(0.0f, 0.0f, -1.0f)), MovementSpeed(SPEED), MouseSensitivity(SENSITIVITY), Zoom(ZOOM)
 {
     Position = position;
     WorldUp = up;
@@ -57,7 +76,7 @@ Camera::Camera(glm::vec3 position, glm::vec3 up, float yaw, float pitch)
     }
 
     // processes input received from a mouse input system. Expects the offset value in both the x and y direction.
-    void Camera::ProcessMouseMovement(float xoffset, float yoffset, GLboolean constrainPitch)
+    void Camera::ProcessMouseMovement(float xoffset, float yoffset, bool constrainPitch)
     {
         xoffset *= MouseSensitivity;
         yoffset *= MouseSensitivity;
@@ -100,59 +119,6 @@ Camera::Camera(glm::vec3 position, glm::vec3 up, float yaw, float pitch)
         // also re-calculate the Right and Up vector
         Right = glm::normalize(glm::cross(Front, WorldUp));  // normalize the vectors, because their length gets closer to 0 the more you look up or down which results in slower movement.
         Up    = glm::normalize(glm::cross(Right, Front));
-    }
-
-    // UBO methods implementation
-    void Camera::createUBO() {
-        RenderContext* renderContext = RenderContext::getInstance();
-        if (!renderContext) return;
-
-        // Initialize projection matrix with identity (will be set later)
-        projectionMatrix = glm::mat4(1.0f);
-
-        // Create UBO data structure
-        struct CameraUBOData {
-            glm::mat4 viewMatrix;
-            glm::mat4 projectionMatrix;
-            glm::vec4 cameraPosition;
-            // Add padding to meet std140 alignment (mat4 is 4 vec4, vec4 is aligned)
-        };
-
-        CameraUBOData data;
-        data.viewMatrix = GetViewMatrix();
-        data.projectionMatrix = projectionMatrix;
-        data.cameraPosition = glm::vec4(Position, 1.0f);
-
-        uboID = renderContext->createUniformBuffer(&data, sizeof(CameraUBOData));
-    }
-
-    void Camera::updateUBO() {
-        RenderContext* renderContext = RenderContext::getInstance();
-        if (!renderContext || uboID == 0) return;
-
-        struct CameraUBOData {
-            glm::mat4 viewMatrix;
-            glm::mat4 projectionMatrix;
-            glm::vec4 cameraPosition;
-        };
-
-        CameraUBOData data;
-        data.viewMatrix = GetViewMatrix();
-        data.projectionMatrix = projectionMatrix;
-        data.cameraPosition = glm::vec4(Position, 1.0f);
-
-        renderContext->updateUniformBuffer(uboID, &data, sizeof(CameraUBOData));
-    }
-
-    void Camera::bindUBO(unsigned int bindingPoint) {
-        RenderContext* renderContext = RenderContext::getInstance();
-        if (!renderContext || uboID == 0) return;
-
-        renderContext->bindUniformBuffer(uboID, bindingPoint);
-    }
-
-    void Camera::setProjectionMatrix(const glm::mat4& projection) {
-        projectionMatrix = projection;
     }
 
 NAMESPACE_END

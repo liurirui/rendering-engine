@@ -37,6 +37,8 @@ public:
     std::vector<std::unique_ptr<RenderGraphPass>> passes;
 
     void execute(RenderContext* renderContext);
+    void markWritten(RenderGraphResourceHandle handle);
+    bool wasWritten(RenderGraphResourceHandle handle) const;
     void compile();
     const Stats& stats() const { return stats_; }
     void clear();

@@ -9,7 +9,8 @@ class RenderGraph;
 NAMESPACE_START
 
 class AssetManager;
-class Camera;
+struct CameraView;
+class DirectionLight;
 class Shader;
 class Texture2D;
 class Scene;
@@ -19,16 +20,17 @@ class MeshRenderer {
 public:
     MeshRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~MeshRenderer();
-    void render(Scene& scene, Camera* camera, RenderGraph& rg, bool debugLightMarkers);
-    void resize(int width, int height);
+    RenderGraphResourceHandle render(Scene& scene, const CameraView& view, RenderGraph& rg, bool debugLightMarkers);
+    bool resize(int width, int height);
     // 设置场景 HDR 颜色附件的清屏颜色；最终画面由该附件经过 Tone Mapping 输出。
     void setSceneClearColor(const glm::vec4& color);
+    bool hasValidTarget() const;
     FrameBufferInfo& getTargetFrameBuffer();
     const RenderStats& getRenderStats() const { return lastRenderStats_; }
 
 private:
-    RenderGraphResourceHandle addShadowPass(Scene& scene, const std::shared_ptr<RenderQueue>& renderQueue,
-        RenderGraph& graph);
+    RenderGraphResourceHandle addShadowPass(const DirectionLight* light, const std::shared_ptr<RenderQueue>& queue,
+        RenderGraph& graph, glm::mat4& lightSpaceMatrix);
 
     //shader
     RenderContext& renderContext_;
@@ -38,11 +40,12 @@ private:
 
     // Main HDR scene target. Attachment ownership and resizing are centralized here.
     std::unique_ptr<RenderTarget> sceneTarget_;
+    std::unique_ptr<RenderTarget> shadowTarget_;
     FrameBufferInfo lightDebugFramebuffer_;
     std::shared_ptr<Shader> lightDebugShader;
     bool lightDebugGeometryReady_ = false;
-    void addLightDebugPass(const Scene& scene, const Camera& camera, const glm::mat4& projection,
-        RenderGraph& graph, RenderGraphResourceHandle sceneResource);
+    void addLightDebugPass(const Scene& scene, const CameraView& view, RenderGraph& graph,
+        RenderGraphResourceHandle sceneResource);
 
     void updateEnvironment(const Scene& scene);
     std::string environmentPath_;

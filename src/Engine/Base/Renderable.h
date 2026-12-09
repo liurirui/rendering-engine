@@ -1,9 +1,9 @@
 #pragma once
 #include "Object.h"
-#include <RHI/RenderContext.h>
 #include "Mesh.h"
 #include "Transform.h"
 #include <glm/glm.hpp>
+#include <vector>
 #include <algorithm>
 #include <memory>
 NAMESPACE_START
@@ -88,9 +88,6 @@ public:
 
     // 初始化一个 Mesh 与透明标记的组合。
     Renderable(Mesh* mesh, bool isTranslucent);
-
-    //Assign the model's Transform to the Renderable
-    void setTransformFromModel(Model* model);
 
     //Calculate the bounding box center
     void calculateCenter();

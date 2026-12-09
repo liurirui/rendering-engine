@@ -1,7 +1,8 @@
 #include "ShaderLibrary.h"
 
 #include "Logger.h"
-#include "Shader.h"
+#include <RHI/Shader.h>
+#include <RHI/RenderContext.h>
 #include <algorithm>
 #include <fstream>
 #include <sstream>
@@ -201,8 +202,8 @@ std::shared_ptr<Shader> ShaderLibrary::createProgram(const std::string& techniqu
     record.pass = pass;
     record.source = passIt->second;
     record.defines = defines;
-    record.shader = std::make_shared<Shader>();
-    record.shader->setDebugName(record.key);
+    record.shader = renderContext_.createShader(record.key);
+    if (!record.shader) return nullptr;
     const bool valid = compileRecord(record, false);
     const std::string key = record.key;
     const auto& stored = programs_.emplace(key, std::move(record)).first->second;
@@ -258,8 +259,8 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
 
 std::shared_ptr<Shader> ShaderLibrary::registerShader(const std::string& name, const char* vertexCode,
     const char* fragmentCode, const char* geometryCode) {
-    auto shader = std::make_shared<Shader>(vertexCode, fragmentCode, geometryCode, name.c_str());
-    if (!shader->isValid()) return nullptr;
+    std::shared_ptr<Shader> shader(renderContext_.createShader(name));
+    if (!shader || !shader->compileAndReplace(vertexCode, fragmentCode, geometryCode)) return nullptr;
     ProgramRecord record;
     record.key = name;
     record.techniqueName = name;

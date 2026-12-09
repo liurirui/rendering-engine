@@ -42,11 +42,20 @@ public:
     const ShaderLibrary& getShaderLibrary() const { return shaderLibrary_; }
 
 private:
+    friend class Model;
+    using TextureCache = std::unordered_map<std::string, std::shared_ptr<Texture2D>>;
+    std::shared_ptr<Texture2D> findCachedTexture(const TextureCache& target, const std::string& key) const;
+    std::shared_ptr<Texture2D> loadTexture2D(const std::string& path, bool useSrgb, TextureCache& target);
+    std::shared_ptr<Texture2D> loadEmbeddedTexture2D(const std::string& key, const unsigned char* encodedData,
+        int dataSize, bool useSrgb, TextureCache& target);
+    std::shared_ptr<MeshResource> createMeshResource(const std::string& key, const MeshAsset& mesh);
+    void recordMeshUpload(const MeshAsset& mesh);
+
     RenderContext& renderContext_;
     std::string rootPath_;
     ShaderLibrary shaderLibrary_;
     // Windows absolute lexical paths plus color-space identity; case/symlink aliases remain distinct.
-    std::unordered_map<std::string, std::shared_ptr<Texture2D>> textureCache_;
+    TextureCache textureCache_;
     std::unordered_map<std::string, std::shared_ptr<ModelAsset>> modelCache_;
     // MeshResource 的生命周期由缓存和 Mesh 实例共同持有，多个实例共享 GPU buffer。
     std::unordered_map<std::string, std::shared_ptr<MeshResource>> meshResourceCache_;

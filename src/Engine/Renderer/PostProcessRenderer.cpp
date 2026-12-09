@@ -1,11 +1,10 @@
 #include "PostProcessRenderer.h"
 #include <Base/AssetManager.h>
 #include <Base/Logger.h>
-#include "Base/Shader.h"
-#include "Base/Camera.h"
 #include "RenderGraph/RenderGraph.h"
 #include "RenderTarget.h"
 #include <algorithm>
+#include <glad.h>
 NAMESPACE_START
 
 
@@ -26,7 +25,7 @@ static std::unique_ptr<RenderTarget> CreateColorTarget(RenderContext& renderCont
     desc.width = width;
     desc.height = height;
     RenderTargetColorDesc color;
-    color.format = TextureFormat::RGBA32F;
+    color.format = TextureFormat::RGBA32_Float;
     color.sampler = sampler;
     color.clearColor = clearColor;
     desc.colors.emplace_back(color);
@@ -40,7 +39,7 @@ static RenderGraphTextureDesc CreateTransientColorDesc(const std::string& name, 
     desc.target.width = width;
     desc.target.height = height;
     RenderTargetColorDesc color;
-    color.format = TextureFormat::RGBA32F;
+    color.format = TextureFormat::RGBA32_Float;
     color.sampler = sampler;
     color.clearColor = glm::vec4(0.0f);
     desc.target.colors.emplace_back(color);
@@ -66,18 +65,10 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
     registerPass("cartoon", "resources/shaders/post_cartoon.frag");
     registerPass("ripple", "resources/shaders/post_ripple.frag");
 
-    SamplerInfo bloomSampler;
-    bloomSampler.mipmapMode = MipmapMode::None;
-    bloomSampler.addressMode = SamplerAddressMode::ClampToEdge;
-    const int width = renderContext_.windowsWidth;
-    const int height = renderContext_.windowsHeight;
     PipelineColorBlendAttachment pipelineColorBlendAttachment;
     pipelineColorBlendAttachment.blendState.enabled = false;
     PostProcessRenderer_graphicsPipeline.rasterizationState.cullMode = CullMode::None;
     PostProcessRenderer_graphicsPipeline.rasterizationState.blendState.attachmentsBlendState.push_back(pipelineColorBlendAttachment);
-
-    motionTargetA_ = CreateColorTarget(renderContext_, "post/motion-a", width, height, bloomSampler, glm::vec4(0.0f));
-    motionTargetB_ = CreateColorTarget(renderContext_, "post/motion-b", width, height, bloomSampler, glm::vec4(0.0f));
 
     //set VAO and VBO
     VBO = renderContext_.createVertexBuffer(quadVertices, sizeof(quadVertices));
@@ -87,25 +78,40 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
 
 }
 
-void PostProcessRenderer::resize(int width, int height) {
-    // Bloom mip 链必须按各自目标尺寸 resize，不能只修改默认 viewport。
-    if (width <= 0 || height <= 0) {
-        return;
-    }
-
-    motionTargetA_->resize(width, height);
-    motionTargetB_->resize(width, height);
-
-    motionHistoryValid_ = false;
-    motionWriteA_ = true;
+void PostProcessRenderer::releaseMotionTargets() {
     frameColor_ = nullptr;
+    motionTargetA_.reset();
+    motionTargetB_.reset();
+    motionHistoryValid_ = false;
+    retryMotionTargetsAt_ = (std::chrono::steady_clock::time_point::min)();
+}
+
+bool PostProcessRenderer::allocateMotionTargets(int width, int height) {
+    if (std::chrono::steady_clock::now() < retryMotionTargetsAt_) return false;
+    SamplerInfo sampler;
+    sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    auto a = CreateColorTarget(renderContext_, "post/motion-a", width, height, sampler, glm::vec4(0.0f));
+    if (a->isValid()) {
+        auto b = CreateColorTarget(renderContext_, "post/motion-b", width, height, sampler, glm::vec4(0.0f));
+        if (b->isValid()) {
+            motionTargetA_ = std::move(a);
+            motionTargetB_ = std::move(b);
+            motionWriteA_ = true;
+            return true;
+        }
+    }
+    // Keep showing Bloom during a transient failure without attempting large allocations every frame.
+    retryMotionTargetsAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    return false;
 }
 
 void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, const RenderFrameOptions& options) {
     frameColor_ = nullptr;
-    const bool useMotionHistory = options.effect == PostProcessEffect::MotionBlur && motionHistoryValid_;
+    const bool hadMotionHistory = motionHistoryValid_;
     motionHistoryValid_ = false;
     if (options.effect == PostProcessEffect::None) return;
+    if (sceneFBO.colorAttachments.empty() || !sceneFBO.colorAttachments.front().texture) return;
+    const auto* sceneColor = sceneFBO.colorAttachments.front().texture;
     const auto* highlight = getShader(HightLightShader, "highlight");
     const auto* downsample = getShader(DownSampleShader, "downsample");
     const auto* upsample = getShader(UpSampleShader, "upsample");
@@ -116,8 +122,8 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
     SamplerInfo bloomSampler;
     bloomSampler.mipmapMode = MipmapMode::None;
     bloomSampler.addressMode = SamplerAddressMode::ClampToEdge;
-    const int width = renderContext_.windowsWidth;
-    const int height = renderContext_.windowsHeight;
+    const int width = sceneColor->width();
+    const int height = sceneColor->height();
     const RenderGraphTextureDesc bloomDesc = CreateTransientColorDesc("post/bloom", width, height, bloomSampler);
     const RenderGraphTextureDesc highlightDesc = CreateTransientColorDesc("post/highlight", width, height, bloomSampler);
     const RenderGraphResourceHandle bloomTargetHandle = rg.createTransientRenderTarget("post.bloom", bloomDesc);
@@ -125,8 +131,8 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
     std::array<RenderGraphResourceHandle, bloomLevel> downSampleHandles;
     std::array<RenderGraphResourceHandle, bloomLevel - 1> upSampleHandles;
     for (int i = 0; i < bloomLevel; ++i) {
-        const int mipWidth = std::max(1, width / (1 << (i + 1)));
-        const int mipHeight = std::max(1, height / (1 << (i + 1)));
+        const int mipWidth = (std::max)(1, width / (1 << (i + 1)));
+        const int mipHeight = (std::max)(1, height / (1 << (i + 1)));
         downSampleHandles[i] = rg.createTransientRenderTarget(("post.bloom-down-" + std::to_string(i)).c_str(),
             CreateTransientColorDesc("post/bloom-down-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
         if (i < bloomLevel - 1) {
@@ -148,7 +154,8 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
     }
     const char* bloomPassName = "bloomPass";
     rg.addPass(bloomPassName, &sceneFBO, std::move(bloomResources),
-        [this, &sceneFBO, &rg, bloomTargetHandle, highlightTargetHandle, downSampleHandles, upSampleHandles](RenderContext* renderContext) {
+        [this, &sceneFBO, &rg, sceneTargetHandle, bloomTargetHandle, highlightTargetHandle, downSampleHandles, upSampleHandles](RenderContext* renderContext) {
+        if (!rg.wasWritten(sceneTargetHandle)) return;
         if (sceneFBO.colorAttachments.size() < 2 || !sceneFBO.colorAttachments[0].texture ||
             !sceneFBO.colorAttachments[1].texture) {
             Logger::Error("Bloom pass skipped: scene bloom mask attachment is missing.");
@@ -166,13 +173,13 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
         }
         //get high light
         PostProcessRenderer_graphicsPipeline.shader = HightLightShader.get();
-        renderContext->beginRendering(highLightTarget->framebuffer());
+        if (!renderContext->beginRendering(highLightTarget->framebuffer())) return;
         glViewport(0, 0, highLightTarget->width(), highLightTarget->height());
         renderContext->setDepthStencilState(PostProcessRenderer_depthStencilState);
         renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
         HightLightShader.get()->use();
         HightLightShader.get()->setInt("sceneBloomMask", 0);
-        renderContext->bindTexture(sceneFBO.colorAttachments[1].texture->id, 0);
+        renderContext->bindTexture2D(0, sceneFBO.colorAttachments[1].texture);
         renderContext->bindVertexArray(quadVAO);
         renderContext->drawArrays(0, 6);
         renderContext->endRendering();
@@ -182,7 +189,7 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
             RenderTarget* downTargetPtr = rg.getRenderTarget(downSampleHandles[i]);
             if (!downTargetPtr) return;
             RenderTarget& downTarget = *downTargetPtr;
-            renderContext->beginRendering(downTarget.framebuffer());
+            if (!renderContext->beginRendering(downTarget.framebuffer())) return;
             PostProcessRenderer_graphicsPipeline.shader = DownSampleShader.get();
             glViewport(0, 0, downTarget.width(), downTarget.height());
             renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
@@ -191,8 +198,8 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
                 1.0f / static_cast<float>(downTarget.height()));
             DownSampleShader.get()->setVec2("textureSize", textureSize);
             DownSampleShader.get()->setInt("u_texture", 0);
-            if (i == 0) renderContext->bindTexture(highLightTarget->colorTexture()->id, 0);
-            else renderContext->bindTexture(rg.getRenderTarget(downSampleHandles[i - 1])->colorTexture()->id, 0);
+            if (i == 0) renderContext->bindTexture2D(0, highLightTarget->colorTexture());
+            else renderContext->bindTexture2D(0, rg.getRenderTarget(downSampleHandles[i - 1])->colorTexture());
             renderContext->bindVertexArray(quadVAO);
             renderContext->drawArrays(0, 6);
             renderContext->endRendering();
@@ -203,7 +210,7 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
             RenderTarget* upTargetPtr = rg.getRenderTarget(upSampleHandles[i]);
             if (!upTargetPtr) return;
             RenderTarget& upTarget = *upTargetPtr;
-            renderContext->beginRendering(upTarget.framebuffer());
+            if (!renderContext->beginRendering(upTarget.framebuffer())) return;
             PostProcessRenderer_graphicsPipeline.shader = UpSampleShader.get();
             glViewport(0, 0, upTarget.width(), upTarget.height());
             renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
@@ -212,10 +219,10 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
                 1.0f / static_cast<float>(upTarget.height()));
             UpSampleShader.get()->setVec2("textureSize", textureSize);
             UpSampleShader.get()->setInt("curMipDownSampletexture", 0);
-            renderContext->bindTexture(rg.getRenderTarget(downSampleHandles[i])->colorTexture()->id, 0);
+            renderContext->bindTexture2D(0, rg.getRenderTarget(downSampleHandles[i])->colorTexture());
             UpSampleShader.get()->setInt("lastMipUpSampletexture", 1);
-            if(i == bloomLevel - 2) renderContext->bindTexture(rg.getRenderTarget(downSampleHandles[i + 1])->colorTexture()->id, 1);
-            else renderContext->bindTexture(rg.getRenderTarget(upSampleHandles[i + 1])->colorTexture()->id, 1);
+            if(i == bloomLevel - 2) renderContext->bindTexture2D(1, rg.getRenderTarget(downSampleHandles[i + 1])->colorTexture());
+            else renderContext->bindTexture2D(1, rg.getRenderTarget(upSampleHandles[i + 1])->colorTexture());
             renderContext->bindVertexArray(quadVAO);
             renderContext->drawArrays(0, 6);
             renderContext->endRendering();
@@ -223,14 +230,14 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
 
         //Calculate the final color
         PostProcessRenderer_graphicsPipeline.shader = BloomShader.get();
-        renderContext->beginRendering(bloomTarget->framebuffer());
+        if (!renderContext->beginRendering(bloomTarget->framebuffer())) return;
         glViewport(0, 0, bloomTarget->width(), bloomTarget->height());
         renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
         BloomShader.get()->use();
         BloomShader.get()->setInt("scene", 0);
         BloomShader.get()->setInt("bloomBlur", 1);
-        renderContext->bindTexture(sceneFBO.colorAttachments[0].texture->id, 0);
-        renderContext->bindTexture(rg.getRenderTarget(upSampleHandles[0])->colorTexture()->id, 1);
+        renderContext->bindTexture2D(0, sceneFBO.colorAttachments[0].texture);
+        renderContext->bindTexture2D(1, rg.getRenderTarget(upSampleHandles[0])->colorTexture());
         renderContext->bindVertexArray(quadVAO);
         renderContext->drawArrays(0, 6);
         renderContext->endRendering();
@@ -243,6 +250,10 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
     if (!pass.shader) return;
 
     if (options.effect == PostProcessEffect::MotionBlur) {
+        const bool hasMatchingTargets = motionTargetA_ &&
+            motionTargetA_->width() == width && motionTargetA_->height() == height;
+        if (!hasMatchingTargets && !allocateMotionTargets(width, height)) return;
+        const bool useMotionHistory = hasMatchingTargets && hadMotionHistory;
         auto* target = motionWriteA_ ? motionTargetA_.get() : motionTargetB_.get();
         auto* history = motionWriteA_ ? motionTargetB_.get() : motionTargetA_.get();
         const auto output = rg.importRenderTarget("post.motion.output", *target);
@@ -300,16 +311,16 @@ PostProcessRenderer::EffectPass PostProcessRenderer::effectPass(PostProcessEffec
 bool PostProcessRenderer::drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
     const RenderFrameOptions& options, const Texture2D* previous) {
     PostProcessRenderer_graphicsPipeline.shader = &shader;
-    context.beginRendering(target.framebuffer());
+    if (!context.beginRendering(target.framebuffer())) return false;
     glViewport(0, 0, target.width(), target.height());
     context.setDepthStencilState(PostProcessRenderer_depthStencilState);
     context.bindPipeline(PostProcessRenderer_graphicsPipeline);
     shader.use();
     shader.setInt("sceneTexture", 0);
-    context.bindTexture(frameColor_->id, 0);
+    context.bindTexture2D(0, frameColor_);
     if (previous) {
         shader.setInt("lastTexture", 1);
-        context.bindTexture(previous->id, 1);
+        context.bindTexture2D(1, previous);
     }
     if (options.effect == PostProcessEffect::RadialBlur) {
         shader.setVec2("center", 0.5f, 0.5f);

@@ -2,7 +2,7 @@
 
 #include <memory>
 #include <string>
-#include <Base/Texture2D.h>
+#include <RHI/Texture2D.h>
 #include <Base/ShaderLibrary.h>
 #include <glm/glm.hpp>
 
@@ -51,16 +51,20 @@ public:
 
     MaterialWorkflow workflow = MaterialWorkflow::EngineDefault;
 
-    bool hasDiffuseMap() const { return diffuseMap && diffuseMap->isValid(); }
-    bool hasNormalMap() const { return normalMap && normalMap->isValid(); }
-    bool hasSpecularMap() const { return specularMap && specularMap->isValid(); }
-    bool hasReflectionMap() const { return reflectionMap && reflectionMap->isValid(); }
-    bool hasMetallicMap() const { return metallicMap && metallicMap->isValid(); }
-    bool hasRoughnessMap() const { return roughnessMap && roughnessMap->isValid(); }
-    bool hasMetallicRoughnessMap() const { return metallicRoughnessMap && metallicRoughnessMap->isValid(); }
-    bool hasAoMap() const { return aoMap && aoMap->isValid(); }
-    bool hasEmissiveMap() const { return emissiveMap && emissiveMap->isValid(); }
-    bool hasHeightMap() const { return heightMap && heightMap->isValid(); }
+    static bool isSampledTexture(const Texture2D* texture) {
+        return texture && hasUsage(texture->desc().usage, TextureUsage::Sampled);
+    }
+
+    bool hasDiffuseMap() const { return isSampledTexture(diffuseMap.get()); }
+    bool hasNormalMap() const { return isSampledTexture(normalMap.get()); }
+    bool hasSpecularMap() const { return isSampledTexture(specularMap.get()); }
+    bool hasReflectionMap() const { return isSampledTexture(reflectionMap.get()); }
+    bool hasMetallicMap() const { return isSampledTexture(metallicMap.get()); }
+    bool hasRoughnessMap() const { return isSampledTexture(roughnessMap.get()); }
+    bool hasMetallicRoughnessMap() const { return isSampledTexture(metallicRoughnessMap.get()); }
+    bool hasAoMap() const { return isSampledTexture(aoMap.get()); }
+    bool hasEmissiveMap() const { return isSampledTexture(emissiveMap.get()); }
+    bool hasHeightMap() const { return isSampledTexture(heightMap.get()); }
 
     void setDiffuseMap(std::shared_ptr<Texture2D> diffuse) { diffuseMap = diffuse; }
     void setNormalMap(std::shared_ptr<Texture2D> normal) { normalMap = normal; }

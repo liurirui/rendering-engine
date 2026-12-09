@@ -1,9 +1,8 @@
 #include "MaterialSystem.h"
 
 #include <Base/Material.h>
-#include <Base/Shader.h>
-#include <Base/Texture2D.h>
-#include <glad.h>
+#include <RHI/Shader.h>
+#include <RHI/RenderContext.h>
 #include <algorithm>
 
 NAMESPACE_START
@@ -22,20 +21,13 @@ ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAs
     return handle;
 }
 
-static bool bindTextureIfPresent(const std::shared_ptr<Texture2D>& texture, Shader& shader, const char* uniformName, int& slot, int* boundSlot = nullptr) {
-    // 每种贴图固定占槽；缺图显式解绑。
-    const bool valid = texture && texture->isValid();
-    glActiveTexture(GL_TEXTURE0 + slot);
-    glBindTexture(GL_TEXTURE_2D, valid ? texture->id : 0);
-    shader.setInt(uniformName, slot);
-    if (boundSlot) {
-        *boundSlot = slot;
-    }
-    slot++;
-    return valid;
+static void bindMaterialTexture(RenderContext& context, const std::shared_ptr<Texture2D>& texture,
+    Shader& shader, const char* uniformName, int& slot) {
+    context.bindTexture2D(slot, Material::isSampledTexture(texture.get()) ? texture.get() : nullptr);
+    shader.setInt(uniformName, slot++);
 }
 
-void MaterialSystem::bindMaterial(const Material& material, Shader& shader, int firstTextureSlot) {
+void MaterialSystem::bindMaterial(RenderContext& context, const Material& material, Shader& shader, int firstTextureSlot) {
     // MaterialSystem 是材质数据到 Shader uniform/texture 的唯一绑定入口。
     shader.use();
     shader.setVec3("ambientColor", material.ambientColor);
@@ -68,37 +60,36 @@ void MaterialSystem::bindMaterial(const Material& material, Shader& shader, int 
     shader.setBool("hasHeightMap", material.hasHeightMap());
 
     int slot = firstTextureSlot;
-    int diffuseSlot = -1;
-    bindTextureIfPresent(material.diffuseMap, shader, "diffuseMap", slot, &diffuseSlot);
-    shader.setInt("baseTexture", diffuseSlot);
-    bindTextureIfPresent(material.normalMap, shader, "normalMap", slot);
-    bindTextureIfPresent(material.specularMap, shader, "specularMap", slot);
-    bindTextureIfPresent(material.reflectionMap, shader, "reflectionMap", slot);
-    bindTextureIfPresent(material.metallicMap, shader, "metallicMap", slot);
-    bindTextureIfPresent(material.roughnessMap, shader, "roughnessMap", slot);
-    bindTextureIfPresent(material.metallicRoughnessMap, shader, "metallicRoughnessMap", slot);
-    bindTextureIfPresent(material.aoMap, shader, "aoMap", slot);
-    bindTextureIfPresent(material.emissiveMap, shader, "emissiveMap", slot);
-    bindTextureIfPresent(material.heightMap, shader, "heightMap", slot);
+    shader.setInt("baseTexture", firstTextureSlot);
+    bindMaterialTexture(context, material.diffuseMap, shader, "diffuseMap", slot);
+    bindMaterialTexture(context, material.normalMap, shader, "normalMap", slot);
+    bindMaterialTexture(context, material.specularMap, shader, "specularMap", slot);
+    bindMaterialTexture(context, material.reflectionMap, shader, "reflectionMap", slot);
+    bindMaterialTexture(context, material.metallicMap, shader, "metallicMap", slot);
+    bindMaterialTexture(context, material.roughnessMap, shader, "roughnessMap", slot);
+    bindMaterialTexture(context, material.metallicRoughnessMap, shader, "metallicRoughnessMap", slot);
+    bindMaterialTexture(context, material.aoMap, shader, "aoMap", slot);
+    bindMaterialTexture(context, material.emissiveMap, shader, "emissiveMap", slot);
+    bindMaterialTexture(context, material.heightMap, shader, "heightMap", slot);
 }
 
-void MaterialSystem::bindMaterialAsset(const MaterialAsset* materialAsset, Shader& shader, int firstTextureSlot) {
+void MaterialSystem::bindMaterialAsset(RenderContext& context, const MaterialAsset* materialAsset, Shader& shader, int firstTextureSlot) {
     if (!materialAsset) {
         static Material defaultMaterial;
-        bindMaterial(defaultMaterial, shader, firstTextureSlot);
+        bindMaterial(context, defaultMaterial, shader, firstTextureSlot);
         return;
     }
-    bindMaterial(materialAsset->material, shader, firstTextureSlot);
+    bindMaterial(context, materialAsset->material, shader, firstTextureSlot);
 }
 
-void MaterialSystem::bindResolvedMaterial(const MaterialAsset* materialAsset, const MaterialInstance* materialInstance,
+void MaterialSystem::bindResolvedMaterial(RenderContext& context, const MaterialAsset* materialAsset, const MaterialInstance* materialInstance,
     Shader& shader, int firstTextureSlot) {
     // 实例数据优先；没有实例覆盖时继续使用共享 Asset，保持默认路径零额外复制。
     if (materialInstance) {
-        bindMaterial(materialInstance->material, shader, firstTextureSlot);
+        bindMaterial(context, materialInstance->material, shader, firstTextureSlot);
         return;
     }
-    bindMaterialAsset(materialAsset, shader, firstTextureSlot);
+    bindMaterialAsset(context, materialAsset, shader, firstTextureSlot);
 }
 
 NAMESPACE_END

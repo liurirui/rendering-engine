@@ -11,7 +11,7 @@ namespace realtimerenderingengine {
 class AssetManager;
 class Renderer;
 class Scene;
-class Camera;
+struct CameraView;
 class GameObject;
 class Mesh;
 
@@ -27,7 +27,7 @@ public:
     bool initialize(GLFWwindow* window, const char* glslVersion);
     void beginFrame();
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
-        Camera& camera, int viewportWidth, int viewportHeight, bool cameraIsLooking,
+        const CameraView* displayedView, bool cameraIsLooking,
         RenderFrameOptions& frameOptions, float& exposure,
         const MaterialTextureAction& textureAction = {});
     void render();
@@ -42,8 +42,8 @@ private:
     };
 
     void drawHierarchyNode(GameObject* object);
-    bool drawTransformGizmo(const Camera& camera, int viewportWidth, int viewportHeight);
-    void applyGizmoDelta(const Camera& camera, int viewportWidth, int viewportHeight,
+    bool drawTransformGizmo(const CameraView& view, const glm::vec2& viewportSize);
+    void applyGizmoDelta(const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);
 
     bool initialized_ = false;

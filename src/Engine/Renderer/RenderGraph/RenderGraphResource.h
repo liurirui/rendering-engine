@@ -31,6 +31,7 @@ struct RenderGraphResource {
     RenderGraphTextureDesc desc;
     realtimerenderingengine::RenderTarget* target = nullptr; // 非拥有：External 由调用方拥有，Transient 由 Pool 拥有。
     const void* externalIdentity = nullptr;
+    bool written = false;
     int firstUsePass = -1;
     int lastUsePass = -1;
 };

@@ -14,7 +14,7 @@
 #include<Engine/Renderer/Renderer.h>
 #include<Engine/Base/AssetManager.h>
 #include<Engine/Base/Logger.h>
-#include <Engine/Base/Shader.h>
+#include <RHI/Shader.h>
 #include <Editor/EditorUI.h>
 #include <imgui.h>
 
@@ -256,7 +256,6 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     std::string texturepath = rootPath + "/resources/textures/background.jpg";
     
     Scene* scene = new Scene("scene");
-    scene->setAssetManager(assetManager);
     MaterialTextureAction textureAction;
     textureAction.label = "Change Floor Texture";
     scene->setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
@@ -310,7 +309,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         // input
         // -----
         processInput(window);
-        const Texture2D* frameColor = renderer->render(*scene, camera, frameOptions);
+        const auto frame = renderer->renderFrame(*scene, camera, frameOptions);
         glViewport(0, 0, display_w, display_h);
 
         glDisable(GL_DEPTH_TEST); // disable depth test so screen-space quad isn't discarded due to depth test.
@@ -320,17 +319,17 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             screenShader = assetManager->getShaderLibrary().getPassStrict(
                 ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
         }
-        if (frameColor && screenShader) {
+        const bool displayedFrame = frame.color && screenShader && display_w > 0 && display_h > 0;
+        if (displayedFrame) {
             screenShader->use();
             screenShader->setInt("screenTexture", 0);
             screenShader->setFloat("exposure", exposure);
             glBindVertexArray(quadVAO);
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, frameColor->id);
+            openGLRenderContext->bindTexture2D(0, frame.color);
             glDrawArrays(GL_TRIANGLES, 0, 6);
         }
         editorUI.beginFrame();
-        editorUI.draw(*renderer, *scene, *assetManager, camera, display_w, display_h, isCameraLooking,
+        editorUI.draw(*renderer, *scene, *assetManager, displayedFrame ? &frame.view : nullptr, isCameraLooking,
             frameOptions, exposure, textureAction);
         editorUI.render();
 

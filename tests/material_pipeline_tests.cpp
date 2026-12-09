@@ -6,12 +6,14 @@
 #include <Engine/Base/Scene.h>
 #include <Engine/Base/Model.h>
 #include <Engine/Base/Camera.h>
-#include <Engine/Base/Shader.h>
+#include <RHI/Shader.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Renderer/MaterialSystem.h>
 #include <Engine/Renderer/IBLSystem.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/RenderQueue.h>
+#include <Engine/Renderer/RenderTarget.h>
+#include <Engine/Renderer/MeshResource.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include "../src/Example/ViewerScene.h"
 #include <chrono>
@@ -20,9 +22,46 @@
 #include <sstream>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #include <cmath>
 using namespace realtimerenderingengine;
 static unsigned int debugErrorCount = 0;
+
+class FaultInjectingContext : public OpenGLRenderContext {
+public:
+    std::string failTexture;
+    std::string failPass;
+    int vertexUploadsBeforeFailure = -1;
+    unsigned int beginCount = 0;
+    unsigned int failedTextureCount = 0;
+
+    std::unique_ptr<Texture2D> createTexture2D(const TextureDesc& desc,
+        const TextureUpload2D* upload = nullptr) override {
+        if (desc.debugName == failTexture && !failTexture.empty()) {
+            ++failedTextureCount;
+            return nullptr;
+        }
+        return OpenGLRenderContext::createTexture2D(desc, upload);
+    }
+
+    unsigned int createVertexBuffer(const void* data, int size) override {
+        if (vertexUploadsBeforeFailure == 0) {
+            vertexUploadsBeforeFailure = -1;
+            return 0;
+        }
+        if (vertexUploadsBeforeFailure > 0) --vertexUploadsBeforeFailure;
+        return OpenGLRenderContext::createVertexBuffer(data, size);
+    }
+
+    bool beginRendering(FrameBufferInfo& fbo) override {
+        ++beginCount;
+        if (!failPass.empty() && !fbo.colorAttachments.empty() &&
+            fbo.colorAttachments.front().texture->desc().debugName == failPass) {
+            return false;
+        }
+        return OpenGLRenderContext::beginRendering(fbo);
+    }
+};
 static void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -43,13 +82,199 @@ struct RecoveryShaderSource {
     std::string path;
 };
 
-static int uniform(const Shader& shader, const char* name) {
-    GLint location = glGetUniformLocation(shader.ID, name), value = -1;
-    require(location >= 0, "expected active uniform missing");
-    glGetUniformiv(shader.ID, location, &value); return value;
+static GLuint currentProgram() {
+    GLint program = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    return static_cast<GLuint>(program);
 }
+
+static int uniform(const Shader& shader, const char* name) {
+    const GLuint previous = currentProgram();
+    shader.use();
+    const GLuint program = currentProgram();
+    GLint location = glGetUniformLocation(program, name), value = -1;
+    require(location >= 0, "expected active uniform missing");
+    glGetUniformiv(program, location, &value);
+    if (previous != program) glUseProgram(previous);
+    return value;
+}
+
+static std::unique_ptr<Shader> compileTestShader(RenderContext& context, const char* label,
+    const char* vertex, const char* fragment) {
+    auto shader = context.createShader(label);
+    require(shader && shader->compileAndReplace(vertex, fragment), "test program failed to compile");
+    return shader;
+}
+
+static void checkRhiTextureUpload(FaultInjectingContext& context) {
+    TextureDesc desc;
+    desc.debugName = "RHI upload regression";
+    desc.width = 2;
+    desc.height = 2;
+    // Two 8-byte rows with three padding bytes between them.
+    const unsigned char source[] = {
+        1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0,
+        9, 10, 11, 12, 13, 14, 15, 16
+    };
+    TextureUpload2D upload;
+    upload.pixels = source;
+    upload.sizeBytes = sizeof(source) - 1;
+    upload.rowPitchBytes = 11;
+    require(!context.createTexture2D(desc, &upload), "truncated upload was accepted");
+    upload.sizeBytes = sizeof(source);
+
+    GLuint unpackBuffer = 0;
+    glGenBuffers(1, &unpackBuffer);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpackBuffer);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 7);
+    const auto uploaded = context.createTexture2D(desc, &upload);
+    GLint restored = 0;
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &restored);
+    require(restored == static_cast<GLint>(unpackBuffer), "upload lost host unpack buffer");
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &restored);
+    require(restored == 7, "upload lost host unpack row length");
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &restored);
+    require(restored == 8, "upload lost host unpack alignment");
+    glDeleteBuffers(1, &unpackBuffer);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    require(uploaded != nullptr, "padded texture upload failed");
+    context.bindTexture2D(0, uploaded.get());
+    unsigned char readback[16] = {};
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, readback);
+    for (unsigned int i = 0; i < sizeof(readback); ++i) {
+        require(readback[i] == i + 1, "padded texture upload read the wrong bytes");
+    }
+    RenderTargetDesc targetDesc;
+    targetDesc.debugName = "attachment transaction";
+    targetDesc.width = 2;
+    targetDesc.height = 2;
+    targetDesc.colors.resize(2);
+    targetDesc.colors[0].format = TextureFormat::RGBA8_SRGB;
+    targetDesc.depth.enabled = true;
+    RenderTarget target(context, targetDesc);
+    const auto* oldColor = target.colorTexture();
+    const auto* oldDepth = target.depthTexture();
+    require(target.isValid() && context.beginRendering(target.framebuffer()), "initial framebuffer failed");
+    context.endRendering();
+
+    context.failTexture = "attachment transaction:color1";
+    require(!target.resize(3, 4) && target.isValid() && target.width() == 2 && target.height() == 2 &&
+        target.colorTexture() == oldColor && target.depthTexture() == oldDepth, "failed resize changed the old attachment set");
+    context.failTexture.clear();
+    require(context.beginRendering(target.framebuffer()), "failed resize lost the usable old framebuffer");
+    context.endRendering();
+
+    require(target.resize(3, 4) && target.colorTexture()->width() == 3 && target.depthTexture()->height() == 4,
+        "attachment retry did not commit the new extent");
+    context.bindTexture2D(0, target.colorTexture());
+    GLint internalFormat = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &internalFormat);
+    require(internalFormat == GL_SRGB8_ALPHA8, "resize lost sRGB storage");
+
+    RenderTargetDesc invalidTarget;
+    invalidTarget.debugName = "invalid partial attachment set";
+    invalidTarget.colors.resize(2);
+    invalidTarget.colors.back().format = TextureFormat::D24_UNorm;
+    RenderTarget unsupported(context, invalidTarget);
+    require(!unsupported.isValid() && unsupported.framebuffer().colorAttachments.empty(),
+        "failed render target published a partial attachment set");
+}
+
+static void checkOpenGLFailureBoundaries(OpenGLRenderContext& context) {
+    TextureDesc desc;
+    desc.width = desc.height = 2;
+    desc.debugName = "pre-existing error isolation regression";
+    desc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
+    require(glGetError() == GL_NO_ERROR, "unexpected error before the GL failure test");
+    // GL_TEXTURE_2D is not an enable capability in a core-profile context.
+    glEnable(GL_TEXTURE_2D);
+    auto color = context.createTexture2D(desc);
+    require(color && glGetError() == GL_NO_ERROR, "an earlier GL error rejected a valid upload");
+
+    FrameBufferInfo active;
+    ColorAttachment attachment;
+    attachment.texture = color.get();
+    attachment.clearColor = glm::vec4(0.25f, 0.5f, 0.75f, 1);
+    active.colorAttachments.push_back(attachment);
+    require(context.beginRendering(active), "baseline color framebuffer failed");
+    GLint beforeDraw = 0, beforeRead = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &beforeDraw);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &beforeRead);
+
+    desc.format = TextureFormat::D24_UNorm;
+    desc.usage = TextureUsage::DepthStencilAttachment;
+    auto depth = context.createTexture2D(desc);
+    require(depth != nullptr, "depth texture preparation failed");
+    FrameBufferInfo incompatible;
+    incompatible.depthStencilAttachment.texture = depth.get();
+    incompatible.depthStencilAttachment.useStencil = true;
+    require(!context.beginRendering(incompatible), "incomplete framebuffer was accepted");
+    GLint draw = 0, read = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    require(draw == beforeDraw && read == beforeRead, "failed framebuffer changed the active draw/read bindings");
+    glm::vec4 pixel;
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, &pixel.x);
+    require(glm::length(pixel - attachment.clearColor) < 0.01f, "failed framebuffer cleared the existing color");
+    incompatible.depthStencilAttachment.useStencil = false;
+    require(context.beginRendering(incompatible), "corrected framebuffer did not retry preparation");
+    context.endRendering();
+    require(glGetError() == GL_NO_ERROR, "unexpected error after framebuffer retry");
+}
+
+static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& assets) {
+    struct Files {
+        std::string base = "retry-model-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        std::string root = "logs/material-regression/" + base;
+        ~Files() {
+            for (auto ext : {".obj", ".mtl", ".ppm"}) std::remove((root + ext).c_str());
+        }
+
+        void write(bool replacement) const {
+            std::ofstream image(root + ".ppm", std::ios::binary);
+            const char pixel[] = {static_cast<char>(replacement ? 0 : 255),
+                static_cast<char>(replacement ? 255 : 0), 0};
+            image << "P6\n1 1\n255\n";
+            image.write(pixel, sizeof(pixel));
+            std::ofstream materials(root + ".mtl");
+            materials << "newmtl A\nKd 1 1 1\nmap_Kd " << base << ".ppm\nnewmtl B\nKd 0 0 1\n";
+            std::ofstream model(root + ".obj");
+            model << "mtllib " << base << ".mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n";
+            model << "o First\nusemtl A\nf " << (replacement ? "1 2 3 4" : "1 2 3") << "\n";
+            model << "o Second\nusemtl B\nf " << (replacement ? "1 2 3 4" : "1 3 4") << "\n";
+            require(image.good() && materials.good() && model.good(), "could not write model retry fixture");
+        }
+    } files;
+
+    files.write(false);
+    const auto before = assets.getMeshResourceStats();
+    context.vertexUploadsBeforeFailure = 1;
+    require(!assets.loadModelAsset(files.root + ".obj") &&
+        assets.getMeshResourceStats().resourceCount == before.resourceCount, "partial model was published");
+
+    files.write(true);
+    auto model = assets.loadModelAsset(files.root + ".obj");
+    require(model && model->meshes.size() == 2, "replacement model could not be imported");
+    const Texture2D* texture = nullptr;
+    for (const auto& mesh : model->meshes) {
+        require(mesh->resource && mesh->resource->indexCount() == 6, "model retry reused stale geometry");
+        if (mesh->material && mesh->material->material.diffuseMap) texture = mesh->material->material.diffuseMap.get();
+    }
+    require(texture != nullptr, "replacement model diffuse texture missing");
+    context.bindTexture2D(0, texture);
+    unsigned char pixel[4] = {};
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    require(pixel[0] == 0 && pixel[1] == 255, "model retry reused stale decoded pixels");
+}
+
 static void run() {
     Logger::Initialize("logs/material-regression", false);
+    FaultInjectingContext context;
+    context.windowsWidth = context.windowsHeight = 64;
+    // Exercise deliberately invalid GL input before counting unexpected debug errors.
+    checkOpenGLFailureBoundaries(context);
     if (glDebugMessageCallback) {
         glEnable(GL_DEBUG_OUTPUT); glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
         glDebugMessageCallback([](GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* message, const void*) {
@@ -60,8 +285,8 @@ static void run() {
             }
         }, nullptr);
     }
-    OpenGLRenderContext context; context.windowsWidth = 64; context.windowsHeight = 64;
     AssetManager assets(context, ".");
+    checkModelImportRetry(context, assets);
     auto red = assets.loadModelAsset("tests/fixtures/red.gltf");
     auto green = assets.loadModelAsset("tests/fixtures/green.gltf");
     require(red && green && red->meshes.size() == 1, "shared source mesh import failed");
@@ -71,6 +296,12 @@ static void run() {
     auto linear = assets.loadTexture2D("resources/textures/wood.png", false);
     auto srgbTexture = assets.loadTexture2D("resources/textures/wood.png", true);
     require(linear && srgbTexture && linear != srgbTexture, "color-space texture cache collision");
+    require(linear->desc().format == TextureFormat::RGBA8_UNorm &&
+        srgbTexture->desc().format == TextureFormat::RGBA8_SRGB, "texture color space is not part of its RHI format");
+    context.bindTexture2D(0, linear.get());
+    GLint linearFormat = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &linearFormat);
+    require(linearFormat == GL_RGBA8, "linear image did not allocate linear GL storage");
     require(srgbTexture == assets.loadTexture2D("resources/textures/../textures/wood.png", true), "equivalent path duplicated texture");
     require(r.diffuseMap != g.diffuseMap, "different model embedded images collided");
     require(!r.hasNormalMap(), "missing normal enabled its channel");
@@ -86,12 +317,12 @@ static void run() {
     require(std::abs(r.emissiveColor.y - .3f) < .001f, "emissive factor missing");
     require(r.alphaMode == MaterialAlphaMode::Mask && r.doubleSided && !r.isTransparent(),
         "alpha/double-sided semantics missing");
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, r.diffuseMap->id);
+    context.bindTexture2D(0, r.diffuseMap.get());
     GLint format = 0; glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
     require(format == GL_SRGB8_ALPHA8, "base color is not sRGB storage");
     unsigned char pixel[4] = {}; glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
     require(pixel[0] == 255 && pixel[1] == 0, "wrong red embedded texture");
-    glBindTexture(GL_TEXTURE_2D, g.diffuseMap->id);
+    context.bindTexture2D(0, g.diffuseMap.get());
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
     require(pixel[0] == 0 && pixel[1] == 255, "wrong green embedded texture");
     auto legacy = assets.loadModelAsset("tests/fixtures/legacy.obj");
@@ -123,14 +354,7 @@ static void run() {
     const auto noBasis = MaterialSystem::resolveShaderHandle(packed->meshes[0]->material.get(), nullptr, false);
     require(assets.getShaderLibrary().get(noBasis) == assets.getShaderLibrary().get(removedHandle),
         "mesh without tangent basis selected normal variant");
-    {
-        Texture2D resized("resources/textures/wood.png", true);
-        resized.resize(2, 2); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, resized.id);
-        GLint internalFormat = 0; glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &internalFormat);
-        require(internalFormat == GL_SRGB8_ALPHA8, "resize lost sRGB storage");
-        Texture2D missing("tests/fixtures/missing-resize.png"); missing.resize(2, 2);
-        require(!missing.isValid(), "resize made failed texture valid");
-    }
+    checkRhiTextureUpload(context);
     shader->use(); IBLSystem::bindToShader(*shader, nullptr);
     Material full; full.workflow = MaterialWorkflow::MetallicRoughness;
     full.diffuseMap = r.diffuseMap; full.normalMap = r.diffuseMap;
@@ -138,15 +362,20 @@ static void run() {
     full.aoMap = r.diffuseMap; full.emissiveMap = r.diffuseMap;
     Material empty, single; single.workflow = MaterialWorkflow::MetallicRoughness;
     single.roughnessMap = r.diffuseMap;
+    context.bindTexture2D(0, r.diffuseMap.get());
+    GLint expectedBound = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &expectedBound);
+    require(expectedBound != 0, "test texture was not bound");
     for (const Material* m : {&full, &empty, &single, &empty, &full}) {
-        MaterialSystem::bindMaterial(*m, *shader);
+        MaterialSystem::bindMaterial(context, *m, *shader);
         require(uniform(*shader, "hasNormalMap") == int(m->hasNormalMap()), "stale normal flag");
         require(uniform(*shader, "hasDiffuseMap") == int(m->hasDiffuseMap()), "stale diffuse flag");
         require(uniform(*shader, "roughnessMap") == 7, "roughness slot moved");
         glActiveTexture(GL_TEXTURE3); GLint bound = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
-        require(bound == (m->hasNormalMap() ? GLint(r.diffuseMap->id) : 0), "stale normal binding");
-        glValidateProgram(shader->ID); GLint valid = 0; glGetProgramiv(shader->ID, GL_VALIDATE_STATUS, &valid);
+        require(bound == (m->hasNormalMap() ? expectedBound : 0), "stale normal binding");
+        const GLuint program = currentProgram();
+        glValidateProgram(program); GLint valid = 0; glGetProgramiv(program, GL_VALIDATE_STATUS, &valid);
         require(valid == GL_TRUE, "sampler validation failed with disabled IBL");
     }
 
@@ -168,13 +397,18 @@ static void run() {
     auto main = fragment.find("void main()"); require(main != std::string::npos, "main missing");
     fragment.replace(main, 11, "void unusedMain()");
     fragment += "\nvoid main(){ SceneColor=vec4(DistributionGGX(vec3(0,0,1),vec3(0,0,1),0.1),0,0,1); }";
-    Shader numeric("#version 330 core\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}", fragment.c_str());
-    require(numeric.isValid(), "numeric shader failed");
-    auto target = std::unique_ptr<Texture2D>(context.createTexture2D(TextureUsage::RenderTarget, TextureFormat::RGBA32F, 1, 1));
+    auto numeric = compileTestShader(context, "GGX regression", "#version 330 core\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}", fragment.c_str());
+    TextureDesc floatTarget;
+    floatTarget.width = floatTarget.height = 1;
+    floatTarget.format = TextureFormat::RGBA32_Float;
+    floatTarget.usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
+    floatTarget.debugName = "material numeric regression";
+    auto target = context.createTexture2D(floatTarget);
+    require(target != nullptr, "numeric color attachment allocation failed");
     FrameBufferInfo fbo; ColorAttachment color; color.texture = target.get();
     color.clearColor = glm::vec4(0); fbo.colorAttachments.push_back(color);
-    context.beginRendering(fbo); glViewport(0,0,1,1); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
-    GLuint vao=0; glGenVertexArrays(1,&vao); glBindVertexArray(vao); numeric.use(); glDrawArrays(GL_TRIANGLES,0,3);
+    require(context.beginRendering(fbo), "numeric framebuffer failed"); glViewport(0,0,1,1); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
+    GLuint vao=0; glGenVertexArrays(1,&vao); glBindVertexArray(vao); numeric->use(); glDrawArrays(GL_TRIANGLES,0,3);
     float result[4]={}; glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,result);
     require(std::abs(result[0] - 3183.09886f) < 1.0f, "GGX low-roughness peak was crushed");
     const char* surfaceVertex = R"(#version 330 core
@@ -188,19 +422,18 @@ void main() {
     auto body = fragment.rfind("void main()");
     fragment.erase(body);
     fragment += "void main(){SceneColor=vec4(getMetallic(),getRoughness(),getAmbientOcclusion(),1);}";
-    Shader channels(surfaceVertex,fragment.c_str());
-    require(channels.isValid(), "channel shader failed");
-    MaterialSystem::bindMaterial(packedMaterial,channels); glDrawArrays(GL_TRIANGLES,0,3);
+    auto channels = compileTestShader(context, "packed channels regression", surfaceVertex, fragment.c_str());
+    MaterialSystem::bindMaterial(context, packedMaterial, *channels); glDrawArrays(GL_TRIANGLES,0,3);
     glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,result);
     require(std::abs(result[0]-.3f*224.f/255.f)<.001f, "metallic used wrong channel/color space");
     require(std::abs(result[1]-.7f*128.f/255.f)<.001f, "roughness used wrong channel/color space");
     require(std::abs(result[2]-(.6f+.4f*32.f/255.f))<.001f, "AO channel/strength incorrect");
-    Shader surface(surfaceVertex, read("resources/shaders/default_lit.frag").c_str());
-    require(surface.isValid(), "surface shader failed");
-    IBLSystem::bindToShader(surface, nullptr); surface.setVec3("viewPos",0,0,1);
+    auto surface = compileTestShader(context, "untextured surface regression", surfaceVertex,
+        read("resources/shaders/default_lit.frag").c_str());
+    IBLSystem::bindToShader(*surface, nullptr); surface->setVec3("viewPos",0,0,1);
     Material plain; plain.ambientColor=glm::vec3(1); plain.diffuseColor=glm::vec3(.2f,.4f,.6f); plain.opacity=.25f;
     for (auto mode : {MaterialAlphaMode::Opaque, MaterialAlphaMode::Blend, MaterialAlphaMode::Mask}) {
-        plain.alphaMode=mode; context.beginRendering(fbo); MaterialSystem::bindMaterial(plain,surface);
+        plain.alphaMode=mode; require(context.beginRendering(fbo), "material framebuffer failed"); MaterialSystem::bindMaterial(context, plain, *surface);
         glDrawArrays(GL_TRIANGLES,0,3); glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,result);
         if(mode==MaterialAlphaMode::Mask) require(std::abs(result[0])<1e-5f, "masked fragment was not discarded");
         else {
@@ -211,36 +444,81 @@ void main() {
     context.endRendering(); glDeleteVertexArrays(1,&vao);
     require(glGetError() == GL_NO_ERROR, "GL error during binding/numeric tests");
     {
-        Renderer renderer(context, assets); Scene scene("material regression"); scene.setAssetManager(&assets);
+        Renderer renderer(context, assets); Scene scene("material regression");
         Camera camera(glm::vec3(0,0,3));
         auto& shaders = assets.getShaderLibrary();
         const glm::vec4 clearColor(.125f, .25f, .5f, 1.0f);
         RenderFrameOptions options;
         options.clearColor = clearColor;
         const auto* frameColor = renderer.render(scene, camera, options);
-        require(frameColor && frameColor->isValid(), "empty scene has no frame output");
+        require(frameColor != nullptr, "empty scene has no frame output");
         require(renderer.getRenderStats().submittedItems == 0, "empty scene submitted geometry");
         std::vector<glm::vec4> pixels(64 * 64);
-        glBindTexture(GL_TEXTURE_2D, frameColor->id);
+        context.bindTexture2D(0, frameColor);
         glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
         for (const auto& pixel : pixels)
             require(glm::length(pixel - clearColor) < 1e-5f, "empty scene changed the clear color");
 
-        auto readFrame = [](const Texture2D* texture) {
-            require(texture && texture->isValid(), "missing HDR color texture");
-            std::vector<glm::vec4> color(texture->width * texture->height);
-            glBindTexture(GL_TEXTURE_2D, texture->id);
+        auto readFrame = [&context](const Texture2D* texture) {
+            require(texture != nullptr, "missing HDR color texture");
+            std::vector<glm::vec4> color(texture->width() * texture->height());
+            context.bindTexture2D(0, texture);
             glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, color.data());
             return color;
         };
         auto centerPixel = [&](const Texture2D* texture) {
             const auto color = readFrame(texture);
-            return color[(texture->height / 2) * texture->width + texture->width / 2];
+            return color[(texture->height() / 2) * texture->width() + texture->width() / 2];
         };
         const auto expectCenter = [&](const glm::vec4& expected) {
             require(glm::length(centerPixel(renderer.render(scene, camera, options)) - expected) < 1e-4f,
                 "unexpected HDR center pixel");
         };
+
+        {
+            Scene resizeScene("resize and picking");
+            resizeScene.createModel("tests/fixtures/red.gltf", assets);
+            require(!resizeScene.GetRenderableObjects().empty(), "resize fixture failed to load");
+            auto* root = resizeScene.getRootChildren().front()->GetTransform();
+            root->localPosition = glm::vec3(.65f, .2f, 0.0f);
+            root->localScale = glm::vec3(.2f);
+            auto* expectedPick = resizeScene.GetRenderableObjects().front();
+            const glm::vec2 displaySize(80, 48); // A 160x96 framebuffer at 2x DPI.
+            const auto verifyPick = [&](const RenderedFrame& frame) {
+                const glm::vec4 clip = frame.view.viewProjection() * glm::vec4(root->localPosition, 1.0f);
+                const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+                const glm::vec2 uv = ndc * glm::vec2(.5f, -.5f) + glm::vec2(.5f);
+                require(uv.x > 0 && uv.x < 1 && uv.y > 0 && uv.y < 1, "resize fixture was outside the frame");
+                const glm::vec2 texel = uv * glm::vec2(frame.color->width(), frame.color->height());
+                const auto pixels = readFrame(frame.color);
+                const auto pixel = pixels[static_cast<int>(texel.x) +
+                    (frame.color->height() - 1 - static_cast<int>(texel.y)) * frame.color->width()];
+                require(glm::length(pixel - clearColor) > .01f, "picking test point did not contain rendered geometry");
+                require(resizeScene.pickObject(frame.view, uv * displaySize, displaySize) == expectedPick,
+                    "picking did not match the displayed frame");
+            };
+
+            context.failTexture = "scene/hdr:color1";
+            renderer.resize(160, 96);
+            const auto preserved = renderer.renderFrame(resizeScene, camera, options);
+            require(preserved.color && preserved.color->width() == 64 && preserved.color->height() == 64,
+                "renderer stopped producing frames after resize failed");
+            verifyPick(preserved);
+            context.failTexture.clear();
+            renderer.resize(160, 96);
+            const auto resized = renderer.renderFrame(resizeScene, camera, options);
+            require(resized.color && resized.color->width() == 160 && resized.color->height() == 96,
+                "renderer resize retry failed");
+            verifyPick(resized);
+        }
+        renderer.resize(64, 64);
+
+        options.effect = PostProcessEffect::Bloom;
+        context.failPass = "scene/hdr:color0";
+        const auto beginBefore = context.beginCount;
+        require(!renderer.render(scene, camera, options) && context.beginCount == beginBefore + 1,
+            "post processing read the output of a failed scene pass");
+        context.failPass.clear();
 
         options.effect = PostProcessEffect::MotionBlur;
         expectCenter(clearColor);
@@ -253,6 +531,28 @@ void main() {
         options.clearColor = clearColor;
         renderer.resize(65, 63);
         expectCenter(clearColor);
+        context.failTexture = "post/motion-b:color0";
+        const auto failuresBefore = context.failedTextureCount;
+        renderer.resize(67, 65);
+        options.effect = PostProcessEffect::Bloom;
+        expectCenter(clearColor);
+        require(context.failedTextureCount == failuresBefore, "allocated Motion Blur history while the effect was off");
+        options.effect = PostProcessEffect::MotionBlur;
+        const auto* fallback = renderer.render(scene, camera, options);
+        require(context.failedTextureCount == failuresBefore + 1, "did not inject the second history allocation failure");
+        require(fallback && fallback->desc().debugName == "post/bloom:color0",
+            "Motion Blur allocation failure did not preserve Bloom");
+        context.failTexture.clear();
+        std::this_thread::sleep_for(std::chrono::milliseconds(550));
+        options.clearColor = glm::vec4(.125f, .25f, .75f, 1);
+        const auto* recovered = renderer.render(scene, camera, options);
+        require(recovered && recovered->desc().debugName == "post/motion-a:color0",
+            "Motion Blur did not recover without another resize");
+        const auto recoveryColor = options.clearColor;
+        require(glm::length(centerPixel(recovered) - recoveryColor) < 1e-4f,
+            "the first recovered Motion Blur frame sampled stale history");
+        options.clearColor = clearColor;
+        expectCenter(glm::mix(clearColor, recoveryColor, .9f));
         renderer.resize(64, 64);
         expectCenter(clearColor);
         const glm::vec4 newViewColor(.5f, .75f, .125f, 1);
@@ -269,7 +569,6 @@ void main() {
             Camera otherCamera(glm::vec3(0, 0, 3));
             require(glm::length(centerPixel(renderer.render(scene, otherCamera, options)) - newViewColor) < 1e-4f,
                 "Motion Blur mixed frames across cameras");
-            context.deleteUniformBuffer(otherCamera.uboID);
         }
         expectCenter(newViewColor);
         options.clearColor = clearColor;
@@ -330,6 +629,14 @@ void main() {
         require(withMarker[32 * 64 + 32].b > 3.0f &&
             withMarker[0] == withoutMarker[0], "light marker missing or changed other scene pixels");
 
+        const auto workingDebug = shaders.getPassStrict(debugHandle, ShaderPassType::Debug);
+        require(std::remove(debugSource.path.c_str()) == 0, "could not remove test source");
+        shaders.requestReload();
+        require(readFrame(renderer.render(scene, camera, options)) == withMarker &&
+            shaders.getPassStrict(debugHandle, ShaderPassType::Debug) == workingDebug,
+            "shader reload discarded the previous working program");
+        debugSource.restore("resources/shaders/light_debug.frag");
+
         options.effect = PostProcessEffect::Bloom;
         const auto bloomWithMarker = readFrame(renderer.render(scene, camera, options));
         options.debugLightMarkers = false;
@@ -341,7 +648,7 @@ void main() {
         }
 
         options.effect = PostProcessEffect::None;
-        scene.createModel("tests/fixtures/red.gltf");
+        scene.createModel("tests/fixtures/red.gltf", assets);
         auto* occluder = scene.GetRenderableObjects().front();
         auto* importedRoot = scene.getRootChildren().front();
         importedRoot->GetTransform()->localPosition.x = .05f;
@@ -364,13 +671,32 @@ void main() {
         Mesh* floor = createViewerFloor(scene, assets);
         require(floor && floor->resolvedMaterial().hasDiffuseMap(), "Viewer floor failed to load");
         require(!scene.attach(scene.GetRenderableObjects().back()), "already mounted node registered twice");
-        scene.AddLight(LightType::Direction, glm::vec3(-.5f,-.8f,-.5f), glm::vec3(1), 2);
+        auto* sun = static_cast<DirectionLight*>(
+            scene.AddLight(LightType::Direction, glm::vec3(-.5f,-.8f,-.5f), glm::vec3(1), 2));
         renderer.render(scene, camera, options);
         const auto& floorStats = renderer.getRenderStats();
         require(floorStats.visibleItems == 1 && floorStats.shadowItems == 1,
             "Viewer floor must be submitted once to each queue");
         const auto lit = shaders.getPassStrict(ShaderHandle(ShaderLibrary::DefaultLitShaderName()), ShaderPassType::Forward);
         require(lit && uniform(*lit, "hasIBL") == 0, "scene without an HDR path used IBL");
+        require(uniform(*lit, "receiveShadows") == 1, "directional shadow did not reach the lighting pass");
+        const auto shadowPasses = renderer.getLastRenderGraphStats().passCount;
+        sun->shadowSettings.width = 0;
+        renderer.render(scene, camera, options);
+        require(renderer.getLastRenderGraphStats().passCount + 1 == shadowPasses &&
+            uniform(*lit, "receiveShadows") == 0, "disabled shadow sampled the previous shadow target");
+
+        sun->shadowSettings.width = 191;
+        sun->shadowSettings.height = 137;
+        sun->setDirection(glm::vec3(0, -1, 0));
+        renderer.render(scene, camera, options);
+        glActiveTexture(GL_TEXTURE1);
+        GLint shadowWidth = 0;
+        GLint shadowHeight = 0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &shadowWidth);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &shadowHeight);
+        require(shadowWidth == 191 && shadowHeight == 137 && uniform(*lit, "receiveShadows") == 1,
+            "renderer did not rebuild lighting for the resized shadow target");
         scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
         renderer.render(scene, camera, options);
         require(uniform(*lit, "hasIBL") == 1, "valid environment did not enable IBL");
@@ -403,7 +729,7 @@ void main() {
             floor->materialAsset->material.diffuseMap != r.diffuseMap, "floor override changed its base asset");
 
         g.alphaMode=MaterialAlphaMode::Blend; g.opacity=.5f;
-        scene.createModel("tests/fixtures/red.gltf"); scene.createModel("tests/fixtures/green.gltf");
+        scene.createModel("tests/fixtures/red.gltf", assets); scene.createModel("tests/fixtures/green.gltf", assets);
         renderer.render(scene, camera, options);
         auto* secondRed = scene.GetRenderableObjects()[3];
         require(secondRed->getMeshes().front()->resource == occluder->getMeshes().front()->resource &&
@@ -428,7 +754,7 @@ void main() {
             PostProcessEffect::MotionBlur, PostProcessEffect::Cartoon, PostProcessEffect::Ripple}) {
             options.effect = effect;
             frameColor = renderer.render(scene, camera, options);
-            require(frameColor && frameColor->width == 64 && frameColor->height == 64, "invalid HDR frame output");
+            require(frameColor && frameColor->width() == 64 && frameColor->height() == 64, "invalid HDR frame output");
             const auto extraPasses = effect == PostProcessEffect::None ? 0 : effect == PostProcessEffect::Bloom ? 1 : 2;
             require(renderer.getLastRenderGraphStats().passCount == bloomPasses - 1 + extraPasses,
                 "post effect was not scheduled");
@@ -439,11 +765,9 @@ void main() {
         renderer.resize(97,61);
         options.effect = PostProcessEffect::Bloom;
         frameColor = renderer.render(scene, camera, options);
-        require(frameColor && frameColor->width == 97 && frameColor->height == 61, "invalid resized HDR output");
+        require(frameColor && frameColor->width() == 97 && frameColor->height() == 61, "invalid resized HDR output");
         require(glGetError() == GL_NO_ERROR, "GL error after resize");
-        context.deleteUniformBuffer(camera.uboID); camera.uboID=0;
     }
-    Light::deleteUBO();
     require(debugErrorCount == 0, "OpenGL debug reported an error");
     Logger::Info("Material pipeline regression passed.");
 }

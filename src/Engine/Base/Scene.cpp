@@ -6,8 +6,6 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
-#include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/matrix_inverse.hpp>
 NAMESPACE_START
 
 namespace {
@@ -19,7 +17,7 @@ bool intersectRayBounds(const glm::vec3& origin, const glm::vec3& direction,
     }
 
     float nearDistance = 0.0f;
-    float farDistance = std::numeric_limits<float>::max();
+    float farDistance = (std::numeric_limits<float>::max)();
     for (int axis = 0; axis < 3; ++axis) {
         const float originAxis = origin[axis];
         const float directionAxis = direction[axis];
@@ -33,8 +31,8 @@ bool intersectRayBounds(const glm::vec3& origin, const glm::vec3& direction,
         float t0 = (bounds.min[axis] - originAxis) / directionAxis;
         float t1 = (bounds.max[axis] - originAxis) / directionAxis;
         if (t0 > t1) std::swap(t0, t1);
-        nearDistance = glm::max(nearDistance, t0);
-        farDistance = glm::min(farDistance, t1);
+        nearDistance = (glm::max)(nearDistance, t0);
+        farDistance = (glm::min)(farDistance, t1);
         if (nearDistance > farDistance) {
             return false;
         }
@@ -117,10 +115,8 @@ std::unique_ptr<GameObject> Scene::detach(GameObject* node) {
 }
 
 // 通过 AssetManager 获取可共享资源，再实例化为场景 GameObject 树。
-void Scene::createModel(const std::string& modelPath){
-	std::shared_ptr<ModelAsset> modelAsset = assetManager
-		? assetManager->loadModelAsset(modelPath)
-		: Model::loadAsset(modelPath, nullptr);
+void Scene::createModel(const std::string& modelPath, AssetManager& assets) {
+	auto modelAsset = assets.loadModelAsset(modelPath);
 	if (!modelAsset) {
 		Logger::Error("Scene createModel failed: model asset is null. path=" + modelPath);
 		return;
@@ -176,28 +172,25 @@ void Scene::updateWorldTransforms() {
 
 GameObject* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
     int viewportWidth, int viewportHeight, Mesh** pickedMesh) {
+    if (viewportWidth <= 0 || viewportHeight <= 0) {
+        if (pickedMesh) *pickedMesh = nullptr;
+        return nullptr;
+    }
+    const glm::vec2 viewportSize(viewportWidth, viewportHeight);
+    return pickObject(camera.getView(viewportSize.x / viewportSize.y),
+        glm::vec2(mouseX, mouseY), viewportSize, pickedMesh);
+}
+
+GameObject* Scene::pickObject(const CameraView& view, const glm::vec2& point,
+    const glm::vec2& viewportSize, Mesh** pickedMesh) {
     if (pickedMesh) {
         *pickedMesh = nullptr;
     }
-    if (viewportWidth <= 0 || viewportHeight <= 0) {
-        return nullptr;
-    }
 
-    const float ndcX = (2.0f * mouseX) / static_cast<float>(viewportWidth) - 1.0f;
-    const float ndcY = 1.0f - (2.0f * mouseY) / static_cast<float>(viewportHeight);
-    const glm::mat4 projection = glm::perspective(glm::radians(camera.Zoom),
-        static_cast<float>(viewportWidth) / static_cast<float>(viewportHeight), 0.1f, 1000.0f);
-    const glm::mat4 inverseViewProjection = glm::inverse(projection * camera.GetViewMatrix());
-    const glm::vec4 nearPoint = inverseViewProjection * glm::vec4(ndcX, ndcY, -1.0f, 1.0f);
-    const glm::vec4 farPoint = inverseViewProjection * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
-    if (glm::abs(nearPoint.w) < 1e-6f || glm::abs(farPoint.w) < 1e-6f) {
-        return nullptr;
-    }
-
-    const glm::vec3 rayOrigin = glm::vec3(nearPoint) / nearPoint.w;
-    const glm::vec3 rayEnd = glm::vec3(farPoint) / farPoint.w;
-    const glm::vec3 rayDirection = glm::normalize(rayEnd - rayOrigin);
-    float closestDistance = std::numeric_limits<float>::max();
+    glm::vec3 rayOrigin;
+    glm::vec3 rayDirection;
+    if (!view.screenRay(point, viewportSize, rayOrigin, rayDirection)) return nullptr;
+    float closestDistance = (std::numeric_limits<float>::max)();
     GameObject* closestObject = nullptr;
     Mesh* closestMesh = nullptr;
 

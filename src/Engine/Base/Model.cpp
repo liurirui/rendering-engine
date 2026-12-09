@@ -2,13 +2,13 @@
 
 #include "AssetManager.h"
 #include "Renderable.h"
-#include "Texture2D.h"
 #include "Logger.h"
 #include <Renderer/MeshResource.h>
 #include <assimp/pbrmaterial.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 
 NAMESPACE_START
 
@@ -50,16 +50,7 @@ static bool isIdentityMatrix(const glm::mat4& matrix) {
     return true;
 }
 
-Model::Model(const std::string& path, bool gamma)
-    : Model(path, nullptr, gamma) {
-}
-
-Model::Model(const std::string& path, AssetManager* assetManager, bool gamma) {
-    asset = assetManager ? assetManager->loadModelAsset(path) : loadAsset(path, nullptr);
-    model_go = instantiate(asset);
-}
-
-std::shared_ptr<ModelAsset> Model::loadAsset(const std::string& path, AssetManager* assetManager) {
+std::shared_ptr<ModelAsset> Model::loadAsset(const std::string& path, AssetManager& assetManager, AssetManager::TextureCache& pendingTextures) {
     // 这里先生成可缓存的 CPU ModelAsset；GPU MeshResource 由 AssetManager 随后创建。
     Assimp::Importer importer;
     const unsigned int importFlags = aiProcess_Triangulate |
@@ -81,7 +72,7 @@ std::shared_ptr<ModelAsset> Model::loadAsset(const std::string& path, AssetManag
     const bool sourceIsGltf = isGltfPath(path);
     modelAsset->materials.reserve(scene->mNumMaterials);
     for (unsigned int materialIndex = 0; materialIndex < scene->mNumMaterials; ++materialIndex) {
-        modelAsset->materials.push_back(loadMaterial(scene->mMaterials[materialIndex], scene, assetManager, modelAsset->sourcePath, sourceIsGltf));
+        modelAsset->materials.push_back(loadMaterial(scene->mMaterials[materialIndex], scene, assetManager, pendingTextures, modelAsset->sourcePath, sourceIsGltf));
     }
     for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
         modelAsset->meshes.push_back(processMesh(scene->mMeshes[i], *modelAsset));
@@ -152,7 +143,7 @@ std::shared_ptr<MeshAsset> Model::processMesh(aiMesh* mesh, ModelAsset& modelAss
     return meshAsset;
 }
 
-std::shared_ptr<Texture2D> Model::loadMaterialTexture(aiMaterial* mat, const aiScene* scene, AssetManager* assetManager, const std::string& sourcePath, aiTextureType type, unsigned int index, const std::string& semanticName) {
+std::shared_ptr<Texture2D> Model::loadMaterialTexture(aiMaterial* mat, const aiScene* scene, AssetManager& assetManager, AssetManager::TextureCache& pendingTextures, const std::string& sourcePath, aiTextureType type, unsigned int index, const std::string& semanticName) {
     const std::string directory = sourcePath.substr(0, sourcePath.find_last_of("/\\") + 1);
     const bool useSrgb = semanticName == "baseColor" || semanticName == "diffuse" ||
         semanticName == "emissive" || semanticName == "specular";
@@ -182,12 +173,12 @@ std::shared_ptr<Texture2D> Model::loadMaterialTexture(aiMaterial* mat, const aiS
     if (const aiTexture* embeddedTexture = scene->GetEmbeddedTexture(rawPath.c_str())) {
         if (embeddedTexture->mHeight == 0) {
             const unsigned char* data = reinterpret_cast<const unsigned char*>(embeddedTexture->pcData);
-            int dataSize = static_cast<int>(embeddedTexture->mWidth);
-            std::string key = "embedded:" + sourcePath + ":" + rawPath;
-            if (assetManager) {
-                return assetManager->loadEmbeddedTexture2D(key, data, dataSize, useSrgb);
+            const std::string key = "embedded:" + sourcePath + ":" + rawPath;
+            if (embeddedTexture->mWidth > static_cast<unsigned int>((std::numeric_limits<int>::max)())) {
+                Logger::Error("Embedded texture exceeds decoder input limits. key=" + key);
+                return nullptr;
             }
-            return std::shared_ptr<Texture2D>(new Texture2D(data, dataSize, useSrgb));
+            return assetManager.loadEmbeddedTexture2D(key, data, static_cast<int>(embeddedTexture->mWidth), useSrgb, pendingTextures);
         }
         Logger::Warn("Unsupported uncompressed embedded texture. path=" + rawPath);
         return nullptr;
@@ -199,13 +190,10 @@ std::shared_ptr<Texture2D> Model::loadMaterialTexture(aiMaterial* mat, const aiS
     }
     filename = normalizePath(filename);
 
-    if (assetManager) {
-        return assetManager->loadTexture2D(filename, useSrgb);
-    }
-    return std::shared_ptr<Texture2D>(new Texture2D(filename.c_str(), useSrgb));
+    return assetManager.loadTexture2D(filename, useSrgb, pendingTextures);
 }
 
-std::shared_ptr<MaterialAsset> Model::loadMaterial(aiMaterial* mat, const aiScene* scene, AssetManager* assetManager, const std::string& sourcePath, bool sourceIsGltf) {
+std::shared_ptr<MaterialAsset> Model::loadMaterial(aiMaterial* mat, const aiScene* scene, AssetManager& assetManager, AssetManager::TextureCache& pendingTextures, const std::string& sourcePath, bool sourceIsGltf) {
     std::shared_ptr<MaterialAsset> materialAsset(new MaterialAsset());
     materialAsset->name = mat->GetName().C_Str();
     Material& material = materialAsset->material;
@@ -233,34 +221,34 @@ std::shared_ptr<MaterialAsset> Model::loadMaterial(aiMaterial* mat, const aiScen
     }
     // Legacy glTF aliases are only meaningful for a glTF source.
     if (sourceIsGltf)
-        material.setDiffuseMap(loadMaterialTexture(mat, scene, assetManager, sourcePath,
+        material.setDiffuseMap(loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath,
             AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_BASE_COLOR_TEXTURE, "baseColor"));
     if (!material.hasDiffuseMap()) {
-        material.setDiffuseMap(loadMaterialTexture(mat, scene, assetManager, sourcePath,
+        material.setDiffuseMap(loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath,
             aiTextureType_BASE_COLOR, 0, "baseColor"));
         if (!material.hasDiffuseMap())
-            material.setDiffuseMap(loadMaterialTexture(mat, scene, assetManager, sourcePath,
+            material.setDiffuseMap(loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath,
                 aiTextureType_DIFFUSE, 0, "diffuse"));
     }
 
-    if (auto texture = loadMaterialTexture(mat, scene, assetManager, sourcePath, aiTextureType_NORMALS, 0, "normal")) {
+    if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_NORMALS, 0, "normal")) {
         material.setNormalMap(texture);
     }
     if (mat->GetTextureCount(aiTextureType_HEIGHT) || mat->GetTextureCount(aiTextureType_AMBIENT))
         Logger::Warn("Legacy HEIGHT/AMBIENT maps are not reinterpreted as normal/reflection. material=" + material.name);
-    if (auto texture = loadMaterialTexture(mat, scene, assetManager, sourcePath, aiTextureType_SPECULAR, 0, "specular")) {
+    if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_SPECULAR, 0, "specular")) {
         material.setSpecularMap(texture);
     }
-    if (auto texture = loadMaterialTexture(mat, scene, assetManager, sourcePath, aiTextureType_AMBIENT_OCCLUSION, 0, "ao")) {
+    if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_AMBIENT_OCCLUSION, 0, "ao")) {
         material.setAoMap(texture);
     }
     // This bundled Assimp glTF importer exposes occlusion through LIGHTMAP.
     if (sourceIsGltf && !material.hasAoMap()) {
-        material.setAoMap(loadMaterialTexture(mat, scene, assetManager, sourcePath,
+        material.setAoMap(loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath,
             aiTextureType_LIGHTMAP, 0, "ao"));
         mat->Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_LIGHTMAP, 0), material.occlusionStrength);
     }
-    if (auto texture = loadMaterialTexture(mat, scene, assetManager, sourcePath, aiTextureType_EMISSIVE, 0, "emissive")) {
+    if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_EMISSIVE, 0, "emissive")) {
         material.setEmissiveMap(texture);
     }
 
@@ -292,13 +280,13 @@ std::shared_ptr<MaterialAsset> Model::loadMaterial(aiMaterial* mat, const aiScen
         if (!hasRoughnessFactor) {
             material.roughness = 1.0f;
         }
-        if (auto texture = loadMaterialTexture(mat, scene, assetManager, sourcePath, aiTextureType_METALNESS, 0, "metallic")) {
+        if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_METALNESS, 0, "metallic")) {
             material.setMetallicMap(texture);
         }
-        if (auto texture = loadMaterialTexture(mat, scene, assetManager, sourcePath, aiTextureType_DIFFUSE_ROUGHNESS, 0, "roughness")) {
+        if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_DIFFUSE_ROUGHNESS, 0, "roughness")) {
             material.setRoughnessMap(texture);
         }
-        if (sourceIsGltf) if (auto texture = loadMaterialTexture(mat, scene, assetManager, sourcePath, AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_METALLICROUGHNESS_TEXTURE, "metallicRoughness")) {
+        if (sourceIsGltf) if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_METALLICROUGHNESS_TEXTURE, "metallicRoughness")) {
             material.setMetallicRoughnessMap(texture);
         }
 
@@ -379,15 +367,9 @@ GameObject* Model::instantiateNode(const std::shared_ptr<ModelNodeAsset>& node, 
         mesh->hasTangents = meshAsset->hasTangents;
         mesh->materialAsset = meshAsset->material;
         mesh->resource = meshAsset->resource;
-        if (mesh->resource) {
-            mesh->numVertex = static_cast<unsigned int>(mesh->resource->vertexCount());
-        }
-        else {
-            Logger::Warn("MeshAsset has no shared GPU resource; using instance upload fallback. mesh=" + meshAsset->name);
-            // 无 AssetManager 的兼容路径没有共享 GPU resource，只在这种情况下复制 CPU 数据并上传。
-            mesh->vertices = meshAsset->vertices;
-            mesh->indices = meshAsset->indices;
-            mesh->setupMesh();
+        if (!mesh->resource) {
+            Logger::Error("Skipping mesh without a shared resource. mesh=" + meshAsset->name);
+            continue;
         }
         go->addMesh(std::move(mesh));
     }
