@@ -2,6 +2,11 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 添加显示阶段 FXAA
+
+- FXAA 独立于 HDR 后处理选项，使用映射后的感知亮度寻找边缘，并从线性颜色纹理采样。Shader 或临时目标不可用时，返回同帧 Tone Mapping 颜色。两个 Viewer 支持启动参数，OpenGL Editor 可以在运行时切换。
+- Release 回归覆盖斜边、细杆、纯色、切换、Bloom 组合、resize、Shader 恢复及目标分配失败。OpenGL CTest 通过 1/1，Vulkan 配置通过 3/3，包含显示像素对照和 Viewer 冒烟。
+
 ## 将 Tone Mapping 收敛为引擎共享显示阶段
 
 - 在 RenderGraph 建图时登记 HDR 候选，供 `RenderedFrame::color` 和显示 Pass 共用。通过可选的 `displayColor` 返回映射后的线性颜色，窗口呈现负责显示编码。Vulkan 读回覆盖显示目标的 RGBA16F 格式。

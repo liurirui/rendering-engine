@@ -16,6 +16,7 @@
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include "../src/Example/ViewerScene.h"
 #include "../src/Example/FlyCameraController.h"
+#include "display_test_scene.h"
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -100,6 +101,85 @@ struct RecoveryShaderSource {
     }
     std::string path;
 };
+
+static std::vector<glm::vec4> readColor(RenderContext& context, const Texture2D* texture) {
+    require(texture != nullptr, "missing frame color texture");
+    std::vector<glm::vec4> pixels(texture->width() * texture->height());
+    context.bindTexture2D(0, texture);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
+    return pixels;
+}
+
+static void verifyFxaa(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    const auto input = display_tests::createEdgeScene(assets);
+    require(input.instances.front().meshResource != nullptr, "FXAA fixture could not upload geometry");
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.clearColor = glm::vec4(.025f, .025f, .025f, 1.0f);
+    options.display.enabled = true;
+
+    RecoveryShaderSource fxaaSource("fxaa");
+    auto& shaders = assets.getShaderLibrary();
+    shaders.registerPass(ShaderLibrary::FxaaShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", fxaaSource.path, ""});
+
+    const auto referenceFrame = renderer.renderFrame(input, camera, options);
+    const auto reference = readColor(context, referenceFrame.displayColor);
+    const auto referenceHdr = readColor(context, referenceFrame.color);
+    const auto passCount = renderer.getLastRenderGraphStats().passCount;
+    const auto width = referenceFrame.displayColor->width();
+    const auto height = referenceFrame.displayColor->height();
+    options.display.antiAliasing = DisplayAntiAliasing::FXAA;
+    const auto unavailable = renderer.renderFrame(input, camera, options);
+    require(readColor(context, unavailable.displayColor) == reference &&
+        renderer.getLastRenderGraphStats().passCount == passCount, "unavailable FXAA did not preserve tone mapping");
+
+    fxaaSource.restore("resources/shaders/display_fxaa.frag");
+    shaders.requestReload();
+    const auto filteredFrame = renderer.renderFrame(input, camera, options);
+    const auto filtered = readColor(context, filteredFrame.displayColor);
+    require(readColor(context, filteredFrame.color) == referenceHdr &&
+        renderer.getLastRenderGraphStats().passCount == passCount + 1, "FXAA recovery changed HDR or omitted its display pass");
+    unsigned int smoothedTriangle = 0;
+    unsigned int smoothedRod = 0;
+    for (std::uint32_t y = 1; y + 1 < height; ++y) {
+        for (std::uint32_t x = 1; x + 1 < width; ++x) {
+            const auto index = y * width + x;
+            const auto center = reference[index];
+            const bool flat = reference[index - 1] == center && reference[index + 1] == center &&
+                reference[index - width] == center && reference[index + width] == center;
+            if (flat) require(filtered[index] == center, "FXAA changed a flat color");
+            if (glm::length(filtered[index] - center) > .01f) {
+                if (x < width / 2) ++smoothedTriangle;
+                else ++smoothedRod;
+            }
+        }
+    }
+    require(smoothedTriangle > 5 && smoothedRod > 5, "FXAA did not affect both the diagonal edge and thin rod");
+
+    options.effect = PostProcessEffect::Bloom;
+    renderer.resize(73, 57);
+    context.failTexture = "display/fxaa:color0";
+    const auto failed = context.failedTextureCount;
+    const auto fallback = renderer.renderFrame(input, camera, options);
+    require(context.failedTextureCount == failed + 1 && fallback.color && fallback.displayColor &&
+        fallback.color->desc().debugName == "post/bloom:color0" &&
+        fallback.displayColor->width() == 73 && fallback.displayColor->height() == 57,
+        "FXAA target allocation failure lost the resized tone mapping or Bloom output");
+    const auto fallbackPixels = readColor(context, fallback.displayColor);
+    context.failTexture.clear();
+    const auto combined = renderer.renderFrame(input, camera, options);
+    require(combined.color && combined.color->desc().debugName == "post/bloom:color0" &&
+        combined.displayColor && combined.displayColor->width() == 73 && combined.displayColor->height() == 57 &&
+        readColor(context, combined.displayColor) != fallbackPixels,
+        "FXAA did not recover at the resized extent with Bloom enabled");
+    options.display.antiAliasing = DisplayAntiAliasing::None;
+    require(readColor(context, renderer.renderFrame(input, camera, options).displayColor) == fallbackPixels,
+        "turning FXAA off did not restore the tone-mapped frame");
+    renderer.resize(width, height);
+}
 
 static GLuint currentProgram() {
     GLint program = 0;
@@ -480,11 +560,7 @@ void main() {
             require(glm::length(pixel - clearColor) < 1e-5f, "empty scene changed the clear color");
 
         auto readFrame = [&context](const Texture2D* texture) {
-            require(texture != nullptr, "missing HDR color texture");
-            std::vector<glm::vec4> color(texture->width() * texture->height());
-            context.bindTexture2D(0, texture);
-            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, color.data());
-            return color;
+            return readColor(context, texture);
         };
         auto centerPixel = [&](const Texture2D* texture) {
             const auto color = readFrame(texture);
@@ -533,6 +609,7 @@ void main() {
             checkDisplay(sceneFallback);
             context.failPass.clear();
         }
+        verifyFxaa(context);
 
         {
             Scene resizeScene("resize and picking");

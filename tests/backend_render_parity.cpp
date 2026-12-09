@@ -8,6 +8,7 @@
 #include <Engine/Renderer/RenderQueue.h>
 #include <RHI/OpenGL/OpenGLRenderContext.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
+#include "display_test_scene.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
 
@@ -117,6 +118,38 @@ std::array<glm::vec4, 2> captureDirect(RenderContext& context, const FrameCallba
     require(glm::length(pixels[1] - options.clearColor) < 1e-5f, "culled host geometry affected the frame");
     return pixels;
 }
+
+using FxaaSamples = std::array<std::array<glm::vec4, 6>, 2>;
+
+FxaaSamples captureFxaa(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    const auto input = display_tests::createEdgeScene(assets);
+    require(input.instances.front().meshResource != nullptr, "backend could not upload the FXAA fixture");
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.clearColor = glm::vec4(.025f, .025f, .025f, 1.0f);
+    const glm::ivec2 coordinates[] = {{2, 2}, {14, 24}, {22, 32}, {23, 32}, {46, 32}, {47, 32}};
+    FxaaSamples samples;
+    for (std::size_t mode = 0; mode < samples.size(); ++mode) {
+        options.display.antiAliasing = mode == 0 ? DisplayAntiAliasing::None : DisplayAntiAliasing::FXAA;
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        require(frame.displayColor != nullptr, "backend did not produce a display frame");
+        endFrame();
+        for (std::size_t i = 0; i < samples[mode].size(); ++i) {
+            samples[mode][i] = readPixel(*frame.displayColor, coordinates[i].x, coordinates[i].y);
+        }
+    }
+    require(samples[0][0] == samples[1][0] && samples[0][1] == samples[1][1],
+        "FXAA changed the sampled flat colors");
+    require(glm::length(samples[0][2] - samples[1][2]) > .02f ||
+        glm::length(samples[0][3] - samples[1][3]) > .02f, "FXAA did not smooth the sampled diagonal edge");
+    return samples;
+}
 } // namespace
 
 int main() {
@@ -193,8 +226,16 @@ int main() {
             const float delta = glm::length(openGLHost[index] - vulkanHost[index]);
             require(std::isfinite(delta) && delta < .025f, "direct submission differed between OpenGL and Vulkan");
         }
+        const auto openGLFxaa = captureFxaa(gl, noop, noop, readGL);
+        const auto vulkanFxaa = captureFxaa(vulkan, beginVulkan, endVulkan, readVulkan);
+        for (std::size_t mode = 0; mode < openGLFxaa.size(); ++mode) {
+            for (std::size_t i = 0; i < openGLFxaa[mode].size(); ++i) {
+                require(glm::length(openGLFxaa[mode][i] - vulkanFxaa[mode][i]) < .025f,
+                    "FXAA fixture differed between OpenGL and Vulkan");
+            }
+        }
         require(vulkan.validationErrors() == 0, "Vulkan validation reported errors");
-        Logger::Info("OpenGL and Vulkan HDR and display pixels, winding, culling and picking agree. Direct host submission passed.");
+        Logger::Info("OpenGL and Vulkan HDR and display pixels, FXAA, winding, culling and picking agree. Direct host submission passed.");
     }
     catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

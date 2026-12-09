@@ -12,14 +12,33 @@ DisplayRenderer::DisplayRenderer(RenderContext& context, ShaderLibrary& shaders)
 
 DisplayRenderer::~DisplayRenderer() = default;
 
-RenderGraphResourceHandle DisplayRenderer::render(RenderGraph& graph, const FrameColorCandidates& hdr,
+FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColorCandidates& hdr,
     int width, int height, const DisplayOptions& options) {
     if (!options.enabled || hdr.empty() || !hdr.front().isValid()) return {};
-    const auto shader = shaders_.getPassStrict(ShaderHandle(ShaderLibrary::ToneMapShaderName()), ShaderPassType::Forward);
-    if (!shader) return {};
     if (!quad_) quad_ = createFullscreenQuad(context_);
     if (!quad_) return {};
-    const char* name = "display/tone-map";
+
+    const float exposure = std::isfinite(options.exposure) ? options.exposure : DisplayOptions{}.exposure;
+    const auto toneMap = addPass(graph, hdr, width, height, "display/tone-map", ShaderLibrary::ToneMapShaderName(),
+        [exposure](Shader& shader, const Texture2D&) { shader.setFloat("exposure", exposure); });
+    if (!toneMap.isValid()) return {};
+
+    FrameColorCandidates outputs{toneMap};
+    if (options.antiAliasing == DisplayAntiAliasing::FXAA) {
+        const auto fxaa = addPass(graph, {toneMap}, width, height, "display/fxaa", ShaderLibrary::FxaaShaderName(),
+            [](Shader& shader, const Texture2D& input) {
+                shader.setVec2("pixelSize", 1.0f / input.width(), 1.0f / input.height());
+            });
+        if (fxaa.isValid()) outputs.push_back(fxaa);
+    }
+    return outputs;
+}
+
+RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const FrameColorCandidates& inputs,
+    int width, int height, const char* name, const char* technique,
+    const std::function<void(Shader&, const Texture2D&)>& setParameters) {
+    const auto shader = shaders_.getPassStrict(ShaderHandle(technique), ShaderPassType::Forward);
+    if (!shader) return {};
 
     RenderGraphTextureDesc desc;
     desc.target.debugName = name;
@@ -31,13 +50,12 @@ RenderGraphResourceHandle DisplayRenderer::render(RenderGraph& graph, const Fram
     desc.target.colors.push_back(color);
     const auto output = graph.createTransientRenderTarget(name, desc);
     std::vector<RenderGraphResourceAccess> resources;
-    for (const auto candidate : hdr) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(candidate));
+    for (const auto candidate : inputs) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(candidate));
     resources.emplace_back(output, TextureAccess::ColorAttachment);
 
-    const float exposure = std::isfinite(options.exposure) ? options.exposure : DisplayOptions{}.exposure;
     graph.addPass(name, this, std::move(resources),
-        [this, &graph, hdr, output, shader, name, exposure](RenderContext* context) {
-            const auto* input = resolveFrameColor(graph, hdr);
+        [this, &graph, inputs, output, shader, name, setParameters](RenderContext* context) {
+            const auto* input = resolveFrameColor(graph, inputs);
             auto* target = graph.getRenderTarget(output);
             if (!input || !target || !context->beginRendering(target->framebuffer())) return;
             DepthStencilState depth;
@@ -48,7 +66,7 @@ RenderGraphResourceHandle DisplayRenderer::render(RenderGraph& graph, const Fram
             pipeline.rasterizationState.cullMode = CullMode::None;
             context->bindPipeline(pipeline);
             shader->setInt("screenTexture", 0);
-            shader->setFloat("exposure", exposure);
+            setParameters(*shader, *input);
             context->bindTexture2D(0, input);
             context->draw(*quad_, 0, 6);
             context->endRendering();

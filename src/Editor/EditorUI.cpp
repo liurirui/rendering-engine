@@ -430,6 +430,10 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::Checkbox("Light Markers", &frameOptions.debugLightMarkers);
         ImGui::ColorEdit3("Scene Clear Color", &frameOptions.clearColor.x);
         ImGui::SliderFloat("Exposure", &frameOptions.display.exposure, 0.1f, 5.0f, "%.2f");
+        int antiAliasing = frameOptions.display.antiAliasing == DisplayAntiAliasing::FXAA ? 1 : 0;
+        if (ImGui::Combo("Anti-aliasing", &antiAliasing, "None\0FXAA\0")) {
+            frameOptions.display.antiAliasing = antiAliasing == 1 ? DisplayAntiAliasing::FXAA : DisplayAntiAliasing::None;
+        }
 
         if (ImGui::CollapsingHeader("Render Statistics")) {
             const RenderStats& stats = renderer.getRenderStats();

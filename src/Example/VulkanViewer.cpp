@@ -117,6 +117,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if (smoke) {
                 options.effect = effects[frames];
                 options.debugLightMarkers = frames == 1;
+                options.display.antiAliasing = frames % 2 == 0 ? DisplayAntiAliasing::None : DisplayAntiAliasing::FXAA;
             }
             options.time = static_cast<float>(glfwGetTime());
             const auto frame = renderer.renderFrame(scene, camera, options);

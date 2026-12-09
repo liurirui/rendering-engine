@@ -14,9 +14,12 @@ enum class PostProcessEffect {
     Ripple
 };
 
+enum class DisplayAntiAliasing { None, FXAA };
+
 struct DisplayOptions {
     bool enabled = false;
     float exposure = 1.35f;
+    DisplayAntiAliasing antiAliasing = DisplayAntiAliasing::None;
 };
 
 struct RenderFrameOptions {

@@ -49,7 +49,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     meshRenderer_->setSceneClearColor(options.clearColor);
     const auto sceneOutput = meshRenderer_->render(input, frame.view, frameGraph_, options.debugLightMarkers);
     const auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneTarget, sceneOutput, options);
-    const auto displayOutput = displayRenderer_->render(frameGraph_, hdrOutputs,
+    const auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         sceneColor->width(), sceneColor->height(), options.display);
 
     frameGraph_.execute(&renderContext_);
@@ -62,7 +62,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
 
     if (!frameGraph_.wasWritten(sceneOutput)) return {};
     frame.color = resolveFrameColor(frameGraph_, hdrOutputs);
-    if (frameGraph_.wasWritten(displayOutput)) frame.displayColor = frameGraph_.getTexture(displayOutput);
+    frame.displayColor = resolveFrameColor(frameGraph_, displayOutputs);
     return frame;
 }
 

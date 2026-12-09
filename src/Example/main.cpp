@@ -153,6 +153,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         if (argument.compare(0, 10, "--backend=") == 0) backend = argument.substr(10);
         else if (argument == "--vk-validation") validation = true;
         else if (argument == "--vulkan-smoke") smoke = true;
+        else if (argument == "--fxaa") display.antiAliasing = DisplayAntiAliasing::FXAA;
         else if (argument.compare(0, 11, "--exposure=") == 0) {
             std::istringstream value(argument.substr(11));
             float exposure = 0.0f;
