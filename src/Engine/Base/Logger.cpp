@@ -2,15 +2,13 @@
 
 #include <chrono>
 #include <ctime>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <cstdio>
 
 #ifdef _WIN32
 #include <Windows.h>
-#include <direct.h>
-#else
-#include <sys/stat.h>
 #endif
 
 NAMESPACE_START
@@ -122,11 +120,8 @@ void Logger::EnsureDirectory(const std::string& directory) {
         return;
     }
 
-#ifdef _WIN32
-    CreateDirectoryA(directory.c_str(), nullptr);
-#else
-    mkdir(directory.c_str(), 0755);
-#endif
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
 }
 
 void Logger::OpenConsoleIfNeeded() {

@@ -8,6 +8,10 @@
 - README 区分项目配置下限、构建与测试命令，以及 VS2022 生成器和 Vulkan SDK 版本检查的 CMake 要求。
 - VS2019 x64 生成的引擎、后端、Viewer、Editor 和测试工程使用 `stdcpp17`。OpenGL 和 Vulkan Release 构建及回归均通过。关闭 Viewer 和测试后，独立 Engine 也通过全新目录的 Release 配置和构建。
 
+## 创建缺失的日志父目录
+
+- Logger 会创建日志路径中缺失的父目录。干净检出首次运行 CTest 时，材质回归可以直接写入 `logs/material-regression` 中的临时模型。
+
 ## 添加显示阶段 FXAA
 
 - FXAA 独立于 HDR 后处理选项，使用映射后的感知亮度寻找边缘，并从线性颜色纹理采样。Shader 或临时目标不可用时，返回同帧 Tone Mapping 颜色。两个 Viewer 支持启动参数，OpenGL Editor 可以在运行时切换。
