@@ -3,11 +3,11 @@
 #include "Base/Camera.h"
 #include "Base/Light.h"
 #include "RenderGraph/RenderGraph.h"
-#include "Base/Material.h"
-#include "Base/AssetManager.h"
+#include "Assets/Material.h"
+#include "Assets/AssetManager.h"
 #include "Base/Logger.h"
 #include "Renderer/MaterialSystem.h"
-#include "Renderer/MeshResource.h"
+#include "Assets/MeshResource.h"
 #include "Renderer/IBLSystem.h"
 #include "Renderer/RenderTarget.h"
 #include "Renderer/RenderQueueBuilder.h"
@@ -18,6 +18,12 @@
 #include <cmath>
 
 NAMESPACE_START
+
+static void drawMesh(RenderContext& context, const MeshResource& mesh) {
+    if (const Geometry* geometry = mesh.geometry()) {
+        context.drawIndexed(*geometry, 0, static_cast<std::uint32_t>(mesh.indexCount()));
+    }
+}
 
 static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderItem& item, const std::shared_ptr<Shader>& fallbackShader) {
     // 材质只保存 ShaderHandle；实际 program 从 ShaderLibrary 查找，找不到时回退默认 lit。
@@ -114,7 +120,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
         object.model = item.worldMatrix;
         object.receiveShadows = item.receiveShadows && shadowDepth;
         shader->bindObjectParameters(object);
-        item.meshResource->draw();
+        drawMesh(*renderContext, *item.meshResource);
     }
 }
 MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetManager)
@@ -249,7 +255,7 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
             renderContext->bindPipeline(graphicsPipeline_DepthMap);
             MaterialSystem::bindResolvedMaterial(*renderContext, item.materialAsset.get(), item.materialInstance.get(), *depthMapShader, 2);
             depthMapShader->setMat4("model", item.worldMatrix);
-            item.meshResource->draw();
+            drawMesh(*renderContext, *item.meshResource);
         }
         renderContext->endRendering();
 

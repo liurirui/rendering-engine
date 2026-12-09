@@ -27,6 +27,7 @@ file(GLOB RHI_SOURCES
 FilterFolder("${RHI_SOURCES}")
 
 set(Scene_SOURCES
+    "${CURRENT_DIR}/Scene/Mesh.h"
     "${CURRENT_DIR}/Scene/Scene.cpp"
     "${CURRENT_DIR}/Scene/Scene.h"
     "${CURRENT_DIR}/Scene/SceneNode.cpp"
@@ -34,7 +35,20 @@ set(Scene_SOURCES
     "${CURRENT_DIR}/Scene/Transform.h"
 )
 FilterFolder("${Scene_SOURCES}")
-list(APPEND SOURCES ${Renderer_SOURCES} ${Base_SOURCES} ${RHI_SOURCES} ${Scene_SOURCES})
+set(Assets_SOURCES
+    "${CURRENT_DIR}/Assets/AssetManager.cpp"
+    "${CURRENT_DIR}/Assets/AssetManager.h"
+    "${CURRENT_DIR}/Assets/AssetTypes.h"
+    "${CURRENT_DIR}/Assets/Material.h"
+    "${CURRENT_DIR}/Assets/MeshResource.cpp"
+    "${CURRENT_DIR}/Assets/MeshResource.h"
+    "${CURRENT_DIR}/Assets/ModelImporter.cpp"
+    "${CURRENT_DIR}/Assets/ModelImporter.h"
+    "${CURRENT_DIR}/Assets/ShaderLibrary.cpp"
+    "${CURRENT_DIR}/Assets/ShaderLibrary.h"
+)
+FilterFolder("${Assets_SOURCES}")
+list(APPEND SOURCES ${Renderer_SOURCES} ${Base_SOURCES} ${RHI_SOURCES} ${Scene_SOURCES} ${Assets_SOURCES})
 
 # 生成链接库
 add_library(engine ${SOURCES})
@@ -48,24 +62,23 @@ find_package(glad)
 include_directories("${glad_INCLUDE_DIRS}")
 
 find_package(stb_image)
-include_directories("${stb_image_INCLUDE_DIRS}")
 
 find_package(glm)
-include_directories("${glm_INCLUDE_DIRS}")
 
 find_package(assimp)
-include_directories("${assimp_INCLUDE_DIRS}")
 
-target_include_directories(engine PUBLIC
-    "${CURRENT_DIR}/.."
-    "${CURRENT_DIR}"
-    ${stb_image_INCLUDE_DIRS}
-    ${glm_INCLUDE_DIRS}
-    ${assimp_INCLUDE_DIRS}
+target_include_directories(engine
+    PUBLIC
+        "${CURRENT_DIR}/.."
+        "${CURRENT_DIR}"
+        ${glm_INCLUDE_DIRS}
+    PRIVATE
+        ${stb_image_INCLUDE_DIRS}
+        ${assimp_INCLUDE_DIRS}
 )
 
 # Engine 的公开依赖必须随静态库传递给最终可执行程序；否则链接器无法
-# 解析 AssetManager/Model/IBLSystem 使用的 stb_image 与 Assimp 符号。
+# 解析 AssetManager 和 ModelImporter 使用的 stb_image 与 Assimp 符号。
 target_link_libraries(engine
     PUBLIC
         ${stb_image_LIBRARIES}

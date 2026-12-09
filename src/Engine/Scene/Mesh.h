@@ -1,10 +1,8 @@
 #pragma once
 
-#include"Constants.h"
-#include "Bounds.h"
-#include "Material.h"
-#include<glm/vec3.hpp>
-#include<glm/vec2.hpp>
+#include <Base/Constants.h>
+#include <Base/Bounds.h>
+#include <Assets/Material.h>
 #include<string>
 #include<memory>
 
@@ -15,15 +13,6 @@ class MeshResource;
     class Mesh
     {
     public:
-        // Mesh 是场景实例级对象：Transform/Material 属于实例，GPU 几何通过 resource 共享。
-        struct Vertex {
-            glm::vec3 position;
-            glm::vec3 normal;
-            glm::vec2 texCoords;
-            glm::vec3 tangent;
-            glm::vec3 bitangent;
-        };
-
         Bounds localBounds;
         bool hasNormals = false;
         bool hasTexCoords = false;
@@ -40,10 +29,7 @@ class MeshResource;
         }
         void resetMaterialInstance() { materialInstance.reset(); }
         const Material& resolvedMaterial() const {
-            if (materialInstance) return materialInstance->material;
-            if (materialAsset) return materialAsset->material;
-            static const Material defaultMaterial;
-            return defaultMaterial;
+            return resolveMaterial(materialAsset.get(), materialInstance.get());
         }
         // Multiple instances share the same geometry resource.
         std::shared_ptr<MeshResource> resource;

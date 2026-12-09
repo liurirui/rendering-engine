@@ -1,7 +1,7 @@
 ﻿#pragma once
 
 #include <Base/Constants.h>
-#include <Base/ShaderLibrary.h>
+#include <Assets/ShaderLibrary.h>
 
 NAMESPACE_START
 

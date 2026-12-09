@@ -14,7 +14,7 @@
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include<Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/FullscreenQuad.h>
-#include<Engine/Base/AssetManager.h>
+#include<Engine/Assets/AssetManager.h>
 #include<Engine/Base/Logger.h>
 #include <RHI/Shader.h>
 #include <Editor/EditorUI.h>

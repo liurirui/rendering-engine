@@ -1,5 +1,5 @@
 #include <glad.h>
-#include <Engine/Base/AssetManager.h>
+#include <Engine/Assets/AssetManager.h>
 #include <Engine/Base/Camera.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>

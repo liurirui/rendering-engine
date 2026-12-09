@@ -1,9 +1,10 @@
-#include "Model.h"
+#include "ModelImporter.h"
 
-#include "AssetManager.h"
-#include <Scene/SceneNode.h>
-#include "Logger.h"
-#include <Renderer/MeshResource.h>
+#include "AssetTypes.h"
+#include <Base/Logger.h>
+#include <assimp/Importer.hpp>
+#include <assimp/postprocess.h>
+#include <assimp/scene.h>
 #include <assimp/pbrmaterial.h>
 #include <algorithm>
 #include <cctype>
@@ -50,41 +51,7 @@ static bool isIdentityMatrix(const glm::mat4& matrix) {
     return true;
 }
 
-std::shared_ptr<ModelAsset> Model::loadAsset(const std::string& path, AssetManager& assetManager, AssetManager::TextureCache& pendingTextures) {
-    // 这里先生成可缓存的 CPU ModelAsset；GPU MeshResource 由 AssetManager 随后创建。
-    Assimp::Importer importer;
-    const unsigned int importFlags = aiProcess_Triangulate |
-        aiProcess_GenSmoothNormals |
-        aiProcess_FlipUVs |
-        aiProcess_CalcTangentSpace |
-        aiProcess_JoinIdenticalVertices |
-        aiProcess_ImproveCacheLocality |
-        aiProcess_OptimizeMeshes;
-
-    const aiScene* scene = importer.ReadFile(path, importFlags);
-    if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
-        Logger::Error("Assimp model import failed. path=" + path + ", error=" + importer.GetErrorString());
-        return nullptr;
-    }
-
-    std::shared_ptr<ModelAsset> modelAsset(new ModelAsset());
-    modelAsset->sourcePath = normalizePath(path);
-    const bool sourceIsGltf = isGltfPath(path);
-    modelAsset->materials.reserve(scene->mNumMaterials);
-    for (unsigned int materialIndex = 0; materialIndex < scene->mNumMaterials; ++materialIndex) {
-        modelAsset->materials.push_back(loadMaterial(scene->mMaterials[materialIndex], scene, assetManager, pendingTextures, modelAsset->sourcePath, sourceIsGltf));
-    }
-    for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
-        modelAsset->meshes.push_back(processMesh(scene->mMeshes[i], *modelAsset));
-    modelAsset->root = processNode(scene->mRootNode, scene, *modelAsset);
-    Logger::Info("Model imported. path=" + modelAsset->sourcePath +
-        ", meshes=" + std::to_string(modelAsset->meshes.size()) +
-        ", materials=" + std::to_string(modelAsset->materials.size()) +
-        ", transformedNodes=" + std::to_string(modelAsset->transformedNodeCount));
-    return modelAsset;
-}
-
-std::shared_ptr<ModelNodeAsset> Model::processNode(aiNode* node, const aiScene* scene, ModelAsset& modelAsset) {
+static std::shared_ptr<ModelNodeAsset> processNode(const aiNode* node, ModelAsset& modelAsset) {
     std::shared_ptr<ModelNodeAsset> nodeAsset(new ModelNodeAsset());
     nodeAsset->name = node->mName.C_Str();
     nodeAsset->localTransform = toGlmMatrix(node->mTransformation);
@@ -97,7 +64,7 @@ std::shared_ptr<ModelNodeAsset> Model::processNode(aiNode* node, const aiScene* 
     }
 
     for (unsigned int i = 0; i < node->mNumChildren; i++) {
-        std::shared_ptr<ModelNodeAsset> child = processNode(node->mChildren[i], scene, modelAsset);
+        std::shared_ptr<ModelNodeAsset> child = processNode(node->mChildren[i], modelAsset);
         if (child) {
             nodeAsset->children.push_back(child);
         }
@@ -105,7 +72,7 @@ std::shared_ptr<ModelNodeAsset> Model::processNode(aiNode* node, const aiScene* 
     return nodeAsset;
 }
 
-std::shared_ptr<MeshAsset> Model::processMesh(aiMesh* mesh, ModelAsset& modelAsset) {
+static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& modelAsset) {
     // 只提取导入数据，不在 Assimp 遍历阶段创建 OpenGL buffer，保持 CPU 导入逻辑可复用。
     std::shared_ptr<MeshAsset> meshAsset(new MeshAsset());
     meshAsset->name = mesh->mName.C_Str();
@@ -114,7 +81,7 @@ std::shared_ptr<MeshAsset> Model::processMesh(aiMesh* mesh, ModelAsset& modelAss
     meshAsset->hasTangents = (mesh->mTangents != nullptr && mesh->mBitangents != nullptr);
 
     for (unsigned int i = 0; i < mesh->mNumVertices; i++) {
-        Mesh::Vertex vertex;
+        MeshVertex vertex{};
         vertex.position = glm::vec3(mesh->mVertices[i].x, mesh->mVertices[i].y, mesh->mVertices[i].z);
         vertex.normal = meshAsset->hasNormals ? glm::vec3(mesh->mNormals[i].x, mesh->mNormals[i].y, mesh->mNormals[i].z) : glm::vec3(0.0f, 1.0f, 0.0f);
         vertex.texCoords = meshAsset->hasTexCoords ? glm::vec2(mesh->mTextureCoords[0][i].x, mesh->mTextureCoords[0][i].y) : glm::vec2(0.0f);
@@ -143,7 +110,7 @@ std::shared_ptr<MeshAsset> Model::processMesh(aiMesh* mesh, ModelAsset& modelAss
     return meshAsset;
 }
 
-std::shared_ptr<Texture2D> Model::loadMaterialTexture(aiMaterial* mat, const aiScene* scene, AssetManager& assetManager, AssetManager::TextureCache& pendingTextures, const std::string& sourcePath, aiTextureType type, unsigned int index, const std::string& semanticName) {
+static std::shared_ptr<Texture2D> loadMaterialTexture(aiMaterial* mat, const aiScene* scene, const ModelTextureRequests& textures, const std::string& sourcePath, aiTextureType type, unsigned int index, const std::string& semanticName) {
     const std::string directory = sourcePath.substr(0, sourcePath.find_last_of("/\\") + 1);
     const bool useSrgb = semanticName == "baseColor" || semanticName == "diffuse" ||
         semanticName == "emissive" || semanticName == "specular";
@@ -178,7 +145,7 @@ std::shared_ptr<Texture2D> Model::loadMaterialTexture(aiMaterial* mat, const aiS
                 Logger::Error("Embedded texture exceeds decoder input limits. key=" + key);
                 return nullptr;
             }
-            return assetManager.loadEmbeddedTexture2D(key, data, static_cast<int>(embeddedTexture->mWidth), useSrgb, pendingTextures);
+            return textures.embedded(key, data, static_cast<int>(embeddedTexture->mWidth), useSrgb);
         }
         Logger::Warn("Unsupported uncompressed embedded texture. path=" + rawPath);
         return nullptr;
@@ -190,10 +157,10 @@ std::shared_ptr<Texture2D> Model::loadMaterialTexture(aiMaterial* mat, const aiS
     }
     filename = normalizePath(filename);
 
-    return assetManager.loadTexture2D(filename, useSrgb, pendingTextures);
+    return textures.file(filename, useSrgb);
 }
 
-std::shared_ptr<MaterialAsset> Model::loadMaterial(aiMaterial* mat, const aiScene* scene, AssetManager& assetManager, AssetManager::TextureCache& pendingTextures, const std::string& sourcePath, bool sourceIsGltf) {
+static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScene* scene, const ModelTextureRequests& textures, const std::string& sourcePath, bool sourceIsGltf) {
     std::shared_ptr<MaterialAsset> materialAsset(new MaterialAsset());
     materialAsset->name = mat->GetName().C_Str();
     Material& material = materialAsset->material;
@@ -221,34 +188,34 @@ std::shared_ptr<MaterialAsset> Model::loadMaterial(aiMaterial* mat, const aiScen
     }
     // Legacy glTF aliases are only meaningful for a glTF source.
     if (sourceIsGltf)
-        material.setDiffuseMap(loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath,
+        material.setDiffuseMap(loadMaterialTexture(mat, scene, textures, sourcePath,
             AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_BASE_COLOR_TEXTURE, "baseColor"));
     if (!material.hasDiffuseMap()) {
-        material.setDiffuseMap(loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath,
+        material.setDiffuseMap(loadMaterialTexture(mat, scene, textures, sourcePath,
             aiTextureType_BASE_COLOR, 0, "baseColor"));
         if (!material.hasDiffuseMap())
-            material.setDiffuseMap(loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath,
+            material.setDiffuseMap(loadMaterialTexture(mat, scene, textures, sourcePath,
                 aiTextureType_DIFFUSE, 0, "diffuse"));
     }
 
-    if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_NORMALS, 0, "normal")) {
+    if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_NORMALS, 0, "normal")) {
         material.setNormalMap(texture);
     }
     if (mat->GetTextureCount(aiTextureType_HEIGHT) || mat->GetTextureCount(aiTextureType_AMBIENT))
         Logger::Warn("Legacy HEIGHT/AMBIENT maps are not reinterpreted as normal/reflection. material=" + material.name);
-    if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_SPECULAR, 0, "specular")) {
+    if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_SPECULAR, 0, "specular")) {
         material.setSpecularMap(texture);
     }
-    if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_AMBIENT_OCCLUSION, 0, "ao")) {
+    if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_AMBIENT_OCCLUSION, 0, "ao")) {
         material.setAoMap(texture);
     }
     // This bundled Assimp glTF importer exposes occlusion through LIGHTMAP.
     if (sourceIsGltf && !material.hasAoMap()) {
-        material.setAoMap(loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath,
+        material.setAoMap(loadMaterialTexture(mat, scene, textures, sourcePath,
             aiTextureType_LIGHTMAP, 0, "ao"));
         mat->Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_LIGHTMAP, 0), material.occlusionStrength);
     }
-    if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_EMISSIVE, 0, "emissive")) {
+    if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_EMISSIVE, 0, "emissive")) {
         material.setEmissiveMap(texture);
     }
 
@@ -280,13 +247,13 @@ std::shared_ptr<MaterialAsset> Model::loadMaterial(aiMaterial* mat, const aiScen
         if (!hasRoughnessFactor) {
             material.roughness = 1.0f;
         }
-        if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_METALNESS, 0, "metallic")) {
+        if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_METALNESS, 0, "metallic")) {
             material.setMetallicMap(texture);
         }
-        if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, aiTextureType_DIFFUSE_ROUGHNESS, 0, "roughness")) {
+        if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_DIFFUSE_ROUGHNESS, 0, "roughness")) {
             material.setRoughnessMap(texture);
         }
-        if (sourceIsGltf) if (auto texture = loadMaterialTexture(mat, scene, assetManager, pendingTextures, sourcePath, AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_METALLICROUGHNESS_TEXTURE, "metallicRoughness")) {
+        if (sourceIsGltf) if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_METALLICROUGHNESS_TEXTURE, "metallicRoughness")) {
             material.setMetallicRoughnessMap(texture);
         }
 
@@ -341,48 +308,38 @@ std::shared_ptr<MaterialAsset> Model::loadMaterial(aiMaterial* mat, const aiScen
     return materialAsset;
 }
 
-SceneNode* Model::instantiate(const std::shared_ptr<ModelAsset>& asset) {
-    if (!asset || !asset->root) {
+std::shared_ptr<ModelAsset> importModelAsset(const std::string& path, const ModelTextureRequests& textures) {
+    // 这里先生成可缓存的 CPU ModelAsset；GPU MeshResource 由 AssetManager 随后创建。
+    Assimp::Importer importer;
+    const unsigned int importFlags = aiProcess_Triangulate |
+        aiProcess_GenSmoothNormals |
+        aiProcess_FlipUVs |
+        aiProcess_CalcTangentSpace |
+        aiProcess_JoinIdenticalVertices |
+        aiProcess_ImproveCacheLocality |
+        aiProcess_OptimizeMeshes;
+
+    const aiScene* scene = importer.ReadFile(path, importFlags);
+    if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
+        Logger::Error("Assimp model import failed. path=" + path + ", error=" + importer.GetErrorString());
         return nullptr;
     }
-    return instantiateNode(asset->root, asset);
-}
 
-SceneNode* Model::instantiateNode(const std::shared_ptr<ModelNodeAsset>& node, const std::shared_ptr<ModelAsset>& asset) {
-    // 实例化只创建场景树和实例状态；MeshAsset 的 GPU resource 通过 shared_ptr 复用。
-    std::unique_ptr<SceneNode> go(new SceneNode(node->name));
-    go->getTransform().SetSourceLocalMatrix(node->localTransform);
-
-    for (size_t meshIndex : node->meshIndices) {
-        if (meshIndex >= asset->meshes.size()) {
-            continue;
-        }
-        const std::shared_ptr<MeshAsset>& meshAsset = asset->meshes[meshIndex];
-        std::unique_ptr<Mesh> mesh(new Mesh());
-        mesh->name = meshAsset->name;
-        // 实例只保存轻量 Bounds、材质与共享 GPU resource；正常路径不再复制整份 CPU 几何。
-        mesh->localBounds = meshAsset->localBounds;
-        mesh->hasNormals = meshAsset->hasNormals;
-        mesh->hasTexCoords = meshAsset->hasTexCoords;
-        mesh->hasTangents = meshAsset->hasTangents;
-        mesh->materialAsset = meshAsset->material;
-        mesh->resource = meshAsset->resource;
-        if (!mesh->resource) {
-            Logger::Error("Skipping mesh without a shared resource. mesh=" + meshAsset->name);
-            continue;
-        }
-        go->addMesh(std::move(mesh));
+    std::shared_ptr<ModelAsset> modelAsset(new ModelAsset());
+    modelAsset->sourcePath = normalizePath(path);
+    const bool sourceIsGltf = isGltfPath(path);
+    modelAsset->materials.reserve(scene->mNumMaterials);
+    for (unsigned int materialIndex = 0; materialIndex < scene->mNumMaterials; ++materialIndex) {
+        modelAsset->materials.push_back(loadMaterial(scene->mMaterials[materialIndex], scene, textures, modelAsset->sourcePath, sourceIsGltf));
     }
-
-    for (const auto& child : node->children) {
-        std::unique_ptr<SceneNode> childGo(instantiateNode(child, asset));
-        if (childGo) {
-            go->linkChild(childGo.get());
-            childGo.release();
-        }
-    }
-
-    return go.release();
+    for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
+        modelAsset->meshes.push_back(processMesh(scene->mMeshes[i], *modelAsset));
+    modelAsset->root = processNode(scene->mRootNode, *modelAsset);
+    Logger::Info("Model imported. path=" + modelAsset->sourcePath +
+        ", meshes=" + std::to_string(modelAsset->meshes.size()) +
+        ", materials=" + std::to_string(modelAsset->materials.size()) +
+        ", transformedNodes=" + std::to_string(modelAsset->transformedNodeCount));
+    return modelAsset;
 }
 
 NAMESPACE_END

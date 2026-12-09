@@ -7,10 +7,10 @@
 #include <imgui_impl_opengl3.h>
 #include <ImGuiFileDialog.h>
 
-#include <Engine/Base/AssetManager.h>
+#include <Engine/Assets/AssetManager.h>
 #include <Engine/Base/Camera.h>
-#include <Engine/Base/Mesh.h>
-#include <Engine/Base/Material.h>
+#include <Engine/Scene/Mesh.h>
+#include <Engine/Assets/Material.h>
 #include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/RenderQueue.h>
 #include <Engine/Renderer/Renderer.h>

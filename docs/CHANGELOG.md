@@ -2,6 +2,12 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 分离模型导入、资源准备与场景实例化
+
+- `Engine/Assets` 包含 Assimp 导入器、AssetManager、材质、共享几何和 ShaderLibrary。导入器用文件与压缩内嵌纹理请求回调访问资源，AssetManager 保存缓存并在全部网格上传后发布。Scene 从已准备的模型资产实例化节点树。
+- MeshResource 只持有 Geometry 与统计所需计数。Forward 与 Shadow Pass 使用本帧的 RenderContext 提交索引绘制。
+- Release 材质回归覆盖导入层级、贴图语义、同路径失败重试和共享几何。双后端对照与 Vulkan Viewer 冒烟通过。
+
 ## 移除闲置的旧数学库和引用计数指针
 
 - 仓库与本机同级项目的源码检索未发现旧数学类型和 `TRefCountPtr` 的外部消费者，移除这组头文件与实现。活动路径继续使用 GLM、Bounds 与渲染视锥。

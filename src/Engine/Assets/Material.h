@@ -3,7 +3,7 @@
 #include <memory>
 #include <string>
 #include <RHI/Texture2D.h>
-#include <Base/ShaderLibrary.h>
+#include <Assets/ShaderLibrary.h>
 #include <glm/glm.hpp>
 
 NAMESPACE_START
@@ -95,5 +95,12 @@ struct MaterialInstance {
         : baseMaterial(base), material(base ? base->material : Material()) {
     }
 };
+
+inline const Material& resolveMaterial(const MaterialAsset* asset, const MaterialInstance* instance) {
+    if (instance) return instance->material;
+    if (asset) return asset->material;
+    static const Material defaultMaterial;
+    return defaultMaterial;
+}
 
 NAMESPACE_END

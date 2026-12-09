@@ -3,7 +3,7 @@
 #include "MeshRenderer.h"
 #include "PostProcessRenderer.h"
 #include "RenderGraph/RenderGraph.h"
-#include <Base/AssetManager.h>
+#include <Assets/AssetManager.h>
 #include <Base/Logger.h>
 #include <Scene/Scene.h>
 

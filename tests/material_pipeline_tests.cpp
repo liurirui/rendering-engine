@@ -1,10 +1,9 @@
 #include <glad.h>
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
-#include <Engine/Base/AssetManager.h>
-#include <Engine/Base/AssetTypes.h>
+#include <Engine/Assets/AssetManager.h>
+#include <Engine/Assets/AssetTypes.h>
 #include <Engine/Scene/Scene.h>
-#include <Engine/Base/Model.h>
 #include <Engine/Base/Camera.h>
 #include <RHI/Shader.h>
 #include <Engine/Base/Logger.h>
@@ -13,7 +12,7 @@
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/RenderQueue.h>
 #include <Engine/Renderer/RenderTarget.h>
-#include <Engine/Renderer/MeshResource.h>
+#include <Engine/Assets/MeshResource.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include "../src/Example/ViewerScene.h"
 #include "../src/Example/FlyCameraController.h"
@@ -601,7 +600,7 @@ void main() {
         {
             std::unique_ptr<SceneNode> firstParent(new SceneNode("first parent"));
             std::unique_ptr<SceneNode> nextParent(new SceneNode("next parent"));
-            std::unique_ptr<SceneNode> model(Model::instantiate(red));
+            auto model = Scene::instantiateModel(*red);
             auto* first = firstParent.get();
             auto* next = nextParent.get();
             auto* subtree = model.get();
@@ -636,7 +635,7 @@ void main() {
             Scene visibilityScene("hierarchy visibility");
             std::unique_ptr<SceneNode> shown(new SceneNode("visible parent"));
             std::unique_ptr<SceneNode> hidden(new SceneNode("hidden parent"));
-            std::unique_ptr<SceneNode> model(Model::instantiate(red));
+            auto model = Scene::instantiateModel(*red);
             auto* shownParent = shown.get();
             auto* hiddenParent = hidden.get();
             auto* modelRoot = model.get();

@@ -2,10 +2,10 @@
 
 #include "RenderQueue.h"
 #include <Base/Camera.h>
-#include <Base/Material.h>
+#include <Assets/Material.h>
 #include <Scene/SceneNode.h>
 #include <Scene/Scene.h>
-#include <Renderer/MeshResource.h>
+#include <Assets/MeshResource.h>
 #include <cmath>
 
 NAMESPACE_START

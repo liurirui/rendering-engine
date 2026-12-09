@@ -1,14 +1,13 @@
 #pragma once
 
 #include "Transform.h"
-#include <Base/Mesh.h>
+#include <Scene/Mesh.h>
 #include <memory>
 #include <string>
 #include <vector>
 
 NAMESPACE_START
 
-class Model;
 class Scene;
 
 class SceneNode {
@@ -33,7 +32,6 @@ public:
     void setVisible(bool visible) { visible_ = visible; }
 
 private:
-    friend class Model;
     friend class Scene;
     void linkChild(SceneNode* child);
     void unlinkChild(SceneNode* child);

@@ -11,6 +11,7 @@ class AssetManager;
 class Camera;
 struct CameraView;
 struct ModelAsset;
+struct ModelNodeAsset;
 
 // Scene 描述“世界中有什么”，不负责选择 Shader 或绑定材质。
 class Scene {
@@ -22,6 +23,7 @@ public:
 
 	void setEnvironmentHdrPath(const std::string& path) { environmentHdrPath_ = path; }
 	const std::string& getEnvironmentHdrPath() const { return environmentHdrPath_; }
+	static std::unique_ptr<SceneNode> instantiateModel(const ModelAsset& asset);
 	void createModel(const std::string& modelPath, AssetManager& assets);
 	void updateWorldTransforms();
 	std::uint64_t getInstanceId() const { return instanceId_; }
@@ -54,6 +56,7 @@ private:
 	// 保持已实例化模型的共享资产生命周期。
 	std::vector<std::shared_ptr<ModelAsset>> modelAssets;
 
+	static std::unique_ptr<SceneNode> instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset);
 	void updateWorldTransform(SceneNode* node);
 	static void collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly);
 	std::string environmentHdrPath_;

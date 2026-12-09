@@ -4,7 +4,7 @@
 
 项目包含可独立链接的实时渲染引擎 Engine，以及由 Example 和 Editor 组成的模型查看器。Viewer 提供窗口、输入、默认展示场景和帧呈现，OpenGL Viewer 还提供编辑交互。宿主链接 `engine` 和所选后端目标（`engine_opengl` 或 `engine_vulkan`），自行提供场景、相机和窗口。GPU 资源、Renderer、场景资源与 AssetManager 需要先于上下文释放。OpenGL 宿主在资源创建、使用及销毁时绑定对应上下文。Vulkan 宿主在 `beginFrame()` 和 `present()` 之间提交帧。仅构建引擎可配置 `-DBUILD_VIEWER=OFF -DBUILD_TESTING=OFF`。
 
-技术栈：C++11、OpenGL、GLFW/GLAD、Assimp、GLM、ImGui、CMake。
+技术栈包括 C++、OpenGL、Vulkan、GLFW/GLAD、Assimp、GLM、ImGui 和 CMake。
 
 ## 2. 当前实现与分层
 
@@ -17,19 +17,20 @@ Renderer
   ├─ MeshRenderer：拥有方向光阴影目标、计算光空间矩阵，调度 PBR、灯光调试和 IBL
   ├─ PostProcessRenderer：Bloom 与屏幕后处理
   ├─ RenderGraph：分析资源依赖并执行当前帧 Pass
-  ├─ RenderQueueBuilder：把场景对象转换成轻量 RenderItem，执行视锥裁剪与分类
+  ├─ RenderQueueBuilder：从 Scene 构建 RenderItem，执行视锥裁剪与分类
   ├─ RenderQueue：保存 shadow / opaque / transparent 队列并完成排序
   ├─ RenderTarget：拥有 framebuffer attachment 和尺寸
   └─ MaterialSystem：把材质数据绑定到 Shader
 
 Scene
-  ├─ SceneNode 层级树，节点直接持有 Transform
-  ├─ Camera、Light 与阴影配置、可选 HDR 路径
-  └─ ModelAsset 生命周期引用
+  ├─ SceneNode 层级树、局部可见性和 Transform，节点持有 Mesh 实例
+  ├─ Light、阴影配置、可选 HDR 路径与拾取
+  └─ ModelAsset 实例化与生命周期引用
 
-AssetManager
-  ├─ 路径解析、Texture2D 缓存、ModelAsset 缓存
-  └─ ShaderLibrary
+Assets
+  ├─ ModelImporter：Assimp 模型解析与纹理请求
+  ├─ AssetManager：路径解析、图片解码、资源上传与缓存发布
+  └─ MeshResource、MaterialAsset、ShaderLibrary
 
 RHI
   ├─ Geometry、Texture2D 和 Shader 描述跨后端资源，RenderContext 负责创建、绘制和绑定
@@ -45,7 +46,7 @@ RHI
 - `MaterialAsset` 描述 Shader 引用和参数，不直接调用 OpenGL。
 - `MaterialSystem` 把材质映射为 uniform 与 texture slot。
 - `RenderTarget` 负责 attachment 所有权、Framebuffer 描述和 resize。
-- `RenderContext` 以显式注入的方式提供 GPU 资源创建和渲染命令。Base 的相机、灯光、Transform 和 Mesh 实例保存场景数据及资源引用；AssetManager 和 ShaderLibrary 通过 RHI 创建资源。
+- `RenderContext` 以显式注入的方式提供 GPU 资源创建和渲染命令。Base 的 Camera 和 Light 保存 CPU 数据，Scene 的 Transform 与 Mesh 实例保存变换和资源引用。AssetManager 和 ShaderLibrary 通过 RHI 创建资源。
 - `Camera` 提供姿态、投影和拾取视图。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。Viewer 管理 GLFW 按键、右键捕获和 ImGui 输入互斥。
 - 方向光在 Scene 内保存方向与阴影配置。Renderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。相机和灯光由 pass 直接使用 CPU 数据。
 
@@ -54,8 +55,8 @@ RHI
 ```text
 Viewer
   -> 收集输入，提供 RenderFrameOptions
-  -> Renderer::render(scene, camera, options)
-      -> Scene::updateWorldTransforms()，构建 RenderQueue
+  -> Renderer::renderFrame(scene, camera, options)
+      -> 更新 Scene 世界矩阵，从可见节点构建 RenderQueue
       -> 解析场景 HDR 路径，按需准备 IBL
       -> Shadow Pass：方向光 depth-only shadow map
       -> Scene Pass：HDR 场景颜色、深度与材质 Bloom Mask
@@ -75,7 +76,7 @@ Viewer
 
 `renderFrame()` 同时返回 HDR 颜色和这帧实际使用的 `CameraView`。Renderer 根据有效场景目标尺寸生成投影，裁剪、场景绘制和灯光调试共同使用该视图。Viewer 将 HDR 帧铺满窗口 framebuffer，Editor 用对应的 ImGui 逻辑尺寸映射鼠标和叠加绘制。即使 resize 回退到旧宽高比，拾取、选框和 Gizmo 也会跟随实际帧投影。宿主可继续通过 `render()` 仅获取颜色。任一渲染入口都会使上一帧的颜色借用失效。
 
-当前 `RenderGraph` 分析写后读、读后写和写后写关系，并使用稳定拓扑排序。纹理可声明颜色附件、深度附件、采样或呈现用途，依赖按 mip 和层计算。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从 Scene 构建的 `RenderItem` 快照。
+当前 `RenderGraph` 分析写后读、读后写和写后写关系，并使用稳定拓扑排序。纹理可声明颜色附件、深度附件、采样或呈现用途，依赖按 mip 和层计算。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从 Scene 构建的 `RenderItem`。
 
 ```text
 Scene / SceneNode
@@ -95,16 +96,15 @@ Scene / SceneNode
 Scene::createModel(path, assets)
   -> AssetManager::loadModelAsset(path)
       -> 路径规范化与 model cache
-      -> Model::loadAsset()
-          -> Assimp importer
+      -> importModelAsset(path, textureRequests)
           -> ModelNodeAsset：节点矩阵与层级
           -> MeshAsset：CPU 顶点/索引与材质引用
           -> MaterialAsset：ShaderHandle、参数与共享贴图
-          -> Texture cache / GLB embedded image
-  -> Model::instantiate(asset)
+          -> 通过回调请求文件或压缩内嵌贴图
+      -> AssetManager 上传共享 Geometry，成功后发布缓存
+  -> Scene::instantiateModel(asset)
       -> SceneNode / Mesh 运行时树
-      -> AssetManager 创建或复用 MeshResource
-      -> Mesh 实例引用共享 VAO/VBO/IBO
+      -> Mesh 实例引用共享 MeshResource 和材质
       -> Transform 保存导入节点矩阵
   -> Scene::attach 接收子树所有权
   -> Scene 保存 ModelAsset shared_ptr
@@ -116,7 +116,7 @@ Viewer 创建的默认地板经同一个 `Scene::attach` 入树。Example 用 `M
 
 `Scene::attach` 接收脱离场景的子树。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点的局部矩阵。`Scene::detach` 把子树所有权交回调用方。节点只保存自身的可见开关。生成绘制、阴影候选和拾取时统一遍历可见网格，隐藏父节点会跳过整棵子树。恢复父节点时仍遵守子节点自己的开关。Editor 的场景树始终列出隐藏节点。
 
-模型导入的调用方显式提供 AssetManager。`Model` 通过它解析并加载外部和压缩内嵌图片，`AssetManager` 为资产准备共享几何与贴图。实例化消费已准备的资源，场景节点持有共享引用。旧的无 AssetManager 模型与纹理构造入口已移除。导入期间新加载的贴图和新上传的网格由本次导入持有，全部必需网格成功后才发布模型和贴图缓存。重试仍可复用此前成功发布的共享贴图。
+模型导入器使用两个同步回调请求外部文件与压缩内嵌图片。AssetManager 负责解码和上传图片、准备共享几何，并在全部必需网格上传成功后发布模型和新贴图缓存。失败的候选资源随本次导入释放，重试仍可复用此前成功发布的贴图。Scene 实例化已准备的 ModelAsset，节点保留相应资源引用。
 
 模型导入阶段同时为每个 `MeshAsset` 计算局部轴对齐包围盒。运行时可通过 `localBounds.transformed(worldMatrix)` 得到世界空间 AABB，为 RenderItem、视锥裁剪、透明排序和包围盒调试提供统一数据来源。
 
@@ -145,8 +145,8 @@ MeshRenderer
   -> MaterialAsset::shader
   -> ShaderLibrary::get(handle)
   -> 设置相机、灯光、阴影、IBL 等 pass 参数
-  -> MaterialSystem::bindMaterialAsset()
-  -> Mesh::draw()
+  -> MaterialSystem::bindResolvedMaterial()
+  -> 本帧 RenderContext::drawIndexed(Geometry, ...)
 ```
 
 `MaterialAsset` 是共享导入资产，场景 `Mesh` 只在用户编辑时按需创建 `MaterialInstance`。实例复制基础参数并覆盖该 Mesh 的最终渲染数据，`MaterialSystem` 优先绑定实例数据；因此编辑一个实例不会污染其他模型实例。当前覆盖范围是颜色、metallic、roughness 和 opacity，贴图覆盖与序列化仍在规划中。
@@ -191,7 +191,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 ## 7. IBL 原理
 
-Scene 保存可选 HDR 路径，Viewer 显式选择默认环境。Renderer 通过 AssetManager 解析路径，相同路径复用已有烘焙结果。只有候选的所有阶段通过 Shader、FBO 和 OpenGL 检查后才启用。空路径或失败时，渲染继续并显式清空 IBL 采样槽。缺失或无效的 HDR 等待路径变化。若烘焙程序首次加载失败，Shader 恢复后同一路径也可以重新烘焙。
+Scene 保存可选 HDR 路径，Viewer 将默认环境设置在 Scene 中。Renderer 通过 AssetManager 解析路径，相同路径复用已有烘焙结果。候选的各个阶段完成后才启用。空路径或失败时，渲染继续并显式清空 IBL 采样槽。缺失或无效的 HDR 等待路径变化。若烘焙程序首次加载失败，Shader 恢复后同一路径也可以重新烘焙。
 
 `IBLSystem` 从 equirectangular HDR 生成：
 
@@ -255,7 +255,7 @@ Scene 保存可选 HDR 路径，Viewer 显式选择默认环境。Renderer 通�
 
 ### Asset 与 Instance 分离
 
-Asset 保存可缓存、可共享的导入数据；SceneNode/Mesh/Transform 保存场景实例状态，为异步加载、序列化和多实例复用打基础。
+资产保存可缓存、可共享的导入数据。SceneNode、Mesh 和 Transform 保存实例状态，多个模型实例可复用同一几何与基础材质。
 
 ### 模板与多态
 
@@ -263,7 +263,7 @@ Asset 保存可缓存、可共享的导入数据；SceneNode/Mesh/Transform 保�
 
 ## 10. 当前仍存在的问题
 
-1. Scene/SceneNode 仍大量使用裸指针，缺少 Entity Handle/Generation 校验。
+1. SceneNode 的父节点、子节点和 Mesh 接口仍暴露受场景所有权约束的借用指针。编辑器或宿主在摘除销毁节点时需要清除相应引用。
 2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。

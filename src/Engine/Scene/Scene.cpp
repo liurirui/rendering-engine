@@ -1,7 +1,7 @@
 #include "Scene.h"
 #include <Base/Camera.h>
-#include <Base/AssetManager.h>
-#include <Base/Model.h>
+#include <Assets/AssetManager.h>
+#include <Assets/AssetTypes.h>
 #include <Base/Logger.h>
 #include <algorithm>
 #include <atomic>
@@ -129,6 +129,46 @@ std::unique_ptr<SceneNode> Scene::detach(SceneNode* node) {
 	return std::unique_ptr<SceneNode>(node);
 }
 
+std::unique_ptr<SceneNode> Scene::instantiateModel(const ModelAsset& asset) {
+    return asset.root ? instantiateModelNode(*asset.root, asset) : nullptr;
+}
+
+std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset) {
+    // 实例化只创建场景树和实例状态；MeshAsset 的 GPU resource 通过 shared_ptr 复用。
+    std::unique_ptr<SceneNode> go(new SceneNode(node.name));
+    go->getTransform().SetSourceLocalMatrix(node.localTransform);
+
+    for (size_t meshIndex : node.meshIndices) {
+        if (meshIndex >= asset.meshes.size() || !asset.meshes[meshIndex]) {
+            continue;
+        }
+        const std::shared_ptr<MeshAsset>& meshAsset = asset.meshes[meshIndex];
+        std::unique_ptr<Mesh> mesh(new Mesh());
+        mesh->name = meshAsset->name;
+        // 实例只保存轻量 Bounds、材质与共享 GPU resource；正常路径不再复制整份 CPU 几何。
+        mesh->localBounds = meshAsset->localBounds;
+        mesh->hasNormals = meshAsset->hasNormals;
+        mesh->hasTexCoords = meshAsset->hasTexCoords;
+        mesh->hasTangents = meshAsset->hasTangents;
+        mesh->materialAsset = meshAsset->material;
+        mesh->resource = meshAsset->resource;
+        if (!mesh->resource) {
+            Logger::Error("Skipping mesh without a shared resource. mesh=" + meshAsset->name);
+            continue;
+        }
+        go->addMesh(std::move(mesh));
+    }
+
+    for (const auto& child : node.children) {
+        if (!child) continue;
+        auto childGo = instantiateModelNode(*child, asset);
+        go->linkChild(childGo.get());
+        childGo.release();
+    }
+
+    return go;
+}
+
 // 通过 AssetManager 获取可共享资源，再实例化为场景 SceneNode 树。
 void Scene::createModel(const std::string& modelPath, AssetManager& assets) {
 	auto modelAsset = assets.loadModelAsset(modelPath);
@@ -137,7 +177,7 @@ void Scene::createModel(const std::string& modelPath, AssetManager& assets) {
 		return;
 	}
 
-	std::unique_ptr<SceneNode> modelGo(Model::instantiate(modelAsset));
+	auto modelGo = instantiateModel(*modelAsset);
 	if (!attach(modelGo.get())) {
 		Logger::Error("Scene createModel failed: could not attach model. path=" + modelPath);
 		return;

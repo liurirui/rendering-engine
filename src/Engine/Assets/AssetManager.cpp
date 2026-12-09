@@ -1,9 +1,8 @@
 ﻿#include "AssetManager.h"
 
-#include "Model.h"
-#include "Logger.h"
+#include "ModelImporter.h"
+#include <Base/Logger.h>
 #include "AssetTypes.h"
-#include <Renderer/MeshResource.h>
 #include <RHI/RenderContext.h>
 #include <algorithm>
 #include <utility>
@@ -186,7 +185,15 @@ std::shared_ptr<ModelAsset> AssetManager::loadModelAsset(const std::string& path
 
     Logger::Info("Loading model asset. path=" + resolvedPath);
     TextureCache pendingTextures;
-    auto modelAsset = Model::loadAsset(resolvedPath, *this, pendingTextures);
+    const ModelTextureRequests textures{
+        [this, &pendingTextures](const std::string& texturePath, bool useSrgb) {
+            return loadTexture2D(texturePath, useSrgb, pendingTextures);
+        },
+        [this, &pendingTextures](const std::string& key, const unsigned char* data, int size, bool useSrgb) {
+            return loadEmbeddedTexture2D(key, data, size, useSrgb, pendingTextures);
+        },
+    };
+    auto modelAsset = importModelAsset(resolvedPath, textures);
     if (!modelAsset) {
         Logger::Error("Model asset load returned null. path=" + resolvedPath);
         return nullptr;
@@ -244,7 +251,7 @@ void AssetManager::recordMeshUpload(const MeshAsset& meshAsset) {
     ++meshResourceStats_.uploadCount;
     meshResourceStats_.vertexCount += meshAsset.vertices.size();
     meshResourceStats_.indexCount += meshAsset.indices.size();
-    meshResourceStats_.gpuBufferBytes += meshAsset.vertices.size() * sizeof(Mesh::Vertex) +
+    meshResourceStats_.gpuBufferBytes += meshAsset.vertices.size() * sizeof(MeshVertex) +
         meshAsset.indices.size() * sizeof(unsigned int);
 }
 

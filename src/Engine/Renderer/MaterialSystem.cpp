@@ -1,6 +1,6 @@
 #include "MaterialSystem.h"
 
-#include <Base/Material.h>
+#include <Assets/Material.h>
 #include <RHI/Shader.h>
 #include <RHI/RenderContext.h>
 #include <algorithm>
@@ -11,12 +11,11 @@ ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAs
     const MaterialInstance* materialInstance, bool supportsNormalMapping) {
     ShaderHandle handle = materialAsset && materialAsset->shader.isValid()
         ? materialAsset->shader : ShaderHandle(ShaderLibrary::DefaultLitShaderName());
-    const Material* material = materialInstance ? &materialInstance->material
-        : (materialAsset ? &materialAsset->material : nullptr);
+    const Material& material = resolveMaterial(materialAsset, materialInstance);
     // Variant selection uses the same resolved material as uniform binding.
     auto& defines = handle.defines;
     defines.erase(std::remove(defines.begin(), defines.end(), "MATERIAL_NORMAL_MAP"), defines.end());
-    if (material && supportsNormalMapping && material->hasNormalMap())
+    if (supportsNormalMapping && material.hasNormalMap())
         defines.emplace_back("MATERIAL_NORMAL_MAP");
     return handle;
 }
@@ -74,22 +73,13 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
 }
 
 void MaterialSystem::bindMaterialAsset(RenderContext& context, const MaterialAsset* materialAsset, Shader& shader, int firstTextureSlot) {
-    if (!materialAsset) {
-        static Material defaultMaterial;
-        bindMaterial(context, defaultMaterial, shader, firstTextureSlot);
-        return;
-    }
-    bindMaterial(context, materialAsset->material, shader, firstTextureSlot);
+    bindMaterial(context, resolveMaterial(materialAsset, nullptr), shader, firstTextureSlot);
 }
 
 void MaterialSystem::bindResolvedMaterial(RenderContext& context, const MaterialAsset* materialAsset, const MaterialInstance* materialInstance,
     Shader& shader, int firstTextureSlot) {
     // 实例数据优先；没有实例覆盖时继续使用共享 Asset，保持默认路径零额外复制。
-    if (materialInstance) {
-        bindMaterial(context, materialInstance->material, shader, firstTextureSlot);
-        return;
-    }
-    bindMaterialAsset(context, materialAsset, shader, firstTextureSlot);
+    bindMaterial(context, resolveMaterial(materialAsset, materialInstance), shader, firstTextureSlot);
 }
 
 NAMESPACE_END

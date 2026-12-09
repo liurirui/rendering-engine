@@ -1,7 +1,7 @@
 #include "IBLSystem.h"
 #include "FullscreenQuad.h"
 
-#include <Base/AssetManager.h>
+#include <Assets/AssetManager.h>
 #include <Base/Logger.h>
 #include <RHI/Shader.h>
 #include <glm/gtc/matrix_transform.hpp>

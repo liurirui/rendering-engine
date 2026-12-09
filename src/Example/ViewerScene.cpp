@@ -1,9 +1,9 @@
 #include "ViewerScene.h"
 
-#include <Engine/Base/AssetManager.h>
-#include <Engine/Base/AssetTypes.h>
+#include <Engine/Assets/AssetManager.h>
+#include <Engine/Assets/AssetTypes.h>
 #include <Engine/Scene/Scene.h>
-#include <Engine/Renderer/MeshResource.h>
+#include <Engine/Assets/MeshResource.h>
 
 namespace realtimerenderingengine {
 
