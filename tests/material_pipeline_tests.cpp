@@ -3,7 +3,7 @@
 #include <glfw3.h>
 #include <Engine/Base/AssetManager.h>
 #include <Engine/Base/AssetTypes.h>
-#include <Engine/Base/Scene.h>
+#include <Engine/Scene/Scene.h>
 #include <Engine/Base/Model.h>
 #include <Engine/Base/Camera.h>
 #include <RHI/Shader.h>
@@ -479,14 +479,14 @@ void main() {
         {
             Scene resizeScene("resize and picking");
             resizeScene.createModel("tests/fixtures/red.gltf", assets);
-            require(!resizeScene.GetRenderableObjects().empty(), "resize fixture failed to load");
-            auto* root = resizeScene.getRootChildren().front()->GetTransform();
-            root->localPosition = glm::vec3(.65f, .2f, 0.0f);
-            root->localScale = glm::vec3(.2f);
-            auto* expectedPick = resizeScene.GetRenderableObjects().front();
+            require(!resizeScene.getMeshNodes().empty(), "resize fixture failed to load");
+            auto& root = resizeScene.getRootChildren().front()->getTransform();
+            root.localPosition = glm::vec3(.65f, .2f, 0.0f);
+            root.localScale = glm::vec3(.2f);
+            auto* expectedPick = resizeScene.getMeshNodes().front();
             const glm::vec2 displaySize(80, 48); // A 160x96 framebuffer at 2x DPI.
             const auto verifyPick = [&](const RenderedFrame& frame) {
-                const glm::vec4 clip = frame.view.viewProjection() * glm::vec4(root->localPosition, 1.0f);
+                const glm::vec4 clip = frame.view.viewProjection() * glm::vec4(root.localPosition, 1.0f);
                 const glm::vec2 ndc = glm::vec2(clip) / clip.w;
                 const glm::vec2 uv = ndc * glm::vec2(.5f, -.5f) + glm::vec2(.5f);
                 require(uv.x > 0 && uv.x < 1 && uv.y > 0 && uv.y < 1, "resize fixture was outside the frame");
@@ -579,9 +579,9 @@ void main() {
         options.effect = PostProcessEffect::None;
 
         {
-            std::unique_ptr<GameObject> firstParent(new GameObject("first parent"));
-            std::unique_ptr<GameObject> nextParent(new GameObject("next parent"));
-            std::unique_ptr<GameObject> model(Model::instantiate(red));
+            std::unique_ptr<SceneNode> firstParent(new SceneNode("first parent"));
+            std::unique_ptr<SceneNode> nextParent(new SceneNode("next parent"));
+            std::unique_ptr<SceneNode> model(Model::instantiate(red));
             auto* first = firstParent.get();
             auto* next = nextParent.get();
             auto* subtree = model.get();
@@ -591,11 +591,11 @@ void main() {
             nextParent.release();
             require(scene.attach(subtree, first), "could not attach a subtree to a mounted parent");
             model.release();
-            require(scene.GetRenderableObjects().size() == 2, "mounted subtree lost renderables");
+            require(scene.getMeshNodes().size() == 2, "mounted subtree lost renderables");
             require(scene.pickObject(camera, 32, 32, 64, 64) == subtree->getChildren().front(),
                 "mounted subtree could not be picked");
             require(!scene.reparent(first, subtree), "cyclic reparent was accepted");
-            next->GetTransform()->localPosition.x = 3.0f;
+            next->getTransform().localPosition.x = 3.0f;
             require(scene.reparent(subtree, next) && first->getChildren().empty() && subtree->getParent() == next,
                 "reparent did not update both sides");
             require(!scene.pickObject(camera, 32, 32, 64, 64), "picking used the previous parent's transform");
@@ -605,7 +605,7 @@ void main() {
                 require(!otherScene.attach(next->getParent()), "foreign scene took another scene's root");
             }
             require(scene.detach(subtree).get() == subtree, "detach did not transfer ownership");
-            require(scene.GetRenderableObjects().empty(), "deleted subtree left stale renderables");
+            require(scene.getMeshNodes().empty(), "deleted subtree left stale renderables");
             renderer.render(scene, camera, options);
             require(renderer.getRenderStats().submittedItems == 0, "deleted subtree remained in the render queue");
             scene.detach(first);
@@ -650,12 +650,12 @@ void main() {
 
         options.effect = PostProcessEffect::None;
         scene.createModel("tests/fixtures/red.gltf", assets);
-        auto* occluder = scene.GetRenderableObjects().front();
+        auto* occluder = scene.getMeshNodes().front();
         auto* importedRoot = scene.getRootChildren().front();
-        importedRoot->GetTransform()->localPosition.x = .05f;
+        importedRoot->getTransform().localPosition.x = .05f;
         const auto noDebugOccluded = centerPixel(renderer.render(scene, camera, options));
         require(scene.pickObject(camera, 32, 32, 64, 64) == occluder, "pick did not use the renderer's world transform");
-        require(std::abs(scene.GetRenderableObjects().back()->GetTransform()->worldMaterix[3].x - 2.05f) < 1e-5f,
+        require(std::abs(scene.getMeshNodes().back()->getTransform().worldMatrix[3].x - 2.05f) < 1e-5f,
             "renderer did not propagate instance transform through the imported hierarchy");
         options.debugLightMarkers = true;
         expectCenter(noDebugOccluded);
@@ -663,7 +663,7 @@ void main() {
         const auto resizedOccluded = centerPixel(renderer.render(scene, camera, options));
         options.debugLightMarkers = false;
         expectCenter(resizedOccluded);
-        for (auto* object : scene.GetRenderableObjects()) object->SetActive(false);
+        for (auto* object : scene.getMeshNodes()) object->setVisible(false);
         options.debugLightMarkers = true;
         require(centerPixel(renderer.render(scene, camera, options)).b > 3.0f, "resized debug FBO lost its color attachment");
         renderer.resize(64, 64);
@@ -671,7 +671,7 @@ void main() {
 
         Mesh* floor = createViewerFloor(scene, assets);
         require(floor && floor->resolvedMaterial().hasDiffuseMap(), "Viewer floor failed to load");
-        require(!scene.attach(scene.GetRenderableObjects().back()), "already mounted node registered twice");
+        require(!scene.attach(scene.getMeshNodes().back()), "already mounted node registered twice");
         auto* sun = static_cast<DirectionLight*>(
             scene.AddLight(LightType::Direction, glm::vec3(-.5f,-.8f,-.5f), glm::vec3(1), 2));
         renderer.render(scene, camera, options);
@@ -732,9 +732,9 @@ void main() {
         g.alphaMode=MaterialAlphaMode::Blend; g.opacity=.5f;
         scene.createModel("tests/fixtures/red.gltf", assets); scene.createModel("tests/fixtures/green.gltf", assets);
         renderer.render(scene, camera, options);
-        auto* secondRed = scene.GetRenderableObjects()[3];
+        auto* secondRed = scene.getMeshNodes()[3];
         require(secondRed->getMeshes().front()->resource == occluder->getMeshes().front()->resource &&
-            std::abs(secondRed->GetTransform()->worldMaterix[3].x) < 1e-5f,
+            std::abs(secondRed->getTransform().worldMatrix[3].x) < 1e-5f,
             "repeated model did not share geometry with independent world transforms");
         RecoveryShaderSource radialSource("radial");
         const std::string radialTechnique = std::string(ShaderLibrary::PostProcessShaderName()) + "/radial-blur";

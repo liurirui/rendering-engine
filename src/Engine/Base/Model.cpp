@@ -1,7 +1,7 @@
 #include "Model.h"
 
 #include "AssetManager.h"
-#include "Renderable.h"
+#include <Scene/SceneNode.h>
 #include "Logger.h"
 #include <Renderer/MeshResource.h>
 #include <assimp/pbrmaterial.h>
@@ -341,17 +341,17 @@ std::shared_ptr<MaterialAsset> Model::loadMaterial(aiMaterial* mat, const aiScen
     return materialAsset;
 }
 
-GameObject* Model::instantiate(const std::shared_ptr<ModelAsset>& asset) {
+SceneNode* Model::instantiate(const std::shared_ptr<ModelAsset>& asset) {
     if (!asset || !asset->root) {
         return nullptr;
     }
     return instantiateNode(asset->root, asset);
 }
 
-GameObject* Model::instantiateNode(const std::shared_ptr<ModelNodeAsset>& node, const std::shared_ptr<ModelAsset>& asset) {
+SceneNode* Model::instantiateNode(const std::shared_ptr<ModelNodeAsset>& node, const std::shared_ptr<ModelAsset>& asset) {
     // 实例化只创建场景树和实例状态；MeshAsset 的 GPU resource 通过 shared_ptr 复用。
-    std::unique_ptr<GameObject> go(new GameObject(node->name));
-    go->GetTransform()->SetSourceLocalMatrix(node->localTransform);
+    std::unique_ptr<SceneNode> go(new SceneNode(node->name));
+    go->getTransform().SetSourceLocalMatrix(node->localTransform);
 
     for (size_t meshIndex : node->meshIndices) {
         if (meshIndex >= asset->meshes.size()) {
@@ -375,7 +375,7 @@ GameObject* Model::instantiateNode(const std::shared_ptr<ModelNodeAsset>& node, 
     }
 
     for (const auto& child : node->children) {
-        std::unique_ptr<GameObject> childGo(instantiateNode(child, asset));
+        std::unique_ptr<SceneNode> childGo(instantiateNode(child, asset));
         if (childGo) {
             go->linkChild(childGo.get());
             childGo.release();

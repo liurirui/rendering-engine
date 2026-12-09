@@ -11,7 +11,7 @@
 #include "Renderer/IBLSystem.h"
 #include "Renderer/RenderTarget.h"
 #include "Renderer/RenderQueueBuilder.h"
-#include "Base/Scene.h"
+#include "Scene/Scene.h"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>

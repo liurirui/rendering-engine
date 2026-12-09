@@ -1,8 +1,8 @@
 #include "Scene.h"
-#include "Camera.h"
-#include "AssetManager.h"
-#include "Model.h"
-#include "Logger.h"
+#include <Base/Camera.h>
+#include <Base/AssetManager.h>
+#include <Base/Model.h>
+#include <Base/Logger.h>
 #include <algorithm>
 #include <atomic>
 #include <limits>
@@ -52,7 +52,7 @@ std::uint64_t nextSceneInstanceId() {
 }
 
 Scene::Scene(const std::string& sceneName)
-	: root_(new GameObject(sceneName)), instanceId_(nextSceneInstanceId()) {
+	: root_(new SceneNode(sceneName)), instanceId_(nextSceneInstanceId()) {
 	root_->sceneRoot_ = true;
 }
 
@@ -64,34 +64,34 @@ Scene::~Scene() {
 	delete root_;
 }
 
-void Scene::collectRenderableObjects(GameObject* node, std::vector<GameObject*>& objects) {
+void Scene::collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects) {
 	if (!node->getMeshes().empty()) objects.push_back(node);
 	for (auto* child : node->getChildren()) {
-		collectRenderableObjects(child, objects);
+		collectMeshNodes(child, objects);
 	}
 }
 
-std::vector<GameObject*> Scene::GetRenderableObjects() const {
-	std::vector<GameObject*> objects;
-	collectRenderableObjects(root_, objects);
+std::vector<SceneNode*> Scene::getMeshNodes() const {
+	std::vector<SceneNode*> objects;
+	collectMeshNodes(root_, objects);
 	return objects;
 }
 
-bool Scene::owns(const GameObject* node) const {
+bool Scene::owns(const SceneNode* node) const {
 	for (auto* ancestor = node; ancestor; ancestor = ancestor->getParent()) {
 		if (ancestor == root_) return true;
 	}
 	return false;
 }
 
-bool Scene::attach(GameObject* node, GameObject* parent) {
+bool Scene::attach(SceneNode* node, SceneNode* parent) {
 	if (!parent) parent = root_;
 	if (!node || node->sceneRoot_ || node->getParent() || !owns(parent)) return false;
 	parent->linkChild(node);
 	return true;
 }
 
-bool Scene::reparent(GameObject* node, GameObject* parent) {
+bool Scene::reparent(SceneNode* node, SceneNode* parent) {
 	if (!parent) parent = root_;
 	if (!node || node == root_ || !owns(node) || !owns(parent)) return false;
 
@@ -108,13 +108,13 @@ bool Scene::reparent(GameObject* node, GameObject* parent) {
 	return true;
 }
 
-std::unique_ptr<GameObject> Scene::detach(GameObject* node) {
+std::unique_ptr<SceneNode> Scene::detach(SceneNode* node) {
 	if (!node || node == root_ || !owns(node)) return {};
 	node->getParent()->unlinkChild(node);
-	return std::unique_ptr<GameObject>(node);
+	return std::unique_ptr<SceneNode>(node);
 }
 
-// 通过 AssetManager 获取可共享资源，再实例化为场景 GameObject 树。
+// 通过 AssetManager 获取可共享资源，再实例化为场景 SceneNode 树。
 void Scene::createModel(const std::string& modelPath, AssetManager& assets) {
 	auto modelAsset = assets.loadModelAsset(modelPath);
 	if (!modelAsset) {
@@ -122,7 +122,7 @@ void Scene::createModel(const std::string& modelPath, AssetManager& assets) {
 		return;
 	}
 
-	std::unique_ptr<GameObject> modelGo(Model::instantiate(modelAsset));
+	std::unique_ptr<SceneNode> modelGo(Model::instantiate(modelAsset));
 	if (!attach(modelGo.get())) {
 		Logger::Error("Scene createModel failed: could not attach model. path=" + modelPath);
 		return;
@@ -170,7 +170,7 @@ void Scene::updateWorldTransforms() {
 	updateWorldTransform(root_);
 }
 
-GameObject* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
+SceneNode* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
     int viewportWidth, int viewportHeight, Mesh** pickedMesh) {
     if (viewportWidth <= 0 || viewportHeight <= 0) {
         if (pickedMesh) *pickedMesh = nullptr;
@@ -181,7 +181,7 @@ GameObject* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
         glm::vec2(mouseX, mouseY), viewportSize, pickedMesh);
 }
 
-GameObject* Scene::pickObject(const CameraView& view, const glm::vec2& point,
+SceneNode* Scene::pickObject(const CameraView& view, const glm::vec2& point,
     const glm::vec2& viewportSize, Mesh** pickedMesh) {
     if (pickedMesh) {
         *pickedMesh = nullptr;
@@ -191,19 +191,17 @@ GameObject* Scene::pickObject(const CameraView& view, const glm::vec2& point,
     glm::vec3 rayDirection;
     if (!view.screenRay(point, viewportSize, rayOrigin, rayDirection)) return nullptr;
     float closestDistance = (std::numeric_limits<float>::max)();
-    GameObject* closestObject = nullptr;
+    SceneNode* closestObject = nullptr;
     Mesh* closestMesh = nullptr;
 
     updateWorldTransforms();
-    for (GameObject* object : GetRenderableObjects()) {
-        if (!object || !object->IsActiveSelf() || !object->GetTransform()) {
-            continue;
-        }
+    for (SceneNode* object : getMeshNodes()) {
+        if (!object->isVisibleSelf()) continue;
         for (Mesh* mesh : object->getMeshes()) {
             if (!mesh || !mesh->localBounds.isValid()) {
                 continue;
             }
-            const Bounds worldBounds = mesh->localBounds.transformed(object->GetTransform()->worldMaterix);
+            const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix);
             float distance = 0.0f;
             if (intersectRayBounds(rayOrigin, rayDirection, worldBounds, distance) &&
                 distance < closestDistance) {
@@ -221,11 +219,10 @@ GameObject* Scene::pickObject(const CameraView& view, const glm::vec2& point,
 }
 
 // 父节点矩阵递归向下传播，Transform 内部再组合运行时 TRS 与导入矩阵。
-void Scene::updateWorldTransform(GameObject* go) {
-	if (!go->GetTransform()) return;
-	glm::mat4 parentWorldMaterix = glm::mat4(1.0);
-	if (go->getParent()) parentWorldMaterix = go->getParent()->GetTransform()->worldMaterix;
-	go->GetTransform()->worldMaterix = parentWorldMaterix * go->GetTransform()->getLocalMatrix();
+void Scene::updateWorldTransform(SceneNode* go) {
+	glm::mat4 parentWorldMatrix = glm::mat4(1.0);
+	if (go->getParent()) parentWorldMatrix = go->getParent()->getTransform().worldMatrix;
+	go->getTransform().worldMatrix = parentWorldMatrix * go->getTransform().getLocalMatrix();
 	for (auto children : go->getChildren()) {
 		updateWorldTransform(children);
 	}

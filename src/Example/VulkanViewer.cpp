@@ -3,7 +3,7 @@
 #include <Engine/Base/AssetManager.h>
 #include <Engine/Base/Camera.h>
 #include <Engine/Base/Logger.h>
-#include <Engine/Base/Scene.h>
+#include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/RenderGraph/RenderGraph.h>

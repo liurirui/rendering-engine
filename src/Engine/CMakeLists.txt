@@ -26,7 +26,15 @@ file(GLOB RHI_SOURCES
 )
 FilterFolder("${RHI_SOURCES}")
 
-list(APPEND SOURCES ${Renderer_SOURCES} ${Base_SOURCES} ${RHI_SOURCES})
+set(Scene_SOURCES
+    "${CURRENT_DIR}/Scene/Scene.cpp"
+    "${CURRENT_DIR}/Scene/Scene.h"
+    "${CURRENT_DIR}/Scene/SceneNode.cpp"
+    "${CURRENT_DIR}/Scene/SceneNode.h"
+    "${CURRENT_DIR}/Scene/Transform.h"
+)
+FilterFolder("${Scene_SOURCES}")
+list(APPEND SOURCES ${Renderer_SOURCES} ${Base_SOURCES} ${RHI_SOURCES} ${Scene_SOURCES})
 
 # 生成链接库
 add_library(engine ${SOURCES})

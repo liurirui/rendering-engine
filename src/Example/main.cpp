@@ -7,7 +7,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
-#include<Engine/Base/Scene.h>
+#include<Engine/Scene/Scene.h>
 #include <Engine/Base/Camera.h>
 #include<Engine/Base/Light.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>

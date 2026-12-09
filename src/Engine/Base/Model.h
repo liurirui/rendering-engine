@@ -11,12 +11,12 @@
 NAMESPACE_START
 
 class AssetManager;
-class GameObject;
+class SceneNode;
 class Texture2D;
 
 class Model {
 public:
-    static GameObject* instantiate(const std::shared_ptr<ModelAsset>& asset);
+    static SceneNode* instantiate(const std::shared_ptr<ModelAsset>& asset);
 
 private:
     friend class AssetManager;
@@ -25,7 +25,7 @@ private:
     static std::shared_ptr<MeshAsset> processMesh(aiMesh* mesh, ModelAsset& modelAsset);
     static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScene* scene, AssetManager& assetManager, AssetManager::TextureCache& pendingTextures, const std::string& sourcePath, bool sourceIsGltf);
     static std::shared_ptr<Texture2D> loadMaterialTexture(aiMaterial* mat, const aiScene* scene, AssetManager& assetManager, AssetManager::TextureCache& pendingTextures, const std::string& sourcePath, aiTextureType type, unsigned int index, const std::string& semanticName);
-    static GameObject* instantiateNode(const std::shared_ptr<ModelNodeAsset>& node, const std::shared_ptr<ModelAsset>& asset);
+    static SceneNode* instantiateNode(const std::shared_ptr<ModelNodeAsset>& node, const std::shared_ptr<ModelAsset>& asset);
 };
 
 NAMESPACE_END

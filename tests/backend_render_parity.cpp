@@ -2,7 +2,7 @@
 #include <Engine/Base/AssetManager.h>
 #include <Engine/Base/Camera.h>
 #include <Engine/Base/Logger.h>
-#include <Engine/Base/Scene.h>
+#include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/RenderQueue.h>
 #include <RHI/OpenGL/OpenGLRenderContext.h>
@@ -37,18 +37,18 @@ std::array<Sample, 3> capture(RenderContext& context, const std::function<void()
     AssetManager assets(context, ".");
     Scene scene("GPU backend comparison");
     scene.createModel("tests/fixtures/packed.gltf", assets);
-    require(!scene.GetRenderableObjects().empty(), "packed PBR fixture did not load");
+    require(!scene.getMeshNodes().empty(), "packed PBR fixture did not load");
     scene.AddLight(LightType::Direction, glm::vec3(0.0f, -.4f, -1.0f), glm::vec3(1.0f), 2.0f);
     scene.AddLight(LightType::Point, glm::vec3(-.3f, .4f, 1.5f), glm::vec3(.4f, .8f, .6f), .5f);
     Renderer renderer(context, assets);
     Camera camera(glm::vec3(0, 0, 3));
-    auto* transform = scene.getRootChildren().front()->GetTransform();
+    auto& transform = scene.getRootChildren().front()->getTransform();
     RenderFrameOptions options;
     options.clearColor = glm::vec4(.03f, .07f, .11f, 1.0f);
     std::array<Sample, 3> samples;
     for (std::size_t index = 0; index < samples.size(); ++index) {
-        transform->localScale.x = index == 1 ? -1.0f : 1.0f;
-        transform->localPosition.x = index == 2 ? 30.0f : 0.0f;
+        transform.localScale.x = index == 1 ? -1.0f : 1.0f;
+        transform.localPosition.x = index == 2 ? 30.0f : 0.0f;
         transform->SetDirty();
         beginFrame();
         const auto frame = renderer.renderFrame(scene, camera, options);

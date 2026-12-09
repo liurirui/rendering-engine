@@ -2,7 +2,7 @@
 
 #include <Engine/Base/AssetManager.h>
 #include <Engine/Base/AssetTypes.h>
-#include <Engine/Base/Scene.h>
+#include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/MeshResource.h>
 
 namespace realtimerenderingengine {
@@ -30,7 +30,7 @@ Mesh* createViewerFloor(Scene& scene, AssetManager& assets) {
     material->material.roughness = .75f;
     material->material.setDiffuseMap(assets.loadTexture2D("resources/textures/wood.png", true));
 
-    std::unique_ptr<GameObject> node(new GameObject(floor.name));
+    std::unique_ptr<SceneNode> node(new SceneNode(floor.name));
     std::unique_ptr<Mesh> mesh(new Mesh());
     mesh->name = floor.name;
     mesh->localBounds = floor.localBounds;

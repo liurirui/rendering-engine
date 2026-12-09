@@ -23,7 +23,7 @@ Renderer
   └─ MaterialSystem：把材质数据绑定到 Shader
 
 Scene
-  ├─ GameObject 层级树与 Transform
+  ├─ SceneNode 层级树，节点直接持有 Transform
   ├─ Camera、Light 与阴影配置、可选 HDR 路径
   └─ ModelAsset 生命周期引用
 
@@ -77,7 +77,7 @@ Viewer
 当前 `RenderGraph` 分析写后读、读后写和写后写关系，并使用稳定拓扑排序。纹理可声明颜色附件、深度附件、采样或呈现用途，依赖按 mip 和层计算。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从 Scene 构建的 `RenderItem` 快照。
 
 ```text
-Scene / GameObject
+Scene / SceneNode
   -> RenderQueueBuilder
       -> local Bounds × world matrix
       -> camera frustum culling
@@ -101,7 +101,7 @@ Scene::createModel(path, assets)
           -> MaterialAsset：ShaderHandle、参数与共享贴图
           -> Texture cache / GLB embedded image
   -> Model::instantiate(asset)
-      -> GameObject / Mesh 运行时树
+      -> SceneNode / Mesh 运行时树
       -> AssetManager 创建或复用 MeshResource
       -> Mesh 实例引用共享 VAO/VBO/IBO
       -> Transform 保存导入节点矩阵
@@ -254,7 +254,7 @@ Scene 保存可选 HDR 路径，Viewer 显式选择默认环境。Renderer 通�
 
 ### Asset 与 Instance 分离
 
-Asset 保存可缓存、可共享的导入数据；GameObject/Mesh/Transform 保存场景实例状态，为异步加载、序列化和多实例复用打基础。
+Asset 保存可缓存、可共享的导入数据；SceneNode/Mesh/Transform 保存场景实例状态，为异步加载、序列化和多实例复用打基础。
 
 ### 模板与多态
 
@@ -262,7 +262,7 @@ Asset 保存可缓存、可共享的导入数据；GameObject/Mesh/Transform 保
 
 ## 10. 当前仍存在的问题
 
-1. Scene/GameObject 仍大量使用裸指针，缺少 Entity Handle/Generation 校验。
+1. Scene/SceneNode 仍大量使用裸指针，缺少 Entity Handle/Generation 校验。
 2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。

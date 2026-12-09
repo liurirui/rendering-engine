@@ -1,6 +1,6 @@
 #pragma once
-#include "Renderable.h"
-#include "Light.h"
+#include "SceneNode.h"
+#include <Base/Light.h>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -26,34 +26,34 @@ public:
 	void updateWorldTransforms();
 	std::uint64_t getInstanceId() const { return instanceId_; }
 	// 从屏幕像素生成拾取结果。第一版使用 Mesh 的世界空间 AABB，避免编辑器依赖 GPU ID Pass。
-	GameObject* pickObject(const Camera& camera, float mouseX, float mouseY,
+	SceneNode* pickObject(const Camera& camera, float mouseX, float mouseY,
 		int viewportWidth, int viewportHeight, Mesh** pickedMesh = nullptr);
-	GameObject* pickObject(const CameraView& view, const glm::vec2& point,
+	SceneNode* pickObject(const CameraView& view, const glm::vec2& point,
 		const glm::vec2& viewportSize, Mesh** pickedMesh = nullptr);
 	// Ownership transfers on success. Pass nullptr for the scene root.
-	bool attach(GameObject* node, GameObject* parent = nullptr);
+	bool attach(SceneNode* node, SceneNode* parent = nullptr);
 	// Keep the local transform when moving a node to a new parent.
-	bool reparent(GameObject* node, GameObject* parent = nullptr);
-	std::unique_ptr<GameObject> detach(GameObject* node);
+	bool reparent(SceneNode* node, SceneNode* parent = nullptr);
+	std::unique_ptr<SceneNode> detach(SceneNode* node);
 	Light* AddLight(LightType type, const glm::vec3& param,
 		const glm::vec3& color, float intensity);
 
 	const std::vector<Light*>& GetAllLights() const { return lights; }
-	const std::vector<GameObject*>& getRootChildren() const { return root_->getChildren(); }
-	std::vector<GameObject*> GetRenderableObjects() const;
+	const std::vector<SceneNode*>& getRootChildren() const { return root_->getChildren(); }
+	std::vector<SceneNode*> getMeshNodes() const;
 	DirectionLight* GetMainDirectionalLight() const;
 
 private:
-	GameObject* root_;
+	SceneNode* root_;
 	const std::uint64_t instanceId_;
-	bool owns(const GameObject* node) const;
+	bool owns(const SceneNode* node) const;
 	std::vector<Light*> lights;
 	DirectionLight* mainDirectionalLight = nullptr;
 	// 保持已实例化模型的共享资产生命周期。
 	std::vector<std::shared_ptr<ModelAsset>> modelAssets;
 
-	void updateWorldTransform(GameObject* node);
-	static void collectRenderableObjects(GameObject* node, std::vector<GameObject*>& objects);
+	void updateWorldTransform(SceneNode* node);
+	static void collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects);
 	std::string environmentHdrPath_;
 };
 

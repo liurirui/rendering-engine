@@ -3,8 +3,8 @@
 #include "RenderQueue.h"
 #include <Base/Camera.h>
 #include <Base/Material.h>
-#include <Base/Renderable.h>
-#include <Base/Scene.h>
+#include <Scene/SceneNode.h>
+#include <Scene/Scene.h>
 #include <Renderer/MeshResource.h>
 #include <cmath>
 
@@ -52,12 +52,12 @@ void RenderQueueBuilder::build(const Scene& scene, const CameraView& view, Rende
     output.clear();
     const Frustum frustum(view.viewProjection());
 
-    for (GameObject* gameObject : scene.GetRenderableObjects()) {
-        if (!gameObject || !gameObject->IsActiveSelf() || !gameObject->GetTransform()) {
+    for (SceneNode* gameObject : scene.getMeshNodes()) {
+        if (!gameObject->isVisibleSelf()) {
             continue;
         }
 
-        const glm::mat4 worldMatrix = gameObject->GetTransform()->worldMaterix;
+        const glm::mat4 worldMatrix = gameObject->getTransform().worldMatrix;
         for (Mesh* mesh : gameObject->getMeshes()) {
             if (!mesh || !mesh->resource) {
                 continue;

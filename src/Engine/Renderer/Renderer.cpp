@@ -5,7 +5,7 @@
 #include "RenderGraph/RenderGraph.h"
 #include <Base/AssetManager.h>
 #include <Base/Logger.h>
-#include <Base/Scene.h>
+#include <Scene/Scene.h>
 
 NAMESPACE_START
 

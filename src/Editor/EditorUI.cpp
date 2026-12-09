@@ -11,7 +11,7 @@
 #include <Engine/Base/Camera.h>
 #include <Engine/Base/Mesh.h>
 #include <Engine/Base/Material.h>
-#include <Engine/Base/Scene.h>
+#include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/RenderQueue.h>
 #include <Engine/Renderer/Renderer.h>
 
@@ -73,25 +73,25 @@ bool intersectMouseRayPlane(const CameraView& view, const glm::vec2& mousePositi
     return true;
 }
 
-void appendObjectBounds(const GameObject* object, Bounds& result) {
-    if (!object || !object->GetTransform()) return;
+void appendObjectBounds(const SceneNode* object, Bounds& result) {
+    if (!object) return;
     for (const Mesh* mesh : object->getMeshes()) {
         if (!mesh || !mesh->localBounds.isValid()) continue;
-        const Bounds worldBounds = mesh->localBounds.transformed(object->GetTransform()->worldMaterix);
+        const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix);
         result.encapsulate(worldBounds.min);
         result.encapsulate(worldBounds.max);
     }
-    for (const GameObject* child : object->getChildren()) {
+    for (const SceneNode* child : object->getChildren()) {
         appendObjectBounds(child, result);
     }
 }
 
 void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
-    const glm::vec2& viewportSize, const GameObject* object, const Mesh* mesh) {
-    if (!object || !object->GetTransform()) return;
+    const glm::vec2& viewportSize, const SceneNode* object, const Mesh* mesh) {
+    if (!object) return;
     Bounds bounds;
     if (mesh && mesh->localBounds.isValid()) {
-        bounds = mesh->localBounds.transformed(object->GetTransform()->worldMaterix);
+        bounds = mesh->localBounds.transformed(object->getTransform().worldMatrix);
     }
     else {
         appendObjectBounds(object, bounds);
@@ -145,7 +145,7 @@ void EditorUI::beginFrame() {
     ImGui::NewFrame();
 }
 
-void EditorUI::drawHierarchyNode(GameObject* object) {
+void EditorUI::drawHierarchyNode(SceneNode* object) {
     if (!object) {
         return;
     }
@@ -155,7 +155,7 @@ void EditorUI::drawHierarchyNode(GameObject* object) {
     if (!hasChildren) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     if (selectedObject_ == object && !selectedMesh_) flags |= ImGuiTreeNodeFlags_Selected;
 
-    const std::string name = object->GetName().empty() ? "GameObject" : object->GetName();
+    const std::string name = object->GetName().empty() ? "SceneNode" : object->GetName();
     ImGui::PushID(object);
     const bool isOpen = ImGui::TreeNodeEx(name.c_str(), flags);
     if (ImGui::IsItemClicked()) {
@@ -176,7 +176,7 @@ void EditorUI::drawHierarchyNode(GameObject* object) {
             }
             ImGui::PopID();
         }
-        for (GameObject* child : object->getChildren()) {
+        for (SceneNode* child : object->getChildren()) {
             drawHierarchyNode(child);
         }
         ImGui::TreePop();
@@ -190,25 +190,23 @@ void EditorUI::applyGizmoDelta(const CameraView& view, const glm::vec2& viewport
         return;
     }
 
-    Transform* transform = selectedObject_->GetTransform();
-    if (!transform) return;
+    Transform& transform = selectedObject_->getTransform();
 
     const glm::vec2 pixelDelta = mousePosition - gizmoDragStartMouse_;
     const float axisPixels = glm::dot(pixelDelta, gizmoDragAxisScreen_);
     if (gizmoOperation_ == GizmoOperation::Scale && activeGizmoAxis_ == 3) {
         const float uniformFactor = glm::max(0.01f, 1.0f + axisPixels * 0.01f);
-        transform->localScale = gizmoDragStartScale_ * uniformFactor;
-        transform->SetDirty();
+        transform.localScale = gizmoDragStartScale_ * uniformFactor;
         return;
     }
     if (gizmoOperation_ == GizmoOperation::Translate) {
         const glm::vec3 worldDelta = gizmoAxisWorld_ * (axisPixels * gizmoWorldPerPixel_);
         glm::vec3 localDelta = worldDelta;
-        if (selectedObject_->getParent() && selectedObject_->getParent()->GetTransform()) {
-            const glm::mat4 parentInverse = glm::inverse(selectedObject_->getParent()->GetTransform()->worldMaterix);
+        if (selectedObject_->getParent()) {
+            const glm::mat4 parentInverse = glm::inverse(selectedObject_->getParent()->getTransform().worldMatrix);
             localDelta = glm::vec3(parentInverse * glm::vec4(worldDelta, 0.0f));
         }
-        transform->localPosition = gizmoDragStartPosition_ + localDelta;
+        transform.localPosition = gizmoDragStartPosition_ + localDelta;
     }
     else if (gizmoOperation_ == GizmoOperation::Rotate) {
         glm::vec3 hitPoint;
@@ -225,24 +223,22 @@ void EditorUI::applyGizmoDelta(const CameraView& view, const glm::vec2& viewport
         const float angleRadians = std::atan2(
             glm::dot(gizmoRotationPlaneNormal_, glm::cross(gizmoRotationStartVector_, normalizedCurrent)),
             glm::dot(gizmoRotationStartVector_, normalizedCurrent));
-        transform->localRotation = gizmoDragStartRotation_;
-        transform->localRotation[activeGizmoAxis_] += glm::degrees(angleRadians);
+        transform.localRotation = gizmoDragStartRotation_;
+        transform.localRotation[activeGizmoAxis_] += glm::degrees(angleRadians);
     }
     else if (gizmoOperation_ == GizmoOperation::Scale) {
-        transform->localScale = gizmoDragStartScale_;
-        transform->localScale[activeGizmoAxis_] = glm::max(0.01f,
+        transform.localScale = gizmoDragStartScale_;
+        transform.localScale[activeGizmoAxis_] = glm::max(0.01f,
             gizmoDragStartScale_[activeGizmoAxis_] + axisPixels * gizmoWorldPerPixel_);
     }
-    transform->SetDirty();
 }
 
 bool EditorUI::drawTransformGizmo(const CameraView& view, const glm::vec2& viewportSize) {
     if (!selectedObject_) return false;
-    Transform* transform = selectedObject_->GetTransform();
-    if (!transform) return false;
+    Transform& transform = selectedObject_->getTransform();
 
     const glm::mat4 viewProjection = view.viewProjection();
-    gizmoPivot_ = glm::vec3(transform->worldMaterix[3]);
+    gizmoPivot_ = glm::vec3(transform.worldMatrix[3]);
     const float cameraDistance = glm::max(glm::length(view.position - gizmoPivot_), 0.25f);
     const float axisLength = cameraDistance * 0.16f;
 
@@ -349,9 +345,9 @@ bool EditorUI::drawTransformGizmo(const CameraView& view, const glm::vec2& viewp
         const float projectedAxisLength = glm::length(projectedAxis);
         gizmoDragAxisScreen_ = projectedAxisLength > 1e-4f ? projectedAxis / projectedAxisLength : glm::vec2(1.0f, 0.0f);
         gizmoAxisWorld_ = hoveredAxis == 3 ? glm::vec3(0.0f) : kWorldAxes[hoveredAxis];
-        gizmoDragStartPosition_ = transform->localPosition;
-        gizmoDragStartRotation_ = transform->localRotation;
-        gizmoDragStartScale_ = transform->localScale;
+        gizmoDragStartPosition_ = transform.localPosition;
+        gizmoDragStartRotation_ = transform.localRotation;
+        gizmoDragStartScale_ = transform.localScale;
         gizmoWorldPerPixel_ = hoveredAxis != 3 && projectedAxisLength > 1e-4f
             ? axisLength / projectedAxisLength : 0.0f;
         if (gizmoOperation_ == GizmoOperation::Rotate) {
@@ -515,14 +511,14 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
 
         if (ImGui::CollapsingHeader("Scene Hierarchy", ImGuiTreeNodeFlags_DefaultOpen)) {
-            for (GameObject* object : scene.getRootChildren()) {
+            for (SceneNode* object : scene.getRootChildren()) {
                 drawHierarchyNode(object);
             }
         }
 
         if (selectedObject_) {
             ImGui::Separator();
-            ImGui::Text("Selected Object: %s", selectedObject_->GetName().c_str());
+            ImGui::Text("Selected Node: %s", selectedObject_->GetName().c_str());
             ImGui::Text("Selected Mesh: %s", selectedMesh_ ? selectedMesh_->name.c_str() : "None");
             if (selectedMesh_ && selectedMesh_->materialAsset) {
                 ImGui::Text("Material: %s", selectedMesh_->materialAsset->name.c_str());
@@ -558,13 +554,11 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                     ImGui::TextUnformatted("Using shared imported material");
                 }
             }
-            if (selectedObject_->GetTransform() && ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
-                Transform* transform = selectedObject_->GetTransform();
-                bool changed = false;
-                changed |= ImGui::DragFloat3("Position", &transform->localPosition.x, 0.05f);
-                changed |= ImGui::DragFloat3("Rotation", &transform->localRotation.x, 0.5f);
-                changed |= ImGui::DragFloat3("Scale", &transform->localScale.x, 0.05f, 0.01f, 100.0f);
-                if (changed) transform->SetDirty();
+            if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
+                Transform& transform = selectedObject_->getTransform();
+                ImGui::DragFloat3("Position", &transform.localPosition.x, 0.05f);
+                ImGui::DragFloat3("Rotation", &transform.localRotation.x, 0.5f);
+                ImGui::DragFloat3("Scale", &transform.localScale.x, 0.05f, 0.01f, 100.0f);
             }
         }
 

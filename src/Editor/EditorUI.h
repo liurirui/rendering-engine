@@ -12,7 +12,7 @@ class AssetManager;
 class Renderer;
 class Scene;
 struct CameraView;
-class GameObject;
+class SceneNode;
 class Mesh;
 
 struct MaterialTextureAction {
@@ -41,7 +41,7 @@ private:
         Scale
     };
 
-    void drawHierarchyNode(GameObject* object);
+    void drawHierarchyNode(SceneNode* object);
     bool drawTransformGizmo(const CameraView& view, const glm::vec2& viewportSize);
     void applyGizmoDelta(const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);
@@ -51,7 +51,7 @@ private:
     bool showAuxiliaryWindow_ = false;
     bool openModelDialog_ = false;
     bool openTextureDialog_ = false;
-    GameObject* selectedObject_ = nullptr;
+    SceneNode* selectedObject_ = nullptr;
     Mesh* selectedMesh_ = nullptr;
     GizmoOperation gizmoOperation_ = GizmoOperation::Select;
     int activeGizmoAxis_ = -1;

@@ -2,6 +2,11 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 将 GameObject 收敛为 SceneNode
+
+- 场景节点迁入 `Engine/Scene` 并直接持有 Transform。移除旧 Renderable、空组件容器、闲置对象 ID 和仅写入的 Transform 脏标记。Scene 继续管理挂载、换父节点、摘除和世界矩阵递归。
+- 保留导入节点矩阵和共享几何。Release OpenGL 回归覆盖实例变换、挂载与摘除，双后端对照与 Vulkan Viewer 冒烟通过。
+
 ## 统一 RHI 绘制路径并接入 Vulkan
 
 - 几何和全屏绘制原先依赖 VAO 与 Buffer 编号。RHI 现在以 Geometry、字节布局、索引类型和绘制范围表达提交，AssetManager 与 MeshResource 继续缓存共享几何。
