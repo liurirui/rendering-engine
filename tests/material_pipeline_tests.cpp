@@ -110,6 +110,36 @@ static std::vector<glm::vec4> readColor(RenderContext& context, const Texture2D*
     return pixels;
 }
 
+static void verifyInitialSceneTargetRetry(FaultInjectingContext& context) {
+    const int width = context.windowsWidth;
+    const int height = context.windowsHeight;
+    AssetManager assets(context, ".");
+    const auto failures = context.failedTextureCount;
+    context.failTexture = "scene/hdr:color1";
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.clearColor = glm::vec4(.125f, .25f, .5f, 1.0f);
+    const RenderFrameInput input;
+    require(context.failedTextureCount == failures + 1 && !renderer.renderFrame(input, camera, options).color,
+        "the initial scene attachment failure did not leave an empty frame");
+    context.failTexture.clear();
+
+    renderer.resize(width, height);
+    const auto recovered = renderer.renderFrame(input, camera, options);
+    require(recovered.color && recovered.displayColor && recovered.color->width() == width &&
+        recovered.color->height() == height &&
+        glm::length(readColor(context, recovered.color).front() - options.clearColor) < .001f,
+        "retrying the original extent did not produce a current HDR and display frame");
+
+    const auto leasedTargets = renderer.getRenderTargetPoolStats().inUseTargets;
+    require(leasedTargets != 0, "the display pass did not retain a transient target");
+    renderer.resize(width, height);
+    require(renderer.getRenderTargetPoolStats().inUseTargets == leasedTargets,
+        "synchronizing an already valid extent released the current frame's targets");
+}
+
 static void verifyFxaa(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     const auto input = display_tests::createEdgeScene(assets);
@@ -610,6 +640,7 @@ void main() {
             context.failPass.clear();
         }
         verifyFxaa(context);
+        verifyInitialSceneTargetRetry(context);
 
         {
             Scene resizeScene("resize and picking");

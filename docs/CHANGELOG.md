@@ -12,6 +12,13 @@
 
 - Logger 会创建日志路径中缺失的父目录。干净检出首次运行 CTest 时，材质回归可以直接写入 `logs/material-regression` 中的临时模型。
 
+## 修复 Viewer 呈现失败恢复与 sRGB 编码
+
+- Vulkan Viewer 在显示结果或呈现绘制不可用时，将已获取的交换链图像清屏并提交，后续帧继续尝试。普通窗口目标通过 Shader 执行标准分段 sRGB 编码，sRGB Vulkan 目标交给硬件编码。
+- Vulkan Viewer 每个已获取帧同步交换链尺寸，Renderer 只在目标无效或尺寸变化时调整附件。故障注入覆盖首次分配未完成时的同尺寸恢复与有效同尺寸请求的快速返回。Vulkan Viewer 冒烟覆盖之后的尺寸切换。
+- 双后端测试读取手动与硬件编码的 8 位目标，校验七个已知灰阶。Vulkan Viewer 冒烟覆盖两次清屏和后续帧恢复，并检查 Vulkan 验证错误。
+- Vulkan RHI 将帧内错误检查与 Context 的累计验证诊断分离。回归通过调试回调注入一次验证错误，核对失败帧的显示输出被拒绝、下一帧恢复 HDR 与显示颜色，以及累计诊断仍保留。
+
 ## 添加显示阶段 FXAA
 
 - FXAA 独立于 HDR 后处理选项，使用映射后的感知亮度寻找边缘，并从线性颜色纹理采样。Shader 或临时目标不可用时，返回同帧 Tone Mapping 颜色。两个 Viewer 支持启动参数，OpenGL Editor 可以在运行时切换。

@@ -19,8 +19,10 @@ public:
     Texture2D& backbuffer();
     void present();
     void waitIdle();
+    // Cumulative for this context, including validation errors from past frames.
     unsigned int validationErrors() const;
-    // Synchronous diagnostics for a rendered RGBA32F image, outside frame recording.
+    // Synchronous diagnostics for a rendered RGBA8, RGBA16F or RGBA32F image.
+    // Values are returned in the stored encoding, outside frame recording.
     glm::vec4 readColorPixel(const Texture2D& texture, std::uint32_t x, std::uint32_t y);
 
     std::unique_ptr<Shader> createShader(const std::string& debugName) override;

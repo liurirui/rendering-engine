@@ -4,9 +4,12 @@
 #include <Engine/Base/Camera.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>
+#include <Engine/Renderer/FullscreenQuad.h>
+#include <Engine/Renderer/RenderTarget.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/RenderQueue.h>
 #include <RHI/OpenGL/OpenGLRenderContext.h>
+#include <RHI/Shader.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
 #include "display_test_scene.h"
 #define GLFW_INCLUDE_NONE
@@ -150,6 +153,106 @@ FxaaSamples captureFxaa(RenderContext& context, const FrameCallback& beginFrame,
         glm::length(samples[0][3] - samples[1][3]) > .02f, "FXAA did not smooth the sampled diagonal edge");
     return samples;
 }
+
+void verifyPresentationEncoding(RenderContext& context,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel,
+    const std::function<void(bool)>& setFramebufferSrgb) {
+    AssetManager assets(context, ".");
+    const auto quad = createFullscreenQuad(context);
+    constexpr float gray[] = {0.0f, .0015f, .0031308f, .018f, .18f, .5f, 1.0f};
+    constexpr int encoded[] = {0, 5, 10, 36, 118, 188, 255};
+    std::array<glm::vec4, extent * extent> inputPixels;
+    for (int y = 0; y < extent; ++y) {
+        for (int x = 0; x < extent; ++x) inputPixels[y * extent + x] = glm::vec4(glm::vec3(gray[x % 7]), 1.0f);
+    }
+    TextureDesc inputDesc;
+    inputDesc.width = inputDesc.height = extent;
+    inputDesc.format = TextureFormat::RGBA32_Float;
+    inputDesc.sampler.minFilter = inputDesc.sampler.magFilter = TexelFilter::Nearest;
+    TextureUpload2D upload;
+    upload.pixels = inputPixels.data();
+    upload.sizeBytes = sizeof(inputPixels);
+    const auto input = context.createTexture(inputDesc, &upload);
+    require(quad && input, "presentation fixture creation failed");
+
+    for (bool hardwareSrgb : {false, true}) {
+        ShaderHandle handle(ShaderLibrary::ScreenShaderName());
+        if (hardwareSrgb) handle.defines.push_back("SCREEN_FRAMEBUFFER_SRGB");
+        const auto shader = assets.getShaderLibrary().getPassStrict(handle, ShaderPassType::Forward);
+        require(shader != nullptr, "presentation shader missing");
+        RenderTargetDesc outputDesc;
+        outputDesc.debugName = "test/present-encoding";
+        outputDesc.width = outputDesc.height = extent;
+        outputDesc.colors.emplace_back();
+        outputDesc.colors.front().format = hardwareSrgb ? TextureFormat::RGBA8_SRGB : TextureFormat::RGBA8_UNorm;
+        RenderTarget output(context, outputDesc);
+        require(output.isValid(), "presentation test attachment unavailable");
+
+        beginFrame();
+        setFramebufferSrgb(hardwareSrgb);
+        require(context.beginRendering(output.framebuffer()), "presentation test pass failed");
+        DepthStencilState depth;
+        depth.depthTest = depth.depthWrite = false;
+        context.setDepthStencilState(depth);
+        GraphicsPipeline pipeline;
+        pipeline.shader = shader.get();
+        pipeline.rasterizationState.cullMode = CullMode::None;
+        context.bindPipeline(pipeline);
+        shader->setInt("screenTexture", 0);
+        context.bindTexture2D(0, input.get());
+        context.draw(*quad, 0, 6);
+        context.endRendering();
+        setFramebufferSrgb(false);
+        endFrame();
+        for (int x = 0; x < 7; ++x) {
+            const auto actual = readPixel(*output.colorTexture(), x, extent / 2);
+            const float expected = encoded[x] / 255.0f;
+            require(glm::all(glm::lessThanEqual(glm::abs(actual - glm::vec4(glm::vec3(expected), 1.0f)),
+                glm::vec4(1.01f / 255.0f))), "presentation did not produce the expected sRGB gray level");
+        }
+    }
+}
+
+void submitVulkanDiagnostic(VkInstance instance, const char* message) {
+    // Exercise the real debug callback without recording an invalid GPU command.
+    const auto submitDiagnostic = reinterpret_cast<PFN_vkSubmitDebugUtilsMessageEXT>(
+        vkGetInstanceProcAddr(instance, "vkSubmitDebugUtilsMessageEXT"));
+    require(submitDiagnostic != nullptr, "could not load the Vulkan debug callback entry point");
+    VkDebugUtilsMessengerCallbackDataEXT diagnostic{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CALLBACK_DATA_EXT};
+    diagnostic.pMessageIdName = "render-engine-test";
+    diagnostic.pMessage = message;
+    submitDiagnostic(instance, VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+        VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT, &diagnostic);
+}
+
+void verifyVulkanValidationRecovery(VulkanRenderContext& context, VkInstance instance,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    const auto input = display_tests::createEdgeScene(assets);
+    require(input.instances.front().meshResource != nullptr, "Vulkan recovery fixture geometry unavailable");
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    beginFrame();
+    require(context.validationErrors() == 0, "unexpected Vulkan validation error before diagnostic injection");
+    submitVulkanDiagnostic(instance, "Expected injected diagnostic for Vulkan frame recovery");
+    const auto failed = renderer.renderFrame(input, camera, options);
+    endFrame();
+    require(!failed.displayColor && context.validationErrors() == 1,
+        "the Vulkan frame with an injected validation error published display colors");
+
+    beginFrame();
+    const auto recovered = renderer.renderFrame(input, camera, options);
+    endFrame();
+    require(recovered.color && recovered.displayColor,
+        "a historical Vulkan validation error blocked the next frame's HDR or display colors");
+    require(std::abs(context.readColorPixel(*recovered.color, 14, 24).r - 3.0f) < .001f,
+        "the recovered Vulkan frame did not contain the current scene");
+    context.waitIdle();
+    require(context.validationErrors() == 1, "Vulkan recovery lost the diagnostic or produced unexpected validation errors");
+}
 } // namespace
 
 int main() {
@@ -173,17 +276,19 @@ int main() {
         const auto extensions = glfwGetRequiredInstanceExtensions(&extensionCount);
         require(extensions && extensionCount, "Vulkan surface extensions are unavailable");
         VulkanRenderContext vulkan;
+        VkInstance vkInstance = VK_NULL_HANDLE;
         vulkan.initialize(std::vector<const char*>(extensions, extensions + extensionCount),
             [&](VkInstance instance, VkSurfaceKHR* surface) {
+                vkInstance = instance;
                 return glfwCreateWindowSurface(instance, vkWindow.get(), nullptr, surface);
             }, true);
         OpenGLRenderContext gl;
         const auto readGL = [&](const Texture2D& texture, int x, int y) {
-            std::array<glm::vec4, extent * extent> pixels;
+            std::vector<glm::vec4> pixels(texture.width() * texture.height());
             gl.bindTexture2D(0, &texture);
             glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
             require(glGetError() == GL_NO_ERROR, "OpenGL readback failed");
-            return pixels[y * extent + x];
+            return pixels[y * texture.width() + x];
         };
         const auto beginVulkan = [&] {
             glfwPollEvents();
@@ -203,6 +308,11 @@ int main() {
             return vulkan.readColorPixel(texture, x, y);
         };
         const auto noop = [] {};
+        verifyPresentationEncoding(gl, noop, noop, readGL, [](bool enabled) {
+            if (enabled) glEnable(GL_FRAMEBUFFER_SRGB);
+            else glDisable(GL_FRAMEBUFFER_SRGB);
+        });
+        verifyPresentationEncoding(vulkan, beginVulkan, endVulkan, readVulkan, [](bool) {});
         const auto openGL = capture(gl, noop, noop, readGL);
         const auto explicitApi = capture(vulkan, beginVulkan, endVulkan, readVulkan);
         for (std::size_t index = 0; index < openGL.size(); ++index) {
@@ -235,6 +345,7 @@ int main() {
             }
         }
         require(vulkan.validationErrors() == 0, "Vulkan validation reported errors");
+        verifyVulkanValidationRecovery(vulkan, vkInstance, beginVulkan, endVulkan);
         Logger::Info("OpenGL and Vulkan HDR and display pixels, FXAA, winding, culling and picking agree. Direct host submission passed.");
     }
     catch (const std::exception& error) {

@@ -80,7 +80,9 @@ Viewer
 
 `RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。开启 FXAA 时，边缘判定使用感知亮度估计，滤波从线性纹理采样，像素步长由输入纹理尺寸计算。FXAA 未写入时回退到同帧的 Tone Mapping 结果。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。
 
-两个 Viewer 都显式启用显示输出。窗口呈现负责显示编码，Vulkan 的 sRGB 附件自动编码，线性窗口目标使用现有 Gamma 2.2 近似。OpenGL 的 ImGui 在画面呈现之后绘制。Renderer 根据有效目标生成实际帧的 `CameraView`。即使 resize 回退到旧宽高比，Editor 的拾取、选框和 Gizmo 也会使用这份帧视图。
+两个 Viewer 都显式启用显示输出。窗口呈现负责一次 sRGB 编码，Vulkan 的 sRGB 附件使用硬件转换，普通目标由呈现 Shader 应用标准分段函数。Vulkan Viewer 单帧缺少显示结果或无法绘制呈现画面时，对已获取的交换链图像清屏并提交呈现，下一帧继续尝试。Vulkan Viewer 每次取得交换链图像时都同步其尺寸，Renderer 对已经有效的同尺寸请求直接返回，首次分配或后续 resize 失败时会继续尝试。OpenGL 的 ImGui 在画面呈现之后绘制。Renderer 根据有效目标生成实际帧的 `CameraView`，resize 回退时 Editor 仍使用实际显示帧的视图进行拾取、选框和 Gizmo 操作。
+
+Vulkan RHI 每帧记录验证错误计数基线，只用相对该基线新增的错误判断当前输出。Context 的累计诊断仍用于日志和测试。
 
 具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。两种输入入口共用渲染队列、Pass 和帧输出。
 
@@ -289,7 +291,7 @@ OpenGL 和 Vulkan 1.3 均已接入同一个 Renderer。Example 通过 `--backend
 
 1. **几何与附件。** MeshResource 持有共享 Geometry。多个渲染 Pass 使用 RHI 的附件视图、绘制范围和深度偏移。调试绘制只写场景颜色，复用深度且保持 Bloom mask。
 2. **Vulkan 设备与坐标约定。** 当前使用 Vulkan 1.3 动态渲染和 Synchronization2。保留 CameraView 的投影、视锥与拾取约定，由 Vulkan 后端将顶点深度映射到 `[0, 1]`。中间图像保留引擎的 UV 方向，最终呈现适配窗口的 Y 方向。
-3. **RenderGraph 与资源释放。** Shadow → Lit 和 Scene HDR → Bloom 各级 → 其他后处理 → Present 声明纹理用途。Vulkan 按子资源计算布局和同步。在飞帧引用的资源延后到 fence 完成后释放，交换链呈现按图像持有完成信号量。
+3. **RenderGraph 与资源释放。** 阴影、场景、后处理和显示 Pass 在 RenderGraph 声明纹理用途。Vulkan 按子资源计算布局和同步，Viewer 通过 RHI 将最终显示颜色交给窗口呈现。在飞帧引用的资源延后到 fence 完成后释放，交换链呈现按图像持有完成信号量。
 4. **后续范围。** Vulkan 编辑器界面、多在飞帧、跨队列同步、buffer 子资源与跨目标内存别名仍可独立推进。
 
 ### 已有能力与功能规划

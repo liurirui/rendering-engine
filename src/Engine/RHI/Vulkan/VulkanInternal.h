@@ -54,6 +54,7 @@ struct VulkanRenderContext::State {
     bool submitted = false;
     bool rendering = false;
     std::atomic<unsigned int> validationErrorCount{0};
+    unsigned int frameValidationErrorBaseline = 0;
     std::vector<std::function<void()>> deferred;
 
     const Attachments* active = nullptr;

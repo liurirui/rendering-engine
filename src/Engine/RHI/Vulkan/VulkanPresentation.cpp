@@ -347,6 +347,7 @@ bool VulkanRenderContext::beginFrame(int width, int height) {
     requireVulkan(vkWaitForFences(s.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "Wait for Vulkan frame");
     s.submitted = false;
     s.collect();
+    const auto validationBaseline = validationErrors();
     if (s.resizePending || width != s.requestedWidth || height != s.requestedHeight) {
         waitIdle();
         s.createSwapchain(width, height);
@@ -366,6 +367,7 @@ bool VulkanRenderContext::beginFrame(int width, int height) {
     requireVulkan(vkBeginCommandBuffer(s.frame, &info), "Begin Vulkan frame commands");
     s.sampled.fill(nullptr);
     s.uniformOffset = 0;
+    s.frameValidationErrorBaseline = validationBaseline;
     s.recording = true;
     return true;
 }

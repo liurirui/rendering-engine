@@ -72,6 +72,8 @@ void Renderer::resize(int width, int height) {
         return;
     }
     const bool sizeChanged = renderContext_.windowsWidth != width || renderContext_.windowsHeight != height;
+    if (!sizeChanged && meshRenderer_->hasValidTarget()) return;
+
     frameGraph_.clear();
     if (!meshRenderer_->resize(width, height)) {
         Logger::Error("Renderer resize failed. Keeping the previous scene target.");
@@ -83,9 +85,8 @@ void Renderer::resize(int width, int height) {
     }
     renderContext_.windowsWidth = width;
     renderContext_.windowsHeight = height;
-    if (sizeChanged && meshRenderer_->hasValidTarget()) {
-        Logger::Info("Renderer resized. width=" + std::to_string(width) + ", height=" + std::to_string(height));
-    }
+    const std::string status = sizeChanged ? "Renderer resized." : "Renderer scene target recovered.";
+    Logger::Info(status + " width=" + std::to_string(width) + ", height=" + std::to_string(height));
 }
 
 const RenderStats& Renderer::getRenderStats() const {

@@ -6,7 +6,6 @@
 #include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/Renderer.h>
-#include <Engine/Renderer/RenderGraph/RenderGraph.h>
 
 #include <RHI/Shader.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
@@ -17,37 +16,46 @@
 namespace {
 using namespace realtimerenderingengine;
 
-bool presentFrame(VulkanRenderContext& context, const Texture2D& color, Shader& shader, const Geometry& quad) {
-    RenderGraph graph;
+enum class Presentation { Scene, Clear };
+
+Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, Shader* shader, const Geometry& quad) {
     FrameBufferInfo screen;
     ColorAttachment attachment;
     attachment.texture = &context.backbuffer();
     attachment.clearColor = glm::vec4(0.0f);
     screen.colorAttachments.push_back(attachment);
 
-    const auto input = graph.importTexture("renderer.display", color);
-    const auto output = graph.importTexture("present.color", context.backbuffer());
-    graph.addPass("present color", &screen, {{input, TextureAccess::ShaderSample}, {output, TextureAccess::ColorAttachment}},
-        [&](RenderContext* commands) {
-        if (!commands->beginRendering(screen)) return;
-        GraphicsPipeline pipeline;
-        pipeline.shader = &shader;
-        pipeline.rasterizationState.cullMode = CullMode::None;
-        DepthStencilState depth;
-        depth.depthTest = depth.depthWrite = false;
-        commands->setDepthStencilState(depth);
-        commands->bindPipeline(pipeline);
-        shader.setInt("screenTexture", 0);
-        commands->bindTexture2D(0, &color);
-        commands->draw(quad, 0, 6);
-        commands->endRendering();
-        graph.markWritten(output);
-    });
-    graph.addPass("present transition", &screen, {{output, TextureAccess::Present}}, [](RenderContext*) {});
-    graph.execute(&context);
-    if (!graph.wasWritten(output)) return false;
+    if (color && shader && context.transitionTexture(*color, TextureAccess::ShaderSample, {}) &&
+        context.beginRendering(screen)) {
+        bool drawn = false;
+        try {
+            GraphicsPipeline pipeline;
+            pipeline.shader = shader;
+            pipeline.rasterizationState.cullMode = CullMode::None;
+            DepthStencilState depth;
+            depth.depthTest = depth.depthWrite = false;
+            context.setDepthStencilState(depth);
+            context.bindPipeline(pipeline);
+            shader->setInt("screenTexture", 0);
+            context.bindTexture2D(0, color);
+            context.draw(quad, 0, 6);
+            drawn = true;
+        }
+        catch (const std::runtime_error& error) {
+            Logger::Warn(std::string("Vulkan presentation draw failed. ") + error.what());
+        }
+        context.endRendering();
+        if (drawn && context.checkErrors("present color")) {
+            context.present();
+            return Presentation::Scene;
+        }
+    }
+    // Clear the acquired image even if display processing or presentation setup failed.
+    // present() owns the final layout transition and consumes the acquire semaphore.
+    if (!context.beginRendering(screen)) throw std::runtime_error("Vulkan cannot clear the acquired image.");
+    context.endRendering();
     context.present();
-    return true;
+    return Presentation::Clear;
 }
 } // namespace
 
@@ -90,6 +98,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         const unsigned int smokeFrames = sizeof(effects) / sizeof(effects[0]);
         unsigned int frames = 0;
         unsigned int targetExtents = 0;
+        unsigned int clearFrames = 0;
+        bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
             glfwPollEvents();
@@ -108,28 +118,36 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             const auto screenShader = shaders.getPassStrict(screenHandle, ShaderPassType::Forward);
             const int renderWidth = static_cast<int>(backbuffer.width());
             const int renderHeight = static_cast<int>(backbuffer.height());
+            renderer.resize(renderWidth, renderHeight);
             if (renderWidth != lastWidth || renderHeight != lastHeight) {
-                renderer.resize(renderWidth, renderHeight);
                 lastWidth = renderWidth;
                 lastHeight = renderHeight;
                 ++targetExtents;
             }
             if (smoke) {
                 options.effect = effects[frames];
-                options.debugLightMarkers = frames == 1;
                 options.display.antiAliasing = frames % 2 == 0 ? DisplayAntiAliasing::None : DisplayAntiAliasing::FXAA;
+                options.display.enabled = frames != 1;
             }
             options.time = static_cast<float>(glfwGetTime());
             const auto frame = renderer.renderFrame(scene, camera, options);
-            if (!frame.displayColor || !screenShader || !presentFrame(context, *frame.displayColor, *screenShader, *quad)) {
-                throw std::runtime_error("Vulkan frame did not complete.");
+            const auto presentation = presentFrame(context, frame.displayColor,
+                smoke && frames == 4 ? nullptr : screenShader.get(), *quad);
+            const bool cleared = presentation == Presentation::Clear;
+            if (cleared) {
+                ++clearFrames;
+                if (!lastFrameCleared) Logger::Warn("Vulkan Viewer presented a clear frame while display output was unavailable.");
             }
+            lastFrameCleared = cleared;
             if (smoke) {
+                const bool expectClear = frames == 1 || frames == 4;
                 const bool hasExpectedHdr = frame.color && (options.effect == PostProcessEffect::None ||
                     frame.color->desc().debugName.find("post") == 0);
-                if (!hasExpectedHdr || frame.displayColor->width() != backbuffer.width() ||
-                    frame.displayColor->height() != backbuffer.height()) {
-                    throw std::runtime_error("Vulkan smoke frame has invalid HDR output or display dimensions.");
+                const bool hasExpectedDisplay = frames == 1 ? !frame.displayColor :
+                    frame.displayColor && frame.displayColor->width() == backbuffer.width() &&
+                    frame.displayColor->height() == backbuffer.height();
+                if (!hasExpectedHdr || !hasExpectedDisplay || cleared != expectClear) {
+                    throw std::runtime_error("Vulkan smoke frame has invalid HDR, display size, or fallback status.");
                 }
             }
             ++frames;
@@ -139,11 +157,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if (glfwGetKey(window.get(), GLFW_KEY_ESCAPE) == GLFW_PRESS) break;
         }
         context.waitIdle();
-        if (context.validationErrors() || (smoke && (frames != smokeFrames || targetExtents != 3))) {
+        if (context.validationErrors() || (smoke && (frames != smokeFrames || targetExtents != 3 || clearFrames != 2))) {
             throw std::runtime_error("Vulkan validation or resize smoke test failed.");
         }
         Logger::Info("Vulkan frames presented. frames=" + std::to_string(frames) +
-            ", render target sizes=" + std::to_string(targetExtents));
+            ", render target sizes=" + std::to_string(targetExtents) + ", clear frames=" + std::to_string(clearFrames));
         return 0;
     }
     catch (const std::exception& error) {

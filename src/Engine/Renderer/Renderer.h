@@ -38,6 +38,7 @@ public:
     const Texture2D* render(Scene& scene, Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options = {});
+    // Retry unavailable targets even at the current extent. An already valid extent is a no-op.
     void resize(int width, int height);
 
     const RenderStats& getRenderStats() const;

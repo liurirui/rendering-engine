@@ -21,7 +21,8 @@ std::size_t texelBytes(TextureFormat format) {
 }
 
 bool supportsColorReadback(TextureFormat format) {
-    return format == TextureFormat::RGBA16_Float || format == TextureFormat::RGBA32_Float;
+    return format == TextureFormat::RGBA16_Float || format == TextureFormat::RGBA32_Float ||
+        format == TextureFormat::RGBA8_UNorm || format == TextureFormat::RGBA8_SRGB;
 }
 
 VkImageAspectFlags imageAspects(TextureFormat format) {
@@ -341,9 +342,10 @@ glm::vec4 VulkanRenderContext::readColorPixel(const Texture2D& source, std::uint
     const auto format = source.desc().format;
     if (!texture || &texture->owner != &s || s.recording || !texture->ownsImage ||
         !supportsColorReadback(format) ||
-        !hasUsage(source.desc().usage, TextureUsage::ColorAttachment) || x >= source.width() || y >= source.height() ||
+        !hasUsage(source.desc().usage, TextureUsage::ColorAttachment) ||
+        x >= source.width() || y >= source.height() ||
         texture->layouts.front() == VK_IMAGE_LAYOUT_UNDEFINED) {
-        throw std::invalid_argument("Vulkan pixel readback requires a completed RGBA16F or RGBA32F attachment and a valid pixel.");
+        throw std::invalid_argument("Vulkan pixel readback requires a completed supported RGBA attachment and a valid pixel.");
     }
     waitIdle();
     glm::vec4 result(0.0f);
@@ -379,8 +381,12 @@ glm::vec4 VulkanRenderContext::readColorPixel(const Texture2D& source, std::uint
             std::memcpy(&packed, pixels, sizeof(packed));
             result = glm::unpackHalf4x16(packed);
         }
-        else {
+        else if (format == TextureFormat::RGBA32_Float) {
             std::memcpy(&result.x, pixels, bytes);
+        }
+        else {
+            const auto* rgba = static_cast<const std::uint8_t*>(pixels);
+            result = glm::vec4(rgba[0], rgba[1], rgba[2], rgba[3]) / 255.0f;
         }
         vkUnmapMemory(s.device, staging.memory);
     }
@@ -615,7 +621,9 @@ void VulkanRenderContext::endRendering() {
 
 void VulkanRenderContext::setDepthStencilState(const DepthStencilState& depth) { state_->depth = depth; }
 void VulkanRenderContext::bindPipeline(GraphicsPipeline& pipeline) { state_->pipeline = pipeline; }
-bool VulkanRenderContext::checkErrors(const char*) { return validationErrors() == 0; }
+bool VulkanRenderContext::checkErrors(const char*) {
+    return validationErrors() == state_->frameValidationErrorBaseline;
+}
 
 std::unique_ptr<Geometry> VulkanRenderContext::createGeometry(const GeometryDesc& desc,
     const void* vertices, const void* indices) {
