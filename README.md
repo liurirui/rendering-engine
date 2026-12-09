@@ -13,6 +13,8 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
+脚本在新的构建目录默认使用 VS2022 x64，有 CMake 缓存时沿用其中的生成器。可以指定其他 Visual Studio 生成器和独立目录，例如 `.\build_project.bat "Visual Studio 16 2019" "build/vs2019"`。切换生成器时使用新目录。
+
 使用 Visual Studio 生成器时，首次打开 `build/RenderEngine.sln`，默认启动项是 `Viewer` 文件夹中的 `example`。如果 Visual Studio 已保存过启动项，可右键 `example` 选择“设为启动项目”。引擎、第三方库、回归测试和构建工具分别位于各自的解决方案文件夹。只需构建 Viewer 时，可加 `-DBUILD_TESTING=OFF` 关闭测试目标。
 
 默认启用回归测试，可运行 `ctest --test-dir build -C Release --output-on-failure`。构建 `example` 时，所需的运行时 DLL 会自动复制到可执行文件所在目录。
