@@ -9,7 +9,7 @@ NAMESPACE_START
 // 轴对齐包围盒（AABB）。模型导入时保存局部空间 Bounds；提交渲染前再用世界矩阵
 // 生成 world Bounds，供视锥裁剪、透明排序和调试显示复用。
 struct Bounds {
-    glm::vec3 min = glm::vec3(std::numeric_limits<float>::max());
+    glm::vec3 min = glm::vec3((std::numeric_limits<float>::max)());
     glm::vec3 max = glm::vec3(std::numeric_limits<float>::lowest());
 
     bool isValid() const {
@@ -17,8 +17,8 @@ struct Bounds {
     }
 
     void encapsulate(const glm::vec3& point) {
-        min = glm::min(min, point);
-        max = glm::max(max, point);
+        min = (glm::min)(min, point);
+        max = (glm::max)(max, point);
     }
 
     glm::vec3 center() const {

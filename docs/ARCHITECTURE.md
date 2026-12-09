@@ -10,7 +10,7 @@
 
 ```text
 Viewer
-  ├─ Example：GLFW 窗口与输入、木地板、HDR 与灯光、Tone Mapping
+  ├─ Example：GLFW 窗口与输入、FlyCameraController、木地板、HDR 与灯光、Tone Mapping
   └─ Editor：模型选择与导入、Inspector、Gizmo、后处理和调试开关
 
 Renderer
@@ -46,6 +46,7 @@ RHI
 - `MaterialSystem` 把材质映射为 uniform 与 texture slot。
 - `RenderTarget` 负责 attachment 所有权、Framebuffer 描述和 resize。
 - `RenderContext` 以显式注入的方式提供 GPU 资源创建和渲染命令。Base 的相机、灯光、Transform 和 Mesh 实例保存场景数据及资源引用；AssetManager 和 ShaderLibrary 通过 RHI 创建资源。
+- `Camera` 提供姿态、投影和拾取视图。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。Viewer 管理 GLFW 按键、右键捕获和 ImGui 输入互斥。
 - 方向光在 Scene 内保存方向与阴影配置。Renderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。相机和灯光由 pass 直接使用 CPU 数据。
 
 ## 3. 每帧渲染流程

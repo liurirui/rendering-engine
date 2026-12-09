@@ -1,4 +1,5 @@
 #include "ViewerScene.h"
+#include "FlyCameraController.h"
 
 #include <glad.h>
 #include <glfw3.h>
@@ -51,6 +52,7 @@ const unsigned int SRC_HEIGHT = 600;
 
 // camera
 Camera camera(glm::vec3(0.0f, 0.0f, 3.0f));
+static FlyCameraController flyCamera(camera);
 float lastX = SRC_WIDTH / 2.0f;
 float lastY = SRC_HEIGHT / 2.0f;
 bool firstMouse = true;
@@ -385,18 +387,12 @@ void processInput(GLFWwindow *window)
         return;
     }
 
-    if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
-        camera.ProcessKeyboard(FORWARD, deltaTime);
-    if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
-        camera.ProcessKeyboard(BACKWARD, deltaTime);
-    if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
-        camera.ProcessKeyboard(LEFT, deltaTime);
-    if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
-        camera.ProcessKeyboard(RIGHT, deltaTime);
-    if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS)
-        camera.ProcessKeyboard(UP, deltaTime);
-    if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS)
-        camera.ProcessKeyboard(DOWN, deltaTime);
+    const auto axis = [window](int positive, int negative) {
+        return static_cast<float>(glfwGetKey(window, positive) == GLFW_PRESS) -
+            static_cast<float>(glfwGetKey(window, negative) == GLFW_PRESS);
+    };
+    flyCamera.move(glm::vec3(axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E),
+        axis(GLFW_KEY_W, GLFW_KEY_S)), deltaTime);
 }
 
 void setCameraLookEnabled(GLFWwindow* window, bool enabled)
@@ -445,7 +441,7 @@ void mouse_callback(GLFWwindow* window, double xposIn, double yposIn)
         lastX = xpos;
         lastY = ypos;
 
-        camera.ProcessMouseMovement(xoffset, yoffset);
+        flyCamera.look(xoffset, yoffset);
     }
 }
 
@@ -455,6 +451,6 @@ void scroll_callback(GLFWwindow* window, double xoffset, double yoffset)
 {
     // 交给 ImGui 的滚轮不再改变相机；右键观察模式下始终调节相机 FOV。
     if (isCameraLooking || !ImGui::GetIO().WantCaptureMouse) {
-        camera.ProcessMouseScroll(static_cast<float>(yoffset));
+        flyCamera.scroll(static_cast<float>(yoffset));
     }
 }

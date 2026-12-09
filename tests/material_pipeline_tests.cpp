@@ -16,6 +16,7 @@
 #include <Engine/Renderer/MeshResource.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include "../src/Example/ViewerScene.h"
+#include "../src/Example/FlyCameraController.h"
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -65,6 +66,24 @@ public:
 };
 static void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
+}
+
+static void verifyFlyCamera() {
+    Camera camera(glm::vec3(0.0f, 0.0f, 3.0f));
+    FlyCameraController controller(camera);
+    controller.move(glm::vec3(1.0f), 0.5f);
+    require(glm::length(camera.position() - glm::vec3(.125f, .125f, 2.875f)) < 1e-5f,
+        "fly camera changed its movement axes or frame-time clamp");
+    controller.look(400.0f, 1000.0f);
+    require(std::abs(camera.yaw() + 50.0f) < 1e-5f && camera.pitch() == 89.0f,
+        "fly camera changed its sensitivity or pitch limit");
+    controller.scroll(1000.0f);
+    require(camera.verticalFov() == 1.0f, "fly camera lost its minimum field of view");
+    controller.scroll(-1000.0f);
+    require(camera.verticalFov() == 45.0f, "fly camera lost its maximum field of view");
+    glm::vec3 rayOrigin, rayDirection;
+    require(camera.getView(1.0f).screenRay(glm::vec2(32), glm::vec2(64), rayOrigin, rayDirection) &&
+        glm::dot(camera.forward(), rayDirection) > .999f, "center ray did not follow the camera pose");
 }
 static std::string read(const char* path) {
     std::ifstream file(path); std::ostringstream stream; stream << file.rdbuf();
@@ -271,6 +290,7 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
 }
 
 static void run() {
+    verifyFlyCamera();
     Logger::Initialize("logs/material-regression", false);
     FaultInjectingContext context;
     context.windowsWidth = context.windowsHeight = 64;

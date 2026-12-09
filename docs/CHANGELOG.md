@@ -2,6 +2,11 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 将飞行相机控制移入 Viewer
+
+- Camera 保存姿态和投影，Example 的 FlyCameraController 处理移动、鼠标、缩放及俯仰约束。Viewer 继续管理键鼠输入和 ImGui 的互斥，Editor 沿用实际显示帧的 CameraView。
+- Release 回归覆盖移动、俯仰、缩放边界和拾取射线。OpenGL Viewer 冒烟到达屏幕 Pass。键鼠交互与 Gizmo 拖拽未手工复验。
+
 ## 统一场景树的层级可见性
 
 - 父节点隐藏时，后代网格从绘制、阴影候选和拾取中移除。重新显示父节点时继续遵循各子节点自身的开关。Editor 保留隐藏节点的树项及 Inspector 开关，并隐藏对应的视口选框与 Gizmo。
