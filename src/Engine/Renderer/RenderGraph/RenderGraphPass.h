@@ -21,6 +21,8 @@ struct RenderGraphResourceAccess {
     const void* identity = nullptr;
     RenderGraphResourceHandle handle;
     RenderGraphAccess access = RenderGraphAccess::Read;
+    TextureAccess textureAccess = TextureAccess::Undefined;
+    TextureSubresourceRange range;
 
     RenderGraphResourceAccess() = default;
     RenderGraphResourceAccess(const char* resourceName, RenderGraphAccess resourceAccess,
@@ -28,6 +30,13 @@ struct RenderGraphResourceAccess {
         : name(resourceName ? resourceName : "unnamed"), identity(resourceIdentity), access(resourceAccess) {}
     RenderGraphResourceAccess(RenderGraphResourceHandle resourceHandle, RenderGraphAccess resourceAccess)
         : handle(resourceHandle), access(resourceAccess) {}
+    RenderGraphResourceAccess(RenderGraphResourceHandle resourceHandle, TextureAccess usage,
+        const TextureSubresourceRange& subresources = {})
+        : handle(resourceHandle), access(usage == TextureAccess::ColorAttachment || usage == TextureAccess::DepthAttachment
+            ? RenderGraphAccess::Write : RenderGraphAccess::Read), textureAccess(usage), range(subresources) {}
+    RenderGraphResourceAccess(RenderGraphResourceHandle resourceHandle, RenderGraphAccess resourceAccess,
+        TextureAccess usage, const TextureSubresourceRange& subresources = {})
+        : handle(resourceHandle), access(resourceAccess), textureAccess(usage), range(subresources) {}
 };
 
 class RenderGraphPass

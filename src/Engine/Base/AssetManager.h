@@ -33,6 +33,7 @@ public:
     std::string resolvePath(const std::string& relativePath) const;
 
     std::shared_ptr<Texture2D> loadTexture2D(const std::string& path, bool useSrgb = false);
+    std::unique_ptr<Texture2D> loadEnvironmentTexture(const std::string& path);
     std::shared_ptr<Texture2D> loadEmbeddedTexture2D(const std::string& key, const unsigned char* encodedData, int dataSize, bool useSrgb = false);
     std::shared_ptr<ModelAsset> loadModelAsset(const std::string& path);
     std::shared_ptr<MeshResource> loadMeshResource(const std::string& key, const MeshAsset& meshAsset);

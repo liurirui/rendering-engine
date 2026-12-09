@@ -1,6 +1,7 @@
 #pragma once
 
 #include<Base/Constants.h>
+#include <RHI/Geometry.h>
 #include <RHI/Texture2D.h>
 #include <memory>
 #include <string>
@@ -24,7 +25,7 @@ enum class AttachmentAction {
 struct ColorAttachment {
     unsigned int attachment = 0;
     Texture2D* texture = nullptr;
-    uint32_t faceIndex = 0;
+    TextureSubresource subresource;
     AttachmentAction action = AttachmentAction::Clear;
     glm::vec4 clearColor;
 };
@@ -32,6 +33,7 @@ struct ColorAttachment {
 struct DepthStencilAttachment {
     unsigned int attachment = 0;
     Texture2D* texture = nullptr;
+    TextureSubresource subresource;
     AttachmentAction action = AttachmentAction::Clear;
     double depthClearValue = 1.0;
     uint32_t stencilClearValue = 0;
@@ -108,6 +110,8 @@ struct PipelineColorBlendState {
 struct PipelineRasterizationState {
     CullMode cullMode = CullMode::Back;
     FrontFaceDir frontFaceDir = FrontFaceDir::CCW;
+    float depthBiasSlope = 0.0f;
+    float depthBiasConstant = 0.0f;
     PipelineColorBlendState blendState;
 };
 
@@ -116,25 +120,42 @@ struct GraphicsPipeline {
     PipelineRasterizationState rasterizationState;
 };
 
-struct FrameBufferInfo {
-    FrameBufferInfo() = default;
-    ~FrameBufferInfo();
-    FrameBufferInfo(const FrameBufferInfo&) = delete;
-    FrameBufferInfo& operator=(const FrameBufferInfo&) = delete;
+struct FramebufferResource {
+    virtual ~FramebufferResource() = default;
+};
 
+struct RenderArea {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+};
+
+inline bool resolveRenderArea(const RenderArea& requested, int width, int height, RenderArea& area) {
+    area = requested;
+    if (area.x < 0 || area.y < 0 || area.x >= width || area.y >= height) return false;
+    if (!area.width && !area.height) {
+        area.width = width - area.x;
+        area.height = height - area.y;
+    }
+    return area.width > 0 && area.height > 0 && area.width <= width - area.x && area.height <= height - area.y;
+}
+
+struct FrameBufferInfo {
     // Attachment identity is fixed once prepared. Replace the descriptor to change attachments.
     std::vector<ColorAttachment> colorAttachments;
     DepthStencilAttachment depthStencilAttachment;
+    std::unique_ptr<FramebufferResource> resource;
+    // Zero width and height use the remaining attachment extent from the offset.
+    RenderArea area;
 
     void swap(FrameBufferInfo& other) noexcept {
-        std::swap(id_, other.id_);
+        resource.swap(other.resource);
         colorAttachments.swap(other.colorAttachments);
         std::swap(depthStencilAttachment, other.depthStencilAttachment);
+        std::swap(area, other.area);
     }
 
-private:
-    friend class OpenGLRenderContext;
-    unsigned int id_ = 0;
 };
 
 class RenderContext
@@ -145,9 +166,16 @@ public:
     virtual std::unique_ptr<Shader> createShader(const std::string& debugName) = 0;
 
     // Returns an owned resource on success. The caller may release initialData after this call.
-    virtual std::unique_ptr<Texture2D> createTexture2D(const TextureDesc& desc,
+    virtual std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* initialData = nullptr) = 0;
-    virtual void bindTexture2D(std::uint32_t slot, const Texture2D* texture) = 0;
+    std::unique_ptr<Texture2D> createTexture2D(const TextureDesc& desc, const TextureUpload2D* initialData = nullptr) {
+        return createTexture(desc, initialData);
+    }
+    virtual void bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) = 0;
+    void bindTexture2D(std::uint32_t slot, const Texture2D* texture) { bindTexture(slot, texture, TextureKind::TwoD); }
+    virtual bool generateMipmaps(const Texture2D& texture) = 0;
+    virtual bool checkErrors(const char* operation) = 0;
+    virtual bool transitionTexture(const Texture2D&, TextureAccess, const TextureSubresourceRange&) { return true; }
 
     // Prepare without clearing attachments or changing the caller's current framebuffer.
     virtual bool prepareFramebuffer(FrameBufferInfo& fbo) = 0;
@@ -156,48 +184,22 @@ public:
 
     virtual void endRendering() = 0;
 
-   // virtual void setClearColor(float r, float g, float b, float a) = 0;
-
     virtual void setDepthStencilState(const DepthStencilState& depthStencilState) = 0;
 
     virtual void bindPipeline(GraphicsPipeline & pipeline) = 0;
 
-  //  virtual void setClearAction(unsigned int action) = 0;
-
-    virtual void bindVertexBuffer(unsigned int bufferID) = 0;
-
-    virtual void bindVertexArray(unsigned int vaoID) = 0;
-
-    virtual unsigned int createVertexBuffer(const void * data, int sizeInByte) = 0;
-
-    virtual unsigned int createVertexArray(unsigned int vertexBufferID) = 0;
-
-    virtual unsigned int createVertexArray(unsigned int vertexBufferID, unsigned int indexBufferID) = 0;
-
-    virtual void bindIndexBuffer(unsigned int bufferID) = 0;
-
-    virtual unsigned int createIndexBuffer(const void* data, int sizeInByte) = 0;
-
-    virtual void setUpVertexBufferLayoutInfo(unsigned int vertexBufferID, unsigned int vertexBufferLayoutID, int size, int stride, int location, int offset = 0) = 0;
-
-    virtual void drawLines(int first, int numVertex)=0;
-
-    virtual void drawArrays(int first, int numVertex) = 0;
-
-    virtual void drawElements(unsigned int count, const void* indices) = 0;
-
-    virtual void deleteVertexBuffer(unsigned int bufferID) = 0;
-
-    virtual void deleteIndexBuffer(unsigned int bufferID) = 0;
-
-    virtual void deleteVertexArray(unsigned int vaoID) = 0;
+    // Uploads interleaved float attributes and optional indices before returning.
+    virtual std::unique_ptr<Geometry> createGeometry(const GeometryDesc& desc,
+        const void* vertices, const void* indices = nullptr) = 0;
+    virtual void draw(const Geometry& geometry, std::uint32_t firstVertex, std::uint32_t vertexCount,
+        PrimitiveTopology topology = PrimitiveTopology::Triangles) = 0;
+    virtual void drawIndexed(const Geometry& geometry, std::uint32_t firstIndex, std::uint32_t indexCount,
+        PrimitiveTopology topology = PrimitiveTopology::Triangles) = 0;
 
     virtual ~RenderContext() = default;
 
     int windowsWidth = 0;
     int windowsHeight = 0;
-
-private:
 
 };
 

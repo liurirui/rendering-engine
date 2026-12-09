@@ -27,6 +27,11 @@ add_subdirectory("${THIRDPARTY_PATH}/glad")
 add_subdirectory("${THIRDPARTY_PATH}/stb_image")
 add_subdirectory("${PROJECT_SOURCE_DIR}/src/Engine")
 
+option(BUILD_VULKAN "Build the Vulkan rendering backend" OFF)
+if(BUILD_VULKAN)
+    add_subdirectory(src/Engine/RHI/Vulkan)
+endif()
+
 option(BUILD_VIEWER "Build the model viewer and editor" ON)
 if(BUILD_VIEWER)
     add_subdirectory("${THIRDPARTY_PATH}/imgui")

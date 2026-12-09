@@ -43,7 +43,7 @@ private:
     std::unique_ptr<RenderTarget> shadowTarget_;
     FrameBufferInfo lightDebugFramebuffer_;
     std::shared_ptr<Shader> lightDebugShader;
-    bool lightDebugGeometryReady_ = false;
+    std::unique_ptr<Geometry> lightDebugGeometry_;
     void addLightDebugPass(const Scene& scene, const CameraView& view, RenderGraph& graph,
         RenderGraphResourceHandle sceneResource);
 
@@ -62,7 +62,6 @@ private:
     DepthStencilState depthStencilState;
 
     //cube
-    unsigned int cubeVAO=0,cubeVBO=0;
     float cubeVertices[288] = {
         // back face
         -1.0f, -1.0f, -1.0f,  0.0f,  0.0f, -1.0f, 0.0f, 0.0f, // bottom-left

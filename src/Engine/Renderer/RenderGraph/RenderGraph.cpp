@@ -9,6 +9,18 @@
 #include <set>
 #include <sstream>
 
+namespace {
+bool resolveTextureRange(const Texture2D& texture, const TextureSubresourceRange& range,
+    std::uint32_t& mips, std::uint32_t& layers) {
+    const auto mipCount = textureMipCount(texture.desc());
+    const auto layerCount = texture.desc().kind == TextureKind::Cube ? 6u : 1u;
+    if (range.firstMip >= mipCount || range.firstLayer >= layerCount) return false;
+    mips = range.mipCount ? range.mipCount : mipCount - range.firstMip;
+    layers = range.layerCount ? range.layerCount : layerCount - range.firstLayer;
+    return mips <= mipCount - range.firstMip && layers <= layerCount - range.firstLayer;
+}
+}
+
 RenderGraph::RenderGraph(RenderTargetPool* transientPool)
     : transientPool_(transientPool) {
 
@@ -21,9 +33,20 @@ RenderGraph::~RenderGraph() {
 void RenderGraph::execute(RenderContext* renderContext) {
 	compile();
 	for (auto& resource : resources_) resource.written = false;
-	for (const RenderGraphPass* pass : executionOrder_)
-	{
-		const_cast<RenderGraphPass*>(pass)->execute(renderContext);
+	for (auto* pass : executionOrder_) {
+		bool ready = true;
+		for (const auto& use : pass->resources()) {
+			if (use.textureAccess == TextureAccess::Undefined) continue;
+			const auto* texture = isValidHandle(use.handle) ? resources_[use.handle.index].texture : nullptr;
+			std::uint32_t mips = 0, layers = 0;
+			if (!renderContext || !texture || !resolveTextureRange(*texture, use.range, mips, layers) ||
+				!renderContext->transitionTexture(*texture, use.textureAccess, use.range)) {
+				Logger::Error("RenderGraph texture transition failed. pass=" + pass->name());
+				ready = false;
+				break;
+			}
+		}
+		if (ready) pass->execute(renderContext);
 	}
 }
 
@@ -61,6 +84,19 @@ void RenderGraph::compile() {
 		if (from != to) edges[from].insert(to);
 	};
 
+	const auto record = [&](ResourceState& state, RenderGraphAccess access, size_t passIndex) {
+		const bool reads = access != RenderGraphAccess::Write;
+		const bool writes = access != RenderGraphAccess::Read;
+		if (reads && state.lastWriter >= 0) addEdge(static_cast<size_t>(state.lastWriter), passIndex);
+		if (reads) state.readers.push_back(passIndex);
+		if (writes) {
+			if (state.lastWriter >= 0) addEdge(static_cast<size_t>(state.lastWriter), passIndex);
+			for (size_t reader : state.readers) addEdge(reader, passIndex);
+			state.readers.clear();
+			state.lastWriter = static_cast<int>(passIndex);
+		}
+	};
+
 	for (size_t passIndex = 0; passIndex < passCount; ++passIndex) {
 		for (const RenderGraphResourceAccess& resource : passes[passIndex]->resources()) {
 			std::ostringstream key;
@@ -73,25 +109,27 @@ void RenderGraph::compile() {
 				RenderGraphResource& graphResource = resources_[resource.handle.index];
 				if (graphResource.firstUsePass < 0) graphResource.firstUsePass = static_cast<int>(passIndex);
 				graphResource.lastUsePass = static_cast<int>(passIndex);
+				if (graphResource.texture) {
+					std::uint32_t mips = 0, layers = 0;
+					if (!resolveTextureRange(*graphResource.texture, resource.range, mips, layers)) {
+						Logger::Error("RenderGraph pass references an invalid texture range. pass=" + passes[passIndex]->name());
+						continue;
+					}
+					const auto prefix = key.str();
+					for (std::uint32_t layer = resource.range.firstLayer; layer < resource.range.firstLayer + layers; ++layer) {
+						for (std::uint32_t mip = resource.range.firstMip; mip < resource.range.firstMip + mips; ++mip) {
+							record(resourceStates[prefix + "/" + std::to_string(layer) + "/" + std::to_string(mip)],
+								resource.access, passIndex);
+						}
+					}
+					continue;
+				}
 			}
 			else {
 				key << resource.name;
 				if (resource.identity) key << '@' << resource.identity;
 			}
-			ResourceState& state = resourceStates[key.str()];
-
-			const bool reads = resource.access == RenderGraphAccess::Read ||
-				resource.access == RenderGraphAccess::ReadWrite;
-			const bool writes = resource.access == RenderGraphAccess::Write ||
-				resource.access == RenderGraphAccess::ReadWrite;
-			if (reads && state.lastWriter >= 0) addEdge(static_cast<size_t>(state.lastWriter), passIndex);
-			if (reads) state.readers.push_back(passIndex);
-			if (writes) {
-				if (state.lastWriter >= 0) addEdge(static_cast<size_t>(state.lastWriter), passIndex);
-				for (size_t reader : state.readers) addEdge(reader, passIndex);
-				state.readers.clear();
-				state.lastWriter = static_cast<int>(passIndex);
-			}
+			record(resourceStates[key.str()], resource.access, passIndex);
 		}
 	}
 
@@ -129,6 +167,12 @@ void RenderGraph::clear() {
 	executionOrder_.clear();
 	resources_.clear();
 	stats_ = {};
+}
+
+RenderGraphResourceHandle RenderGraph::importTexture(const char* name, const Texture2D& texture) {
+	const auto handle = importExternal(name, &texture);
+	resources_[handle.index].texture = &texture;
+	return handle;
 }
 
 RenderGraphResourceHandle RenderGraph::importExternal(const char* name, const void* identity) {
@@ -173,6 +217,10 @@ const realtimerenderingengine::RenderTarget* RenderGraph::getRenderTarget(Render
 	return isValidHandle(handle) ? resources_[handle.index].target : nullptr;
 }
 
+const realtimerenderingengine::Texture2D* RenderGraph::getTexture(RenderGraphResourceHandle handle) const {
+	return isValidHandle(handle) ? resources_[handle.index].texture : nullptr;
+}
+
 bool RenderGraph::isValidHandle(RenderGraphResourceHandle handle) const {
 	return handle.isValid() && handle.index < resources_.size();
 }
@@ -182,7 +230,10 @@ void RenderGraph::allocateTransientResources() {
 	for (RenderGraphResource& resource : resources_) {
 		if (resource.kind == RenderGraphResourceKind::Transient && !resource.target) {
 			resource.target = transientPool_->acquire(resource.desc.target);
-			if (resource.target) ++stats_.transientAllocationCount;
+			if (resource.target) {
+				resource.texture = resource.target->colorTexture();
+				++stats_.transientAllocationCount;
+			}
 		}
 	}
 }
@@ -193,6 +244,7 @@ void RenderGraph::releaseTransientResources() {
 		if (resource.kind == RenderGraphResourceKind::Transient && resource.target) {
 			transientPool_->release(resource.target);
 			resource.target = nullptr;
+			resource.texture = nullptr;
 		}
 	}
 }

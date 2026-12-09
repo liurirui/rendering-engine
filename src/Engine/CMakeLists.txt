@@ -23,8 +23,6 @@ FilterFolder("${Renderer_SOURCES}")
 file(GLOB RHI_SOURCES
         "${CURRENT_DIR}/RHI/*.cpp"
         "${CURRENT_DIR}/RHI/*.h"
-        "${CURRENT_DIR}/RHI/OpenGL/*.cpp"
-        "${CURRENT_DIR}/RHI/OpenGL/*.h"
 )
 FilterFolder("${RHI_SOURCES}")
 
@@ -53,7 +51,6 @@ include_directories("${assimp_INCLUDE_DIRS}")
 target_include_directories(engine PUBLIC
     "${CURRENT_DIR}/.."
     "${CURRENT_DIR}"
-    ${glad_INCLUDE_DIRS}
     ${stb_image_INCLUDE_DIRS}
     ${glm_INCLUDE_DIRS}
     ${assimp_INCLUDE_DIRS}
@@ -63,7 +60,14 @@ target_include_directories(engine PUBLIC
 # 解析 AssetManager/Model/IBLSystem 使用的 stb_image 与 Assimp 符号。
 target_link_libraries(engine
     PUBLIC
-        glad
         ${stb_image_LIBRARIES}
         ${assimp_LIBRARIES}
 )
+
+file(GLOB OPENGL_SOURCES "${CURRENT_DIR}/RHI/OpenGL/*.cpp" "${CURRENT_DIR}/RHI/OpenGL/*.h")
+add_library(engine_opengl STATIC ${OPENGL_SOURCES})
+target_link_libraries(engine_opengl PUBLIC engine glad)
+target_include_directories(engine_opengl PUBLIC ${glad_INCLUDE_DIRS})
+if(MSVC)
+    target_compile_options(engine_opengl PRIVATE /utf-8)
+endif()

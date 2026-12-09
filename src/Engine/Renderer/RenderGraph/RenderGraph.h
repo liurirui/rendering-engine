@@ -46,10 +46,12 @@ public:
     // 外部资源只登记身份，不转移所有权；可用于已有的 shadow FBO、场景目标或 swapchain。
     RenderGraphResourceHandle importExternal(const char* name, const void* identity);
     RenderGraphResourceHandle importRenderTarget(const char* name, realtimerenderingengine::RenderTarget& target);
+    RenderGraphResourceHandle importTexture(const char* name, const realtimerenderingengine::Texture2D& texture);
     // 临时目标在 compile 前按描述从 Pool 获取，clear/destructor 时归还。
     RenderGraphResourceHandle createTransientRenderTarget(const char* name, const RenderGraphTextureDesc& desc);
     realtimerenderingengine::RenderTarget* getRenderTarget(RenderGraphResourceHandle handle);
     const realtimerenderingengine::RenderTarget* getRenderTarget(RenderGraphResourceHandle handle) const;
+    const realtimerenderingengine::Texture2D* getTexture(RenderGraphResourceHandle handle) const;
     const std::vector<RenderGraphResource>& resources() const { return resources_; }
 
     template<typename ParameterStructType, typename ExecuteLambdaFunction>

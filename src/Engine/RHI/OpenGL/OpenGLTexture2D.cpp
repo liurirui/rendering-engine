@@ -34,6 +34,10 @@ FormatInfo formatInfo(TextureFormat format) {
     switch (format) {
     case TextureFormat::RGBA8_UNorm: return {GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4};
     case TextureFormat::RGBA8_SRGB: return {GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE, 4};
+    case TextureFormat::BGRA8_UNorm: return {GL_RGBA8, GL_BGRA, GL_UNSIGNED_BYTE, 4};
+    case TextureFormat::BGRA8_SRGB: return {GL_SRGB8_ALPHA8, GL_BGRA, GL_UNSIGNED_BYTE, 4};
+    case TextureFormat::RG16_Float: return {GL_RG16F, GL_RG, GL_HALF_FLOAT, 4};
+    case TextureFormat::RGBA16_Float: return {GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, 8};
     case TextureFormat::RGBA32_Float: return {GL_RGBA32F, GL_RGBA, GL_FLOAT, 16};
     case TextureFormat::D24_UNorm: return {GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, 4};
     case TextureFormat::D24_UNorm_S8_UInt: return {GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, 4};
@@ -64,8 +68,8 @@ GLint addressMode(SamplerAddressMode mode) {
 // Uploads use client memory even when the host has configured a pixel-unpack buffer.
 class TextureUploadState {
 public:
-    TextureUploadState() {
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture_);
+    explicit TextureUploadState(GLenum target) : target_(target) {
+        glGetIntegerv(target_ == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_BINDING_CUBE_MAP : GL_TEXTURE_BINDING_2D, &texture_);
         glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer_);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         for (auto& setting : settings_) {
@@ -77,10 +81,11 @@ public:
     ~TextureUploadState() {
         for (const auto& setting : settings_) glPixelStorei(setting.key, setting.previous);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpackBuffer_);
-        glBindTexture(GL_TEXTURE_2D, texture_);
+        glBindTexture(target_, texture_);
     }
 
 private:
+    GLenum target_;
     struct PixelStoreSetting { GLenum key; GLint value; GLint previous; };
     PixelStoreSetting settings_[5]{
         {GL_UNPACK_ALIGNMENT, 1, 0},
@@ -110,7 +115,8 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
     };
 
     GLint maxSize = 0;
-    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize);
+    const bool cube = desc.kind == TextureKind::Cube;
+    glGetIntegerv(cube ? GL_MAX_CUBE_MAP_TEXTURE_SIZE : GL_MAX_TEXTURE_SIZE, &maxSize);
     if (!desc.width || !desc.height || maxSize <= 0 ||
         desc.width > static_cast<std::uint32_t>(maxSize) || desc.height > static_cast<std::uint32_t>(maxSize)) {
         return fail("invalid dimensions or exceeds GL_MAX_TEXTURE_SIZE");
@@ -123,8 +129,13 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
     if (!format.storage || (depthFormat && colorAttachment) || (!depthFormat && depthAttachment)) {
         return fail("format does not support the requested attachment usage");
     }
-    if ((colorAttachment || depthAttachment) && desc.sampler.mipmapMode != MipmapMode::None) {
-        return fail("2D attachments currently require a single mip level");
+    const auto levelCount = textureMipCount(desc);
+    if (levelCount > 32 ||
+        ((desc.width > desc.height ? desc.width : desc.height) >> (levelCount - 1)) == 0) {
+        return fail("invalid mip level count");
+    }
+    if (cube && (desc.width != desc.height || upload)) {
+        return fail("cube storage requires square faces and uploading through its attachment views");
     }
 
     const void* pixels = nullptr;
@@ -153,29 +164,40 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
     const auto operation = "texture storage for " + desc.debugName;
     reportPendingOpenGLErrors(operation);
     {
-        TextureUploadState savedState;
+        const auto target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+        TextureUploadState savedState(target);
         if (!name_) glGenTextures(1, &name_);
         if (!name_) {
             checkOpenGLErrors(operation);
             return fail("glGenTextures returned zero");
         }
-        glBindTexture(GL_TEXTURE_2D, name_);
-        glTexImage2D(GL_TEXTURE_2D, 0, format.storage, desc.width, desc.height, 0, format.components, format.type, pixels);
+        glBindTexture(target, name_);
+        for (std::uint32_t mip = 0; mip < levelCount; ++mip) {
+            const auto width = mipExtent(desc.width, mip);
+            const auto height = mipExtent(desc.height, mip);
+            for (std::uint32_t layer = 0; layer < (cube ? 6u : 1u); ++layer) {
+                const auto imageTarget = cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + layer : GL_TEXTURE_2D;
+                glTexImage2D(imageTarget, mip, format.storage, width, height, 0, format.components,
+                    format.type, mip == 0 ? pixels : nullptr);
+            }
+        }
 
         const auto& sampler = desc.sampler;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter(sampler));
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampler.magFilter == TexelFilter::Linear ? GL_LINEAR : GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, addressMode(sampler.addressMode));
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, addressMode(sampler.addressMode));
+        glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, levelCount - 1);
+        glTexParameteri(target, GL_TEXTURE_MIN_FILTER, minFilter(sampler));
+        glTexParameteri(target, GL_TEXTURE_MAG_FILTER, sampler.magFilter == TexelFilter::Linear ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(target, GL_TEXTURE_WRAP_S, addressMode(sampler.addressMode));
+        glTexParameteri(target, GL_TEXTURE_WRAP_T, addressMode(sampler.addressMode));
+        if (cube) glTexParameteri(target, GL_TEXTURE_WRAP_R, addressMode(sampler.addressMode));
         if (sampler.addressMode == SamplerAddressMode::ClampToBorder) {
-            glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, &sampler.borderColor.x);
+            glTexParameterfv(target, GL_TEXTURE_BORDER_COLOR, &sampler.borderColor.x);
         }
-        if (sampler.mipmapMode != MipmapMode::None) glGenerateMipmap(GL_TEXTURE_2D);
+        if (upload && levelCount > 1) glGenerateMipmap(target);
     }
     return checkOpenGLErrors(operation);
 }
 
-std::unique_ptr<Texture2D> OpenGLRenderContext::createTexture2D(const TextureDesc& desc, const TextureUpload2D* initialData) {
+std::unique_ptr<Texture2D> OpenGLRenderContext::createTexture(const TextureDesc& desc, const TextureUpload2D* initialData) {
     std::unique_ptr<Texture> texture(new Texture(*this, desc));
     if (!texture->initialize(initialData)) return nullptr;
     return texture;
@@ -191,9 +213,30 @@ unsigned int OpenGLRenderContext::textureName(const Texture2D* texture, TextureU
     return glTexture->name_;
 }
 
-void OpenGLRenderContext::bindTexture2D(std::uint32_t slot, const Texture2D* texture) {
+void OpenGLRenderContext::bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) {
     glActiveTexture(GL_TEXTURE0 + slot);
-    glBindTexture(GL_TEXTURE_2D, textureName(texture, TextureUsage::Sampled));
+    const auto target = kind == TextureKind::Cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+    if (texture && texture->desc().kind != kind) {
+        Logger::Error("Texture dimension does not match the shader sampler. texture=" + texture->desc().debugName);
+        glBindTexture(target, 0);
+        return;
+    }
+    glBindTexture(target, textureName(texture, TextureUsage::Sampled));
+}
+
+bool OpenGLRenderContext::generateMipmaps(const Texture2D& texture) {
+    const auto name = textureName(&texture, TextureUsage::Sampled);
+    if (!name || textureMipCount(texture.desc()) <= 1) return false;
+    const bool cube = texture.desc().kind == TextureKind::Cube;
+    const GLenum target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+    GLint previous = 0;
+    glGetIntegerv(cube ? GL_TEXTURE_BINDING_CUBE_MAP : GL_TEXTURE_BINDING_2D, &previous);
+    const auto operation = "mipmap generation for " + texture.desc().debugName;
+    reportPendingOpenGLErrors(operation);
+    glBindTexture(target, name);
+    glGenerateMipmap(target);
+    glBindTexture(target, previous);
+    return checkOpenGLErrors(operation);
 }
 
 NAMESPACE_END

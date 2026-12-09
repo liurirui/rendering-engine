@@ -1,6 +1,6 @@
 # Render Engine
 
-一个基于 C++11、OpenGL、GLFW、Assimp 和 ImGui 实现的学习型中小型实时渲染引擎。项目目前具备多格式模型导入、资源缓存、metallic-roughness PBR、IBL、方向光阴影、有限范围点光源、HDR/Bloom 和多种屏幕后处理，并正在持续将早期实验代码重构为职责清晰的引擎模块。
+一个基于 C++11、GLFW 和 Assimp 实现的中小型实时渲染引擎。OpenGL 与可选的 Vulkan 1.3 后端共用模型导入、metallic-roughness PBR、IBL、阴影、HDR/Bloom 和后处理。模型查看器是独立的应用目标。
 
 ## 构建
 
@@ -18,6 +18,20 @@ cmake --build build --config Release
 ```
 
 运行日志位于 `logs/engine.log`。Shader 编译、模型/贴图加载、Framebuffer 完整性和 OpenGL debug callback 信息会同时输出到日志控制台。
+
+### Vulkan 后端
+
+使用 Vulkan 1.3 驱动和带 shaderc、SPIRV-Cross 的 LunarG Vulkan SDK。设置 `VULKAN_SDK` 指向 SDK 后，在独立构建目录启用 Vulkan。
+
+```powershell
+cmake -S . -B build/vulkan -DBUILD_VULKAN=ON
+cmake --build build/vulkan --config Release
+.\build\vulkan\src\Example\Release\example.exe --backend=vulkan
+```
+
+每次启动固定选择一个后端。默认是 OpenGL，使用 `--vk-validation` 可开启 Vulkan 验证层。Vulkan Viewer 呈现共享渲染流程的输出，ImGui 编辑面板由 OpenGL Viewer 提供。
+
+启用 Vulkan 的构建会注册双后端像素对照和 Vulkan Viewer 冒烟测试。运行 `ctest --test-dir build/vulkan -C Release --output-on-failure` 时，Vulkan Loader 需要能定位 SDK 的 Khronos 验证层。
 
 ## 当前能力
 

@@ -1,0 +1,133 @@
+#pragma once
+
+#include "VulkanRenderContext.h"
+#include <RHI/Shader.h>
+#include <array>
+#include <atomic>
+#include <map>
+
+NAMESPACE_START
+
+void requireVulkan(VkResult result, const char* operation);
+VkFormat vulkanFormat(TextureFormat format);
+
+struct VulkanBuffer {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+};
+
+struct VulkanRenderContext::State {
+    struct Texture;
+    struct Mesh;
+    struct Program;
+    struct Attachments;
+
+    VkInstance instance = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    std::uint32_t queueFamily = 0;
+    VkCommandPool commands = VK_NULL_HANDLE;
+    VkCommandBuffer frame = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkSemaphore acquired = VK_NULL_HANDLE;
+    VkDescriptorPool descriptors = VK_NULL_HANDLE;
+    static constexpr VkDeviceSize uniformCapacity = 16 * 1024 * 1024;
+    VulkanBuffer uniforms;
+    VulkanBuffer defaultVertexAttribute;
+    unsigned char* mappedUniforms = nullptr;
+    VkDeviceSize uniformAlignment = 1;
+    VkDeviceSize uniformOffset = 0;
+    VkDeviceSize uniformRange = 0;
+
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    std::vector<std::unique_ptr<Texture>> images;
+    std::vector<VkSemaphore> rendered;
+    VkExtent2D extent{};
+    int requestedWidth = 0;
+    int requestedHeight = 0;
+    std::uint32_t imageIndex = 0;
+    bool resizePending = true;
+    bool recording = false;
+    bool submitted = false;
+    bool rendering = false;
+    std::atomic<unsigned int> validationErrorCount{0};
+    std::vector<std::function<void()>> deferred;
+
+    const Attachments* active = nullptr;
+    const FrameBufferInfo* activeFramebuffer = nullptr;
+    bool presenting = false;
+    GraphicsPipeline pipeline;
+    DepthStencilState depth;
+    std::array<const Texture*, 32> sampled{};
+    std::unique_ptr<Texture2D> fallback;
+    std::unique_ptr<Texture2D> cubeFallback;
+
+    State() = default;
+    ~State();
+    void createSwapchain(int width, int height);
+    void destroySwapchain();
+    std::uint32_t memoryType(std::uint32_t mask, VkMemoryPropertyFlags flags) const;
+    VulkanBuffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, const void* data);
+    void destroyBuffer(VulkanBuffer buffer);
+    void submitUpload(const std::function<void(VkCommandBuffer)>& encode);
+    void defer(std::function<void()> destroy);
+    void collect();
+};
+
+struct VulkanRenderContext::State::Texture final : Texture2D {
+    explicit Texture(State& context, const TextureDesc& desc) : Texture2D(desc), owner(context) {}
+    ~Texture() override;
+    VkImageView view(std::uint32_t mip, std::uint32_t layer);
+    VkImageAspectFlags aspects() const;
+    std::size_t subresourceIndex(std::uint32_t mip, std::uint32_t layer) const {
+        return layer * textureMipCount(desc()) + mip;
+    }
+
+    State& owner;
+    VkImage image = VK_NULL_HANDLE;
+    bool ownsImage = false;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView sampledView = VK_NULL_HANDLE;
+    VkSampler sampler = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    std::map<std::size_t, VkImageView> views;
+    std::vector<VkImageLayout> layouts;
+};
+
+struct VulkanRenderContext::State::Attachments final : FramebufferResource {
+    explicit Attachments(State& context) : owner(context) {}
+    State& owner;
+    VkExtent2D extent{};
+    std::vector<VkFormat> colorFormats;
+    std::vector<VkImageView> colors;
+    VkImageView depth = VK_NULL_HANDLE;
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+    VkFormat stencilFormat = VK_FORMAT_UNDEFINED;
+};
+
+struct VulkanRenderContext::State::Mesh final : Geometry {
+    explicit Mesh(State& context) : owner(context) {}
+    ~Mesh() override {
+        owner.destroyBuffer(vertices);
+        owner.destroyBuffer(indices);
+    }
+    State& owner;
+    GeometryDesc desc;
+    VulkanBuffer vertices;
+    VulkanBuffer indices;
+};
+
+inline VkFormat attributeFormat(std::uint32_t components) {
+    switch (components) {
+    case 1: return VK_FORMAT_R32_SFLOAT;
+    case 2: return VK_FORMAT_R32G32_SFLOAT;
+    case 3: return VK_FORMAT_R32G32B32_SFLOAT;
+    case 4: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
+NAMESPACE_END

@@ -1,0 +1,150 @@
+#include "ViewerScene.h"
+
+#include <Engine/Base/AssetManager.h>
+#include <Engine/Base/Camera.h>
+#include <Engine/Base/Logger.h>
+#include <Engine/Base/Scene.h>
+#include <Engine/Renderer/FullscreenQuad.h>
+#include <Engine/Renderer/Renderer.h>
+#include <Engine/Renderer/RenderGraph/RenderGraph.h>
+
+#include <RHI/Shader.h>
+#include <RHI/Vulkan/VulkanRenderContext.h>
+#define GLFW_INCLUDE_NONE
+#include <glfw3.h>
+#include <stdexcept>
+
+namespace {
+using namespace realtimerenderingengine;
+
+bool presentFrame(VulkanRenderContext& context, const Texture2D& color, Shader& shader, const Geometry& quad) {
+    RenderGraph graph;
+    FrameBufferInfo screen;
+    ColorAttachment attachment;
+    attachment.texture = &context.backbuffer();
+    attachment.clearColor = glm::vec4(0.0f);
+    screen.colorAttachments.push_back(attachment);
+
+    const auto input = graph.importTexture("renderer.hdr", color);
+    const auto output = graph.importTexture("present.color", context.backbuffer());
+    graph.addPass("tone map", &screen, {{input, TextureAccess::ShaderSample}, {output, TextureAccess::ColorAttachment}},
+        [&](RenderContext* commands) {
+        if (!commands->beginRendering(screen)) return;
+        GraphicsPipeline pipeline;
+        pipeline.shader = &shader;
+        pipeline.rasterizationState.cullMode = CullMode::None;
+        DepthStencilState depth;
+        depth.depthTest = depth.depthWrite = false;
+        commands->setDepthStencilState(depth);
+        commands->bindPipeline(pipeline);
+        shader.setInt("screenTexture", 0);
+        shader.setFloat("exposure", 1.35f);
+        commands->bindTexture2D(0, &color);
+        commands->draw(quad, 0, 6);
+        commands->endRendering();
+        graph.markWritten(output);
+    });
+    graph.addPass("present transition", &screen, {{output, TextureAccess::Present}}, [](RenderContext*) {});
+    graph.execute(&context);
+    if (!graph.wasWritten(output)) return false;
+    context.present();
+    return true;
+}
+} // namespace
+
+int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke) {
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
+    std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
+        glfwCreateWindow(800, 600, "Render Engine | Vulkan", nullptr, nullptr), glfwDestroyWindow);
+    if (!window) return 1;
+    try {
+        std::uint32_t count = 0;
+        const auto extensions = glfwGetRequiredInstanceExtensions(&count);
+        if (!extensions || !count) throw std::runtime_error("GLFW could not find Vulkan window extensions.");
+        VulkanRenderContext context;
+        context.initialize(std::vector<const char*>(extensions, extensions + count), [&](VkInstance instance, VkSurfaceKHR* surface) {
+            return glfwCreateWindowSurface(instance, window.get(), nullptr, surface);
+        }, validation);
+
+        AssetManager assets(context, rootPath);
+        Scene scene("Vulkan viewer");
+        const auto* floor = createViewerFloor(scene, assets);
+        if (!floor || !floor->resolvedMaterial().hasDiffuseMap()) throw std::runtime_error("Vulkan scene texture failed to load.");
+        scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
+        scene.AddLight(LightType::Direction, glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1.0f), 2.0f);
+        scene.AddLight(LightType::Point, glm::vec3(.6f, 1.0f, -.75f), glm::vec3(.8f, .6f, 1.0f), 1.0f);
+        if (smoke) scene.createModel("tests/fixtures/packed.gltf", assets);
+
+        auto& shaders = assets.getShaderLibrary();
+        shaders.registerPass(ShaderLibrary::ScreenShaderName(), ShaderPassType::Forward,
+            {"resources/shaders/fullscreen.vert", "resources/shaders/screen_tonemap.frag", ""});
+        const auto quad = createFullscreenQuad(context);
+        if (!quad) throw std::runtime_error("Vulkan viewer presentation geometry failed to initialize.");
+
+        glfwGetFramebufferSize(window.get(), &context.windowsWidth, &context.windowsHeight);
+        Renderer renderer(context, assets);
+        Camera camera(glm::vec3(0, 1.75f, 2.0f), glm::vec3(0, 1, 0), -90.0f, -26.0f);
+        RenderFrameOptions options;
+        options.clearColor = glm::vec4(.45f, .55f, .60f, 1.0f);
+        const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
+            PostProcessEffect::MotionBlur, PostProcessEffect::MotionBlur, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
+        const unsigned int smokeFrames = sizeof(effects) / sizeof(effects[0]);
+        unsigned int frames = 0;
+        unsigned int targetExtents = 0;
+        int lastWidth = 0, lastHeight = 0;
+        while (!glfwWindowShouldClose(window.get())) {
+            glfwPollEvents();
+            int width = 0, height = 0;
+            glfwGetFramebufferSize(window.get(), &width, &height);
+            if (!context.beginFrame(width, height)) {
+                glfwWaitEventsTimeout(0.05);
+                continue;
+            }
+            const auto& backbuffer = context.backbuffer();
+            ShaderHandle screenHandle(ShaderLibrary::ScreenShaderName());
+            if (backbuffer.desc().format == TextureFormat::BGRA8_SRGB ||
+                backbuffer.desc().format == TextureFormat::RGBA8_SRGB) {
+                screenHandle.defines.push_back("SCREEN_FRAMEBUFFER_SRGB");
+            }
+            const auto screenShader = shaders.getPassStrict(screenHandle, ShaderPassType::Forward);
+            const int renderWidth = static_cast<int>(backbuffer.width());
+            const int renderHeight = static_cast<int>(backbuffer.height());
+            if (renderWidth != lastWidth || renderHeight != lastHeight) {
+                renderer.resize(renderWidth, renderHeight);
+                lastWidth = renderWidth;
+                lastHeight = renderHeight;
+                ++targetExtents;
+            }
+            if (smoke) {
+                options.effect = effects[frames];
+                options.debugLightMarkers = frames == 1;
+            }
+            options.time = static_cast<float>(glfwGetTime());
+            const auto frame = renderer.renderFrame(scene, camera, options);
+            if (!frame.color || !screenShader || !presentFrame(context, *frame.color, *screenShader, *quad)) {
+                throw std::runtime_error("Vulkan frame did not complete.");
+            }
+            if (smoke && options.effect != PostProcessEffect::None &&
+                frame.color->desc().debugName.find("post") != 0) {
+                throw std::runtime_error("Vulkan post-process pass did not write a frame color.");
+            }
+            ++frames;
+            if (smoke && frames == 2) glfwSetWindowSize(window.get(), 640, 360);
+            if (smoke && frames == 5) glfwSetWindowSize(window.get(), 481, 321);
+            if (smoke && frames == smokeFrames) break;
+            if (glfwGetKey(window.get(), GLFW_KEY_ESCAPE) == GLFW_PRESS) break;
+        }
+        context.waitIdle();
+        if (context.validationErrors() || (smoke && (frames != smokeFrames || targetExtents != 3))) {
+            throw std::runtime_error("Vulkan validation or resize smoke test failed.");
+        }
+        Logger::Info("Vulkan frames presented. frames=" + std::to_string(frames) +
+            ", render target sizes=" + std::to_string(targetExtents));
+        return 0;
+    }
+    catch (const std::exception& error) {
+        Logger::Error(error.what());
+        return 1;
+    }
+}

@@ -15,7 +15,6 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
-#include <glad.h>
 #include <cmath>
 
 NAMESPACE_START
@@ -29,15 +28,16 @@ static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderIte
     return fallbackShader.get();
 }
 
-static void setupLitShaderCommon(Shader& shader, Scene& scene, const CameraView& view, DirectionLight* mainLight,
+static void setupLitShaderCommon(RenderContext& context, Shader& shader, Scene& scene, const CameraView& view, DirectionLight* mainLight,
     const glm::mat4& lightSpaceMatrix, const IBLSystem* iblSystem) {
     // 这些是当前 pass 的共享参数：相机、主方向光、点光源、阴影和 IBL。
     shader.use();
-    shader.setMat4("projection", view.projection);
-    shader.setMat4("view", view.view);
-    shader.setVec3("viewPos", view.position);
-
-    shader.setMat4("lightSpaceMatrix", lightSpaceMatrix);
+    ShaderFrameParameters frame;
+    frame.projection = view.projection;
+    frame.view = view.view;
+    frame.cameraPosition = view.position;
+    frame.lightSpace = lightSpaceMatrix;
+    shader.bindFrameParameters(frame);
     shader.setVec3("light.direction", mainLight ? mainLight->getDirection() : glm::vec3(0.0f, -1.0f, 0.0f));
     shader.setVec3("light.color", mainLight ? mainLight->getColor() : glm::vec3(0.0f));
     shader.setFloat("light.intensity", mainLight ? mainLight->getIntensity() : 0.0f);
@@ -52,7 +52,7 @@ static void setupLitShaderCommon(Shader& shader, Scene& scene, const CameraView&
     shader.setBool("isGlass", false);
     shader.setBool("receiveShadows", true);
     shader.setInt("shadowMap", 1);
-    IBLSystem::bindToShader(shader, iblSystem);
+    IBLSystem::bindToShader(context, shader, iblSystem);
 
     int pointLightCount = 0;
     for (Light* lightBase : scene.GetAllLights()) {
@@ -90,7 +90,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
         if (boundShader != shader) {
             basePipeline.shader = shader;
             renderContext->bindPipeline(basePipeline);
-            setupLitShaderCommon(*shader, scene, view, mainLight, lightSpaceMatrix, iblSystem);
+            setupLitShaderCommon(*renderContext, *shader, scene, view, mainLight, lightSpaceMatrix, iblSystem);
             renderContext->bindTexture2D(1, shadowDepth);
             boundShader = shader;
         }
@@ -108,10 +108,12 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
             basePipeline.rasterizationState.blendState.attachmentsBlendState.push_back(blend);
         }
         renderContext->bindPipeline(basePipeline);
-        shader->setBool("receiveShadows", item.receiveShadows && shadowDepth);
         MaterialSystem::bindResolvedMaterial(*renderContext, item.materialAsset.get(), item.materialInstance.get(), *shader, 2);
         shader->setBool("hasNormalMap", material.hasNormalMap() && item.supportsNormalMapping);
-        shader->setMat4("model", item.worldMatrix);
+        ShaderObjectParameters object;
+        object.model = item.worldMatrix;
+        object.receiveShadows = item.receiveShadows && shadowDepth;
+        shader->bindObjectParameters(object);
         item.meshResource->draw();
     }
 }
@@ -222,22 +224,15 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
         settings.nearPlane, settings.farPlane);
     lightSpaceMatrix = projection * glm::lookAt(-40.0f * direction, glm::vec3(0), up);
 
-    const auto shadowTarget = graph.importRenderTarget("shadow.depth", *shadowTarget_);
-    graph.addPass("shadowPass", queue.get(), {{shadowTarget, RenderGraphAccess::Write}},
+    const auto shadowTarget = graph.importTexture("shadow.depth", *shadowTarget_->depthTexture());
+    graph.addPass("shadowPass", queue.get(), {{shadowTarget, TextureAccess::DepthAttachment}},
         [this, &graph, queue, lightSpaceMatrix, shadowTarget](RenderContext* renderContext) {
         if (!renderContext->beginRendering(shadowTarget_->framebuffer())) return;
-        GLint previousViewport[4];
-        glGetIntegerv(GL_VIEWPORT, previousViewport);
-        const GLboolean polygonOffsetWasEnabled = glIsEnabled(GL_POLYGON_OFFSET_FILL);
-
         depthStencilState.depthTest = true;
         depthStencilState.depthWrite = true;
-        glViewport(0, 0, shadowTarget_->width(), shadowTarget_->height());
-        if (!polygonOffsetWasEnabled) {
-            glEnable(GL_POLYGON_OFFSET_FILL);
-        }
         // Offset depth-map rasterization to prevent a receiver from shadowing itself.
-        glPolygonOffset(2.0f, 4.0f);
+        graphicsPipeline_DepthMap.rasterizationState.depthBiasSlope = 2.0f;
+        graphicsPipeline_DepthMap.rasterizationState.depthBiasConstant = 4.0f;
 
         renderContext->setDepthStencilState(depthStencilState);
         graphicsPipeline_DepthMap.rasterizationState.cullMode = CullMode::Back;
@@ -258,10 +253,6 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
         }
         renderContext->endRendering();
 
-        if (!polygonOffsetWasEnabled) {
-            glDisable(GL_POLYGON_OFFSET_FILL);
-        }
-        glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
         graph.markWritten(shadowTarget);
         });
     return shadowTarget;
@@ -284,8 +275,8 @@ void MeshRenderer::updateEnvironment(const Scene& scene) {
         return;
     }
 
-    std::unique_ptr<IBLSystem> candidate(new IBLSystem());
-    if (candidate->initialize(resolvedPath, shaders)) {
+    std::unique_ptr<IBLSystem> candidate(new IBLSystem(renderContext_));
+    if (candidate->initialize(resolvedPath, assetManager_)) {
         iblSystem_ = std::move(candidate);
     }
     else {
@@ -318,24 +309,23 @@ RenderGraphResourceHandle MeshRenderer::render(Scene& scene, const CameraView& v
     auto* mainLight = scene.GetMainDirectionalLight();
     glm::mat4 lightSpaceMatrix(1.0f);
     const auto shadowTarget = addShadowPass(mainLight, renderQueue, rg, lightSpaceMatrix);
-    // Scene, its debug overlay and post processing share this resource identity.
-    const RenderGraphResourceHandle sceneTarget = rg.importExternal("scene.hdr", &sceneTarget_->framebuffer());
+    const auto sceneTarget = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
+    const auto bloomMask = rg.importTexture("scene.bloomMask", *sceneTarget_->colorTexture(1));
+    const auto depth = rg.importTexture("scene.depth", *sceneTarget_->depthTexture());
 
     std::vector<RenderGraphResourceAccess> sceneResources = {
-        {sceneTarget, RenderGraphAccess::Write}
+        {sceneTarget, TextureAccess::ColorAttachment},
+        {bloomMask, TextureAccess::ColorAttachment},
+        {depth, TextureAccess::DepthAttachment}
     };
-    if (shadowTarget.isValid()) sceneResources.emplace_back(shadowTarget, RenderGraphAccess::Read);
+    if (shadowTarget.isValid()) sceneResources.emplace_back(shadowTarget, TextureAccess::ShaderSample);
     rg.addPass("scenePass", renderQueue.get(), std::move(sceneResources),
-        [this, &rg, &scene, view, renderQueue, mainLight, lightSpaceMatrix, sceneTarget, shadowTarget](RenderContext* renderContext) {
+        [this, &rg, &scene, view, renderQueue, mainLight, lightSpaceMatrix, sceneTarget, bloomMask, shadowTarget](RenderContext* renderContext) {
         if (!renderContext->beginRendering(sceneTarget_->framebuffer())) return;
         const auto* shadowDepth = rg.wasWritten(shadowTarget) ? shadowTarget_->depthTexture() : nullptr;
 
         depthStencilState.depthTest = true;
         depthStencilState.depthWrite = true;
-        const int renderWidth = sceneTarget_->width();
-        const int renderHeight = sceneTarget_->height();
-
-        glViewport(0, 0, renderWidth, renderHeight);
         renderContext->setDepthStencilState(depthStencilState);
         renderItemsWithMaterials(renderContext, assetManager_, scene, view, mainLight, lightSpaceMatrix,
             graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->opaqueItems, shadowDepth);
@@ -350,9 +340,9 @@ RenderGraphResourceHandle MeshRenderer::render(Scene& scene, const CameraView& v
             renderContext->setDepthStencilState(depthStencilState);
         }
 
-        renderContext->bindVertexArray(0);
         renderContext->endRendering();
         rg.markWritten(sceneTarget);
+        rg.markWritten(bloomMask);
         });
     if (debugLightMarkers && !scene.GetAllLights().empty()) {
         addLightDebugPass(scene, view, rg, sceneTarget);
@@ -380,19 +370,21 @@ void MeshRenderer::addLightDebugPass(const Scene& scene, const CameraView& view,
         lightDebugFramebuffer_.depthStencilAttachment.action = AttachmentAction::None;
     }
 
-    if (!lightDebugGeometryReady_) {
-        cubeVBO = renderContext_.createVertexBuffer(cubeVertices, sizeof(cubeVertices));
-        cubeVAO = renderContext_.createVertexArray(cubeVBO);
-        renderContext_.setUpVertexBufferLayoutInfo(cubeVBO, cubeVAO, 3, 8 * sizeof(float), 0, 0);
-        renderContext_.setUpVertexBufferLayoutInfo(cubeVBO, cubeVAO, 3, 8 * sizeof(float), 1, 3);
-        renderContext_.setUpVertexBufferLayoutInfo(cubeVBO, cubeVAO, 2, 8 * sizeof(float), 2, 6);
-        lightDebugGeometryReady_ = true;
+    if (!lightDebugGeometry_) {
+        GeometryDesc desc;
+        desc.vertexCount = 36;
+        desc.layout.strideBytes = 8 * sizeof(float);
+        desc.layout.attributes = {{0, 3, 0}, {1, 3, 3 * sizeof(float)}, {2, 2, 6 * sizeof(float)}};
+        lightDebugGeometry_ = renderContext_.createGeometry(desc, cubeVertices);
+        if (!lightDebugGeometry_) return;
     }
 
-    graph.addPass("lightDebugPass", &lightDebugFramebuffer_, {{sceneResource, RenderGraphAccess::ReadWrite}},
+    const auto sceneDepth = graph.importTexture("scene.depth", *sceneTarget_->depthTexture());
+    graph.addPass("lightDebugPass", &lightDebugFramebuffer_,
+        {{sceneResource, RenderGraphAccess::ReadWrite, TextureAccess::ColorAttachment},
+            {sceneDepth, RenderGraphAccess::Read, TextureAccess::DepthAttachment}},
         [this, &graph, &scene, view, sceneResource](RenderContext* context) {
             if (!graph.wasWritten(sceneResource) || !context->beginRendering(lightDebugFramebuffer_)) return;
-            glViewport(0, 0, sceneTarget_->width(), sceneTarget_->height());
             DepthStencilState depth;
             depth.depthTest = true;
             depth.depthWrite = false;
@@ -406,14 +398,13 @@ void MeshRenderer::addLightDebugPass(const Scene& scene, const CameraView& view,
             shader.setMat4("projection", view.projection);
             shader.setMat4("view", view.view);
             shader.setFloat("lightVisualIntensity", 4.0f);
-            context->bindVertexArray(cubeVAO);
 
             const auto drawMarker = [&](const Light& light, const glm::vec3& position, float size) {
                 auto model = glm::translate(glm::mat4(1.0f), position);
                 model = glm::scale(model, glm::vec3(size));
                 shader.setMat4("model", model);
                 shader.setVec3("lightColor", light.getColor());
-                context->drawArrays(0, 36);
+                context->draw(*lightDebugGeometry_, 0, 36);
             };
             if (const auto* light = scene.GetMainDirectionalLight()) {
                 drawMarker(*light, light->getDirection() * -80.0f, 3.0f);
@@ -424,7 +415,6 @@ void MeshRenderer::addLightDebugPass(const Scene& scene, const CameraView& view,
                     drawMarker(*point, point->getPosition(), 0.1f);
                 }
             }
-            context->bindVertexArray(0);
             context->endRendering();
         });
 }
@@ -438,8 +428,5 @@ FrameBufferInfo& MeshRenderer::getTargetFrameBuffer() {
     return sceneTarget_->framebuffer();
 }
 
-MeshRenderer::~MeshRenderer() {
-    if (cubeVAO) renderContext_.deleteVertexArray(cubeVAO);
-    if (cubeVBO) renderContext_.deleteVertexBuffer(cubeVBO);
-}
+MeshRenderer::~MeshRenderer() = default;
 NAMESPACE_END

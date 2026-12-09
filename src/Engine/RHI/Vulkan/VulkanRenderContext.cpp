@@ -1,0 +1,640 @@
+#include "VulkanInternal.h"
+
+#include <Base/Logger.h>
+#include <algorithm>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+
+NAMESPACE_START
+
+namespace {
+std::uint32_t layers(const TextureDesc& desc) { return desc.kind == TextureKind::Cube ? 6u : 1u; }
+
+std::size_t texelBytes(TextureFormat format) {
+    switch (format) {
+    case TextureFormat::RGBA32_Float: return 16;
+    case TextureFormat::RGBA16_Float: return 8;
+    default: return 4;
+    }
+}
+
+VkImageAspectFlags imageAspects(TextureFormat format) {
+    if (format == TextureFormat::D24_UNorm) return VK_IMAGE_ASPECT_DEPTH_BIT;
+    if (format == TextureFormat::D24_UNorm_S8_UInt) return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    return VK_IMAGE_ASPECT_COLOR_BIT;
+}
+
+VkImageView createView(VkDevice device, VkImage image, VkFormat format, VkImageViewType kind,
+    VkImageAspectFlags aspects, std::uint32_t mip, std::uint32_t mips, std::uint32_t layer, std::uint32_t layerCount) {
+    VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    info.image = image;
+    info.viewType = kind;
+    info.format = format;
+    info.subresourceRange = {aspects, mip, mips, layer, layerCount};
+    VkImageView view = VK_NULL_HANDLE;
+    requireVulkan(vkCreateImageView(device, &info, nullptr, &view), "Create Vulkan image view");
+    return view;
+}
+
+struct ImageSync {
+    VkPipelineStageFlags2 stage;
+    VkAccessFlags2 access;
+};
+
+ImageSync syncFor(VkImageLayout layout) {
+    switch (layout) {
+    case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+        return {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+        return {VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+    case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+        return {VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+    case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: return {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
+    case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: return {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
+    default: return {VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE};
+    }
+}
+
+bool writeLayout(VkImageLayout layout) {
+    return layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
+        layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL || layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+}
+
+void imageBarrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspects, VkImageLayout previous,
+    VkImageLayout next, std::uint32_t mip, std::uint32_t layer) {
+    if (previous == next && !writeLayout(next)) return;
+    const auto source = syncFor(previous);
+    const auto destination = syncFor(next);
+    VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = source.stage;
+    barrier.srcAccessMask = source.access;
+    barrier.dstStageMask = destination.stage;
+    barrier.dstAccessMask = destination.access;
+    barrier.oldLayout = previous;
+    barrier.newLayout = next;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = {aspects, mip, 1, layer, 1};
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmd, &dependency);
+}
+
+VkSamplerAddressMode addressMode(SamplerAddressMode mode) {
+    switch (mode) {
+    case SamplerAddressMode::MirroredRepeat: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+    case SamplerAddressMode::ClampToEdge: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    case SamplerAddressMode::ClampToBorder: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    default: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    }
+}
+
+VkFilter filter(TexelFilter tap) { return tap == TexelFilter::Linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST; }
+
+} // namespace
+
+VkFormat vulkanFormat(TextureFormat format) {
+    switch (format) {
+    case TextureFormat::RGBA8_UNorm: return VK_FORMAT_R8G8B8A8_UNORM;
+    case TextureFormat::RGBA8_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
+    case TextureFormat::BGRA8_UNorm: return VK_FORMAT_B8G8R8A8_UNORM;
+    case TextureFormat::BGRA8_SRGB: return VK_FORMAT_B8G8R8A8_SRGB;
+    case TextureFormat::RG16_Float: return VK_FORMAT_R16G16_SFLOAT;
+    case TextureFormat::RGBA16_Float: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case TextureFormat::RGBA32_Float: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case TextureFormat::D24_UNorm: return VK_FORMAT_X8_D24_UNORM_PACK32;
+    case TextureFormat::D24_UNorm_S8_UInt: return VK_FORMAT_D24_UNORM_S8_UINT;
+    }
+    return VK_FORMAT_UNDEFINED;
+}
+
+void VulkanRenderContext::State::defer(std::function<void()> release) {
+    if (recording || submitted) deferred.push_back(std::move(release));
+    else release();
+}
+
+void VulkanRenderContext::State::collect() {
+    for (const auto& release : deferred) release();
+    deferred.clear();
+}
+
+std::uint32_t VulkanRenderContext::State::memoryType(std::uint32_t mask, VkMemoryPropertyFlags flags) const {
+    VkPhysicalDeviceMemoryProperties properties{};
+    vkGetPhysicalDeviceMemoryProperties(physical, &properties);
+    for (std::uint32_t index = 0; index < properties.memoryTypeCount; ++index) {
+        if ((mask & (1u << index)) && (properties.memoryTypes[index].propertyFlags & flags) == flags) return index;
+    }
+    throw std::runtime_error("No Vulkan memory type meets the resource requirements.");
+}
+
+VulkanBuffer VulkanRenderContext::State::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, const void* data) {
+    VkBufferCreateInfo create{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    create.size = size;
+    create.usage = usage;
+    VulkanBuffer result;
+    requireVulkan(vkCreateBuffer(device, &create, nullptr, &result.buffer), "Create Vulkan buffer");
+    try {
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device, result.buffer, &requirements);
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = memoryType(requirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        requireVulkan(vkAllocateMemory(device, &allocation, nullptr, &result.memory), "Allocate Vulkan buffer");
+        requireVulkan(vkBindBufferMemory(device, result.buffer, result.memory, 0), "Bind Vulkan buffer memory");
+        if (data) {
+            void* mapped = nullptr;
+            requireVulkan(vkMapMemory(device, result.memory, 0, size, 0, &mapped), "Map Vulkan buffer");
+            std::memcpy(mapped, data, static_cast<std::size_t>(size));
+            vkUnmapMemory(device, result.memory);
+        }
+        return result;
+    }
+    catch (...) {
+        destroyBuffer(result);
+        throw;
+    }
+}
+
+void VulkanRenderContext::State::destroyBuffer(VulkanBuffer buffer) {
+    const auto logical = device;
+    defer([logical, buffer] {
+        if (buffer.buffer) vkDestroyBuffer(logical, buffer.buffer, nullptr);
+        if (buffer.memory) vkFreeMemory(logical, buffer.memory, nullptr);
+    });
+}
+
+void VulkanRenderContext::State::submitUpload(const std::function<void(VkCommandBuffer)>& encode) {
+    VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocation.commandPool = commands;
+    allocation.commandBufferCount = 1;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    requireVulkan(vkAllocateCommandBuffers(device, &allocation, &command), "Allocate Vulkan upload commands");
+    try {
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        requireVulkan(vkBeginCommandBuffer(command, &begin), "Begin Vulkan upload");
+        encode(command);
+        requireVulkan(vkEndCommandBuffer(command), "Finish Vulkan upload");
+        VkCommandBufferSubmitInfo buffer{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        buffer.commandBuffer = command;
+        VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        submit.commandBufferInfoCount = 1;
+        submit.pCommandBufferInfos = &buffer;
+        requireVulkan(vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE), "Submit Vulkan upload");
+        requireVulkan(vkQueueWaitIdle(queue), "Wait for Vulkan upload");
+    }
+    catch (...) {
+        vkFreeCommandBuffers(device, commands, 1, &command);
+        throw;
+    }
+    vkFreeCommandBuffers(device, commands, 1, &command);
+}
+
+VulkanRenderContext::State::Texture::~Texture() {
+    auto logical = owner.device;
+    auto ownedImage = ownsImage ? image : VK_NULL_HANDLE;
+    auto ownedMemory = memory;
+    auto samplerHandle = sampler;
+    auto sampleView = sampledView;
+    auto attachmentViews = std::move(views);
+    owner.defer([logical, ownedImage, ownedMemory, samplerHandle, sampleView, attachmentViews] {
+        for (const auto& view : attachmentViews) vkDestroyImageView(logical, view.second, nullptr);
+        if (sampleView) vkDestroyImageView(logical, sampleView, nullptr);
+        if (samplerHandle) vkDestroySampler(logical, samplerHandle, nullptr);
+        if (ownedImage) vkDestroyImage(logical, ownedImage, nullptr);
+        if (ownedMemory) vkFreeMemory(logical, ownedMemory, nullptr);
+    });
+}
+
+VkImageAspectFlags VulkanRenderContext::State::Texture::aspects() const { return imageAspects(desc().format); }
+
+VkImageView VulkanRenderContext::State::Texture::view(std::uint32_t mip, std::uint32_t layer) {
+    const auto key = subresourceIndex(mip, layer);
+    const auto found = views.find(key);
+    if (found != views.end()) return found->second;
+    const auto attachment = createView(owner.device, image, format, VK_IMAGE_VIEW_TYPE_2D, aspects(), mip, 1, layer, 1);
+    views.emplace(key, attachment);
+    return attachment;
+}
+
+std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc& desc, const TextureUpload2D* upload) {
+    auto& s = *state_;
+    std::unique_ptr<State::Texture> texture(new State::Texture(s, desc));
+    try {
+        const auto levelCount = textureMipCount(desc);
+        const bool cube = desc.kind == TextureKind::Cube;
+        const auto maxExtent = (std::max)(desc.width, desc.height);
+        if (!desc.width || !desc.height || levelCount > 32 || maxExtent >> (levelCount - 1) == 0 ||
+            (cube && (desc.width != desc.height || upload))) {
+            throw std::runtime_error("Invalid Vulkan texture extent, mip count or cube upload.");
+        }
+        texture->format = vulkanFormat(desc.format);
+        VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        info.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = texture->format;
+        info.extent = {desc.width, desc.height, 1};
+        info.mipLevels = levelCount;
+        info.arrayLayers = layers(desc);
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        if (hasUsage(desc.usage, TextureUsage::Sampled)) info.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (hasUsage(desc.usage, TextureUsage::ColorAttachment)) {
+            info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            if (desc.format == TextureFormat::RGBA32_Float) info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        }
+        if (hasUsage(desc.usage, TextureUsage::DepthStencilAttachment)) info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        if (upload || levelCount > 1) info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (levelCount > 1) info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        VkImageFormatProperties supported{};
+        requireVulkan(vkGetPhysicalDeviceImageFormatProperties(s.physical, info.format, info.imageType,
+            info.tiling, info.usage, info.flags, &supported), "Check Vulkan texture format");
+        if (desc.width > supported.maxExtent.width || desc.height > supported.maxExtent.height ||
+            levelCount > supported.maxMipLevels || info.arrayLayers > supported.maxArrayLayers) {
+            throw std::runtime_error("Vulkan texture extent exceeds the device limits.");
+        }
+        requireVulkan(vkCreateImage(s.device, &info, nullptr, &texture->image), "Create Vulkan image");
+        texture->ownsImage = true;
+        VkMemoryRequirements requirements{};
+        vkGetImageMemoryRequirements(s.device, texture->image, &requirements);
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = s.memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        requireVulkan(vkAllocateMemory(s.device, &allocation, nullptr, &texture->memory), "Allocate Vulkan image");
+        requireVulkan(vkBindImageMemory(s.device, texture->image, texture->memory, 0), "Bind Vulkan image memory");
+        texture->layouts.resize(levelCount * info.arrayLayers, VK_IMAGE_LAYOUT_UNDEFINED);
+
+        if (hasUsage(desc.usage, TextureUsage::Sampled)) {
+            const auto sampleAspect = texture->aspects() & ~VK_IMAGE_ASPECT_STENCIL_BIT;
+            texture->sampledView = createView(s.device, texture->image, texture->format,
+                cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D, sampleAspect, 0, levelCount, 0, info.arrayLayers);
+            VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+            sampler.magFilter = filter(desc.sampler.magFilter);
+            sampler.minFilter = filter(desc.sampler.minFilter);
+            sampler.mipmapMode = desc.sampler.mipmapMode == MipmapMode::Linear ?
+                VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = addressMode(desc.sampler.addressMode);
+            sampler.borderColor = desc.sampler.borderColor.a == 0.0f ? VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK :
+                (desc.sampler.borderColor.r > 0.5f ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE : VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK);
+            sampler.maxLod = desc.sampler.mipmapMode == MipmapMode::None ? 0.0f : static_cast<float>(levelCount - 1);
+            requireVulkan(vkCreateSampler(s.device, &sampler, nullptr, &texture->sampler), "Create Vulkan sampler");
+        }
+
+        if (upload) {
+            if (!(texture->aspects() & VK_IMAGE_ASPECT_COLOR_BIT)) {
+                throw std::runtime_error("Client upload of a Vulkan depth texture is unsupported.");
+            }
+            const auto row = desc.width * texelBytes(desc.format);
+            const auto pitch = upload->rowPitchBytes ? upload->rowPitchBytes : row;
+            if (!upload->pixels || pitch < row || upload->sizeBytes < row ||
+                desc.height - 1 > (upload->sizeBytes - row) / pitch) {
+                throw std::runtime_error("Vulkan texture upload span does not cover the image.");
+            }
+            std::vector<std::uint8_t> pixels(row * desc.height);
+            const auto* bytes = static_cast<const std::uint8_t*>(upload->pixels);
+            for (std::uint32_t y = 0; y < desc.height; ++y) {
+                std::memcpy(pixels.data() + row * y, bytes + pitch * y, row);
+            }
+            const auto staging = s.createBuffer(pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, pixels.data());
+            try {
+                s.submitUpload([&](VkCommandBuffer command) {
+                    imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 0);
+                    VkBufferImageCopy copy{};
+                    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    copy.imageExtent = info.extent;
+                    vkCmdCopyBufferToImage(command, staging.buffer, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                    imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0);
+                });
+            }
+            catch (...) {
+                s.destroyBuffer(staging);
+                throw;
+            }
+            s.destroyBuffer(staging);
+            texture->layouts[0] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            if (levelCount > 1 && !generateMipmaps(*texture)) return nullptr;
+        }
+        return std::move(texture);
+    }
+    catch (const std::exception& error) {
+        Logger::Error("Vulkan texture creation failed. texture=" + desc.debugName + ", reason=" + error.what());
+        return nullptr;
+    }
+}
+
+glm::vec4 VulkanRenderContext::readColorPixel(const Texture2D& source, std::uint32_t x, std::uint32_t y) {
+    auto& s = *state_;
+    const auto* texture = dynamic_cast<const State::Texture*>(&source);
+    if (!texture || &texture->owner != &s || s.recording || !texture->ownsImage ||
+        source.desc().format != TextureFormat::RGBA32_Float ||
+        !hasUsage(source.desc().usage, TextureUsage::ColorAttachment) || x >= source.width() || y >= source.height() ||
+        texture->layouts.front() == VK_IMAGE_LAYOUT_UNDEFINED) {
+        throw std::invalid_argument("Vulkan pixel readback requires a completed RGBA32F attachment and a valid pixel.");
+    }
+    waitIdle();
+    glm::vec4 result(0.0f);
+    const auto bytes = 4 * sizeof(float);
+    const auto staging = s.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, nullptr);
+    try {
+        s.submitUpload([&](VkCommandBuffer command) {
+            const auto layout = texture->layouts.front();
+            imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, 0);
+            VkBufferImageCopy copy{};
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageOffset = {static_cast<int>(x), static_cast<int>(y), 0};
+            copy.imageExtent = {1, 1, 1};
+            vkCmdCopyImageToBuffer(command, texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1, &copy);
+            imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout, 0, 0);
+            VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.buffer = staging.buffer;
+            barrier.size = bytes;
+            VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            dependency.bufferMemoryBarrierCount = 1;
+            dependency.pBufferMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(command, &dependency);
+        });
+        void* pixels = nullptr;
+        requireVulkan(vkMapMemory(s.device, staging.memory, 0, bytes, 0, &pixels), "Map Vulkan image readback");
+        std::memcpy(&result.x, pixels, bytes);
+        vkUnmapMemory(s.device, staging.memory);
+    }
+    catch (...) {
+        s.destroyBuffer(staging);
+        throw;
+    }
+    s.destroyBuffer(staging);
+    return result;
+}
+
+bool VulkanRenderContext::generateMipmaps(const Texture2D& source) {
+    auto* texture = dynamic_cast<State::Texture*>(const_cast<Texture2D*>(&source));
+    auto& s = *state_;
+    if (!texture || &texture->owner != &s || texture->aspects() != VK_IMAGE_ASPECT_COLOR_BIT || s.rendering) return false;
+    const auto levels = textureMipCount(texture->desc());
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(s.physical, texture->format, &properties);
+    const auto required = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if ((properties.optimalTilingFeatures & required) != required) {
+        Logger::Error("Vulkan texture format does not support linear mip generation. texture=" + source.desc().debugName);
+        return false;
+    }
+    const auto encode = [&](VkCommandBuffer cmd) {
+        for (std::uint32_t layer = 0; layer < layers(texture->desc()); ++layer) {
+            for (std::uint32_t mip = 1; mip < levels; ++mip) {
+                auto& before = texture->layouts[texture->subresourceIndex(mip - 1, layer)];
+                auto& current = texture->layouts[texture->subresourceIndex(mip, layer)];
+                imageBarrier(cmd, texture->image, texture->aspects(), before, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mip - 1, layer);
+                imageBarrier(cmd, texture->image, texture->aspects(), current, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mip, layer);
+                VkImageBlit blit{};
+                blit.srcSubresource = {texture->aspects(), mip - 1, layer, 1};
+                blit.dstSubresource = {texture->aspects(), mip, layer, 1};
+                blit.srcOffsets[1] = {static_cast<int>(mipExtent(texture->width(), mip - 1)),
+                    static_cast<int>(mipExtent(texture->height(), mip - 1)), 1};
+                blit.dstOffsets[1] = {static_cast<int>(mipExtent(texture->width(), mip)),
+                    static_cast<int>(mipExtent(texture->height(), mip)), 1};
+                vkCmdBlitImage(cmd, texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, texture->image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+                imageBarrier(cmd, texture->image, texture->aspects(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mip - 1, layer);
+                before = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                current = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            }
+            auto& last = texture->layouts[texture->subresourceIndex(levels - 1, layer)];
+            imageBarrier(cmd, texture->image, texture->aspects(), last, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, levels - 1, layer);
+            last = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+    };
+    if (s.recording) encode(s.frame);
+    else s.submitUpload(encode);
+    return true;
+}
+
+bool VulkanRenderContext::transitionTexture(const Texture2D& source, TextureAccess access,
+    const TextureSubresourceRange& range) {
+    auto& s = *state_;
+    auto* texture = dynamic_cast<State::Texture*>(const_cast<Texture2D*>(&source));
+    const auto levelCount = textureMipCount(source.desc());
+    const auto layerCount = layers(source.desc());
+    if (!texture || &texture->owner != &s || !s.recording || s.rendering ||
+        range.firstMip >= levelCount || range.firstLayer >= layerCount) return false;
+    const auto mips = range.mipCount ? range.mipCount : levelCount - range.firstMip;
+    const auto faces = range.layerCount ? range.layerCount : layerCount - range.firstLayer;
+    if (mips > levelCount - range.firstMip || faces > layerCount - range.firstLayer) return false;
+    VkImageLayout next = VK_IMAGE_LAYOUT_UNDEFINED;
+    switch (access) {
+    case TextureAccess::ShaderSample: next = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; break;
+    case TextureAccess::ColorAttachment: next = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; break;
+    case TextureAccess::DepthAttachment: next = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; break;
+    case TextureAccess::Present: next = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; break;
+    default: return false;
+    }
+    for (auto layer = range.firstLayer; layer < range.firstLayer + faces; ++layer) {
+        for (auto mip = range.firstMip; mip < range.firstMip + mips; ++mip) {
+            auto& previous = texture->layouts[texture->subresourceIndex(mip, layer)];
+            imageBarrier(s.frame, texture->image, texture->aspects(), previous, next, mip, layer);
+            previous = next;
+        }
+    }
+    return true;
+}
+
+void VulkanRenderContext::bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) {
+    auto& s = *state_;
+    if (slot >= s.sampled.size()) throw std::out_of_range("Vulkan texture slot is out of range.");
+    const auto* image = dynamic_cast<const State::Texture*>(texture);
+    if (texture && (!image || &image->owner != &s || image->desc().kind != kind || !image->sampledView)) {
+        Logger::Error("Vulkan texture does not match the sampler or device.");
+        image = nullptr;
+    }
+    s.sampled[slot] = image;
+}
+
+bool VulkanRenderContext::prepareFramebuffer(FrameBufferInfo& framebuffer) {
+    auto& s = *state_;
+    if (framebuffer.resource) {
+        const auto* attachments = dynamic_cast<const State::Attachments*>(framebuffer.resource.get());
+        return attachments && &attachments->owner == &s;
+    }
+    std::unique_ptr<State::Attachments> attachments(new State::Attachments(s));
+    try {
+        const auto add = [&](Texture2D* source, const TextureSubresource& view, TextureUsage usage) -> State::Texture& {
+            auto* image = dynamic_cast<State::Texture*>(source);
+            if (!image || &image->owner != &s || !hasUsage(image->desc().usage, usage) ||
+                view.mipLevel >= textureMipCount(image->desc()) || view.layer >= layers(image->desc())) {
+                throw std::runtime_error("Vulkan attachment view refers to an invalid resource, mip or layer.");
+            }
+            const VkExtent2D extent{mipExtent(image->width(), view.mipLevel), mipExtent(image->height(), view.mipLevel)};
+            if (!attachments->extent.width) attachments->extent = extent;
+            if (attachments->extent.width != extent.width || attachments->extent.height != extent.height) {
+                throw std::runtime_error("Vulkan attachment extents do not match.");
+            }
+            return *image;
+        };
+        for (const auto& color : framebuffer.colorAttachments) {
+            if (color.attachment != attachments->colors.size()) throw std::runtime_error("Vulkan color attachments must be consecutive.");
+            auto& image = add(color.texture, color.subresource, TextureUsage::ColorAttachment);
+            if (image.aspects() != VK_IMAGE_ASPECT_COLOR_BIT) throw std::runtime_error("Vulkan color attachment has a depth format.");
+            attachments->colors.push_back(image.view(color.subresource.mipLevel, color.subresource.layer));
+            attachments->colorFormats.push_back(image.format);
+        }
+        const auto& depth = framebuffer.depthStencilAttachment;
+        if (depth.texture) {
+            auto& image = add(depth.texture, depth.subresource, TextureUsage::DepthStencilAttachment);
+            if (!(image.aspects() & VK_IMAGE_ASPECT_DEPTH_BIT) ||
+                (depth.useStencil && !(image.aspects() & VK_IMAGE_ASPECT_STENCIL_BIT))) {
+                throw std::runtime_error("Vulkan depth/stencil attachment format does not match the pass.");
+            }
+            attachments->depth = image.view(depth.subresource.mipLevel, depth.subresource.layer);
+            attachments->depthFormat = image.format;
+            if (depth.useStencil) attachments->stencilFormat = image.format;
+        }
+        if (!attachments->extent.width) throw std::runtime_error("Vulkan pass requires at least one attachment.");
+        framebuffer.resource = std::move(attachments);
+        return true;
+    }
+    catch (const std::exception& error) {
+        Logger::Error(error.what());
+        return false;
+    }
+}
+
+bool VulkanRenderContext::beginRendering(FrameBufferInfo& framebuffer) {
+    auto& s = *state_;
+    if (!s.recording || s.rendering || !prepareFramebuffer(framebuffer)) return false;
+    const auto& attachments = static_cast<const State::Attachments&>(*framebuffer.resource);
+    RenderArea area;
+    if (!resolveRenderArea(framebuffer.area, attachments.extent.width, attachments.extent.height, area)) {
+        Logger::Error("Vulkan pass render area exceeds the attachment extent.");
+        return false;
+    }
+    const auto rangeFor = [](const TextureSubresource& view) {
+        TextureSubresourceRange range;
+        range.firstMip = view.mipLevel;
+        range.mipCount = 1;
+        range.firstLayer = view.layer;
+        range.layerCount = 1;
+        return range;
+    };
+    std::vector<VkRenderingAttachmentInfo> colors;
+    colors.reserve(attachments.colors.size());
+    for (std::size_t index = 0; index < attachments.colors.size(); ++index) {
+        const auto& color = framebuffer.colorAttachments[index];
+        if (!transitionTexture(*color.texture, TextureAccess::ColorAttachment, rangeFor(color.subresource))) return false;
+        VkRenderingAttachmentInfo info{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        info.imageView = attachments.colors[index];
+        info.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        info.loadOp = color.action == AttachmentAction::Clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        std::memcpy(info.clearValue.color.float32, &color.clearColor.x, 4 * sizeof(float));
+        colors.push_back(info);
+    }
+    VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    const auto& depthDesc = framebuffer.depthStencilAttachment;
+    if (attachments.depth) {
+        if (!transitionTexture(*depthDesc.texture, TextureAccess::DepthAttachment, rangeFor(depthDesc.subresource))) return false;
+        depth.imageView = attachments.depth;
+        depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depth.loadOp = depthDesc.action == AttachmentAction::Clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depth.clearValue.depthStencil = {static_cast<float>(depthDesc.depthClearValue), depthDesc.stencilClearValue};
+    }
+    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    info.renderArea.offset = {area.x, area.y};
+    info.renderArea.extent = {static_cast<std::uint32_t>(area.width), static_cast<std::uint32_t>(area.height)};
+    info.layerCount = 1;
+    info.colorAttachmentCount = static_cast<std::uint32_t>(colors.size());
+    info.pColorAttachments = colors.data();
+    info.pDepthAttachment = attachments.depth ? &depth : nullptr;
+    info.pStencilAttachment = attachments.stencilFormat != VK_FORMAT_UNDEFINED ? &depth : nullptr;
+    vkCmdBeginRendering(s.frame, &info);
+    const auto width = static_cast<float>(area.width);
+    const auto height = static_cast<float>(area.height);
+    s.presenting = std::any_of(framebuffer.colorAttachments.begin(), framebuffer.colorAttachments.end(),
+        [](const ColorAttachment& color) { return !static_cast<const State::Texture&>(*color.texture).ownsImage; });
+    // Intermediate textures preserve the engine's lower-left UV convention. The window surface uses top-left rows.
+    const VkViewport viewport{static_cast<float>(area.x), area.y + (s.presenting ? height : 0.f),
+        width, s.presenting ? -height : height, 0, 1};
+    vkCmdSetViewport(s.frame, 0, 1, &viewport);
+    vkCmdSetScissor(s.frame, 0, 1, &info.renderArea);
+    s.active = &attachments;
+    s.activeFramebuffer = &framebuffer;
+    s.rendering = true;
+    s.pipeline.shader = nullptr;
+    return true;
+}
+
+void VulkanRenderContext::endRendering() {
+    auto& s = *state_;
+    if (!s.rendering) return;
+    vkCmdEndRendering(s.frame);
+    s.rendering = false;
+    const auto readAfterWrite = [&](const Texture2D* texture, const TextureSubresource& view) {
+        if (!texture || !hasUsage(texture->desc().usage, TextureUsage::Sampled)) return;
+        TextureSubresourceRange range;
+        range.firstMip = view.mipLevel;
+        range.mipCount = 1;
+        range.firstLayer = view.layer;
+        range.layerCount = 1;
+        if (!transitionTexture(*texture, TextureAccess::ShaderSample, range)) {
+            throw std::runtime_error("Vulkan attachment could not transition to shader access.");
+        }
+    };
+    for (const auto& color : s.activeFramebuffer->colorAttachments) readAfterWrite(color.texture, color.subresource);
+    const auto& depth = s.activeFramebuffer->depthStencilAttachment;
+    readAfterWrite(depth.texture, depth.subresource);
+    s.activeFramebuffer = nullptr;
+    s.active = nullptr;
+}
+
+void VulkanRenderContext::setDepthStencilState(const DepthStencilState& depth) { state_->depth = depth; }
+void VulkanRenderContext::bindPipeline(GraphicsPipeline& pipeline) { state_->pipeline = pipeline; }
+bool VulkanRenderContext::checkErrors(const char*) { return validationErrors() == 0; }
+
+std::unique_ptr<Geometry> VulkanRenderContext::createGeometry(const GeometryDesc& desc,
+    const void* vertices, const void* indices) {
+    auto& s = *state_;
+    const auto stride = desc.layout.strideBytes;
+    const auto maxBytes = (std::numeric_limits<std::size_t>::max)();
+    if (!vertices || !stride || !desc.vertexCount || desc.layout.attributes.empty() ||
+        stride > (std::numeric_limits<std::uint32_t>::max)() || desc.vertexCount > maxBytes / stride ||
+        (desc.indexCount && (!indices || desc.indexCount > maxBytes / indexSize(desc.indexType)))) {
+        Logger::Error("Vulkan geometry creation rejected invalid vertex or index data.");
+        return nullptr;
+    }
+    for (const auto& attribute : desc.layout.attributes) {
+        if (attributeFormat(attribute.components) == VK_FORMAT_UNDEFINED || attribute.offsetBytes > stride ||
+            attribute.components * sizeof(float) > stride - attribute.offsetBytes) {
+            Logger::Error("Vulkan geometry creation rejected an invalid vertex attribute.");
+            return nullptr;
+        }
+    }
+    std::unique_ptr<State::Mesh> mesh(new State::Mesh(s));
+    try {
+        mesh->desc = desc;
+        mesh->vertices = s.createBuffer(stride * desc.vertexCount, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices);
+        if (desc.indexCount) {
+            mesh->indices = s.createBuffer(indexSize(desc.indexType) * desc.indexCount, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices);
+        }
+        return std::move(mesh);
+    }
+    catch (const std::exception& error) {
+        Logger::Error(error.what());
+        return nullptr;
+    }
+}
+
+NAMESPACE_END

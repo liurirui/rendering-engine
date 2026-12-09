@@ -12,6 +12,7 @@
 #include<Engine/Base/Light.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include<Engine/Renderer/Renderer.h>
+#include <Engine/Renderer/FullscreenQuad.h>
 #include<Engine/Base/AssetManager.h>
 #include<Engine/Base/Logger.h>
 #include <RHI/Shader.h>
@@ -25,6 +26,7 @@
 
 #include "Windows.h"
 #include <windows.h>
+#include <sstream>
 
 #if defined(_MSC_VER) && (_MSC_VER >= 1900) && !defined(IMGUI_DISABLE_WIN32_FUNCTIONS)
 #pragma comment(lib, "legacy_stdio_definitions")
@@ -32,6 +34,10 @@
 
 using namespace realtimerenderingengine;
 using std::to_string;
+
+#ifdef RENDER_ENGINE_VULKAN
+int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke);
+#endif
 
 void framebuffer_size_callback(GLFWwindow* window, int width, int height);
 void mouse_callback(GLFWwindow* window, double xpos, double ypos);
@@ -68,18 +74,6 @@ struct WindowRenderState {
     // GLFW callback 通过 user pointer 找到 Renderer，再统一转发窗口 resize。
     Renderer* renderer = nullptr;
 };
-
-float quadVertices[] = { // 全屏 NDC 四边形：位置和 UV 交错排列，用于最终屏幕合成。
-        // positions   // texCoords
-        -1.0f,  -1.0f,  0.0f, 0.0f,
-        1.0f,  -1.0f,  1.0f, 0.0f,
-         -1.0f,  1.0f,  0.0f, 1.0f,
-
-        1.0f,  -1.0f,  1.0f, 0.0f,
-         -1.0f,  1.0f,  0.0f, 1.0f,
-         1.0f,  1.0f,  1.0f, 1.0f
-};
-
 
 static bool directoryExists(const std::string& path)
 {
@@ -144,6 +138,32 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         Logger::Error("glfwInit failed.");
         Logger::Shutdown();
         return 1;
+    }
+
+    bool validation = false;
+    bool smoke = false;
+    std::string backend = "opengl";
+    std::istringstream arguments(lpCmdLine ? lpCmdLine : "");
+    for (std::string argument; arguments >> argument;) {
+        if (argument.compare(0, 10, "--backend=") == 0) backend = argument.substr(10);
+        else if (argument == "--vk-validation") validation = true;
+        else if (argument == "--vulkan-smoke") smoke = true;
+    }
+    if (backend != "opengl") {
+        int result = 1;
+        if (backend == "vulkan") {
+#ifdef RENDER_ENGINE_VULKAN
+            result = runVulkanViewer(rootPath, validation || smoke, smoke);
+#else
+            Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
+#endif
+        }
+        else {
+            Logger::Error("Unknown rendering backend. backend=" + backend);
+        }
+        glfwTerminate();
+        Logger::Shutdown();
+        return result;
     }
 
     // 选择当前平台的 OpenGL Context 和 GLSL 版本。
@@ -225,19 +245,8 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     frameOptions.clearColor = glm::vec4(0.45f, 0.55f, 0.60f, 1.00f);
 
 
-    // screen quad VAO
-    unsigned int quadVAO, quadVBO;
-    glGenVertexArrays(1, &quadVAO);
-    glGenBuffers(1, &quadVBO);
-    glBindVertexArray(quadVAO);
-    glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(quadVertices), &quadVertices, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
-
     OpenGLRenderContext* openGLRenderContext = new OpenGLRenderContext();
+    auto screenQuad = createFullscreenQuad(*openGLRenderContext);
     openGLRenderContext->windowsWidth = SRC_WIDTH;
     openGLRenderContext->windowsHeight = SRC_HEIGHT;
     AssetManager* assetManager = new AssetManager(*openGLRenderContext, rootPath);
@@ -319,14 +328,13 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             screenShader = assetManager->getShaderLibrary().getPassStrict(
                 ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
         }
-        const bool displayedFrame = frame.color && screenShader && display_w > 0 && display_h > 0;
+        const bool displayedFrame = frame.color && screenShader && screenQuad && display_w > 0 && display_h > 0;
         if (displayedFrame) {
             screenShader->use();
             screenShader->setInt("screenTexture", 0);
             screenShader->setFloat("exposure", exposure);
-            glBindVertexArray(quadVAO);
             openGLRenderContext->bindTexture2D(0, frame.color);
-            glDrawArrays(GL_TRIANGLES, 0, 6);
+            openGLRenderContext->draw(*screenQuad, 0, 6);
         }
         editorUI.beginFrame();
         editorUI.draw(*renderer, *scene, *assetManager, displayedFrame ? &frame.view : nullptr, isCameraLooking,
@@ -344,7 +352,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     delete renderer;
     screenShader.reset();
     delete assetManager;
-    glDeleteVertexArrays(1, &quadVAO);
+    screenQuad.reset();
 
 
     // Cleanup

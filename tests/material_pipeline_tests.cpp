@@ -31,26 +31,27 @@ class FaultInjectingContext : public OpenGLRenderContext {
 public:
     std::string failTexture;
     std::string failPass;
-    int vertexUploadsBeforeFailure = -1;
+    int geometryUploadsBeforeFailure = -1;
     unsigned int beginCount = 0;
     unsigned int failedTextureCount = 0;
 
-    std::unique_ptr<Texture2D> createTexture2D(const TextureDesc& desc,
+    std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* upload = nullptr) override {
         if (desc.debugName == failTexture && !failTexture.empty()) {
             ++failedTextureCount;
             return nullptr;
         }
-        return OpenGLRenderContext::createTexture2D(desc, upload);
+        return OpenGLRenderContext::createTexture(desc, upload);
     }
 
-    unsigned int createVertexBuffer(const void* data, int size) override {
-        if (vertexUploadsBeforeFailure == 0) {
-            vertexUploadsBeforeFailure = -1;
-            return 0;
+    std::unique_ptr<Geometry> createGeometry(const GeometryDesc& desc,
+        const void* vertices, const void* indices = nullptr) override {
+        if (geometryUploadsBeforeFailure == 0) {
+            geometryUploadsBeforeFailure = -1;
+            return nullptr;
         }
-        if (vertexUploadsBeforeFailure > 0) --vertexUploadsBeforeFailure;
-        return OpenGLRenderContext::createVertexBuffer(data, size);
+        if (geometryUploadsBeforeFailure > 0) --geometryUploadsBeforeFailure;
+        return OpenGLRenderContext::createGeometry(desc, vertices, indices);
     }
 
     bool beginRendering(FrameBufferInfo& fbo) override {
@@ -250,7 +251,7 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
 
     files.write(false);
     const auto before = assets.getMeshResourceStats();
-    context.vertexUploadsBeforeFailure = 1;
+    context.geometryUploadsBeforeFailure = 1;
     require(!assets.loadModelAsset(files.root + ".obj") &&
         assets.getMeshResourceStats().resourceCount == before.resourceCount, "partial model was published");
 
@@ -355,7 +356,7 @@ static void run() {
     require(assets.getShaderLibrary().get(noBasis) == assets.getShaderLibrary().get(removedHandle),
         "mesh without tangent basis selected normal variant");
     checkRhiTextureUpload(context);
-    shader->use(); IBLSystem::bindToShader(*shader, nullptr);
+    shader->use(); IBLSystem::bindToShader(context, *shader, nullptr);
     Material full; full.workflow = MaterialWorkflow::MetallicRoughness;
     full.diffuseMap = r.diffuseMap; full.normalMap = r.diffuseMap;
     full.metallicMap = r.diffuseMap; full.roughnessMap = r.diffuseMap;
@@ -430,7 +431,7 @@ void main() {
     require(std::abs(result[2]-(.6f+.4f*32.f/255.f))<.001f, "AO channel/strength incorrect");
     auto surface = compileTestShader(context, "untextured surface regression", surfaceVertex,
         read("resources/shaders/default_lit.frag").c_str());
-    IBLSystem::bindToShader(*surface, nullptr); surface->setVec3("viewPos",0,0,1);
+    IBLSystem::bindToShader(context, *surface, nullptr); surface->setVec3("viewPos",0,0,1);
     Material plain; plain.ambientColor=glm::vec3(1); plain.diffuseColor=glm::vec3(.2f,.4f,.6f); plain.opacity=.25f;
     for (auto mode : {MaterialAlphaMode::Opaque, MaterialAlphaMode::Blend, MaterialAlphaMode::Mask}) {
         plain.alphaMode=mode; require(context.beginRendering(fbo), "material framebuffer failed"); MaterialSystem::bindMaterial(context, plain, *surface);
@@ -739,9 +740,13 @@ void main() {
         const std::string radialTechnique = std::string(ShaderLibrary::PostProcessShaderName()) + "/radial-blur";
         shaders.registerPass(radialTechnique, ShaderPassType::Forward,
             {"resources/shaders/fullscreen.vert", radialSource.path, ""});
+        options.effect = PostProcessEffect::None;
+        require(renderer.render(scene, camera, options) != nullptr, "could not establish the scene pass count");
+        const auto scenePasses = renderer.getLastRenderGraphStats().passCount;
         options.effect = PostProcessEffect::Bloom;
         const auto bloomPixels = readFrame(renderer.render(scene, camera, options));
         const auto bloomPasses = renderer.getLastRenderGraphStats().passCount;
+        require(bloomPasses == scenePasses + 11, "Bloom did not schedule every mip stage and the final composite");
         options.effect = PostProcessEffect::RadialBlur;
         require(readFrame(renderer.render(scene, camera, options)) == bloomPixels &&
             renderer.getLastRenderGraphStats().passCount == bloomPasses, "missing radial shader did not return Bloom output");
@@ -755,8 +760,9 @@ void main() {
             options.effect = effect;
             frameColor = renderer.render(scene, camera, options);
             require(frameColor && frameColor->width() == 64 && frameColor->height() == 64, "invalid HDR frame output");
-            const auto extraPasses = effect == PostProcessEffect::None ? 0 : effect == PostProcessEffect::Bloom ? 1 : 2;
-            require(renderer.getLastRenderGraphStats().passCount == bloomPasses - 1 + extraPasses,
+            const auto expectedPasses = effect == PostProcessEffect::None ? scenePasses :
+                (effect == PostProcessEffect::Bloom ? bloomPasses : bloomPasses + 1);
+            require(renderer.getLastRenderGraphStats().passCount == expectedPasses,
                 "post effect was not scheduled");
             const auto active = renderer.getRenderTargetPoolStats().inUseTargets;
             require((active != 0) == (effect != PostProcessEffect::None), "frame lost its transient targets");

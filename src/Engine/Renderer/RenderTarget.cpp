@@ -9,8 +9,12 @@ namespace {
 size_t bytesPerPixel(TextureFormat format) {
     switch (format) {
     case TextureFormat::RGBA32_Float: return 16;
+    case TextureFormat::RGBA16_Float: return 8;
+    case TextureFormat::RG16_Float:
     case TextureFormat::RGBA8_UNorm:
     case TextureFormat::RGBA8_SRGB:
+    case TextureFormat::BGRA8_UNorm:
+    case TextureFormat::BGRA8_SRGB:
     case TextureFormat::D24_UNorm:
     case TextureFormat::D24_UNorm_S8_UInt: return 4;
     default: return 0;

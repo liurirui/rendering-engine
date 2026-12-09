@@ -87,6 +87,39 @@ std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, 
     return loadTexture2D(path, useSrgb, textureCache_);
 }
 
+std::unique_ptr<Texture2D> AssetManager::loadEnvironmentTexture(const std::string& path) {
+    const auto source = resolvePath(path);
+    int width = 0, height = 0, channels = 0;
+    std::unique_ptr<float, decltype(&stbi_image_free)> pixels(
+        stbi_loadf(source.c_str(), &width, &height, &channels, STBI_rgb_alpha), stbi_image_free);
+    constexpr std::size_t pixelBytes = 4 * sizeof(float);
+    if (!pixels || width <= 0 || height <= 0 ||
+        static_cast<std::size_t>(width) > (std::numeric_limits<std::size_t>::max)() / pixelBytes / height) {
+        Logger::Error("HDR texture could not be decoded. path=" + source);
+        return nullptr;
+    }
+
+    // Equirectangular capture expects the first uploaded row at the lower edge.
+    const auto rowElements = static_cast<std::size_t>(width) * 4;
+    for (int row = 0; row < height / 2; ++row) {
+        float* front = pixels.get() + row * rowElements;
+        float* back = pixels.get() + (height - row - 1) * rowElements;
+        std::swap_ranges(front, front + rowElements, back);
+    }
+
+    TextureDesc desc;
+    desc.debugName = source;
+    desc.width = static_cast<std::uint32_t>(width);
+    desc.height = static_cast<std::uint32_t>(height);
+    desc.format = TextureFormat::RGBA32_Float;
+    desc.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    TextureUpload2D upload;
+    upload.pixels = pixels.get();
+    upload.rowPitchBytes = static_cast<std::size_t>(width) * pixelBytes;
+    upload.sizeBytes = upload.rowPitchBytes * height;
+    return renderContext_.createTexture2D(desc, &upload);
+}
+
 std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, bool useSrgb, TextureCache& target) {
     // 纹理缓存返回 shared_ptr，材质和 IBL 等多个消费者可以安全共享同一 Texture2D。
     std::string resolvedPath = resolvePath(path);

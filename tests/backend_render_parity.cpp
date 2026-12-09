@@ -1,0 +1,143 @@
+#include <glad.h>
+#include <Engine/Base/AssetManager.h>
+#include <Engine/Base/Camera.h>
+#include <Engine/Base/Logger.h>
+#include <Engine/Base/Scene.h>
+#include <Engine/Renderer/Renderer.h>
+#include <Engine/Renderer/RenderQueue.h>
+#include <RHI/OpenGL/OpenGLRenderContext.h>
+#include <RHI/Vulkan/VulkanRenderContext.h>
+#define GLFW_INCLUDE_NONE
+#include <glfw3.h>
+
+#include <array>
+#include <cmath>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace realtimerenderingengine;
+using Window = std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)>;
+constexpr int extent = 64;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+struct Sample {
+    glm::vec4 color{0.0f};
+    std::size_t visible = 0;
+    bool picked = false;
+};
+
+std::array<Sample, 3> capture(RenderContext& context, const std::function<void()>& beginFrame,
+    const std::function<glm::vec4(const Texture2D&)>& finishFrame) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    Scene scene("GPU backend comparison");
+    scene.createModel("tests/fixtures/packed.gltf", assets);
+    require(!scene.GetRenderableObjects().empty(), "packed PBR fixture did not load");
+    scene.AddLight(LightType::Direction, glm::vec3(0.0f, -.4f, -1.0f), glm::vec3(1.0f), 2.0f);
+    scene.AddLight(LightType::Point, glm::vec3(-.3f, .4f, 1.5f), glm::vec3(.4f, .8f, .6f), .5f);
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    auto* transform = scene.getRootChildren().front()->GetTransform();
+    RenderFrameOptions options;
+    options.clearColor = glm::vec4(.03f, .07f, .11f, 1.0f);
+    std::array<Sample, 3> samples;
+    for (std::size_t index = 0; index < samples.size(); ++index) {
+        transform->localScale.x = index == 1 ? -1.0f : 1.0f;
+        transform->localPosition.x = index == 2 ? 30.0f : 0.0f;
+        transform->SetDirty();
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        require(frame.color != nullptr, "renderer did not write a frame");
+        auto& sample = samples[index];
+        sample.color = finishFrame(*frame.color);
+        sample.visible = renderer.getRenderStats().visibleItems;
+        sample.picked = scene.pickObject(frame.view, glm::vec2(extent / 2), glm::vec2(extent)) != nullptr;
+        if (index < 2) {
+            require(sample.visible > 0 && sample.picked, "asset was not visible and selectable");
+            require(glm::length(sample.color - options.clearColor) > .025f, "asset did not cover the sampled pixel");
+        }
+        else {
+            require(sample.visible == 0 && !sample.picked && glm::length(sample.color - options.clearColor) < 1e-5f,
+                "culled fixture affected the frame or picking");
+        }
+    }
+    return samples;
+}
+} // namespace
+
+int main() {
+    if (!glfwInit()) return 1;
+    Logger::Initialize("logs/backend-parity", false);
+    int result = 0;
+    try {
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
+        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+        Window glWindow(glfwCreateWindow(extent, extent, "OpenGL backend regression", nullptr, nullptr), glfwDestroyWindow);
+        require(glWindow != nullptr, "OpenGL regression window creation failed");
+        glfwMakeContextCurrent(glWindow.get());
+        require(gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress)) != 0, "GLAD initialization failed");
+
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+        Window vkWindow(glfwCreateWindow(extent, extent, "Vulkan backend regression", nullptr, nullptr), glfwDestroyWindow);
+        require(vkWindow != nullptr, "Vulkan regression window creation failed");
+        std::uint32_t extensionCount = 0;
+        const auto extensions = glfwGetRequiredInstanceExtensions(&extensionCount);
+        require(extensions && extensionCount, "Vulkan surface extensions are unavailable");
+        VulkanRenderContext vulkan;
+        vulkan.initialize(std::vector<const char*>(extensions, extensions + extensionCount),
+            [&](VkInstance instance, VkSurfaceKHR* surface) {
+                return glfwCreateWindowSurface(instance, vkWindow.get(), nullptr, surface);
+            }, true);
+        OpenGLRenderContext gl;
+        const auto openGL = capture(gl, [] {}, [&](const Texture2D& texture) {
+            std::array<glm::vec4, extent * extent> pixels;
+            gl.bindTexture2D(0, &texture);
+            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
+            require(glGetError() == GL_NO_ERROR, "OpenGL readback failed");
+            return pixels[(extent / 2) * extent + extent / 2];
+        });
+        const auto explicitApi = capture(vulkan, [&] {
+            glfwPollEvents();
+            require(vulkan.beginFrame(extent, extent), "Vulkan regression could not acquire a frame");
+        }, [&](const Texture2D& texture) {
+            FrameBufferInfo screen;
+            ColorAttachment color;
+            color.texture = &vulkan.backbuffer();
+            color.clearColor = glm::vec4(0.0f);
+            screen.colorAttachments.push_back(color);
+            require(vulkan.beginRendering(screen), "Vulkan presentation attachment unavailable");
+            vulkan.endRendering();
+            vulkan.present();
+            return vulkan.readColorPixel(texture, extent / 2, extent / 2);
+        });
+        for (std::size_t index = 0; index < openGL.size(); ++index) {
+            const auto& reference = openGL[index];
+            const auto& candidate = explicitApi[index];
+            require(reference.visible == candidate.visible && reference.picked == candidate.picked,
+                "OpenGL and Vulkan culling or picking differed");
+            const float delta = glm::length(reference.color - candidate.color);
+            if (!std::isfinite(delta) || delta >= .025f) {
+                std::cerr << "HDR difference at scenario " << index << ": OpenGL("
+                    << reference.color.r << ", " << reference.color.g << ", " << reference.color.b << ") Vulkan("
+                    << candidate.color.r << ", " << candidate.color.g << ", " << candidate.color.b << ")\n";
+                throw std::runtime_error("OpenGL and Vulkan PBR colors differed");
+            }
+        }
+        require(vulkan.validationErrors() == 0, "Vulkan validation reported errors");
+        Logger::Info("OpenGL and Vulkan HDR pixels, winding, culling and picking agree.");
+    }
+    catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        result = 1;
+    }
+    Logger::Shutdown();
+    glfwTerminate();
+    return result;
+}

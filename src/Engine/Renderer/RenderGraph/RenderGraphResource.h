@@ -30,6 +30,7 @@ struct RenderGraphResource {
     RenderGraphResourceKind kind = RenderGraphResourceKind::External;
     RenderGraphTextureDesc desc;
     realtimerenderingengine::RenderTarget* target = nullptr; // 非拥有：External 由调用方拥有，Transient 由 Pool 拥有。
+    const realtimerenderingengine::Texture2D* texture = nullptr;
     const void* externalIdentity = nullptr;
     bool written = false;
     int firstUsePass = -1;

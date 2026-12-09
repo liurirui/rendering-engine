@@ -1,22 +1,13 @@
 #include "PostProcessRenderer.h"
+#include "FullscreenQuad.h"
 #include <Base/AssetManager.h>
 #include <Base/Logger.h>
 #include "RenderGraph/RenderGraph.h"
 #include "RenderTarget.h"
 #include <algorithm>
-#include <glad.h>
 NAMESPACE_START
 
 
-static bool CheckPostProcessErrors(const char* context) {
-    // 局部 pass 检查 OpenGL 状态，日志带上下文名称，避免黑屏时只能看到错误码。
-    bool ok = true;
-    for (GLenum error = glGetError(); error != GL_NO_ERROR; error = glGetError()) {
-        Logger::Error(std::string("OpenGL error in ") + context + ". error=" + std::to_string(error));
-        ok = false;
-    }
-    return ok;
-}
 static std::unique_ptr<RenderTarget> CreateColorTarget(RenderContext& renderContext, const std::string& name,
     int width, int height, const SamplerInfo& sampler, const glm::vec4& clearColor) {
     // 所有屏幕后处理目标都通过同一个工厂构造，避免格式、采样器和清屏参数不一致。
@@ -70,12 +61,7 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
     PostProcessRenderer_graphicsPipeline.rasterizationState.cullMode = CullMode::None;
     PostProcessRenderer_graphicsPipeline.rasterizationState.blendState.attachmentsBlendState.push_back(pipelineColorBlendAttachment);
 
-    //set VAO and VBO
-    VBO = renderContext_.createVertexBuffer(quadVertices, sizeof(quadVertices));
-    quadVAO = renderContext_.createVertexArray(VBO);
-    renderContext_.setUpVertexBufferLayoutInfo(VBO, quadVAO, 2, 4 * sizeof(float), 0, 0);
-    renderContext_.setUpVertexBufferLayoutInfo(VBO, quadVAO, 2, 4 * sizeof(float), 1, 2);
-
+    quad_ = createFullscreenQuad(renderContext_);
 }
 
 void PostProcessRenderer::releaseMotionTargets() {
@@ -110,12 +96,16 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
     const bool hadMotionHistory = motionHistoryValid_;
     motionHistoryValid_ = false;
     if (options.effect == PostProcessEffect::None) return;
-    if (sceneFBO.colorAttachments.empty() || !sceneFBO.colorAttachments.front().texture) return;
+    if (!quad_) return;
+    if (sceneFBO.colorAttachments.size() < 2 || !sceneFBO.colorAttachments[0].texture || !sceneFBO.colorAttachments[1].texture) {
+        Logger::Error("Bloom pass skipped: scene color or bloom mask attachment is missing.");
+        return;
+    }
     const auto* sceneColor = sceneFBO.colorAttachments.front().texture;
-    const auto* highlight = getShader(HightLightShader, "highlight");
-    const auto* downsample = getShader(DownSampleShader, "downsample");
-    const auto* upsample = getShader(UpSampleShader, "upsample");
-    const auto* bloom = getShader(BloomShader, "bloom");
+    auto* highlight = getShader(HightLightShader, "highlight");
+    auto* downsample = getShader(DownSampleShader, "downsample");
+    auto* upsample = getShader(UpSampleShader, "upsample");
+    auto* bloom = getShader(BloomShader, "bloom");
     if (!highlight || !downsample || !upsample || !bloom) return;
 
     // Bloom is the common input for the other post effects.
@@ -140,111 +130,54 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
                 CreateTransientColorDesc("post/bloom-up-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
         }
     }
-    const RenderGraphResourceHandle sceneTargetHandle = rg.importExternal("scene.hdr", &sceneFBO);
-    std::vector<RenderGraphResourceAccess> bloomResources = {
-        {sceneTargetHandle, RenderGraphAccess::Read},
-        {highlightTargetHandle, RenderGraphAccess::Write},
-        {bloomTargetHandle, RenderGraphAccess::Write}
+    const auto sceneTargetHandle = rg.importTexture("scene.hdr", *sceneColor);
+    const auto bloomMask = rg.importTexture("scene.bloomMask", *sceneFBO.colorAttachments[1].texture);
+    struct Input {
+        RenderGraphResourceHandle texture;
+        const char* sampler;
     };
+    const auto scheduleBloom = [&, this](const char* name, Shader& shader, RenderGraphResourceHandle output,
+        std::vector<Input> inputs, bool useTexelSize) {
+        std::vector<RenderGraphResourceAccess> resources{{output, TextureAccess::ColorAttachment}};
+        for (const auto& input : inputs) resources.emplace_back(input.texture, TextureAccess::ShaderSample);
+        rg.addPass(name, &sceneFBO, std::move(resources),
+            [this, &rg, name, &shader, output, inputs, useTexelSize, bloomTargetHandle](RenderContext* context) {
+                for (const auto& input : inputs) {
+                    if (!rg.wasWritten(input.texture) || !rg.getTexture(input.texture)) return;
+                }
+                auto* target = rg.getRenderTarget(output);
+                if (!target || !context->beginRendering(target->framebuffer())) return;
+                PostProcessRenderer_graphicsPipeline.shader = &shader;
+                context->setDepthStencilState(PostProcessRenderer_depthStencilState);
+                context->bindPipeline(PostProcessRenderer_graphicsPipeline);
+                if (useTexelSize) {
+                    shader.setVec2("textureSize", 1.0f / target->width(), 1.0f / target->height());
+                }
+                for (std::uint32_t slot = 0; slot < inputs.size(); ++slot) {
+                    shader.setInt(inputs[slot].sampler, slot);
+                    context->bindTexture2D(slot, rg.getTexture(inputs[slot].texture));
+                }
+                context->draw(*quad_, 0, 6);
+                context->endRendering();
+                if (context->checkErrors(name)) {
+                    rg.markWritten(output);
+                    if (output == bloomTargetHandle) frameColor_ = target->colorTexture();
+                }
+            });
+    };
+
+    scheduleBloom("bloom.highlight", *highlight, highlightTargetHandle, {{bloomMask, "sceneBloomMask"}}, false);
     for (int i = 0; i < bloomLevel; ++i) {
-        bloomResources.emplace_back(downSampleHandles[i], RenderGraphAccess::Write);
+        const auto input = i == 0 ? highlightTargetHandle : downSampleHandles[i - 1];
+        scheduleBloom("bloom.downsample", *downsample, downSampleHandles[i], {{input, "u_texture"}}, true);
     }
-    for (const auto upSample : upSampleHandles) {
-        bloomResources.emplace_back(upSample, RenderGraphAccess::Write);
+    for (int i = bloomLevel - 2; i >= 0; --i) {
+        const auto lowerMip = i == bloomLevel - 2 ? downSampleHandles[i + 1] : upSampleHandles[i + 1];
+        scheduleBloom("bloom.upsample", *upsample, upSampleHandles[i],
+            {{downSampleHandles[i], "curMipDownSampletexture"}, {lowerMip, "lastMipUpSampletexture"}}, true);
     }
-    const char* bloomPassName = "bloomPass";
-    rg.addPass(bloomPassName, &sceneFBO, std::move(bloomResources),
-        [this, &sceneFBO, &rg, sceneTargetHandle, bloomTargetHandle, highlightTargetHandle, downSampleHandles, upSampleHandles](RenderContext* renderContext) {
-        if (!rg.wasWritten(sceneTargetHandle)) return;
-        if (sceneFBO.colorAttachments.size() < 2 || !sceneFBO.colorAttachments[0].texture ||
-            !sceneFBO.colorAttachments[1].texture) {
-            Logger::Error("Bloom pass skipped: scene bloom mask attachment is missing.");
-            return;
-        }
-        RenderTarget* bloomTarget = rg.getRenderTarget(bloomTargetHandle);
-        if (!bloomTarget) {
-            Logger::Error("Bloom pass skipped: transient bloom target was not allocated.");
-            return;
-        }
-        RenderTarget* highLightTarget = rg.getRenderTarget(highlightTargetHandle);
-        if (!highLightTarget) {
-            Logger::Error("Bloom pass skipped: transient highlight target was not allocated.");
-            return;
-        }
-        //get high light
-        PostProcessRenderer_graphicsPipeline.shader = HightLightShader.get();
-        if (!renderContext->beginRendering(highLightTarget->framebuffer())) return;
-        glViewport(0, 0, highLightTarget->width(), highLightTarget->height());
-        renderContext->setDepthStencilState(PostProcessRenderer_depthStencilState);
-        renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
-        HightLightShader.get()->use();
-        HightLightShader.get()->setInt("sceneBloomMask", 0);
-        renderContext->bindTexture2D(0, sceneFBO.colorAttachments[1].texture);
-        renderContext->bindVertexArray(quadVAO);
-        renderContext->drawArrays(0, 6);
-        renderContext->endRendering();
-
-        // 逐级降采样提取更大范围的高光，减少全分辨率模糊成本。
-        for (int i = 0; i < bloomLevel; i++) {
-            RenderTarget* downTargetPtr = rg.getRenderTarget(downSampleHandles[i]);
-            if (!downTargetPtr) return;
-            RenderTarget& downTarget = *downTargetPtr;
-            if (!renderContext->beginRendering(downTarget.framebuffer())) return;
-            PostProcessRenderer_graphicsPipeline.shader = DownSampleShader.get();
-            glViewport(0, 0, downTarget.width(), downTarget.height());
-            renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
-            DownSampleShader.get()->use();
-            glm::vec2 textureSize(1.0f / static_cast<float>(downTarget.width()),
-                1.0f / static_cast<float>(downTarget.height()));
-            DownSampleShader.get()->setVec2("textureSize", textureSize);
-            DownSampleShader.get()->setInt("u_texture", 0);
-            if (i == 0) renderContext->bindTexture2D(0, highLightTarget->colorTexture());
-            else renderContext->bindTexture2D(0, rg.getRenderTarget(downSampleHandles[i - 1])->colorTexture());
-            renderContext->bindVertexArray(quadVAO);
-            renderContext->drawArrays(0, 6);
-            renderContext->endRendering();
-        }
-
-        // 自底向上合并 mip，恢复到屏幕尺寸附近的柔和 Bloom。
-        for (int i = bloomLevel - 2; i >= 0; i--) {
-            RenderTarget* upTargetPtr = rg.getRenderTarget(upSampleHandles[i]);
-            if (!upTargetPtr) return;
-            RenderTarget& upTarget = *upTargetPtr;
-            if (!renderContext->beginRendering(upTarget.framebuffer())) return;
-            PostProcessRenderer_graphicsPipeline.shader = UpSampleShader.get();
-            glViewport(0, 0, upTarget.width(), upTarget.height());
-            renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
-            UpSampleShader.get()->use();
-            glm::vec2 textureSize(1.0f / static_cast<float>(upTarget.width()),
-                1.0f / static_cast<float>(upTarget.height()));
-            UpSampleShader.get()->setVec2("textureSize", textureSize);
-            UpSampleShader.get()->setInt("curMipDownSampletexture", 0);
-            renderContext->bindTexture2D(0, rg.getRenderTarget(downSampleHandles[i])->colorTexture());
-            UpSampleShader.get()->setInt("lastMipUpSampletexture", 1);
-            if(i == bloomLevel - 2) renderContext->bindTexture2D(1, rg.getRenderTarget(downSampleHandles[i + 1])->colorTexture());
-            else renderContext->bindTexture2D(1, rg.getRenderTarget(upSampleHandles[i + 1])->colorTexture());
-            renderContext->bindVertexArray(quadVAO);
-            renderContext->drawArrays(0, 6);
-            renderContext->endRendering();
-        }
-
-        //Calculate the final color
-        PostProcessRenderer_graphicsPipeline.shader = BloomShader.get();
-        if (!renderContext->beginRendering(bloomTarget->framebuffer())) return;
-        glViewport(0, 0, bloomTarget->width(), bloomTarget->height());
-        renderContext->bindPipeline(PostProcessRenderer_graphicsPipeline);
-        BloomShader.get()->use();
-        BloomShader.get()->setInt("scene", 0);
-        BloomShader.get()->setInt("bloomBlur", 1);
-        renderContext->bindTexture2D(0, sceneFBO.colorAttachments[0].texture);
-        renderContext->bindTexture2D(1, rg.getRenderTarget(upSampleHandles[0])->colorTexture());
-        renderContext->bindVertexArray(quadVAO);
-        renderContext->drawArrays(0, 6);
-        renderContext->endRendering();
-        if (CheckPostProcessErrors("bloom")) {
-            frameColor_ = bloomTarget->colorTexture();
-        }
-        });
+    scheduleBloom("bloom.composite", *bloom, bloomTargetHandle,
+        {{sceneTargetHandle, "scene"}, {upSampleHandles[0], "bloomBlur"}}, false);
 
     const EffectPass pass = effectPass(options.effect);
     if (!pass.shader) return;
@@ -256,12 +189,12 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
         const bool useMotionHistory = hasMatchingTargets && hadMotionHistory;
         auto* target = motionWriteA_ ? motionTargetA_.get() : motionTargetB_.get();
         auto* history = motionWriteA_ ? motionTargetB_.get() : motionTargetA_.get();
-        const auto output = rg.importRenderTarget("post.motion.output", *target);
+        const auto output = rg.importTexture("post.motion.output", *target->colorTexture());
         std::vector<RenderGraphResourceAccess> resources{
-            {bloomTargetHandle, RenderGraphAccess::Read}, {output, RenderGraphAccess::Write}};
+            {bloomTargetHandle, TextureAccess::ShaderSample}, {output, TextureAccess::ColorAttachment}};
         if (useMotionHistory) {
-            const auto input = rg.importRenderTarget("post.motion.history", *history);
-            resources.emplace_back(input, RenderGraphAccess::Read);
+            const auto input = rg.importTexture("post.motion.history", *history->colorTexture());
+            resources.emplace_back(input, TextureAccess::ShaderSample);
         }
         rg.addPass(pass.name, target, std::move(resources),
             [this, target, history, useMotionHistory, pass, options](RenderContext* context) {
@@ -279,7 +212,7 @@ void PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO, con
     const auto output = rg.createTransientRenderTarget(pass.name,
         CreateTransientColorDesc(pass.name, width, height, bloomSampler));
     rg.addPass(pass.name, &sceneFBO,
-        {{bloomTargetHandle, RenderGraphAccess::Read}, {output, RenderGraphAccess::Write}},
+        {{bloomTargetHandle, TextureAccess::ShaderSample}, {output, TextureAccess::ColorAttachment}},
         [this, &rg, output, pass, options](RenderContext* context) {
             auto* target = rg.getRenderTarget(output);
             if (frameColor_ && target && drawEffect(*context, *target, *pass.shader, options)) {
@@ -312,7 +245,6 @@ bool PostProcessRenderer::drawEffect(RenderContext& context, RenderTarget& targe
     const RenderFrameOptions& options, const Texture2D* previous) {
     PostProcessRenderer_graphicsPipeline.shader = &shader;
     if (!context.beginRendering(target.framebuffer())) return false;
-    glViewport(0, 0, target.width(), target.height());
     context.setDepthStencilState(PostProcessRenderer_depthStencilState);
     context.bindPipeline(PostProcessRenderer_graphicsPipeline);
     shader.use();
@@ -333,15 +265,11 @@ bool PostProcessRenderer::drawEffect(RenderContext& context, RenderTarget& targe
         shader.setFloat("waveFrequency", 20.0f);
         shader.setFloat("waveSpeed", 5.0f);
     }
-    context.bindVertexArray(quadVAO);
-    context.drawArrays(0, 6);
+    context.draw(*quad_, 0, 6);
     context.endRendering();
-    return CheckPostProcessErrors("post effect");
+    return context.checkErrors("post effect");
 }
 
-PostProcessRenderer::~PostProcessRenderer() {
-    if (quadVAO) renderContext_.deleteVertexArray(quadVAO);
-    if (VBO) renderContext_.deleteVertexBuffer(VBO);
-}
+PostProcessRenderer::~PostProcessRenderer() = default;
 
 NAMESPACE_END

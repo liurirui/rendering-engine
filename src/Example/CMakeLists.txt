@@ -24,7 +24,20 @@ if(MSVC)
 endif()
 
 target_include_directories(example PRIVATE "${CURRENT_DIR}/..")
-target_link_libraries(example PRIVATE engine editor_ui)
+target_link_libraries(example PRIVATE engine_opengl editor_ui)
+if(BUILD_VULKAN)
+    find_package(glfw REQUIRED)
+    target_sources(example PRIVATE VulkanViewer.cpp)
+    target_include_directories(example PRIVATE ${glfw_INCLUDE_DIRS})
+    target_compile_definitions(example PRIVATE RENDER_ENGINE_VULKAN=1)
+    target_link_libraries(example PRIVATE engine_vulkan ${glfw_LIBRARIES})
+    if(WIN32)
+        add_custom_command(TARGET example POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${VULKAN_SHADERC_DLL}" "${VULKAN_SPIRV_CROSS_DLL}" $<TARGET_FILE_DIR:example>
+            VERBATIM)
+    endif()
+endif()
 
 set(ASSIMP_RUNTIME_DLL "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll")
 

@@ -2,6 +2,15 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 统一 RHI 绘制路径并接入 Vulkan
+
+- 几何和全屏绘制原先依赖 VAO 与 Buffer 编号。RHI 现在以 Geometry、字节布局、索引类型和绘制范围表达提交，AssetManager 与 MeshResource 继续缓存共享几何。
+- Pass 的附件身份包含纹理、mip 和层。RHI 处理绘制范围、清除与保留、深度偏移和原生状态。IBL 的立方体面、预滤波 mip 及 BRDF LUT 复用相同的附件接口。AssetManager 负责 HDR 解码，调试 Shader 只输出场景颜色。
+- 默认光照、阴影、调试、Bloom 与其他后处理共用同一个 Renderer。Bloom 每级分别登记读写用途，RenderGraph 按纹理子资源建立依赖。Vulkan 执行布局转换，并在帧完成后回收在飞资源。
+- OpenGL 与 Vulkan 分别由 `engine_opengl` 和 `engine_vulkan` 提供。Vulkan 用 shaderc 和 SPIRV-Cross 将命名 GLSL 参数映射到 Vulkan 绑定。Viewer 支持 `--backend=vulkan`，ImGui 编辑面板仍由 OpenGL Viewer 驱动。
+- Vulkan 后端依赖 LunarG Vulkan SDK。验证版本为 1.4.363.1，运行设备需支持 Vulkan 1.3。shaderc 与 SPIRV-Cross 使用 Apache-2.0 许可，由 SDK 提供，CMake 在 Windows 复制两个运行时 DLL。Vulkan Loader 由图形驱动提供。
+- Release Viewer 与独立 Engine 构建通过，Vulkan 配置的 CTest 通过 3/3。双后端回归对照同一 packed glTF 的线性 HDR 像素、镜像绕序、视锥和拾取。Vulkan 验证层烟测覆盖 IBL、阴影、六种效果和两次 resize。Shader 资源改动位于 `resources` 子模块。
+
 ## 清理 Base 的图形 API 依赖并收敛资源边界
 
 - 外部图片、内嵌图、渲染附件和屏幕呈现原先使用不同的 OpenGL 纹理入口。现在 AssetManager 统一解码，RHI 提供显式格式、组合用途、上传跨度与共享或独占的资源对象。OpenGL 后端负责原生句柄与存储。

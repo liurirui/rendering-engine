@@ -6,7 +6,6 @@
 #include <Base/AssetManager.h>
 #include <Base/Logger.h>
 #include <Base/Scene.h>
-#include <glad.h>
 
 NAMESPACE_START
 
@@ -55,10 +54,6 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
             ", edges=" + std::to_string(lastRenderGraphStats_.dependencyEdgeCount) +
             ", moved=" + std::to_string(lastRenderGraphStats_.reorderedPassCount));
     }
-
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glDisable(GL_CULL_FACE);
 
     if (!frameGraph_.wasWritten(sceneOutput)) return {};
     const auto* postColor = postProcessRenderer_->frameColor();

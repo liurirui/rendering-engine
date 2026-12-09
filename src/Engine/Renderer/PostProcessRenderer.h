@@ -58,17 +58,7 @@ private:
     bool motionHistoryValid_ = false;
     bool motionWriteA_ = true;
 
-    unsigned int VBO = 0, quadVAO = 0;
-    float quadVertices[24] = {
-        // positions   // texCoords
-        -1.0f,  1.0f,  0.0f, 1.0f,
-        -1.0f, -1.0f,  0.0f, 0.0f,
-         1.0f, -1.0f,  1.0f, 0.0f,
-
-        -1.0f,  1.0f,  0.0f, 1.0f,
-         1.0f, -1.0f,  1.0f, 0.0f,
-         1.0f,  1.0f,  1.0f, 1.0f
-    };
+    std::unique_ptr<Geometry> quad_;
 };
 
 NAMESPACE_END

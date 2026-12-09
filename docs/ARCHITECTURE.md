@@ -2,7 +2,7 @@
 
 ## 1. 项目定位
 
-项目包含可独立链接的实时渲染引擎 Engine，以及由 Example 和 Editor 组成的模型查看器。Viewer 提供窗口、输入、默认展示场景、模型导入和编辑交互。其他宿主可以链接 `engine`，自行提供图形上下文、场景、相机和呈现方式。宿主须在当前线程绑定对应的 OpenGL 上下文后创建、使用和销毁 GPU 资源，先释放 Renderer、场景资源和 AssetManager，再销毁上下文。仅构建引擎时，配置 CMake 选项 `-DBUILD_VIEWER=OFF -DBUILD_TESTING=OFF`。
+项目包含可独立链接的实时渲染引擎 Engine，以及由 Example 和 Editor 组成的模型查看器。Viewer 提供窗口、输入、默认展示场景和帧呈现，OpenGL Viewer 还提供编辑交互。宿主链接 `engine` 和所选后端目标（`engine_opengl` 或 `engine_vulkan`），自行提供场景、相机和窗口。GPU 资源、Renderer、场景资源与 AssetManager 需要先于上下文释放。OpenGL 宿主在资源创建、使用及销毁时绑定对应上下文。Vulkan 宿主在 `beginFrame()` 和 `present()` 之间提交帧。仅构建引擎可配置 `-DBUILD_VIEWER=OFF -DBUILD_TESTING=OFF`。
 
 技术栈：C++11、OpenGL、GLFW/GLAD、Assimp、GLM、ImGui、CMake。
 
@@ -31,10 +31,10 @@ AssetManager
   ├─ 路径解析、Texture2D 缓存、ModelAsset 缓存
   └─ ShaderLibrary
 
-RHI / OpenGL
-  ├─ Texture2D 和 Shader 是上层持有的资源接口，格式与上传跨度由描述参数提供
-  ├─ RenderContext 负责资源创建、绑定和现有绘制接口
-  └─ OpenGLRenderContext 实现 OpenGL 命令
+RHI
+  ├─ Geometry、Texture2D 和 Shader 描述跨后端资源，RenderContext 负责创建、绘制和绑定
+  ├─ OpenGLRenderContext 管理 VAO、原生纹理、程序与 FBO
+  └─ VulkanRenderContext 管理设备、动态渲染、同步与帧资源，Vulkan 呈现由宿主调度
 ```
 
 职责原则：
@@ -74,7 +74,7 @@ Viewer
 
 `renderFrame()` 同时返回 HDR 颜色和这帧实际使用的 `CameraView`。Renderer 根据有效场景目标尺寸生成投影，裁剪、场景绘制和灯光调试共同使用该视图。Viewer 将 HDR 帧铺满窗口 framebuffer，Editor 用对应的 ImGui 逻辑尺寸映射鼠标和叠加绘制。即使 resize 回退到旧宽高比，拾取、选框和 Gizmo 也会跟随实际帧投影。宿主可继续通过 `render()` 仅获取颜色。任一渲染入口都会使上一帧的颜色借用失效。
 
-当前 `RenderGraph` 是轻量的 Pass 与资源图：Pass 可以声明资源读写，执行前会分析写后读、读后写和写后写关系并进行稳定拓扑排序。`RenderGraphResourceHandle` 用于描述 Graph 内资源身份；外部 FBO/目标以非拥有方式导入，临时 RenderTarget 则在编译阶段从 Renderer 持有的 `RenderTargetPool` 借用，帧输出有效期间保留借用，在下一帧、resize 或析构时归还。当前尚未实现跨资源别名、texture/buffer 子资源粒度和 GPU barrier 管理。每帧执行前，`RenderQueueBuilder` 从 Scene 收集渲染数据，生成不依赖场景树结构的 `RenderItem` 快照；各 pass 只消费对应队列。
+当前 `RenderGraph` 分析写后读、读后写和写后写关系，并使用稳定拓扑排序。纹理可声明颜色附件、深度附件、采样或呈现用途，依赖按 mip 和层计算。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从 Scene 构建的 `RenderItem` 快照。
 
 ```text
 Scene / GameObject
@@ -109,7 +109,7 @@ Scene::createModel(path, assets)
   -> Scene 保存 ModelAsset shared_ptr
 ```
 
-同一路径模型不会重复 Assimp 导入，同一路径贴图不会重复创建 `Texture2D`。模型首次加载时，`AssetManager` 为每个 `MeshAsset` 创建并缓存 `MeshResource`；后续实例化只共享 VAO/VBO/IBO，Transform 和 Material 仍属于实例或资产数据。CPU 顶点/索引只保存在共享的 `MeshAsset` 中，场景 `Mesh` 实例不再复制整份几何，只保存局部 `Bounds`、材质引用和 GPU 资源引用。
+同一路径模型不会重复 Assimp 导入，同一路径及色彩空间的贴图共享 `Texture2D`。模型首次加载时，`AssetManager` 为每个 `MeshAsset` 创建并缓存 `MeshResource`。实例共享 `Geometry`，持有独立的 Transform 与材质覆盖。CPU 顶点和索引由 `MeshAsset` 持有，场景 `Mesh` 保存局部 `Bounds`、材质与几何资源引用。
 
 Viewer 创建的默认地板经同一个 `Scene::attach` 入树。Example 用 `MeshAsset` 描述几何，经 AssetManager 创建 `MeshResource` 并加载 sRGB 木纹。换图时 Editor 将成功加载的贴图应用到地板的 `MaterialInstance`。
 
@@ -180,6 +180,7 @@ ShaderHandle：Technique 名称 + Variant Defines
 - Pass 表示同一 Technique 在不同渲染阶段使用的 program，例如 Forward、Shadow、Debug。
 - Variant 使用排序后的宏集合参与 program key；当前 `MATERIAL_NORMAL_MAP` 已作为真实材质变体接入。
 - 相同 Technique、Pass 和宏集合共享同一 Shader 对象，MaterialAsset 只保存 ShaderHandle。ShaderLibrary 负责文件、变体与重载调度，通过 RenderContext 创建 RHI Shader。OpenGL 后端负责程序编译、绑定、按名 uniform 和原生句柄生命周期。
+- `ShaderFrameParameters` 和 `ShaderObjectParameters` 传递投影、视图、光空间矩阵、相机位置和每个对象的世界矩阵。材质参数与贴图槽由 MaterialSystem 绑定。Vulkan 用 shaderc 将共享 GLSL 编译成 SPIR-V，并通过 SPIRV-Cross 反射命名参数及采样器布局。每次绘制在本帧的 uniform 缓冲区和描述符池中保存当前绑定。
 
 IBL 烘焙、灯光调试和后处理通过严格的 Pass 查询获取指定程序。材质仍可在它的 Forward Pass 不可用时回退到默认光照程序。缺失的后处理程序跳过该阶段，返回最后一个有效颜色目标。
 
@@ -202,7 +203,7 @@ Scene 保存可选 HDR 路径，Viewer 显式选择默认环境。Renderer 通�
 
 ## 8. RHI 纹理与 RenderTarget
 
-### 当前 2D 纹理契约
+### 当前纹理与几何契约
 
 - `AssetManager` 解码普通图片为 RGBA8，以路径或模型内嵌图片身份和颜色空间缓存。底色等颜色贴图使用 `RGBA8_SRGB`，线性材质数据使用 `RGBA8_UNorm`。同一图片按两种格式加载会得到两个资源。
 - `RenderContext::createTexture2D` 接收尺寸、格式、组合用途和采样参数。若提供初始数据，上传跨度覆盖每行像素，行距可以包含填充。调用返回前后端已接收像素，解码缓冲区随后释放。失败返回空，带资源身份的诊断保留在日志。
@@ -210,7 +211,8 @@ Scene 保存可选 HDR 路径，Viewer 显式选择默认环境。Renderer 通�
 - RenderTarget 的场景色、Bloom 和深度纹理携带附件与采样用途，目前使用 mip 0。创建和 resize 先分配整组候选附件并验证 FBO，再发布。失败时保留原目标。resize 成功会替换纹理对象，借用附件的调试 FBO 会重新绑定。场景目标 resize 失败时，Renderer 继续以之前的有效尺寸产生帧。
 - `prepareFramebuffer` 验证整个附件集合，不清屏，并恢复调用方的读写绑定。已准备的 FBO 固定附件身份。`beginRendering` 返回失败时，Pass 跳过绘制。Shadow 和 Scene 的写入状态随 RenderGraph 执行更新，供后续 Pass 判断本帧资源是否可读。
 - OpenGL 后端在纹理分配前单独记录上下文的遗留错误，分配后的错误用于判断本次操作结果。
-- `Texture2D` 是唯一公开的 2D 纹理资源类型。`TextureDesc` 描述资源，`TextureUpload2D` 描述初始像素和行距。`RGBA8_SRGB`、`RGBA8_UNorm` 和 HDR/深度是格式值。原生纹理对象、存储和销毁位于 OpenGL 后端内部。IBL 烘焙仍保留独立的 HDR 源、Cubemap、BRDF LUT 和专用 FBO，待纹理视图支持面与 mip 后迁移。
+- `createTexture` 在同一资源接口上支持二维纹理和立方体。附件可选择 mip 和层，Pass 可指定绘制区域和清除或保留动作。IBL 使用该接口渲染环境图、辐照度、预滤波 mip 以及 BRDF LUT。AssetManager 负责解码 HDR 源图。
+- `Geometry` 由 RHI 独占管理顶点与索引存储。顶点布局的 stride 和偏移使用字节，索引类型支持 UInt16 和 UInt32。`draw` 与 `drawIndexed` 接收资源与元素范围。OpenGL 的 VAO 只存在于 OpenGL 后端。
 
 ### 原问题
 
@@ -261,9 +263,9 @@ Asset 保存可缓存、可共享的导入数据；GameObject/Mesh/Transform 保
 ## 10. 当前仍存在的问题
 
 1. Scene/GameObject 仍大量使用裸指针，缺少 Entity Handle/Generation 校验。
-2. Renderer 仍有 viewport、深度偏移、错误检查和 IBL 烘焙的直接 OpenGL 调用。现有几何提交依赖后端缓冲与 VAO 编号，Shader 参数沿用按名 uniform。
+2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
-4. RenderGraph 已有资源句柄、外部资源导入、逻辑读写依赖和稳定拓扑排序；临时 RenderTarget 已可由 Pool 复用，但尚没有跨资源别名、texture/buffer 子资源生命周期和 GPU barrier。
+4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
 5. 方向光阴影没有相机视锥拟合、CSM 和完善调试工具。
 6. glTF alpha mode 和 double-sided 已接入；transmission、skin animation、多 UV 与纹理 UV 变换尚未实现。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
@@ -274,19 +276,19 @@ Asset 保存可缓存、可共享的导入数据；GameObject/Mesh/Transform 保
 
 ### 多后端路线
 
-目前运行后端为 OpenGL。Base 的纹理和 Shader 已通过 RHI，Mesh 绘制、场景阴影和帧参数由 Renderer 消费，原全局 RenderContext 与无消费者的相机和灯光 UBO 已移除。后续按可验证的依赖推进：
+OpenGL 和 Vulkan 1.3 均已接入同一个 Renderer。Example 通过 `--backend` 选择后端。几何、附件、管线状态、Shader 参数与 IBL 烘焙均经 RHI 提交。
 
-1. **几何命令。** MeshResource 已持有共享 GPU 几何，Mesh 实例经渲染队列提供资源引用。接下来让索引类型和字节偏移布局进入 RHI，并由 OpenGL 后端内部持有 VAO。
-2. **附件视图、绘制命令和 Shader。** 用 Default Lit 与 Shadow 验证 mip、层、深度偏移、附件保留与清除、管线状态和 Frame/Object/Material 的绑定语义。RenderTarget 已具备成组换尺寸和 OpenGL 的旧附件释放。后续加入显式后端所需的在飞资源回收。再迁移 Debug、后处理和 IBL。投影深度区间与屏幕 Y 方向要在接入第二后端前由渲染、视锥裁剪、拾取和阴影共用。
-3. **Vulkan 最小路径。** 用独立后端目标和验证层跑通交换链、带贴图的索引网格、深度测试与 resize。以单图形队列、单在飞帧和最小显式资源转换验证前两阶段的契约。OpenGL 与 Vulkan 依赖由各自目标引入。
-4. **RenderGraph 双后端。** Graph 声明具体用途、mip/层/深度范围并计算依赖，后端完成同步、布局转换与资源回收。先接 Shadow → Lit、Scene HDR → PostProcess → Present，再接回其余效果；用同一资产核对材质、绕序、裁剪与拾取。
+1. **几何与附件。** MeshResource 持有共享 Geometry。多个渲染 Pass 使用 RHI 的附件视图、绘制范围和深度偏移。调试绘制只写场景颜色，复用深度且保持 Bloom mask。
+2. **Vulkan 设备与坐标约定。** 当前使用 Vulkan 1.3 动态渲染和 Synchronization2。保留 CameraView 的投影、视锥与拾取约定，由 Vulkan 后端将顶点深度映射到 `[0, 1]`。中间图像保留引擎的 UV 方向，最终呈现适配窗口的 Y 方向。
+3. **RenderGraph 与资源释放。** Shadow → Lit 和 Scene HDR → Bloom 各级 → 其他后处理 → Present 声明纹理用途。Vulkan 按子资源计算布局和同步。在飞帧引用的资源延后到 fence 完成后释放，交换链呈现按图像持有完成信号量。
+4. **后续范围。** Vulkan 编辑器界面、多在飞帧、跨队列同步、buffer 子资源与跨目标内存别名仍可独立推进。
 
 ### 已有能力与功能规划
 
-- P0（已完成）：`MeshResource` 和 GPU 资源缓存，多实例共享 VAO/VBO/IBO。
+- P0（已完成）：`MeshResource` 和 GPU 资源缓存，多实例共享同一后端的 Geometry。
 - P1（已完成）：引入 Bounds，移除实例 CPU 几何副本，并构建 `RenderItem`、视锥裁剪和按 pipeline/material 排序的渲染队列。
 - P2（已完成）：Shader 外置，增加 Technique/ShaderPass、宏变体与安全热重载。
-- P3（进行中）：RenderGraph 已接入 RenderTargetPool；Bloom 和无历史的屏幕效果已接入临时目标。规划中包括 texture/buffer 子资源、别名与 barrier 语义。
+- P3（基础路径已完成）：RenderGraph 支持纹理子资源与用途、OpenGL 顺序提交和 Vulkan barrier。Bloom 和无历史的屏幕效果使用临时目标。buffer 子资源、内存别名及多队列调度仍在规划中。
 - P4：CSM、glTF skin/alpha/transmission、SSAO、TAA、自动曝光和 GPU profiler。
 
 ## 12. RenderTarget 迁移阶段的历史验证
