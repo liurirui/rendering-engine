@@ -27,6 +27,7 @@ endif()
 
 target_include_directories(example PRIVATE "${CURRENT_DIR}/..")
 target_link_libraries(example PRIVATE engine_opengl editor_ui)
+set(example_runtime_dlls "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll")
 if(BUILD_VULKAN)
     find_package(glfw REQUIRED)
     target_sources(example PRIVATE VulkanViewer.cpp)
@@ -34,25 +35,17 @@ if(BUILD_VULKAN)
     target_compile_definitions(example PRIVATE RENDER_ENGINE_VULKAN=1)
     target_link_libraries(example PRIVATE engine_vulkan ${glfw_LIBRARIES})
     if(WIN32)
-        add_custom_command(TARGET example POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${VULKAN_SHADERC_DLL}" "${VULKAN_SPIRV_CROSS_DLL}" $<TARGET_FILE_DIR:example>
-            VERBATIM)
+        list(APPEND example_runtime_dlls "${VULKAN_SHADERC_DLL}" "${VULKAN_SPIRV_CROSS_DLL}")
     endif()
 endif()
 
-set(ASSIMP_RUNTIME_DLL "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll")
-
-add_custom_target(copy_example_runtime_dlls ALL
-    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:example>
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${ASSIMP_RUNTIME_DLL}"
-        $<TARGET_FILE_DIR:example>
+# Check runtime DLLs whenever example is built, including builds that skip the linker.
+set(example_runtime_copy_rule "${CMAKE_CURRENT_BINARY_DIR}/copy_example_runtime_dlls")
+add_custom_command(OUTPUT "${example_runtime_copy_rule}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:example>"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${example_runtime_dlls} "$<TARGET_FILE_DIR:example>"
+    DEPENDS ${example_runtime_dlls}
     COMMENT "Copying runtime DLLs for example"
     VERBATIM)
-
-add_custom_command(TARGET example POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${ASSIMP_RUNTIME_DLL}"
-        $<TARGET_FILE_DIR:example>
-    VERBATIM)
+set_source_files_properties("${example_runtime_copy_rule}" PROPERTIES SYMBOLIC TRUE)
+target_sources(example PRIVATE "${example_runtime_copy_rule}")

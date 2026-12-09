@@ -2,6 +2,13 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 精简 Visual Studio 构建目标与 Viewer 部署
+
+- 首次打开启用 Viewer 的解决方案时，默认启动项为 `example`。构建目标按 Engine、Viewer、Third Party、Tests 和 Build Tools 分组。顶层通过 `BUILD_TESTING` 注册回归。方案包含 `RUN_TESTS`，去掉了四个 CTest 仪表盘项目。
+- Assimp 和可选的 Vulkan 运行库由 `example` 内的一条复制规则部署到实际输出目录。默认构建和单独构建 Viewer 都能在无需重新链接时补齐缺失的 DLL，解决方案中少了独立的复制项目。
+- 核对默认配置、关闭测试的 Viewer 配置和纯 Engine 配置生成的解决方案。Release 构建与 OpenGL CTest（1/1）通过。默认构建和单独构建 `example` 均通过 Assimp DLL 补齐验证，后者覆盖了含空格的自定义输出目录。
+- 启用 Vulkan 的 Release 配置通过 CTest（3/3），覆盖双后端像素对照与 Vulkan Viewer 冒烟。单独构建 `example` 补回全部三个运行时 DLL，Viewer 无需重新链接。
+
 ## 新增独立于 Scene 的渲染提交入口
 
 - 自行管理世界的宿主可直接提交 `RenderFrameInput`，提供网格、材质、世界矩阵、局部 Bounds、灯光和可选 HDR 环境。Viewer 的 Scene 入口适配为同一输入，共用队列、渲染 Pass 和帧输出。

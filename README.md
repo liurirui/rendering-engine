@@ -11,6 +11,10 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
+使用 Visual Studio 生成器时，首次打开 `build/RenderEngine.sln`，默认启动项是 `Viewer` 文件夹中的 `example`。如果 Visual Studio 已保存过启动项，可右键 `example` 选择“设为启动项目”。引擎、第三方库、回归测试和构建工具分别位于各自的解决方案文件夹。只需构建 Viewer 时，可加 `-DBUILD_TESTING=OFF` 关闭测试目标。
+
+默认启用回归测试，可运行 `ctest --test-dir build -C Release --output-on-failure`。构建 `example` 时，所需的运行时 DLL 会自动复制到可执行文件所在目录。
+
 运行程序：
 
 ```powershell

@@ -1,6 +1,7 @@
 find_package(glfw REQUIRED)
 add_executable(material_pipeline_tests material_pipeline_tests.cpp
     ../src/Example/ViewerScene.cpp ../src/Example/FlyCameraController.cpp)
+set_property(TARGET material_pipeline_tests PROPERTY FOLDER "Tests")
 target_include_directories(material_pipeline_tests PRIVATE ${glfw_INCLUDE_DIRS})
 target_link_libraries(material_pipeline_tests PRIVATE engine_opengl ${glfw_LIBRARIES})
 if(MSVC)
@@ -16,6 +17,7 @@ set_tests_properties(material_pipeline PROPERTIES WORKING_DIRECTORY "${CMAKE_SOU
 
 if(BUILD_VULKAN)
     add_executable(backend_render_parity backend_render_parity.cpp)
+    set_property(TARGET backend_render_parity PROPERTY FOLDER "Tests")
     target_include_directories(backend_render_parity PRIVATE ${glfw_INCLUDE_DIRS})
     target_link_libraries(backend_render_parity PRIVATE engine_opengl engine_vulkan ${glfw_LIBRARIES})
     if(MSVC)
