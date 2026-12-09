@@ -914,32 +914,44 @@ void main() {
         options.effect = PostProcessEffect::None;
 
         {
-            std::unique_ptr<SceneNode> firstParent(new SceneNode("first parent"));
-            std::unique_ptr<SceneNode> nextParent(new SceneNode("next parent"));
+            auto firstParent = std::make_unique<SceneNode>("first parent");
+            auto nextParent = std::make_unique<SceneNode>("next parent");
             auto model = Scene::instantiateModel(*red);
             auto* first = firstParent.get();
             auto* next = nextParent.get();
             auto* subtree = model.get();
-            require(model && scene.attach(first), "mounting first parent failed");
-            firstParent.release();
-            require(scene.attach(next), "mounting next parent failed");
-            nextParent.release();
-            require(scene.attach(subtree, first), "could not attach a subtree to a mounted parent");
-            model.release();
+            require(model && scene.attach(std::move(firstParent)) && !firstParent, "mounting first parent failed");
+            require(scene.attach(std::move(nextParent)) && !nextParent, "mounting next parent failed");
+            Scene otherScene("foreign scene");
+            auto foreignOwner = std::make_unique<SceneNode>("foreign parent");
+            auto* foreignParent = foreignOwner.get();
+            require(otherScene.attach(std::move(foreignOwner)), "mounting foreign parent failed");
+            const auto subtreeId = subtree->getId();
+            auto* pickedNode = subtree->getChildren().front().get();
+            const auto pickedId = pickedNode->getId();
+            require(!scene.attach(std::move(model), foreignParent) && model.get() == subtree &&
+                !subtree->getParent() && !scene.findNode(pickedId), "rejected attach changed ownership or lookup");
+            require(scene.attach(std::move(model), first) && !model && !scene.attach(std::move(model)),
+                "attach must transfer ownership exactly once");
             require(scene.getMeshNodes().size() == 2, "mounted subtree lost renderables");
-            require(scene.pickObject(camera, 32, 32, 64, 64) == subtree->getChildren().front(),
+            require(scene.findNode(pickedId) == pickedNode && scene.pickObject(camera, 32, 32, 64, 64) == pickedNode,
                 "mounted subtree could not be picked");
             require(!scene.reparent(first, subtree), "cyclic reparent was accepted");
             next->getTransform().localPosition.x = 3.0f;
             require(scene.reparent(subtree, next) && first->getChildren().empty() && subtree->getParent() == next,
                 "reparent did not update both sides");
+            require(scene.findNode(pickedId) == pickedNode, "reparent changed the child identity");
             require(!scene.pickObject(camera, 32, 32, 64, 64), "picking used the previous parent's transform");
-            {
-                Scene otherScene("foreign scene");
-                require(!otherScene.attach(subtree) && !otherScene.reparent(subtree), "foreign scene took a mounted node");
-                require(!otherScene.attach(next->getParent()), "foreign scene took another scene's root");
-            }
-            require(scene.detach(subtree).get() == subtree, "detach did not transfer ownership");
+            require(!otherScene.reparent(subtree) && !otherScene.detach(subtree), "foreign scene took a mounted node");
+            require(!scene.detach(next->getParent()), "scene released its root");
+            auto detached = scene.detach(subtree);
+            require(detached.get() == subtree && !subtree->getParent() &&
+                !scene.findNode(subtreeId) && !scene.findNode(pickedId), "detach did not transfer ownership");
+            require(otherScene.attach(std::move(detached), foreignParent) && !detached &&
+                otherScene.findNode(pickedId) == pickedNode, "reattach did not preserve the detached subtree");
+            otherScene.detach(subtree).reset();
+            require(!otherScene.findNode(pickedId) && !otherScene.findNode(subtreeId),
+                "destroyed subtree resolved from its previous ID");
             require(scene.getMeshNodes().empty(), "deleted subtree left stale renderables");
             renderer.render(scene, camera, options);
             require(renderer.getRenderStats().submittedItems == 0, "deleted subtree remained in the render queue");
@@ -955,15 +967,12 @@ void main() {
             auto* shownParent = shown.get();
             auto* hiddenParent = hidden.get();
             auto* modelRoot = model.get();
-            require(model && visibilityScene.attach(shownParent), "could not attach visible branch");
-            shown.release();
-            require(visibilityScene.attach(hiddenParent), "could not attach hidden branch");
-            hidden.release();
-            require(visibilityScene.attach(modelRoot, shownParent), "could not attach visibility fixture");
-            model.release();
+            require(model && visibilityScene.attach(std::move(shown)), "could not attach visible branch");
+            require(visibilityScene.attach(std::move(hidden)), "could not attach hidden branch");
+            require(visibilityScene.attach(std::move(model), shownParent), "could not attach visibility fixture");
             hiddenParent->setVisible(false);
-            auto* center = modelRoot->getChildren().front();
-            auto* independentlyHidden = modelRoot->getChildren().back();
+            auto* center = modelRoot->getChildren().front().get();
+            auto* independentlyHidden = modelRoot->getChildren().back().get();
             require(center != independentlyHidden, "visibility fixture must have two children");
             independentlyHidden->setVisible(false);
             RenderFrameOptions visibilityOptions;
@@ -1031,7 +1040,7 @@ void main() {
         options.effect = PostProcessEffect::None;
         scene.createModel("tests/fixtures/red.gltf", assets);
         auto* occluder = scene.getMeshNodes().front();
-        auto* importedRoot = scene.getRootChildren().front();
+        auto* importedRoot = scene.getRootChildren().front().get();
         importedRoot->getTransform().localPosition.x = .05f;
         const auto noDebugOccluded = centerPixel(renderer.render(scene, camera, options));
         require(scene.pickObject(camera, 32, 32, 64, 64) == occluder, "pick did not use the renderer's world transform");
@@ -1051,7 +1060,6 @@ void main() {
 
         Mesh* floor = createViewerFloor(scene, assets);
         require(floor && floor->resolvedMaterial().hasDiffuseMap(), "Viewer floor failed to load");
-        require(!scene.attach(scene.getMeshNodes().back()), "already mounted node registered twice");
         auto* sun = static_cast<DirectionLight*>(
             scene.AddLight(LightType::Direction, glm::vec3(-.5f,-.8f,-.5f), glm::vec3(1), 2));
         renderer.render(scene, camera, options);

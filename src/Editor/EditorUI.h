@@ -2,6 +2,9 @@
 
 #include <Engine/Renderer/RenderFrameOptions.h>
 
+#include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <glm/glm.hpp>
 
 struct GLFWwindow;
@@ -17,6 +20,7 @@ class Mesh;
 
 struct MaterialTextureAction {
     const char* label = nullptr;
+    // Borrowed for the duration of EditorUI::draw().
     Mesh* mesh = nullptr;
 };
 
@@ -24,6 +28,11 @@ struct MaterialTextureAction {
 // 资源和渲染对象仍由 AssetManager、Scene 和 Renderer 管理。
 class EditorUI {
 public:
+    EditorUI() = default;
+    ~EditorUI();
+    EditorUI(const EditorUI&) = delete;
+    EditorUI& operator=(const EditorUI&) = delete;
+
     bool initialize(GLFWwindow* window, const char* glslVersion);
     void beginFrame();
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
@@ -41,9 +50,10 @@ private:
         Scale
     };
 
-    void drawHierarchyNode(SceneNode* object);
-    bool drawTransformGizmo(const CameraView& view, const glm::vec2& viewportSize);
-    void applyGizmoDelta(const CameraView& view, const glm::vec2& viewportSize,
+    void drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh);
+    bool drawTransformGizmo(SceneNode& object, const Mesh* mesh, const CameraView& view,
+        const glm::vec2& viewportSize);
+    void applyGizmoDelta(SceneNode& object, const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);
 
     bool initialized_ = false;
@@ -51,8 +61,9 @@ private:
     bool showAuxiliaryWindow_ = false;
     bool openModelDialog_ = false;
     bool openTextureDialog_ = false;
-    SceneNode* selectedObject_ = nullptr;
-    Mesh* selectedMesh_ = nullptr;
+    std::uint64_t selectionSceneId_ = 0;
+    std::uint64_t selectedNodeId_ = 0;
+    std::optional<std::size_t> selectedMeshIndex_;
     GizmoOperation gizmoOperation_ = GizmoOperation::Select;
     int activeGizmoAxis_ = -1;
     glm::vec2 gizmoDragStartMouse_ = glm::vec2(0.0f);

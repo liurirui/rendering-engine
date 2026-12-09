@@ -23,6 +23,7 @@
 #include <iostream>
 #include<algorithm>
 #include <cmath>
+#include <memory>
 
 #include<Engine/Base/Constants.h>
 
@@ -46,6 +47,7 @@ void mouse_callback(GLFWwindow* window, double xpos, double ypos);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 void processInput(GLFWwindow *window);
 void setCameraLookEnabled(GLFWwindow* window, bool enabled);
+static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions);
 
 // settings
 const unsigned int SRC_WIDTH = 800;
@@ -74,8 +76,16 @@ glm::vec3 lightPos(1.2f, 1.0f, 2.0f);
 bool debugGPU = true;
 
 struct WindowRenderState {
-    // GLFW callback 通过 user pointer 找到 Renderer，再统一转发窗口 resize。
-    Renderer* renderer = nullptr;
+    WindowRenderState(GLFWwindow* window, Renderer& renderer) : window(window), renderer(renderer) {
+        glfwSetWindowUserPointer(window, this);
+    }
+
+    ~WindowRenderState() { glfwSetWindowUserPointer(window, nullptr); }
+    WindowRenderState(const WindowRenderState&) = delete;
+    WindowRenderState& operator=(const WindowRenderState&) = delete;
+
+    GLFWwindow* window;
+    Renderer& renderer;
 };
 
 static bool directoryExists(const std::string& path)
@@ -173,23 +183,27 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             }
         }
     }
-    if (backend != "opengl") {
-        int result = 1;
-        if (backend == "vulkan") {
-#ifdef RENDER_ENGINE_VULKAN
-            result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions);
-#else
-            Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
-#endif
-        }
-        else {
-            Logger::Error("Unknown rendering backend. backend=" + backend);
-        }
-        glfwTerminate();
-        Logger::Shutdown();
-        return result;
+    int result = 1;
+    if (backend == "opengl") {
+        result = runOpenGLViewer(rootPath, frameOptions);
     }
+    else if (backend == "vulkan") {
+#ifdef RENDER_ENGINE_VULKAN
+        result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions);
+#else
+        Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
+#endif
+    }
+    else {
+        Logger::Error("Unknown rendering backend. backend=" + backend);
+    }
+    glfwTerminate();
+    Logger::Info("RenderEngine shutdown.");
+    Logger::Shutdown();
+    return result;
+}
 
+static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions) {
     // 选择当前平台的 OpenGL Context 和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
     // GL ES 2.0 + GLSL 100
@@ -219,10 +233,11 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 #endif
 
     // Create window with graphics context
-    GLFWwindow* window = glfwCreateWindow(SRC_WIDTH, SRC_HEIGHT, "Render Engine", nullptr, nullptr);
-    if (window == nullptr) {
+    std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> windowOwner(
+        glfwCreateWindow(SRC_WIDTH, SRC_HEIGHT, "Render Engine", nullptr, nullptr), glfwDestroyWindow);
+    GLFWwindow* window = windowOwner.get();
+    if (!window) {
         Logger::Error("Failed to create GLFW window.");
-        Logger::Shutdown();
         return 1;
     }
     glfwMakeContextCurrent(window);
@@ -237,7 +252,6 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
     {
         Logger::Error("Failed to initialize GLAD");
-        Logger::Shutdown();
         return -1;
     }
 
@@ -251,47 +265,39 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         Logger::Warn("OpenGL debug callback is not available on this driver/context.");
     }
 
-    /* EditorUI owns Dear ImGui context and backend initialization. */
+    OpenGLRenderContext openGLRenderContext;
     EditorUI editorUI;
     if (!editorUI.initialize(window, glsl_version)) {
         Logger::Error("Failed to initialize EditorUI.");
-        glfwDestroyWindow(window);
-        Logger::Shutdown();
-        glfwTerminate();
         return 1;
     }
 
-    //Decide which effect to use
-    
     // 清屏颜色属于窗口/应用状态，不属于 EditorUI。
     frameOptions.clearColor = glm::vec4(0.45f, 0.55f, 0.60f, 1.00f);
 
 
-    OpenGLRenderContext* openGLRenderContext = new OpenGLRenderContext();
-    auto screenQuad = createFullscreenQuad(*openGLRenderContext);
-    openGLRenderContext->windowsWidth = SRC_WIDTH;
-    openGLRenderContext->windowsHeight = SRC_HEIGHT;
-    AssetManager* assetManager = new AssetManager(*openGLRenderContext, rootPath);
+    auto screenQuad = createFullscreenQuad(openGLRenderContext);
+    openGLRenderContext.windowsWidth = SRC_WIDTH;
+    openGLRenderContext.windowsHeight = SRC_HEIGHT;
+    AssetManager assetManager(openGLRenderContext, rootPath);
     std::shared_ptr<Shader> screenShader;
-    Renderer* renderer = new Renderer(*openGLRenderContext, *assetManager);
-    WindowRenderState windowRenderState;
-    windowRenderState.renderer = renderer;
-    glfwSetWindowUserPointer(window, &windowRenderState);
+    Renderer renderer(openGLRenderContext, assetManager);
+    WindowRenderState windowRenderState(window, renderer);
     int initialFramebufferWidth = 0;
     int initialFramebufferHeight = 0;
     glfwGetFramebufferSize(window, &initialFramebufferWidth, &initialFramebufferHeight);
-    renderer->resize(initialFramebufferWidth, initialFramebufferHeight);
+    renderer.resize(initialFramebufferWidth, initialFramebufferHeight);
 
     std::string texturepath = rootPath + "/resources/textures/background.jpg";
-    
-    Scene* scene = new Scene("scene");
+
+    Scene scene("scene");
     MaterialTextureAction textureAction;
     textureAction.label = "Change Floor Texture";
-    scene->setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
-    textureAction.mesh = createViewerFloor(*scene, *assetManager);
-    scene->AddLight(LightType::Direction, glm::vec3(-0.5f, -0.8f, -0.5f), glm::vec3(1.0f), 2.0f);
-    auto addPointLight = [scene](const glm::vec3& position, const glm::vec3& color, float intensity, float range) {
-        PointLight* light = static_cast<PointLight*>(scene->AddLight(LightType::Point, position, color, intensity));
+    scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
+    textureAction.mesh = createViewerFloor(scene, assetManager);
+    scene.AddLight(LightType::Direction, glm::vec3(-0.5f, -0.8f, -0.5f), glm::vec3(1.0f), 2.0f);
+    auto addPointLight = [&scene](const glm::vec3& position, const glm::vec3& color, float intensity, float range) {
+        PointLight* light = static_cast<PointLight*>(scene.AddLight(LightType::Point, position, color, intensity));
         light->setRange(range);
     };
     // Low lighting intensity with bounded influence; visible light cubes stay HDR-emissive for bloom.
@@ -338,25 +344,25 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         // input
         // -----
         processInput(window);
-        const auto frame = renderer->renderFrame(*scene, camera, frameOptions);
+        const auto frame = renderer.renderFrame(scene, camera, frameOptions);
         glViewport(0, 0, display_w, display_h);
 
         glDisable(GL_DEPTH_TEST); // disable depth test so screen-space quad isn't discarded due to depth test.
         glDepthMask(GL_FALSE);
         glDisable(GL_CULL_FACE);
         if (!screenShader) {
-            screenShader = assetManager->getShaderLibrary().getPassStrict(
+            screenShader = assetManager.getShaderLibrary().getPassStrict(
                 ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
         }
         const bool displayedFrame = frame.displayColor && screenShader && screenQuad && display_w > 0 && display_h > 0;
         if (displayedFrame) {
             screenShader->use();
             screenShader->setInt("screenTexture", 0);
-            openGLRenderContext->bindTexture2D(0, frame.displayColor);
-            openGLRenderContext->draw(*screenQuad, 0, 6);
+            openGLRenderContext.bindTexture2D(0, frame.displayColor);
+            openGLRenderContext.draw(*screenQuad, 0, 6);
         }
         editorUI.beginFrame();
-        editorUI.draw(*renderer, *scene, *assetManager, displayedFrame ? &frame.view : nullptr, isCameraLooking,
+        editorUI.draw(renderer, scene, assetManager, displayedFrame ? &frame.view : nullptr, isCameraLooking,
             frameOptions, frame.color ? frame.sceneSamples : 0, textureAction);
         editorUI.render();
 
@@ -365,25 +371,6 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_END;
 #endif
-    glfwSetWindowUserPointer(window, nullptr);
-    windowRenderState.renderer = nullptr;
-    delete scene;
-    delete renderer;
-    screenShader.reset();
-    delete assetManager;
-    screenQuad.reset();
-
-
-    // Cleanup
-    editorUI.shutdown();
-
-    // Release all OpenGL-backed resources before destroying the GLFW context.
-    delete openGLRenderContext;
-    glfwDestroyWindow(window);
-    Logger::Info("RenderEngine shutdown.");
-    Logger::Shutdown();
-    glfwTerminate();
-
     return 0;
 }
 
@@ -431,8 +418,8 @@ void framebuffer_size_callback(GLFWwindow* window, int width, int height)
     // height will be significantly larger than specified on retina displays.
     glViewport(0, 0, width, height);
     WindowRenderState* state = static_cast<WindowRenderState*>(glfwGetWindowUserPointer(window));
-    if (state && state->renderer) {
-        state->renderer->resize(width, height);
+    if (state) {
+        state->renderer.resize(width, height);
     }
 }
 

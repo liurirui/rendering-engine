@@ -75,14 +75,14 @@ bool intersectMouseRayPlane(const CameraView& view, const glm::vec2& mousePositi
 
 void appendObjectBounds(const SceneNode* object, Bounds& result) {
     if (!object || !object->isVisibleSelf()) return;
-    for (const Mesh* mesh : object->getMeshes()) {
+    for (const auto& mesh : object->getMeshes()) {
         if (!mesh || !mesh->localBounds.isValid()) continue;
         const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix);
         result.encapsulate(worldBounds.min);
         result.encapsulate(worldBounds.max);
     }
-    for (const SceneNode* child : object->getChildren()) {
-        appendObjectBounds(child, result);
+    for (const auto& child : object->getChildren()) {
+        appendObjectBounds(child.get(), result);
     }
 }
 
@@ -122,7 +122,12 @@ void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
 
 } // namespace
 
+EditorUI::~EditorUI() {
+    shutdown();
+}
+
 bool EditorUI::initialize(GLFWwindow* window, const char* glslVersion) {
+    if (initialized_) return true;
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -130,7 +135,12 @@ bool EditorUI::initialize(GLFWwindow* window, const char* glslVersion) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
     ImGui::StyleColorsDark();
 
-    if (!ImGui_ImplGlfw_InitForOpenGL(window, true) || !ImGui_ImplOpenGL3_Init(glslVersion)) {
+    if (!ImGui_ImplGlfw_InitForOpenGL(window, true)) {
+        ImGui::DestroyContext();
+        return false;
+    }
+    if (!ImGui_ImplOpenGL3_Init(glslVersion)) {
+        ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
         return false;
     }
@@ -145,52 +155,49 @@ void EditorUI::beginFrame() {
     ImGui::NewFrame();
 }
 
-void EditorUI::drawHierarchyNode(SceneNode* object) {
-    if (!object) {
-        return;
-    }
-
-    const bool hasChildren = !object->getChildren().empty() || !object->getMeshes().empty();
+void EditorUI::drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh) {
+    const auto& meshes = object.getMeshes();
+    const auto& children = object.getChildren();
+    const bool hasChildren = !children.empty() || !meshes.empty();
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
     if (!hasChildren) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    if (selectedObject_ == object && !selectedMesh_) flags |= ImGuiTreeNodeFlags_Selected;
+    if (selectedObject == &object && !selectedMesh) flags |= ImGuiTreeNodeFlags_Selected;
 
-    const std::string name = object->GetName().empty() ? "SceneNode" : object->GetName();
-    ImGui::PushID(object);
+    const std::string name = object.GetName().empty() ? "SceneNode" : object.GetName();
+    ImGui::PushID(&object);
     const bool isOpen = ImGui::TreeNodeEx(name.c_str(), flags);
     if (ImGui::IsItemClicked()) {
         // 节点选择与网格选择是两种层级：选节点不会暗中替换为第一个 Mesh。
-        selectedObject_ = object;
-        selectedMesh_ = nullptr;
+        selectedObject = &object;
+        selectedMesh = nullptr;
     }
 
     if (isOpen && hasChildren) {
-        for (size_t index = 0; index < object->getMeshes().size(); ++index) {
-            Mesh* mesh = object->getMeshes()[index];
-            if (!mesh) continue;
+        for (size_t index = 0; index < meshes.size(); ++index) {
+            Mesh* mesh = meshes[index].get();
             const std::string meshName = mesh->name.empty() ? "Mesh " + std::to_string(index) : mesh->name;
             ImGui::PushID(mesh);
-            if (ImGui::Selectable(meshName.c_str(), selectedObject_ == object && selectedMesh_ == mesh)) {
-                selectedObject_ = object;
-                selectedMesh_ = mesh;
+            if (ImGui::Selectable(meshName.c_str(), selectedObject == &object && selectedMesh == mesh)) {
+                selectedObject = &object;
+                selectedMesh = mesh;
             }
             ImGui::PopID();
         }
-        for (SceneNode* child : object->getChildren()) {
-            drawHierarchyNode(child);
+        for (const auto& child : children) {
+            drawHierarchyNode(*child, selectedObject, selectedMesh);
         }
         ImGui::TreePop();
     }
     ImGui::PopID();
 }
 
-void EditorUI::applyGizmoDelta(const CameraView& view, const glm::vec2& viewportSize,
+void EditorUI::applyGizmoDelta(SceneNode& object, const CameraView& view, const glm::vec2& viewportSize,
     const glm::vec2& mousePosition) {
-    if (!selectedObject_ || activeGizmoAxis_ < 0 || activeGizmoAxis_ > 3) {
+    if (activeGizmoAxis_ < 0 || activeGizmoAxis_ > 3) {
         return;
     }
 
-    Transform& transform = selectedObject_->getTransform();
+    Transform& transform = object.getTransform();
 
     const glm::vec2 pixelDelta = mousePosition - gizmoDragStartMouse_;
     const float axisPixels = glm::dot(pixelDelta, gizmoDragAxisScreen_);
@@ -202,8 +209,8 @@ void EditorUI::applyGizmoDelta(const CameraView& view, const glm::vec2& viewport
     if (gizmoOperation_ == GizmoOperation::Translate) {
         const glm::vec3 worldDelta = gizmoAxisWorld_ * (axisPixels * gizmoWorldPerPixel_);
         glm::vec3 localDelta = worldDelta;
-        if (selectedObject_->getParent()) {
-            const glm::mat4 parentInverse = glm::inverse(selectedObject_->getParent()->getTransform().worldMatrix);
+        if (const auto* parent = object.getParent()) {
+            const glm::mat4 parentInverse = glm::inverse(parent->getTransform().worldMatrix);
             localDelta = glm::vec3(parentInverse * glm::vec4(worldDelta, 0.0f));
         }
         transform.localPosition = gizmoDragStartPosition_ + localDelta;
@@ -233,9 +240,9 @@ void EditorUI::applyGizmoDelta(const CameraView& view, const glm::vec2& viewport
     }
 }
 
-bool EditorUI::drawTransformGizmo(const CameraView& view, const glm::vec2& viewportSize) {
-    if (!selectedObject_) return false;
-    Transform& transform = selectedObject_->getTransform();
+bool EditorUI::drawTransformGizmo(SceneNode& object, const Mesh* mesh, const CameraView& view,
+    const glm::vec2& viewportSize) {
+    Transform& transform = object.getTransform();
 
     const glm::mat4 viewProjection = view.viewProjection();
     gizmoPivot_ = glm::vec3(transform.worldMatrix[3]);
@@ -243,7 +250,7 @@ bool EditorUI::drawTransformGizmo(const CameraView& view, const glm::vec2& viewp
     const float axisLength = cameraDistance * 0.16f;
 
     ImDrawList* drawList = ImGui::GetForegroundDrawList();
-    drawSelectionOutline(drawList, viewProjection, viewportSize, selectedObject_, selectedMesh_);
+    drawSelectionOutline(drawList, viewProjection, viewportSize, &object, mesh);
     if (gizmoOperation_ == GizmoOperation::Select) return false;
 
     ImVec2 pivotScreen;
@@ -370,7 +377,7 @@ bool EditorUI::drawTransformGizmo(const CameraView& view, const glm::vec2& viewp
 
     if (activeGizmoAxis_ >= 0) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            applyGizmoDelta(view, viewportSize, glm::vec2(mouse.x, mouse.y));
+            applyGizmoDelta(object, view, viewportSize, glm::vec2(mouse.x, mouse.y));
         }
         else {
             activeGizmoAxis_ = -1;
@@ -386,6 +393,13 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     const MaterialTextureAction& textureAction) {
     if (!initialized_) return;
 
+    const auto sceneId = scene.getInstanceId();
+    SceneNode* selectedObject = sceneId == selectionSceneId_ ? scene.findNode(selectedNodeId_) : nullptr;
+    Mesh* selectedMesh = nullptr;
+    if (selectedObject && selectedMeshIndex_ && *selectedMeshIndex_ < selectedObject->getMeshes().size()) {
+        selectedMesh = selectedObject->getMeshes()[*selectedMeshIndex_].get();
+    }
+
     // 当鼠标没有被 ImGui 控件占用时，点击场景背景即可进行 Bounds 拾取。
     ImGuiIO& io = ImGui::GetIO();
     // 右键相机观察模式独占 WASDQE；此时不能触发 Gizmo 的 Q/W/E/R 模式切换。
@@ -398,13 +412,14 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
 
     const glm::vec2 viewportSize(io.DisplaySize.x, io.DisplaySize.y);
     if (displayedView && viewportSize.x > 0.0f && viewportSize.y > 0.0f) {
-        const bool selectedNodeVisible = scene.isVisibleInHierarchy(selectedObject_);
+        const bool selectedNodeVisible = scene.isVisibleInHierarchy(selectedObject);
         if (!selectedNodeVisible) activeGizmoAxis_ = -1;
-        const bool gizmoCapturedMouse = selectedNodeVisible && drawTransformGizmo(*displayedView, viewportSize);
+        const bool gizmoCapturedMouse = selectedNodeVisible &&
+            drawTransformGizmo(*selectedObject, selectedMesh, *displayedView, viewportSize);
         const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoCapturedMouse &&
             mouse.x >= 0.0f && mouse.x < viewportSize.x && mouse.y >= 0.0f && mouse.y < viewportSize.y) {
-            selectedObject_ = scene.pickObject(*displayedView, mouse, viewportSize, &selectedMesh_);
+            selectedObject = scene.pickObject(*displayedView, mouse, viewportSize, &selectedMesh);
         }
     }
     else {
@@ -522,23 +537,23 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
 
         if (ImGui::CollapsingHeader("Scene Hierarchy", ImGuiTreeNodeFlags_DefaultOpen)) {
-            for (SceneNode* object : scene.getRootChildren()) {
-                drawHierarchyNode(object);
+            for (const auto& object : scene.getRootChildren()) {
+                drawHierarchyNode(*object, selectedObject, selectedMesh);
             }
         }
 
-        if (selectedObject_) {
+        if (selectedObject) {
             ImGui::Separator();
-            ImGui::Text("Selected Node: %s", selectedObject_->GetName().c_str());
-            bool visible = selectedObject_->isVisibleSelf();
-            if (ImGui::Checkbox("Visible", &visible)) selectedObject_->setVisible(visible);
-            ImGui::Text("Selected Mesh: %s", selectedMesh_ ? selectedMesh_->name.c_str() : "None");
-            if (selectedMesh_ && selectedMesh_->materialAsset) {
-                ImGui::Text("Material: %s", selectedMesh_->materialAsset->name.c_str());
+            ImGui::Text("Selected Node: %s", selectedObject->GetName().c_str());
+            bool visible = selectedObject->isVisibleSelf();
+            if (ImGui::Checkbox("Visible", &visible)) selectedObject->setVisible(visible);
+            ImGui::Text("Selected Mesh: %s", selectedMesh ? selectedMesh->name.c_str() : "None");
+            if (selectedMesh && selectedMesh->materialAsset) {
+                ImGui::Text("Material: %s", selectedMesh->materialAsset->name.c_str());
             }
-            if (selectedMesh_ && ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (selectedMesh && ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
                 // 先编辑帧内副本；用户实际改变参数时才创建 MaterialInstance，不能直接写共享 Asset。
-                Material editableMaterial = selectedMesh_->resolvedMaterial();
+                Material editableMaterial = selectedMesh->resolvedMaterial();
                 bool materialChanged = false;
                 materialChanged |= ImGui::ColorEdit3("Base Color", &editableMaterial.diffuseColor.x);
                 materialChanged |= ImGui::ColorEdit3("Emissive Color", &editableMaterial.emissiveColor.x);
@@ -555,12 +570,12 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 materialChanged |= ImGui::SliderFloat("Opacity", &editableMaterial.opacity, 0.0f, 1.0f);
 
                 if (materialChanged) {
-                    selectedMesh_->ensureMaterialInstance().material = editableMaterial;
+                    selectedMesh->ensureMaterialInstance().material = editableMaterial;
                 }
-                if (selectedMesh_->materialInstance) {
+                if (selectedMesh->materialInstance) {
                     ImGui::TextUnformatted("Instance override active");
                     if (ImGui::Button("Reset Material to Asset")) {
-                        selectedMesh_->resetMaterialInstance();
+                        selectedMesh->resetMaterialInstance();
                     }
                 }
                 else {
@@ -568,7 +583,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 }
             }
             if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
-                Transform& transform = selectedObject_->getTransform();
+                Transform& transform = selectedObject->getTransform();
                 ImGui::DragFloat3("Position", &transform.localPosition.x, 0.05f);
                 ImGui::DragFloat3("Rotation", &transform.localRotation.x, 0.5f);
                 ImGui::DragFloat3("Scale", &transform.localScale.x, 0.05f, 0.01f, 100.0f);
@@ -589,6 +604,21 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     }
     ImGui::End();
 
+    const auto nodeId = selectedObject ? selectedObject->getId() : 0;
+    if (sceneId != selectionSceneId_ || nodeId != selectedNodeId_) activeGizmoAxis_ = -1;
+    selectionSceneId_ = sceneId;
+    selectedNodeId_ = nodeId;
+    selectedMeshIndex_.reset();
+    if (selectedObject && selectedMesh) {
+        const auto& meshes = selectedObject->getMeshes();
+        for (std::size_t index = 0; index < meshes.size(); ++index) {
+            if (meshes[index].get() == selectedMesh) {
+                selectedMeshIndex_ = index;
+                break;
+            }
+        }
+    }
+
     if (showAuxiliaryWindow_) {
         ImGui::Begin("Auxiliary Window", &showAuxiliaryWindow_);
         ImGui::Text("Editor tool window.");
@@ -608,6 +638,10 @@ void EditorUI::shutdown() {
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
     initialized_ = false;
+    selectionSceneId_ = 0;
+    selectedNodeId_ = 0;
+    selectedMeshIndex_.reset();
+    activeGizmoAxis_ = -1;
 }
 
 } // namespace realtimerenderingengine

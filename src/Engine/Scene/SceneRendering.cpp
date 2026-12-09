@@ -14,13 +14,13 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
     input.historyKey = scene.getInstanceId();
     input.environmentHdrPath = scene.getEnvironmentHdrPath();
     input.directionalLight = scene.GetMainDirectionalLight();
-    for (const Light* light : scene.GetAllLights()) {
-        if (const auto* point = dynamic_cast<const PointLight*>(light)) {
+    for (const auto& light : scene.GetAllLights()) {
+        if (const auto* point = dynamic_cast<const PointLight*>(light.get())) {
             input.pointLights.push_back(point);
         }
     }
     for (const SceneNode* node : scene.getVisibleMeshNodes()) {
-        for (const Mesh* mesh : node->getMeshes()) {
+        for (const auto& mesh : node->getMeshes()) {
             if (!mesh || !mesh->resource) continue;
             RenderInstance instance;
             instance.meshResource = mesh->resource;

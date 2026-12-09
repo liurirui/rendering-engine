@@ -17,7 +17,6 @@ struct ModelNodeAsset;
 class Scene {
 public:
 	explicit Scene(const std::string& sceneName);
-	~Scene();
 	Scene(const Scene&) = delete;
 	Scene& operator=(const Scene&) = delete;
 
@@ -32,26 +31,29 @@ public:
 		int viewportWidth, int viewportHeight, Mesh** pickedMesh = nullptr);
 	SceneNode* pickObject(const CameraView& view, const glm::vec2& point,
 		const glm::vec2& viewportSize, Mesh** pickedMesh = nullptr);
-	// Ownership transfers on success. Pass nullptr for the scene root.
-	bool attach(SceneNode* node, SceneNode* parent = nullptr);
+	// Ownership transfers on success. On rejection, the passed unique_ptr is left unchanged.
+	// Pass nullptr as the parent to attach to the scene root.
+	bool attach(std::unique_ptr<SceneNode>&& node, SceneNode* parent = nullptr);
 	// Keep the local transform when moving a node to a new parent.
 	bool reparent(SceneNode* node, SceneNode* parent = nullptr);
 	std::unique_ptr<SceneNode> detach(SceneNode* node);
+	// Resolve an ID in the current scene tree. The returned pointer is borrowed.
+	SceneNode* findNode(SceneNode::Id id) const;
 	Light* AddLight(LightType type, const glm::vec3& param,
 		const glm::vec3& color, float intensity);
 
-	const std::vector<Light*>& GetAllLights() const { return lights; }
-	const std::vector<SceneNode*>& getRootChildren() const { return root_->getChildren(); }
+	const std::vector<std::unique_ptr<Light>>& GetAllLights() const { return lights; }
+	const std::vector<std::unique_ptr<SceneNode>>& getRootChildren() const { return root_->getChildren(); }
 	std::vector<SceneNode*> getMeshNodes() const;
 	std::vector<SceneNode*> getVisibleMeshNodes() const;
 	bool isVisibleInHierarchy(const SceneNode* node) const;
 	DirectionLight* GetMainDirectionalLight() const;
 
 private:
-	SceneNode* root_;
+	std::unique_ptr<SceneNode> root_;
 	const std::uint64_t instanceId_;
 	bool owns(const SceneNode* node) const;
-	std::vector<Light*> lights;
+	std::vector<std::unique_ptr<Light>> lights;
 	DirectionLight* mainDirectionalLight = nullptr;
 	// 保持已实例化模型的共享资产生命周期。
 	std::vector<std::shared_ptr<ModelAsset>> modelAssets;

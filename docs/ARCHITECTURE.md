@@ -133,7 +133,9 @@ Scene::createModel(path, assets)
 
 Viewer 创建的默认地板经同一个 `Scene::attach` 入树。Example 用 `MeshAsset` 描述几何，经 AssetManager 创建 `MeshResource` 并加载 sRGB 木纹。换图时 Editor 将成功加载的贴图应用到地板的 `MaterialInstance`。
 
-`Scene::attach` 接收脱离场景的子树。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点的局部矩阵。`Scene::detach` 把子树所有权交回调用方。节点只保存自身的可见开关。生成绘制、阴影候选和拾取时统一遍历可见网格，隐藏父节点会跳过整棵子树。恢复父节点时仍遵守子节点自己的开关。Editor 的场景树始终列出隐藏节点。
+Scene 用 `unique_ptr` 持有根节点和灯光。每个 `SceneNode` 独占其子节点和 Mesh 实例，节点是声明为 `final` 的具体类型。用具名的 `std::unique_ptr<SceneNode>` 调用 `scene.attach(std::move(node), parent)` 时，成功才转移所有权，失败后可用同一个指针重试。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点地址、ID 和局部矩阵。`Scene::detach` 将子树的 `unique_ptr` 交回调用方。`getChildren()`、`getRootChildren()`、`getMeshes()` 和 `GetAllLights()` 返回集合的常量引用。遍历时可用 `const auto&` 访问条目，需要传递借用指针时用 `.get()`。调整树或追加元素后应重新取得迭代器。
+
+节点只保存自身的可见开关。生成绘制、阴影候选和拾取时统一遍历可见网格，隐藏父节点会跳过整棵子树。恢复父节点时仍遵守子节点自己的开关。Editor 的场景树始终列出隐藏节点。Editor 跨帧保存场景 ID、节点 ID 和可选的 Mesh 下标。Mesh 集合只允许追加，节点 ID 在换父节点后保持有效。`Scene::findNode` 从当前树解析 ID，切换场景或子树已摘除时，Editor 清除失效选择。
 
 模型导入器使用两个同步回调请求外部文件与压缩内嵌图片。AssetManager 负责解码和上传图片、准备共享几何，并在全部必需网格上传成功后发布模型和新贴图缓存。失败的候选资源随本次导入释放，重试仍可复用此前成功发布的贴图。Scene 实例化已准备的 ModelAsset，节点保留相应资源引用。
 
@@ -264,9 +266,10 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 ### RAII 与智能指针
 
-- RenderTarget 用 `unique_ptr` 管理 attachment 独占生命周期。
-- 模型、材质、贴图缓存用 `shared_ptr` 表达跨系统共享。
-- 裸指针只作为非拥有观察指针，例如 attachment 中的 texture view。
+- RenderTarget 和 RenderGraph 分别用 `unique_ptr` 独占附件和 Pass。
+- 模型、材质、贴图和几何资源使用 `shared_ptr` 表达缓存、实例和帧数据的共享。
+- 父节点、拾取结果、当前帧的灯光以及 RHI 附件中的纹理指针均为借用。跨帧观察场景节点可保存 ID，并向当前 Scene 重新查询。
+- OpenGL Viewer 的 Context、AssetManager、Renderer、Scene 和 Editor 由函数作用域管理，GLFW 窗口由带自定义销毁函数的 `unique_ptr` 管理。OpenGL 资源在窗口上下文仍有效时释放，窗口回调的用户数据在 Renderer 销毁前清除。
 
 ### 依赖注入
 
@@ -282,7 +285,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 ## 10. 当前仍存在的问题
 
-1. SceneNode 的父节点、子节点和 Mesh 接口仍暴露受场景所有权约束的借用指针。编辑器或宿主在摘除销毁节点时需要清除相应引用。
+1. `Scene::findNode` 使用实时遍历，查找耗时随场景节点数量增长。
 2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。

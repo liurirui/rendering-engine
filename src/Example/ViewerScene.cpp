@@ -41,8 +41,7 @@ Mesh* createViewerFloor(Scene& scene, AssetManager& assets) {
     mesh->materialAsset = material;
     Mesh* result = mesh.get();
     node->addMesh(std::move(mesh));
-    if (!scene.attach(node.get())) return nullptr;
-    node.release();
+    if (!scene.attach(std::move(node))) return nullptr;
     return result;
 }
 

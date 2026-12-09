@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
+#include <utility>
 NAMESPACE_START
 
 namespace {
@@ -49,66 +50,66 @@ std::uint64_t nextSceneInstanceId() {
 	static std::atomic<std::uint64_t> next{1};
 	return next.fetch_add(1, std::memory_order_relaxed);
 }
+
+SceneNode* findNodeInSubtree(SceneNode& node, SceneNode::Id id) {
+	if (node.getId() == id) return &node;
+	for (const auto& child : node.getChildren()) {
+		if (auto* found = findNodeInSubtree(*child, id)) return found;
+	}
+	return nullptr;
+}
 }
 
 Scene::Scene(const std::string& sceneName)
-	: root_(new SceneNode(sceneName)), instanceId_(nextSceneInstanceId()) {
+	: root_(std::make_unique<SceneNode>(sceneName)), instanceId_(nextSceneInstanceId()) {
 	root_->sceneRoot_ = true;
-}
-
-// Scene 管理世界对象、灯光和资源引用；具体渲染 pass 由 Renderer 负责。
-Scene::~Scene() {
-	for (auto light : lights) {
-		delete light;
-	}
-	delete root_;
 }
 
 void Scene::collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly) {
 	if (visibleOnly && !node->isVisibleSelf()) return;
 	if (!node->getMeshes().empty()) objects.push_back(node);
-	for (auto* child : node->getChildren()) {
-		collectMeshNodes(child, objects, visibleOnly);
+	for (const auto& child : node->getChildren()) {
+		collectMeshNodes(child.get(), objects, visibleOnly);
 	}
 }
 
 std::vector<SceneNode*> Scene::getMeshNodes() const {
 	std::vector<SceneNode*> objects;
-	collectMeshNodes(root_, objects, false);
+	collectMeshNodes(root_.get(), objects, false);
 	return objects;
 }
 
 std::vector<SceneNode*> Scene::getVisibleMeshNodes() const {
 	std::vector<SceneNode*> objects;
-	collectMeshNodes(root_, objects, true);
+	collectMeshNodes(root_.get(), objects, true);
 	return objects;
 }
 
 bool Scene::isVisibleInHierarchy(const SceneNode* node) const {
 	for (auto* ancestor = node; ancestor; ancestor = ancestor->getParent()) {
 		if (!ancestor->isVisibleSelf()) return false;
-		if (ancestor == root_) return true;
+		if (ancestor == root_.get()) return true;
 	}
 	return false;
 }
 
 bool Scene::owns(const SceneNode* node) const {
 	for (auto* ancestor = node; ancestor; ancestor = ancestor->getParent()) {
-		if (ancestor == root_) return true;
+		if (ancestor == root_.get()) return true;
 	}
 	return false;
 }
 
-bool Scene::attach(SceneNode* node, SceneNode* parent) {
-	if (!parent) parent = root_;
+bool Scene::attach(std::unique_ptr<SceneNode>&& node, SceneNode* parent) {
+	if (!parent) parent = root_.get();
 	if (!node || node->sceneRoot_ || node->getParent() || !owns(parent)) return false;
-	parent->linkChild(node);
+	parent->linkChild(std::move(node));
 	return true;
 }
 
 bool Scene::reparent(SceneNode* node, SceneNode* parent) {
-	if (!parent) parent = root_;
-	if (!node || node == root_ || !owns(node) || !owns(parent)) return false;
+	if (!parent) parent = root_.get();
+	if (!node || node == root_.get() || !owns(node) || !owns(parent)) return false;
 
 	for (auto* ancestor = parent; ancestor; ancestor = ancestor->getParent()) {
 		if (ancestor == node) return false;
@@ -116,17 +117,20 @@ bool Scene::reparent(SceneNode* node, SceneNode* parent) {
 	auto* previousParent = node->getParent();
 	if (previousParent != parent) {
 		// Allocate before unlinking so the original tree survives an allocation failure.
-		parent->children_.push_back(node);
-		previousParent->unlinkChild(node);
+		auto& destination = parent->children_.emplace_back();
+		destination = previousParent->unlinkChild(node);
 		node->parent_ = parent;
 	}
 	return true;
 }
 
 std::unique_ptr<SceneNode> Scene::detach(SceneNode* node) {
-	if (!node || node == root_ || !owns(node)) return {};
-	node->getParent()->unlinkChild(node);
-	return std::unique_ptr<SceneNode>(node);
+	if (!node || node == root_.get() || !owns(node)) return {};
+	return node->getParent()->unlinkChild(node);
+}
+
+SceneNode* Scene::findNode(SceneNode::Id id) const {
+	return id ? findNodeInSubtree(*root_, id) : nullptr;
 }
 
 std::unique_ptr<SceneNode> Scene::instantiateModel(const ModelAsset& asset) {
@@ -135,7 +139,7 @@ std::unique_ptr<SceneNode> Scene::instantiateModel(const ModelAsset& asset) {
 
 std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset) {
     // 实例化只创建场景树和实例状态；MeshAsset 的 GPU resource 通过 shared_ptr 复用。
-    std::unique_ptr<SceneNode> go(new SceneNode(node.name));
+    auto go = std::make_unique<SceneNode>(node.name);
     go->getTransform().SetSourceLocalMatrix(node.localTransform);
 
     for (size_t meshIndex : node.meshIndices) {
@@ -143,7 +147,7 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
             continue;
         }
         const std::shared_ptr<MeshAsset>& meshAsset = asset.meshes[meshIndex];
-        std::unique_ptr<Mesh> mesh(new Mesh());
+        auto mesh = std::make_unique<Mesh>();
         mesh->name = meshAsset->name;
         // 实例只保存轻量 Bounds、材质与共享 GPU resource；正常路径不再复制整份 CPU 几何。
         mesh->localBounds = meshAsset->localBounds;
@@ -161,9 +165,7 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
 
     for (const auto& child : node.children) {
         if (!child) continue;
-        auto childGo = instantiateModelNode(*child, asset);
-        go->linkChild(childGo.get());
-        childGo.release();
+        go->linkChild(instantiateModelNode(*child, asset));
     }
 
     return go;
@@ -178,11 +180,10 @@ void Scene::createModel(const std::string& modelPath, AssetManager& assets) {
 	}
 
 	auto modelGo = instantiateModel(*modelAsset);
-	if (!attach(modelGo.get())) {
+	if (!attach(std::move(modelGo))) {
 		Logger::Error("Scene createModel failed: could not attach model. path=" + modelPath);
 		return;
 	}
-	modelGo.release();
 	modelAssets.emplace_back(modelAsset);
 	Logger::Info("Scene model created. path=" + modelPath);
 }
@@ -193,21 +194,15 @@ DirectionLight* Scene::GetMainDirectionalLight() const {
 }
 
 Light* Scene::AddLight(LightType type, const glm::vec3& param, const glm::vec3& color, float intensity) {
-	Light* newLight = nullptr;
+	std::unique_ptr<Light> newLight;
 
 	switch (type) {
 		case LightType::Direction: {
-			DirectionLight* dirLight = new DirectionLight(param, color, intensity);
-			newLight = dirLight;
-
-			if (!mainDirectionalLight) {
-				mainDirectionalLight = static_cast<DirectionLight*>(newLight);
-			}
+			newLight = std::make_unique<DirectionLight>(param, color, intensity);
 			break;
 		}
 		case LightType::Point: {
-			PointLight* pointLight = new PointLight(param, color, intensity);
-			newLight = pointLight;
+			newLight = std::make_unique<PointLight>(param, color, intensity);
 			break;
 		}
 		case LightType::Spot: {
@@ -215,14 +210,18 @@ Light* Scene::AddLight(LightType type, const glm::vec3& param, const glm::vec3& 
 			break;
 		}
 	}
-	if (newLight) {
-		lights.push_back(newLight);
+	auto* light = newLight.get();
+	if (light) {
+		lights.push_back(std::move(newLight));
+		if (!mainDirectionalLight && type == LightType::Direction) {
+			mainDirectionalLight = static_cast<DirectionLight*>(light);
+		}
 	}
-	return newLight;
+	return light;
 }
 
 void Scene::updateWorldTransforms() {
-	updateWorldTransform(root_);
+	updateWorldTransform(root_.get());
 }
 
 SceneNode* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
@@ -251,7 +250,7 @@ SceneNode* Scene::pickObject(const CameraView& view, const glm::vec2& point,
 
     updateWorldTransforms();
     for (SceneNode* object : getVisibleMeshNodes()) {
-        for (Mesh* mesh : object->getMeshes()) {
+        for (const auto& mesh : object->getMeshes()) {
             if (!mesh || !mesh->localBounds.isValid()) {
                 continue;
             }
@@ -261,7 +260,7 @@ SceneNode* Scene::pickObject(const CameraView& view, const glm::vec2& point,
                 distance < closestDistance) {
                 closestDistance = distance;
                 closestObject = object;
-                closestMesh = mesh;
+                closestMesh = mesh.get();
             }
         }
     }
@@ -277,8 +276,8 @@ void Scene::updateWorldTransform(SceneNode* go) {
 	glm::mat4 parentWorldMatrix = glm::mat4(1.0);
 	if (go->getParent()) parentWorldMatrix = go->getParent()->getTransform().worldMatrix;
 	go->getTransform().worldMatrix = parentWorldMatrix * go->getTransform().getLocalMatrix();
-	for (auto children : go->getChildren()) {
-		updateWorldTransform(children);
+	for (const auto& child : go->getChildren()) {
+		updateWorldTransform(child.get());
 	}
 }
 
