@@ -2,6 +2,11 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 移除闲置的内嵌 Shader
+
+- 移除无引用的 `ShaderCode`，运行时 Shader 继续由 ShaderLibrary 从资源目录加载。
+- Release 构建、OpenGL CTest 和 Git 差异检查通过。
+
 ## 将飞行相机控制移入 Viewer
 
 - Camera 保存姿态和投影，Example 的 FlyCameraController 处理移动、鼠标、缩放及俯仰约束。Viewer 继续管理键鼠输入和 ImGui 的互斥，Editor 沿用实际显示帧的 CameraView。

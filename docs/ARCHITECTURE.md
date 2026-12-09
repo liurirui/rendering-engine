@@ -167,7 +167,7 @@ MeshRenderer
 
 ### Shader Technique、Pass 与 Variant
 
-运行时 Shader 源码已经从 `ShaderCode.cpp` 迁移到 `resources/shaders/`。`ShaderLibrary` 使用三层资源模型：
+运行时 Shader 源码位于 `resources/shaders/`，旧内嵌 Shader 定义已移除。`ShaderLibrary` 使用三层资源模型：
 
 ```text
 ShaderHandle：Technique 名称 + Variant Defines
