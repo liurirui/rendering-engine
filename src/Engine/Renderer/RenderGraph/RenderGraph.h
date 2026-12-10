@@ -40,6 +40,9 @@ public:
         bool initialized = false);
     // The handle describes color attachment zero. The whole target is borrowed from the pool.
     RenderGraphResourceHandle createTransientRenderTarget(const char* name, const RenderGraphTextureDesc& desc);
+    // Each texture has independent contents. All views share a single pool lease for their framebuffer.
+    RenderGraphFramebufferViews createTransientFramebuffer(const char* name,
+        const realtimerenderingengine::RenderTargetDesc& desc);
     realtimerenderingengine::RenderTarget* getRenderTarget(RenderGraphResourceHandle handle);
     const realtimerenderingengine::Texture2D* getTexture(RenderGraphResourceHandle handle) const;
 
@@ -57,6 +60,12 @@ private:
 
     std::vector<std::unique_ptr<RenderGraphPass>> passes_;
     std::vector<RenderGraphResource> resources_;
+    struct TransientFramebuffer {
+        realtimerenderingengine::RenderTargetDesc desc;
+        std::size_t firstResource; // Color slots in order, followed by depth if present.
+        realtimerenderingengine::RenderTarget* target = nullptr;
+    };
+    std::vector<TransientFramebuffer> transientFramebuffers_;
     realtimerenderingengine::RenderTargetPool* transientPool_;
     std::uint64_t frame_;
     Stats stats_;

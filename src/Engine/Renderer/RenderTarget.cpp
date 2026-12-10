@@ -75,6 +75,18 @@ TextureDesc describeRenderTargetColor(const RenderTargetColorDesc& color, int wi
     return desc;
 }
 
+TextureDesc describeRenderTargetDepth(const RenderTargetDepthDesc& depth, int width, int height,
+    std::uint32_t samples) {
+    TextureDesc desc;
+    desc.width = (std::max)(1, width);
+    desc.height = (std::max)(1, height);
+    desc.samples = samples;
+    desc.format = depth.format;
+    desc.usage = depthUsage(samples);
+    desc.sampler = depth.sampler;
+    return desc;
+}
+
 RenderTarget::RenderTarget(RenderContext& renderContext, const RenderTargetDesc& desc)
     : renderContext_(renderContext), desc_(desc) {
     desc_.width = (std::max)(1, desc_.width);
@@ -83,11 +95,6 @@ RenderTarget::RenderTarget(RenderContext& renderContext, const RenderTargetDesc&
 }
 
 bool RenderTarget::createAttachments(int width, int height) {
-    TextureDesc desc;
-    desc.width = width;
-    desc.height = height;
-    desc.samples = desc_.samples;
-
     std::vector<std::unique_ptr<Texture2D>> colors;
     std::unique_ptr<Texture2D> depth;
     FrameBufferInfo candidate;
@@ -110,10 +117,8 @@ bool RenderTarget::createAttachments(int width, int height) {
 
     auto& depthAttachment = candidate.depthStencilAttachment;
     if (desc_.depth.enabled) {
+        auto desc = describeRenderTargetDepth(desc_.depth, width, height, desc_.samples);
         desc.debugName = debugName + ":depth";
-        desc.format = desc_.depth.format;
-        desc.usage = depthUsage(desc.samples);
-        desc.sampler = desc_.depth.sampler;
         depth = renderContext_.createTexture2D(desc);
         if (!depth) return false;
         depthAttachment.texture = depth.get();

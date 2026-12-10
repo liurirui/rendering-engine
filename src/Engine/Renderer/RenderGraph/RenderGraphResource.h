@@ -3,6 +3,7 @@
 #include <Renderer/RenderTarget.h>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 
 // 值语义的图资源句柄，不暴露 RenderTarget 的所有权。仅在创建它的 RenderGraph
@@ -21,19 +22,17 @@ struct RenderGraphTextureDesc {
     realtimerenderingengine::RenderTargetDesc target;
 };
 
-enum class RenderGraphResourceKind {
-    External,
-    Transient
+struct RenderGraphFramebufferViews {
+    std::vector<RenderGraphResourceHandle> colors;
+    RenderGraphResourceHandle depth;
 };
 
 struct RenderGraphResource {
     enum class Contents { Undefined, Imported, Written };
 
     std::string name;
-    RenderGraphResourceKind kind = RenderGraphResourceKind::External;
-    RenderGraphTextureDesc desc;
+    std::optional<std::size_t> transientFramebuffer;
     realtimerenderingengine::TextureDesc textureDesc;
-    realtimerenderingengine::RenderTarget* target = nullptr; // 非拥有：External 由调用方拥有，Transient 由 Pool 拥有。
     const realtimerenderingengine::Texture2D* texture = nullptr;
     bool initialized = false;
     std::vector<Contents> contents;

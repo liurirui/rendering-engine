@@ -125,7 +125,7 @@ bool RenderGraph::execute(RenderContext* context) {
     stats_.resourceCount = resources_.size();
     for (auto& resource : resources_) {
         resource.contents.clear();
-        if (resource.kind == RenderGraphResourceKind::External) ++stats_.importedResourceCount;
+        if (!resource.transientFramebuffer) ++stats_.importedResourceCount;
         else ++stats_.transientResourceCount;
     }
     if (!validate()) return false;
@@ -214,6 +214,7 @@ void RenderGraph::clear() {
     releaseTransientResources();
     passes_.clear();
     resources_.clear();
+    transientFramebuffers_.clear();
     frame_ = nextGraphFrame();
     stats_ = {};
 }
@@ -221,7 +222,7 @@ void RenderGraph::clear() {
 RenderGraphResourceHandle RenderGraph::importTexture(const char* name, const Texture2D& texture, bool initialized) {
     for (std::size_t index = 0; index < resources_.size(); ++index) {
         auto& existing = resources_[index];
-        if (existing.kind == RenderGraphResourceKind::External && existing.texture == &texture) {
+        if (!existing.transientFramebuffer && existing.texture == &texture) {
             existing.initialized = existing.initialized || initialized;
             return {static_cast<std::uint32_t>(index), frame_};
         }
@@ -240,18 +241,46 @@ RenderGraphResourceHandle RenderGraph::createTransientRenderTarget(const char* n
         Logger::Error("RenderGraph transient target requires color attachment zero.");
         return {};
     }
-    RenderGraphResource resource;
-    resource.name = name ? name : "transient";
-    resource.kind = RenderGraphResourceKind::Transient;
-    resource.desc = desc;
-    resource.textureDesc = describeRenderTargetColor(desc.target.colors.front(), desc.target.width,
-        desc.target.height, desc.target.samples);
-    resources_.push_back(std::move(resource));
-    return {static_cast<std::uint32_t>(resources_.size() - 1), frame_};
+    return createTransientFramebuffer(name, desc.target).colors.front();
+}
+
+RenderGraphFramebufferViews RenderGraph::createTransientFramebuffer(const char* name, const RenderTargetDesc& desc) {
+    RenderGraphFramebufferViews views;
+    if (desc.colors.empty() && !desc.depth.enabled) {
+        Logger::Error("RenderGraph transient framebuffer requires at least one attachment.");
+        return views;
+    }
+    const std::string label = name ? name : "transient";
+    const auto first = resources_.size();
+    const auto addView = [&](std::string viewName, TextureDesc textureDesc) {
+        RenderGraphResource resource;
+        resource.name = std::move(viewName);
+        resource.transientFramebuffer = transientFramebuffers_.size();
+        resource.textureDesc = std::move(textureDesc);
+        resources_.push_back(std::move(resource));
+        return RenderGraphResourceHandle{static_cast<std::uint32_t>(resources_.size() - 1), frame_};
+    };
+    try {
+        views.colors.reserve(desc.colors.size());
+        for (std::size_t slot = 0; slot < desc.colors.size(); ++slot) {
+            views.colors.push_back(addView(slot == 0 ? label : label + ".color" + std::to_string(slot),
+                describeRenderTargetColor(desc.colors[slot], desc.width, desc.height, desc.samples)));
+        }
+        if (desc.depth.enabled) {
+            views.depth = addView(label + ".depth", describeRenderTargetDepth(desc.depth, desc.width, desc.height, desc.samples));
+        }
+        transientFramebuffers_.push_back({desc, first});
+    } catch (...) {
+        resources_.resize(first);
+        throw;
+    }
+    return views;
 }
 
 RenderTarget* RenderGraph::getRenderTarget(RenderGraphResourceHandle handle) {
-    return isValidHandle(handle) ? resources_[handle.index].target : nullptr;
+    if (!isValidHandle(handle)) return nullptr;
+    const auto index = resources_[handle.index].transientFramebuffer;
+    return index ? transientFramebuffers_[*index].target : nullptr;
 }
 
 const Texture2D* RenderGraph::getTexture(RenderGraphResourceHandle handle) const {
@@ -264,23 +293,20 @@ bool RenderGraph::isValidHandle(RenderGraphResourceHandle handle) const {
 
 void RenderGraph::allocateTransientResources() {
     if (!transientPool_) return;
-    for (auto& resource : resources_) {
-        if (resource.kind != RenderGraphResourceKind::Transient || resource.target) continue;
-        resource.target = transientPool_->acquire(resource.desc.target);
-        if (resource.target) {
-            resource.texture = resource.target->colorTexture();
-            ++stats_.transientAllocationCount;
-        }
+    for (auto& framebuffer : transientFramebuffers_) {
+        if (framebuffer.target) continue;
+        framebuffer.target = transientPool_->acquire(framebuffer.desc);
+        if (!framebuffer.target) continue;
+        ++stats_.transientAllocationCount;
+        auto index = framebuffer.firstResource;
+        for (std::size_t slot = 0; slot < framebuffer.desc.colors.size(); ++slot)
+            resources_[index++].texture = framebuffer.target->colorTexture(slot);
+        if (framebuffer.desc.depth.enabled) resources_[index].texture = framebuffer.target->depthTexture();
     }
 }
 
 void RenderGraph::releaseTransientResources() {
     if (!transientPool_) return;
-    for (auto& resource : resources_) {
-        if (resource.kind == RenderGraphResourceKind::Transient && resource.target) {
-            transientPool_->release(resource.target);
-            resource.target = nullptr;
-            resource.texture = nullptr;
-        }
-    }
+    for (const auto& framebuffer : transientFramebuffers_)
+        if (framebuffer.target) transientPool_->release(framebuffer.target);
 }

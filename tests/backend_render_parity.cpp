@@ -577,6 +577,67 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
         std::abs(recycled) < .001f, "viewport slot or generation did not isolate motion history");
 }
 
+void verifyTransientAttachments(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    RenderTargetPool pool(context);
+    RenderGraph graph(&pool);
+    RenderTargetDesc desc;
+    desc.debugName = "graph MRT";
+    desc.width = 13;
+    desc.height = 7;
+    desc.colors.resize(2);
+    desc.colors[0].clearColor = {2, 0, 0, 1};
+    desc.colors[1].clearColor = {0, 3, 0, 1};
+    desc.colors[1].resolveDestination = true;
+    desc.depth.enabled = true;
+    const auto mrt = graph.createTransientFramebuffer("mrt", desc);
+    require(mrt.colors.size() == 2 && mrt.depth.isValid(), "missing MRT graph views");
+    const auto red = mrt.colors[0], green = mrt.colors[1];
+    desc.debugName = "graph depth only";
+    desc.colors.clear();
+    const auto shadow = graph.createTransientFramebuffer("shadow", desc);
+    require(shadow.colors.empty() && shadow.depth.isValid(), "missing depth-only graph view");
+
+    const auto clear = [&](RenderGraphResourceHandle attachment) {
+        auto* target = graph.getRenderTarget(attachment);
+        require(target && context.beginRendering(target->framebuffer()), "transient framebuffer clear failed");
+        context.endRendering();
+        return RenderGraphPassResult::Success;
+    };
+    graph.addPass("clear MRT", {{red, TextureAccess::ColorAttachment}, {green, TextureAccess::ColorAttachment},
+        {mrt.depth, TextureAccess::DepthAttachment}}, [&](RenderContext*) {
+        auto* target = graph.getRenderTarget(red);
+        require(target && target == graph.getRenderTarget(green) && target == graph.getRenderTarget(mrt.depth) &&
+            target->depthTexture() == graph.getTexture(mrt.depth), "MRT views did not share the framebuffer");
+        return clear(green);
+    });
+    graph.addPass("clear depth only", {{shadow.depth, TextureAccess::DepthAttachment}}, [&](RenderContext*) {
+        require(graph.getRenderTarget(shadow.depth) != graph.getRenderTarget(mrt.depth), "depth targets alias");
+        return clear(shadow.depth);
+    });
+    const auto execute = [&] {
+        beginFrame();
+        require(graph.execute(&context), "invalid transient attachment graph");
+        endFrame();
+    };
+    execute();
+    require(graph.wasWritten(red) && graph.wasWritten(green) && graph.wasWritten(mrt.depth) &&
+        graph.wasWritten(shadow.depth) && graph.stats().transientResourceCount == 4 &&
+        graph.stats().transientAllocationCount == 2, "incorrect transient contents or allocation count");
+    require(glm::length(readPixel(*graph.getTexture(red), 6, 3) - glm::vec4(2, 0, 0, 1)) < .001f &&
+        glm::length(readPixel(*graph.getTexture(green), 6, 3) - glm::vec4(0, 3, 0, 1)) < .001f,
+        "MRT handles read the wrong attachment pixels");
+    graph.addPass("failed second slot", {{green, TextureAccess::ResolveDestination}},
+        [](RenderContext*) { return RenderGraphPassResult::Failed; });
+    execute();
+    require(graph.wasWritten(red) && !graph.wasWritten(green) && graph.wasWritten(mrt.depth) &&
+        graph.wasWritten(shadow.depth) && pool.stats().acquireCount == 2 && pool.stats().inUseTargets == 2,
+        "one view invalidated its siblings or duplicated a lease");
+    graph.clear();
+    require(pool.stats().inUseTargets == 0 && !graph.getRenderTarget(green) && !graph.getTexture(shadow.depth),
+        "clear retained a framebuffer lease or an attachment view");
+}
+
 void verifyProjectionJitter(Renderer& renderer, Scene& scene, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     // On this 97x61 target the emitter's upper right edge projects to about (65.19, 46.21).
@@ -1298,6 +1359,8 @@ int main(int argc, char** argv) {
         }
         verifyCameraHistory(gl, noop, noop, readGL);
         verifyCameraHistory(vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyTransientAttachments(gl, noop, noop, readGL);
+        verifyTransientAttachments(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyMsaa("OpenGL", gl, noop, noop, readGL);
         verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyBloomHalo(gl, noop, noop, readGL);
