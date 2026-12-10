@@ -41,6 +41,8 @@ cmake --build build/vulkan --config Release
 
 两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 独立开启显示阶段抗锯齿，用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置，并显示实际采样数。Vulkan Viewer 在窗口标题显示实际采样数。
 
+用 `--bloom` 开启自发光光晕。两个 Viewer 的默认场景都包含橙色自发光样例，各点光源也配有同色的自发光灯体。OpenGL Viewer 可在编辑面板单独切换 Bloom、调节强度，并与其他后处理效果组合。场景树中移动灯体时，对应点光源也会移动。
+
 启用 Vulkan 的构建会注册双后端像素对照和 Vulkan Viewer 冒烟测试。运行 `ctest --test-dir build/vulkan -C Release --output-on-failure` 时，Vulkan Loader 需要能定位 SDK 的 Khronos 验证层。
 
 从仓库根目录运行 `.\build\vulkan\tests\Release\backend_render_parity.exe --measure-aa`，可对同一测试场景比较两后端的 GPU 时间和附件估算开销。结果会记录请求档位与实际档位。

@@ -83,7 +83,7 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
     return samples;
 }
 
-std::array<glm::vec4, 2> captureDirect(RenderContext& context, const FrameCallback& beginFrame,
+std::array<glm::vec4, 3> captureDirect(RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     context.windowsWidth = context.windowsHeight = extent;
     AssetManager assets(context, ".");
@@ -91,9 +91,11 @@ std::array<glm::vec4, 2> captureDirect(RenderContext& context, const FrameCallba
     require(model && !model->meshes.empty(), "host could not prepare the model asset");
     const auto& mesh = *model->meshes.front();
     DirectionLight sun(glm::vec3(0.0f, -.4f, -1.0f), glm::vec3(1.0f), 2.0f);
-    PointLight lamp(glm::vec3(-.3f, .4f, 1.5f), glm::vec3(.4f, .8f, .6f), .5f);
+    PointLight unlit(glm::vec3(0.f), glm::vec3(1.f), 0.f);
+    PointLight lamp(glm::vec3(-.3f, .4f, 1.5f), glm::vec3(.4f, .8f, .6f), 2.f);
     RenderFrameInput input;
     input.directionalLight = &sun;
+    input.pointLights.assign(7, &unlit);
     input.pointLights.push_back(&lamp);
     input.instances.emplace_back();
     auto& instance = input.instances.back();
@@ -106,9 +108,11 @@ std::array<glm::vec4, 2> captureDirect(RenderContext& context, const FrameCallba
     Camera camera(glm::vec3(0, 0, 3));
     RenderFrameOptions options;
     options.clearColor = glm::vec4(.03f, .07f, .11f, 1.0f);
-    std::array<glm::vec4, 2> pixels;
+    std::array<glm::vec4, 3> pixels;
     for (std::size_t index = 0; index < pixels.size(); ++index) {
-        instance.worldMatrix[3].x = index == 0 ? 0.0f : 30.0f;
+        const bool culled = index == 2;
+        instance.worldMatrix[3].x = culled ? 30.f : 0.f;
+        lamp.setIntensity(index == 0 ? 0.f : 2.f);
         beginFrame();
         const auto frame = renderer.renderFrame(input, camera, options);
         require(frame.color != nullptr, "host submission did not produce a frame");
@@ -116,10 +120,12 @@ std::array<glm::vec4, 2> captureDirect(RenderContext& context, const FrameCallba
         pixels[index] = readPixel(*frame.color, extent / 2, extent / 2);
         const auto& stats = renderer.getRenderStats();
         require(stats.submittedItems == 1 && stats.shadowItems == 1, "host submission lost its geometry or shadow candidate");
-        require(stats.visibleItems == (index == 0 ? 1 : 0), "host transform did not control culling");
+        require(stats.visibleItems == (culled ? 0 : 1), "host transform did not control culling");
     }
     require(glm::length(pixels[0] - options.clearColor) > .025f, "host geometry did not cover the sampled pixel");
-    require(glm::length(pixels[1] - options.clearColor) < 1e-5f, "culled host geometry affected the frame");
+    require(glm::length(glm::vec3(pixels[1] - pixels[0])) > .025f,
+        "the eighth point light did not illuminate the host geometry");
+    require(glm::length(pixels[2] - options.clearColor) < 1e-5f, "culled host geometry affected the frame");
     return pixels;
 }
 

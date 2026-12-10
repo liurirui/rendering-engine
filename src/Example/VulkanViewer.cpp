@@ -11,6 +11,7 @@
 #include <RHI/Vulkan/VulkanRenderContext.h>
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
+#include <algorithm>
 #include <stdexcept>
 
 namespace {
@@ -78,9 +79,19 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         Scene scene("Vulkan viewer");
         const auto* floor = createViewerFloor(scene, assets);
         if (!floor || !floor->resolvedMaterial().hasDiffuseMap()) throw std::runtime_error("Vulkan scene texture failed to load.");
+        if (!addViewerBloomSample(scene, assets)) {
+            if (smoke) throw std::runtime_error("Vulkan Viewer Bloom sample failed to load.");
+            Logger::Warn("Viewer Bloom sample could not be created.");
+        }
         scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
         scene.AddLight(LightType::Direction, glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1.0f), 2.0f);
-        scene.AddLight(LightType::Point, glm::vec3(.6f, 1.0f, -.75f), glm::vec3(.8f, .6f, 1.0f), 1.0f);
+        const auto pointLight = addViewerPointLight(scene, assets, "Violet Point Light",
+            {.6f, 1.f, -.75f}, {.8f, .6f, 1.f}, 1.f, 8.f, {2.5f, 1.55f, 4.1f});
+        const auto accentLights = addViewerAccentLights(scene, assets);
+        if (smoke && (!pointLight.hasEmitter() || std::any_of(accentLights.begin(), accentLights.end(),
+            [](const ViewerLightEmitter& light) { return !light.hasEmitter(); }))) {
+            throw std::runtime_error("Vulkan Viewer light emitter failed to load.");
+        }
         if (smoke) scene.createModel("tests/fixtures/packed.gltf", assets);
 
         auto& shaders = assets.getShaderLibrary();

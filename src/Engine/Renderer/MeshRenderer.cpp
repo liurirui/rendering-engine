@@ -62,9 +62,10 @@ static void setupLitShaderCommon(RenderContext& context, Shader& shader, const C
     shader.setInt("shadowMap", 1);
     IBLSystem::bindToShader(context, shader, iblSystem);
 
+    constexpr int maxForwardPointLights = 8; // Matches the default lit shader's point array.
     int pointLightCount = 0;
     for (const PointLight* light : pointLights) {
-        if (pointLightCount >= 4) break;
+        if (pointLightCount >= maxForwardPointLights) break;
         if (!light) continue;
 
         const std::string prefix = "point[" + std::to_string(pointLightCount) + "].";

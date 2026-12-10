@@ -291,16 +291,19 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     textureAction.label = "Change Floor Texture";
     scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
     textureAction.mesh = createViewerFloor(scene, assetManager);
+    if (!addViewerBloomSample(scene, assetManager)) Logger::Warn("Viewer Bloom sample could not be created.");
     scene.AddLight(LightType::Direction, glm::vec3(-0.5f, -0.8f, -0.5f), glm::vec3(1.0f), 2.0f);
-    auto addPointLight = [&scene](const glm::vec3& position, const glm::vec3& color, float intensity, float range) {
-        PointLight* light = static_cast<PointLight*>(scene.AddLight(LightType::Point, position, color, intensity));
-        light->setRange(range);
+    const ViewerLightEmitter pointLights[] = {
+        addViewerPointLight(scene, assetManager, "Red Point Light",
+            {0.f, 6.f, 5.f}, {1.f, 0.f, 0.f}, 1.f, 7.f, {6.f, 0.f, 0.f}),
+        addViewerPointLight(scene, assetManager, "Green Point Light",
+            {2.f, 1.f, -3.f}, {0.f, 1.f, 0.f}, 1.f, 4.f, {0.f, 4.5f, 0.f}),
+        addViewerPointLight(scene, assetManager, "Blue Point Light",
+            {3.f, 8.5f, 0.f}, {0.f, 0.f, 1.f}, 1.2f, 7.f, {0.f, 0.f, 9.2f}),
+        addViewerPointLight(scene, assetManager, "White Point Light",
+            {-8.f, 3.f, -1.f}, {1.f, 1.f, 1.f}, .9f, 5.f, {2.9f, 2.9f, 2.9f}),
     };
-    // Low lighting intensity with bounded influence; visible light cubes stay HDR-emissive for bloom.
-    addPointLight(glm::vec3(0.0f, 6.0f, 5.0f), glm::vec3(1.0f, 0.0f, 0.0f), 1.0f, 7.0f);
-    addPointLight(glm::vec3(-2.0f, 1.0f, -3.0f), glm::vec3(0.0f, 1.0f, 0.0f), 1.0f, 4.0f);
-    addPointLight(glm::vec3(3.0f, 8.5f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f), 1.2f, 7.0f);
-    addPointLight(glm::vec3(-8.0f, 3.0f, -1.0f), glm::vec3(1.0f), 0.9f, 5.0f);
+    const auto accentLights = addViewerAccentLights(scene, assetManager);
 
     // Main loop
 #ifdef __EMSCRIPTEN__
@@ -342,6 +345,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         // input
         // -----
         processInput(window, glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE);
+        for (const auto& light : pointLights) light.syncLightPosition(scene);
+        for (const auto& light : accentLights) light.syncLightPosition(scene);
         const auto frame = renderer.renderFrame(scene, camera, frameOptions);
         glViewport(0, 0, display_w, display_h);
 

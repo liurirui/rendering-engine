@@ -233,6 +233,34 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     require(displayFallback.color && displayFallback.color->desc().debugName == "post/bloom:color0" &&
         readColor(context, displayFallback.displayColor) == sceneDisplay,
         "Tone Mapping did not fall back independently of the HDR output");
+
+    Scene lampScene("Viewer point-light Bloom");
+    const glm::vec3 blueLight(0.f, 0.f, 1.f);
+    const auto lamp = addViewerPointLight(lampScene, assets, "Test Point Light",
+        {1.f, 0.f, 0.f}, blueLight, 1.f, 4.f, {0.f, 0.f, 9.2f});
+    require(lamp.hasEmitter() && lamp.light != nullptr, "Viewer point light did not create an emitter");
+    auto* lampNode = lampScene.findNode(lamp.nodeId);
+    require(lampNode && lampNode->getTransform().localPosition == lamp.light->getPosition() &&
+        lamp.light->getColor() == blueLight && !lampNode->getMeshes().front()->castShadows,
+        "Viewer light emitter changed the point light's illumination");
+    lampNode->getTransform().localPosition = glm::vec3(0.f);
+    lamp.syncLightPosition(lampScene);
+    require(lamp.light->getPosition() == glm::vec3(0.f), "moving the Viewer emitter did not move the point light");
+
+    options.clearColor = glm::vec4(.28f, .14f, .06f, 1.f);
+    options.bloom.enabled = false;
+    const auto lampWithoutBloom = readColor(context, renderer.renderFrame(lampScene, camera, options).color);
+    options.bloom.enabled = true;
+    const auto lampWithBloom = readColor(context, renderer.renderFrame(lampScene, camera, options).color);
+    const auto lampCenter = row + width / 2;
+    const auto outsideLamp = lampCenter + height / 8;
+    const auto fartherFromLamp = lampCenter + height / 4;
+    const auto core = lampWithoutBloom[lampCenter];
+    require(core.b > 1.f && std::abs(core.r) < .001f && std::abs(core.g) < .001f,
+        "Viewer lamp did not preserve its pure blue emission");
+    const auto halo = lampWithBloom[outsideLamp].b - lampWithoutBloom[outsideLamp].b;
+    const auto fartherHalo = lampWithBloom[fartherFromLamp].b - lampWithoutBloom[fartherFromLamp].b;
+    require(halo > .01f && halo > fartherHalo, "Viewer lamp lost its fading Bloom halo");
 }
 
 static void verifySceneErrorBoundary(FaultInjectingContext& context) {

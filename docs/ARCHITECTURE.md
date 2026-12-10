@@ -79,7 +79,7 @@ Viewer
 
 HDR 返回值与 Tone Mapping 使用同一候选顺序，优先选择成功写入的所选效果，其次是 Bloom，最后是场景颜色。其他 HDR 效果优先消费同帧 Bloom，并可在 Bloom 关闭或链路未写入时消费场景 HDR。场景 Pass 未写入时返回空帧。灯光调试默认关闭，开启时使用共享场景颜色和深度的独立 framebuffer 及独立管线，保留附件内容并关闭深度写入。
 
-`RenderFrameOptions::bloom.enabled` 独立控制材质自发光 Bloom，`bloom.intensity` 控制线性 HDR 合成强度。强度为零、负数或非有限值时跳过 Bloom 链。省略开关时保留旧效果预设，`None` 关闭 Bloom，其余预设默认启用 Bloom。两个 Viewer 默认关闭 Bloom。普通场景光照、IBL 和调试灯标记仍只影响场景颜色。场景 HDR、自发光遮罩和后处理纹理使用 `ClampToEdge`，让屏幕边缘在启用 Bloom 和回退时表现一致。
+`RenderFrameOptions::bloom.enabled` 独立控制材质自发光 Bloom，`bloom.intensity` 控制线性 HDR 合成强度。强度为零、负数或非有限值时跳过 Bloom 链。省略开关时保留旧效果预设，`None` 关闭 Bloom，其余预设默认启用 Bloom。两个 Viewer 默认关闭 Bloom，并共用一个明确带 HDR 自发光的样例。普通场景光照、IBL 和调试灯标记仍只影响场景颜色。场景 HDR、自发光遮罩和后处理纹理使用 `ClampToEdge`，让屏幕边缘在启用 Bloom 和回退时表现一致。
 
 `RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。开启 FXAA 时，边缘判定使用感知亮度估计，滤波从线性纹理采样，像素步长由输入纹理尺寸计算。FXAA 未写入时回退到同帧的 Tone Mapping 结果。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。
 
@@ -134,6 +134,8 @@ Scene::createModel(path, assets)
 同一路径模型不会重复 Assimp 导入，同一路径及色彩空间的贴图共享 `Texture2D`。模型首次加载时，`AssetManager` 为每个 `MeshAsset` 创建并缓存 `MeshResource`。实例共享 `Geometry`，持有独立的 Transform 与材质覆盖。CPU 顶点和索引由 `MeshAsset` 持有，场景 `Mesh` 保存局部 `Bounds`、材质与几何资源引用。
 
 Viewer 创建的默认地板经同一个 `Scene::attach` 入树。Example 用 `MeshAsset` 描述几何，经 AssetManager 创建 `MeshResource` 并加载 sRGB 木纹。换图时 Editor 将成功加载的贴图应用到地板的 `MaterialInstance`。
+
+Example 为点光源配上同位置的灯体网格。灯体共用轴对齐的立方体几何，材质的 HDR 自发光颜色独立于点光照明参数，由 PBR 场景 Pass 写入场景颜色和 Bloom mask。灯体不投影。OpenGL Viewer 在提交帧前用灯体当前的场景树变换更新点光位置。
 
 Scene 用 `unique_ptr` 持有根节点和灯光。每个 `SceneNode` 独占其子节点和 Mesh 实例，节点是声明为 `final` 的具体类型。用具名的 `std::unique_ptr<SceneNode>` 调用 `scene.attach(std::move(node), parent)` 时，成功才转移所有权，失败后可用同一个指针重试。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点地址、ID 和局部矩阵。`Scene::detach` 将子树的 `unique_ptr` 交回调用方。`getChildren()`、`getRootChildren()`、`getMeshes()` 和 `GetAllLights()` 返回集合的常量引用。遍历时可用 `const auto&` 访问条目，需要传递借用指针时用 `.get()`。调整树或追加元素后应重新取得迭代器。
 
@@ -211,7 +213,7 @@ IBL 烘焙、灯光调试和后处理通过严格的 Pass 查询获取指定程�
 
 Renderer 每 500ms 检查 Shader 文件时间戳。热重载会先编译候选 program：成功后保持 Shader 对象地址不变并替换内部 OpenGL ID；失败时保留上一版 program，日志输出源码行号和错误信息。首次失败的程序也会保留编译记录以支持重试。记录会保存尝试版本的时间戳，再次保存文件或点击 ImGui 的 `Reload Shaders` 后重试。
 
-PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry、Schlick Fresnel。直接光来自方向光和最多 4 个有限范围点光源；间接光来自 irradiance diffuse、prefiltered specular 和 BRDF LUT。glTF combined texture 按 G=roughness、B=metallic 读取；旧式 shininess 会近似转换为 roughness。
+PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry、Schlick Fresnel。默认前向着色使用方向光和按提交顺序取用的最多 8 个有限范围点光源，间接光来自 irradiance diffuse、prefiltered specular 和 BRDF LUT。glTF combined texture 按 G=roughness、B=metallic 读取，旧式 shininess 会近似转换为 roughness。
 
 ## 7. IBL 原理
 
@@ -292,7 +294,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
-5. 方向光阴影没有相机视锥拟合、CSM 和完善调试工具。
+5. 方向光阴影没有相机视锥拟合、CSM 和完善调试工具。`LightType::Spot` 目前保留枚举值，`Scene::AddLight` 对它返回空指针。
 6. glTF alpha mode 和 double-sided 已接入；transmission、skin animation、多 UV 与纹理 UV 变换尚未实现。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
 8. 尚无 draw call、显存、GPU timestamp 等完整渲染统计。
