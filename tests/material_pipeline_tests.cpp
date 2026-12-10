@@ -107,6 +107,35 @@ static void verifyFlyCamera() {
     glm::vec3 rayOrigin, rayDirection;
     require(camera.getView(1.0f).screenRay(glm::vec2(32), glm::vec2(64), rayOrigin, rayDirection) &&
         glm::dot(camera.forward(), rayDirection) > .999f, "center ray did not follow the camera pose");
+
+    Camera inputCamera;
+    FlyCameraController input(inputCamera);
+    require(!input.updateLookCapture(true, true, true) && !input.updateLookCapture(true, true, false),
+        "a press that started in the UI transferred to the camera while held");
+    input.updateLookCapture(false, true, false);
+    require(input.updateLookCapture(true, true, false), "right-button press did not capture camera look");
+    const auto startYaw = inputCamera.yaw();
+    const auto startPitch = inputCamera.pitch();
+    input.sampleCursorPosition(2000.0, -3000.0);
+    input.sampleCursorPosition(2000.0, -3000.0);
+    require(inputCamera.yaw() == startYaw && inputCamera.pitch() == startPitch,
+        "capture baseline or a stationary cursor rotated the camera");
+    require(input.updateLookCapture(true, true, true), "UI hover took over an active camera look gesture");
+    input.sampleCursorPosition(2020.0, -3010.0);
+    require(inputCamera.yaw() == startYaw + 2.0f && inputCamera.pitch() == startPitch + 1.0f,
+        "captured cursor offset did not rotate the camera");
+    require(!input.updateLookCapture(true, false, false) && !input.updateLookCapture(true, true, false),
+        "held camera look resumed after focus loss without another press");
+    input.sampleCursorPosition(6000.0, 2000.0);
+    input.updateLookCapture(false, true, false);
+    require(input.updateLookCapture(true, true, false), "camera look could not be captured again");
+    input.sampleCursorPosition(9000.0, 4000.0);
+    require(inputCamera.yaw() == startYaw + 2.0f && inputCamera.pitch() == startPitch + 1.0f,
+        "cursor position from the previous capture affected the new capture");
+    input.releaseLookCapture(9030.0, 4020.0);
+    input.sampleCursorPosition(9190.0, 4020.0);
+    require(!input.isLooking() && inputCamera.yaw() == startYaw + 5.0f && inputCamera.pitch() == startPitch - 1.0f,
+        "right-button release lost its final offset or consumed motion after the gesture ended");
 }
 static std::string read(const char* path) {
     std::ifstream file(path); std::ostringstream stream; stream << file.rdbuf();

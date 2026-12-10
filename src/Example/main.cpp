@@ -43,10 +43,9 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
 #endif
 
 void framebuffer_size_callback(GLFWwindow* window, int width, int height);
-void mouse_callback(GLFWwindow* window, double xpos, double ypos);
+static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
-void processInput(GLFWwindow *window);
-void setCameraLookEnabled(GLFWwindow* window, bool enabled);
+static void processInput(GLFWwindow* window, bool inputAvailable);
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions);
 
 // settings
@@ -56,11 +55,6 @@ const unsigned int SRC_HEIGHT = 600;
 // camera
 Camera camera(glm::vec3(0.0f, 0.0f, 3.0f));
 static FlyCameraController flyCamera(camera);
-float lastX = SRC_WIDTH / 2.0f;
-float lastY = SRC_HEIGHT / 2.0f;
-bool firstMouse = true;
-// 鼠标默认可见；按住右键时才进入相机观察模式。
-static bool isCameraLooking = false;
 
 // timing
 float deltaTime = 0.0f;	
@@ -242,7 +236,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     }
     glfwMakeContextCurrent(window);
     glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
-    glfwSetCursorPosCallback(window, mouse_callback);
+    glfwSetMouseButtonCallback(window, mouse_button_callback);
     glfwSetScrollCallback(window, scroll_callback);
     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     glfwSwapInterval(1); // Enable vsync
@@ -320,9 +314,11 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         glfwPollEvents();
         if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0)
         {
+            processInput(window, false);
             glfwWaitEventsTimeout(0.01);
             continue;
         }
+        editorUI.beginFrame();
 
         // Rendering
         
@@ -343,7 +339,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         frameOptions.time = lastFrame;
         // input
         // -----
-        processInput(window);
+        processInput(window, glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE);
         const auto frame = renderer.renderFrame(scene, camera, frameOptions);
         glViewport(0, 0, display_w, display_h);
 
@@ -361,8 +357,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             openGLRenderContext.bindTexture2D(0, frame.displayColor);
             openGLRenderContext.draw(*screenQuad, 0, 6);
         }
-        editorUI.beginFrame();
-        editorUI.draw(renderer, scene, assetManager, displayedFrame ? &frame.view : nullptr, isCameraLooking,
+        editorUI.draw(renderer, scene, assetManager, displayedFrame ? &frame.view : nullptr, flyCamera.isLooking(),
             frameOptions, frame.color ? frame.sceneSamples : 0, textureAction);
         editorUI.render();
 
@@ -376,18 +371,28 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 
 // process all input: query GLFW whether relevant keys are pressed/released this frame and react accordingly
 // ---------------------------------------------------------------------------------------------------------
-void processInput(GLFWwindow *window)
+static void processInput(GLFWwindow* window, bool inputAvailable)
 {
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
         glfwSetWindowShouldClose(window, true);
 
     const ImGuiIO& io = ImGui::GetIO();
-    const bool shouldLook = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS &&
-        !io.WantCaptureMouse;
-    setCameraLookEnabled(window, shouldLook);
+    const bool wasLooking = flyCamera.isLooking();
+    const bool looking = flyCamera.updateLookCapture(
+        glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS, inputAvailable, io.WantCaptureMouse);
+    if (looking != wasLooking) {
+        glfwSetInputMode(window, GLFW_CURSOR, looking ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+    }
+    if (!looking) return;
+
+    // Capture initializes GLFW's virtual cursor. Record its origin before the next event poll.
+    double x = 0.0;
+    double y = 0.0;
+    glfwGetCursorPos(window, &x, &y);
+    flyCamera.sampleCursorPosition(x, y);
 
     // 编辑器只有在右键观察模式下才将 WASDQE 交给相机，避免与 UI 操作冲突。
-    if (!isCameraLooking || io.WantCaptureKeyboard) {
+    if (io.WantCaptureKeyboard) {
         return;
     }
 
@@ -397,17 +402,6 @@ void processInput(GLFWwindow *window)
     };
     flyCamera.move(glm::vec3(axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E),
         axis(GLFW_KEY_W, GLFW_KEY_S)), deltaTime);
-}
-
-void setCameraLookEnabled(GLFWwindow* window, bool enabled)
-{
-    if (isCameraLooking == enabled) {
-        return;
-    }
-
-    isCameraLooking = enabled;
-    firstMouse = true; // 切换时忽略第一帧鼠标偏移，防止相机突跳。
-    glfwSetInputMode(window, GLFW_CURSOR, enabled ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
 }
 
 // glfw: whenever the window size changed (by OS or user resize) this callback function executes
@@ -423,38 +417,29 @@ void framebuffer_size_callback(GLFWwindow* window, int width, int height)
     }
 }
 
+static void mouse_button_callback(GLFWwindow* window, int button, int action, int) {
+    if (button != GLFW_MOUSE_BUTTON_RIGHT || action != GLFW_RELEASE) return;
 
-// glfw: whenever the mouse moves, this callback is called
-// -------------------------------------------------------
-void mouse_callback(GLFWwindow* window, double xposIn, double yposIn)
-{
-    if (isCameraLooking) {
-        float xpos = static_cast<float>(xposIn);
-        float ypos = static_cast<float>(yposIn);
-
-        if (firstMouse)
-        {
-            lastX = xpos;
-            lastY = ypos;
-            firstMouse = false;
-        }
-
-        float xoffset = xpos - lastX;
-        float yoffset = lastY - ypos; // reversed since y-coordinates go from bottom to top
-
-        lastX = xpos;
-        lastY = ypos;
-
-        flyCamera.look(xoffset, yoffset);
+    const bool wasLooking = flyCamera.isLooking();
+    if (wasLooking && glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE &&
+        glfwGetWindowAttrib(window, GLFW_ICONIFIED) == GLFW_FALSE) {
+        double x = 0.0;
+        double y = 0.0;
+        glfwGetCursorPos(window, &x, &y);
+        flyCamera.releaseLookCapture(x, y);
+    } else {
+        flyCamera.updateLookCapture(false, false, false);
     }
+    if (wasLooking) glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
 }
+
 
 // glfw: whenever the mouse scroll wheel scrolls, this callback is called
 // ----------------------------------------------------------------------
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset)
 {
     // 交给 ImGui 的滚轮不再改变相机；右键观察模式下始终调节相机 FOV。
-    if (isCameraLooking || !ImGui::GetIO().WantCaptureMouse) {
+    if (flyCamera.isLooking() || !ImGui::GetIO().WantCaptureMouse) {
         flyCamera.scroll(static_cast<float>(yoffset));
     }
 }
