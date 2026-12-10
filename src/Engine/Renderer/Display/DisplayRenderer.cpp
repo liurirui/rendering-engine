@@ -40,24 +40,24 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
     const auto shader = shaders_.getPassStrict(ShaderHandle(technique), ShaderPassType::Forward);
     if (!shader) return {};
 
-    RenderGraphTextureDesc desc;
-    desc.target.debugName = name;
-    desc.target.width = width;
-    desc.target.height = height;
+    RenderTargetDesc desc;
+    desc.debugName = name;
+    desc.width = width;
+    desc.height = height;
     RenderTargetColorDesc color;
     color.format = TextureFormat::RGBA16_Float;
     color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
-    desc.target.colors.push_back(color);
-    const auto output = graph.createTransientRenderTarget(name, desc);
+    desc.colors.push_back(color);
+    const auto output = graph.createTransientFramebuffer(name, desc);
     std::vector<RenderGraphResourceAccess> resources;
     for (const auto candidate : inputs) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(candidate));
-    resources.emplace_back(output, TextureAccess::ColorAttachment);
+    resources.emplace_back(output.colors.front(), TextureAccess::ColorAttachment);
 
     graph.addPass(name, std::move(resources),
-        [this, &graph, inputs, output, shader, name, setParameters](RenderContext* context,
+        [this, &graph, inputs, framebuffer = output.framebuffer, shader, name, setParameters](RenderContext* context,
             const RenderGraphPassInputs& passInputs) {
             const auto* input = resolveSampledFrameColor(passInputs, inputs);
-            auto* target = graph.getRenderTarget(output);
+            auto* target = graph.framebufferTarget(framebuffer);
             if (!input || !target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
             DepthStencilState depth;
             depth.depthTest = depth.depthWrite = false;
@@ -73,7 +73,7 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
             context->endRendering();
             return context->checkErrors(name) ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
-    return output;
+    return output.colors.front();
 }
 
 } // 命名空间 realtimerenderingengine 结束

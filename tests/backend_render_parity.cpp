@@ -598,8 +598,9 @@ void verifyTransientAttachments(RenderContext& context, const FrameCallback& beg
     const auto shadow = graph.createTransientFramebuffer("shadow", desc);
     require(shadow.colors.empty() && shadow.depth.isValid(), "missing depth-only graph view");
 
-    const auto clear = [&](RenderGraphResourceHandle attachment) {
-        auto* target = graph.getRenderTarget(attachment);
+    require(!graph.framebufferTarget(mrt.framebuffer), "framebuffer allocated before graph execution");
+    const auto clear = [&](RenderGraphFramebufferHandle framebuffer) {
+        auto* target = graph.framebufferTarget(framebuffer);
         require(target && context.beginRendering(target->framebuffer()), "transient framebuffer clear failed");
         context.endRendering();
         return RenderGraphPassResult::Success;
@@ -608,14 +609,14 @@ void verifyTransientAttachments(RenderContext& context, const FrameCallback& beg
     graph.addPass("clear MRT", {{red, TextureAccess::ColorAttachment}, {green, TextureAccess::ColorAttachment},
         {mrt.depth, TextureAccess::DepthAttachment}}, [&](RenderContext*) {
         if (!writeMrt) return RenderGraphPassResult::Skipped;
-        auto* target = graph.getRenderTarget(red);
-        require(target && target == graph.getRenderTarget(green) && target == graph.getRenderTarget(mrt.depth) &&
+        auto* target = graph.framebufferTarget(mrt.framebuffer);
+        require(target && target == graph.getRenderTarget(red) && target == graph.getRenderTarget(green) && target == graph.getRenderTarget(mrt.depth) &&
             target->depthTexture() == graph.getTexture(mrt.depth), "MRT views did not share the framebuffer");
-        return clear(green);
+        return clear(mrt.framebuffer);
     });
     graph.addPass("clear depth only", {{shadow.depth, TextureAccess::DepthAttachment}}, [&](RenderContext*) {
-        require(graph.getRenderTarget(shadow.depth) != graph.getRenderTarget(mrt.depth), "depth targets alias");
-        return clear(shadow.depth);
+        require(graph.framebufferTarget(shadow.framebuffer) != graph.framebufferTarget(mrt.framebuffer), "depth targets alias");
+        return clear(shadow.framebuffer);
     });
     const auto execute = [&] {
         beginFrame();
@@ -654,6 +655,10 @@ void verifyTransientAttachments(RenderContext& context, const FrameCallback& beg
     graph.clear();
     require(pool.stats().inUseTargets == 0 && !graph.getRenderTarget(green) && !graph.getTexture(shadow.depth),
         "clear retained a framebuffer lease or an attachment view");
+    const auto next = graph.createTransientFramebuffer("next depth", desc);
+    require(graph.execute(&context) && next.framebuffer.index == mrt.framebuffer.index &&
+        graph.framebufferTarget(next.framebuffer) && !graph.framebufferTarget(mrt.framebuffer),
+        "stale framebuffer resolved after slot reuse");
 }
 
 void verifyTransientAttachmentActions(RenderContext& context, const FrameCallback& beginFrame,

@@ -23,9 +23,15 @@ struct RenderGraphTextureDesc {
     realtimerenderingengine::RenderTargetDesc target;
 };
 
+struct RenderGraphFramebufferHandle {
+    std::size_t index = 0;
+    std::uint64_t frame = 0;
+};
+
 struct RenderGraphFramebufferViews {
     std::vector<RenderGraphResourceHandle> colors;
     RenderGraphResourceHandle depth;
+    RenderGraphFramebufferHandle framebuffer;
 };
 
 struct RenderGraphExportHandle {

@@ -47,6 +47,7 @@ public:
     // 各纹理的内容相互独立，属于同一帧缓冲的视图共用一次资源池借用。
     RenderGraphFramebufferViews createTransientFramebuffer(const char* name,
         const realtimerenderingengine::RenderTargetDesc& desc);
+    realtimerenderingengine::RenderTarget* framebufferTarget(RenderGraphFramebufferHandle handle);
     realtimerenderingengine::RenderTarget* getRenderTarget(RenderGraphResourceHandle handle);
     const realtimerenderingengine::Texture2D* getTexture(RenderGraphResourceHandle handle) const;
 

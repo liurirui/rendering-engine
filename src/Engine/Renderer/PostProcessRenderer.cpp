@@ -11,8 +11,7 @@
 NAMESPACE_START
 
 
-static std::unique_ptr<RenderTarget> CreateColorTarget(RenderContext& renderContext, const std::string& name,
-    int width, int height, const SamplerInfo& sampler, const glm::vec4& clearColor) {
+static RenderTargetDesc colorTargetDesc(const std::string& name, int width, int height, const SamplerInfo& sampler) {
     // 所有屏幕后处理目标都通过同一个工厂构造，避免格式、采样器和清屏参数不一致。
     RenderTargetDesc desc;
     desc.debugName = name;
@@ -21,23 +20,20 @@ static std::unique_ptr<RenderTarget> CreateColorTarget(RenderContext& renderCont
     RenderTargetColorDesc color;
     color.format = TextureFormat::RGBA32_Float;
     color.sampler = sampler;
-    color.clearColor = clearColor;
     desc.colors.emplace_back(color);
-    return std::unique_ptr<RenderTarget>(new RenderTarget(renderContext, desc));
+    return desc;
 }
 
-static RenderGraphTextureDesc CreateTransientColorDesc(const std::string& name, int width, int height,
-    const SamplerInfo& sampler) {
-    RenderGraphTextureDesc desc;
-    desc.target.debugName = name;
-    desc.target.width = width;
-    desc.target.height = height;
-    RenderTargetColorDesc color;
-    color.format = TextureFormat::RGBA32_Float;
-    color.sampler = sampler;
-    color.clearColor = glm::vec4(0.0f);
-    desc.target.colors.emplace_back(color);
-    return desc;
+namespace {
+struct TransientColorOutput {
+    RenderGraphFramebufferHandle framebuffer;
+    RenderGraphResourceHandle color;
+};
+
+TransientColorOutput createTransientColor(RenderGraph& graph, const std::string& name, const RenderTargetDesc& desc) {
+    const auto output = graph.createTransientFramebuffer(name.c_str(), desc);
+    return {output.framebuffer, output.colors.front()};
+}
 }
 
 PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager)
@@ -80,9 +76,9 @@ bool PostProcessRenderer::allocateMotionTargets(int width, int height) {
     if (std::chrono::steady_clock::now() < retryMotionTargetsAt_) return false;
     SamplerInfo sampler;
     sampler.addressMode = SamplerAddressMode::ClampToEdge;
-    auto a = CreateColorTarget(renderContext_, "post/motion-a", width, height, sampler, glm::vec4(0.0f));
+    auto a = std::make_unique<RenderTarget>(renderContext_, colorTargetDesc("post/motion-a", width, height, sampler));
     if (a->isValid()) {
-        auto b = CreateColorTarget(renderContext_, "post/motion-b", width, height, sampler, glm::vec4(0.0f));
+        auto b = std::make_unique<RenderTarget>(renderContext_, colorTargetDesc("post/motion-b", width, height, sampler));
         if (b->isValid()) {
             motionTargetA_ = std::move(a);
             motionTargetB_ = std::move(b);
@@ -114,18 +110,17 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
     auto* bloom = getShader(BloomShader, "bloom");
     if (!prefilter || (levels > 1 && (!downsample || !upsample)) || !bloom) return {};
 
-    const RenderGraphTextureDesc bloomDesc = CreateTransientColorDesc("post/bloom", width, height, bloomSampler);
-    const RenderGraphResourceHandle bloomTargetHandle = rg.createTransientRenderTarget("post.bloom", bloomDesc);
-    std::array<RenderGraphResourceHandle, maxLevels> downSampleHandles;
-    std::array<RenderGraphResourceHandle, maxLevels - 1> upSampleHandles;
+    const auto bloomOutput = createTransientColor(rg, "post.bloom", colorTargetDesc("post/bloom", width, height, bloomSampler));
+    std::array<TransientColorOutput, maxLevels> downSampleHandles;
+    std::array<TransientColorOutput, maxLevels - 1> upSampleHandles;
     for (int i = 0; i < levels; ++i) {
         const int mipWidth = (std::max)(1, width / (1 << (i + 1)));
         const int mipHeight = (std::max)(1, height / (1 << (i + 1)));
-        downSampleHandles[i] = rg.createTransientRenderTarget(("post.bloom-down-" + std::to_string(i)).c_str(),
-            CreateTransientColorDesc("post/bloom-down-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
+        downSampleHandles[i] = createTransientColor(rg, "post.bloom-down-" + std::to_string(i),
+            colorTargetDesc("post/bloom-down-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
         if (i < levels - 1) {
-            upSampleHandles[i] = rg.createTransientRenderTarget(("post.bloom-up-" + std::to_string(i)).c_str(),
-                CreateTransientColorDesc("post/bloom-up-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
+            upSampleHandles[i] = createTransientColor(rg, "post.bloom-up-" + std::to_string(i),
+                colorTargetDesc("post/bloom-up-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
         }
     }
     const auto firstInput = highlights ? scene.hdr : scene.emissiveMask;
@@ -133,14 +128,14 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
         RenderGraphResourceHandle texture;
         const char* sampler;
     };
-    const auto scheduleBloom = [&, this](const char* name, Shader& shader, RenderGraphResourceHandle output,
+    const auto scheduleBloom = [&, this](const char* name, Shader& shader, TransientColorOutput output,
         std::vector<Input> inputs, bool useTexelSize, float bloomIntensity = 0.0f,
         std::optional<BloomHighlights> extraction = std::nullopt) {
-        std::vector<RenderGraphResourceAccess> resources{{output, TextureAccess::ColorAttachment}};
+        std::vector<RenderGraphResourceAccess> resources{{output.color, TextureAccess::ColorAttachment}};
         for (const auto& input : inputs) resources.emplace_back(input.texture, TextureAccess::ShaderSample);
         rg.addPass(name, std::move(resources),
-            [this, &rg, name, &shader, output, inputs, useTexelSize, bloomIntensity, extraction](RenderContext* context) {
-                auto* target = rg.getRenderTarget(output);
+            [this, &rg, name, &shader, framebuffer = output.framebuffer, inputs, useTexelSize, bloomIntensity, extraction](RenderContext* context) {
+                auto* target = rg.framebufferTarget(framebuffer);
                 if (!target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
                 PostProcessRenderer_graphicsPipeline.shader = &shader;
                 context->setDepthStencilState(PostProcessRenderer_depthStencilState);
@@ -165,17 +160,17 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
     scheduleBloom(highlights ? "bloom.scene-highlights" : "bloom.downsample", *prefilter, downSampleHandles[0],
         {{firstInput, "u_texture"}}, !highlights, 0.0f, highlights);
     for (int i = 1; i < levels; ++i) {
-        scheduleBloom("bloom.downsample", *downsample, downSampleHandles[i], {{downSampleHandles[i - 1], "u_texture"}}, true);
+        scheduleBloom("bloom.downsample", *downsample, downSampleHandles[i], {{downSampleHandles[i - 1].color, "u_texture"}}, true);
     }
-    auto reconstructed = downSampleHandles[levels - 1];
+    auto reconstructed = downSampleHandles[levels - 1].color;
     for (int i = levels - 2; i >= 0; --i) {
         scheduleBloom("bloom.upsample", *upsample, upSampleHandles[i],
-            {{downSampleHandles[i], "curMipDownSampletexture"}, {reconstructed, "lastMipUpSampletexture"}}, true);
-        reconstructed = upSampleHandles[i];
+            {{downSampleHandles[i].color, "curMipDownSampletexture"}, {reconstructed, "lastMipUpSampletexture"}}, true);
+        reconstructed = upSampleHandles[i].color;
     }
-    scheduleBloom("bloom.composite", *bloom, bloomTargetHandle,
+    scheduleBloom("bloom.composite", *bloom, bloomOutput,
         {{scene.hdr, "scene"}, {reconstructed, "bloomBlur"}}, false, settings.bloomIntensity);
-    return bloomTargetHandle;
+    return bloomOutput.color;
 }
 
 FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePassOutput& scene,
@@ -240,15 +235,14 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
         return outputs;
     }
 
-    const auto output = rg.createTransientRenderTarget(pass.name,
-        CreateTransientColorDesc(pass.name, width, height, sampler));
-    outputs.push_back(output);
-    resources.emplace_back(output, TextureAccess::ColorAttachment);
+    const auto output = createTransientColor(rg, pass.name, colorTargetDesc(pass.name, width, height, sampler));
+    outputs.push_back(output.color);
+    resources.emplace_back(output.color, TextureAccess::ColorAttachment);
     rg.addPass(pass.name, std::move(resources),
-        [this, &rg, output, inputs, pass, settings](RenderContext* context, const RenderGraphPassInputs& passInputs) {
+        [this, &rg, framebuffer = output.framebuffer, inputs, pass, settings](RenderContext* context, const RenderGraphPassInputs& passInputs) {
             const auto* input = resolveSampledFrameColor(passInputs, inputs);
             if (!input) return RenderGraphPassResult::Skipped;
-            return drawEffect(*context, *rg.getRenderTarget(output), *pass.shader, settings, *input);
+            return drawEffect(*context, *rg.framebufferTarget(framebuffer), *pass.shader, settings, *input);
         });
     return outputs;
 }

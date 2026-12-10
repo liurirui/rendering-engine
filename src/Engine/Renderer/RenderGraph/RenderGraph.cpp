@@ -359,6 +359,7 @@ RenderGraphFramebufferViews RenderGraph::createTransientFramebuffer(const char* 
         if (desc.depth.enabled) {
             views.depth = addView(label + ".depth", describeRenderTargetDepth(desc.depth, desc.width, desc.height, desc.samples));
         }
+        views.framebuffer = {transientFramebuffers_.size(), frame_};
         transientFramebuffers_.push_back({desc, first});
     } catch (...) {
         resources_.resize(first);
@@ -367,10 +368,15 @@ RenderGraphFramebufferViews RenderGraph::createTransientFramebuffer(const char* 
     return views;
 }
 
+RenderTarget* RenderGraph::framebufferTarget(RenderGraphFramebufferHandle handle) {
+    if (handle.frame != frame_ || handle.index >= transientFramebuffers_.size()) return nullptr;
+    return transientFramebuffers_[handle.index].target;
+}
+
 RenderTarget* RenderGraph::getRenderTarget(RenderGraphResourceHandle handle) {
     if (!isValidHandle(handle)) return nullptr;
     const auto index = resources_[handle.index].transientFramebuffer;
-    return index ? transientFramebuffers_[*index].target : nullptr;
+    return index ? framebufferTarget({*index, frame_}) : nullptr;
 }
 
 const Texture2D* RenderGraph::getTexture(RenderGraphResourceHandle handle) const {
