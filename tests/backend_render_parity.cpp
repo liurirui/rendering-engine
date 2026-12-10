@@ -604,8 +604,10 @@ void verifyTransientAttachments(RenderContext& context, const FrameCallback& beg
         context.endRendering();
         return RenderGraphPassResult::Success;
     };
+    bool writeMrt = true;
     graph.addPass("clear MRT", {{red, TextureAccess::ColorAttachment}, {green, TextureAccess::ColorAttachment},
         {mrt.depth, TextureAccess::DepthAttachment}}, [&](RenderContext*) {
+        if (!writeMrt) return RenderGraphPassResult::Skipped;
         auto* target = graph.getRenderTarget(red);
         require(target && target == graph.getRenderTarget(green) && target == graph.getRenderTarget(mrt.depth) &&
             target->depthTexture() == graph.getTexture(mrt.depth), "MRT views did not share the framebuffer");
@@ -627,12 +629,28 @@ void verifyTransientAttachments(RenderContext& context, const FrameCallback& beg
     require(glm::length(readPixel(*graph.getTexture(red), 6, 3) - glm::vec4(2, 0, 0, 1)) < .001f &&
         glm::length(readPixel(*graph.getTexture(green), 6, 3) - glm::vec4(0, 3, 0, 1)) < .001f,
         "MRT handles read the wrong attachment pixels");
+    const auto alias = graph.importTexture("red alias", *graph.getTexture(red), true);
+    require(alias == red && graph.importTexture("depth alias", *graph.getTexture(shadow.depth)) == shadow.depth,
+        "reimporting a transient attachment created a second graph identity");
+    int aliasReads = 0;
+    graph.addPass("sample alias", {{alias, TextureAccess::ShaderSample}}, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        require(inputs.sampledTexture(alias) == graph.getTexture(red), "alias sampled the wrong texture");
+        ++aliasReads;
+        return RenderGraphPassResult::Success;
+    });
     graph.addPass("failed second slot", {{green, TextureAccess::ResolveDestination}},
         [](RenderContext*) { return RenderGraphPassResult::Failed; });
     execute();
     require(graph.wasWritten(red) && !graph.wasWritten(green) && graph.wasWritten(mrt.depth) &&
         graph.wasWritten(shadow.depth) && pool.stats().acquireCount == 2 && pool.stats().inUseTargets == 2,
         "one view invalidated its siblings or duplicated a lease");
+    writeMrt = false;
+    execute();
+    require(aliasReads == 1 && !graph.wasWritten(alias) && graph.stats().importedResourceCount == 0,
+        "reimporting a transient as initialized allowed reading previous execution contents");
+    graph.addPass("overlapping alias", {{alias, TextureAccess::ShaderSample}, {red, TextureAccess::ColorAttachment}},
+        [](RenderContext*) { return RenderGraphPassResult::Success; });
+    require(!graph.execute(&context), "reimporting an attachment bypassed overlap validation");
     graph.clear();
     require(pool.stats().inUseTargets == 0 && !graph.getRenderTarget(green) && !graph.getTexture(shadow.depth),
         "clear retained a framebuffer lease or an attachment view");

@@ -35,7 +35,8 @@ public:
     const Stats& stats() const { return stats_; }
     void clear();
 
-    // An initialized import may be read before any write in this graph, e.g. frame history.
+    // An initialized external import may be read before any write in this graph, e.g. frame history.
+    // Reimporting a materialized transient view returns its existing handle and preserves transient readiness.
     RenderGraphResourceHandle importTexture(const char* name, const realtimerenderingengine::Texture2D& texture,
         bool initialized = false);
     // The handle describes color attachment zero. The whole target is borrowed from the pool.

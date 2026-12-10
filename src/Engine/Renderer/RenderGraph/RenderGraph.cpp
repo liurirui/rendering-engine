@@ -222,8 +222,8 @@ void RenderGraph::clear() {
 RenderGraphResourceHandle RenderGraph::importTexture(const char* name, const Texture2D& texture, bool initialized) {
     for (std::size_t index = 0; index < resources_.size(); ++index) {
         auto& existing = resources_[index];
-        if (!existing.transientFramebuffer && existing.texture == &texture) {
-            existing.initialized = existing.initialized || initialized;
+        if (existing.texture == &texture) {
+            if (!existing.transientFramebuffer) existing.initialized = existing.initialized || initialized;
             return {static_cast<std::uint32_t>(index), frame_};
         }
     }

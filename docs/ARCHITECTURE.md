@@ -393,7 +393,7 @@ example
 
 ## 17. RenderGraph 的资源和执行契约
 
-每个 Pass 声明纹理的 `Read`、`Write` 或 `ReadWrite` 访问。调用方先声明生产者，再声明消费者。RenderGraph 在分配临时目标和录制命令前验证整张图。句柄仅在创建它的图的当前帧有效。同一外部纹理的多次导入共用一个句柄和写入状态。`createTransientFramebuffer` 接受 framebuffer 描述，按槽号返回各颜色纹理句柄，并为启用的深度附件返回独立句柄。支持仅深度目标。每张附件独立检查读写范围、用途和写出状态；同一 framebuffer 只从 RenderTargetPool 借用一次，各附件都能定位这个目标。旧 `createTransientRenderTarget` 入口继续返回颜色附件 0。图统计中的临时资源数按纹理计数，临时分配数按成功借出的 framebuffer 计数。
+每个 Pass 声明纹理的 `Read`、`Write` 或 `ReadWrite` 访问。调用方先声明生产者，再声明消费者。RenderGraph 在分配临时目标和录制命令前验证整张图。句柄仅在创建它的图的当前帧有效。同一纹理在本图内多次导入共用一个句柄和写入状态。已经分配的临时附件再次导入时保留原句柄，其可读性仍取决于本次执行的写入。只有外部纹理可声明已有初始内容。`createTransientFramebuffer` 接受 framebuffer 描述，按槽号返回各颜色纹理句柄，并为启用的深度附件返回独立句柄。支持仅深度目标。每张附件独立检查读写范围、用途和写出状态；同一 framebuffer 只从 RenderTargetPool 借用一次，各附件都能定位这个目标。旧 `createTransientRenderTarget` 入口继续返回颜色附件 0。图统计中的临时资源数按纹理计数，临时分配数按成功借出的 framebuffer 计数。
 
 ```text
 Pass A --write--> scene.color --read--> Pass B
