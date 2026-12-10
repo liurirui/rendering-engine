@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Base/Constants.h>
+#include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
 #include <cstdint>
 #include <optional>
@@ -43,6 +44,13 @@ struct BloomOptions {
     float intensity = 1.0f;
 };
 
+struct RadialBlurOptions {
+    // Normalized viewport coordinates, with (0, 0) at the lower left.
+    glm::vec2 centerUV{0.5f, 0.5f};
+    // Fraction of the distance from each pixel to the center sampled by the furthest tap.
+    float strength = 0.3f;
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -54,6 +62,7 @@ struct RenderFrameOptions {
     // Maximum scene sample count. One of 1, 2 or 4.
     std::uint32_t sceneSamples = 1;
     BloomOptions bloom;
+    RadialBlurOptions radialBlur;
 };
 
 NAMESPACE_END

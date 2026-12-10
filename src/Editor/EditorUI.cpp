@@ -612,6 +612,10 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         selectEffect("Motion", PostProcessEffect::MotionBlur); ImGui::SameLine();
         selectEffect("Cartoon", PostProcessEffect::Cartoon); ImGui::SameLine();
         selectEffect("Ripple", PostProcessEffect::Ripple);
+        if (frameOptions.effect == PostProcessEffect::RadialBlur) {
+            ImGui::SliderFloat2("Radial center UV", &frameOptions.radialBlur.centerUV.x, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Radial strength", &frameOptions.radialBlur.strength, 0.0f, 1.0f, "%.2f");
+        }
         ImGui::Text("%.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
     }
     ImGui::End();

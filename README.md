@@ -45,6 +45,8 @@ OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当�
 
 用 `--bloom` 开启自发光光晕。两个 Viewer 的默认场景都包含橙色自发光样例，各点光源也配有同色的自发光灯体。OpenGL Viewer 可在编辑面板单独切换 Bloom、调节强度，并与其他后处理效果组合。场景树中移动灯体时，对应点光源也会移动。
 
+在 OpenGL Viewer 的 Post-processing 中选 Radial。关闭 Bloom 并固定镜头，先将 Radial strength 调为 0 观察原图，再调到 1 并移动 Radial center UV。每个像素沿指向中心的线段取样，亮物体的拖影向远离中心的一侧延伸。中心坐标以左下为 (0, 0)、右上为 (1, 1)。默认中心为 (0.5, 0.5)，默认强度为 0.3。
+
 启用 Vulkan 的构建会注册双后端像素对照和 Vulkan Viewer 冒烟测试。运行 `ctest --test-dir build/vulkan -C Release --output-on-failure` 时，Vulkan Loader 需要能定位 SDK 的 Khronos 验证层。
 
 从仓库根目录运行 `.\build\vulkan\tests\Release\backend_render_parity.exe --measure-aa` 做短测（每档预热 5 帧、测量 15 帧），或改用 `--measure-aa-stable`（预热 30 帧、测量 120 帧）。两种模式均在 1280×720 的同一离屏场景测量 OpenGL 和 Vulkan。每行列出请求档位、实际场景采样数、FXAA 实际状态、附件估算字节与有效样本数。`buildConfig` 记录构建该基准时的 CMake 配置名（如 `Release` 或 `RelWithDebInfo`）。配置名为空时显示 `unspecified`。

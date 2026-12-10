@@ -21,6 +21,7 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -353,6 +354,7 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
     using BloomSamples = std::array<float, probeCount>;
     const std::array<glm::ivec2, probeCount> probes{{{7, 20}, {8, 24}, {8, 32}, {9, 38}, {10, 42},
         {41, 24}, {43, 32}, {46, 42}, {14, 24}}};
+    RenderGraph::Stats beforeRadial;
     const auto capture = [&] {
         beginFrame();
         const auto frame = renderer.renderFrame(input, camera, options);
@@ -363,7 +365,10 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
                 "Bloom fixture fell back instead of running Motion Blur");
         }
         if (options.effect == PostProcessEffect::RadialBlur) {
-            require(frame.color->desc().debugName == "post.radial:color0",
+            // A pooled texture may still carry a previous allocation's debug name.
+            const auto& stats = renderer.getLastRenderGraphStats();
+            require(stats.passCount == beforeRadial.passCount + 1 &&
+                stats.skippedPassCount == beforeRadial.skippedPassCount && stats.failedPassCount == beforeRadial.failedPassCount,
                 "Bloom fixture fell back instead of running Radial Blur");
         }
         endFrame();
@@ -410,11 +415,50 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
     options.sceneSamples = 1;
     options.bloom.intensity = 1.0f;
     const auto withBloomOnly = capture();
+    beforeRadial = renderer.getLastRenderGraphStats();
     options.effect = PostProcessEffect::RadialBlur;
     const auto withRadial = capture();
+    constexpr std::size_t dark = 1; // (8,24) in the 64x64 fixture, outside the emissive triangle.
+    // Both backends read 2.41155 linear HDR red here with the original Bloom + Radial kernel.
+    require(std::abs(withRadial[dark] - 2.41155f) < .003f, "default Radial response changed at the legacy HDR probe");
     require(withRadial.back() + .003f >= 0.5f * withBloomOnly.back(),
         "Radial Blur clipped the HDR core below its center tap's contribution");
+    options.radialBlur = {{0.5f, 0.5f}, 0.3f};
+    require(capture() == withRadial, "default Radial settings differ from the legacy preset");
 
+    options.bloom.enabled = false;
+    options.effect = PostProcessEffect::None;
+    const auto raw = capture();
+    beforeRadial = renderer.getLastRenderGraphStats();
+    options.effect = PostProcessEffect::RadialBlur;
+    options.radialBlur.strength = 0.0f;
+    const auto zeroStrength = capture();
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        require(std::abs(zeroStrength[i] - raw[i]) < .003f, "zero Radial strength changed linear HDR");
+    }
+
+    // The dark probe and the emissive interior share a row. At full strength the last tap reaches the center.
+    const auto pixelCenterUV = [](glm::ivec2 pixel) { return (glm::vec2(pixel) + 0.5f) / float(extent); };
+    options.radialBlur.strength = 1.0f;
+    options.radialBlur.centerUV = pixelCenterUV(probes[dark]);
+    const auto centeredOnDark = capture();
+    options.radialBlur.centerUV = pixelCenterUV(probes.back());
+    const auto centeredOnLight = capture();
+    options.radialBlur.centerUV.y = 1.0f;
+    const auto centeredAbove = capture();
+    // One noncentral tap contributes 0.05 * 3 HDR red on this fixture.
+    require(std::abs(centeredOnDark[dark] - raw[dark]) < .003f &&
+        centeredOnLight[dark] > centeredOnDark[dark] + .1f &&
+        centeredAbove.back() < centeredOnLight.back() - .1f, "Radial center did not steer both sampling axes");
+    std::cout << "Radial red HDR (" << probes[dark].x << ',' << probes[dark].y << ") defaultWithBloom="
+              << withRadial[dark] << " noBloomZero=" << zeroStrength[dark] << " centeredOnDark=" << centeredOnDark[dark]
+              << " centeredOnLight=" << centeredOnLight[dark] << " interiorCenterRaised=" << centeredAbove.back() << '\n';
+
+    options.radialBlur = {{0.5f, 1.0f}, 0.3f};
+    const auto normalized = capture();
+    options.radialBlur = {{std::numeric_limits<float>::quiet_NaN(), 2.0f}, std::numeric_limits<float>::infinity()};
+    require(capture() == normalized, "Radial settings did not clamp or restore invalid components independently");
+    options.bloom.enabled = true;
     input.historyKey = 1;
     options.effect = PostProcessEffect::MotionBlur;
     for (int frame = 0; frame < 2; ++frame) {

@@ -276,8 +276,13 @@ RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, Re
         context.bindTexture2D(1, previous);
     }
     if (options.effect == PostProcessEffect::RadialBlur) {
-        shader.setVec2("center", 0.5f, 0.5f);
-        shader.setFloat("strength", 0.3f);
+        const RadialBlurOptions defaults;
+        const auto unitValue = [](float value, float fallback) {
+            return std::isfinite(value) ? glm::clamp(value, 0.0f, 1.0f) : fallback;
+        };
+        shader.setVec2("center", unitValue(options.radialBlur.centerUV.x, defaults.centerUV.x),
+            unitValue(options.radialBlur.centerUV.y, defaults.centerUV.y));
+        shader.setFloat("strength", unitValue(options.radialBlur.strength, defaults.strength));
     }
     if (options.effect == PostProcessEffect::Ripple) {
         shader.setVec2("rippleCenter", glm::vec2(0.5f, 0.5f));
