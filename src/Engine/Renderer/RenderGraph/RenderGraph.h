@@ -39,6 +39,9 @@ public:
     // Reimporting a materialized transient view returns its existing handle and preserves transient readiness.
     RenderGraphResourceHandle importTexture(const char* name, const realtimerenderingengine::Texture2D& texture,
         bool initialized = false);
+    // Repeated declarations union the supplied mip/layer ranges of the same external texture.
+    RenderGraphResourceHandle importInitializedTexture(const char* name, const realtimerenderingengine::Texture2D& texture,
+        const realtimerenderingengine::TextureSubresourceRange& range = {});
     // The handle describes color attachment zero. The whole target is borrowed from the pool.
     RenderGraphResourceHandle createTransientRenderTarget(const char* name, const RenderGraphTextureDesc& desc);
     // Each texture has independent contents. All views share a single pool lease for their framebuffer.
@@ -54,6 +57,7 @@ public:
     }
 
 private:
+    RenderGraphResourceHandle findOrImportTexture(const char* name, const realtimerenderingengine::Texture2D& texture);
     bool validate() const;
     void allocateTransientResources();
     void releaseTransientResources();

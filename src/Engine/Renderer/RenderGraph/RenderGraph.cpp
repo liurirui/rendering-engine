@@ -133,8 +133,10 @@ bool RenderGraph::execute(RenderContext* context) {
     allocateTransientResources();
     for (auto& resource : resources_) {
         const auto& desc = resource.textureDesc;
-        resource.contents.assign(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc),
-            resource.initialized ? Contents::Imported : Contents::Undefined);
+        if (resource.initialContents.empty())
+            resource.contents.assign(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc), Contents::Undefined);
+        else
+            resource.contents = resource.initialContents;
     }
 
     std::vector<const RenderGraphResourceAccess*> ready;
@@ -220,10 +222,33 @@ void RenderGraph::clear() {
 }
 
 RenderGraphResourceHandle RenderGraph::importTexture(const char* name, const Texture2D& texture, bool initialized) {
+    return initialized ? importInitializedTexture(name, texture) : findOrImportTexture(name, texture);
+}
+
+RenderGraphResourceHandle RenderGraph::importInitializedTexture(const char* name, const Texture2D& texture,
+    const TextureSubresourceRange& range) {
+    auto resolved = range;
+    const auto& desc = texture.desc();
+    if (!resolveRange(desc, resolved)) {
+        Logger::Error("RenderGraph invalid initial content range. resource=" + std::string(name ? name : "external"));
+        return {};
+    }
+    const auto handle = findOrImportTexture(name, texture);
+    auto& resource = resources_[handle.index];
+    if (resource.transientFramebuffer) return handle;
+    if (resource.initialContents.empty())
+        resource.initialContents.resize(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc), Contents::Undefined);
+    visitSubresources(desc, resolved, [&](std::size_t index) {
+        resource.initialContents[index] = Contents::Imported;
+        return true;
+    });
+    return handle;
+}
+
+RenderGraphResourceHandle RenderGraph::findOrImportTexture(const char* name, const Texture2D& texture) {
     for (std::size_t index = 0; index < resources_.size(); ++index) {
-        auto& existing = resources_[index];
+        const auto& existing = resources_[index];
         if (existing.texture == &texture) {
-            if (!existing.transientFramebuffer) existing.initialized = existing.initialized || initialized;
             return {static_cast<std::uint32_t>(index), frame_};
         }
     }
@@ -231,7 +256,6 @@ RenderGraphResourceHandle RenderGraph::importTexture(const char* name, const Tex
     resource.name = name ? name : "external";
     resource.texture = &texture;
     resource.textureDesc = texture.desc();
-    resource.initialized = initialized;
     resources_.push_back(std::move(resource));
     return {static_cast<std::uint32_t>(resources_.size() - 1), frame_};
 }

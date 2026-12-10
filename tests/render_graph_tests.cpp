@@ -115,6 +115,7 @@ private:
         TextureDesc desc;
         desc.width = desc.height = 8;
         desc.usage = usage;
+        if (hasUsage(usage, TextureUsage::DepthStencilAttachment)) desc.format = TextureFormat::D24_UNorm;
         desc.kind = kind;
         desc.mipLevels = kind == TextureKind::Cube ? 3u : 1u;
         return desc;
@@ -227,6 +228,37 @@ void verifySubresourcesAndFailure() {
         "initialized import was treated as unwritten or published as a current frame output");
 }
 
+void verifyImportedSubresources() {
+    TestContext context;
+    TestTexture cube(TextureUsage::Sampled | TextureUsage::DepthStencilAttachment, TextureKind::Cube);
+    RenderGraph graph;
+    const TextureSubresourceRange a{1, 1, 2, 1}, b{0, 1, 5, 1};
+    const auto handle = graph.importInitializedTexture("shadow cube", cube, a);
+    require(handle.isValid() && graph.importInitializedTexture("second face", cube, b) == handle &&
+        !graph.importInitializedTexture("outside cube", cube, {1, 1, 5, 2}).isValid(), "invalid import range or identity");
+    int known = 0, otherMip = 0, otherLayer = 0, fullSamples = 0;
+    const auto addDepthRead = [&](TextureSubresourceRange range, int& count) {
+        graph.addPass("load depth", {{handle, RenderGraphAccess::Read, TextureAccess::DepthAttachment, range}},
+            [&count](RenderContext*) { ++count; return Result::Success; });
+    };
+    addDepthRead(a, known);
+    addDepthRead(b, known);
+    addDepthRead({0, 1, 2, 1}, otherMip);
+    addDepthRead({1, 1, 5, 1}, otherLayer);
+    graph.addPass("sample whole cube", {{handle, TextureAccess::ShaderSample}},
+        [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+            require(inputs.sampledTexture(handle) == &cube, "full import prepared the wrong texture");
+            ++fullSamples;
+            return Result::Success;
+        });
+    require(graph.execute(&context) && known == 2 && otherMip == 0 && otherLayer == 0 && fullSamples == 0 &&
+        graph.stats().skippedPassCount == 3 && graph.stats().importedResourceCount == 1 && !graph.wasWritten(handle, a),
+        "partial imports leaked contents to another mip, layer or full view");
+    require(graph.importTexture("complete", cube, true) == handle && graph.execute(&context) &&
+        known == 4 && otherMip == 1 && otherLayer == 1 && fullSamples == 1 && !graph.wasWritten(handle),
+        "legacy full import did not extend initial contents for the next execution");
+}
+
 void verifyOptionalSampleRequiresWrite() {
     TestContext context;
     RenderGraph graph;
@@ -292,6 +324,7 @@ int main() {
         verifyPostProcessPresets();
         verifyInvalidDeclarations();
         verifySubresourcesAndFailure();
+        verifyImportedSubresources();
         verifyOptionalSampleRequiresWrite();
         verifyOptionalSampleTransition();
         return 0;

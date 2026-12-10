@@ -215,7 +215,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
         resources.emplace_back(output, TextureAccess::ColorAttachment);
         RenderGraphResourceHandle historyInput;
         if (useMotionHistory) {
-            historyInput = rg.importTexture("post.motion.history", *history->colorTexture(), true);
+            historyInput = rg.importInitializedTexture("post.motion.history", *history->colorTexture());
             resources.emplace_back(historyInput, TextureAccess::ShaderSample);
         }
         rg.addPass(pass.name, std::move(resources),
