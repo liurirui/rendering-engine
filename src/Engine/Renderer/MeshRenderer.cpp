@@ -285,7 +285,8 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
     lightSpaceMatrix = projection * glm::lookAt(-40.0f * direction, glm::vec3(0), up);
 
     const auto shadowTarget = graph.importTexture("shadow.depth", *shadowTarget_->depthTexture());
-    graph.addPass("shadowPass", {{shadowTarget, TextureAccess::DepthAttachment}},
+    graph.addPass("shadowPass", {RenderGraphResourceAccess::depthAttachment(shadowTarget,
+        shadowTarget_->framebuffer().depthStencilAttachment, DepthAttachmentUse::Write)},
         [this, queue, lightSpaceMatrix](RenderContext* renderContext) {
         if (!renderContext->beginRendering(shadowTarget_->framebuffer())) return RenderGraphPassResult::Skipped;
         depthStencilState.depthTest = true;
@@ -376,10 +377,11 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
     const auto depth = rg.importTexture("scene.depth", *drawTarget.depthTexture());
 
+    const auto& framebuffer = drawTarget.framebuffer();
     std::vector<RenderGraphResourceAccess> sceneResources = {
-        {sceneTarget, TextureAccess::ColorAttachment},
-        {bloomMask, TextureAccess::ColorAttachment},
-        {depth, TextureAccess::DepthAttachment}
+        RenderGraphResourceAccess::colorAttachment(sceneTarget, framebuffer.colorAttachments[0]),
+        RenderGraphResourceAccess::colorAttachment(bloomMask, framebuffer.colorAttachments[1]),
+        RenderGraphResourceAccess::depthAttachment(depth, framebuffer.depthStencilAttachment, DepthAttachmentUse::Write)
     };
     if (shadowTarget.isValid()) sceneResources.push_back(RenderGraphResourceAccess::sampleIfWritten(shadowTarget));
     const auto& pointLights = input.pointLights;
@@ -446,10 +448,10 @@ void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const Camera
             return;
         }
         auto color = framebuffer.colorAttachments.front();
-        color.action = AttachmentAction::None;
+        color.action = AttachmentAction::Load;
         lightDebugFramebuffer_.colorAttachments.push_back(color);
         lightDebugFramebuffer_.depthStencilAttachment = framebuffer.depthStencilAttachment;
-        lightDebugFramebuffer_.depthStencilAttachment.action = AttachmentAction::None;
+        lightDebugFramebuffer_.depthStencilAttachment.action = AttachmentAction::Load;
     }
 
     if (!lightDebugGeometry_) {
@@ -464,8 +466,9 @@ void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const Camera
     const auto* direction = input.directionalLight;
     const auto& pointLights = input.pointLights;
     graph.addPass("lightDebugPass",
-        {{sceneResource, RenderGraphAccess::ReadWrite, TextureAccess::ColorAttachment},
-            {sceneDepth, RenderGraphAccess::Read, TextureAccess::DepthAttachment}},
+        {RenderGraphResourceAccess::colorAttachment(sceneResource, lightDebugFramebuffer_.colorAttachments.front()),
+            RenderGraphResourceAccess::depthAttachment(sceneDepth, lightDebugFramebuffer_.depthStencilAttachment,
+                DepthAttachmentUse::TestOnly)},
         [this, direction, pointLights, view](RenderContext* context) {
             if (!context->beginRendering(lightDebugFramebuffer_)) return RenderGraphPassResult::Skipped;
             DepthStencilState depth;

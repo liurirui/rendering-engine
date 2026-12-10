@@ -12,12 +12,31 @@ enum class RenderGraphAccess {
     ReadWrite
 };
 
+enum class DepthAttachmentUse { TestOnly, Write };
+
 struct RenderGraphResourceAccess {
     RenderGraphResourceHandle handle;
     RenderGraphAccess access;
     realtimerenderingengine::TextureAccess textureAccess;
     realtimerenderingengine::TextureSubresourceRange range;
     bool optional = false;
+
+    static RenderGraphResourceAccess colorAttachment(RenderGraphResourceHandle handle,
+        const realtimerenderingengine::ColorAttachment& color) {
+        const auto access = color.action == realtimerenderingengine::AttachmentAction::Load
+            ? RenderGraphAccess::ReadWrite : RenderGraphAccess::Write;
+        return {handle, access, realtimerenderingengine::TextureAccess::ColorAttachment,
+            {color.subresource.mipLevel, 1, color.subresource.layer, 1}};
+    }
+
+    static RenderGraphResourceAccess depthAttachment(RenderGraphResourceHandle handle,
+        const realtimerenderingengine::DepthStencilAttachment& depth, DepthAttachmentUse use) {
+        auto access = RenderGraphAccess::Write; // A clear writes even with depth writes disabled for draws.
+        if (depth.action == realtimerenderingengine::AttachmentAction::Load)
+            access = use == DepthAttachmentUse::TestOnly ? RenderGraphAccess::Read : RenderGraphAccess::ReadWrite;
+        return {handle, access, realtimerenderingengine::TextureAccess::DepthAttachment,
+            {depth.subresource.mipLevel, 1, depth.subresource.layer, 1}};
+    }
 
     // Prepare this optional sample only after a pass has written the full view in this execution.
     static RenderGraphResourceAccess sampleIfWritten(RenderGraphResourceHandle handle) {

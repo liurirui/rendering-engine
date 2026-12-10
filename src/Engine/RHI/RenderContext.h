@@ -20,7 +20,8 @@ struct DepthStencilState {
 };
 
 enum class AttachmentAction {
-    None,
+    Load,
+    None = Load, // Compatibility with the original spelling for preserving contents.
     Clear
 };
 

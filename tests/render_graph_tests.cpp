@@ -228,6 +228,42 @@ void verifySubresourcesAndFailure() {
         "initialized import was treated as unwritten or published as a current frame output");
 }
 
+void verifyAttachmentLoads() {
+    TestContext context;
+    RenderGraph graph;
+    TestTexture colorCube(TextureUsage::ColorAttachment, TextureKind::Cube);
+    TestTexture depthCube(TextureUsage::DepthStencilAttachment, TextureKind::Cube);
+    const auto color = graph.importTexture("color", colorCube);
+    const TextureSubresourceRange testFace{0, 1, 4, 1};
+    const auto depth = graph.importInitializedTexture("depth", depthCube, testFace);
+    ColorAttachment colorView;
+    colorView.subresource = {2, 3};
+    DepthStencilAttachment depthView;
+    depthView.subresource = {1, 2};
+    const auto success = [](RenderContext*) { return Result::Success; };
+    const auto mustSkip = [](RenderContext*) -> Result { throw std::runtime_error("loaded an undefined attachment"); };
+
+    colorView.action = AttachmentAction::Load;
+    const auto loadColor = RenderGraphResourceAccess::colorAttachment(color, colorView);
+    graph.addPass("load before clear", {loadColor}, mustSkip);
+    depthView.action = AttachmentAction::Load;
+    const auto loadDepth = RenderGraphResourceAccess::depthAttachment(depth, depthView, DepthAttachmentUse::Write);
+    require(loadDepth.access == RenderGraphAccess::ReadWrite, "writable loaded depth must publish its writes");
+    graph.addPass("load writable depth before clear", {loadDepth}, mustSkip);
+    depthView.action = AttachmentAction::Clear;
+    colorView.action = AttachmentAction::Clear;
+    graph.addPass("clear selected faces", {RenderGraphResourceAccess::colorAttachment(color, colorView),
+        RenderGraphResourceAccess::depthAttachment(depth, depthView, DepthAttachmentUse::TestOnly)}, success);
+    depthView.action = AttachmentAction::Load;
+    depthView.subresource = {0, 4};
+    graph.addPass("preserve color and test imported depth", {loadColor,
+        RenderGraphResourceAccess::depthAttachment(depth, depthView, DepthAttachmentUse::TestOnly)}, success);
+    require(graph.execute(&context) && graph.stats().skippedPassCount == 2 && loadColor.access == RenderGraphAccess::ReadWrite &&
+        graph.wasWritten(color, {2, 1, 3, 1}) && !graph.wasWritten(color, {2, 1, 2, 1}) &&
+        graph.wasWritten(depth, {1, 1, 2, 1}) && !graph.wasWritten(depth, testFace),
+        "attachment load/clear changed unrelated subresources or published test-only depth");
+}
+
 void verifyImportedSubresources() {
     TestContext context;
     TestTexture cube(TextureUsage::Sampled | TextureUsage::DepthStencilAttachment, TextureKind::Cube);
@@ -324,6 +360,7 @@ int main() {
         verifyPostProcessPresets();
         verifyInvalidDeclarations();
         verifySubresourcesAndFailure();
+        verifyAttachmentLoads();
         verifyImportedSubresources();
         verifyOptionalSampleRequiresWrite();
         verifyOptionalSampleTransition();
