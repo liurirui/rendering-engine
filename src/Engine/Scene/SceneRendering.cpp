@@ -28,7 +28,7 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
             instance.meshResource = mesh->resource;
             instance.materialAsset = mesh->materialAsset;
             instance.materialInstance = mesh->materialInstance;
-            instance.worldMatrix = node->getTransform().worldMatrix;
+            instance.worldMatrix = node->getTransform().worldMatrix();
             instance.localBounds = mesh->localBounds;
             instance.supportsNormalMapping = mesh->hasTexCoords && mesh->hasTangents;
             instance.castShadows = mesh->castShadows;

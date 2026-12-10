@@ -261,10 +261,10 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
         {1.f, 0.f, 0.f}, blueLight, 1.f, 4.f, {0.f, 0.f, 9.2f});
     require(lamp.hasEmitter() && lamp.light != nullptr, "Viewer point light did not create an emitter");
     auto* lampNode = lampScene.findNode(lamp.nodeId);
-    require(lampNode && lampNode->getTransform().localPosition == lamp.light->getPosition() &&
+    require(lampNode && lampNode->getTransform().localPosition() == lamp.light->getPosition() &&
         lamp.light->getColor() == blueLight && !lampNode->getMeshes().front()->castShadows,
         "Viewer light emitter changed the point light's illumination");
-    lampNode->getTransform().localPosition = glm::vec3(0.f);
+    lampNode->getTransform().setLocalPosition(glm::vec3(0.f));
     lamp.syncLightPosition(lampScene);
     require(lamp.light->getPosition() == glm::vec3(0.f), "moving the Viewer emitter did not move the point light");
 
@@ -325,8 +325,8 @@ static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshResource>& geo
     };
     require(first->getId() != second->getId() && keys() == std::vector<InstanceKey>{a, b},
         "shared geometry or skipped submesh collapsed the instance keys");
-    first->getTransform().localPosition.x = 2.f;
-    second->getTransform().localPosition.x = 3.f;
+    first->getTransform().setLocalPosition(glm::vec3(2.f, 0.f, 0.f));
+    second->getTransform().setLocalPosition(glm::vec3(3.f, 0.f, 0.f));
     const auto previous = extractRenderFrameInput(scene);
     first->getMeshes().front()->resource = geometry;
     const InstanceKey sibling{first->getId(), 0};
@@ -1107,12 +1107,12 @@ void main() {
             resizeScene.createModel("tests/fixtures/red.gltf", assets);
             require(!resizeScene.getMeshNodes().empty(), "resize fixture failed to load");
             auto& root = resizeScene.getRootChildren().front()->getTransform();
-            root.localPosition = glm::vec3(.65f, .2f, 0.0f);
-            root.localScale = glm::vec3(.2f);
+            root.setLocalPosition(glm::vec3(.65f, .2f, 0.0f));
+            root.setLocalScale(glm::vec3(.2f));
             auto* expectedPick = resizeScene.getMeshNodes().front();
             const glm::vec2 displaySize(80, 48); // A 160x96 framebuffer at 2x DPI.
             const auto verifyPick = [&](const RenderedFrame& frame) {
-                const glm::vec4 clip = frame.view.viewProjection() * glm::vec4(root.localPosition, 1.0f);
+                const glm::vec4 clip = frame.view.viewProjection() * glm::vec4(root.localPosition(), 1.0f);
                 const glm::vec2 ndc = glm::vec2(clip) / clip.w;
                 const glm::vec2 uv = ndc * glm::vec2(.5f, -.5f) + glm::vec2(.5f);
                 require(uv.x > 0 && uv.x < 1 && uv.y > 0 && uv.y < 1, "resize fixture was outside the frame");
@@ -1237,7 +1237,7 @@ void main() {
             require(scene.findNode(pickedId) == pickedNode && scene.pickObject(camera, 32, 32, 64, 64) == pickedNode,
                 "mounted subtree could not be picked");
             require(!scene.reparent(first, subtree), "cyclic reparent was accepted");
-            next->getTransform().localPosition.x = 3.0f;
+            next->getTransform().setLocalPosition(glm::vec3(3.0f, 0.f, 0.f));
             require(scene.reparent(subtree, next) && first->getChildren().empty() && subtree->getParent() == next,
                 "reparent did not update both sides");
             require(scene.findNode(pickedId) == pickedNode, "reparent changed the child identity");
@@ -1341,10 +1341,10 @@ void main() {
         scene.createModel("tests/fixtures/red.gltf", assets);
         auto* occluder = scene.getMeshNodes().front();
         auto* importedRoot = scene.getRootChildren().front().get();
-        importedRoot->getTransform().localPosition.x = .05f;
+        importedRoot->getTransform().setLocalPosition(glm::vec3(.05f, 0.f, 0.f));
         const auto noDebugOccluded = centerPixel(renderer.render(scene, camera, options));
         require(scene.pickObject(camera, 32, 32, 64, 64) == occluder, "pick did not use the renderer's world transform");
-        require(std::abs(scene.getMeshNodes().back()->getTransform().worldMatrix[3].x - 2.05f) < 1e-5f,
+        require(std::abs(scene.getMeshNodes().back()->getTransform().worldMatrix()[3].x - 2.05f) < 1e-5f,
             "renderer did not propagate instance transform through the imported hierarchy");
         options.debugLightMarkers = true;
         expectCenter(noDebugOccluded);
@@ -1422,7 +1422,7 @@ void main() {
         renderer.render(scene, camera, options);
         auto* secondRed = scene.getMeshNodes()[3];
         require(secondRed->getMeshes().front()->resource == occluder->getMeshes().front()->resource &&
-            std::abs(secondRed->getTransform().worldMatrix[3].x) < 1e-5f,
+            std::abs(secondRed->getTransform().worldMatrix()[3].x) < 1e-5f,
             "repeated model did not share geometry with independent world transforms");
         RecoveryShaderSource radialSource("radial");
         const std::string radialTechnique = std::string(ShaderLibrary::PostProcessShaderName()) + "/radial-blur";

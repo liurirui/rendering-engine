@@ -78,7 +78,7 @@ void appendObjectBounds(const SceneNode* object, Bounds& result) {
     if (!object || !object->isVisibleSelf()) return;
     for (const auto& mesh : object->getMeshes()) {
         if (!mesh || !mesh->localBounds.isValid()) continue;
-        const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix);
+        const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix());
         result.encapsulate(worldBounds.min);
         result.encapsulate(worldBounds.max);
     }
@@ -92,7 +92,7 @@ void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
     if (!object) return;
     Bounds bounds;
     if (mesh && mesh->localBounds.isValid()) {
-        bounds = mesh->localBounds.transformed(object->getTransform().worldMatrix);
+        bounds = mesh->localBounds.transformed(object->getTransform().worldMatrix());
     }
     else {
         appendObjectBounds(object, bounds);
@@ -204,17 +204,17 @@ void EditorUI::applyGizmoDelta(SceneNode& object, const CameraView& view, const 
     const float axisPixels = glm::dot(pixelDelta, gizmoDragAxisScreen_);
     if (gizmoOperation_ == GizmoOperation::Scale && activeGizmoAxis_ == 3) {
         const float uniformFactor = glm::max(0.01f, 1.0f + axisPixels * 0.01f);
-        transform.localScale = gizmoDragStartScale_ * uniformFactor;
+        transform.setLocalScale(gizmoDragStartScale_ * uniformFactor);
         return;
     }
     if (gizmoOperation_ == GizmoOperation::Translate) {
         const glm::vec3 worldDelta = gizmoAxisWorld_ * (axisPixels * gizmoWorldPerPixel_);
         glm::vec3 localDelta = worldDelta;
         if (const auto* parent = object.getParent()) {
-            const glm::mat4 parentInverse = glm::inverse(parent->getTransform().worldMatrix);
+            const glm::mat4 parentInverse = glm::inverse(parent->getTransform().worldMatrix());
             localDelta = glm::vec3(parentInverse * glm::vec4(worldDelta, 0.0f));
         }
-        transform.localPosition = gizmoDragStartPosition_ + localDelta;
+        transform.setLocalPosition(gizmoDragStartPosition_ + localDelta);
     }
     else if (gizmoOperation_ == GizmoOperation::Rotate) {
         glm::vec3 hitPoint;
@@ -231,13 +231,15 @@ void EditorUI::applyGizmoDelta(SceneNode& object, const CameraView& view, const 
         const float angleRadians = std::atan2(
             glm::dot(gizmoRotationPlaneNormal_, glm::cross(gizmoRotationStartVector_, normalizedCurrent)),
             glm::dot(gizmoRotationStartVector_, normalizedCurrent));
-        transform.localRotation = gizmoDragStartRotation_;
-        transform.localRotation[activeGizmoAxis_] += glm::degrees(angleRadians);
+        auto rotation = gizmoDragStartRotation_;
+        rotation[activeGizmoAxis_] += glm::degrees(angleRadians);
+        transform.setLocalRotation(rotation);
     }
     else if (gizmoOperation_ == GizmoOperation::Scale) {
-        transform.localScale = gizmoDragStartScale_;
-        transform.localScale[activeGizmoAxis_] = glm::max(0.01f,
+        auto scale = gizmoDragStartScale_;
+        scale[activeGizmoAxis_] = glm::max(0.01f,
             gizmoDragStartScale_[activeGizmoAxis_] + axisPixels * gizmoWorldPerPixel_);
+        transform.setLocalScale(scale);
     }
 }
 
@@ -246,7 +248,7 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Mesh* mesh, const Cam
     Transform& transform = object.getTransform();
 
     const glm::mat4 viewProjection = view.viewProjection();
-    gizmoPivot_ = glm::vec3(transform.worldMatrix[3]);
+    gizmoPivot_ = glm::vec3(transform.worldMatrix()[3]);
     const float cameraDistance = glm::max(glm::length(view.position - gizmoPivot_), 0.25f);
     const float axisLength = cameraDistance * 0.16f;
 
@@ -353,9 +355,9 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Mesh* mesh, const Cam
         const float projectedAxisLength = glm::length(projectedAxis);
         gizmoDragAxisScreen_ = projectedAxisLength > 1e-4f ? projectedAxis / projectedAxisLength : glm::vec2(1.0f, 0.0f);
         gizmoAxisWorld_ = hoveredAxis == 3 ? glm::vec3(0.0f) : kWorldAxes[hoveredAxis];
-        gizmoDragStartPosition_ = transform.localPosition;
-        gizmoDragStartRotation_ = transform.localRotation;
-        gizmoDragStartScale_ = transform.localScale;
+        gizmoDragStartPosition_ = transform.localPosition();
+        gizmoDragStartRotation_ = transform.localRotation();
+        gizmoDragStartScale_ = transform.localScale();
         gizmoWorldPerPixel_ = hoveredAxis != 3 && projectedAxisLength > 1e-4f
             ? axisLength / projectedAxisLength : 0.0f;
         if (gizmoOperation_ == GizmoOperation::Rotate) {
@@ -595,9 +597,12 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             }
             if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
                 Transform& transform = selectedObject->getTransform();
-                ImGui::DragFloat3("Position", &transform.localPosition.x, 0.05f);
-                ImGui::DragFloat3("Rotation", &transform.localRotation.x, 0.5f);
-                ImGui::DragFloat3("Scale", &transform.localScale.x, 0.05f, 0.01f, 100.0f);
+                auto position = transform.localPosition();
+                auto rotation = transform.localRotation();
+                auto scale = transform.localScale();
+                if (ImGui::DragFloat3("Position", &position.x, 0.05f)) transform.setLocalPosition(position);
+                if (ImGui::DragFloat3("Rotation", &rotation.x, 0.5f)) transform.setLocalRotation(rotation);
+                if (ImGui::DragFloat3("Scale", &scale.x, 0.05f, 0.01f, 100.0f)) transform.setLocalScale(scale);
             }
         }
 

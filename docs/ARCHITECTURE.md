@@ -155,15 +155,15 @@ Scene 独占根节点，并与提取结果共享灯光集合的生命周期。�
 
 模型文件节点矩阵与运行时 TRS 是两类数据：
 
-- `m_SourceLocalMatrix`：DCC/FBX/glTF 层级保存的局部矩阵。
-- `localPosition/localRotation/localScale`：运行时对实例的附加编辑。
+- `GetSourceLocalMatrix()` 读取 DCC/FBX/glTF 层级保存的局部矩阵。
+- 用 `setLocalPosition`、`setLocalRotation`、`setLocalScale` 编辑实例。读取时分别调用 `localPosition()`、`localRotation()`、`localScale()`。
 
 ```text
-LocalMatrix = RuntimeTRS × SourceLocalMatrix
+LocalMatrix = T × S × Rz × Ry × Rx × SourceLocalMatrix
 WorldMatrix = ParentWorldMatrix × LocalMatrix
 ```
 
-这样不会丢失 FBX/glTF 节点预旋转、缩放或坐标变换，同时仍能移动和缩放场景实例。
+这样不会丢失 FBX/glTF 节点预旋转、缩放或坐标变换，同时仍能移动和缩放场景实例。Scene 更新时遍历节点，对有局部写入、刚挂载、换父或祖先刚更新的节点重算世界矩阵，隐藏后代同样更新。调用 `updateWorldTransforms()` 可得到实际重算数；`worldMatrix()` 读取上次更新结果。将 Transform 赋给另一节点只复制局部姿态，目标在其父级下重新计算。
 
 ## 6. 材质与 PBR
 
@@ -297,7 +297,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 ## 10. 当前仍存在的问题
 
-1. 世界矩阵仍在提取前遍历整棵场景树更新。
+1. 提取前仍会访问整棵树以寻找脏节点，干净节点复用其世界矩阵。
 2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。

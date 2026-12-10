@@ -111,7 +111,7 @@ ViewerLightEmitter addViewerPointLight(Scene& scene, AssetManager& assets, const
 
     auto* node = attachViewerMesh(scene, assets, emitter, "viewer:point-light-emitter", false);
     if (!node) return {light, 0};
-    node->getTransform().localPosition = position;
+    node->getTransform().setLocalPosition(position);
     return {light, node->getId()};
 }
 

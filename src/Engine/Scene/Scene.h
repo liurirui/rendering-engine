@@ -25,7 +25,8 @@ public:
 	const std::string& getEnvironmentHdrPath() const { return environmentHdrPath_; }
 	static std::unique_ptr<SceneNode> instantiateModel(const ModelAsset& asset);
 	void createModel(const std::string& modelPath, AssetManager& assets);
-	void updateWorldTransforms();
+	// Returns the number of world matrices recomputed, including affected descendants.
+	std::size_t updateWorldTransforms();
 	std::uint64_t getInstanceId() const { return instanceId_; }
 	// 从屏幕像素生成拾取结果。第一版使用 Mesh 的世界空间 AABB，避免编辑器依赖 GPU ID Pass。
 	SceneNode* pickObject(const Camera& camera, float mouseX, float mouseY,
@@ -63,7 +64,7 @@ private:
 	std::vector<std::shared_ptr<ModelAsset>> modelAssets;
 
 	static std::unique_ptr<SceneNode> instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset);
-	void updateWorldTransform(SceneNode* node);
+	std::size_t updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged);
 	static void collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly);
 	std::string environmentHdrPath_;
 };

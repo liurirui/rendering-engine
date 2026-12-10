@@ -65,8 +65,8 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
     options.display.enabled = true;
     std::array<Sample, 3> samples;
     for (std::size_t index = 0; index < samples.size(); ++index) {
-        transform.localScale.x = index == 1 ? -1.0f : 1.0f;
-        transform.localPosition.x = index == 2 ? 30.0f : 0.0f;
+        transform.setLocalScale(glm::vec3(index == 1 ? -1.0f : 1.0f, 1.f, 1.f));
+        transform.setLocalPosition(glm::vec3(index == 2 ? 30.0f : 0.0f, 0.f, 0.f));
         beginFrame();
         const auto frame = renderer.renderFrame(scene, camera, options);
         require(frame.color && frame.displayColor, "renderer did not write HDR and display colors");
@@ -89,7 +89,7 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
         }
     }
     // Extraction observes pending parent edits before a render. Value fields survive subsequent scene edits.
-    transform.localPosition.x = 0.0f;
+    transform.setLocalPosition(glm::vec3(0.0f, 0.f, 0.f));
     auto extracted = extractRenderFrameInput(scene);
     require(extracted.historyKey == scene.getInstanceId() && extracted.directionalLight == scene.GetMainDirectionalLight() &&
         extracted.pointLights.size() == 1 && extracted.pointLights.front() == scene.GetAllLights().back().get(),
@@ -97,7 +97,7 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
     require(!extracted.instances.empty() && extracted.instances.front().meshResource == scene.getMeshNodes().front()->getMeshes().front()->resource,
         "scene extraction lost shared geometry");
     const auto originalWorld = extracted.instances.front().worldMatrix;
-    transform.localPosition.x = 30.f;
+    transform.setLocalPosition(glm::vec3(30.f, 0.f, 0.f));
     {
         const auto moved = extractRenderFrameInput(scene);
         require(moved.instances.size() == extracted.instances.size() &&

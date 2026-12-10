@@ -101,14 +101,16 @@ bool Scene::owns(const SceneNode* node) const {
 bool Scene::attach(std::unique_ptr<SceneNode>&& node, SceneNode* parent) {
 	if (!parent) parent = root_.get();
 	if (!node || node->sceneRoot_ || node->getParent() || !owns(parent)) return false;
+	auto& subtree = *node;
 	try {
-		visitSubtree(*node, [this](SceneNode& entry) { nodesById_.emplace(entry.getId(), &entry); });
+		visitSubtree(subtree, [this](SceneNode& entry) { nodesById_.emplace(entry.getId(), &entry); });
 		parent->linkChild(std::move(node));
 	} catch (...) {
 		// Allocation can fail in the index or the parent's child vector. Ownership is still with the caller.
-		unindexSubtree(*node);
+		unindexSubtree(subtree);
 		throw;
 	}
+	subtree.transform_.dirty_ = true;
 	return true;
 }
 
@@ -125,6 +127,7 @@ bool Scene::reparent(SceneNode* node, SceneNode* parent) {
 		auto& destination = parent->children_.emplace_back();
 		destination = previousParent->unlinkChild(node);
 		node->parent_ = parent;
+		node->transform_.dirty_ = true;
 	}
 	return true;
 }
@@ -232,8 +235,8 @@ Light* Scene::AddLight(LightType type, const glm::vec3& param, const glm::vec3& 
 	return light;
 }
 
-void Scene::updateWorldTransforms() {
-	updateWorldTransform(root_.get());
+std::size_t Scene::updateWorldTransforms() {
+	return updateWorldTransform(*root_, glm::mat4(1.f), false);
 }
 
 SceneNode* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
@@ -266,7 +269,7 @@ SceneNode* Scene::pickObject(const CameraView& view, const glm::vec2& point,
             if (!mesh || !mesh->localBounds.isValid()) {
                 continue;
             }
-            const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix);
+            const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix());
             float distance = 0.0f;
             if (intersectRayBounds(rayOrigin, rayDirection, worldBounds, distance) &&
                 distance < closestDistance) {
@@ -284,13 +287,17 @@ SceneNode* Scene::pickObject(const CameraView& view, const glm::vec2& point,
 }
 
 // 父节点矩阵递归向下传播，Transform 内部再组合运行时 TRS 与导入矩阵。
-void Scene::updateWorldTransform(SceneNode* go) {
-	glm::mat4 parentWorldMatrix = glm::mat4(1.0);
-	if (go->getParent()) parentWorldMatrix = go->getParent()->getTransform().worldMatrix;
-	go->getTransform().worldMatrix = parentWorldMatrix * go->getTransform().getLocalMatrix();
-	for (const auto& child : go->getChildren()) {
-		updateWorldTransform(child.get());
+std::size_t Scene::updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged) {
+	auto& transform = node.transform_;
+	const bool changed = parentChanged || transform.dirty_;
+	if (changed) {
+		transform.world_ = parentWorld * transform.getLocalMatrix();
+		transform.dirty_ = false;
 	}
+	std::size_t updated = changed ? 1 : 0;
+	for (const auto& child : node.getChildren())
+		updated += updateWorldTransform(*child, transform.world_, changed);
+	return updated;
 }
 
 NAMESPACE_END

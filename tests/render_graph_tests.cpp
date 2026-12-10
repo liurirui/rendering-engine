@@ -1,6 +1,7 @@
 #include <Renderer/FrameColorCandidates.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <RHI/Shader.h>
+#include <Scene/Scene.h>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -11,6 +12,47 @@ using Result = RenderGraphPassResult;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void verifyWorldTransformUpdates() {
+    Scene scene("dirty transforms");
+    const auto add = [&](SceneNode* parent) {
+        auto node = std::make_unique<SceneNode>();
+        auto* result = node.get();
+        require(scene.attach(std::move(node), parent), "could not attach transform fixture");
+        return result;
+    };
+    auto* branch = add(nullptr);
+    auto* middle = add(branch);
+    auto* leaf = add(middle);
+    auto* sibling = add(nullptr);
+    require(scene.updateWorldTransforms() == 5 && scene.updateWorldTransforms() == 0,
+        "unchanged world matrices were recomputed");
+
+    branch->setVisible(false);
+    branch->getTransform().setLocalPosition({10, 0, 0});
+    require(scene.updateWorldTransforms() == 3 && leaf->getTransform().worldMatrix()[3].x == 10.f,
+        "parent edit missed a hidden descendant or dirtied an unrelated branch");
+    auto& pose = leaf->getTransform();
+    pose.setLocalPosition({1, 0, 0});
+    require(scene.updateWorldTransforms() == 1, "leaf translation did not stay local");
+    pose.setLocalRotation({90, 90, 90});
+    require(scene.updateWorldTransforms() == 1, "rotation edit did not dirty the leaf");
+    pose.setLocalScale({2, 3, 4});
+    require(scene.updateWorldTransforms() == 1, "scale edit did not dirty the leaf");
+    pose.SetSourceLocalMatrix(glm::translate(glm::mat4(1.f), glm::vec3(1, 2, 3)));
+    require(scene.updateWorldTransforms() == 1 &&
+        glm::length(glm::vec3(pose.worldMatrix()[3]) - glm::vec3(17, 6, -4)) < 1e-4f,
+        "composed world transform lost parent, TRS order or source matrix");
+
+    require(scene.reparent(middle, sibling) && scene.updateWorldTransforms() == 2 &&
+        std::abs(pose.worldMatrix()[3].x - 7.f) < 1e-4f, "reparent did not refresh the clean subtree");
+    auto detached = scene.detach(middle);
+    require(scene.attach(std::move(detached), branch) && scene.updateWorldTransforms() == 2 &&
+        std::abs(pose.worldMatrix()[3].x - 17.f) < 1e-4f, "reattach reused the old parent matrix");
+    pose = sibling->getTransform();
+    require(scene.updateWorldTransforms() == 1 && pose.worldMatrix()[3].x == 10.f,
+        "assigning a clean pose lost the destination's parent");
 }
 
 void verifyPostProcessPresets() {
@@ -246,6 +288,7 @@ void verifyOptionalSampleTransition() {
 
 int main() {
     try {
+        verifyWorldTransformUpdates();
         verifyPostProcessPresets();
         verifyInvalidDeclarations();
         verifySubresourcesAndFailure();
