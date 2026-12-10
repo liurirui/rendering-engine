@@ -1,8 +1,14 @@
 #include "Camera.h"
+#include <atomic>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 NAMESPACE_START
+
+Camera::Identity::Identity() noexcept {
+    static std::atomic<std::uint64_t> next{1};
+    value = next.fetch_add(1, std::memory_order_relaxed);
+}
 
 bool CameraView::screenRay(const glm::vec2& point, const glm::vec2& viewportSize,
     glm::vec3& origin, glm::vec3& direction) const {
@@ -24,6 +30,7 @@ CameraView Camera::getView(float aspectRatio) const {
     result.view = GetViewMatrix();
     result.projection = glm::perspective(glm::radians(verticalFov_), aspectRatio, 0.1f, 1000.0f);
     result.position = position_;
+    result.cameraId = identity_.value;
     return result;
 }
 

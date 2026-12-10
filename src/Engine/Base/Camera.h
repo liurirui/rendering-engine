@@ -2,6 +2,7 @@
 #define CAMERA_H
 
 #include "Constants.h"
+#include <cstdint>
 #include <glm/glm.hpp>
 
 NAMESPACE_START
@@ -10,6 +11,7 @@ struct CameraView {
     glm::mat4 view{1.0f};
     glm::mat4 projection{1.0f};
     glm::vec3 position{0.0f};
+    std::uint64_t cameraId = 0; // Process-local identity of the camera that produced this view.
 
     glm::mat4 viewProjection() const { return projection * view; }
     // Screen coordinates are relative to the top-left of the displayed image.
@@ -37,6 +39,14 @@ public:
     void setVerticalFov(float degrees) { verticalFov_ = degrees; }
 
 private:
+    // A new object gets a new identity. Assigning a pose preserves the destination camera's identity.
+    struct Identity {
+        Identity() noexcept;
+        Identity(const Identity&) noexcept : Identity() {}
+        Identity& operator=(const Identity&) noexcept { return *this; }
+        std::uint64_t value;
+    } identity_;
+
     glm::vec3 position_;
     glm::vec3 worldUp_;
     glm::vec3 forward_;

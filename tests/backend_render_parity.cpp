@@ -23,8 +23,10 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -514,6 +516,46 @@ void verifySceneHighlights(Renderer& renderer, Scene& scene, const FrameCallback
     const auto reset = capture(0, 0);
     require(glm::length(reset - glm::vec3(2)) < .003f, "mask mode retained scene highlights motion history");
     std::cout << "Bloom motion HDR red: accumulated=" << accumulated.r << " sourceChanged=" << reset.r << '\n';
+}
+
+void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    RenderFrameInput input;
+    input.historyKey = 1;
+    RenderFrameOptions options;
+    options.effect = PostProcessEffect::MotionBlur;
+    options.bloom.enabled = false;
+    std::optional<Camera> camera(std::in_place);
+    const auto id = camera->getView(1.f).cameraId;
+    Camera copied = *camera;
+    Camera moved = std::move(copied);
+    const auto copyId = copied.getView(1.f).cameraId;
+    const auto movedId = moved.getView(1.f).cameraId;
+    require(id && copyId && movedId && id != copyId && movedId != copyId && movedId != id,
+        "constructed cameras must have distinct identities");
+    moved.setPosition(glm::vec3(3, 2, 1));
+    copied = moved;
+    *camera = std::move(copied);
+    require(camera->getView(1.f).cameraId == id && copied.getView(1.f).cameraId == copyId &&
+        camera->position() == glm::vec3(3, 2, 1), "camera assignment lost the destination identity or pose");
+    const auto captureRed = [&](float red) {
+        options.clearColor.r = red;
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, *camera, options);
+        endFrame();
+        require(frame.color, "missing camera history frame");
+        return readPixel(*frame.color, 0, 0).r;
+    };
+    require(std::abs(captureRed(0.f)) < .001f, "unexpected initial camera history");
+    const float accumulated = captureRed(1.f);
+    require(std::abs(accumulated - .1f) < .001f, "same camera did not reuse history");
+    camera.emplace(); // Destroy the camera and construct its successor in the same storage.
+    const float rebuilt = captureRed(2.f);
+    std::cout << "Camera motion HDR red: accumulated=" << accumulated << " rebuilt=" << rebuilt << '\n';
+    require(std::abs(rebuilt - 2.f) < .001f, "new camera inherited history at a reused address");
 }
 
 void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
@@ -1202,6 +1244,8 @@ int main(int argc, char** argv) {
                     "FXAA fixture differed between OpenGL and Vulkan");
             }
         }
+        verifyCameraHistory(gl, noop, noop, readGL);
+        verifyCameraHistory(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyMsaa("OpenGL", gl, noop, noop, readGL);
         verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyBloomHalo(gl, noop, noop, readGL);

@@ -33,19 +33,18 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         return {};
     }
 
-    const auto cameraAddress = reinterpret_cast<std::uintptr_t>(&camera);
-    if (input.historyKey == 0 || previousHistoryKey_ != input.historyKey || previousSceneInput_ != sceneInput ||
-        previousCameraAddress_ != cameraAddress || options.resetMotionHistory) {
-        postProcessRenderer_->invalidateMotionHistory();
-    }
-    previousHistoryKey_ = input.historyKey;
-    previousSceneInput_ = sceneInput;
-    previousCameraAddress_ = cameraAddress;
-
     auto& sceneTarget = meshRenderer_->getTargetFrameBuffer();
     const auto* sceneColor = sceneTarget.colorAttachments.front().texture;
     RenderedFrame frame;
     frame.view = camera.getView(static_cast<float>(sceneColor->width()) / sceneColor->height());
+    if (input.historyKey == 0 || previousHistoryKey_ != input.historyKey || previousSceneInput_ != sceneInput ||
+        previousCameraId_ != frame.view.cameraId || options.resetMotionHistory) {
+        postProcessRenderer_->invalidateMotionHistory();
+    }
+    previousHistoryKey_ = input.historyKey;
+    previousSceneInput_ = sceneInput;
+    previousCameraId_ = frame.view.cameraId;
+
     const auto sceneOutput = meshRenderer_->render(input, frame.view, frameGraph_, options);
     const auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneTarget, sceneOutput.hdr, options);
     const auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,

@@ -65,7 +65,7 @@ private:
     RenderGraph::Stats lastRenderGraphStats_;
     std::uint64_t previousHistoryKey_ = 0;
     bool previousSceneInput_ = false;
-    std::uintptr_t previousCameraAddress_ = 0;
+    std::uint64_t previousCameraId_ = 0;
 };
 
 NAMESPACE_END
