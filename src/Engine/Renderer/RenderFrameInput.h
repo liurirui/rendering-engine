@@ -40,6 +40,8 @@ struct RenderInstance {
     bool receiveShadows = true;
     std::optional<InstanceKey> key;
     std::optional<glm::mat4> previousWorldMatrix;
+    // 同一实例的运动世代不同时，快照之间不匹配前姿态。
+    std::uint64_t motionGeneration = 0;
 };
 
 struct RenderFrameInput {

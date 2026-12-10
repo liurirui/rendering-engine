@@ -1114,6 +1114,58 @@ void verifySceneVelocityHistory(RenderContext& context, AssetManager& assets, Re
     check({0, 0}, false);
 }
 
+void verifySubtreeTeleport(RenderContext& context, AssetManager& assets, Renderer& renderer, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("Subtree teleport");
+    const auto addSurface = [&] {
+        require(addViewerBloomSample(scene, assets), "could not add teleport surface");
+        return scene.getRootChildren().back().get();
+    };
+    auto* parent = addSurface();
+    auto* child = addSurface();
+    auto* sibling = addSurface();
+    require(scene.reparent(child, parent), "could not attach teleport child");
+    const float pixelSize = 6.f * std::tan(glm::radians(22.5f)) / 61.f;
+    child->getTransform().setLocalPosition({-12 * pixelSize, 0, 0});
+    sibling->getTransform().setLocalPosition({-25 * pixelSize, 0, 0});
+    RenderFrameOptions options;
+    options.exportSceneVelocity = true;
+    const auto draw = [&] {
+        beginFrame();
+        auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.sceneVelocity && frame.sceneVelocityValidity, "teleport frame missing velocity");
+        return frame;
+    };
+    const auto validity = [&](const RenderedFrame& frame) {
+        // 从右到左依次是父、子、兄弟；移动一像素后探针仍在各自的四边形内。
+        return glm::vec3(readPixel(*frame.sceneVelocityValidity, 61, 42).r,
+            readPixel(*frame.sceneVelocityValidity, 49, 42).r, readPixel(*frame.sceneVelocityValidity, 36, 42).r);
+    };
+    require(validity(draw()) == glm::vec3(0) && validity(draw()) == glm::vec3(1), "teleport fixture did not establish history");
+    const auto previous = extractRenderFrameInput(scene);
+    parent->getTransform().setLocalPosition({pixelSize, 0, 0});
+    parent->markMotionDiscontinuity();
+    sibling->getTransform().setLocalPosition({-24 * pixelSize, 0, 0});
+    const auto jumped = draw();
+    require(validity(jumped) == glm::vec3(0, 0, 1), "teleport invalidated the wrong instances");
+    const auto marked = sampleFrameTexture(context, assets, *jumped.sceneVelocity, {49, 42}, beginFrame, endFrame, readPixel);
+    const auto peer = sampleFrameTexture(context, assets, *jumped.sceneVelocity, {36, 42}, beginFrame, endFrame, readPixel);
+    const float peerPixels = peer.foreground.r * 97.f;
+    require(glm::vec2(marked.foreground) == glm::vec2(0) && std::abs(peerPixels - 1.f) < .002f,
+        "subtree teleport lost independent sibling motion");
+    std::cout << "Teleport validity parent/child/sibling=0/0/1, sibling horizontal pixels=" << peerPixels << '\n';
+    const auto current = extractRenderFrameInput(scene, previous);
+    require(current.instances.size() == 3, "extraction lost a teleport instance");
+    for (const auto& instance : current.instances) {
+        require(instance.previousWorldMatrix.has_value() == (instance.key->node == sibling->getId()),
+            "Scene submission consumed the discontinuity for an independent snapshot");
+    }
+    require(validity(draw()) == glm::vec3(1), "subtree history did not resume after teleport");
+    const auto next = extractRenderFrameInput(scene, current);
+    for (const auto& instance : next.instances) require(instance.previousWorldMatrix.has_value(), "snapshot history did not resume");
+}
+
 void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     constexpr int width = 97, height = 61;
@@ -1169,6 +1221,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyDepthReconstruction(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyCameraReprojection(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
+    verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyTinyBloom(renderer, scene, beginFrame, endFrame, readPixel);
     verifySceneHighlights(renderer, scene, beginFrame, endFrame, readPixel);

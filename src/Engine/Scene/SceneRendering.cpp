@@ -25,6 +25,7 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
             if (!mesh || !mesh->resource) continue;
             RenderInstance instance;
             instance.key = InstanceKey{node->getId(), slot};
+            instance.motionGeneration = node->motionGeneration();
             instance.meshResource = mesh->resource;
             instance.materialAsset = mesh->materialAsset;
             instance.materialInstance = mesh->materialInstance;
@@ -43,15 +44,17 @@ RenderFrameInput extractRenderFrameInput(Scene& scene, const RenderFrameInput& p
     auto current = extractRenderFrameInput(scene);
     if (previous.historyKey != current.historyKey) return current;
 
-    std::map<InstanceKey, const glm::mat4*> poses;
+    std::map<InstanceKey, const RenderInstance*> poses;
     for (const auto& instance : previous.instances) {
         if (!instance.key) continue;
-        const auto entry = poses.emplace(*instance.key, &instance.worldMatrix);
+        const auto entry = poses.emplace(*instance.key, &instance);
         if (!entry.second) entry.first->second = nullptr; // 宿主提供的键存在歧义。
     }
     for (auto& instance : current.instances) {
         const auto pose = poses.find(*instance.key);
-        if (pose != poses.end() && pose->second) instance.previousWorldMatrix = *pose->second;
+        if (pose != poses.end() && pose->second && pose->second->motionGeneration == instance.motionGeneration) {
+            instance.previousWorldMatrix = pose->second->worldMatrix;
+        }
     }
     return current;
 }
@@ -66,7 +69,8 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
         const auto& poses = *previousFrame_->scenePoses;
         for (auto& instance : input.instances) {
             const auto pose = poses.find(*instance.key);
-            if (pose != poses.end() && pose->second.geometry.lock() == instance.meshResource) {
+            if (pose != poses.end() && pose->second.motionGeneration == instance.motionGeneration &&
+                pose->second.geometry.lock() == instance.meshResource) {
                 instance.previousWorldMatrix = pose->second.world;
             }
         }
@@ -77,7 +81,7 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
         // 仅记录成功发布速度的 Scene 提交；弱引用区分同槽更换几何，也允许旧资源释放。
         auto& poses = previousFrame_->scenePoses.emplace();
         for (const auto& instance : input.instances) {
-            poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource});
+            poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration});
         }
     }
     return frame;

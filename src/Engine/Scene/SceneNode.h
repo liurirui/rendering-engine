@@ -25,6 +25,9 @@ public:
     void SetName(const std::string& name) { name_ = name; }
     Transform& getTransform() { return transform_; }
     const Transform& getTransform() const { return transform_; }
+    // 瞬移或动画跳转时调用一次，使当前子树内各实例的旧姿态失效。
+    void markMotionDiscontinuity();
+    std::uint64_t motionGeneration() const { return motionGeneration_; }
 
     const std::vector<std::unique_ptr<Mesh>>& getMeshes() const { return meshes_; }
     const std::vector<std::unique_ptr<SceneNode>>& getChildren() const { return children_; }
@@ -41,6 +44,7 @@ private:
     std::unique_ptr<SceneNode> unlinkChild(SceneNode* child);
 
     const Id id_;
+    std::uint64_t motionGeneration_ = 0;
     std::string name_;
     Transform transform_;
     std::vector<std::unique_ptr<Mesh>> meshes_;

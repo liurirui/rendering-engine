@@ -78,6 +78,7 @@ private:
     struct ScenePose {
         glm::mat4 world;
         std::weak_ptr<const MeshResource> geometry;
+        std::uint64_t motionGeneration;
     };
     struct ViewHistory {
         CameraView view;

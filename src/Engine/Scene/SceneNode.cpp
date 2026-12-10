@@ -15,6 +15,11 @@ SceneNode::Id nextNodeId() {
 
 SceneNode::SceneNode(const std::string& name) : id_(nextNodeId()), name_(name) {}
 
+void SceneNode::markMotionDiscontinuity() {
+    ++motionGeneration_;
+    for (const auto& child : children_) child->markMotionDiscontinuity();
+}
+
 void SceneNode::addMesh(std::unique_ptr<Mesh> mesh) {
     if (!mesh) return;
     meshes_.push_back(std::move(mesh));
