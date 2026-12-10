@@ -45,6 +45,8 @@ OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当�
 
 用 `--bloom` 开启自发光光晕。两个 Viewer 的默认场景都包含橙色自发光样例，各点光源也配有同色的自发光灯体。OpenGL Viewer 可在编辑面板单独切换 Bloom、调节强度，并与其他后处理效果组合。场景树中移动灯体时，对应点光源也会移动。
 
+在 OpenGL Viewer 的 Post-processing 中勾选 Bloom，使用 `Bloom source` 选择材质发光遮罩或 `Scene highlights`。后者以曝光前场景亮度选取光晕，调高 `Luminance threshold` 会减少贡献，`Knee half-width` 控制阈值两侧的平滑过渡。切回遮罩可恢复材质自发光光晕。
+
 在 OpenGL Viewer 的 Post-processing 中选 Radial。关闭 Bloom 并固定镜头，先将 Radial strength 调为 0 观察原图，再调到 1 并移动 Radial center UV。每个像素沿指向中心的线段取样，亮物体的拖影向远离中心的一侧延伸。中心坐标以左下为 (0, 0)、右上为 (1, 1)。默认中心为 (0.5, 0.5)，默认强度为 0.3。
 
 面板的 `Next HDR` 显示当前设置为下一帧选择的处理顺序。例如勾选 Bloom、强度大于零并选择 Radial 时显示 `Scene -> Bloom -> Radial`。将 Bloom 强度调到零后，勾选状态保留，顺序变为 `Scene -> Radial`。发生资源或着色器故障时，渲染器仍会回退到最后一个有效 HDR 输出。

@@ -28,7 +28,7 @@ private:
     };
     EffectPass effectPass(PostProcessEffect effect);
     RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, FrameBufferInfo& sceneFBO,
-        RenderGraphResourceHandle sceneOutput, const SamplerInfo& sampler, float intensity);
+        RenderGraphResourceHandle sceneOutput, const SamplerInfo& sampler, const ResolvedPostProcess& settings);
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
     bool allocateMotionTargets(int width, int height);
     RenderGraphPassResult drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
@@ -38,6 +38,7 @@ private:
     ShaderLibrary& shaders_;
     //shader
     std::shared_ptr<Shader> DownSampleShader;
+    std::shared_ptr<Shader> sceneHighlightsShader_;
     std::shared_ptr<Shader> UpSampleShader;
     std::shared_ptr<Shader> RadialBlurShader;
     std::shared_ptr<Shader> MotionBlurShader;
@@ -57,6 +58,7 @@ private:
     bool motionHistoryValid_ = false;
     bool motionWriteA_ = true;
     float motionBloomIntensity_ = 0.0f;
+    std::optional<BloomHighlights> motionSceneHighlights_;
 
     std::unique_ptr<Geometry> quad_;
 };

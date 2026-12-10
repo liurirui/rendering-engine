@@ -55,6 +55,12 @@ void verifyPostProcessPresets() {
         const auto stages = resolvePostProcess(options);
         require(stages.bloomEnabled && stages.bloomIntensity == 0.0f, "invalid Bloom intensity scheduled a stage");
     }
+    require(!resolvePostProcess(options).sceneHighlights, "legacy Bloom unexpectedly selected luminance extraction");
+    options.bloom.source = BloomSource::SceneHighlights;
+    options.bloom.highlights = {-1.0f, 2.0f};
+    require(resolvePostProcess(options).sceneHighlights == BloomHighlights{0, 0}, "invalid Bloom knee exceeds threshold");
+    options.bloom.highlights = {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()};
+    require(resolvePostProcess(options).sceneHighlights == BloomHighlights{}, "invalid Bloom highlights did not restore defaults");
 }
 
 class TestTexture final : public Texture2D {

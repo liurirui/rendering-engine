@@ -52,6 +52,7 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
     // Keep the legacy variant available to shader-library callers.
     registerPass("highlight", "resources/shaders/post_highlight.frag");
     registerPass("downsample", "resources/shaders/post_downsample.frag");
+    registerPass("scene-highlights", "resources/shaders/post_scene_highlights.frag");
     registerPass("upsample", "resources/shaders/post_upsample.frag");
     registerPass("bloom", "resources/shaders/post_bloom.frag");
     registerPass("radial-blur", "resources/shaders/post_radial_blur.frag");
@@ -94,8 +95,9 @@ bool PostProcessRenderer::allocateMotionTargets(int width, int height) {
 }
 
 RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, FrameBufferInfo& sceneFBO,
-    RenderGraphResourceHandle sceneOutput, const SamplerInfo& bloomSampler, float intensity) {
-    if (sceneFBO.colorAttachments.size() < 2 || !sceneFBO.colorAttachments[1].texture) {
+    RenderGraphResourceHandle sceneOutput, const SamplerInfo& bloomSampler, const ResolvedPostProcess& settings) {
+    const auto highlights = settings.sceneHighlights;
+    if (!highlights && (sceneFBO.colorAttachments.size() < 2 || !sceneFBO.colorAttachments[1].texture)) {
         Logger::Error("Bloom pass skipped: scene bloom mask attachment is missing.");
         return {};
     }
@@ -108,10 +110,11 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
     for (int edge = (std::max)(width, height) / 2; edge > 1 && levels < maxLevels; edge /= 2) {
         ++levels;
     }
-    auto* downsample = getShader(DownSampleShader, "downsample");
+    auto* downsample = levels > 1 || !highlights ? getShader(DownSampleShader, "downsample") : nullptr;
+    auto* prefilter = highlights ? getShader(sceneHighlightsShader_, "scene-highlights") : downsample;
     auto* upsample = levels > 1 ? getShader(UpSampleShader, "upsample") : nullptr;
     auto* bloom = getShader(BloomShader, "bloom");
-    if (!downsample || (levels > 1 && !upsample) || !bloom) return {};
+    if (!prefilter || (levels > 1 && (!downsample || !upsample)) || !bloom) return {};
 
     const RenderGraphTextureDesc bloomDesc = CreateTransientColorDesc("post/bloom", width, height, bloomSampler);
     const RenderGraphResourceHandle bloomTargetHandle = rg.createTransientRenderTarget("post.bloom", bloomDesc);
@@ -127,17 +130,18 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
                 CreateTransientColorDesc("post/bloom-up-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
         }
     }
-    const auto bloomMask = rg.importTexture("scene.bloomMask", *sceneFBO.colorAttachments[1].texture);
+    const auto firstInput = highlights ? sceneOutput : rg.importTexture("scene.bloomMask", *sceneFBO.colorAttachments[1].texture);
     struct Input {
         RenderGraphResourceHandle texture;
         const char* sampler;
     };
     const auto scheduleBloom = [&, this](const char* name, Shader& shader, RenderGraphResourceHandle output,
-        std::vector<Input> inputs, bool useTexelSize, float bloomIntensity = 0.0f) {
+        std::vector<Input> inputs, bool useTexelSize, float bloomIntensity = 0.0f,
+        std::optional<BloomHighlights> extraction = std::nullopt) {
         std::vector<RenderGraphResourceAccess> resources{{output, TextureAccess::ColorAttachment}};
         for (const auto& input : inputs) resources.emplace_back(input.texture, TextureAccess::ShaderSample);
         rg.addPass(name, std::move(resources),
-            [this, &rg, name, &shader, output, inputs, useTexelSize, bloomIntensity](RenderContext* context) {
+            [this, &rg, name, &shader, output, inputs, useTexelSize, bloomIntensity, extraction](RenderContext* context) {
                 auto* target = rg.getRenderTarget(output);
                 if (!target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
                 PostProcessRenderer_graphicsPipeline.shader = &shader;
@@ -149,6 +153,7 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
                 if (bloomIntensity > 0.0f) {
                     shader.setFloat("bloomIntensity", bloomIntensity);
                 }
+                if (extraction) shader.setVec2("thresholdKnee", extraction->threshold, extraction->knee);
                 for (std::uint32_t slot = 0; slot < inputs.size(); ++slot) {
                     shader.setInt(inputs[slot].sampler, slot);
                     context->bindTexture2D(slot, rg.getTexture(inputs[slot].texture));
@@ -159,9 +164,10 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
             });
     };
 
-    for (int i = 0; i < levels; ++i) {
-        const auto input = i == 0 ? bloomMask : downSampleHandles[i - 1];
-        scheduleBloom("bloom.downsample", *downsample, downSampleHandles[i], {{input, "u_texture"}}, true);
+    scheduleBloom(highlights ? "bloom.scene-highlights" : "bloom.downsample", *prefilter, downSampleHandles[0],
+        {{firstInput, "u_texture"}}, !highlights, 0.0f, highlights);
+    for (int i = 1; i < levels; ++i) {
+        scheduleBloom("bloom.downsample", *downsample, downSampleHandles[i], {{downSampleHandles[i - 1], "u_texture"}}, true);
     }
     auto reconstructed = downSampleHandles[levels - 1];
     for (int i = levels - 2; i >= 0; --i) {
@@ -170,7 +176,7 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
         reconstructed = upSampleHandles[i];
     }
     scheduleBloom("bloom.composite", *bloom, bloomTargetHandle,
-        {{sceneOutput, "scene"}, {reconstructed, "bloomBlur"}}, false, intensity);
+        {{sceneOutput, "scene"}, {reconstructed, "bloomBlur"}}, false, settings.bloomIntensity);
     return bloomTargetHandle;
 }
 
@@ -189,7 +195,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, FrameBufferInf
     const auto settings = resolvePostProcess(options);
     RenderGraphResourceHandle bloomOutput;
     if (settings.bloomIntensity > 0.0f) {
-        bloomOutput = addBloomPasses(rg, sceneFBO, sceneOutput, sampler, settings.bloomIntensity);
+        bloomOutput = addBloomPasses(rg, sceneFBO, sceneOutput, sampler, settings);
         if (bloomOutput.isValid()) outputs.push_back(bloomOutput);
     }
 
@@ -221,12 +227,14 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, FrameBufferInf
                 if (!input) return RenderGraphPassResult::Skipped;
                 const bool hasBloom = passInputs.sampledTexture(bloomOutput) != nullptr;
                 const float frameBloomIntensity = hasBloom ? settings.bloomIntensity : 0.0f;
-                const auto* previous = motionBloomIntensity_ == frameBloomIntensity
+                const auto frameHighlights = hasBloom ? settings.sceneHighlights : std::nullopt;
+                const auto* previous = motionBloomIntensity_ == frameBloomIntensity && motionSceneHighlights_ == frameHighlights
                     ? passInputs.sampledTexture(historyInput) : nullptr;
                 const auto result = drawEffect(*context, *target, *pass.shader, settings, *input, previous ? previous : input);
                 if (result == RenderGraphPassResult::Success) {
                     motionHistoryValid_ = true;
                     motionBloomIntensity_ = frameBloomIntensity;
+                    motionSceneHighlights_ = frameHighlights;
                     motionWriteA_ = !motionWriteA_;
                 }
                 return result;

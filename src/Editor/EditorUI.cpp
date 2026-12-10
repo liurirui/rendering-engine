@@ -619,7 +619,18 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         selectEffect("Ripple", PostProcessEffect::Ripple);
         bool bloomEnabled = resolvePostProcess(frameOptions).bloomEnabled;
         if (ImGui::Checkbox("Bloom", &bloomEnabled)) frameOptions.bloom.enabled = bloomEnabled;
-        if (bloomEnabled) ImGui::SliderFloat("Bloom intensity", &frameOptions.bloom.intensity, 0.0f, 4.0f, "%.2f");
+        if (bloomEnabled) {
+            auto& bloom = frameOptions.bloom;
+            ImGui::SliderFloat("Bloom intensity", &bloom.intensity, 0.0f, 4.0f, "%.2f");
+            int source = bloom.source == BloomSource::SceneHighlights ? 1 : 0;
+            if (ImGui::Combo("Bloom source", &source, "Emissive mask\0Scene highlights\0")) {
+                bloom.source = source ? BloomSource::SceneHighlights : BloomSource::EmissiveMask;
+            }
+            if (bloom.source == BloomSource::SceneHighlights) {
+                ImGui::DragFloat("Luminance threshold", &bloom.highlights.threshold, .05f, 0.0f, FLT_MAX);
+                ImGui::DragFloat("Knee half-width (capped at threshold)", &bloom.highlights.knee, .05f, 0.0f, FLT_MAX);
+            }
+        }
         if (selectedLens == PostProcessEffect::RadialBlur) {
             ImGui::SliderFloat2("Radial center UV", &frameOptions.radialBlur.centerUV.x, 0.0f, 1.0f, "%.2f");
             ImGui::SliderFloat("Radial strength", &frameOptions.radialBlur.strength, 0.0f, 1.0f, "%.2f");

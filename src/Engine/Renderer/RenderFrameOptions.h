@@ -3,6 +3,7 @@
 #include <Base/Constants.h>
 #include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -39,10 +40,21 @@ struct DisplayOptions {
     DisplayAntiAliasing antiAliasing = DisplayAntiAliasing::None;
 };
 
+enum class BloomSource { EmissiveMask, SceneHighlights };
+
+struct BloomHighlights {
+    // Exposure-independent linear Rec.709 luminance. Knee is a half-width in the same units.
+    float threshold = 1.0f;
+    float knee = 0.5f;
+    bool operator==(const BloomHighlights& other) const { return threshold == other.threshold && knee == other.knee; }
+};
+
 struct BloomOptions {
     // An unspecified value preserves the legacy effect presets.
     std::optional<bool> enabled;
     float intensity = 1.0f;
+    BloomSource source = BloomSource::EmissiveMask;
+    BloomHighlights highlights;
 };
 
 enum class RadialSampleCount { Four = 4, Ten = 10, Sixteen = 16 };
@@ -84,14 +96,23 @@ struct ResolvedPostProcess {
     PostProcessEffect lensEffect;
     RadialBlurOptions radialBlur;
     float time;
+    std::optional<BloomHighlights> sceneHighlights;
 };
 
 inline ResolvedPostProcess resolvePostProcess(const RenderFrameOptions& options) {
     const bool enabled = options.bloom.enabled.value_or(options.effect != PostProcessEffect::None);
     const float intensity = options.bloom.intensity;
+    std::optional<BloomHighlights> highlights;
+    if (options.bloom.source == BloomSource::SceneHighlights) {
+        highlights = options.bloom.highlights;
+        const BloomHighlights defaults;
+        highlights->threshold = std::isfinite(highlights->threshold) ? (std::max)(0.0f, highlights->threshold) : defaults.threshold;
+        const float knee = std::isfinite(highlights->knee) ? highlights->knee : defaults.knee;
+        highlights->knee = std::clamp(knee, 0.0f, highlights->threshold);
+    }
     return {enabled, enabled && std::isfinite(intensity) && intensity > 0.0f ? intensity : 0.0f,
         options.effect == PostProcessEffect::Bloom ? PostProcessEffect::None : options.effect,
-        options.radialBlur, options.time};
+        options.radialBlur, options.time, highlights};
 }
 
 NAMESPACE_END

@@ -382,6 +382,57 @@ void verifyTinyBloom(Renderer& renderer, Scene& emitterScene, const FrameCallbac
     }
 }
 
+void verifySceneHighlights(Renderer& renderer, Scene& scene, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    // The 2x2 camera puts the lower-left corner of the Viewer quad at the center of the frame.
+    renderer.resize(2, 2);
+    Camera camera(glm::vec3(.38f, .30f, .3f));
+    RenderFrameOptions options;
+    options.bloom.enabled = true;
+    options.display.enabled = true;
+    const auto capture = [&](int x, int y) {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && frame.displayColor, "missing scene highlights frame");
+        return glm::vec3(readPixel(*frame.color, x, y));
+    };
+    options.bloom.source = BloomSource::SceneHighlights;
+    options.bloom.highlights = {2.0f, 0.0f};
+    const glm::vec3 emitter(8.0f, 3.0f, .5f);
+    const float luminance = glm::dot(emitter, glm::vec3(.2126f, .7152f, .0722f));
+    // Exactly one source texel exceeds the threshold. Extracting after averaging would yield zero.
+    const glm::vec3 halo = .25f * emitter * (1.0f - 2.0f / luminance);
+    require(glm::length(capture(0, 0) - halo) < .003f && glm::length(capture(1, 1) - (emitter + halo)) < .003f,
+        "scene highlights did not extract per sample or preserve hue");
+
+    // Move the quad outside the view. The scene clear color has zero material emission.
+    renderer.resize(97, 61);
+    camera = Camera(glm::vec3(10, 10, 3));
+    options.clearColor = glm::vec4(1);
+    options.bloom.source = BloomSource::EmissiveMask;
+    require(glm::length(capture(0, 0) - glm::vec3(1)) < .003f, "mask mode bloomed a non-emissive clear color");
+    options.bloom.source = BloomSource::SceneHighlights;
+    options.bloom.highlights = {1.0f, .5f};
+    options.effect = PostProcessEffect::MotionBlur;
+    // At the threshold the quadratic knee contributes knee/4, independent of display exposure.
+    require(glm::length(capture(0, 0) - glm::vec3(1.125f)) < .003f, "incorrect soft-knee midpoint");
+    options.display.exposure = 4.0f;
+    require(glm::length(capture(0, 0) - glm::vec3(1.125f)) < .003f, "exposure changed scene highlights HDR");
+    options.bloom.highlights.knee = 0.0f;
+    require(glm::length(capture(0, 0) - glm::vec3(1)) < .003f, "hard threshold retained soft-knee motion history");
+    options.bloom.highlights.threshold = 0.0f;
+    require(glm::length(capture(0, 0) - glm::vec3(2)) < .003f, "zero threshold lost non-emissive HDR");
+    options.clearColor = glm::vec4(2, 2, 2, 1);
+    // Current HDR is 4. With unchanged extraction, Motion retains 90% of the previous HDR value 2.
+    const auto accumulated = capture(0, 0);
+    require(glm::length(accumulated - glm::vec3(2.2f)) < .003f, "scene highlights did not reuse motion history");
+    options.bloom.source = BloomSource::EmissiveMask;
+    const auto reset = capture(0, 0);
+    require(glm::length(reset - glm::vec3(2)) < .003f, "mask mode retained scene highlights motion history");
+    std::cout << "Bloom motion HDR red: accumulated=" << accumulated.r << " sourceChanged=" << reset.r << '\n';
+}
+
 void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     constexpr int width = 97, height = 61;
@@ -434,6 +485,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     }
     verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
     verifyTinyBloom(renderer, scene, beginFrame, endFrame, readPixel);
+    verifySceneHighlights(renderer, scene, beginFrame, endFrame, readPixel);
 }
 
 void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,

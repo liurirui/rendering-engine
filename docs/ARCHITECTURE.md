@@ -69,7 +69,7 @@ Viewer
       -> Light Debug Pass [可选]：读场景深度，叠加到场景颜色
       -> Scene Resolve [启用 MSAA 时]：输出单采样 HDR 与 Bloom Mask
       -> Post Process [可选]
-          -> bloom downsample mip chain（第一层直接从单采样自发光遮罩取样）
+          -> bloom downsample mip chain（第一层读取单采样自发光遮罩，或从场景 HDR 提取高亮）
           -> bloom upsample chain
           -> bloom composite
           -> radial / motion / cartoon / ripple
@@ -265,7 +265,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 ### 改造结果
 
 - 主 HDR color + depth/stencil 合并为 `sceneTarget_`。
-- Bloom 从场景单采样遮罩 RGB 生成半尺寸第一层，多采样场景先 resolve。每级宽高减半向下取整、各轴至少 1，首次达到 1×1 或完成 5 级时停止。L 层需要 L 次降采样、L−1 次升采样和一次全尺寸 HDR 合成。只有一层时直接合成该层。各级核沿用目标宽高倒数和边缘钳制。
+- Bloom 默认用单采样自发光遮罩生成半尺寸第一层，显式选择 `BloomSource::SceneHighlights` 时，第一层改读场景 HDR，在四个源纹素采样位置提取曝光前高亮。多采样场景先 resolve。每级宽高减半向下取整、各轴至少 1，首次达到 1×1 或完成 5 级时停止。L 层需要 L 次降采样、L−1 次升采样和一次全尺寸 HDR 合成。只有一层时直接合成该层。旧降采样和重建核沿用目标宽高倒数和边缘钳制。
 - Radial、Motion ping-pong、Cartoon、Ripple 统一管理。
 - 删除十余个裸纹理字段和手写 delete。
 - Bloom viewport 与 texel size 直接读取对应 RenderTarget 实际尺寸。
@@ -398,12 +398,12 @@ Pass C --write--> shadow.depth --read--> scenePass
 - 必需读取需要覆盖范围内的所有 mip 和层均可用，外部历史纹理可显式标记为已初始化。`sampleIfWritten()` 仅在完整采样视图已由本次图执行写入时准备该输入。可选输入未就绪或采样转换失败时，消费者可通过 `RenderGraphPassInputs` 选择当前 Pass 已准备好的回退输入。转换失败仅影响本次采样，帧级写入记录仍可用于 HDR 输出或后续 Pass。
 - `ShaderSample` 声明必须覆盖整张纹理的采样视图，默认范围和显式完整范围均可用。附件访问仍可声明局部 mip 和层。局部采样需先由 RHI 提供匹配的视图及绑定接口。
 - Pass 返回 `Success` 时统一发布全部声明的输出。返回 `Skipped` 表示附件内容未改变，返回 `Failed` 使声明的写入范围失效。阴影、场景深度、HDR、Bloom mask 和成组 resolve 均遵守这套规则。
-- Bloom 的自发光 mask 提取、下采样、上采样、合成输出，以及 Radial、Cartoon、Ripple 的输出均为临时资源。当前帧保留 Graph 的借用，使调用方可以消费最终 HDR 输出。
+- 场景 HDR 与自发光遮罩属于持久场景目标。Bloom 的半尺寸首层、后续降采样、重建及合成输出，以及 Radial、Cartoon、Ripple 的输出均为临时资源。当前帧保留 Graph 的借用，使调用方可以消费最终 HDR 输出。
 - Radial 对线性 HDR 颜色做归一化加权采样，原像素占总权重的一半。高亮经过显示阶段的 Tone Mapping 后才进入显示范围。
 - 两后端共用 `RenderFrameOptions::radialBlur`。选用 Radial 时，`centerUV` 是以视口左下为原点的归一化中心，`strength` 是最远采样点向中心移动的距离比例。渲染器将三个分量分别限制在 [0, 1]，非有限分量采用对应默认值（中心 0.5，强度 0.3）。工作台修改当前选项，Bloom 继续独立控制。默认采样核保留原有十个偏移样本。
 - `resolvePostProcess` 是 Renderer 与 Editor 共用的纯函数。旧预设中，未指定 Bloom 开关时只有 None 默认关闭，显式开关优先。仅在开关生效且强度为有限正数时安排 Bloom，随后运行选定的镜头效果。旧 Bloom 预设本身没有镜头阶段。Editor 的 Next HDR 显示解析出的顺序；图执行时依然按成功写出的附件选择各阶段输入。
 - `RadialBlurOptions::pixelFilter` 默认为关闭。启用后，shader 以输入纹理的实际宽、高把中心偏移换算为像素，沿指向中心的线段均匀采样。最大位移为 `min(radius * strength, maxLengthPx)` 乘以两半径间的 smoothstep。半径均非负，外半径小于内半径时按内半径处理；两者相等时使用硬边界。中心、强度和原色权重都在 [0,1] 内，使线段始终在视口内。三个采样档均在原分辨率运行，未识别的档位使用 10 个偏移样本。资源缺失沿用原 Radial 的 HDR 回退路径。
-- Motion Blur 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。当前在相同屏幕坐标下混合本帧和历史的线性 HDR，之后由显示阶段统一进行 Tone Mapping。有效场景尺寸变化时释放旧目标，在启用 Motion Blur 时按需成组分配。分配失败时回退到本帧已有的 HDR，保持效果开启可在至少 500 毫秒后重试。尺寸、场景、相机、效果、实际使用的 Bloom 强度变化及渲染失败会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
+- Motion Blur 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。当前在相同屏幕坐标下混合本帧和历史的线性 HDR，之后由显示阶段统一进行 Tone Mapping。有效场景尺寸变化时释放旧目标，在启用 Motion Blur 时按需成组分配。分配失败时回退到本帧已有的 HDR，保持效果开启可在至少 500 毫秒后重试。尺寸、场景、相机、效果、实际使用的 Bloom 强度、来源或高亮提取参数变化及渲染失败会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
 - `RenderTargetPool` 按尺寸、颜色与深度格式、采样数、采样器以及 resolve 分配用途匹配资源。清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
 - 当前工作台的 RenderGraph 面板以 MiB 展示池内附件的三个估算值：当前借用量、上次清池以来的同时借用峰值、含空闲缓存的已分配总量。归还只减少当前借用量，清池（例如成功改变渲染尺寸）重置三个值。估算按附件尺寸、格式和采样数计算，范围仅限池内目标；场景常驻附件、跨帧历史及驱动分配开销另计。
 - `RenderGraph::Stats` 和 EditorUI 展示已声明、跳过和失败的 Pass 数量。必需资源不可用、访问声明错误和 RHI 转换失败的日志携带 Pass 名与资源名。

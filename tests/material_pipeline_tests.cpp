@@ -281,6 +281,22 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     const auto halo = lampWithBloom[outsideLamp].b - lampWithoutBloom[outsideLamp].b;
     const auto fartherHalo = lampWithBloom[fartherFromLamp].b - lampWithoutBloom[fartherFromLamp].b;
     require(halo > .01f && halo > fartherHalo, "Viewer lamp lost its fading Bloom halo");
+    RecoveryShaderSource prefilterSource("scene-highlights");
+    auto& shaders = assets.getShaderLibrary();
+    shaders.registerPass(std::string(ShaderLibrary::PostProcessShaderName()) + "/scene-highlights",
+        ShaderPassType::Forward, {"resources/shaders/fullscreen.vert", prefilterSource.path, ""});
+    options.bloom.source = BloomSource::SceneHighlights;
+    options.bloom.highlights = {0, 0};
+    require(readColor(context, renderer.renderFrame(lampScene, camera, options).color) == lampWithoutBloom,
+        "missing highlights prefilter did not return scene HDR");
+    options.bloom.source = BloomSource::EmissiveMask;
+    require(readColor(context, renderer.renderFrame(lampScene, camera, options).color) == lampWithBloom,
+        "missing highlights prefilter disabled mask Bloom");
+    prefilterSource.restore("resources/shaders/post_scene_highlights.frag");
+    shaders.requestReload();
+    options.bloom.source = BloomSource::SceneHighlights;
+    require(readColor(context, renderer.renderFrame(lampScene, camera, options).color) != lampWithoutBloom,
+        "scene highlights did not recover after shader reload");
 }
 
 static void verifySceneErrorBoundary(FaultInjectingContext& context) {
