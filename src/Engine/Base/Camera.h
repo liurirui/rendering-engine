@@ -3,6 +3,7 @@
 
 #include "Constants.h"
 #include <cstdint>
+#include <optional>
 #include <glm/glm.hpp>
 
 NAMESPACE_START
@@ -14,6 +15,8 @@ struct CameraView {
     std::uint64_t cameraId = 0; // 生成此视图的相机标识，仅在当前进程内有效。
 
     glm::mat4 viewProjection() const { return projection * view; }
+    // 三轴均使用引擎的 [-1,1] 裁剪后坐标，Y 向上。
+    std::optional<glm::vec3> worldPointFromNdc(const glm::vec3& ndc) const;
     // 屏幕坐标以显示图像的左上角为原点。
     bool screenRay(const glm::vec2& point, const glm::vec2& viewportSize,
         glm::vec3& origin, glm::vec3& direction) const;

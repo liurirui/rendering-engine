@@ -97,6 +97,8 @@ Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显
 
 宿主可用 `RenderFrameOptions::jitterPixels` 为本次栅格化指定位移，单位是实际渲染目标像素，正 X 向右、正 Y 向上。每轴限制在半个像素以内，非有限分量按零处理。Renderer 按各轴尺寸换算为 NDC，给场景的投影和视锥应用偏移；光源阴影投影独立。`RenderedFrame::jitterPixels` 记录生效值，返回的 `view` 继续提供稳定投影与拾取射线。默认偏移为零。
 
+对已导出深度的帧，宿主将左下角为原点的整数像素和该像素的设备深度传给 `RenderedFrame::worldPositionFromDepth`，可以得到世界空间表面位置。函数从像素中心减去本帧实际抖动，按附件宽高分别换算到稳定相机的 NDC，再反投影。背景深度 1、无效深度、越界像素、无深度附件或无法反投影时返回空值。计算使用调用方提供的深度值，无需额外 GPU 读回。
+
 `RenderFrameOptions::sceneSamples` 可请求 1×、2× 或 4×，默认为 1×。Renderer 根据两张 `RGBA32_Float` 颜色附件和 `D24_UNorm_S8_UInt` 深度模板附件的实际用途，选取共同支持且可成功分配的最高档位。帧输出报告实际采样数与常驻场景附件的估算字节数。单采样目标同时用于 1× 绘制及接收 resolve 结果，供后处理和宿主消费。
 
 当前实现为有颜色输出的帧提供 `RenderedFrame::sceneSampleFallback`。正常取得请求档位时为 None。协商降级时记录原请求档位的首个失败原因（附件不支持该采样数，或多采样目标创建失败），较低档位的尝试不会覆盖该原因。无效请求按 1× 渲染并报告 InvalidRequest。resolve 未写出结果的帧继续返回空输出；同一请求后续成功发布的 1× 帧报告 PreviousResolveFailed，直到请求或有效尺寸变化并重新协商。

@@ -1,5 +1,6 @@
 #include "Camera.h"
 #include <atomic>
+#include <cmath>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -10,18 +11,30 @@ Camera::Identity::Identity() noexcept {
     value = next.fetch_add(1, std::memory_order_relaxed);
 }
 
+static std::optional<glm::vec3> unprojectPoint(const glm::mat4& inverseViewProjection, const glm::vec3& ndc) {
+    const glm::vec4 world = inverseViewProjection * glm::vec4(ndc, 1.f);
+    if (std::abs(world.w) < 1e-6f || !std::isfinite(world.w)) return std::nullopt;
+    const glm::vec3 point = glm::vec3(world) / world.w;
+    if (glm::any(glm::isnan(point)) || glm::any(glm::isinf(point))) return std::nullopt;
+    return point;
+}
+
+std::optional<glm::vec3> CameraView::worldPointFromNdc(const glm::vec3& ndc) const {
+    return unprojectPoint(glm::inverse(viewProjection()), ndc);
+}
+
 bool CameraView::screenRay(const glm::vec2& point, const glm::vec2& viewportSize,
     glm::vec3& origin, glm::vec3& direction) const {
     if (viewportSize.x <= 0.0f || viewportSize.y <= 0.0f) return false;
 
     const glm::vec2 ndc = point / viewportSize * glm::vec2(2.0f, -2.0f) + glm::vec2(-1.0f, 1.0f);
     const glm::mat4 inverse = glm::inverse(viewProjection());
-    const glm::vec4 nearPoint = inverse * glm::vec4(ndc, -1.0f, 1.0f);
-    const glm::vec4 farPoint = inverse * glm::vec4(ndc, 1.0f, 1.0f);
-    if (glm::abs(nearPoint.w) < 1e-6f || glm::abs(farPoint.w) < 1e-6f) return false;
+    const auto nearPoint = unprojectPoint(inverse, glm::vec3(ndc, -1.f));
+    const auto farPoint = unprojectPoint(inverse, glm::vec3(ndc, 1.f));
+    if (!nearPoint || !farPoint) return false;
 
-    origin = glm::vec3(nearPoint) / nearPoint.w;
-    direction = glm::normalize(glm::vec3(farPoint) / farPoint.w - origin);
+    origin = *nearPoint;
+    direction = glm::normalize(*farPoint - origin);
     return true;
 }
 

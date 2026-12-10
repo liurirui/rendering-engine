@@ -37,6 +37,8 @@ struct RenderedFrame {
     glm::vec2 jitterPixels{0.f};
     // 借用期限与 color 相同。采样红通道得到 [0,1] 的设备深度，背景为 1。
     const Texture2D* sceneDepth = nullptr;
+    // pixel 从深度附件左下角计数，deviceDepth 来自同一像素。清屏背景没有表面坐标。
+    std::optional<glm::vec3> worldPositionFromDepth(glm::ivec2 pixel, float deviceDepth) const;
 };
 
 class Renderer {

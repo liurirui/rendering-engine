@@ -18,6 +18,14 @@ Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
 
 Renderer::~Renderer() = default;
 
+std::optional<glm::vec3> RenderedFrame::worldPositionFromDepth(glm::ivec2 pixel, float deviceDepth) const {
+    if (!sceneDepth || pixel.x < 0 || pixel.y < 0 || pixel.x >= sceneDepth->width() || pixel.y >= sceneDepth->height() ||
+        !(deviceDepth >= 0.f && deviceDepth < 1.f)) return std::nullopt;
+    const glm::vec2 extent(sceneDepth->width(), sceneDepth->height());
+    const glm::vec2 stableUV = (glm::vec2(pixel) + .5f - jitterPixels) / extent;
+    return view.worldPointFromNdc(2.f * glm::vec3(stableUV, deviceDepth) - 1.f);
+}
+
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options) {
     return renderFrame(input, camera, options, false);
 }

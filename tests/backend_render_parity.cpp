@@ -215,23 +215,23 @@ SceneAttachmentSupport querySceneAttachmentSupport(const RenderContext& context,
             context.supportsAttachmentSamples(TextureFormat::D24_UNorm_S8_UInt, depthUsage, samples)};
 }
 
-void verifySceneDepth(const char* backend, RenderContext& context, AssetManager& assets, const RenderedFrame& frame,
+struct SceneDepthSamples { float foreground, background; };
+
+SceneDepthSamples sampleSceneDepth(RenderContext& context, AssetManager& assets, const Texture2D& sceneDepth, glm::ivec2 foregroundPixel,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
-    require(frame.sceneDepth && frame.sceneDepth->desc().format == TextureFormat::D24_UNorm_S8_UInt &&
-        frame.sceneDepth->desc().samples == 1 && frame.sceneDepth->width() == extent && frame.sceneDepth->height() == extent,
-        "scene depth export is missing or has the wrong description");
     const auto quad = createFullscreenQuad(context);
     ShaderHandle handle(ShaderLibrary::ScreenShaderName());
     handle.defines.push_back("SCREEN_FRAMEBUFFER_SRGB");
     const auto shader = assets.getShaderLibrary().getPassStrict(handle, ShaderPassType::Forward);
     RenderTargetDesc outputDesc;
-    outputDesc.width = outputDesc.height = extent;
+    outputDesc.width = sceneDepth.width();
+    outputDesc.height = sceneDepth.height();
     outputDesc.colors.emplace_back().format = TextureFormat::RGBA32_Float;
     RenderTarget output(context, outputDesc);
     require(quad && shader && output.isValid(), "could not create scene depth sampling fixture");
 
     beginFrame();
-    require(context.transitionTexture(*frame.sceneDepth, TextureAccess::ShaderSample, {}) &&
+    require(context.transitionTexture(sceneDepth, TextureAccess::ShaderSample, {}) &&
         context.beginRendering(output.framebuffer()), "could not sample scene depth");
     DepthStencilState depth;
     depth.depthTest = depth.depthWrite = false;
@@ -241,16 +241,22 @@ void verifySceneDepth(const char* backend, RenderContext& context, AssetManager&
     pipeline.rasterizationState.cullMode = CullMode::None;
     context.bindPipeline(pipeline);
     shader->setInt("screenTexture", 0);
-    context.bindTexture2D(0, frame.sceneDepth);
+    context.bindTexture2D(0, &sceneDepth);
     context.draw(*quad, 0, 6);
     context.endRendering();
     endFrame();
+    return {readPixel(*output.colorTexture(), foregroundPixel.x, foregroundPixel.y).r, readPixel(*output.colorTexture(), 2, 2).r};
+}
 
+void verifySceneDepth(const char* backend, RenderContext& context, AssetManager& assets, const RenderedFrame& frame,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    require(frame.sceneDepth && frame.sceneDepth->desc().format == TextureFormat::D24_UNorm_S8_UInt &&
+        frame.sceneDepth->desc().samples == 1 && frame.sceneDepth->width() == extent && frame.sceneDepth->height() == extent,
+        "scene depth export is missing or has the wrong description");
     // 夹具前景三角形位于世界坐标 z=0 的平面上。
     const auto clip = frame.view.viewProjection() * glm::vec4(0, 0, 0, 1);
     const float expected = .5f * (clip.z / clip.w + 1.f);
-    const float foreground = readPixel(*output.colorTexture(), 14, 24).r;
-    const float background = readPixel(*output.colorTexture(), 2, 2).r;
+    const auto [foreground, background] = sampleSceneDepth(context, assets, *frame.sceneDepth, {14, 24}, beginFrame, endFrame, readPixel);
     std::cout << "Scene depth " << backend << " foreground=" << foreground << " expected=" << expected
               << " background=" << background << '\n';
     require(std::abs(foreground - expected) < .00002f && background == 1.f,
@@ -853,6 +859,35 @@ void verifyTransientAttachmentActions(RenderContext& context, const FrameCallbac
     require(pool.stats().createCount == 1 && pool.stats().reuseCount == 3, "load fixture did not reuse stored targets");
 }
 
+void verifyDepthReconstruction(RenderContext& context, AssetManager& assets, Renderer& renderer, Scene& scene, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    const glm::ivec2 pixel(61, 42);
+    RenderFrameOptions options;
+    options.exportSceneDepth = true;
+    for (const auto jitter : {glm::vec2(0), glm::vec2(.45f, -.35f)}) {
+        options.jitterPixels = jitter;
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.sceneDepth && frame.sceneDepth->width() == 97 && frame.sceneDepth->height() == 61,
+            "rectangular depth missing");
+        const auto samples = sampleSceneDepth(context, assets, *frame.sceneDepth, pixel, beginFrame, endFrame, readPixel);
+        const auto world = frame.worldPositionFromDepth(pixel, samples.foreground);
+        // 在稳定相机中，从左上角量取同一像素中心，求射线与亮块 z=0 平面的交点。
+        const glm::vec2 screenPoint(61.5f - jitter.x, 61.f - 42.5f + jitter.y);
+        glm::vec3 origin, direction;
+        require(frame.view.screenRay(screenPoint, {97, 61}, origin, direction), "fixture picking ray unavailable");
+        const auto expected = origin - direction * (origin.z / direction.z);
+        require(world && glm::length(*world - expected) < .0001f, "reconstructed position missed the plane intersection");
+        std::cout << "Depth reconstruction jitter=(" << jitter.x << ',' << jitter.y << ") world=("
+                  << world->x << ',' << world->y << ',' << world->z << ") error=" << glm::length(*world - expected) << '\n';
+        require(!frame.worldPositionFromDepth({2, 2}, samples.background) && !frame.worldPositionFromDepth({97, 42}, samples.foreground) &&
+            !frame.worldPositionFromDepth({61, -1}, samples.foreground) &&
+            !frame.worldPositionFromDepth(pixel, std::numeric_limits<float>::quiet_NaN()) &&
+            !RenderedFrame{}.worldPositionFromDepth(pixel, samples.foreground), "invalid depth produced a surface position");
+    }
+}
+
 void verifyProjectionJitter(Renderer& renderer, Scene& scene, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     // 在 97×61 的目标上，发光体右上角投影到约 (65.19, 46.21)。
@@ -937,6 +972,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     }
     verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
     verifyProjectionJitter(renderer, scene, camera, beginFrame, endFrame, readPixel);
+    verifyDepthReconstruction(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyTinyBloom(renderer, scene, beginFrame, endFrame, readPixel);
     verifySceneHighlights(renderer, scene, beginFrame, endFrame, readPixel);
