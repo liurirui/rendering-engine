@@ -23,6 +23,8 @@ struct RenderGraphResourceAccess {
     bool optional = false;
     // 省略时继承图自建附件的保存动作，外部附件默认保留。
     std::optional<realtimerenderingengine::AttachmentStoreAction> storeAction;
+    // 指定后，读取范围内的每个子资源都须仍由这个 Pass 的成功写入提供。
+    std::optional<RenderGraphPassHandle> producer;
 
     static RenderGraphResourceAccess colorAttachment(RenderGraphResourceHandle handle,
         const realtimerenderingengine::ColorAttachment& color) {

@@ -385,7 +385,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     };
     if (shadowTarget.isValid()) sceneResources.push_back(RenderGraphResourceAccess::sampleIfWritten(shadowTarget));
     const auto& pointLights = input.pointLights;
-    rg.addPass("scenePass", std::move(sceneResources),
+    const auto scenePass = rg.addPass("scenePass", std::move(sceneResources),
         [this, &drawTarget, view, renderQueue, mainLight, pointLights, lightSpaceMatrix,
             shadowTarget](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
         if (!renderContext->beginRendering(drawTarget.framebuffer())) return RenderGraphPassResult::Skipped;
@@ -417,8 +417,10 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
     const auto resolvedBloom = rg.importTexture("scene.bloomMask", *sceneTarget_->colorTexture(1));
+    RenderGraphResourceAccess maskSource(bloomMask, TextureAccess::ResolveSource);
+    maskSource.producer = scenePass;
     rg.addPass("sceneResolve",
-        {{sceneTarget, TextureAccess::ResolveSource}, {bloomMask, TextureAccess::ResolveSource},
+        {{sceneTarget, TextureAccess::ResolveSource}, maskSource,
             {resolvedHdr, TextureAccess::ResolveDestination}, {resolvedBloom, TextureAccess::ResolveDestination}},
         [this, &drawTarget](RenderContext* context) {
             return context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())

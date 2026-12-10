@@ -39,8 +39,17 @@ struct RenderGraphExportHandle {
     std::uint64_t frame = 0;
 };
 
+struct RenderGraphPassHandle {
+    std::size_t index = 0;
+    std::uint64_t frame = 0;
+};
+
 struct RenderGraphResource {
-    enum class Contents { Undefined, Imported, Written };
+    struct Contents {
+        enum class Origin { Undefined, Imported, Pass };
+        Origin origin = Origin::Undefined;
+        std::size_t writer = 0; // 仅当内容来自 Pass 时有效。
+    };
 
     std::string name;
     std::optional<std::size_t> transientFramebuffer;

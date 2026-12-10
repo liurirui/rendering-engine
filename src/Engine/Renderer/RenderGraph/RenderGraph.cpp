@@ -8,6 +8,7 @@ using namespace realtimerenderingengine;
 
 namespace {
 using Contents = RenderGraphResource::Contents;
+using Origin = Contents::Origin;
 
 std::uint64_t nextGraphFrame() {
     static std::atomic<std::uint64_t> next{1};
@@ -107,6 +108,19 @@ void RenderGraph::inheritTransientAttachmentActions(std::vector<RenderGraphResou
     }
 }
 
+bool RenderGraph::declaresProducer(const RenderGraphResourceAccess& read, std::size_t consumer) const {
+    const auto writer = *read.producer;
+    if (writer.frame != frame_ || writer.index >= consumer || read.access == RenderGraphAccess::Write) return false;
+    const auto& desc = resources_[read.handle.index].textureDesc;
+    std::vector<bool> written(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc));
+    for (const auto& use : passes_[writer.index]->resources()) {
+        if (use.handle != read.handle || use.access == RenderGraphAccess::Read ||
+            use.storeAction == AttachmentStoreAction::Discard) continue;
+        visitSubresources(desc, use.range, [&](std::size_t index) { written[index] = true; return true; });
+    }
+    return visitSubresources(desc, read.range, [&](std::size_t index) { return written[index]; });
+}
+
 bool RenderGraph::validate() const {
     for (const auto& output : exports_) {
         for (const auto candidate : output.candidates) {
@@ -116,7 +130,8 @@ bool RenderGraph::validate() const {
             }
         }
     }
-    for (const auto& pass : passes_) {
+    for (std::size_t passIndex = 0; passIndex < passes_.size(); ++passIndex) {
+        const auto& pass = passes_[passIndex];
         const auto& uses = pass->resources();
         for (std::size_t index = 0; index < uses.size(); ++index) {
             const auto& use = uses[index];
@@ -133,6 +148,10 @@ bool RenderGraph::validate() const {
                 return false;
             }
             const auto attachment = transientAttachmentActions(use);
+            if (use.producer && !declaresProducer(use, passIndex)) {
+                Logger::Error("RenderGraph invalid texture producer. pass=" + pass->name() + ", resource=" + resource.name);
+                return false;
+            }
             if (attachment && (use.storeAction != attachment->store ||
                 (attachment->load == AttachmentAction::Clear && use.access == RenderGraphAccess::Read))) {
                 Logger::Error("RenderGraph attachment access conflicts with framebuffer. pass=" + pass->name() +
@@ -179,14 +198,15 @@ bool RenderGraph::execute(RenderContext* context) {
     for (auto& resource : resources_) {
         const auto& desc = resource.textureDesc;
         if (resource.initialContents.empty())
-            resource.contents.assign(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc), Contents::Undefined);
+            resource.contents.assign(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc), Contents{});
         else
             resource.contents = resource.initialContents;
     }
 
     std::vector<const RenderGraphResourceAccess*> ready;
     RenderGraphPassInputs inputs;
-    for (const auto& pass : passes_) {
+    for (std::size_t passIndex = 0; passIndex < passes_.size(); ++passIndex) {
+        const auto& pass = passes_[passIndex];
         // 记录本阶段的任何资源状态转换之前，先确认所需资源已就绪。
         ready.clear();
         ready.reserve(pass->resources().size());
@@ -194,10 +214,12 @@ bool RenderGraph::execute(RenderContext* context) {
         bool requiredInputsReady = true;
         for (const auto& use : pass->resources()) {
             const auto& resource = resources_[use.handle.index];
-            const bool readable = use.optional
-                ? wasWritten(use.handle, use.range)
-                : use.access == RenderGraphAccess::Write || visitSubresources(resource.textureDesc, use.range,
-                    [&](std::size_t index) { return resource.contents[index] != Contents::Undefined; });
+            const bool readable = use.access == RenderGraphAccess::Write || visitSubresources(resource.textureDesc,
+                use.range, [&](std::size_t index) {
+                    const auto& content = resource.contents[index];
+                    if (use.producer) return content.origin == Origin::Pass && content.writer == use.producer->index;
+                    return use.optional ? content.origin == Origin::Pass : content.origin != Origin::Undefined;
+                });
             if (!resource.texture || !readable) {
                 if (use.optional) continue;
                 Logger::Warn("RenderGraph resource unavailable. pass=" + pass->name() + ", resource=" + resource.name);
@@ -244,7 +266,7 @@ bool RenderGraph::execute(RenderContext* context) {
             auto& resource = resources_[use.handle.index];
             visitSubresources(resource.textureDesc, use.range, [&](std::size_t index) {
                 resource.contents[index] = result == RenderGraphPassResult::Success && !discard
-                    ? Contents::Written : Contents::Undefined;
+                    ? Contents{Origin::Pass, passIndex} : Contents{};
                 return true;
             });
         }
@@ -274,7 +296,7 @@ bool RenderGraph::wasWritten(RenderGraphResourceHandle handle, const TextureSubr
     if (!isValidHandle(handle)) return false;
     const auto& resource = resources_[handle.index];
     return !resource.contents.empty() && visitSubresources(resource.textureDesc, range,
-        [&](std::size_t index) { return resource.contents[index] == Contents::Written; });
+        [&](std::size_t index) { return resource.contents[index].origin == Origin::Pass; });
 }
 
 void RenderGraph::clear() {
@@ -303,9 +325,9 @@ RenderGraphResourceHandle RenderGraph::importInitializedTexture(const char* name
     auto& resource = resources_[handle.index];
     if (resource.transientFramebuffer) return handle;
     if (resource.initialContents.empty())
-        resource.initialContents.resize(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc), Contents::Undefined);
+        resource.initialContents.resize(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc));
     visitSubresources(desc, resolved, [&](std::size_t index) {
-        resource.initialContents[index] = Contents::Imported;
+        resource.initialContents[index] = {Origin::Imported};
         return true;
     });
     return handle;

@@ -282,6 +282,53 @@ void verifyAttachmentLoads() {
         "test-only depth discard retained contents or invalidated a sibling face");
 }
 
+void verifyTextureProducers() {
+    TestContext context;
+    TestTexture texture(TextureUsage::Sampled | TextureUsage::ColorAttachment, TextureKind::Cube);
+    RenderGraph graph;
+    const auto cube = graph.importTexture("versioned cube", texture, true);
+    const auto base = graph.addPass("write cube", {{cube, TextureAccess::ColorAttachment}},
+        [](RenderContext*) { return Result::Success; });
+    const TextureSubresourceRange face{0, 1, 3, 1};
+    RenderGraphResourceAccess edit(cube, RenderGraphAccess::ReadWrite, TextureAccess::ColorAttachment, face);
+    edit.producer = base;
+    auto editResult = Result::Success;
+    const auto modified = graph.addPass("edit face", {edit}, [&](RenderContext*) { return editResult; });
+    auto sampleBase = RenderGraphResourceAccess::sampleIfWritten(cube);
+    sampleBase.producer = base;
+    bool sawFullBase = false;
+    graph.addPass("sample original cube", {sampleBase}, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        sawFullBase = inputs.sampledTexture(cube) == &texture;
+        return Result::Success;
+    });
+    // 仅访问指定面的附件加载可消费这次局部写入，下一个面仍来自原生产者。
+    auto loadEdited = edit;
+    loadEdited.producer = modified;
+    bool sawEdited = false;
+    graph.addPass("load edited face", {loadEdited}, [&](RenderContext*) { sawEdited = true; return Result::Skipped; });
+    auto loadOther = edit;
+    loadOther.range.firstLayer++;
+    bool sawOther = false;
+    graph.addPass("load untouched face", {loadOther}, [&](RenderContext*) { sawOther = true; return Result::Skipped; });
+    for (auto result : {Result::Success, Result::Skipped, Result::Failed}) {
+        editResult = result;
+        sawFullBase = sawEdited = sawOther = false;
+        require(graph.execute(&context) && sawFullBase == (result == Result::Skipped) &&
+            sawEdited == (result == Result::Success) && sawOther, "producer version leaked across writes or cube faces");
+    }
+    sampleBase.producer = modified;
+    graph.addPass("partial writer cannot supply full cube", {sampleBase}, [](RenderContext*) { return Result::Success; });
+    const int transitions = context.transitions;
+    require(!graph.execute(&context) && context.transitions == transitions, "accepted an incomplete version declaration");
+    graph.clear();
+    auto current = graph.importTexture("new frame", texture, true);
+    graph.addPass("new writer", {{current, TextureAccess::ColorAttachment}}, [](RenderContext*) { return Result::Success; });
+    auto stale = RenderGraphResourceAccess::sampleIfWritten(current);
+    stale.producer = base;
+    graph.addPass("stale producer", {stale}, [](RenderContext*) { return Result::Success; });
+    require(!graph.execute(&context) && context.transitions == transitions, "accepted a producer from a previous graph frame");
+}
+
 void verifyTextureExports() {
     TestContext context;
     TestTexture base(TextureUsage::ColorAttachment), effect(TextureUsage::ColorAttachment);
@@ -416,6 +463,7 @@ int main() {
         verifySubresourcesAndFailure();
         verifyAttachmentLoads();
         verifyTextureExports();
+        verifyTextureProducers();
         verifyImportedSubresources();
         verifyOptionalSampleRequiresWrite();
         verifyOptionalSampleTransition();
