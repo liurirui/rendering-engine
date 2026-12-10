@@ -1225,6 +1225,53 @@ void verifyReprojectedHistory(RenderContext& context, AssetManager& assets, Rend
               << " prior/current depth=" << sampled.a << '/' << current.a << '\n';
 }
 
+void verifyForegroundMotion(RenderContext& context, AssetManager& assets, Renderer& renderer, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("Nearest motion");
+    Camera camera({0, 0, 3});
+    require(addViewerBloomSample(scene, assets) && addViewerBloomSample(scene, assets), "missing foreground motion surfaces");
+    auto* front = scene.getRootChildren().back().get();
+    RenderFrameOptions options;
+    options.captureSceneHistory = true;
+    options.exportForegroundMotion = true;
+    options.exportReprojectedHistory = true;
+    const auto draw = [&] {
+        beginFrame();
+        auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.currentSceneHistory && frame.foregroundMotion && frame.sceneVelocity, "missing nearest foreground motion");
+        return frame;
+    };
+    front->getTransform().setLocalPosition({-.35f, -.08f, .25f});
+    draw();
+    front->getTransform().setLocalPosition({-.21f, -.08f, .5f});
+    const auto moved = draw();
+    // 后表面静止，左下邻居属于沿 X/Z 移动的前表面。等深邻居按扫描顺序取左下。
+    require(moved.reprojectedSceneHistory && !moved.depthValidatedSceneHistory &&
+        readPixel(*moved.reprojectedSceneHistory, 64, 42).a > 0.f,
+        "foreground motion and raw reprojection implicitly enabled depth validation");
+    const glm::ivec2 edge(62, 42), nearPixel(61, 41);
+    const auto raw = [&](glm::ivec2 p) {
+        return glm::vec2(sampleFrameTexture(context, assets, *moved.sceneVelocity, p, beginFrame, endFrame, readPixel).foreground);
+    };
+    const auto nearVelocity = raw(nearPixel);
+    const auto selected = readPixel(*moved.foregroundMotion, edge.x, edge.y);
+    require(std::abs(readPixel(*moved.currentSceneHistory, edge.x, edge.y).a - 3.f) < .001f &&
+        raw(edge) == glm::vec2(0) && nearVelocity.x > .02f, "motion fixture does not straddle moving and stationary surfaces");
+    require(glm::length(glm::vec2(selected) - nearVelocity) < .0001f &&
+        std::abs(selected.z - 2.75f) < .001f && std::abs(selected.w - 2.5f) < .001f &&
+        readPixel(*moved.foregroundMotion, 0, 0) == glm::vec4(0), "nearest motion and depth did not come from the same foreground");
+    front->markMotionDiscontinuity();
+    options.exportDepthValidatedHistory = true;
+    const auto invalid = draw();
+    require(invalid.depthValidatedSceneHistory && readPixel(*invalid.depthValidatedSceneHistory, 64, 42).a > 0.f,
+        "explicit depth validation did not run alongside foreground motion");
+    const auto discontinuous = readPixel(*invalid.foregroundMotion, edge.x, edge.y);
+    require(glm::vec3(discontinuous) == glm::vec3(0) && std::abs(discontinuous.w - 2.5f) < .001f,
+        "invalid foreground inherited valid motion from behind it");
+    std::cout << "Foreground motion UV=" << selected.x << ',' << selected.y << " prior/current Z=" << selected.z << '/' << selected.w << '\n';
+}
+
 void verifyHistoryDepthTest(AssetManager& assets, Renderer& renderer, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     Scene scene("History occlusion");
@@ -1737,6 +1784,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyHistoryDepthTest(assets, renderer, beginFrame, endFrame, readPixel);
     verifyHistoryColorClip(assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyTemporalFeedback(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
+    verifyForegroundMotion(context, assets, renderer, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);

@@ -577,6 +577,19 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
         readColor(context, continued.temporalFeedback)[24 * continued.temporalFeedback->width() + 14].g == 2.f,
         "temporal feedback did not accumulate the second sample after recovery");
     options.exportTemporalResolve = false;
+    {
+        Renderer foregroundRenderer(context, assets);
+        RenderFrameOptions foregroundOptions;
+        foregroundOptions.exportForegroundMotion = true;
+        foregroundOptions.display.enabled = true;
+        context.failTexture = "temporal/foreground-motion:color0";
+        const auto before = context.failedTextureCount;
+        const auto missing = foregroundRenderer.renderFrame(input, camera, foregroundOptions);
+        require(context.failedTextureCount == before + 1 && !missing.foregroundMotion &&
+            missing.sceneVelocity && missing.color && missing.displayColor, "nearest motion failure damaged the original motion or display");
+        context.failTexture.clear();
+        require(foregroundRenderer.renderFrame(input, camera, foregroundOptions).foregroundMotion, "nearest motion did not recover");
+    }
     options.captureSceneHistory = false;
     using Failure = FaultInjectingContext::VelocityFailure;
     for (const auto failure : {Failure::Pipeline, Failure::TextureLayout, Failure::EndTransition}) {

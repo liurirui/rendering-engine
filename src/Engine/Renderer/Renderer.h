@@ -67,6 +67,8 @@ struct RenderedFrame {
     // RGB 为递归累积的场景颜色，A 为本帧稳定网格深度。反馈附件 R 为历史权重，G 为有效样本数。
     const Texture2D* temporalResolvedHistory = nullptr;
     const Texture2D* temporalFeedback = nullptr;
+    // RG 为最近前景的稳定 UV 速度，B 为预期前视深度（无效为零），A 为所选表面的当前正向深度。
+    const Texture2D* foregroundMotion = nullptr;
 };
 
 class Renderer {

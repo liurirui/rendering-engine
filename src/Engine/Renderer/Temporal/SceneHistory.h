@@ -33,6 +33,9 @@ struct TemporalResolveExports {
 
 class SceneHistoryCapture {
 public:
+    RenderGraphResourceHandle addForegroundMotion(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
+        RenderGraphResourceHandle depth, RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity,
+        glm::ivec2 extent, const glm::mat4& projection);
     RenderGraphResourceHandle addPass(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
         SceneHistoryTargets& history, RenderGraphResourceHandle color, RenderGraphResourceHandle depth,
         glm::ivec2 extent, glm::vec2 jitterPixels, const glm::mat4& projection);

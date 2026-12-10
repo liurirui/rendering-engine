@@ -85,6 +85,33 @@ static RenderGraphFramebufferViews createHistoryOutput(RenderGraph& graph, const
     return graph.createTransientFramebuffer(name, desc);
 }
 
+RenderGraphResourceHandle SceneHistoryCapture::addForegroundMotion(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
+    RenderGraphResourceHandle depth, RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity,
+    glm::ivec2 extent, const glm::mat4& projection) {
+    auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::ForegroundMotionShaderName()), ShaderPassType::Forward);
+    if (!shader || !depth.isValid()) return {};
+    if (!quad_) quad_ = createFullscreenQuad(context);
+    if (!quad_) return {};
+    const auto output = createHistoryOutput(graph, "temporal/foreground-motion", extent);
+    graph.addPass("foreground motion", {{depth, TextureAccess::ShaderSample}, {velocity, TextureAccess::ShaderSample},
+        {validity, TextureAccess::ShaderSample}, {output.colors.front(), TextureAccess::ColorAttachment}},
+        [this, &graph, framebuffer = output.framebuffer, shader, depth, velocity, validity, projection]
+        (RenderContext* ctx, const RenderGraphPassInputs& inputs) {
+            auto* target = graph.framebufferTarget(framebuffer);
+            if (!target) return RenderGraphPassResult::Skipped;
+            return drawHistoryPass(*ctx, *target, *shader, *quad_, "foreground motion", [&] {
+                shader->setVec2("projectionZ", projection[2][2], projection[3][2]);
+                shader->setInt("sceneDepth", 0);
+                shader->setInt("velocity", 1);
+                shader->setInt("validityDepth", 2);
+                ctx->bindTexture2D(0, inputs.sampledTexture(depth));
+                ctx->bindTexture2D(1, inputs.sampledTexture(velocity));
+                ctx->bindTexture2D(2, inputs.sampledTexture(validity));
+            });
+        });
+    return output.colors.front();
+}
+
 ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, ShaderLibrary& shaders,
     const Texture2D& previous, RenderGraphResourceHandle current, RenderGraphResourceHandle velocity,
     RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth, bool clipColors) {

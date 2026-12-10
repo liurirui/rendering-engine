@@ -126,10 +126,12 @@ struct RenderFrameOptions {
     bool exportDepthValidatedHistory = false;
     bool exportColorClippedHistory = false;
     bool exportTemporalResolve = false;
+    // 导出光栅网格中每个 3×3 邻域最近表面的速度、预期前深度和当前深度。
+    bool exportForegroundMotion = false;
     bool needsColorClippedHistory() const { return exportColorClippedHistory || exportTemporalResolve; }
     bool needsDepthValidatedHistory() const { return exportDepthValidatedHistory || needsColorClippedHistory(); }
     bool needsReprojectedHistory() const { return exportReprojectedHistory || needsDepthValidatedHistory(); }
-    bool needsSceneVelocity() const { return exportSceneVelocity || needsReprojectedHistory(); }
+    bool needsSceneVelocity() const { return exportSceneVelocity || exportForegroundMotion || needsReprojectedHistory(); }
 };
 
 struct ResolvedPostProcess {

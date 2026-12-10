@@ -84,6 +84,7 @@ const char* ShaderLibrary::HistoryReprojectionShaderName() { return "engine/temp
 const char* ShaderLibrary::HistoryDepthTestShaderName() { return "engine/temporal/depth-test"; }
 const char* ShaderLibrary::HistoryColorClipShaderName() { return "engine/temporal/color-clip"; }
 const char* ShaderLibrary::TemporalResolveShaderName() { return "engine/temporal/resolve"; }
+const char* ShaderLibrary::ForegroundMotionShaderName() { return "engine/temporal/foreground-motion"; }
 const char* ShaderLibrary::PostProcessShaderName() { return "engine/post-process"; }
 const char* ShaderLibrary::IBLShaderName() { return "engine/ibl"; }
 
@@ -130,6 +131,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/history_color_clip.frag", ""});
     registerPass(TemporalResolveShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/temporal_resolve.frag", ""});
+    registerPass(ForegroundMotionShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/foreground_motion.frag", ""});
     registerPass(ToneMapShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_tonemap.frag", ""});
     registerPass(FxaaShaderName(), ShaderPassType::Forward,

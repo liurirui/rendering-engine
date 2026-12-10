@@ -120,20 +120,26 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             history->gpu = {};
         }
     }
-    RenderGraphExportHandle velocityExport, validityExport;
+    RenderGraphExportHandle velocityExport, validityExport, foregroundMotionExport;
     ReprojectionExports reprojection;
     SceneVelocityOutputs velocity;
     if (options.needsSceneVelocity() && sceneOutput.surfaceQueue) {
         velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
-            extent, rasterView, frame.view, frame.previousStableView, options.needsDepthValidatedHistory());
+            extent, rasterView, frame.view, frame.previousStableView, options.exportForegroundMotion || options.needsDepthValidatedHistory());
         if (velocity.velocity.isValid()) {
             velocityExport = frameGraph_.exportTexture("frame scene velocity", {velocity.velocity});
             validityExport = frameGraph_.exportTexture("frame velocity validity", {velocity.validity});
+            if (options.exportForegroundMotion && velocity.hasPreviousDepth) {
+                const auto foreground = historyCapture_.addForegroundMotion(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
+                    sceneOutput.singleSampleDepth, velocity.velocity, velocity.validity, extent, frame.view.projection);
+                if (foreground.isValid()) foregroundMotionExport = frameGraph_.exportTexture("nearest foreground motion", {foreground});
+            }
             // 仅支持速度的程序仍可回查原始捕获，其反馈目标将在执行图之前释放。
             const auto* source = previousFeedback && velocity.hasPreviousDepth ? previousFeedback->colorTexture() : previousCapture;
             if (options.needsReprojectedHistory() && source && capture.isValid()) {
                 reprojection = historyCapture_.addReprojection(frameGraph_, assetManager_.getShaderLibrary(), *source, capture,
-                    velocity.velocity, velocity.validity, frame.jitterPixels, velocity.hasPreviousDepth, options.needsColorClippedHistory());
+                    velocity.velocity, velocity.validity, frame.jitterPixels,
+                    options.needsDepthValidatedHistory() && velocity.hasPreviousDepth, options.needsColorClippedHistory());
             }
         }
     }
@@ -173,6 +179,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
     frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
     frame.sceneVelocityValidity = frameGraph_.exportedTexture(validityExport);
+    frame.foregroundMotion = frameGraph_.exportedTexture(foregroundMotionExport);
     frame.sceneNormalRoughness = frameGraph_.exportedTexture(normalExport);
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
