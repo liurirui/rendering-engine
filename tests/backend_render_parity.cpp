@@ -426,12 +426,16 @@ struct AaSampleWindow {
     int measuredFrames;
 };
 
-void reportAaDevice(const char* backend, const RenderContext& context) {
-    const auto info = context.deviceInfo();
+void reportAaDevice(const char* backend, const std::optional<RenderDeviceInfo>& info) {
     require(info && !info->deviceName.empty() && info->apiMajor != 0 && !info->driverDescription.empty(),
         "backend did not report the AA measurement device");
+    // This fixture renders at 1280x720 and writes scene HDR and the emissive mask together.
+    require(info->maxTexture2DDimension >= 1280 && info->maxSimultaneousColorOutputs >= 2,
+        "reported device limits cannot cover the AA fixture");
     std::cout << "AA device " << backend << " name=\"" << info->deviceName << "\" reportedApi="
-        << info->apiMajor << '.' << info->apiMinor << " driver=\"" << info->driverDescription << "\"\n";
+        << info->apiMajor << '.' << info->apiMinor << " driver=\"" << info->driverDescription << "\""
+        << " maxTexture2DDimension=" << info->maxTexture2DDimension
+        << " maxSimultaneousColorOutputs=" << info->maxSimultaneousColorOutputs << '\n';
 }
 
 void measureAntiAliasing(const char* backend, AaSampleWindow window, RenderContext& context, const FrameCallback& beginFrame,
@@ -708,8 +712,15 @@ int main(int argc, char** argv) {
         require(glInfo && glInfo->apiMajor == glfwGetWindowAttrib(glWindow.get(), GLFW_CONTEXT_VERSION_MAJOR) &&
             glInfo->apiMinor == glfwGetWindowAttrib(glWindow.get(), GLFW_CONTEXT_VERSION_MINOR),
             "reported OpenGL version differs from the active GLFW context");
-        reportAaDevice("OpenGL", gl);
-        reportAaDevice("Vulkan", vulkan);
+        GLint textureLimit = 0, drawBufferLimit = 0, attachmentLimit = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &textureLimit);
+        glGetIntegerv(GL_MAX_DRAW_BUFFERS, &drawBufferLimit);
+        glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &attachmentLimit);
+        require(glInfo->maxTexture2DDimension == static_cast<std::uint32_t>(textureLimit) &&
+            glInfo->maxSimultaneousColorOutputs == static_cast<std::uint32_t>((std::min)(drawBufferLimit, attachmentLimit)),
+            "reported OpenGL limits differ from the active context");
+        reportAaDevice("OpenGL", glInfo);
+        reportAaDevice("Vulkan", vulkan.deviceInfo());
         const auto readGL = [&](const Texture2D& texture, int x, int y) {
             std::vector<glm::vec4> pixels(texture.width() * texture.height());
             gl.bindTexture2D(0, &texture);

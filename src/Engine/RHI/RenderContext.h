@@ -187,6 +187,9 @@ struct RenderDeviceInfo {
     std::uint32_t apiMajor = 0;
     std::uint32_t apiMinor = 0;
     std::string driverDescription;
+    // Device-wide upper bounds, before format, usage and implementation restrictions; zero means unreported.
+    std::uint32_t maxTexture2DDimension = 0;
+    std::uint32_t maxSimultaneousColorOutputs = 0;
 };
 
 class RenderContext

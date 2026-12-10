@@ -1,5 +1,6 @@
 #include "OpenGLRenderContext.h"
 #include "OpenGLErrors.h"
+#include <algorithm>
 #include <array>
 #include <glad.h>
 #include<Base/Logger.h>
@@ -63,9 +64,14 @@ std::optional<RenderDeviceInfo> OpenGLRenderContext::deviceInfo() const {
     GLint major = 0, minor = 0;
     glGetIntegerv(GL_MAJOR_VERSION, &major);
     glGetIntegerv(GL_MINOR_VERSION, &minor);
+    GLint textureDimension = 0, colorAttachments = 0, drawBuffers = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &textureDimension);
+    glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &colorAttachments);
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &drawBuffers);
     // GL_VERSION retains the implementation's driver suffix when one is provided.
     return RenderDeviceInfo{reinterpret_cast<const char*>(renderer), static_cast<std::uint32_t>(major),
-        static_cast<std::uint32_t>(minor), reinterpret_cast<const char*>(version)};
+        static_cast<std::uint32_t>(minor), reinterpret_cast<const char*>(version),
+        static_cast<std::uint32_t>(textureDimension), static_cast<std::uint32_t>((std::min)(colorAttachments, drawBuffers))};
 }
 
 bool OpenGLRenderContext::checkErrors(const char* operation) {
