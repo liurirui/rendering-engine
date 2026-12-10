@@ -183,6 +183,11 @@ void verifyInvalidDeclarations() {
     auto singleFace = RenderGraphResourceAccess::sampleIfWritten(graph.importTexture("cube face", cube, true));
     singleFace.range = {0, 0, 2, 1};
     expectInvalid(singleFace);
+
+    RenderTargetDesc clearsDepth;
+    clearsDepth.depth.enabled = true;
+    const auto depth = graph.createTransientFramebuffer("cleared depth", clearsDepth).depth;
+    expectInvalid({depth, RenderGraphAccess::Read, TextureAccess::DepthAttachment});
 }
 
 void verifySubresourcesAndFailure() {

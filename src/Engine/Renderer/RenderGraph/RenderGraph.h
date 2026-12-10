@@ -56,6 +56,7 @@ public:
 
     template<typename Execute>
     void addPass(const char* name, std::vector<RenderGraphResourceAccess> resources, Execute&& execute) {
+        inheritTransientAttachmentActions(resources);
         passes_.push_back(std::make_unique<RenderGraphExecutePass<std::decay_t<Execute>>>(
             name, std::move(resources), std::forward<Execute>(execute)));
     }
@@ -63,7 +64,12 @@ public:
 private:
     RenderGraphResourceHandle findOrImportTexture(const char* name, const realtimerenderingengine::Texture2D& texture);
     bool validate() const;
-    realtimerenderingengine::AttachmentStoreAction attachmentStoreAction(const RenderGraphResourceAccess& use) const;
+    struct AttachmentActions {
+        realtimerenderingengine::AttachmentAction load;
+        realtimerenderingengine::AttachmentStoreAction store;
+    };
+    std::optional<AttachmentActions> transientAttachmentActions(const RenderGraphResourceAccess& use) const;
+    void inheritTransientAttachmentActions(std::vector<RenderGraphResourceAccess>& resources) const;
     void allocateTransientResources();
     void releaseTransientResources();
     bool isValidHandle(RenderGraphResourceHandle handle) const;

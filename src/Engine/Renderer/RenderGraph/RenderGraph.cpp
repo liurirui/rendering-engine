@@ -80,16 +80,31 @@ RenderGraph::~RenderGraph() {
     releaseTransientResources();
 }
 
-AttachmentStoreAction RenderGraph::attachmentStoreAction(const RenderGraphResourceAccess& use) const {
+std::optional<RenderGraph::AttachmentActions> RenderGraph::transientAttachmentActions(const RenderGraphResourceAccess& use) const {
+    if (!isValidHandle(use.handle)) return std::nullopt;
     const auto& resource = resources_[use.handle.index];
-    if (resource.transientFramebuffer) {
-        const auto& framebuffer = transientFramebuffers_[*resource.transientFramebuffer];
-        if (use.textureAccess == TextureAccess::ColorAttachment)
-            return framebuffer.desc.colors[use.handle.index - framebuffer.firstResource].storeAction;
-        if (use.textureAccess == TextureAccess::DepthAttachment)
-            return framebuffer.desc.depth.storeAction;
+    if (!resource.transientFramebuffer) return std::nullopt;
+    const auto& framebuffer = transientFramebuffers_[*resource.transientFramebuffer];
+    const auto slot = use.handle.index - framebuffer.firstResource;
+    if (use.textureAccess == TextureAccess::ColorAttachment && slot < framebuffer.desc.colors.size()) {
+        const auto& color = framebuffer.desc.colors[slot];
+        return AttachmentActions{color.loadAction, color.storeAction};
     }
-    return use.storeAction.value_or(AttachmentStoreAction::Store);
+    if (use.textureAccess == TextureAccess::DepthAttachment && slot == framebuffer.desc.colors.size()) {
+        const auto& depth = framebuffer.desc.depth;
+        return AttachmentActions{depth.loadAction, depth.storeAction};
+    }
+    return std::nullopt;
+}
+
+void RenderGraph::inheritTransientAttachmentActions(std::vector<RenderGraphResourceAccess>& resources) const {
+    for (auto& use : resources) {
+        const auto attachment = transientAttachmentActions(use);
+        if (!attachment) continue;
+        if (!use.storeAction) use.storeAction = attachment->store;
+        if (attachment->load == AttachmentAction::Load && use.access == RenderGraphAccess::Write)
+            use.access = RenderGraphAccess::ReadWrite;
+    }
 }
 
 bool RenderGraph::validate() const {
@@ -117,8 +132,10 @@ bool RenderGraph::validate() const {
                     ", resource=" + resource.name);
                 return false;
             }
-            if (use.storeAction && *use.storeAction != attachmentStoreAction(use)) {
-                Logger::Error("RenderGraph attachment store action conflicts with framebuffer. pass=" + pass->name() +
+            const auto attachment = transientAttachmentActions(use);
+            if (attachment && (use.storeAction != attachment->store ||
+                (attachment->load == AttachmentAction::Clear && use.access == RenderGraphAccess::Read))) {
+                Logger::Error("RenderGraph attachment access conflicts with framebuffer. pass=" + pass->name() +
                     ", resource=" + resource.name);
                 return false;
             }
@@ -222,7 +239,7 @@ bool RenderGraph::execute(RenderContext* context) {
         }
         if (result == RenderGraphPassResult::Failed) ++stats_.failedPassCount;
         for (const auto& use : pass->resources()) {
-            const bool discard = attachmentStoreAction(use) == AttachmentStoreAction::Discard;
+            const bool discard = use.storeAction == AttachmentStoreAction::Discard;
             if (use.access == RenderGraphAccess::Read && !discard) continue;
             auto& resource = resources_[use.handle.index];
             visitSubresources(resource.textureDesc, use.range, [&](std::size_t index) {

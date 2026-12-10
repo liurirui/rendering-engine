@@ -656,7 +656,7 @@ void verifyTransientAttachments(RenderContext& context, const FrameCallback& beg
         "clear retained a framebuffer lease or an attachment view");
 }
 
-void verifyAttachmentStores(RenderContext& context, const FrameCallback& beginFrame,
+void verifyTransientAttachmentActions(RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     RenderTargetPool pool(context);
     RenderTargetDesc desc;
@@ -704,6 +704,23 @@ void verifyAttachmentStores(RenderContext& context, const FrameCallback& beginFr
         }
     }
     require(pool.stats().createCount == 1 && pool.stats().reuseCount == 1, "store action prevented allocation reuse");
+
+    for (bool loadDepth : {false, true}) {
+        desc.colors[1].loadAction = loadDepth ? AttachmentAction::Clear : AttachmentAction::Load;
+        desc.depth.loadAction = loadDepth ? AttachmentAction::Load : AttachmentAction::Clear;
+        RenderGraph graph(&pool);
+        const auto mrt = graph.createTransientFramebuffer("reused MRT", desc);
+        bool ran = false;
+        graph.addPass("load reused attachment", {{mrt.colors[0], TextureAccess::ColorAttachment},
+            {mrt.colors[1], TextureAccess::ColorAttachment}, {mrt.depth, TextureAccess::DepthAttachment}},
+            [&](RenderContext*) { ran = true; return RenderGraphPassResult::Success; });
+        beginFrame();
+        const bool valid = graph.execute(&context);
+        endFrame();
+        require(valid && !ran && graph.stats().skippedPassCount == 1 && !graph.wasWritten(mrt.colors[0]),
+            "loading an uninitialized transient attachment published stale pool contents");
+    }
+    require(pool.stats().createCount == 1 && pool.stats().reuseCount == 3, "load fixture did not reuse stored targets");
 }
 
 void verifyProjectionJitter(Renderer& renderer, Scene& scene, Camera& camera,
@@ -1268,6 +1285,39 @@ void verifyColorResolve(RenderContext& context, const FrameCallback& beginFrame,
         const auto pixel = readPixel(*destination.colorTexture(i), extent / 2, extent / 2);
         require(glm::length(pixel - clearColors[i]) < .001f, "color resolve did not preserve each attachment's contents");
     }
+    RenderTargetPool pool(context);
+    RenderGraph graph(&pool);
+    for (auto& color : desc.colors) {
+        color.loadAction = AttachmentAction::Load;
+        color.clearColor = glm::vec4(0.f);
+    }
+    const auto loaded = graph.createTransientFramebuffer("load resolved colors", desc);
+    std::vector<RenderGraphResourceAccess> resolveAccess;
+    for (std::size_t slot = 0; slot < loaded.colors.size(); ++slot) {
+        const auto src = graph.importInitializedTexture("MSAA source", *source.colorTexture(slot));
+        resolveAccess.emplace_back(src, TextureAccess::ResolveSource);
+        resolveAccess.emplace_back(loaded.colors[slot], TextureAccess::ResolveDestination);
+    }
+    graph.addPass("resolve into load attachments", std::move(resolveAccess), [&](RenderContext*) {
+        auto* target = graph.getRenderTarget(loaded.colors[0]);
+        require(target && context.resolveColors(source.framebuffer(), target->framebuffer()), "graph color resolve failed");
+        return RenderGraphPassResult::Success;
+    });
+    graph.addPass("load both resolved colors", {{loaded.colors[0], TextureAccess::ColorAttachment},
+        {loaded.colors[1], TextureAccess::ColorAttachment}}, [&](RenderContext*) {
+        require(context.beginRendering(graph.getRenderTarget(loaded.colors[0])->framebuffer()), "could not load resolved colors");
+        context.endRendering();
+        return RenderGraphPassResult::Success;
+    });
+    beginFrame();
+    const bool loadedFrame = graph.execute(&context);
+    endFrame();
+    require(loadedFrame && graph.stats().skippedPassCount == 0 && graph.stats().failedPassCount == 0,
+        "load skipped a transient attachment initialized by resolve");
+    for (std::size_t slot = 0; slot < loaded.colors.size(); ++slot)
+        require(glm::length(readPixel(*graph.getTexture(loaded.colors[slot]), extent / 2, extent / 2) - clearColors[slot]) < .001f,
+            "transient load did not preserve resolved HDR color");
+
     if (injectFrameError) {
         beginResolveFrame();
         injectFrameError();
@@ -1429,8 +1479,8 @@ int main(int argc, char** argv) {
         verifyCameraHistory(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyTransientAttachments(gl, noop, noop, readGL);
         verifyTransientAttachments(vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyAttachmentStores(gl, noop, noop, readGL);
-        verifyAttachmentStores(vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyTransientAttachmentActions(gl, noop, noop, readGL);
+        verifyTransientAttachmentActions(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyMsaa("OpenGL", gl, noop, noop, readGL);
         verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyBloomHalo(gl, noop, noop, readGL);
