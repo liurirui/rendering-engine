@@ -10,6 +10,7 @@ class VulkanRenderContext final : public RenderContext {
 public:
     VulkanRenderContext();
     ~VulkanRenderContext() override;
+    std::optional<RenderDeviceInfo> deviceInfo() const override;
     VulkanRenderContext(const VulkanRenderContext&) = delete;
     VulkanRenderContext& operator=(const VulkanRenderContext&) = delete;
 

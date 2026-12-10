@@ -4,6 +4,7 @@
 #include <RHI/Geometry.h>
 #include <RHI/Texture2D.h>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -180,10 +181,21 @@ inline bool compatibleColorResolve(const FrameBufferInfo& source, const FrameBuf
     return true;
 }
 
+struct RenderDeviceInfo {
+    std::string deviceName;
+    // Current OpenGL context version or the selected Vulkan physical device's advertised version.
+    std::uint32_t apiMajor = 0;
+    std::uint32_t apiMinor = 0;
+    std::string driverDescription;
+};
+
 class RenderContext
 {
 
 public:
+    // Diagnostic snapshot. Backends without a ready device may return no information.
+    virtual std::optional<RenderDeviceInfo> deviceInfo() const { return std::nullopt; }
+
     // Creates a backend program object before any source is compiled.
     virtual std::unique_ptr<Shader> createShader(const std::string& debugName) = 0;
 

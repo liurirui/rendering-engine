@@ -426,6 +426,14 @@ struct AaSampleWindow {
     int measuredFrames;
 };
 
+void reportAaDevice(const char* backend, const RenderContext& context) {
+    const auto info = context.deviceInfo();
+    require(info && !info->deviceName.empty() && info->apiMajor != 0 && !info->driverDescription.empty(),
+        "backend did not report the AA measurement device");
+    std::cout << "AA device " << backend << " name=\"" << info->deviceName << "\" reportedApi="
+        << info->apiMajor << '.' << info->apiMinor << " driver=\"" << info->driverDescription << "\"\n";
+}
+
 void measureAntiAliasing(const char* backend, AaSampleWindow window, RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const std::function<bool()>& beginTiming, const FrameCallback& endTiming,
     const std::function<bool(double&)>& elapsedMilliseconds) {
@@ -688,6 +696,7 @@ int main(int argc, char** argv) {
         const auto extensions = glfwGetRequiredInstanceExtensions(&extensionCount);
         require(extensions && extensionCount, "Vulkan surface extensions are unavailable");
         VulkanRenderContext vulkan;
+        require(!vulkan.deviceInfo(), "uninitialized Vulkan context reported a measurement device");
         VkInstance vkInstance = VK_NULL_HANDLE;
         vulkan.initialize(std::vector<const char*>(extensions, extensions + extensionCount),
             [&](VkInstance instance, VkSurfaceKHR* surface) {
@@ -695,6 +704,12 @@ int main(int argc, char** argv) {
                 return glfwCreateWindowSurface(instance, vkWindow.get(), nullptr, surface);
             }, true);
         OpenGLRenderContext gl;
+        const auto glInfo = gl.deviceInfo();
+        require(glInfo && glInfo->apiMajor == glfwGetWindowAttrib(glWindow.get(), GLFW_CONTEXT_VERSION_MAJOR) &&
+            glInfo->apiMinor == glfwGetWindowAttrib(glWindow.get(), GLFW_CONTEXT_VERSION_MINOR),
+            "reported OpenGL version differs from the active GLFW context");
+        reportAaDevice("OpenGL", gl);
+        reportAaDevice("Vulkan", vulkan);
         const auto readGL = [&](const Texture2D& texture, int x, int y) {
             std::vector<glm::vec4> pixels(texture.width() * texture.height());
             gl.bindTexture2D(0, &texture);

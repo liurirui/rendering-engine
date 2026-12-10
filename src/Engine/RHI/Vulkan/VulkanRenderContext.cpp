@@ -249,6 +249,22 @@ VkImageView VulkanRenderContext::State::Texture::view(std::uint32_t mip, std::ui
     return attachment;
 }
 
+std::optional<RenderDeviceInfo> VulkanRenderContext::deviceInfo() const {
+    const auto& state = *state_;
+    if (!state.device) return std::nullopt;
+    VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 device{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    device.pNext = &driver;
+    vkGetPhysicalDeviceProperties2(state.physical, &device);
+    const auto& properties = device.properties;
+    // driverVersion has vendor-specific encoding. Preserve the raw value alongside the driver's text.
+    std::string description = driver.driverName;
+    if (driver.driverInfo[0]) description += std::string(" ") + driver.driverInfo;
+    description += " (driverVersion=" + std::to_string(properties.driverVersion) + ")";
+    return RenderDeviceInfo{properties.deviceName, VK_API_VERSION_MAJOR(properties.apiVersion),
+        VK_API_VERSION_MINOR(properties.apiVersion), description};
+}
+
 bool VulkanRenderContext::supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const {
     TextureDesc desc;
     desc.format = format;

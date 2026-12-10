@@ -47,6 +47,8 @@ cmake --build build/vulkan --config Release
 
 从仓库根目录运行 `.\build\vulkan\tests\Release\backend_render_parity.exe --measure-aa` 做短测（每档预热 5 帧、测量 15 帧），或改用 `--measure-aa-stable`（预热 30 帧、测量 120 帧）。两种模式均在 1280×720 的同一离屏场景测量 OpenGL 和 Vulkan。每行列出请求档位、实际场景采样数、FXAA 实际状态、附件估算字节与有效样本数。
 
+基准开头的两行 `AA device` 分别记录当前 OpenGL 上下文和所选 Vulkan 物理设备的名称、API 主次版本和驱动描述。OpenGL 保留实现返回的版本字符串；Vulkan 保留驱动名称、描述和厂商编码的原始版本号。`reportedApi` 在 Vulkan 行表示物理设备支持的版本，应用当前请求 Vulkan 1.3。
+
 GPU 查询包围 `renderFrame`，覆盖场景与显示处理。完整窗口输出以毫秒计的中位数和最近秩 P50/P95。如果某个测量帧未能启动查询，输出有效样本数和 `GPU timer unavailable`，省略该档时间统计。已启动的查询若读回失败，或耗时为负数、非有限值，基准会报错退出。对比时记录显卡、驱动和构建配置；逐帧查询读回的离屏耗时不能直接换算为交互式 Viewer 帧率。
 
 ## 当前能力

@@ -48,6 +48,7 @@ RHI
 - `MaterialSystem` 把材质映射为 uniform 与 texture slot。
 - `RenderTarget` 负责 attachment 所有权、Framebuffer 描述和 resize。
 - `RenderContext` 以显式注入的方式提供 GPU 资源创建和渲染命令。Base 的 Camera 和 Light 保存 CPU 数据，Scene 的 Transform 与 Mesh 实例保存变换和资源引用。AssetManager 和 ShaderLibrary 通过 RHI 创建资源。
+- 当前 `RenderContext::deviceInfo()` 返回设备诊断信息的值拷贝。OpenGL 调用方应先在当前线程激活目标上下文并加载 GL 入口，查询从该上下文读取设备名、API 主次版本和实现版本字符串。Vulkan 从已选物理设备读取设备名、设备支持的 API 主次版本与驱动描述，实例请求的版本由初始化流程决定。未实现查询的后端以及尚未创建逻辑设备的 Vulkan 上下文返回空值。
 - `Camera` 提供姿态、投影和拾取视图。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。Viewer 按右键按下时的 ImGui 状态决定本次手势是否交给相机。切换到 GLFW 捕获模式后立即读取虚拟游标位置作为基准，随后每帧在事件轮询结束后更新。右键释放回调在恢复普通游标前结算末段位移，窗口失焦时取消捕获。
 - 方向光在 Scene 内保存方向与阴影配置。Renderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。相机和灯光由 pass 直接使用 CPU 数据。
 

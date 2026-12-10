@@ -55,6 +55,19 @@ void setEnabled(GLenum capability, bool enabled) {
 }
 } // namespace
 
+std::optional<RenderDeviceInfo> OpenGLRenderContext::deviceInfo() const {
+    if (!GLAD_GL_VERSION_3_0) return std::nullopt;
+    const auto* renderer = glGetString(GL_RENDERER);
+    const auto* version = glGetString(GL_VERSION);
+    if (!renderer || !version) return std::nullopt;
+    GLint major = 0, minor = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &major);
+    glGetIntegerv(GL_MINOR_VERSION, &minor);
+    // GL_VERSION retains the implementation's driver suffix when one is provided.
+    return RenderDeviceInfo{reinterpret_cast<const char*>(renderer), static_cast<std::uint32_t>(major),
+        static_cast<std::uint32_t>(minor), reinterpret_cast<const char*>(version)};
+}
+
 bool OpenGLRenderContext::checkErrors(const char* operation) {
     return checkOpenGLErrors(operation);
 }
