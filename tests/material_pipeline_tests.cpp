@@ -627,10 +627,14 @@ static void verifyFxaa(FaultInjectingContext& context) {
     // 仅处理 HDR 的泛光链无法复用缓存的两个 RGBA16F 显示目标。
     options.display.enabled = false;
     require(renderer.renderFrame(input, camera, options).color, "HDR-only Bloom frame missing");
-    require(pool.estimatedInUseBytes > 2 * displayTargetBytes &&
-        pool.peakEstimatedInUseBytes == pool.estimatedInUseBytes &&
-        pool.estimatedBytes == pool.estimatedInUseBytes + 2 * displayTargetBytes,
-        "pool peak counted idle display targets alongside the Bloom leases");
+    // 64² 合成时同时借用 32² 重建和 64² 输出；返回后仅保留输出。
+    // 缓存中还有两组 32/16/8/4 级别、一个 2² 末级，以及先前的两个显示目标。
+    const size_t bloomOutputBytes = 64u * 64 * 16;
+    const size_t pyramidBytes = (2u * (32*32 + 16*16 + 8*8 + 4*4) + 2*2) * 16;
+    require(width == 64 && height == 64 && pool.estimatedInUseBytes == bloomOutputBytes &&
+        pool.peakEstimatedInUseBytes == bloomOutputBytes + 32u * 32 * 16 &&
+        pool.estimatedBytes == bloomOutputBytes + pyramidBytes + 2 * displayTargetBytes,
+        "Bloom lease intervals or cached attachment byte counts are incorrect");
     options.display.enabled = true;
     renderer.resize(73, 57);
     require(pool.estimatedInUseBytes == 0 && pool.peakEstimatedInUseBytes == 0 && pool.estimatedBytes == 0,
@@ -644,6 +648,10 @@ static void verifyFxaa(FaultInjectingContext& context) {
         "FXAA target allocation failure lost the resized tone mapping or Bloom output");
     const auto fallbackPixels = readColor(context, fallback.displayColor);
     const auto fallbackBytes = pool.estimatedInUseBytes;
+    const auto cachedAfterFailure = pool.estimatedBytes;
+    const size_t resizedPyramidBytes = (2u * (36*28 + 18*14 + 9*7 + 4*3) + 2*1) * 16;
+    require(fallbackBytes == 73u * 57 * (16 + 8) && pool.peakEstimatedInUseBytes == fallbackBytes &&
+        cachedAfterFailure == fallbackBytes + resizedPyramidBytes, "failed FXAA retained an intermediate or lost cached levels");
     context.failTexture.clear();
     const auto combined = renderer.renderFrame(input, camera, options);
     require(combined.color && combined.color->desc().debugName == "post/bloom:color0" &&
@@ -651,13 +659,14 @@ static void verifyFxaa(FaultInjectingContext& context) {
         readColor(context, combined.displayColor) != fallbackPixels,
         "FXAA did not recover at the resized extent with Bloom enabled");
     const size_t recoveredBytes = fallbackBytes + 73u * 57u * 8u;
+    const size_t recoveredAllocation = cachedAfterFailure + 73u * 57u * 8u;
     require(pool.estimatedInUseBytes == recoveredBytes && pool.peakEstimatedInUseBytes == recoveredBytes &&
-        pool.estimatedBytes == recoveredBytes, "FXAA recovery did not add exactly one target to the pool");
+        pool.estimatedBytes == recoveredAllocation, "FXAA recovery did not add exactly one target to the pool");
     options.display.antiAliasing = DisplayAntiAliasing::None;
     require(readColor(context, renderer.renderFrame(input, camera, options).displayColor) == fallbackPixels,
         "turning FXAA off did not restore the tone-mapped frame");
     require(pool.estimatedInUseBytes == fallbackBytes && pool.peakEstimatedInUseBytes == recoveredBytes &&
-        pool.estimatedBytes == recoveredBytes, "releasing FXAA lost the pool peak or cached allocation");
+        pool.estimatedBytes == recoveredAllocation, "releasing FXAA lost the pool peak or cached allocation");
     renderer.resize(width, height);
 }
 

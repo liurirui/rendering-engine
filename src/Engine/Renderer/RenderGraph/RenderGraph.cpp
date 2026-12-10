@@ -410,7 +410,7 @@ bool RenderGraph::executeForOutputs(RenderContext* context) {
     return executePasses(context, true);
 }
 
-void RenderGraph::cullUnusedPasses(std::vector<std::size_t>& order, std::vector<bool>& neededFramebuffers) const {
+void RenderGraph::cullUnusedPasses(std::vector<std::size_t>& order) const {
     std::vector<std::size_t> position(passes_.size());
     for (std::size_t i = 0; i < order.size(); ++i) position[order[i]] = i;
     // 普通读取可回退到任何较早写入。指定版本的读取只受生产者及其后的覆盖影响。
@@ -438,7 +438,6 @@ void RenderGraph::cullUnusedPasses(std::vector<std::size_t>& order, std::vector<
         for (const auto& use : pass.resources()) {
             const auto index = use.handle.index;
             const auto& resource = resources_[index];
-            if (resource.transientFramebuffer) neededFramebuffers[*resource.transientFramebuffer] = true;
             if (use.access == RenderGraphAccess::Write) continue;
             const auto from = use.producer ? position[use.producer->index] : std::size_t{0};
             visitSubresources(resource.textureDesc, use.range, [&](std::size_t subresource) {
@@ -451,8 +450,35 @@ void RenderGraph::cullUnusedPasses(std::vector<std::size_t>& order, std::vector<
     order.erase(std::remove_if(order.begin(), order.end(), [&](auto pass) { return !keep[pass]; }), order.end());
 }
 
+std::vector<RenderGraph::LeaseChanges> RenderGraph::framebufferLifetimes(const std::vector<std::size_t>& order) const {
+    struct Interval { std::size_t first, last; };
+    std::vector<Interval> intervals(transientFramebuffers_.size(), {order.size(), 0});
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        for (const auto& use : passes_[order[i]]->resources()) {
+            const auto group = resources_[use.handle.index].transientFramebuffer;
+            if (!group) continue;
+            auto& interval = intervals[*group];
+            interval.first = (std::min)(interval.first, i);
+            interval.last = i;
+        }
+    }
+    // 任一候选都有可能成为发布结果；同一 framebuffer 的其他槽位共用这份租约。
+    for (const auto& output : exports_)
+        for (const auto candidate : output.candidates)
+            if (const auto group = resources_[candidate.index].transientFramebuffer) intervals[*group].last = order.size();
+    std::vector<LeaseChanges> changes(order.size());
+    for (std::size_t group = 0; group < intervals.size(); ++group) {
+        const auto& interval = intervals[group];
+        if (interval.first == order.size()) continue;
+        changes[interval.first].acquire.push_back(group);
+        if (interval.last < order.size()) changes[interval.last].release.push_back(group);
+    }
+    return changes;
+}
+
 bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly) {
     for (auto& output : exports_) output.published = nullptr;
+    if (outputsOnly) releaseTransientResources();
     stats_ = {};
     stats_.passCount = passes_.size();
     stats_.resourceCount = resources_.size();
@@ -464,10 +490,14 @@ bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly) {
     std::vector<std::size_t> order;
     if (!validate() || !compileOrder(order)) return false;
 
-    std::vector<bool> neededFramebuffers(transientFramebuffers_.size(), !outputsOnly);
-    if (outputsOnly) cullUnusedPasses(order, neededFramebuffers);
+    std::vector<LeaseChanges> changes;
+    if (outputsOnly) {
+        cullUnusedPasses(order);
+        changes = framebufferLifetimes(order);
+    } else {
+        for (std::size_t i = 0; i < transientFramebuffers_.size(); ++i) acquireFramebuffer(i);
+    }
     stats_.culledPassCount = passes_.size() - order.size();
-    allocateTransientResources(neededFramebuffers);
     for (auto& resource : resources_) {
         const auto& desc = resource.textureDesc;
         if (resource.initialContents.empty())
@@ -478,71 +508,10 @@ bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly) {
 
     std::vector<const RenderGraphResourceAccess*> ready;
     RenderGraphPassInputs inputs;
-    for (const auto passIndex : order) {
-        const auto& pass = passes_[passIndex];
-        // 记录本阶段的任何资源状态转换之前，先确认所需资源已就绪。
-        ready.clear();
-        ready.reserve(pass->resources().size());
-        inputs.samples_.clear();
-        bool requiredInputsReady = true;
-        for (const auto& use : pass->resources()) {
-            const auto& resource = resources_[use.handle.index];
-            const bool readable = use.access == RenderGraphAccess::Write || visitSubresources(resource.textureDesc,
-                use.range, [&](std::size_t index) {
-                    const auto& content = resource.contents[index];
-                    if (use.producer) return content.origin == Origin::Pass && content.writer == use.producer->index;
-                    return use.optional ? content.origin == Origin::Pass : content.origin != Origin::Undefined;
-                });
-            if (!resource.texture || !readable) {
-                if (use.optional) continue;
-                Logger::Warn("RenderGraph resource unavailable. pass=" + pass->name() + ", resource=" + resource.name);
-                requiredInputsReady = false;
-                break;
-            }
-            ready.push_back(&use);
-        }
-        if (!requiredInputsReady) {
-            ++stats_.skippedPassCount;
-            continue;
-        }
-        bool transitionsSucceeded = true;
-        for (const auto* use : ready) {
-            const auto& resource = resources_[use->handle.index];
-            if (!context || !context->transitionTexture(*resource.texture, use->textureAccess, use->range)) {
-                if (context && use->optional) {
-                    Logger::Warn("RenderGraph optional sample transition failed. pass=" + pass->name() +
-                        ", resource=" + resource.name);
-                    continue;
-                }
-                Logger::Error("RenderGraph texture transition failed. pass=" + pass->name() +
-                    ", resource=" + resource.name);
-                transitionsSucceeded = false;
-                break;
-            }
-            if (use->textureAccess == TextureAccess::ShaderSample) {
-                inputs.samples_.push_back({use->handle, resource.texture});
-            }
-        }
-        if (!transitionsSucceeded) {
-            ++stats_.failedPassCount;
-            continue;
-        }
-        const auto result = pass->execute(context, inputs);
-        if (result == RenderGraphPassResult::Skipped) {
-            ++stats_.skippedPassCount;
-            continue;
-        }
-        if (result == RenderGraphPassResult::Failed) ++stats_.failedPassCount;
-        for (const auto& use : pass->resources()) {
-            const bool discard = use.storeAction == AttachmentStoreAction::Discard;
-            if (use.access == RenderGraphAccess::Read && !discard) continue;
-            auto& resource = resources_[use.handle.index];
-            visitSubresources(resource.textureDesc, use.range, [&](std::size_t index) {
-                resource.contents[index] = result == RenderGraphPassResult::Success && !discard
-                    ? Contents{Origin::Pass, passIndex} : Contents{};
-                return true;
-            });
-        }
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        if (outputsOnly) for (const auto group : changes[i].acquire) acquireFramebuffer(group);
+        executePass(order[i], context, ready, inputs);
+        if (outputsOnly) for (const auto group : changes[i].release) releaseFramebuffer(group);
     }
     for (auto& output : exports_) {
         for (auto it = output.candidates.rbegin(); it != output.candidates.rend(); ++it) {
@@ -553,6 +522,74 @@ bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly) {
         }
     }
     return true;
+}
+
+void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
+    std::vector<const RenderGraphResourceAccess*>& ready, RenderGraphPassInputs& inputs) {
+    const auto& pass = passes_[passIndex];
+    // 记录本阶段的任何资源状态转换之前，先确认所需资源已就绪。
+    ready.clear();
+    ready.reserve(pass->resources().size());
+    inputs.samples_.clear();
+    bool requiredInputsReady = true;
+    for (const auto& use : pass->resources()) {
+        const auto& resource = resources_[use.handle.index];
+        const bool readable = use.access == RenderGraphAccess::Write || visitSubresources(resource.textureDesc,
+            use.range, [&](std::size_t index) {
+                const auto& content = resource.contents[index];
+                if (use.producer) return content.origin == Origin::Pass && content.writer == use.producer->index;
+                return use.optional ? content.origin == Origin::Pass : content.origin != Origin::Undefined;
+            });
+        if (!resource.texture || !readable) {
+            if (use.optional) continue;
+            Logger::Warn("RenderGraph resource unavailable. pass=" + pass->name() + ", resource=" + resource.name);
+            requiredInputsReady = false;
+            break;
+        }
+        ready.push_back(&use);
+    }
+    if (!requiredInputsReady) {
+        ++stats_.skippedPassCount;
+        return;
+    }
+    bool transitionsSucceeded = true;
+    for (const auto* use : ready) {
+        const auto& resource = resources_[use->handle.index];
+        if (!context || !context->transitionTexture(*resource.texture, use->textureAccess, use->range)) {
+            if (context && use->optional) {
+                Logger::Warn("RenderGraph optional sample transition failed. pass=" + pass->name() +
+                    ", resource=" + resource.name);
+                continue;
+            }
+            Logger::Error("RenderGraph texture transition failed. pass=" + pass->name() +
+                ", resource=" + resource.name);
+            transitionsSucceeded = false;
+            break;
+        }
+        if (use->textureAccess == TextureAccess::ShaderSample) {
+            inputs.samples_.push_back({use->handle, resource.texture});
+        }
+    }
+    if (!transitionsSucceeded) {
+        ++stats_.failedPassCount;
+        return;
+    }
+    const auto result = pass->execute(context, inputs);
+    if (result == RenderGraphPassResult::Skipped) {
+        ++stats_.skippedPassCount;
+        return;
+    }
+    if (result == RenderGraphPassResult::Failed) ++stats_.failedPassCount;
+    for (const auto& use : pass->resources()) {
+        const bool discard = use.storeAction == AttachmentStoreAction::Discard;
+        if (use.access == RenderGraphAccess::Read && !discard) continue;
+        auto& resource = resources_[use.handle.index];
+        visitSubresources(resource.textureDesc, use.range, [&](std::size_t index) {
+            resource.contents[index] = result == RenderGraphPassResult::Success && !discard
+                ? Contents{Origin::Pass, passIndex} : Contents{};
+            return true;
+        });
+    }
 }
 
 RenderGraphPassHandle RenderGraph::reservePass() {
@@ -687,23 +724,27 @@ bool RenderGraph::isValidHandle(RenderGraphResourceHandle handle) const {
     return handle.isValid() && handle.frame == frame_ && handle.index < resources_.size();
 }
 
-void RenderGraph::allocateTransientResources(const std::vector<bool>& neededFramebuffers) {
-    if (!transientPool_) return;
-    for (std::size_t i = 0; i < transientFramebuffers_.size(); ++i) {
-        auto& framebuffer = transientFramebuffers_[i];
-        if (!neededFramebuffers[i] || framebuffer.target) continue;
-        framebuffer.target = transientPool_->acquire(framebuffer.desc);
-        if (!framebuffer.target) continue;
-        ++stats_.transientAllocationCount;
-        auto index = framebuffer.firstResource;
-        for (std::size_t slot = 0; slot < framebuffer.desc.colors.size(); ++slot)
-            resources_[index++].texture = framebuffer.target->colorTexture(slot);
-        if (framebuffer.desc.depth.enabled) resources_[index].texture = framebuffer.target->depthTexture();
-    }
+void RenderGraph::acquireFramebuffer(std::size_t index) {
+    auto& framebuffer = transientFramebuffers_[index];
+    if (!transientPool_ || framebuffer.target) return;
+    framebuffer.target = transientPool_->acquire(framebuffer.desc);
+    if (!framebuffer.target) return;
+    ++stats_.transientAllocationCount;
+    auto view = framebuffer.firstResource;
+    for (std::size_t slot = 0; slot < framebuffer.desc.colors.size(); ++slot)
+        resources_[view++].texture = framebuffer.target->colorTexture(slot);
+    if (framebuffer.desc.depth.enabled) resources_[view].texture = framebuffer.target->depthTexture();
+}
+
+void RenderGraph::releaseFramebuffer(std::size_t index) {
+    auto& framebuffer = transientFramebuffers_[index];
+    if (!framebuffer.target) return;
+    transientPool_->release(framebuffer.target);
+    framebuffer.target = nullptr;
+    const auto count = framebuffer.desc.colors.size() + (framebuffer.desc.depth.enabled ? 1 : 0);
+    for (std::size_t slot = 0; slot < count; ++slot) resources_[framebuffer.firstResource + slot].texture = nullptr;
 }
 
 void RenderGraph::releaseTransientResources() {
-    if (!transientPool_) return;
-    for (const auto& framebuffer : transientFramebuffers_)
-        if (framebuffer.target) transientPool_->release(framebuffer.target);
+    for (std::size_t i = 0; i < transientFramebuffers_.size(); ++i) releaseFramebuffer(i);
 }

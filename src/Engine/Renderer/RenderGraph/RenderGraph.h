@@ -84,7 +84,14 @@ private:
     bool validate() const;
     bool compileOrder(std::vector<std::size_t>& order) const;
     bool executePasses(realtimerenderingengine::RenderContext* context, bool outputsOnly);
-    void cullUnusedPasses(std::vector<std::size_t>& order, std::vector<bool>& neededFramebuffers) const;
+    void cullUnusedPasses(std::vector<std::size_t>& order) const;
+    struct LeaseChanges {
+        std::vector<std::size_t> acquire;
+        std::vector<std::size_t> release;
+    };
+    std::vector<LeaseChanges> framebufferLifetimes(const std::vector<std::size_t>& order) const;
+    void executePass(std::size_t passIndex, realtimerenderingengine::RenderContext* context,
+        std::vector<const RenderGraphResourceAccess*>& ready, RenderGraphPassInputs& inputs);
     bool declaresProducer(const RenderGraphResourceAccess& read, std::size_t consumer) const;
     struct AttachmentActions {
         realtimerenderingengine::AttachmentAction load;
@@ -92,7 +99,8 @@ private:
     };
     std::optional<AttachmentActions> transientAttachmentActions(const RenderGraphResourceAccess& use) const;
     void inheritTransientAttachmentActions(std::vector<RenderGraphResourceAccess>& resources) const;
-    void allocateTransientResources(const std::vector<bool>& neededFramebuffers);
+    void acquireFramebuffer(std::size_t index);
+    void releaseFramebuffer(std::size_t index);
     void releaseTransientResources();
     bool isValidHandle(RenderGraphResourceHandle handle) const;
 

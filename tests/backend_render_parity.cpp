@@ -676,6 +676,71 @@ void verifyTransientAttachments(RenderContext& context, const FrameCallback& beg
         "a culled framebuffer borrowed a pool target");
 }
 
+void verifyFramebufferLifetimes(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    RenderTargetPool pool(context);
+    RenderGraph graph(&pool);
+    RenderTargetDesc desc;
+    desc.colors.resize(2);
+    const auto make = [&](const char* name, float green) {
+        desc.debugName = name;
+        desc.colors[1].clearColor = {0, green, 0, 1};
+        return graph.createTransientFramebuffer(name, desc);
+    };
+    const auto a = make("interval A", 1), b = make("interval B", 2), c = make("interval C", 3);
+    const auto clear = [&](const RenderGraphFramebufferViews& views) {
+        auto* target = graph.framebufferTarget(views.framebuffer);
+        require(target && context.beginRendering(target->framebuffer()), "could not clear lifetime fixture");
+        context.endRendering();
+        return RenderGraphPassResult::Success;
+    };
+    RenderTarget* firstAllocation = nullptr;
+    graph.addPass("produce A", {{a.colors[0], TextureAccess::ColorAttachment}, {a.colors[1], TextureAccess::ColorAttachment}},
+        [&](RenderContext*) {
+            firstAllocation = graph.framebufferTarget(a.framebuffer);
+            require(pool.stats().inUseTargets == 1 && !graph.framebufferTarget(b.framebuffer), "borrowed B too early");
+            return clear(a);
+        });
+    graph.addPass("read A and write B", {{a.colors[1], TextureAccess::ShaderSample},
+        {b.colors[0], TextureAccess::ColorAttachment}, {b.colors[1], TextureAccess::ColorAttachment}},
+        [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+            require(inputs.sampledTexture(a.colors[1]) == firstAllocation->colorTexture(1) &&
+                graph.framebufferTarget(b.framebuffer) != firstAllocation && pool.stats().inUseTargets == 2,
+                "overlapping MRTs shared an allocation");
+            return clear(b);
+        });
+    graph.addPass("write C", {{c.colors[0], TextureAccess::ColorAttachment}, {c.colors[1], TextureAccess::ColorAttachment}},
+        [&](RenderContext*) {
+            require(!graph.framebufferTarget(a.framebuffer) && !graph.getTexture(a.colors[1]) &&
+                graph.framebufferTarget(c.framebuffer) == firstAllocation, "C did not reuse the released group");
+            return clear(c);
+        });
+    const auto outB = graph.exportTexture("B", {b.colors[1]}), outC = graph.exportTexture("C", {c.colors[1]});
+    beginFrame();
+    const bool valid = graph.executeForOutputs(&context);
+    endFrame();
+    require(valid && graph.exportedTexture(outB) && graph.exportedTexture(outC) && pool.stats().createCount == 2 &&
+        pool.stats().reuseCount == 1 && pool.stats().inUseTargets == 2 && graph.stats().transientAllocationCount == 3,
+        "unexpected framebuffer lifetimes or lease counts");
+    require(std::abs(readPixel(*graph.exportedTexture(outB), 0, 0).g - 2.f) < .001f &&
+        std::abs(readPixel(*graph.exportedTexture(outC), 0, 0).g - 3.f) < .001f, "exported MRT contents were overwritten");
+    const auto reserved = graph.reservePass();
+    const auto acquisitions = pool.stats().acquireCount;
+    require(!graph.executeForOutputs(&context) && !graph.exportedTexture(outB) && !graph.exportedTexture(outC) &&
+        !graph.framebufferTarget(b.framebuffer) && !graph.getTexture(c.colors[1]) && !pool.stats().inUseTargets &&
+        pool.stats().acquireCount == acquisitions, "invalid re-entry kept old output leases or acquired a new target");
+    require(graph.definePass(reserved, "complete reservation", {},
+        [](RenderContext*) { return RenderGraphPassResult::Success; }), "failed to repair the graph");
+    beginFrame();
+    const bool recovered = graph.executeForOutputs(&context);
+    endFrame();
+    require(recovered && graph.exportedTexture(outB) && graph.exportedTexture(outC) &&
+        pool.stats().acquireCount == acquisitions + 3 && pool.stats().createCount == 2 && pool.stats().inUseTargets == 2 &&
+        std::abs(readPixel(*graph.exportedTexture(outC), 0, 0).g - 3.f) < .001f, "repaired graph did not publish its MRT");
+    graph.clear();
+    require(!pool.stats().inUseTargets && !graph.exportedTexture(outB), "clearing left an export lease active");
+}
+
 void verifyTransientAttachmentActions(RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     RenderTargetPool pool(context);
@@ -1501,6 +1566,8 @@ int main(int argc, char** argv) {
         verifyCameraHistory(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyTransientAttachments(gl, noop, noop, readGL);
         verifyTransientAttachments(vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyFramebufferLifetimes(gl, noop, noop, readGL);
+        verifyFramebufferLifetimes(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyTransientAttachmentActions(gl, noop, noop, readGL);
         verifyTransientAttachmentActions(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyMsaa("OpenGL", gl, noop, noop, readGL);
