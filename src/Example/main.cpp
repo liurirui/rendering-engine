@@ -158,6 +158,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--vk-validation") validation = true;
         else if (argument == "--vulkan-smoke") smoke = true;
         else if (argument == "--fxaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::FXAA;
+        else if (argument == "--jitter-sequence") frameOptions.useHaltonJitter = true;
         else if (argument == "--bloom") frameOptions.bloom.enabled = true;
         else if (argument.compare(0, 7, "--msaa=") == 0) {
             const auto value = argument.substr(7);

@@ -618,6 +618,8 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     const auto otherViewport = renderer.renderFrame(input, camera, options);
     require(otherViewport.color && !otherViewport.previousStableView, "resolve fixture did not seed a separate viewport");
     options.viewId = {};
+    options.useHaltonJitter = true;
+    const auto firstOffset = renderer.renderFrame(input, camera, options).jitterPixels;
     context.failResolve = true;
     const auto previousResolveAttempts = context.resolveAttempts;
     options.exportSceneDepth = true;
@@ -633,6 +635,7 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     for (float clear : {.2f, .4f}) {
         options.clearColor = glm::vec4(clear, 0.0f, 0.0f, 1.0f);
         const auto singleSample = renderer.renderFrame(input, camera, options);
+        require((singleSample.jitterPixels == firstOffset) == !expectPreviousView, "failed frame did not restart jitter");
         require(singleSample.previousStableView.has_value() == expectPreviousView &&
             singleSample.viewHistoryStatus == (expectPreviousView ? ViewHistoryStatus::Continuous : ViewHistoryStatus::PreviousFrameFailed),
             "incorrect camera history after resolve failure");

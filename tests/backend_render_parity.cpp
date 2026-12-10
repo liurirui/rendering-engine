@@ -769,6 +769,7 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
         endFrame();
         require(frame.color && frame.viewHistoryStatus == expectedStatus &&
             frame.previousStableView.has_value() == (expectedStatus == Status::Continuous), "incorrect camera history status");
+        if (!input.historyKey && options.useHaltonJitter) require(frame.jitterPixels == glm::vec2(0), "untracked world advanced jitter");
         previousView = frame.previousStableView;
         return readPixel(*frame.color, 0, 0).r;
     };
@@ -814,6 +815,7 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
     ++input.historyKey;
     captureRed(0.f, Status::WorldChanged);
     input.historyKey = 0;
+    options.useHaltonJitter = true;
     captureRed(0.f, Status::UntrackedWorld);
     options.resetMotionHistory = true;
     captureRed(0.f, Status::UntrackedWorld);
@@ -1103,8 +1105,10 @@ void verifySceneHistoryCapture(Renderer& renderer, Scene& scene, Camera& camera,
     int right = 62, above = 43;
     while (right < 68 && readPixel(*first.color, right + 1, 42).r > 4.f) ++right;
     while (above < 49 && readPixel(*first.color, 61, above).r > 4.f) ++above;
-    const float rightRed = readPixel(*first.currentSceneHistory, right, 42).r;
-    const float aboveRed = readPixel(*first.currentSceneHistory, 61, above).r;
+    const auto rightHistory = readPixel(*first.currentSceneHistory, right, 42);
+    const auto aboveHistory = readPixel(*first.currentSceneHistory, 61, above);
+    const float rightRed = rightHistory.r, aboveRed = aboveHistory.r;
+    require(std::abs(rightHistory.a - 3.f) < .001f && aboveHistory.a == 0.f, "jitter blended foreground and background depth");
     require(std::abs(rightRed - 6.f) < .003f && std::abs(aboveRed - 3.f) < .003f, "history capture sampled the wrong jitter offset");
     options.jitterPixels = {};
     options.viewId.slot++;
@@ -1174,6 +1178,62 @@ void verifyCameraReprojection(RenderContext& context, AssetManager& assets, Rend
         (glm::vec2(currentClip) / currentClip.w - glm::vec2(previousClip) / previousClip.w);
     std::cout << "Stable camera displacement pixels=(" << displacement.x << ',' << displacement.y << ")\n";
     require(glm::length(displacement - glm::vec2(-1, 1)) < .0001f, "incorrect stable camera displacement");
+}
+
+void verifyHaltonJitter(RenderContext& context, AssetManager& assets, Renderer& renderer, Scene& scene, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    RenderFrameOptions options;
+    options.viewId = {27, 1};
+    options.useHaltonJitter = true;
+    options.exportSceneVelocity = true;
+    options.jitterPixels = {-.49f, .49f};
+    const auto draw = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && frame.sceneVelocity && frame.sceneVelocityValidity, "missing jitter sequence output");
+        return frame;
+    };
+    const auto radicalInverse = [](unsigned index, unsigned base) {
+        double value = 0, place = 1.0 / base;
+        while (index) {
+            value += (index % base) * place;
+            index /= base;
+            place /= base;
+        }
+        return value;
+    };
+    glm::vec2 sum(0), start(0);
+    unsigned rightCovered = 0, topCovered = 0;
+    for (unsigned i = 1; i <= 8; ++i) {
+        const auto frame = draw();
+        const glm::vec2 expected(radicalInverse(i, 2) - 57.0 / 128.0, radicalInverse(i, 3) - .5);
+        require(glm::length(frame.jitterPixels - expected) < 1e-6f &&
+            frame.view.viewProjection() == camera.getView(97.f / 61.f).viewProjection(), "incorrect Halton phase or stable camera");
+        const auto samples = sampleFrameTexture(context, assets, *frame.sceneVelocity, {61, 42}, beginFrame, endFrame, readPixel);
+        require(glm::length(glm::vec2(samples.foreground)) < 1e-6f &&
+            readPixel(*frame.sceneVelocityValidity, 61, 42).r == float(i != 1), "jitter leaked into stable scene velocity");
+        rightCovered += readPixel(*frame.color, 65, 42).r > 4.f;
+        topCovered += readPixel(*frame.color, 61, 46).r > 4.f;
+        sum += frame.jitterPixels;
+        if (i == 1) start = frame.jitterPixels;
+        if (i == 4) {
+            options.viewId.slot++;
+            require(draw().jitterPixels == start, "another viewport consumed the active jitter phase");
+            options.viewId.slot--;
+        }
+    }
+    // 该四边形右边和上边分别约在 65.19、46.21；八个位置中各只有一次越过相应像素中心。
+    require(glm::length(sum) < 1e-6f && rightCovered == 1 && topCovered == 1 && draw().jitterPixels == start,
+        "Halton cycle changed its mean, coverage or wrap");
+    options.resetMotionHistory = true;
+    require(draw().jitterPixels == start, "camera cut did not restart the jitter sequence");
+    options.resetMotionHistory = false;
+    options.useHaltonJitter = false;
+    require(draw().jitterPixels == options.jitterPixels, "manual jitter did not resume");
+    options.useHaltonJitter = true;
+    require(draw().jitterPixels == start, "re-enabled jitter did not restart");
+    std::cout << "Halton 8 jitter sum=(" << sum.x << ',' << sum.y << ") right/top covered=" << rightCovered << '/' << topCovered << '\n';
 }
 
 void verifyProjectionJitter(Renderer& renderer, Scene& scene, Camera& camera,
@@ -1381,6 +1441,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     }
     verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
     verifyProjectionJitter(renderer, scene, camera, beginFrame, endFrame, readPixel);
+    verifyHaltonJitter(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyDepthReconstruction(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyCameraReprojection(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifySceneHistoryCapture(renderer, scene, camera, beginFrame, endFrame, readPixel);

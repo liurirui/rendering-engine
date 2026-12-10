@@ -119,6 +119,8 @@ struct RenderFrameOptions {
     bool exportNormalRoughness = false;
     // 将单采样场景的颜色和深度记入该视口的稳定网格，需要非零世界键。
     bool captureSceneHistory = false;
+    // 开启后由视口连续帧选择零均值的八个抖动位置，取代手动 jitterPixels。
+    bool useHaltonJitter = false;
 };
 
 struct ResolvedPostProcess {

@@ -8,8 +8,20 @@
 #include "RenderGraph/RenderGraph.h"
 #include <Assets/AssetManager.h>
 #include <Base/Logger.h>
+#include <array>
 
 NAMESPACE_START
+
+// Halton(2,3) 前八项从索引 1 起。减去这个有限窗口的实际均值，完整循环没有固定方向的偏移。
+static const std::array<glm::vec2, 8> haltonJitterPixels = [] {
+    const std::array<float, 8> xNumerators{8, 4, 12, 2, 10, 6, 14, 1};
+    const std::array<float, 8> yNumerators{3, 6, 1, 4, 7, 2, 5, 8};
+    std::array<glm::vec2, 8> offsets;
+    for (size_t i = 0; i < offsets.size(); ++i) {
+        offsets[i] = {xNumerators[i] / 16.f - 57.f / 128.f, yNumerators[i] / 9.f - .5f};
+    }
+    return offsets;
+}();
 
 Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
     : renderContext_(renderContext), assetManager_(assetManager), renderTargetPool_(renderContext), frameGraph_(&renderTargetPool_) {
@@ -80,7 +92,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     const auto subpixel = [](float offset) {
         return std::isfinite(offset) ? std::clamp(offset, -.5f, .5f) : 0.f;
     };
-    frame.jitterPixels = {subpixel(options.jitterPixels.x), subpixel(options.jitterPixels.y)};
+    const std::size_t jitterIndex = frame.previousStableView ? history->nextJitterSample : 0;
+    if (options.useHaltonJitter) {
+        frame.jitterPixels = history ? haltonJitterPixels[jitterIndex] : glm::vec2(0.f);
+    } else {
+        frame.jitterPixels = {subpixel(options.jitterPixels.x), subpixel(options.jitterPixels.y)};
+    }
     CameraView rasterView = frame.view;
     if (frame.jitterPixels != glm::vec2(0.f)) {
         glm::mat4 shift(1.f);
@@ -146,6 +163,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         history->worldKey = input.historyKey;
         history->sceneInput = sceneInput;
         history->status = ViewHistoryStatus::Continuous;
+        history->nextJitterSample = options.useHaltonJitter ? (jitterIndex + 1) % haltonJitterPixels.size() : 0;
         lastMotionView_ = options.viewId;
     }
     return frame;
