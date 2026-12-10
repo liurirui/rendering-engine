@@ -212,7 +212,7 @@ Light* Scene::AddLight(LightType type, const glm::vec3& param, const glm::vec3& 
 	}
 	auto* light = newLight.get();
 	if (light) {
-		lights.push_back(std::move(newLight));
+		lights_->push_back(std::move(newLight));
 		if (!mainDirectionalLight && type == LightType::Direction) {
 			mainDirectionalLight = static_cast<DirectionLight*>(light);
 		}

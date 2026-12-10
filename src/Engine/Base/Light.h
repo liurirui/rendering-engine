@@ -1,6 +1,8 @@
 #pragma once
 #include "Constants.h"
 #include <glm/glm.hpp>
+#include <memory>
+#include <vector>
 
 NAMESPACE_START
 enum class LightType {
@@ -89,5 +91,6 @@ private:
     float range = 8.0f;          // finite point-light influence range
 };
 
+using LightCollection = std::vector<std::unique_ptr<Light>>;
 
 NAMESPACE_END

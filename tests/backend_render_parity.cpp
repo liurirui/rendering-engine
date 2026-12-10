@@ -49,7 +49,8 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     context.windowsWidth = context.windowsHeight = extent;
     AssetManager assets(context, ".");
-    Scene scene("GPU backend comparison");
+    std::optional<Scene> sceneOwner(std::in_place, "GPU backend comparison");
+    auto& scene = *sceneOwner;
     scene.createModel("tests/fixtures/packed.gltf", assets);
     require(!scene.getMeshNodes().empty(), "packed PBR fixture did not load");
     scene.AddLight(LightType::Direction, glm::vec3(0.0f, -.4f, -1.0f), glm::vec3(1.0f), 2.0f);
@@ -87,7 +88,7 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
     }
     // Extraction observes pending parent edits before a render. Value fields survive subsequent scene edits.
     transform.localPosition.x = 0.0f;
-    const auto extracted = extractRenderFrameInput(scene);
+    auto extracted = extractRenderFrameInput(scene);
     require(extracted.historyKey == scene.getInstanceId() && extracted.directionalLight == scene.GetMainDirectionalLight() &&
         extracted.pointLights.size() == 1 && extracted.pointLights.front() == scene.GetAllLights().back().get(),
         "scene extraction lost world identity or lights");
@@ -95,17 +96,26 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
         "scene extraction lost shared geometry");
     const auto originalWorld = extracted.instances.front().worldMatrix;
     transform.localPosition.x = 30.f;
-    const auto moved = extractRenderFrameInput(scene);
-    require(moved.instances.size() == extracted.instances.size() &&
-        std::abs(moved.instances.front().worldMatrix[3].x - originalWorld[3].x - 30.f) < 1e-5f &&
-        extracted.instances.front().worldMatrix == originalWorld, "scene extraction did not copy current world transforms");
+    {
+        const auto moved = extractRenderFrameInput(scene);
+        require(moved.instances.size() == extracted.instances.size() &&
+            std::abs(moved.instances.front().worldMatrix[3].x - originalWorld[3].x - 30.f) < 1e-5f &&
+            extracted.instances.front().worldMatrix == originalWorld, "scene extraction did not copy current world transforms");
+    }
     scene.getRootChildren().front()->setVisible(false);
     require(extractRenderFrameInput(scene).instances.empty(), "hidden parent submitted mesh instances");
+    const std::weak_ptr<const LightCollection> lights = scene.retainLights();
+    auto saved = extracted;
+    extracted = {};
+    sceneOwner.reset();
+    require(!lights.expired(), "scene destruction released lights still referenced by a copied input");
     beginFrame();
-    const auto direct = renderer.renderFrame(extracted, camera, options);
+    const auto direct = renderer.renderFrame(saved, camera, options);
     endFrame();
     require(direct.color && glm::length(readPixel(*direct.color, extent / 2, extent / 2) - samples.front().color) < .001f,
         "submitting the extracted input differed from rendering the visible scene");
+    saved = {};
+    require(lights.expired(), "light collection survived its final scene input");
     return samples;
 }
 

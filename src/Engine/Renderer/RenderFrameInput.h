@@ -2,6 +2,7 @@
 
 #include <Base/Bounds.h>
 #include <Base/Constants.h>
+#include <Base/Light.h>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -9,9 +10,7 @@
 
 NAMESPACE_START
 
-class DirectionLight;
 class MeshResource;
-class PointLight;
 struct MaterialAsset;
 struct MaterialInstance;
 
@@ -29,13 +28,15 @@ struct RenderInstance {
 struct RenderFrameInput {
     // Submit visible instances. GPU resources must belong to the renderer's context.
     std::vector<RenderInstance> instances;
-    // Lights are borrowed for the duration of renderFrame().
+    // Direct hosts keep these lights alive during renderFrame(); scene extraction retains their owner below.
     const DirectionLight* directionalLight = nullptr;
     std::vector<const PointLight*> pointLights;
     std::string environmentHdrPath;
     // Use a stable nonzero key across consecutive frames of the same world.
     // Zero starts fresh temporal history on every call.
     std::uint64_t historyKey = 0;
+    // Keeps extracted light objects alive without freezing their properties.
+    std::shared_ptr<const LightCollection> lightLifetime;
 };
 
 NAMESPACE_END

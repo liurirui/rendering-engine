@@ -42,7 +42,8 @@ public:
 	Light* AddLight(LightType type, const glm::vec3& param,
 		const glm::vec3& color, float intensity);
 
-	const std::vector<std::unique_ptr<Light>>& GetAllLights() const { return lights; }
+	const LightCollection& GetAllLights() const { return *lights_; }
+	std::shared_ptr<const LightCollection> retainLights() const { return lights_; }
 	const std::vector<std::unique_ptr<SceneNode>>& getRootChildren() const { return root_->getChildren(); }
 	std::vector<SceneNode*> getMeshNodes() const;
 	std::vector<SceneNode*> getVisibleMeshNodes() const;
@@ -53,7 +54,7 @@ private:
 	std::unique_ptr<SceneNode> root_;
 	const std::uint64_t instanceId_;
 	bool owns(const SceneNode* node) const;
-	std::vector<std::unique_ptr<Light>> lights;
+	std::shared_ptr<LightCollection> lights_ = std::make_shared<LightCollection>();
 	DirectionLight* mainDirectionalLight = nullptr;
 	// 保持已实例化模型的共享资产生命周期。
 	std::vector<std::shared_ptr<ModelAsset>> modelAssets;
