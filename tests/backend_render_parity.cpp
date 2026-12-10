@@ -21,6 +21,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -1588,6 +1590,136 @@ void verifyTemporalReactivity(RenderContext& context, AssetManager& assets, Rend
     renderer.releaseViewHistory(options.viewId);
 }
 
+void writeSequenceFrame(const std::filesystem::path& directory, int tick, const Texture2D& history, const ReadPixel& readPixel) {
+    if (directory.empty()) return;
+    std::ofstream image(directory / (std::to_string(tick) + ".pgm"), std::ios::binary);
+    image << "P5\n" << history.width() << ' ' << history.height() << "\n255\n";
+    for (int y = static_cast<int>(history.height()) - 1; y >= 0; --y) {
+        for (unsigned x = 0; x < history.width(); ++x) {
+            const float gray = std::max(0.f, readPixel(history, x, y).r);
+            image.put(static_cast<char>(std::lround(255.f * std::pow(gray / (1.f + gray), 1.f/2.2f))));
+        }
+    }
+    image.close();
+    require(static_cast<bool>(image), "could not write temporal sequence frame");
+}
+
+void verifyTemporalQuality(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel, const std::filesystem::path& captureDirectory) {
+    if (!captureDirectory.empty()) {
+        std::filesystem::create_directories(captureDirectory);
+        require(std::filesystem::is_empty(captureDirectory), "temporal capture directory must be empty");
+    }
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    Camera camera(glm::vec3(0,0,3));
+    Scene scene("Temporal quality");
+    ViewerTemporalDemo demo;
+    require(demo.initialize(scene, assets), "could not initialize temporal quality fixture");
+    RenderFrameOptions options;
+    options.nativeTaa = true;
+    options.viewId = {47, 1};
+    const float focalPixels = 30.5f / std::tan(glm::radians(22.5f));
+    // 独立在静态线条的平面上对每个像素积分。投影、线宽与自发光亮度均按夹具定义计算。
+    const auto reference = [&](int pixelX) {
+        int wireSamples = 0;
+        constexpr int side = 32;
+        for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
+            const float worldX = (pixelX + (x + .5f) / side - 48.5f) * 3.f / focalPixels;
+            const float worldY = (45 + (y + .5f) / side - 30.5f) * 3.f / focalPixels;
+            const float offset = std::fmod(worldX + 1.8f - .11f * (worldY - .12f) / .8f, .12f);
+            if (offset < .018f) ++wireSamples;
+        }
+        return glm::mix(.125f, 2.f, static_cast<float>(wireSamples) / (side * side));
+    };
+    constexpr int probeCount = 8, measuredFrames = 16;
+    std::array<float, probeCount> referenceColor{};
+    for (int p = 0; p < probeCount; ++p) referenceColor[p] = reference(48 + p);
+    std::array<double, 2> squaredError{}, lumaSum{}, lumaSquared{};
+    bool occluderSeen = false, exposed = false;
+    int ghostFrames = 0, exposedFrames = 0;
+    for (int tick = 0; tick < 8 + measuredFrames; ++tick) {
+        demo.setTick(scene, tick);
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.nativeTaaApplied && frame.currentSceneHistory && frame.temporalResolvedHistory, "missing temporal quality frame");
+        const auto current = readPixel(*frame.currentSceneHistory, 20, 20);
+        const float resolvedRed = readPixel(*frame.temporalResolvedHistory, 20, 20).r;
+        require(std::isfinite(current.r) && std::isfinite(resolvedRed), "non-finite disocclusion luminance");
+        const bool panelDepth = std::abs(current.a - 2.6f) < .003f;
+        const bool boardDepth = std::abs(current.a - 3.f) < .004f;
+        require(panelDepth || boardDepth, "disocclusion probe missed both scene surfaces");
+        // 深度取最近光栅纹素。由探针像素中心减本帧抖动，反投到亮板平面，独立判断该 tick 的遮挡。
+        const float panelX = (20.5f - 48.5f - frame.jitterPixels.x) * 2.6f / focalPixels - demo.movingX(tick);
+        require(panelDepth == (panelX >= -.36f && panelX < -.13f), "disocclusion depth disagrees with panel trajectory");
+        if (tick == 0) require(panelDepth && current.r > 2.f, "disocclusion probe did not start on the bright panel");
+        writeSequenceFrame(captureDirectory, tick, *frame.temporalResolvedHistory, readPixel);
+        if (panelDepth) {
+            require(!exposed, "quality probe crossed back under the occluder");
+            occluderSeen = true;
+        } else if (occluderSeen) {
+            exposed = true;
+            ++exposedFrames;
+            // 用同帧的稳定网格重建作对照，仅计入来自历史的额外亮度。
+            if (resolvedRed - current.r > .05f) ++ghostFrames;
+        }
+        if (tick < 8) continue;
+        const Texture2D* images[] = {frame.currentSceneHistory, frame.temporalResolvedHistory};
+        // 以栅栏边沿内侧同一物点为基准，在稳定输出网格做横向双线性取样。夹具为灰度，R 即线性亮度。
+        const float movingIndex = 48.f + (demo.movingX(tick) - .135f) * focalPixels / 2.6f;
+        const int x = static_cast<int>(std::floor(movingIndex));
+        for (int mode = 0; mode < 2; ++mode) {
+            for (int p = 0; p < probeCount; ++p) {
+                const double error = readPixel(*images[mode], 48 + p, 45).r - referenceColor[p];
+                squaredError[mode] += error * error;
+            }
+            const double luminance = glm::mix(readPixel(*images[mode], x, 20).r, readPixel(*images[mode], x + 1, 20).r, movingIndex - x);
+            lumaSum[mode] += luminance;
+            lumaSquared[mode] += luminance * luminance;
+        }
+    }
+    std::array<double, 2> variance{};
+    for (int mode = 0; mode < 2; ++mode) {
+        const double mean = lumaSum[mode] / measuredFrames;
+        variance[mode] = lumaSquared[mode] / measuredFrames - mean * mean;
+        std::cout << "Temporal sequence " << (mode ? "TAA" : "current") << " frames=" << measuredFrames
+            << " staticRMSE=" << std::sqrt(squaredError[mode] / (probeCount * measuredFrames))
+            << " compensatedLumaVariance=" << variance[mode] << '\n';
+    }
+    std::cout << "Temporal disocclusion exposedFrames=" << exposedFrames << " ghostFrames=" << ghostFrames << '\n';
+    require(squaredError[1] < squaredError[0], "TAA did not improve static wire convergence");
+    require(variance[0] > 0 && variance[1] >= 0 && variance[1] <= variance[0],
+        "compensated moving-edge variance increased");
+    require(exposed && exposedFrames >= 4 && ghostFrames == 0, "temporal disocclusion regression");
+    camera.setPosition({.35f, 0, 3});
+    options.resetMotionHistory = true;
+    demo.setTick(scene, 24);
+    beginFrame();
+    const auto cut = renderer.renderFrame(scene, camera, options);
+    endFrame();
+    require(cut.nativeTaaApplied && cut.currentSceneHistory && cut.temporalResolvedHistory &&
+        cut.viewHistoryStatus == ViewHistoryStatus::ExplicitReset && !cut.previousSampling, "sequence cut retained previous metadata");
+    for (const auto pixel : {glm::ivec2{20,20}, {48,45}, {52,45}, {35,18}, {60,30}}) {
+        require(readPixel(*cut.temporalResolvedHistory, pixel.x, pixel.y) == readPixel(*cut.currentSceneHistory, pixel.x, pixel.y),
+            "sequence cut retained previous color");
+    }
+    writeSequenceFrame(captureDirectory, 24, *cut.temporalResolvedHistory, readPixel);
+    // 提交后立刻释放，不在中间做同步读回。下一帧的 fence 回收旧目标，同一视口从首帧开始。
+    options.resetMotionHistory = false;
+    beginFrame();
+    const auto inFlight = renderer.renderFrame(scene, camera, options);
+    endFrame();
+    require(inFlight.nativeTaaApplied && inFlight.previousSampling, "missing temporal frame before release");
+    renderer.releaseViewHistory(options.viewId);
+    beginFrame();
+    const auto restarted = renderer.renderFrame(scene, camera, options);
+    endFrame();
+    require(restarted.nativeTaaApplied && restarted.viewHistoryStatus == ViewHistoryStatus::FirstFrame && !restarted.previousSampling,
+        "released temporal slot did not restart");
+}
+
 void verifyTemporalPlayback(AssetManager& assets, Renderer& renderer, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     Scene scene("Temporal playback");
@@ -2330,11 +2462,19 @@ struct BenchmarkSuite {
     const char* name;
     std::vector<BenchmarkCase> cases;
     bool reportBloomStorage = false;
+    bool temporalPlayback = false;
 };
 
 std::optional<BenchmarkSuite> selectBenchmark(const std::string& option) {
     RenderFrameOptions options;
     options.display.enabled = true;
+    if (option == "--measure-taa") {
+        options.bloom.enabled = false;
+        BenchmarkSuite suite{"TAA", {{"off", options}}, false, true};
+        options.nativeTaa = true;
+        suite.cases.push_back({"native", options});
+        return suite;
+    }
     if (option == "--measure-aa" || option == "--measure-aa-stable") {
         std::vector<BenchmarkCase> cases{{"1x", options}};
         options.display.antiAliasing = DisplayAntiAliasing::FXAA;
@@ -2380,7 +2520,15 @@ void measureFrames(const char* backend, const BenchmarkSuite& suite, SampleWindo
     context.windowsWidth = width;
     context.windowsHeight = height;
     AssetManager assets(context, ".");
-    const auto input = display_tests::createEdgeScene(assets);
+    RenderFrameInput input;
+    std::optional<Scene> scene;
+    ViewerTemporalDemo demo;
+    if (suite.temporalPlayback) {
+        scene.emplace("TAA timing");
+        require(demo.initialize(*scene, assets), "missing temporal benchmark fixture");
+    } else {
+        input = display_tests::createEdgeScene(assets);
+    }
     Camera camera(glm::vec3(0, 0, 3));
     for (const auto& mode : suite.cases) {
         Renderer renderer(context, assets);
@@ -2389,13 +2537,17 @@ void measureFrames(const char* backend, const BenchmarkSuite& suite, SampleWindo
         std::uint32_t effectiveSamples = 0;
         bool effectiveFxaa = false;
         for (int i = 0; i < window.warmupFrames + window.measuredFrames; ++i) {
+            if (scene) demo.setTick(*scene, i);
             beginFrame();
             const bool measuring = i >= window.warmupFrames;
             const bool timing = measuring && beginTiming();
-            frame = renderer.renderFrame(input, camera, mode.options);
+            frame = scene ? renderer.renderFrame(*scene, camera, mode.options) : renderer.renderFrame(input, camera, mode.options);
             if (timing) endTiming();
             endFrame();
             require(frame.color && frame.displayColor, "benchmark frame is missing");
+            if (scene) require(frame.nativeTaaApplied == mode.options.nativeTaa &&
+                (!mode.options.nativeTaa || (frame.temporalFeedback && (!i || frame.colorClippedSceneHistory))),
+                "temporal benchmark fell back or lost recursive history");
             if (mode.expectedHdr) {
                 // 每个用例都使用新资源池和固定的渲染阶段，因此首次分配的资源名称稳定。
                 require(frame.color->desc().debugName == mode.expectedHdr && validAttachmentSamples(frame.sceneSamples) &&
@@ -2788,6 +2940,10 @@ int main(int argc, char** argv) {
         verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyRectangularBloom(gl, noop, noop, readGL);
         verifyRectangularBloom(vulkan, beginVulkan, endVulkan, readVulkan);
+        const bool capture = argc == 3 && std::string(argv[1]) == "--capture-taa";
+        const auto directory = capture ? std::filesystem::path(argv[2]) : std::filesystem::path{};
+        verifyTemporalQuality(gl, noop, noop, readGL, capture ? directory / "gl" : directory);
+        verifyTemporalQuality(vulkan, beginVulkan, endVulkan, readVulkan, capture ? directory / "vk" : directory);
         verifyColorResolve(gl, noop, noop, readGL);
         const std::string benchmarkOption = argc == 2 ? argv[1] : "";
         if (const auto suite = selectBenchmark(benchmarkOption)) {
