@@ -12,12 +12,12 @@ NAMESPACE_START
 class RenderTarget;
 class AssetManager;
 class ShaderLibrary;
+struct ScenePassOutput;
 class PostProcessRenderer {
 public:
     PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~PostProcessRenderer();
-    FrameColorCandidates render(RenderGraph& graph, FrameBufferInfo& sceneFBO,
-        RenderGraphResourceHandle sceneOutput, const RenderFrameOptions& options);
+    FrameColorCandidates render(RenderGraph& graph, const ScenePassOutput& scene, const RenderFrameOptions& options);
     void releaseMotionTargets();
     void invalidateMotionHistory() { motionHistoryValid_ = false; }
 
@@ -27,8 +27,8 @@ private:
         Shader* shader = nullptr;
     };
     EffectPass effectPass(PostProcessEffect effect);
-    RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, FrameBufferInfo& sceneFBO,
-        RenderGraphResourceHandle sceneOutput, const SamplerInfo& sampler, const ResolvedPostProcess& settings);
+    RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, const ScenePassOutput& scene, int width, int height,
+        const SamplerInfo& sampler, const ResolvedPostProcess& settings);
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
     bool allocateMotionTargets(int width, int height);
     RenderGraphPassResult drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,

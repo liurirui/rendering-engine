@@ -411,7 +411,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty())) {
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
     }
-    if (!multisampled) return {sceneTarget, {}};
+    if (!multisampled) return {sceneTarget, {}, bloomMask};
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
     const auto resolvedBloom = rg.importTexture("scene.bloomMask", *sceneTarget_->colorTexture(1));
@@ -422,7 +422,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             return context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())
                 ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
-    return {resolvedHdr, sceneTarget};
+    return {resolvedHdr, sceneTarget, resolvedBloom};
 }
 
 void MeshRenderer::handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output) {
@@ -505,8 +505,8 @@ bool MeshRenderer::hasValidTarget() const {
         sceneTarget_->width() == renderContext_.windowsWidth && sceneTarget_->height() == renderContext_.windowsHeight;
 }
 
-FrameBufferInfo& MeshRenderer::getTargetFrameBuffer() {
-    return sceneTarget_->framebuffer();
+glm::ivec2 MeshRenderer::targetExtent() const {
+    return {sceneTarget_->width(), sceneTarget_->height()};
 }
 
 MeshRenderer::~MeshRenderer() = default;

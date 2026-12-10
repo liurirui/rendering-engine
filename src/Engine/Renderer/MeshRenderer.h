@@ -21,6 +21,7 @@ class RenderTarget;
 struct ScenePassOutput {
     RenderGraphResourceHandle hdr;
     RenderGraphResourceHandle multisampledHdr;
+    RenderGraphResourceHandle emissiveMask; // Single-sampled, like hdr, including after resolve.
 };
 
 class MeshRenderer {
@@ -32,7 +33,7 @@ public:
     void handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output);
     bool resize(int width, int height);
     bool hasValidTarget() const;
-    FrameBufferInfo& getTargetFrameBuffer();
+    glm::ivec2 targetExtent() const;
     std::uint32_t sceneSamples() const;
     SceneSampleFallback sceneSampleFallback() const { return sampleFallback_; }
     std::size_t sceneAttachmentBytes() const;

@@ -33,10 +33,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         return {};
     }
 
-    auto& sceneTarget = meshRenderer_->getTargetFrameBuffer();
-    const auto* sceneColor = sceneTarget.colorAttachments.front().texture;
+    const auto extent = meshRenderer_->targetExtent();
     RenderedFrame frame;
-    frame.view = camera.getView(static_cast<float>(sceneColor->width()) / sceneColor->height());
+    frame.view = camera.getView(static_cast<float>(extent.x) / extent.y);
     if (input.historyKey == 0 || previousHistoryKey_ != input.historyKey || previousSceneInput_ != sceneInput ||
         previousCameraId_ != frame.view.cameraId || !(previousViewId_ == options.viewId) || options.resetMotionHistory) {
         postProcessRenderer_->invalidateMotionHistory();
@@ -53,14 +52,14 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     CameraView rasterView = frame.view;
     if (frame.jitterPixels != glm::vec2(0.f)) {
         glm::mat4 shift(1.f);
-        shift[3].x = 2.f * frame.jitterPixels.x / sceneColor->width();
-        shift[3].y = 2.f * frame.jitterPixels.y / sceneColor->height();
+        shift[3].x = 2.f * frame.jitterPixels.x / extent.x;
+        shift[3].y = 2.f * frame.jitterPixels.y / extent.y;
         rasterView.projection = shift * frame.view.projection;
     }
     const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options);
-    const auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneTarget, sceneOutput.hdr, options);
+    const auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options);
     const auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
-        sceneColor->width(), sceneColor->height(), options.display);
+        extent.x, extent.y, options.display);
 
     const bool graphValid = frameGraph_.execute(&renderContext_);
     lastRenderGraphStats_ = frameGraph_.stats();

@@ -1,5 +1,6 @@
 #include "PostProcessRenderer.h"
 #include "FullscreenQuad.h"
+#include "MeshRenderer.h"
 #include <Assets/AssetManager.h>
 #include <Base/Logger.h>
 #include "RenderGraph/RenderGraph.h"
@@ -94,16 +95,13 @@ bool PostProcessRenderer::allocateMotionTargets(int width, int height) {
     return false;
 }
 
-RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, FrameBufferInfo& sceneFBO,
-    RenderGraphResourceHandle sceneOutput, const SamplerInfo& bloomSampler, const ResolvedPostProcess& settings) {
+RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, const ScenePassOutput& scene,
+    int width, int height, const SamplerInfo& bloomSampler, const ResolvedPostProcess& settings) {
     const auto highlights = settings.sceneHighlights;
-    if (!highlights && (sceneFBO.colorAttachments.size() < 2 || !sceneFBO.colorAttachments[1].texture)) {
+    if (!highlights && !rg.getTexture(scene.emissiveMask)) {
         Logger::Error("Bloom pass skipped: scene bloom mask attachment is missing.");
         return {};
     }
-    const auto* sceneColor = sceneFBO.colorAttachments.front().texture;
-    const int width = sceneColor->width();
-    const int height = sceneColor->height();
     constexpr int maxLevels = 5;
     int levels = 1;
     // The first downsample always exists. Stop when both axes have reached one texel.
@@ -130,7 +128,7 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
                 CreateTransientColorDesc("post/bloom-up-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
         }
     }
-    const auto firstInput = highlights ? sceneOutput : rg.importTexture("scene.bloomMask", *sceneFBO.colorAttachments[1].texture);
+    const auto firstInput = highlights ? scene.hdr : scene.emissiveMask;
     struct Input {
         RenderGraphResourceHandle texture;
         const char* sampler;
@@ -176,16 +174,16 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
         reconstructed = upSampleHandles[i];
     }
     scheduleBloom("bloom.composite", *bloom, bloomTargetHandle,
-        {{sceneOutput, "scene"}, {reconstructed, "bloomBlur"}}, false, settings.bloomIntensity);
+        {{scene.hdr, "scene"}, {reconstructed, "bloomBlur"}}, false, settings.bloomIntensity);
     return bloomTargetHandle;
 }
 
-FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, FrameBufferInfo& sceneFBO,
-    RenderGraphResourceHandle sceneOutput, const RenderFrameOptions& options) {
-    FrameColorCandidates outputs{sceneOutput};
+FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePassOutput& scene,
+    const RenderFrameOptions& options) {
+    FrameColorCandidates outputs{scene.hdr};
     const bool hadMotionHistory = motionHistoryValid_;
     motionHistoryValid_ = false;
-    const auto* sceneColor = rg.getTexture(sceneOutput);
+    const auto* sceneColor = rg.getTexture(scene.hdr);
     if (!sceneColor || !quad_) return outputs;
 
     const int width = sceneColor->width();
@@ -195,7 +193,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, FrameBufferInf
     const auto settings = resolvePostProcess(options);
     RenderGraphResourceHandle bloomOutput;
     if (settings.bloomIntensity > 0.0f) {
-        bloomOutput = addBloomPasses(rg, sceneFBO, sceneOutput, sampler, settings);
+        bloomOutput = addBloomPasses(rg, scene, width, height, sampler, settings);
         if (bloomOutput.isValid()) outputs.push_back(bloomOutput);
     }
 
@@ -203,7 +201,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, FrameBufferInf
     if (!pass.shader) return outputs;
 
     const auto inputs = outputs;
-    std::vector<RenderGraphResourceAccess> resources{{sceneOutput, TextureAccess::ShaderSample}};
+    std::vector<RenderGraphResourceAccess> resources{{scene.hdr, TextureAccess::ShaderSample}};
     if (bloomOutput.isValid()) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(bloomOutput));
     if (settings.lensEffect == PostProcessEffect::MotionBlur) {
         const bool hasMatchingTargets = motionTargetA_ &&
