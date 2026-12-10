@@ -20,6 +20,7 @@ enum class PostProcessEffect {
 };
 
 enum class DisplayAntiAliasing { None, FXAA };
+enum class TemporalDebugView { Off, Jitter, Velocity, Reprojection, Rejection, ClipDifference, Weight };
 
 enum class SceneSampleFallback { None, InvalidRequest, UnsupportedAttachments, TargetCreationFailed, PreviousResolveFailed, NativeTaa };
 
@@ -132,6 +133,7 @@ struct RenderFrameOptions {
     bool exportForegroundMotion = false;
     // 原生分辨率 TAA 在单采样场景上运行，使用视口自己的八帧抖动和递归历史。
     bool nativeTaa = false;
+    TemporalDebugView temporalDebug = TemporalDebugView::Off;
     bool needsTemporalResolve() const { return exportTemporalResolve || nativeTaa; }
     bool needsForegroundMotion() const { return exportForegroundMotion || nativeTaa; }
     bool needsHaltonJitter() const { return useHaltonJitter || nativeTaa; }

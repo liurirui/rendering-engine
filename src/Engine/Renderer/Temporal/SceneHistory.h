@@ -24,12 +24,15 @@ struct ReprojectionExports {
     RenderGraphExportHandle depthValidated;
     RenderGraphExportHandle colorClipped;
     RenderGraphResourceHandle clippedInput;
+    RenderGraphResourceHandle rawInput;
+    RenderGraphResourceHandle validatedInput;
 };
 
 struct TemporalResolveExports {
     RenderGraphExportHandle colorDepth;
     RenderGraphExportHandle feedback;
     RenderGraphResourceHandle resolvedInput;
+    RenderGraphResourceHandle feedbackInput;
 };
 
 class SceneHistoryCapture {

@@ -97,6 +97,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         frame.viewHistoryStatus = ViewHistoryStatus::UntrackedWorld;
     }
     if (!hasTarget) return {};
+    const bool hadFeedback = previousFeedback != nullptr;
     if (!continuesMotionView || !frame.previousStableView) postProcessRenderer_->invalidateMotionHistory();
 
     const auto subpixel = [](float offset) {
@@ -175,6 +176,13 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, reconstructedScene, frame.jitterPixels);
     auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         extent.x, extent.y, options.display);
+    if (options.nativeTaa && options.display.enabled && options.temporalDebug != TemporalDebugView::Off) {
+        const TemporalDebugInputs debug{sceneOutput.hdr, capture, feedbackMotion, reprojection.rawInput,
+            reprojection.validatedInput, reprojection.clippedInput, resolved.feedbackInput};
+        const auto diagnostic = displayRenderer_->addTemporalDebug(frameGraph_, options.temporalDebug, debug,
+            extent, frame.jitterPixels, options.display.effectiveExposure(), hadFeedback);
+        if (diagnostic.isValid()) displayOutputs.push_back(diagnostic);
+    }
     const auto hdrExport = frameGraph_.exportTexture("frame HDR", std::move(hdrOutputs));
     const auto displayExport = frameGraph_.exportTexture("frame display", std::move(displayOutputs));
     RenderGraphExportHandle depthExport;

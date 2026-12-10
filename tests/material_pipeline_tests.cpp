@@ -52,10 +52,30 @@ public:
     bool insideVelocityPass = false;
     unsigned int velocityPassEnds = 0;
     std::string unavailableProgram;
+    enum class DebugFailure { None, Draw, End };
+    DebugFailure debugFailure = DebugFailure::None;
+    const Shader* debugShader = nullptr;
+    bool insideDebugPass = false;
+    unsigned debugEnds = 0;
 
     std::unique_ptr<Shader> createShader(const std::string& name) override {
         if (!unavailableProgram.empty() && name == unavailableProgram) return nullptr;
-        return OpenGLRenderContext::createShader(name);
+        auto shader = OpenGLRenderContext::createShader(name);
+        if (name == std::string(ShaderLibrary::TemporalDebugShaderName()) + "#forward") debugShader = shader.get();
+        return shader;
+    }
+
+    void bindPipeline(GraphicsPipeline& pipeline) override {
+        insideDebugPass = debugShader && pipeline.shader == debugShader;
+        OpenGLRenderContext::bindPipeline(pipeline);
+    }
+
+    void draw(const Geometry& geometry, std::uint32_t first, std::uint32_t count, PrimitiveTopology topology) override {
+        if (insideDebugPass && debugFailure == DebugFailure::Draw) {
+            debugFailure = DebugFailure::None;
+            throw std::runtime_error("injected temporal debug draw failure");
+        }
+        OpenGLRenderContext::draw(geometry, first, count, topology);
     }
 
     bool supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const override {
@@ -110,10 +130,17 @@ public:
     }
 
     void endRendering() override {
+        const bool failDebugEnd = insideDebugPass && debugFailure == DebugFailure::End;
+        if (insideDebugPass) ++debugEnds;
+        insideDebugPass = false;
         const bool failTransition = insideVelocityPass && velocityFailure == VelocityFailure::EndTransition;
         if (insideVelocityPass) ++velocityPassEnds;
         insideVelocityPass = false;
         OpenGLRenderContext::endRendering();
+        if (failDebugEnd) {
+            debugFailure = DebugFailure::None;
+            throw std::runtime_error("injected temporal debug end failure");
+        }
         if (failTransition) {
             velocityFailure = VelocityFailure::None;
             throw std::runtime_error("injected velocity attachment end transition failure");
@@ -611,6 +638,39 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
         require(fallbackBloom == readColor(context, rawRenderer.renderFrame(input, camera, raw).color),
             "TAA fallback shifted the emissive mask relative to the raw HDR base");
         require(nativeRenderer.renderFrame(input, camera, native).nativeTaaApplied, "TAA scene color did not recover");
+    }
+    {
+        Renderer debugRenderer(context, assets);
+        RenderFrameOptions debug;
+        debug.nativeTaa = debug.display.enabled = true;
+        debug.temporalDebug = TemporalDebugView::Weight;
+        debug.clearColor = {.5f, .25f, 0.f, 1.f};
+        const auto before = context.failedTextureCount;
+        context.failTexture = "display/temporal-debug:color0";
+        const auto fallback = debugRenderer.renderFrame(input, camera, debug);
+        require(context.failedTextureCount == before + 1 && fallback.nativeTaaApplied && fallback.temporalFeedback &&
+            std::abs(readColor(context, fallback.displayColor).front().r - (1.f - std::exp(-.5f * debug.display.exposure))) < .002f,
+            "missing temporal debug target damaged the normal display");
+        context.failTexture.clear();
+        const auto recovered = debugRenderer.renderFrame(input, camera, debug);
+        require(readColor(context, recovered.displayColor).front().r == 0.f, "temporal weight view did not recover");
+        float expectedSamples = 2.f;
+        for (const auto fault : {FaultInjectingContext::DebugFailure::Draw, FaultInjectingContext::DebugFailure::End}) {
+            const auto ends = context.debugEnds;
+            context.debugFailure = fault;
+            const auto failed = debugRenderer.renderFrame(input, camera, debug);
+            ++expectedSamples;
+            require(context.debugEnds == ends + 1 && context.debugFailure == FaultInjectingContext::DebugFailure::None &&
+                failed.color && failed.nativeTaaApplied && failed.temporalFeedback &&
+                readColor(context, failed.temporalFeedback)[24 * failed.color->width() + 14].g == expectedSamples &&
+                std::abs(readColor(context, failed.displayColor).front().r - (1.f - std::exp(-.5f * debug.display.exposure))) < .002f,
+                "temporal debug exception interrupted the frame, its history or its render scope");
+            const auto resumed = debugRenderer.renderFrame(input, camera, debug);
+            ++expectedSamples;
+            require(readColor(context, resumed.displayColor).front().r == 0.f &&
+                readColor(context, resumed.temporalFeedback)[24 * resumed.color->width() + 14].g == expectedSamples,
+                "temporal debug display or feedback did not continue after exception");
+        }
     }
     options.captureSceneHistory = false;
     using Failure = FaultInjectingContext::VelocityFailure;

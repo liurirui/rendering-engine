@@ -73,6 +73,7 @@ public:
     static const char* HistoryColorClipShaderName();
     static const char* TemporalResolveShaderName();
     static const char* TemporalSceneColorShaderName();
+    static const char* TemporalDebugShaderName();
     static const char* ForegroundMotionShaderName();
     static const char* PostProcessShaderName();
     static const char* IBLShaderName();

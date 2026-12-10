@@ -21,7 +21,8 @@
 #include <imgui.h>
 
 #include <iostream>
-#include<algorithm>
+#include <algorithm>
+#include <iterator>
 #include <cmath>
 #include <memory>
 
@@ -160,6 +161,16 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--fxaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::FXAA;
         else if (argument == "--jitter-sequence") frameOptions.useHaltonJitter = true;
         else if (argument == "--taa") frameOptions.nativeTaa = true;
+        else if (argument.compare(0, 12, "--taa-debug=") == 0) {
+            const std::string view = argument.substr(12);
+            const char* names[] = {"final", "jitter", "velocity", "reprojection", "rejection", "clip", "weight"};
+            const auto match = std::find(std::begin(names), std::end(names), view);
+            if (match == std::end(names)) Logger::Warn("Unknown TAA debug view: " + view);
+            else {
+                frameOptions.nativeTaa = true;
+                frameOptions.temporalDebug = static_cast<TemporalDebugView>(match - std::begin(names));
+            }
+        }
         else if (argument == "--bloom") frameOptions.bloom.enabled = true;
         else if (argument.compare(0, 7, "--msaa=") == 0) {
             const auto value = argument.substr(7);

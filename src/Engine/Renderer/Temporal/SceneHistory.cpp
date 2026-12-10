@@ -142,11 +142,13 @@ ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, Sha
         });
     const auto raw = output.colors.front();
     ReprojectionExports exports{graph.exportTexture("reprojected scene history", {raw})};
+    exports.rawInput = raw;
     if (!hasPreviousDepth) return exports;
     const auto validated = addFilter(graph, shaders, Filter::DepthTest, raw, useForegroundMotion ? velocity : validity,
         extent, jitterPixels, useForegroundMotion);
     if (!validated.isValid()) return exports;
     exports.depthValidated = graph.exportTexture("depth validated scene history", {validated});
+    exports.validatedInput = validated;
     if (clipColors) {
         const auto clipped = addFilter(graph, shaders, Filter::ColorClip, validated, current, extent, jitterPixels);
         if (clipped.isValid()) {
@@ -217,7 +219,7 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
             }
         });
     });
-    return {graph.exportTexture("resolved temporal history", {color}), graph.exportTexture("temporal feedback state", {state}), color};
+    return {graph.exportTexture("resolved temporal history", {color}), graph.exportTexture("temporal feedback state", {state}), color, state};
 }
 
 RenderGraphResourceHandle SceneHistoryCapture::addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,

@@ -45,6 +45,8 @@ cmake --build build/vulkan --config Release
 
 在任一 Viewer 加 `--taa --msaa=4`，或在 OpenGL 工作台先选 4× 再勾选 **Native TAA (1x scene)**。开启后场景实际为 1×，原生分辨率 TAA 自动使用八帧抖动，在 HDR 域累积颜色；Bloom、镜头效果和色调映射使用重建结果。取消勾选后恢复所请求的场景采样。Vulkan 标题显示实际采样及 TAA 状态；单项资源不可用时仍可呈现本帧场景。
 
+勾选 Native TAA 后用 **Temporal view** 切换诊断，两个后端也可用 `--taa-debug=jitter|velocity|reprojection|rejection|clip|weight` 选择其中一项（例如 `--taa-debug=weight`）。`final` 返回常规显示。抖动输入和重投影图使用当前曝光；速度图中静止有效表面为中灰，每帧向右、向上各移动 8 像素时红、绿分别达到 1。裁剪差值逐通道显示 `|差|/(1+|差|)`，权重直接显示为灰度。拒绝图中，蓝色表示没有上一帧反馈，黑色表示背景，黄色表示运动无效，橙色表示中心与最近前景分层，红色表示回查越界，青色表示前深度缺失或不符，绿色表示通过前深度验证，紫色表示所需阶段不可读。
+
 OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当前帧没有 HDR 输出时隐藏该行。Vulkan 窗口标题仅在取得 HDR 输出时更新，遇到空帧会保留原有标题。发生降级时，两端都会显示原因，例如附件不支持请求的档位、创建多采样目标失败，或此前的 resolve 失败。AA 基准在 `sceneSampleFallback` 字段记录相同原因。
 
 用 `--bloom` 开启自发光光晕。两个 Viewer 的默认场景都包含橙色自发光样例，各点光源也配有同色的自发光灯体。OpenGL Viewer 可在编辑面板单独切换 Bloom、调节强度，并与其他后处理效果组合。场景树中移动灯体时，对应点光源也会移动。

@@ -1497,9 +1497,12 @@ void verifyNativeEdgeMotion(RenderContext& context, AssetManager& assets, Render
         std::abs(readPixel(*before.temporalResolvedHistory, 62, 42).r - 1.f) < .001f, "prior motion candidates are not distinguishable");
     place(*donor, 2.51f, 0, 21, 35, 50);
     place(*front, 2.99f, 56, 62, 37, 47);
+    options.display.enabled = true;
+    options.temporalDebug = TemporalDebugView::Velocity;
     const auto moved = draw();
     const auto at = [&](const Texture2D* t) { require(t, "missing native motion stage"); return readPixel(*t, 62, 42); };
     const auto motion = at(moved.foregroundMotion);
+    require(glm::length(glm::vec3(at(moved.displayColor)) - glm::vec3(1,.5,.5)) < .002f, "velocity view did not show the selected eight-pixel motion");
     const auto state = feedback(moved, 62);
     const auto centerMotion = sampleFrameTexture(context, assets, *moved.sceneVelocity, {62,42}, beginFrame, endFrame, readPixel);
     require(glm::length(glm::vec2(centerMotion.foreground)) < .0001f && std::abs(motion.r * 97.f - 8.f) < .02f &&
@@ -1513,10 +1516,44 @@ void verifyNativeEdgeMotion(RenderContext& context, AssetManager& assets, Render
     require(state.g == 8.f && std::abs(state.r - weight) < .001f &&
         std::abs(at(moved.color).r - glm::mix(current, clipped, weight)) < .003f, "native feedback used the center sample count or speed");
     place(*front, 2.5f, 56, 62, 37, 47);
+    options.temporalDebug = TemporalDebugView::Rejection;
     const auto separated = draw();
     require(feedback(separated, 62) == glm::vec2(0,1) && at(separated.depthValidatedSceneHistory) == glm::vec4(0),
         "separate foreground layer leaked into the rear surface");
+    require(glm::vec3(at(separated.displayColor)) == glm::vec3(1,.5,0), "debug view did not identify the separated foreground layer");
     std::cout << "Native moving edge prior=" << past.r << " age/weight=" << state.g << '/' << state.r << '\n';
+}
+
+void verifyTemporalDebugViews(AssetManager& assets, Renderer& renderer, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("Temporal debug views");
+    require(addViewerBloomSample(scene, assets), "missing diagnostics geometry");
+    RenderFrameOptions options;
+    options.nativeTaa = options.display.enabled = true;
+    options.display.exposure = 1.f;
+    const auto draw = [&](TemporalDebugView view, float gray) {
+        options.temporalDebug = view;
+        scene.getRootChildren().front()->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(gray);
+        beginFrame();
+        const auto f = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(f.nativeTaaApplied && f.displayColor, "debug view lost temporal HDR or display");
+        return f;
+    };
+    const auto color = [&](const RenderedFrame& f) { return glm::vec3(readPixel(*f.displayColor, 61, 42)); };
+    require(color(draw(TemporalDebugView::Rejection, 2)) == glm::vec3(0,0,1), "first-frame rejection legend is wrong");
+    const auto prior = draw(TemporalDebugView::Reprojection, 8);
+    require(glm::length(color(prior) - glm::vec3(1.f - std::exp(-2.f))) < .002f &&
+        std::abs(readPixel(*prior.color, 61, 42).r - 8.f) < .001f, "reprojected view changed scene output or showed current color");
+    const auto difference = draw(TemporalDebugView::ClipDifference, 1);
+    require(glm::length(color(difference) - glm::vec3(7.f / 8.f)) < .002f, "clip difference did not compare validated and clipped HDR");
+    require(glm::length(color(draw(TemporalDebugView::Weight, 1)) - glm::vec3(.75f)) < .002f, "weight debug reset or misread the recursive state");
+    const auto accepted = draw(TemporalDebugView::Rejection, 1);
+    require(color(accepted) == glm::vec3(0,1,0) && glm::vec3(readPixel(*accepted.displayColor, 0, 0)) == glm::vec3(0),
+        "rejection view confused accepted and background pixels");
+    const auto jitter = draw(TemporalDebugView::Jitter, 3);
+    const float raster = readPixel(*jitter.displayColor, 64, 42).r;
+    require(std::abs(raster - (1.f - std::exp(-3.f))) < .002f, "jitter view did not display the raw raster");
 }
 
 void verifyNativeTaa(AssetManager& assets, Renderer& renderer, Camera& camera,
@@ -1954,6 +1991,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyNativeTaa(assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyNativeEdgeMotion(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyNativeMaskAlignment(context, assets, camera, beginFrame, endFrame, readPixel);
+    verifyTemporalDebugViews(assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);

@@ -454,6 +454,11 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
         // 下拉框修改下一帧的请求，本帧仍显示与本帧请求对应的结果。
         ImGui::Checkbox("Native TAA (1x scene)", &frameOptions.nativeTaa);
+        if (frameOptions.nativeTaa) {
+            int mode = static_cast<int>(frameOptions.temporalDebug);
+            if (ImGui::Combo("Temporal view", &mode, "Final\0Jitter only\0Velocity\0Reprojection\0Rejection\0Clip difference\0History weight\0"))
+                frameOptions.temporalDebug = static_cast<TemporalDebugView>(mode);
+        }
         const auto frameSampleRequest = frameOptions.sceneSamples;
         int requestedSamples = frameSampleRequest == 4 ? 2 : (frameSampleRequest == 2 ? 1 : 0);
         if (ImGui::Combo("Scene MSAA", &requestedSamples, "1x\0" "2x\0" "4x\0")) {
