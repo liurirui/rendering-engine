@@ -5,6 +5,7 @@
 #include <Base/Light.h>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,16 @@ NAMESPACE_START
 class MeshResource;
 struct MaterialAsset;
 struct MaterialInstance;
+
+// Scoped to the input's world. A host may use its own stable object and submesh identifiers.
+struct InstanceKey {
+    std::uint64_t node = 0;
+    std::uint64_t submesh = 0;
+
+    bool operator==(const InstanceKey& other) const {
+        return node == other.node && submesh == other.submesh;
+    }
+};
 
 struct RenderInstance {
     std::shared_ptr<const MeshResource> meshResource;
@@ -23,6 +34,7 @@ struct RenderInstance {
     bool supportsNormalMapping = false;
     bool castShadows = true;
     bool receiveShadows = true;
+    std::optional<InstanceKey> key;
 };
 
 struct RenderFrameInput {

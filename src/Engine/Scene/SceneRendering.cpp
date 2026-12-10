@@ -18,9 +18,12 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
         }
     }
     for (const SceneNode* node : scene.getVisibleMeshNodes()) {
-        for (const auto& mesh : node->getMeshes()) {
+        const auto& meshes = node->getMeshes();
+        for (std::size_t slot = 0; slot < meshes.size(); ++slot) {
+            const auto& mesh = meshes[slot];
             if (!mesh || !mesh->resource) continue;
             RenderInstance instance;
+            instance.key = InstanceKey{node->getId(), slot};
             instance.meshResource = mesh->resource;
             instance.materialAsset = mesh->materialAsset;
             instance.materialInstance = mesh->materialInstance;

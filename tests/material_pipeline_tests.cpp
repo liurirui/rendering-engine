@@ -4,6 +4,7 @@
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Scene/Scene.h>
+#include <Engine/Scene/SceneRendering.h>
 #include <Engine/Base/Camera.h>
 #include <RHI/Shader.h>
 #include <Engine/Base/Logger.h>
@@ -297,6 +298,41 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     options.bloom.source = BloomSource::SceneHighlights;
     require(readColor(context, renderer.renderFrame(lampScene, camera, options).color) != lampWithoutBloom,
         "scene highlights did not recover after shader reload");
+}
+
+static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshResource>& geometry) {
+    Scene scene("instance keys");
+    const auto addNode = [&] {
+        auto node = std::make_unique<SceneNode>("shared geometry");
+        node->addMesh(std::make_unique<Mesh>());
+        auto mesh = std::make_unique<Mesh>();
+        mesh->resource = geometry;
+        node->addMesh(std::move(mesh));
+        auto* mounted = node.get();
+        require(scene.attach(std::move(node)), "could not mount instance key fixture");
+        return mounted;
+    };
+    auto* first = addNode();
+    auto* second = addNode();
+    const InstanceKey a{first->getId(), 1}, b{second->getId(), 1};
+    const auto keys = [&] {
+        std::vector<InstanceKey> result;
+        for (const auto& instance : extractRenderFrameInput(scene).instances) {
+            require(instance.key.has_value(), "scene extraction omitted instance identity");
+            result.push_back(*instance.key);
+        }
+        return result;
+    };
+    require(first->getId() != second->getId() && keys() == std::vector<InstanceKey>{a, b},
+        "shared geometry or skipped submesh collapsed the instance keys");
+    first->getMeshes().front()->resource = geometry;
+    const InstanceKey sibling{first->getId(), 0};
+    require(scene.reparent(first, second) && keys() == std::vector<InstanceKey>{b, sibling, a},
+        "reparenting or enabling a sibling submesh changed an existing key");
+    scene.detach(first).reset();
+    auto* replacement = addNode();
+    require(replacement->getId() != a.node && keys() == std::vector<InstanceKey>{b, {replacement->getId(), 1}},
+        "recreated instance reused a deleted key");
 }
 
 static void verifySceneErrorBoundary(FaultInjectingContext& context) {
@@ -812,6 +848,7 @@ static void run() {
     auto red = assets.loadModelAsset("tests/fixtures/red.gltf");
     auto green = assets.loadModelAsset("tests/fixtures/green.gltf");
     require(red && green && red->meshes.size() == 1, "shared source mesh import failed");
+    verifyExtractedInstanceKeys(red->meshes.front()->resource);
     Material& r = red->meshes[0]->material->material;
     Material& g = green->meshes[0]->material->material;
     require(r.hasDiffuseMap() && g.hasDiffuseMap(), "embedded base color missing");
