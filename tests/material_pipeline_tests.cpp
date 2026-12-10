@@ -451,6 +451,11 @@ static void verifyFxaa(FaultInjectingContext& context) {
     const auto passCount = renderer.getLastRenderGraphStats().passCount;
     const auto width = referenceFrame.displayColor->width();
     const auto height = referenceFrame.displayColor->height();
+    // Tone mapping leases one RGBA16F image. Scene HDR and depth live outside the pool.
+    const size_t displayTargetBytes = static_cast<size_t>(width) * height * 8;
+    const auto& pool = renderer.getRenderTargetPoolStats();
+    require(pool.estimatedInUseBytes == displayTargetBytes && pool.peakEstimatedInUseBytes == displayTargetBytes &&
+        pool.estimatedBytes == displayTargetBytes, "tone mapping pool byte estimate is incorrect");
     options.display.antiAliasing = DisplayAntiAliasing::FXAA;
     const auto unavailable = renderer.renderFrame(input, camera, options);
     require(readColor(context, unavailable.displayColor) == reference &&
@@ -460,6 +465,8 @@ static void verifyFxaa(FaultInjectingContext& context) {
     shaders.requestReload();
     const auto filteredFrame = renderer.renderFrame(input, camera, options);
     const auto filtered = readColor(context, filteredFrame.displayColor);
+    require(pool.estimatedInUseBytes == 2 * displayTargetBytes && pool.peakEstimatedInUseBytes == pool.estimatedInUseBytes,
+        "FXAA did not account for two simultaneous display targets");
     require(readColor(context, filteredFrame.color) == referenceHdr &&
         renderer.getLastRenderGraphStats().passCount == passCount + 1, "FXAA recovery changed HDR or omitted its display pass");
     unsigned int smoothedTriangle = 0;
@@ -480,7 +487,17 @@ static void verifyFxaa(FaultInjectingContext& context) {
     require(smoothedTriangle > 5 && smoothedRod > 5, "FXAA did not affect both the diagonal edge and thin rod");
 
     options.effect = PostProcessEffect::Bloom;
+    // The HDR-only Bloom chain cannot reuse the two cached RGBA16F display targets.
+    options.display.enabled = false;
+    require(renderer.renderFrame(input, camera, options).color, "HDR-only Bloom frame missing");
+    require(pool.estimatedInUseBytes > 2 * displayTargetBytes &&
+        pool.peakEstimatedInUseBytes == pool.estimatedInUseBytes &&
+        pool.estimatedBytes == pool.estimatedInUseBytes + 2 * displayTargetBytes,
+        "pool peak counted idle display targets alongside the Bloom leases");
+    options.display.enabled = true;
     renderer.resize(73, 57);
+    require(pool.estimatedInUseBytes == 0 && pool.peakEstimatedInUseBytes == 0 && pool.estimatedBytes == 0,
+        "resize did not reset the pool byte counters");
     context.failTexture = "display/fxaa:color0";
     const auto failed = context.failedTextureCount;
     const auto fallback = renderer.renderFrame(input, camera, options);
@@ -489,15 +506,21 @@ static void verifyFxaa(FaultInjectingContext& context) {
         fallback.displayColor->width() == 73 && fallback.displayColor->height() == 57,
         "FXAA target allocation failure lost the resized tone mapping or Bloom output");
     const auto fallbackPixels = readColor(context, fallback.displayColor);
+    const auto fallbackBytes = pool.estimatedInUseBytes;
     context.failTexture.clear();
     const auto combined = renderer.renderFrame(input, camera, options);
     require(combined.color && combined.color->desc().debugName == "post/bloom:color0" &&
         combined.displayColor && combined.displayColor->width() == 73 && combined.displayColor->height() == 57 &&
         readColor(context, combined.displayColor) != fallbackPixels,
         "FXAA did not recover at the resized extent with Bloom enabled");
+    const size_t recoveredBytes = fallbackBytes + 73u * 57u * 8u;
+    require(pool.estimatedInUseBytes == recoveredBytes && pool.peakEstimatedInUseBytes == recoveredBytes &&
+        pool.estimatedBytes == recoveredBytes, "FXAA recovery did not add exactly one target to the pool");
     options.display.antiAliasing = DisplayAntiAliasing::None;
     require(readColor(context, renderer.renderFrame(input, camera, options).displayColor) == fallbackPixels,
         "turning FXAA off did not restore the tone-mapped frame");
+    require(pool.estimatedInUseBytes == fallbackBytes && pool.peakEstimatedInUseBytes == recoveredBytes &&
+        pool.estimatedBytes == recoveredBytes, "releasing FXAA lost the pool peak or cached allocation");
     renderer.resize(width, height);
 }
 

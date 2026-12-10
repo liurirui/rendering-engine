@@ -17,7 +17,10 @@ public:
         size_t acquireCount = 0;
         size_t reuseCount = 0;
         size_t createCount = 0;
+        // Attachment storage estimates. The pool retains idle targets until clear().
         size_t estimatedBytes = 0;
+        size_t estimatedInUseBytes = 0;
+        size_t peakEstimatedInUseBytes = 0; // Maximum simultaneous leases in bytes since clear().
     };
 
     explicit RenderTargetPool(RenderContext& renderContext);

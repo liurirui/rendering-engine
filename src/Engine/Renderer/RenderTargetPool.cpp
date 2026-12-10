@@ -1,6 +1,7 @@
 #include "RenderTargetPool.h"
 
 #include <Base/Logger.h>
+#include <algorithm>
 
 NAMESPACE_START
 
@@ -56,10 +57,16 @@ void RenderTargetPool::refreshStats() {
     stats_.totalTargets = slots_.size();
     stats_.inUseTargets = 0;
     stats_.estimatedBytes = 0;
+    stats_.estimatedInUseBytes = 0;
     for (const Slot& slot : slots_) {
-        if (slot.inUse) ++stats_.inUseTargets;
-        stats_.estimatedBytes += EstimateRenderTargetBytes(slot.allocationDesc);
+        const auto bytes = EstimateRenderTargetBytes(slot.allocationDesc);
+        stats_.estimatedBytes += bytes;
+        if (slot.inUse) {
+            ++stats_.inUseTargets;
+            stats_.estimatedInUseBytes += bytes;
+        }
     }
+    stats_.peakEstimatedInUseBytes = (std::max)(stats_.peakEstimatedInUseBytes, stats_.estimatedInUseBytes);
 }
 
 NAMESPACE_END

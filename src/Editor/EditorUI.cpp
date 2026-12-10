@@ -494,6 +494,11 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 static_cast<unsigned long long>(poolStats.inUseTargets),
                 static_cast<unsigned long long>(poolStats.reuseCount),
                 static_cast<unsigned long long>(poolStats.acquireCount));
+            constexpr double bytesPerMiB = 1024.0 * 1024.0;
+            ImGui::Text("Estimated pool attachments (MiB)");
+            ImGui::Text("In use %.2f  |  Peak in use %.2f  |  Allocated %.2f",
+                poolStats.estimatedInUseBytes / bytesPerMiB, poolStats.peakEstimatedInUseBytes / bytesPerMiB,
+                poolStats.estimatedBytes / bytesPerMiB);
         }
 
         const auto pushActionButtonStyle = []() {
