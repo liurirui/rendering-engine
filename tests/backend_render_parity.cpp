@@ -23,6 +23,8 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 using namespace realtimerenderingengine;
@@ -572,7 +574,7 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
     }
 }
 
-struct AaSampleWindow {
+struct SampleWindow {
     int warmupFrames;
     int measuredFrames;
 };
@@ -621,7 +623,38 @@ void reportAaDevice(const char* backend, const std::optional<RenderDeviceInfo>& 
     }
 }
 
-void measureAntiAliasing(const char* backend, AaSampleWindow window, RenderContext& context, const FrameCallback& beginFrame,
+struct BenchmarkCase {
+    std::string name;
+    RenderFrameOptions options;
+};
+
+std::vector<BenchmarkCase> benchmarkCases(bool radial) {
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    if (!radial) {
+        std::vector<BenchmarkCase> cases{{"1x", options}};
+        options.display.antiAliasing = DisplayAntiAliasing::FXAA;
+        cases.push_back({"FXAA", options});
+        options.display.antiAliasing = DisplayAntiAliasing::None;
+        options.sceneSamples = 2;
+        cases.push_back({"2x", options});
+        options.sceneSamples = 4;
+        cases.push_back({"4x", options});
+        return cases;
+    }
+    options.bloom.enabled = false;
+    std::vector<BenchmarkCase> cases{{"off", options}};
+    options.effect = PostProcessEffect::RadialBlur;
+    cases.push_back({"legacy10", options});
+    options.radialBlur.pixelFilter.enabled = true;
+    for (auto taps : {RadialSampleCount::Four, RadialSampleCount::Ten, RadialSampleCount::Sixteen}) {
+        options.radialBlur.pixelFilter.samples = taps;
+        cases.push_back({"pixel" + std::to_string(static_cast<int>(taps)), options});
+    }
+    return cases;
+}
+
+void measureFrames(const char* backend, bool radial, SampleWindow window, RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const std::function<bool()>& beginTiming, const FrameCallback& endTiming,
     const std::function<bool(double&)>& elapsedMilliseconds) {
     constexpr int width = 1280, height = 720;
@@ -630,13 +663,8 @@ void measureAntiAliasing(const char* backend, AaSampleWindow window, RenderConte
     AssetManager assets(context, ".");
     const auto input = display_tests::createEdgeScene(assets);
     Camera camera(glm::vec3(0, 0, 3));
-    const char* names[] = {"1x", "FXAA", "2x", "4x"};
-    for (int mode = 0; mode < 4; ++mode) {
+    for (const auto& mode : benchmarkCases(radial)) {
         Renderer renderer(context, assets);
-        RenderFrameOptions options;
-        options.display.enabled = true;
-        options.display.antiAliasing = mode == 1 ? DisplayAntiAliasing::FXAA : DisplayAntiAliasing::None;
-        options.sceneSamples = mode < 2 ? 1 : static_cast<std::uint32_t>(mode == 2 ? 2 : 4);
         std::vector<double> times;
         RenderedFrame frame;
         std::uint32_t effectiveSamples = 0;
@@ -645,25 +673,32 @@ void measureAntiAliasing(const char* backend, AaSampleWindow window, RenderConte
             beginFrame();
             const bool measuring = i >= window.warmupFrames;
             const bool timing = measuring && beginTiming();
-            frame = renderer.renderFrame(input, camera, options);
+            frame = renderer.renderFrame(input, camera, mode.options);
             if (timing) endTiming();
             endFrame();
-            require(frame.color && frame.displayColor, "AA benchmark frame is missing");
+            require(frame.color && frame.displayColor, "benchmark frame is missing");
+            if (radial) {
+                // Each case owns a fresh pool with fixed passes, so its first allocation names are stable.
+                const char* expectedHdr = mode.options.effect == PostProcessEffect::None ? "scene/hdr:color0" : "post.radial:color0";
+                require(frame.color->desc().debugName == expectedHdr && frame.sceneSamples == 1 &&
+                    frame.displayColor->desc().debugName == "display/tone-map:color0",
+                    "radial benchmark did not produce its expected HDR and display outputs");
+            }
             if (!measuring) continue;
             const bool hasFxaa = frame.displayColor->desc().debugName == "display/fxaa:color0";
             require(!effectiveSamples || (frame.sceneSamples == effectiveSamples && hasFxaa == effectiveFxaa),
-                "AA benchmark mode changed within the measurement window");
+                "benchmark mode changed within the measurement window");
             effectiveSamples = frame.sceneSamples;
             effectiveFxaa = hasFxaa;
             if (timing) {
                 double elapsed = 0.0;
                 require(elapsedMilliseconds(elapsed) && std::isfinite(elapsed) && elapsed >= 0.0,
-                    "AA benchmark GPU query returned an invalid time");
+                    "benchmark GPU query returned an invalid time");
                 times.push_back(elapsed);
             }
         }
         std::sort(times.begin(), times.end());
-        std::cout << "AA GPU " << backend << " " << width << "x" << height << " requested=" << names[mode]
+        std::cout << (radial ? "Radial GPU " : "AA GPU ") << backend << " " << width << "x" << height << " requested=" << mode.name
                   << " actual=" << frame.sceneSamples << "x sceneBytes=" << frame.sceneAttachmentBytes
                   << " displayPoolBytes=" << renderer.getRenderTargetPoolStats().estimatedBytes
                   << " peakLeasedPoolBytes=" << renderer.getRenderTargetPoolStats().peakEstimatedInUseBytes
@@ -978,13 +1013,14 @@ int main(int argc, char** argv) {
         verifyRectangularBloom(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyColorResolve(gl, noop, noop, readGL);
         const std::string benchmarkOption = argc == 2 ? argv[1] : "";
-        if (benchmarkOption == "--measure-aa" || benchmarkOption == "--measure-aa-stable") {
-            const AaSampleWindow window = benchmarkOption == "--measure-aa" ? AaSampleWindow{5, 15} : AaSampleWindow{30, 120};
+        const bool measureRadial = benchmarkOption == "--measure-radial";
+        if (measureRadial || benchmarkOption == "--measure-aa" || benchmarkOption == "--measure-aa-stable") {
+            const SampleWindow window = benchmarkOption == "--measure-aa" ? SampleWindow{5, 15} : SampleWindow{30, 120};
             GLint timerBits = 0;
             glGetQueryiv(GL_TIME_ELAPSED, GL_QUERY_COUNTER_BITS, &timerBits);
             GLuint timer = 0;
             if (timerBits > 0) glGenQueries(1, &timer);
-            measureAntiAliasing("OpenGL", window, gl, noop, noop,
+            measureFrames("OpenGL", measureRadial, window, gl, noop, noop,
                 [&] {
                     if (!timer) return false;
                     glBeginQuery(GL_TIME_ELAPSED, timer);
@@ -998,7 +1034,7 @@ int main(int argc, char** argv) {
                     return true;
                 });
             glDeleteQueries(1, &timer);
-            measureAntiAliasing("Vulkan", window, vulkan, beginVulkan, endVulkan,
+            measureFrames("Vulkan", measureRadial, window, vulkan, beginVulkan, endVulkan,
                 [&] { return vulkan.beginGpuTiming(); }, [&] { vulkan.endGpuTiming(); },
                 [&](double& milliseconds) { return vulkan.readGpuMilliseconds(milliseconds); });
         }

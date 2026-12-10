@@ -55,6 +55,8 @@ OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当�
 
 从仓库根目录运行 `.\build\vulkan\tests\Release\backend_render_parity.exe --measure-aa` 做短测（每档预热 5 帧、测量 15 帧），或改用 `--measure-aa-stable`（预热 30 帧、测量 120 帧）。两种模式均在 1280×720 的同一离屏场景测量 OpenGL 和 Vulkan。每行列出请求档位、实际场景采样数、FXAA 实际状态、附件估算字节与有效样本数。`buildConfig` 记录构建该基准时的 CMake 配置名（如 `Release` 或 `RelWithDebInfo`）。配置名为空时显示 `unspecified`。
 
+同一程序使用 `--measure-radial` 可对比关闭径向模糊、旧十点核和全分辨率像素滤波 4/10/16 点。每档预热 30 帧、测量 120 帧，固定 1280×720、1× 场景采样、关闭 Bloom 和 FXAA、开启色调映射。镜头中心为 (0.5, 0.5)，强度为 0.3，像素模式使用 48 px 长度上限和 0.5 原色权重。`Radial GPU` 行的中位数、P50 和 P95 覆盖整帧离屏工作负载，可与同后端的 `off` 行比较。
+
 基准开头的两行 `AA device` 分别记录当前 OpenGL 上下文和所选 Vulkan 物理设备的名称、API 主次版本和驱动描述。OpenGL 保留实现返回的版本字符串；Vulkan 保留驱动名称、描述和厂商编码的原始版本号。`reportedApi` 在 Vulkan 行表示物理设备支持的版本，应用当前请求 Vulkan 1.3。
 
 设备行还列出二维纹理最大边长（纹素）和可同时写入的颜色输出数。它们是设备上限；具体 HDR 附件能否按指定格式、尺寸和 MSAA 档位分配，由对应资源的能力查询和实际创建结果决定。
