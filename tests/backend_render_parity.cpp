@@ -1396,6 +1396,9 @@ void verifyColorResolve(RenderContext& context, const FrameCallback& beginFrame,
         context.endRendering();
         return RenderGraphPassResult::Success;
     }), "failed to define deferred load pass");
+    const auto inputReport = graph.inspectRequiredInputs();
+    require(inputReport.validOrder && inputReport.missing.empty() && pool.stats().acquireCount == 0,
+        "forward resolve inputs were reported missing or inspection acquired a target");
     beginFrame();
     const bool loadedFrame = graph.execute(&context);
     endFrame();

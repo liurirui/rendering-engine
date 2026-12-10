@@ -31,6 +31,11 @@ bool resolveRange(const TextureDesc& desc, TextureSubresourceRange& range) {
     return range.mipCount <= mips - range.firstMip && range.layerCount <= layers - range.firstLayer;
 }
 
+TextureSubresource subresourceAt(const TextureDesc& desc, std::size_t index) {
+    const auto mips = textureMipCount(desc);
+    return {static_cast<std::uint32_t>(index % mips), static_cast<std::uint32_t>(index / mips)};
+}
+
 template<typename Visit>
 bool visitSubresources(const TextureDesc& desc, TextureSubresourceRange range, Visit visit) {
     if (!resolveRange(desc, range)) return false;
@@ -402,6 +407,46 @@ bool RenderGraph::compileOrder(std::vector<std::size_t>& order) const {
     return false;
 }
 
+RenderGraph::InputReport RenderGraph::inspectRequiredInputs() const {
+    InputReport report;
+    std::vector<std::size_t> order;
+    if (!validate() || !compileOrder(order)) return report;
+    report.validOrder = true;
+    std::vector<std::vector<bool>> possible;
+    possible.reserve(resources_.size());
+    for (const auto& resource : resources_) {
+        auto& initialized = possible.emplace_back(static_cast<std::size_t>(layerCount(resource.textureDesc)) *
+            textureMipCount(resource.textureDesc));
+        for (std::size_t i = 0; i < resource.initialContents.size(); ++i)
+            initialized[i] = resource.initialContents[i].origin == Origin::Imported;
+    }
+    std::vector<bool> canRun(passes_.size());
+    for (const auto passIndex : order) {
+        const auto& pass = *passes_[passIndex];
+        const auto before = report.missing.size();
+        for (const auto& use : pass.resources()) {
+            if (use.optional || use.access == RenderGraphAccess::Write) continue;
+            const auto& resource = resources_[use.handle.index];
+            visitSubresources(resource.textureDesc, use.range, [&](std::size_t index) {
+                if (possible[use.handle.index][index] && (!use.producer || canRun[use.producer->index])) return true;
+                report.missing.push_back({pass.name(), resource.name, subresourceAt(resource.textureDesc, index)});
+                return false;
+            });
+        }
+        if (before != report.missing.size()) continue;
+        canRun[passIndex] = true;
+        for (const auto& use : pass.resources()) {
+            // 阶段可以跳过，丢弃或写入均不会排除此前内容仍存在的可能。
+            if (use.access == RenderGraphAccess::Read || use.storeAction == AttachmentStoreAction::Discard) continue;
+            visitSubresources(resources_[use.handle.index].textureDesc, use.range, [&](std::size_t index) {
+                possible[use.handle.index][index] = true;
+                return true;
+            });
+        }
+    }
+    return report;
+}
+
 bool RenderGraph::execute(RenderContext* context) {
     return executePasses(context, false);
 }
@@ -534,15 +579,23 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
     bool requiredInputsReady = true;
     for (const auto& use : pass->resources()) {
         const auto& resource = resources_[use.handle.index];
+        std::size_t missing = 0;
         const bool readable = use.access == RenderGraphAccess::Write || visitSubresources(resource.textureDesc,
             use.range, [&](std::size_t index) {
+                missing = index;
                 const auto& content = resource.contents[index];
                 if (use.producer) return content.origin == Origin::Pass && content.writer == use.producer->index;
                 return use.optional ? content.origin == Origin::Pass : content.origin != Origin::Undefined;
             });
         if (!resource.texture || !readable) {
             if (use.optional) continue;
-            Logger::Warn("RenderGraph resource unavailable. pass=" + pass->name() + ", resource=" + resource.name);
+            std::string detail = ", reason=texture unavailable";
+            if (resource.texture) {
+                const auto part = subresourceAt(resource.textureDesc, missing);
+                detail = ", mip=" + std::to_string(part.mipLevel) + ", layer=" + std::to_string(part.layer) +
+                    (use.producer ? ", required producer=" + passes_[use.producer->index]->name() : ", reason=undefined contents");
+            }
+            Logger::Warn("RenderGraph resource unavailable. pass=" + pass->name() + ", resource=" + resource.name + detail);
             requiredInputsReady = false;
             break;
         }

@@ -33,6 +33,17 @@ public:
     bool execute(realtimerenderingengine::RenderContext* context);
     // 仅运行可能影响导出或显式副作用的阶段；所有候选和可选输入都参与依赖。
     bool executeForOutputs(realtimerenderingengine::RenderContext* context);
+    struct MissingInput {
+        std::string pass;
+        std::string resource;
+        realtimerenderingengine::TextureSubresource firstMissing;
+    };
+    struct InputReport {
+        bool validOrder = false;
+        std::vector<MissingInput> missing;
+    };
+    // 检查整张声明图，只报告必读输入中没有可能来源的子资源。运行时结果仍由回调决定。
+    InputReport inspectRequiredInputs() const;
     bool wasWritten(RenderGraphResourceHandle handle,
         const realtimerenderingengine::TextureSubresourceRange& range = {}) const;
     const Stats& stats() const { return stats_; }

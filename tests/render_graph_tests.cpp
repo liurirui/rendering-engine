@@ -574,6 +574,39 @@ void verifyTextureExports() {
         "invalid export left a result published or started recording");
 }
 
+void verifyRequiredInputReport() {
+    TestContext context;
+    TestTexture depth(TextureUsage::DepthStencilAttachment, TextureKind::Cube);
+    TestTexture color(TextureUsage::ColorAttachment | TextureUsage::Sampled);
+    RenderGraph graph;
+    const auto cube = graph.importInitializedTexture("cube", depth, {0, 1, 3, 1});
+    const auto out = graph.importTexture("color", color, true);
+    int writes = 0;
+    const auto writer = graph.addPass("produce color", {{cube, RenderGraphAccess::Read,
+        TextureAccess::DepthAttachment, {0, 2, 3, 1}}, {out, TextureAccess::ColorAttachment}},
+        [&](RenderContext*) { ++writes; return Result::Failed; });
+    RenderGraphResourceAccess pinned(out, TextureAccess::ShaderSample);
+    pinned.producer = writer;
+    graph.addPass("read produced color", {pinned}, [](RenderContext*) { return Result::Success; });
+    pinned.optional = true;
+    graph.addPass("optional color", {pinned}, [](RenderContext*) { return Result::Success; });
+    graph.addPass("read any color", {{out, TextureAccess::ShaderSample}}, [](RenderContext*) { return Result::Success; });
+    auto report = graph.inspectRequiredInputs();
+    require(report.validOrder && report.missing.size() == 2 && report.missing[0].pass == "produce color" &&
+        report.missing[0].resource == "cube" && report.missing[0].firstMissing.mipLevel == 1 &&
+        report.missing[0].firstMissing.layer == 3 && report.missing[1].pass == "read produced color" &&
+        report.missing[1].resource == "color" && !writes && !context.transitions,
+        "required input report conflated partial imports, pinned and optional inputs");
+    graph.importInitializedTexture("other mip", depth, {1, 1, 3, 1});
+    report = graph.inspectRequiredInputs();
+    require(report.validOrder && report.missing.empty() && !writes && !context.transitions,
+        "required input report did not recover after completing the import");
+    require(graph.execute(&context) && writes == 1 && graph.stats().failedPassCount == 1 &&
+        graph.stats().skippedPassCount == 2, "runtime failure was lost after a clean preflight");
+    graph.reservePass();
+    require(!graph.inspectRequiredInputs().validOrder, "invalid graph received a clean input report");
+}
+
 void verifyImportedSubresources() {
     TestContext context;
     TestTexture cube(TextureUsage::Sampled | TextureUsage::DepthStencilAttachment, TextureKind::Cube);
@@ -679,6 +712,7 @@ int main() {
         verifyReadBeforeVersionOverwrite();
         verifyImplicitOverwriteOrder();
         verifyImportedSubresources();
+        verifyRequiredInputReport();
         verifyOptionalSampleRequiresWrite();
         verifyOptionalSampleTransition();
         return 0;
