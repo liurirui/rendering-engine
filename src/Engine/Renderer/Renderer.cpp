@@ -38,12 +38,13 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     RenderedFrame frame;
     frame.view = camera.getView(static_cast<float>(sceneColor->width()) / sceneColor->height());
     if (input.historyKey == 0 || previousHistoryKey_ != input.historyKey || previousSceneInput_ != sceneInput ||
-        previousCameraId_ != frame.view.cameraId || options.resetMotionHistory) {
+        previousCameraId_ != frame.view.cameraId || !(previousViewId_ == options.viewId) || options.resetMotionHistory) {
         postProcessRenderer_->invalidateMotionHistory();
     }
     previousHistoryKey_ = input.historyKey;
     previousSceneInput_ = sceneInput;
     previousCameraId_ = frame.view.cameraId;
+    previousViewId_ = options.viewId;
 
     const auto sceneOutput = meshRenderer_->render(input, frame.view, frameGraph_, options);
     const auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneTarget, sceneOutput.hdr, options);

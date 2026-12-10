@@ -552,10 +552,29 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
     require(std::abs(captureRed(0.f)) < .001f, "unexpected initial camera history");
     const float accumulated = captureRed(1.f);
     require(std::abs(accumulated - .1f) < .001f, "same camera did not reuse history");
-    camera.emplace(); // Destroy the camera and construct its successor in the same storage.
+    camera.emplace(glm::vec3(3, 2, 1)); // Rebuild in the same storage with an identical pose.
     const float rebuilt = captureRed(2.f);
     std::cout << "Camera motion HDR red: accumulated=" << accumulated << " rebuilt=" << rebuilt << '\n';
     require(std::abs(rebuilt - 2.f) < .001f, "new camera inherited history at a reused address");
+
+    // Two viewports submit the same simulation snapshot and camera during one device frame.
+    beginFrame();
+    options.viewId = {1, 1};
+    options.clearColor.r = 0.f;
+    require(renderer.renderFrame(input, *camera, options).color, "first viewport has no HDR output");
+    options.viewId = {2, 1};
+    options.clearColor.r = 4.f;
+    const auto second = renderer.renderFrame(input, *camera, options);
+    endFrame();
+    require(second.color, "second viewport has no HDR output");
+    const float switched = readPixel(*second.color, 0, 0).r;
+    const float continued = captureRed(2.f);
+    options.viewId.generation++;
+    const float recycled = captureRed(0.f);
+    std::cout << "Viewport motion HDR red: switched=" << switched << " continued=" << continued
+              << " recycled=" << recycled << '\n';
+    require(std::abs(switched - 4.f) < .001f && std::abs(continued - 3.8f) < .001f &&
+        std::abs(recycled) < .001f, "viewport slot or generation did not isolate motion history");
 }
 
 void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,

@@ -86,6 +86,16 @@ struct PixelRippleOptions {
     float startTimeSeconds = 0.0f; // Same clock as RenderFrameOptions::time.
 };
 
+// The host chooses the viewport slot and advances its generation when reusing the slot.
+struct RenderViewId {
+    std::uint64_t slot = 0;
+    std::uint64_t generation = 0;
+
+    bool operator==(const RenderViewId& other) const {
+        return slot == other.slot && generation == other.generation;
+    }
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -99,6 +109,7 @@ struct RenderFrameOptions {
     BloomOptions bloom;
     RadialBlurOptions radialBlur;
     PixelRippleOptions pixelRipple;
+    RenderViewId viewId; // The default pair preserves single-view callers.
 };
 
 struct ResolvedPostProcess {

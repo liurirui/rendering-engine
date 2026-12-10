@@ -66,6 +66,7 @@ private:
     std::uint64_t previousHistoryKey_ = 0;
     bool previousSceneInput_ = false;
     std::uint64_t previousCameraId_ = 0;
+    RenderViewId previousViewId_;
 };
 
 NAMESPACE_END
