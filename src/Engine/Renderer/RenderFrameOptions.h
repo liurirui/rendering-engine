@@ -116,6 +116,7 @@ struct RenderFrameOptions {
     bool exportSceneDepth = false;
     // 请求不透明刚体表面的每帧 UV 位移及其有效性。
     bool exportSceneVelocity = false;
+    bool exportNormalRoughness = false;
 };
 
 struct ResolvedPostProcess {

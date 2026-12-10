@@ -21,7 +21,8 @@ file(GLOB Renderer_SOURCES
 list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.cpp"
     "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.h"
-    "${CURRENT_DIR}/Renderer/Surface/SceneVelocityPass.cpp"
+    "${CURRENT_DIR}/Renderer/Surface/SceneSurfacePass.cpp"
+    "${CURRENT_DIR}/Renderer/Surface/SceneNormalRoughnessPass.h"
     "${CURRENT_DIR}/Renderer/Surface/SceneVelocityPass.h"
 )
 FilterFolder("${Renderer_SOURCES}")

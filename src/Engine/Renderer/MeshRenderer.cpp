@@ -425,7 +425,10 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty())) {
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
     }
-    if (!multisampled) return {sceneTarget, {}, bloomMask, depth, options.exportSceneVelocity ? renderQueue : nullptr};
+    if (!multisampled) {
+        const bool exportSurface = options.exportSceneVelocity || options.exportNormalRoughness;
+        return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr};
+    }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
     const auto resolvedBloom = rg.importTexture("scene.bloomMask", *sceneTarget_->colorTexture(1));

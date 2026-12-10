@@ -429,10 +429,12 @@ static void verifyReplacedForwardVelocity(FaultInjectingContext& context) {
     Camera camera({0, 0, 3});
     RenderFrameOptions options;
     options.exportSceneVelocity = true;
+    options.exportNormalRoughness = true;
     const auto frame = renderer.renderFrame(display_tests::createEdgeScene(assets), camera, options);
     require(frame.color && readColor(context, frame.color)[24 * frame.color->width() + 14].r == 6.f,
         "replacement forward program did not render its constant");
-    require(!frame.sceneVelocity && !frame.sceneVelocityValidity, "replacement forward colors were published as velocity");
+    require(!frame.sceneVelocity && !frame.sceneVelocityValidity && !frame.sceneNormalRoughness,
+        "replacement forward colors were published as surface data");
 
     AssetManager unavailable(context, ".");
     const ShaderHandle builtin(ShaderLibrary::DefaultLitShaderName());
@@ -473,6 +475,16 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     context.failTexture.clear();
     const auto recoveredVelocity = renderer.renderFrame(input, camera, options);
     require(recoveredVelocity.sceneVelocity && recoveredVelocity.sceneVelocityValidity, "velocity allocation did not recover");
+    options.exportNormalRoughness = true;
+    context.failTexture = "scene/normal-roughness:color0";
+    const auto beforeNormalFailure = context.failedTextureCount;
+    const auto missingNormals = renderer.renderFrame(input, camera, options);
+    require(context.failedTextureCount == beforeNormalFailure + 1 && !missingNormals.sceneNormalRoughness &&
+        missingNormals.color && missingNormals.displayColor && missingNormals.sceneVelocity && missingNormals.sceneVelocityValidity,
+        "normal allocation failure damaged independent outputs");
+    context.failTexture.clear();
+    require(renderer.renderFrame(input, camera, options).sceneNormalRoughness, "normal output did not recover");
+    options.exportNormalRoughness = false;
     using Failure = FaultInjectingContext::VelocityFailure;
     for (const auto failure : {Failure::Pipeline, Failure::TextureLayout, Failure::EndTransition}) {
         const auto ended = context.velocityPassEnds;

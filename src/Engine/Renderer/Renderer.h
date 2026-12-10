@@ -45,6 +45,8 @@ struct RenderedFrame {
     // 同一借用期的一对单采样纹理。RG 为当前减前帧的稳定 UV，另一张的红通道为有效标志。
     const Texture2D* sceneVelocity = nullptr;
     const Texture2D* sceneVelocityValidity = nullptr;
+    // RG 为八面体编码的世界着色法线，B 为粗糙度，A 为有效位。借用期限与 HDR 相同。
+    const Texture2D* sceneNormalRoughness = nullptr;
 };
 
 class Renderer {

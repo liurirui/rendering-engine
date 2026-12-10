@@ -32,12 +32,15 @@ enum class ShaderPassType {
     Debug
 };
 
+enum class SurfaceShaderVariant { RigidVelocity, NormalRoughness };
+
 struct ShaderPassDesc {
     std::string vertexPath;
     std::string fragmentPath;
     std::string geometryPath;
     // 同一组源码实现 ENGINE_RIGID_VELOCITY 的位置、遮罩和输出约定时启用。
     bool supportsRigidVelocity = false;
+    bool supportsNormalRoughness = false;
 };
 
 struct ShaderTechniqueDesc {
@@ -77,6 +80,7 @@ public:
     std::shared_ptr<Shader> getPassStrict(const ShaderHandle& handle, ShaderPassType pass,
         const std::vector<std::string>& defines = {});
     std::shared_ptr<Shader> getRigidVelocityVariant(const ShaderHandle& forward);
+    std::shared_ptr<Shader> getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested);
 
     // 保留内存源码注册接口，供 IBL 或未来运行时生成 Shader 使用。
     std::shared_ptr<Shader> registerShader(const std::string& name, const char* vertexCode,

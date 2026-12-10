@@ -1,0 +1,120 @@
+#include "SceneVelocityPass.h"
+#include "SceneNormalRoughnessPass.h"
+
+#include <Assets/Material.h>
+#include <Assets/MeshResource.h>
+#include <Base/Logger.h>
+#include <RHI/Shader.h>
+#include <Renderer/MaterialSystem.h>
+#include <Renderer/RenderGraph/RenderGraph.h>
+#include <Renderer/RenderQueue.h>
+#include <exception>
+
+NAMESPACE_START
+
+template<typename Command>
+static bool runSurfaceCommand(const char* operation, Command&& command) {
+    try {
+        command();
+        return true;
+    } catch (const std::exception& error) {
+        Logger::Error(std::string(operation) + ": " + error.what());
+    } catch (...) {
+        Logger::Error(std::string(operation) + ": unknown exception");
+    }
+    return false;
+}
+
+struct VelocityMatrices {
+    glm::mat4 current;
+    std::optional<glm::mat4> previous;
+};
+
+static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const std::vector<std::shared_ptr<Shader>>& programs,
+    const CameraView& rasterView, const std::optional<VelocityMatrices>& motion) {
+    context.setDepthStencilState(DepthStencilState{});
+    GraphicsPipeline pipeline;
+    for (std::size_t i = 0; i < queue.opaqueItems.size(); ++i) {
+        const auto& item = queue.opaqueItems[i];
+        auto& shader = *programs[i];
+        pipeline.shader = &shader;
+        pipeline.rasterizationState.cullMode = item.material->doubleSided ? CullMode::None : CullMode::Back;
+        pipeline.rasterizationState.frontFaceDir = glm::determinant(glm::mat3(item.worldMatrix)) < 0.f
+            ? FrontFaceDir::CW : FrontFaceDir::CCW;
+        context.bindPipeline(pipeline);
+        shader.setMat4("view", rasterView.view);
+        shader.setMat4("projection", rasterView.projection);
+        MaterialSystem::bindResolvedMaterial(context, item.materialAsset.get(), item.materialInstance.get(), shader);
+        shader.setBool("hasNormalMap", item.material->hasNormalMap() && item.supportsNormalMapping);
+        shader.setMat4("model", item.worldMatrix);
+        if (motion) {
+            shader.setMat4("stableClipFromWorld", motion->current);
+            const bool hasPreviousPose = motion->previous && item.previousWorldMatrix;
+            shader.setBool("hasPreviousPose", hasPreviousPose);
+            if (hasPreviousPose) shader.setMat4("previousClipFromLocal", *motion->previous * *item.previousWorldMatrix);
+        }
+        context.drawIndexed(*item.meshResource->geometry(), 0, static_cast<std::uint32_t>(item.meshResource->indexCount()));
+    }
+}
+
+static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
+    glm::ivec2 extent, const CameraView& rasterView, const std::optional<VelocityMatrices>& motion) {
+    const auto variant = motion ? SurfaceShaderVariant::RigidVelocity : SurfaceShaderVariant::NormalRoughness;
+    std::vector<std::shared_ptr<Shader>> programs;
+    programs.reserve(queue->opaqueItems.size());
+    for (const auto& item : queue->opaqueItems) {
+        const auto handle = MaterialSystem::resolveShaderHandle(item.materialAsset.get(), item.materialInstance.get(), item.supportsNormalMapping);
+        auto program = shaders.getSurfaceVariant(handle, variant);
+        if (!program) return {};
+        programs.push_back(std::move(program));
+    }
+
+    RenderTargetDesc desc;
+    desc.debugName = motion ? "scene/velocity" : "scene/normal-roughness";
+    desc.width = extent.x;
+    desc.height = extent.y;
+    if (motion) desc.colors.emplace_back().format = TextureFormat::RG16_Float;
+    desc.colors.emplace_back().format = TextureFormat::RGBA8_UNorm;
+    for (auto& color : desc.colors) {
+        color.sampler.minFilter = color.sampler.magFilter = TexelFilter::Nearest;
+        color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    }
+    desc.depth.enabled = true;
+    desc.depth.storeAction = AttachmentStoreAction::Discard;
+    const char* label = motion ? "scene rigid velocity" : "scene normal roughness";
+    const auto outputs = graph.createTransientFramebuffer(label, desc);
+    std::vector<RenderGraphResourceAccess> accesses;
+    for (const auto color : outputs.colors) accesses.emplace_back(color, TextureAccess::ColorAttachment);
+    accesses.emplace_back(outputs.depth, TextureAccess::DepthAttachment);
+    graph.addPass(label, std::move(accesses),
+        [&graph, target = outputs.framebuffer, queue, programs = std::move(programs), rasterView, motion, label](RenderContext* context) {
+            auto* framebuffer = graph.framebufferTarget(target);
+            if (!framebuffer || !context->beginRendering(framebuffer->framebuffer())) return RenderGraphPassResult::Skipped;
+            const bool drawn = runSurfaceCommand(motion ? "Scene velocity draw failed" : "Normal roughness draw failed", [&] {
+                drawSurfaces(*context, *queue, programs, rasterView, motion);
+            });
+            // 即使绘制失败也结束已开始的阶段。结束时的附件转换同样可能失败。
+            const bool ended = runSurfaceCommand(motion ? "Scene velocity end failed" : "Normal roughness end failed", [&] { context->endRendering(); });
+            return context->checkErrors(label) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+        });
+    return outputs;
+}
+
+SceneVelocityExports addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
+    glm::ivec2 extent, const CameraView& rasterView, const CameraView& stableView, const std::optional<CameraView>& previousView) {
+    VelocityMatrices motion{stableView.viewProjection()};
+    if (previousView) motion.previous = previousView->viewProjection();
+    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, motion);
+    if (outputs.colors.empty()) return {};
+    return {graph.exportTexture("frame scene velocity", {outputs.colors[0]}),
+        graph.exportTexture("frame velocity validity", {outputs.colors[1]})};
+}
+
+RenderGraphExportHandle addSceneNormalRoughnessPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
+    glm::ivec2 extent, const CameraView& rasterView) {
+    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, std::nullopt);
+    if (outputs.colors.empty()) return {};
+    return graph.exportTexture("frame normal roughness", {outputs.colors.front()});
+}
+
+NAMESPACE_END

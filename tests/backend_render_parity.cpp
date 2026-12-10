@@ -271,6 +271,79 @@ void verifySceneDepth(const char* backend, RenderContext& context, AssetManager&
         "sampled scene depth disagrees with projected geometry or background clear");
 }
 
+void verifyNormalRoughness(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    MeshAsset mesh;
+    mesh.hasNormals = mesh.hasTexCoords = mesh.hasTangents = true;
+    const glm::vec3 normal = glm::vec3(1, 2, -2) / 3.f;
+    for (const auto position : {glm::vec3(-.8f, -.8f, 0), glm::vec3(.8f, -.8f, 0), glm::vec3(0, .8f, 0)}) {
+        mesh.vertices.push_back({position, normal, {.5f, .5f}, {1, 0, 0}, glm::cross(normal, glm::vec3(1, 0, 0))});
+        mesh.localBounds.encapsulate(position);
+    }
+    mesh.indices = {0, 1, 2};
+    auto material = std::make_shared<MaterialAsset>();
+    material->material.doubleSided = true;
+    material->material.roughness = .8f;
+    RenderFrameInput input;
+    auto& instance = input.instances.emplace_back();
+    instance.meshResource = assets.loadMeshResource("tests:normal-roughness", mesh);
+    instance.localBounds = mesh.localBounds;
+    instance.materialAsset = material;
+    instance.supportsNormalMapping = true;
+    require(instance.meshResource != nullptr, "normal fixture geometry unavailable");
+    Renderer renderer(context, assets);
+    Camera camera({0, 0, 3});
+    RenderFrameOptions options;
+    const auto draw = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.color, "normal export lost HDR");
+        return frame;
+    };
+    require(!draw().sceneNormalRoughness && renderer.getRenderTargetPoolStats().acquireCount == 0, "disabled normals allocated a target");
+    options.exportNormalRoughness = true;
+    const auto check = [&](glm::vec4 expected) {
+        const auto frame = draw();
+        require(frame.sceneNormalRoughness && frame.sceneNormalRoughness->desc().format == TextureFormat::RGBA8_UNorm &&
+            (frame.sceneVelocity != nullptr) == options.exportSceneVelocity, "surface output selection disagrees with request");
+        const auto packed = readPixel(*frame.sceneNormalRoughness, extent / 2, extent / 2);
+        std::cout << "Normal roughness " << backend << " packed=(" << packed.r << ',' << packed.g << ',' << packed.b << ',' << packed.a << ")\n";
+        require(glm::all(glm::lessThanEqual(glm::abs(packed - expected), glm::vec4(.51f / 255.f))) &&
+            readPixel(*frame.sceneNormalRoughness, 2, 2) == glm::vec4(0), "incorrect packed normal, roughness or coverage");
+    };
+    // (1,2,-2) 折到 (.6,.8)，绕 Z 转 90 度后 (-2,1,-2) 折到 (-.8,.6)。
+    check({.8f, .9f, .8f, 1});
+    instance.worldMatrix = glm::rotate(glm::mat4(1), glm::radians(90.f), glm::vec3(0, 0, 1));
+    check({.1f, .8f, .8f, 1});
+    instance.worldMatrix = glm::rotate(glm::mat4(1), glm::radians(180.f), glm::vec3(0, 1, 0));
+    check({.8f, .1f, .8f, 1});
+    instance.worldMatrix = glm::mat4(1);
+    const auto texture = [&](glm::vec4 texel) -> std::shared_ptr<Texture2D> {
+        TextureDesc desc;
+        desc.width = desc.height = 1;
+        desc.format = TextureFormat::RGBA32_Float;
+        TextureUpload2D upload{&texel, sizeof(texel)};
+        auto result = context.createTexture(desc, &upload);
+        require(result != nullptr, "normal fixture texture unavailable");
+        return result;
+    };
+    material->material.setNormalMap(texture({1, .5f, .5f, 1}));
+    material->material.setMetallicRoughnessMap(texture({1, .25f, 1, 1}));
+    material->material.workflow = MaterialWorkflow::MetallicRoughness;
+    options.exportSceneVelocity = true;
+    // 切线 X 正交化后正比于 (8,-2,2)，粗糙度用贴图绿通道乘材质系数。
+    check({5.f / 6.f, 5.f / 12.f, .2f, 1});
+    material->material.alphaMode = MaterialAlphaMode::Mask;
+    material->material.opacity = .1f;
+    check(glm::vec4(0));
+    options.sceneSamples = 4;
+    const auto msaa = draw();
+    require((msaa.sceneNormalRoughness != nullptr) == (msaa.sceneSamples == 1), "normal output disagrees with actual samples");
+}
+
 void verifyRigidVelocity(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     context.windowsWidth = context.windowsHeight = extent;
@@ -1907,6 +1980,8 @@ int main(int argc, char** argv) {
         verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyRigidVelocity("OpenGL", gl, noop, noop, readGL);
         verifyRigidVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyNormalRoughness("OpenGL", gl, noop, noop, readGL);
+        verifyNormalRoughness("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyBloomHalo(gl, noop, noop, readGL);
         verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyRectangularBloom(gl, noop, noop, readGL);

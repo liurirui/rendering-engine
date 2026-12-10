@@ -100,7 +100,7 @@ void ShaderLibrary::registerBuiltinTechniques() {
     ShaderTechniqueDesc defaultLit;
     defaultLit.name = DefaultLitShaderName();
     defaultLit.passes[passKey(ShaderPassType::Forward)] = {
-        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true };
+        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true };
     registerTechnique(defaultLit);
 
     ShaderTechniqueDesc depthOnly;
@@ -178,17 +178,25 @@ std::shared_ptr<Shader> ShaderLibrary::getPassStrict(const ShaderHandle& handle,
 }
 
 std::shared_ptr<Shader> ShaderLibrary::getRigidVelocityVariant(const ShaderHandle& forward) {
+    return getSurfaceVariant(forward, SurfaceShaderVariant::RigidVelocity);
+}
+
+std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested) {
+    const bool motion = requested == SurfaceShaderVariant::RigidVelocity;
+    const auto supports = [motion](const ShaderPassDesc& source) {
+        return motion ? source.supportsRigidVelocity : source.supportsNormalRoughness;
+    };
     const auto pass = ShaderPassType::Forward;
     if (!getPassStrict(forward, pass)) return nullptr;
     const auto& base = programs_.at(buildProgramKey(forward.name, pass, forward.defines));
-    if (!base.source.supportsRigidVelocity) return nullptr;
+    if (!supports(base.source)) return nullptr;
 
-    auto velocity = forward;
-    velocity.defines.emplace_back("ENGINE_RIGID_VELOCITY");
-    auto shader = getPassStrict(velocity, pass);
+    auto handle = forward;
+    handle.defines.emplace_back(motion ? "ENGINE_RIGID_VELOCITY" : "ENGINE_NORMAL_ROUGHNESS");
+    auto shader = getPassStrict(handle, pass);
     if (!shader) return nullptr;
-    const auto& variant = programs_.at(buildProgramKey(velocity.name, pass, velocity.defines));
-    return variant.source.supportsRigidVelocity && base.compiledSources == variant.compiledSources ? shader : nullptr;
+    const auto& variant = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
+    return supports(variant.source) && base.compiledSources == variant.compiledSources ? shader : nullptr;
 }
 
 std::shared_ptr<Shader> ShaderLibrary::findPass(const ShaderHandle& handle, ShaderPassType pass,
@@ -252,7 +260,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     }
 
     std::array<std::size_t, 3> sources{};
-    if (record.source.supportsRigidVelocity) {
+    if (record.source.supportsRigidVelocity || record.source.supportsNormalRoughness) {
         const std::hash<std::string> hash;
         sources = {hash(vertexSource), hash(fragmentSource), hash(geometrySource)};
     }
