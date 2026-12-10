@@ -69,8 +69,7 @@ Viewer
       -> Light Debug Pass [可选]：读场景深度，叠加到场景颜色
       -> Scene Resolve [启用 MSAA 时]：输出单采样 HDR 与 Bloom Mask
       -> Post Process [可选]
-          -> highlight extraction
-          -> bloom downsample mip chain
+          -> bloom downsample mip chain（第一层直接从单采样自发光遮罩取样）
           -> bloom upsample chain
           -> bloom composite
           -> radial / motion / cartoon / ripple
@@ -266,7 +265,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 ### 改造结果
 
 - 主 HDR color + depth/stencil 合并为 `sceneTarget_`。
-- Bloom 管理 highlight、5 级 downsample、逐级 upsample 和 composite。
+- Bloom 从场景的自发光遮罩直接生成半尺寸第一层，经过共 5 级 downsample、4 级 upsample 和一次全尺寸 HDR composite。首层读取遮罩 RGB，多采样场景先 resolve。各级核沿用目标宽高倒数和边缘钳制。
 - Radial、Motion ping-pong、Cartoon、Ripple 统一管理。
 - 删除十余个裸纹理字段和手写 delete。
 - Bloom viewport 与 texel size 直接读取对应 RenderTarget 实际尺寸。

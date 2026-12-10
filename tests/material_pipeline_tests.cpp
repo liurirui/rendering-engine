@@ -200,8 +200,22 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     Camera camera(glm::vec3(0, 0, 3));
     RenderFrameOptions options;
     options.display.enabled = true;
-    options.effect = PostProcessEffect::Cartoon;
+    const auto sceneHdr = readColor(context, renderer.renderFrame(input, camera, options).color);
     options.bloom.enabled = true;
+    const auto composite = readColor(context, renderer.renderFrame(input, camera, options).color);
+    require(composite != sceneHdr, "emissive edge did not produce a Bloom contribution");
+    // This fresh pool has one allocation per mip. Reject a required read at each stage of the pyramid.
+    for (const char* inputName : {"scene/hdr:color1", "post/bloom-down-4:color0", "post/bloom-up-0:color0"}) {
+        const auto before = context.rejectedSampleTransitions;
+        context.failSampleTransition = inputName;
+        const auto rejected = readColor(context, renderer.renderFrame(input, camera, options).color);
+        context.failSampleTransition.clear();
+        require(context.rejectedSampleTransitions > before && rejected == sceneHdr,
+            "missing Bloom pyramid input did not preserve scene HDR");
+    }
+    require(readColor(context, renderer.renderFrame(input, camera, options).color) == composite,
+        "Bloom pyramid did not recover after a rejected input");
+    options.effect = PostProcessEffect::Cartoon;
     const auto bloomPixels = readColor(context, renderer.renderFrame(input, camera, options).color);
     const auto previousRejections = context.rejectedSampleTransitions;
     context.failSampleTransition = "post/bloom:color0";
@@ -1342,7 +1356,7 @@ void main() {
         options.effect = PostProcessEffect::Bloom;
         const auto bloomPixels = readFrame(renderer.render(scene, camera, options));
         const auto bloomPasses = renderer.getLastRenderGraphStats().passCount;
-        require(bloomPasses == scenePasses + 11, "Bloom did not schedule every mip stage and the final composite");
+        require(bloomPasses == scenePasses + 5 + 4 + 1, "Bloom did not schedule five reductions, four reconstructions and a composite");
         options.effect = PostProcessEffect::RadialBlur;
         require(readFrame(renderer.render(scene, camera, options)) == bloomPixels &&
             renderer.getLastRenderGraphStats().passCount == bloomPasses, "missing radial shader did not return Bloom output");

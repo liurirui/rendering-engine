@@ -48,6 +48,7 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
         shaders_.registerPass(technique + "/" + variant, ShaderPassType::Forward,
             { "resources/shaders/fullscreen.vert", fragment, "" });
     };
+    // Keep the legacy variant available to shader-library callers.
     registerPass("highlight", "resources/shaders/post_highlight.frag");
     registerPass("downsample", "resources/shaders/post_downsample.frag");
     registerPass("upsample", "resources/shaders/post_upsample.frag");
@@ -98,18 +99,15 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
         return {};
     }
     const auto* sceneColor = sceneFBO.colorAttachments.front().texture;
-    auto* highlight = getShader(HightLightShader, "highlight");
     auto* downsample = getShader(DownSampleShader, "downsample");
     auto* upsample = getShader(UpSampleShader, "upsample");
     auto* bloom = getShader(BloomShader, "bloom");
-    if (!highlight || !downsample || !upsample || !bloom) return {};
+    if (!downsample || !upsample || !bloom) return {};
 
     const int width = sceneColor->width();
     const int height = sceneColor->height();
     const RenderGraphTextureDesc bloomDesc = CreateTransientColorDesc("post/bloom", width, height, bloomSampler);
-    const RenderGraphTextureDesc highlightDesc = CreateTransientColorDesc("post/highlight", width, height, bloomSampler);
     const RenderGraphResourceHandle bloomTargetHandle = rg.createTransientRenderTarget("post.bloom", bloomDesc);
-    const RenderGraphResourceHandle highlightTargetHandle = rg.createTransientRenderTarget("post.highlight", highlightDesc);
     std::array<RenderGraphResourceHandle, bloomLevel> downSampleHandles;
     std::array<RenderGraphResourceHandle, bloomLevel - 1> upSampleHandles;
     for (int i = 0; i < bloomLevel; ++i) {
@@ -154,9 +152,8 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
             });
     };
 
-    scheduleBloom("bloom.highlight", *highlight, highlightTargetHandle, {{bloomMask, "sceneBloomMask"}}, false);
     for (int i = 0; i < bloomLevel; ++i) {
-        const auto input = i == 0 ? highlightTargetHandle : downSampleHandles[i - 1];
+        const auto input = i == 0 ? bloomMask : downSampleHandles[i - 1];
         scheduleBloom("bloom.downsample", *downsample, downSampleHandles[i], {{input, "u_texture"}}, true);
     }
     for (int i = bloomLevel - 2; i >= 0; --i) {

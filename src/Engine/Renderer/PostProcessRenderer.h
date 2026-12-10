@@ -38,7 +38,6 @@ private:
     RenderContext& renderContext_;
     ShaderLibrary& shaders_;
     //shader
-    std::shared_ptr<Shader> HightLightShader;
     std::shared_ptr<Shader> DownSampleShader;
     std::shared_ptr<Shader> UpSampleShader;
     std::shared_ptr<Shader> RadialBlurShader;
