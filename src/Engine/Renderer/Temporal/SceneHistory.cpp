@@ -25,6 +25,29 @@ static RenderGraphPassResult drawHistoryPass(RenderContext& context, RenderTarge
     return context.checkErrors(label) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
 }
 
+RenderTarget* SceneHistoryTargets::acquireWriteTarget(RenderContext& context, glm::ivec2 extent, bool withFeedback) {
+    auto& writeTarget = targets[writeIndex];
+    if (!writeTarget) {
+        RenderTargetDesc desc;
+        desc.debugName = withFeedback ? "temporal/resolve" : "temporal/scene-history";
+        desc.width = extent.x;
+        desc.height = extent.y;
+        auto& attachment = desc.colors.emplace_back();
+        attachment.format = TextureFormat::RGBA32_Float;
+        attachment.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+        if (withFeedback) {
+            auto& state = desc.colors.emplace_back();
+            state.format = TextureFormat::RG16_Float;
+            state.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+            state.sampler.minFilter = state.sampler.magFilter = TexelFilter::Nearest;
+        }
+        auto target = std::make_unique<RenderTarget>(context, desc);
+        if (!target->isValid()) return nullptr;
+        writeTarget = std::move(target);
+    }
+    return writeTarget.get();
+}
+
 RenderGraphResourceHandle SceneHistoryCapture::addPass(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
     SceneHistoryTargets& history, RenderGraphResourceHandle color, RenderGraphResourceHandle depth,
     glm::ivec2 extent, glm::vec2 jitterPixels, const glm::mat4& projection) {
@@ -32,23 +55,11 @@ RenderGraphResourceHandle SceneHistoryCapture::addPass(RenderGraph& graph, Rende
     if (!shader) return {};
     if (!quad_) quad_ = createFullscreenQuad(context);
     if (!quad_) return {};
-
-    auto& writeTarget = history.targets[history.writeIndex];
-    if (!writeTarget) {
-        RenderTargetDesc desc;
-        desc.debugName = "temporal/scene-history";
-        desc.width = extent.x;
-        desc.height = extent.y;
-        auto& attachment = desc.colors.emplace_back();
-        attachment.format = TextureFormat::RGBA32_Float;
-        attachment.sampler.addressMode = SamplerAddressMode::ClampToEdge;
-        auto target = std::make_unique<RenderTarget>(context, desc);
-        if (!target->isValid()) return {};
-        writeTarget = std::move(target);
-    }
+    auto* writeTarget = history.acquireWriteTarget(context, extent, false);
+    if (!writeTarget) return {};
     const auto output = graph.importTexture("temporal scene history", *writeTarget->colorTexture());
     graph.addPass("temporal scene history", {{color, TextureAccess::ShaderSample}, {depth, TextureAccess::ShaderSample},
-        {output, TextureAccess::ColorAttachment}}, [shader, color, depth, target = writeTarget.get(), geometry = quad_.get(),
+        {output, TextureAccess::ColorAttachment}}, [shader, color, depth, target = writeTarget, geometry = quad_.get(),
             jitterUV = jitterPixels / glm::vec2(extent), inverseProjection = glm::inverse(projection)]
             (RenderContext* context, const RenderGraphPassInputs& inputs) {
         return drawHistoryPass(*context, *target, *shader, *geometry, "scene history capture", [&] {
@@ -108,7 +119,10 @@ ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, Sha
     exports.depthValidated = graph.exportTexture("depth validated scene history", {validated});
     if (clipColors) {
         const auto clipped = addFilter(graph, shaders, Filter::ColorClip, validated, current, extent, jitterPixels);
-        if (clipped.isValid()) exports.colorClipped = graph.exportTexture("color clipped scene history", {clipped});
+        if (clipped.isValid()) {
+            exports.clippedInput = clipped;
+            exports.colorClipped = graph.exportTexture("color clipped scene history", {clipped});
+        }
     }
     return exports;
 }
@@ -135,6 +149,44 @@ RenderGraphResourceHandle SceneHistoryCapture::addFilter(RenderGraph& graph, Sha
             });
         });
     return output.colors.front();
+}
+
+TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
+    SceneHistoryTargets& targets, RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
+    const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterPixels) {
+    if (previous && (!clipped.isValid() || !velocity.isValid())) return {};
+    ShaderHandle handle(ShaderLibrary::TemporalResolveShaderName());
+    if (previous) handle.defines.emplace_back("ENGINE_USE_HISTORY");
+    auto shader = shaders.getPassStrict(handle, ShaderPassType::Forward);
+    if (!shader) return {};
+    auto* target = targets.acquireWriteTarget(context, extent, true);
+    if (!target) return {};
+    const auto color = graph.importTexture("resolved stable scene", *target->colorTexture());
+    const auto state = graph.importTexture("temporal feedback", *target->colorTexture(1));
+    std::vector<RenderGraphResourceAccess> accesses{{current, TextureAccess::ShaderSample},
+        {color, TextureAccess::ColorAttachment}, {state, TextureAccess::ColorAttachment}};
+    RenderGraphResourceHandle priorState;
+    if (previous) {
+        priorState = graph.importInitializedTexture("previous feedback state", *previous->colorTexture(1));
+        for (auto input : {clipped, velocity, priorState}) accesses.emplace_back(input, TextureAccess::ShaderSample);
+    }
+    graph.addPass("temporal feedback", std::move(accesses), [this, target, shader, current, clipped, velocity, priorState,
+        jitterUV = jitterPixels / glm::vec2(extent)](RenderContext* ctx, const RenderGraphPassInputs& inputs) {
+        return drawHistoryPass(*ctx, *target, *shader, *quad_, "temporal feedback", [&] {
+            shader->setInt("currentHistory", 0);
+            ctx->bindTexture2D(0, inputs.sampledTexture(current));
+            if (priorState.isValid()) {
+                shader->setVec2("jitterUV", jitterUV.x, jitterUV.y);
+                shader->setInt("clippedHistory", 1);
+                shader->setInt("velocity", 2);
+                shader->setInt("previousFeedback", 3);
+                ctx->bindTexture2D(1, inputs.sampledTexture(clipped));
+                ctx->bindTexture2D(2, inputs.sampledTexture(velocity));
+                ctx->bindTexture2D(3, inputs.sampledTexture(priorState));
+            }
+        });
+    });
+    return {graph.exportTexture("resolved temporal history", {color}), graph.exportTexture("temporal feedback state", {state})};
 }
 
 NAMESPACE_END

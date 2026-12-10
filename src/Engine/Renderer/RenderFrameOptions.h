@@ -125,7 +125,9 @@ struct RenderFrameOptions {
     bool exportReprojectedHistory = false;
     bool exportDepthValidatedHistory = false;
     bool exportColorClippedHistory = false;
-    bool needsDepthValidatedHistory() const { return exportDepthValidatedHistory || exportColorClippedHistory; }
+    bool exportTemporalResolve = false;
+    bool needsColorClippedHistory() const { return exportColorClippedHistory || exportTemporalResolve; }
+    bool needsDepthValidatedHistory() const { return exportDepthValidatedHistory || needsColorClippedHistory(); }
     bool needsReprojectedHistory() const { return exportReprojectedHistory || needsDepthValidatedHistory(); }
     bool needsSceneVelocity() const { return exportSceneVelocity || needsReprojectedHistory(); }
 };

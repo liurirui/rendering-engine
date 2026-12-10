@@ -64,6 +64,9 @@ struct RenderedFrame {
     const Texture2D* depthValidatedSceneHistory = nullptr;
     // RGB 为当前 3×3 邻域范围内的历史颜色，A 保留通过验证的前深度。
     const Texture2D* colorClippedSceneHistory = nullptr;
+    // RGB 为递归累积的场景颜色，A 为本帧稳定网格深度。反馈附件 R 为历史权重，G 为有效样本数。
+    const Texture2D* temporalResolvedHistory = nullptr;
+    const Texture2D* temporalFeedback = nullptr;
 };
 
 class Renderer {
@@ -110,6 +113,7 @@ private:
         std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
         ViewHistoryStatus status = ViewHistoryStatus::FirstFrame;
         SceneHistoryTargets gpu;
+        SceneHistoryTargets feedback;
         std::size_t nextJitterSample = 0;
         ViewHistoryStatus match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const;
     };

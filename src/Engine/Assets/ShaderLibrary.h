@@ -71,6 +71,7 @@ public:
     static const char* HistoryReprojectionShaderName();
     static const char* HistoryDepthTestShaderName();
     static const char* HistoryColorClipShaderName();
+    static const char* TemporalResolveShaderName();
     static const char* PostProcessShaderName();
     static const char* IBLShaderName();
 

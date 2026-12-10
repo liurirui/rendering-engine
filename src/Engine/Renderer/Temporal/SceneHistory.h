@@ -14,12 +14,21 @@ struct SceneHistoryTargets {
     std::array<std::unique_ptr<RenderTarget>, 2> targets;
     unsigned writeIndex = 0;
     bool hasPrevious = false;
+    const RenderTarget* previousTarget() const { return hasPrevious ? targets[1 - writeIndex].get() : nullptr; }
+    void commit() { writeIndex = 1 - writeIndex; hasPrevious = true; }
+    RenderTarget* acquireWriteTarget(RenderContext& context, glm::ivec2 extent, bool withFeedback);
 };
 
 struct ReprojectionExports {
     RenderGraphExportHandle raw;
     RenderGraphExportHandle depthValidated;
     RenderGraphExportHandle colorClipped;
+    RenderGraphResourceHandle clippedInput;
+};
+
+struct TemporalResolveExports {
+    RenderGraphExportHandle colorDepth;
+    RenderGraphExportHandle feedback;
 };
 
 class SceneHistoryCapture {
@@ -29,6 +38,9 @@ public:
         glm::ivec2 extent, glm::vec2 jitterPixels, const glm::mat4& projection);
     ReprojectionExports addReprojection(RenderGraph& graph, ShaderLibrary& shaders, const Texture2D& previous, RenderGraphResourceHandle current,
         RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth, bool clipColors);
+    TemporalResolveExports addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, SceneHistoryTargets& targets,
+        RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
+        const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterPixels);
 private:
     enum class Filter { DepthTest, ColorClip };
     RenderGraphResourceHandle addFilter(RenderGraph& graph, ShaderLibrary& shaders, Filter filter, RenderGraphResourceHandle history,

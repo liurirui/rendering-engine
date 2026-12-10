@@ -67,6 +67,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (hasTarget) frame.view = camera.getView(static_cast<float>(extent.x) / extent.y);
     ViewHistory* history = nullptr;
     const Texture2D* previousCapture = nullptr;
+    const RenderTarget* previousFeedback = nullptr;
     if (input.historyKey) {
         auto [slot, inserted] = viewHistories_.try_emplace(options.viewId.slot);
         history = &slot->second;
@@ -74,10 +75,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         frame.viewHistoryStatus = options.resetMotionHistory ? ViewHistoryStatus::ExplicitReset :
             history->match(options.viewId, input.historyKey, sceneInput, frame.view.cameraId);
         if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous) frame.previousStableView = history->view;
-        if (frame.previousStableView && history->gpu.hasPrevious) {
-            previousCapture = history->gpu.targets[1 - history->gpu.writeIndex]->colorTexture();
+        if (frame.previousStableView && history->gpu.previousTarget()) {
+            previousCapture = history->gpu.previousTarget()->colorTexture();
+            if (options.exportTemporalResolve) previousFeedback = history->feedback.previousTarget();
         }
         history->gpu.hasPrevious = false;
+        history->feedback.hasPrevious = false;
         // 从这里到发布 HDR 之间的每个失败出口都会中断本槽，其他槽不受影响。
         history->viewId = options.viewId;
         history->scenePoses.reset();
@@ -119,16 +122,28 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     }
     RenderGraphExportHandle velocityExport, validityExport;
     ReprojectionExports reprojection;
+    SceneVelocityOutputs velocity;
     if (options.needsSceneVelocity() && sceneOutput.surfaceQueue) {
-        const auto velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
+        velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
             extent, rasterView, frame.view, frame.previousStableView, options.needsDepthValidatedHistory());
         if (velocity.velocity.isValid()) {
             velocityExport = frameGraph_.exportTexture("frame scene velocity", {velocity.velocity});
             validityExport = frameGraph_.exportTexture("frame velocity validity", {velocity.validity});
-            if (options.needsReprojectedHistory() && previousCapture && capture.isValid()) {
-                reprojection = historyCapture_.addReprojection(frameGraph_, assetManager_.getShaderLibrary(), *previousCapture, capture,
-                    velocity.velocity, velocity.validity, frame.jitterPixels, velocity.hasPreviousDepth, options.exportColorClippedHistory);
+            // 仅支持速度的程序仍可回查原始捕获，其反馈目标将在执行图之前释放。
+            const auto* source = previousFeedback && velocity.hasPreviousDepth ? previousFeedback->colorTexture() : previousCapture;
+            if (options.needsReprojectedHistory() && source && capture.isValid()) {
+                reprojection = historyCapture_.addReprojection(frameGraph_, assetManager_.getShaderLibrary(), *source, capture,
+                    velocity.velocity, velocity.validity, frame.jitterPixels, velocity.hasPreviousDepth, options.needsColorClippedHistory());
             }
+        }
+    }
+    TemporalResolveExports resolved;
+    if (history) {
+        if (options.exportTemporalResolve && capture.isValid() && velocity.hasPreviousDepth) {
+            resolved = historyCapture_.addResolve(frameGraph_, renderContext_, assetManager_.getShaderLibrary(), history->feedback,
+                capture, reprojection.clippedInput, velocity.velocity, previousFeedback, extent, frame.jitterPixels);
+        } else {
+            history->feedback = {};
         }
     }
     RenderGraphExportHandle normalExport;
@@ -170,8 +185,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             frame.reprojectedSceneHistory = frameGraph_.exportedTexture(reprojection.raw);
             frame.depthValidatedSceneHistory = frameGraph_.exportedTexture(reprojection.depthValidated);
             frame.colorClippedSceneHistory = frameGraph_.exportedTexture(reprojection.colorClipped);
-            history->gpu.writeIndex = 1 - history->gpu.writeIndex;
-            history->gpu.hasPrevious = true;
+            history->gpu.commit();
+            frame.temporalResolvedHistory = frameGraph_.exportedTexture(resolved.colorDepth);
+            frame.temporalFeedback = frameGraph_.exportedTexture(resolved.feedback);
+            if (frame.temporalResolvedHistory && frame.temporalFeedback) history->feedback.commit();
         }
         history->view = frame.view;
         history->worldKey = input.historyKey;
@@ -203,6 +220,7 @@ void Renderer::resize(int width, int height) {
     for (auto& slot : viewHistories_) {
         slot.second.scenePoses.reset();
         slot.second.gpu = {};
+        slot.second.feedback = {};
         slot.second.status = ViewHistoryStatus::TargetChanged;
     }
     lastMotionView_.reset();

@@ -557,6 +557,26 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     context.failTexture.clear();
     require(renderer.renderFrame(input, camera, options).colorClippedSceneHistory, "color clip did not recover");
     options.exportColorClippedHistory = false;
+    options.exportTemporalResolve = true;
+    input.instances.front().key = InstanceKey{1, 0};
+    input.instances.front().previousWorldMatrix = input.instances.front().worldMatrix;
+    require(renderer.renderFrame(input, camera, options).temporalResolvedHistory, "missing temporal seed");
+    context.failTexture = "temporal/resolve:color1";
+    const auto beforeResolveAllocation = context.failedTextureCount;
+    const auto missedFeedback = renderer.renderFrame(input, camera, options);
+    require(context.failedTextureCount == beforeResolveAllocation + 1 && !missedFeedback.temporalResolvedHistory &&
+        !missedFeedback.temporalFeedback && missedFeedback.colorClippedSceneHistory && missedFeedback.color && missedFeedback.displayColor,
+        "failed feedback state allocation published partial history or lost current outputs");
+    context.failTexture.clear();
+    const auto reseeded = renderer.renderFrame(input, camera, options);
+    require(reseeded.temporalResolvedHistory && reseeded.reprojectedSceneHistory &&
+        readColor(context, reseeded.temporalResolvedHistory) == readColor(context, reseeded.currentSceneHistory),
+        "temporal resolve did not seed from current or lost independent raw reprojection after failure");
+    const auto continued = renderer.renderFrame(input, camera, options);
+    require(continued.colorClippedSceneHistory && continued.temporalFeedback &&
+        readColor(context, continued.temporalFeedback)[24 * continued.temporalFeedback->width() + 14].g == 2.f,
+        "temporal feedback did not accumulate the second sample after recovery");
+    options.exportTemporalResolve = false;
     options.captureSceneHistory = false;
     using Failure = FaultInjectingContext::VelocityFailure;
     for (const auto failure : {Failure::Pipeline, Failure::TextureLayout, Failure::EndTransition}) {

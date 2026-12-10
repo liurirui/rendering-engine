@@ -1366,6 +1366,72 @@ void verifyHistoryColorClip(AssetManager& assets, Renderer& renderer, Camera& ca
     require(std::abs(dark.r - .001f) < 1e-6f && retained == dark, "color clip lost an in-box HDR history across a high-contrast diagonal");
 }
 
+void verifyTemporalFeedback(RenderContext& context, AssetManager& assets, Renderer& renderer, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("Temporal feedback");
+    require(addViewerBloomSample(scene, assets), "missing temporal feedback geometry");
+    auto* node = scene.getRootChildren().front().get();
+    auto& material = node->getMeshes().front()->materialAsset->material;
+    RenderFrameOptions options;
+    options.exportTemporalResolve = true;
+    const auto draw = [&](float gray) {
+        material.emissiveColor = glm::vec3(gray);
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && frame.currentSceneHistory && frame.temporalResolvedHistory && frame.temporalFeedback,
+            "missing temporal resolve or feedback state");
+        return frame;
+    };
+    const auto stateAt = [&](const RenderedFrame& frame, int x) {
+        return glm::vec2(sampleFrameTexture(context, assets, *frame.temporalFeedback, {x, 42}, beginFrame, endFrame, readPixel).foreground);
+    };
+    const auto first = draw(1.f);
+    require(stateAt(first, 64) == glm::vec2(0, 1) &&
+        readPixel(*first.temporalResolvedHistory, 64, 42) == readPixel(*first.currentSceneHistory, 64, 42), "temporal seed was not purely current");
+    const auto two = draw(2.f);
+    const float prior = readPixel(*two.temporalResolvedHistory, 64, 42).r;
+    // 边缘邻域含背景零，前色 1 在当前范围 [0,2] 内；反馈为 (1/2)/(1+1/2)。
+    require(std::abs(prior - 5.f / 3.f) < .001f && glm::length(stateAt(two, 64) - glm::vec2(1.f / 3.f, 2)) < .001f,
+        "second frame has incorrect luminance feedback");
+    options.viewId = {2, 1};
+    require(stateAt(draw(7.f), 64) == glm::vec2(0, 1), "another viewport inherited temporal feedback");
+    options.viewId = {};
+    const auto three = draw(4.f);
+    const float weight = (2.f / 3.f) / (1.f + (4.f - prior) / 4.f);
+    const float recursive = readPixel(*three.temporalResolvedHistory, 64, 42).r;
+    require(three.reprojectedSceneHistory && std::abs(readPixel(*three.reprojectedSceneHistory, 64, 42).r - prior) < .001f &&
+        std::abs(recursive - glm::mix(4.f, prior, weight)) < .001f &&
+        glm::length(stateAt(three, 64) - glm::vec2(weight, 3)) < .001f, "feedback used the previous raw frame instead of the accumulated color");
+    auto& materialShader = node->getMeshes().front()->materialAsset->shader;
+    const auto originalShader = materialShader;
+    materialShader = ShaderHandle("tests/velocity-only");
+    assets.getShaderLibrary().registerPass(materialShader.name, ShaderPassType::Forward,
+        {"resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true});
+    beginFrame();
+    const auto legacy = renderer.renderFrame(scene, camera, options);
+    endFrame();
+    require(legacy.reprojectedSceneHistory && !legacy.temporalResolvedHistory && !legacy.temporalFeedback &&
+        std::abs(readPixel(*legacy.reprojectedSceneHistory, 64, 42).r - 4.f) < .001f,
+        "velocity-only material did not reproject the prior raw frame");
+    materialShader = originalShader;
+    require(stateAt(draw(4.f), 64) == glm::vec2(0, 1) && stateAt(draw(4.f), 64) == glm::vec2(.5f, 2),
+        "temporal history did not restart after the velocity-only material");
+    for (int i = 0; i < 5; ++i) draw(4.f);
+    require(glm::length(stateAt(draw(4.f), 61) - glm::vec2(.875f, 8.f)) < .001f, "stationary feedback did not saturate at eight samples");
+    const float unitsPerPixel = 6.f * std::tan(glm::radians(22.5f)) / 61.f;
+    node->getTransform().setLocalPosition({8 * unitsPerPixel, 0, 0});
+    const auto moving = draw(4.f);
+    require(glm::length(stateAt(moving, 69) - glm::vec2(.4375f, 8.f)) < .001f, "eight-pixel motion did not reduce feedback");
+    node->markMotionDiscontinuity();
+    require(stateAt(draw(4.f), 69) == glm::vec2(0, 1), "rejected history retained feedback");
+    options.resetMotionHistory = true;
+    const auto cut = draw(9.f);
+    require(!cut.reprojectedSceneHistory && stateAt(cut, 69) == glm::vec2(0, 1) &&
+        readPixel(*cut.temporalResolvedHistory, 69, 42) == readPixel(*cut.currentSceneHistory, 69, 42), "cut did not seed current reconstruction");
+    std::cout << "Temporal feedback second/third HDR=" << prior << '/' << recursive << " third weight=" << weight << '\n';
+}
+
 void verifyCameraReprojection(RenderContext& context, AssetManager& assets, Renderer& renderer, Scene& scene, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     RenderFrameOptions options;
@@ -1670,6 +1736,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyReprojectedHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyHistoryDepthTest(assets, renderer, beginFrame, endFrame, readPixel);
     verifyHistoryColorClip(assets, renderer, camera, beginFrame, endFrame, readPixel);
+    verifyTemporalFeedback(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);
