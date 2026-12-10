@@ -20,6 +20,15 @@ Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
 
 Renderer::~Renderer() = default;
 
+ViewHistoryStatus Renderer::ViewHistory::match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const {
+    if (!(viewId == requested)) return ViewHistoryStatus::GenerationChanged;
+    if (status != ViewHistoryStatus::Continuous) return status;
+    if (worldKey != world) return ViewHistoryStatus::WorldChanged;
+    if (sceneInput != fromScene) return ViewHistoryStatus::InputChanged;
+    if (view.cameraId != cameraId) return ViewHistoryStatus::CameraChanged;
+    return ViewHistoryStatus::Continuous;
+}
+
 std::optional<glm::vec3> RenderedFrame::worldPositionFromDepth(glm::ivec2 pixel, float deviceDepth) const {
     if (!sceneDepth || pixel.x < 0 || pixel.y < 0 || pixel.x >= sceneDepth->width() || pixel.y >= sceneDepth->height() ||
         !(deviceDepth >= 0.f && deviceDepth < 1.f)) return std::nullopt;
@@ -38,21 +47,29 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     // 每 500 毫秒检查一次外部着色器文件。重编译成功后原子替换程序，失败则保留上一版。
     assetManager_.getShaderLibrary().updateHotReload();
     frameGraph_.clear();
-    const auto previous = viewHistories_.extract(options.viewId.slot);
     const bool continuesMotionView = lastMotionView_ && *lastMotionView_ == options.viewId;
     lastMotionView_.reset();
-    if (!meshRenderer_->hasValidTarget()) return {};
-
-    const auto extent = meshRenderer_->targetExtent();
     RenderedFrame frame;
-    frame.view = camera.getView(static_cast<float>(extent.x) / extent.y);
-    if (!previous.empty()) {
-        const auto& history = previous.mapped();
-        if (history.viewId == options.viewId && history.worldKey == input.historyKey && history.sceneInput == sceneInput &&
-            history.view.cameraId == frame.view.cameraId && !options.resetMotionHistory) {
-            frame.previousStableView = history.view;
-        }
+    const auto extent = meshRenderer_->targetExtent();
+    const bool hasTarget = meshRenderer_->hasValidTarget();
+    if (hasTarget) frame.view = camera.getView(static_cast<float>(extent.x) / extent.y);
+    ViewHistory* history = nullptr;
+    if (input.historyKey) {
+        auto [slot, inserted] = viewHistories_.try_emplace(options.viewId.slot);
+        history = &slot->second;
+        if (inserted) history->viewId = options.viewId;
+        frame.viewHistoryStatus = options.resetMotionHistory ? ViewHistoryStatus::ExplicitReset :
+            history->match(options.viewId, input.historyKey, sceneInput, frame.view.cameraId);
+        if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous) frame.previousStableView = history->view;
+        // 从这里到发布 HDR 之间的每个失败出口都会中断本槽，其他槽不受影响。
+        history->viewId = options.viewId;
+        history->scenePoses.reset();
+        history->status = ViewHistoryStatus::PreviousFrameFailed;
+    } else {
+        viewHistories_.erase(options.viewId.slot);
+        frame.viewHistoryStatus = ViewHistoryStatus::UntrackedWorld;
     }
+    if (!hasTarget) return {};
     if (!continuesMotionView || !frame.previousStableView) postProcessRenderer_->invalidateMotionHistory();
 
     const auto subpixel = [](float offset) {
@@ -103,8 +120,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();
-    if (input.historyKey && frame.color) {
-        viewHistories_.emplace(options.viewId.slot, ViewHistory{frame.view, input.historyKey, options.viewId, sceneInput});
+    if (!frame.color) return {};
+    if (history) {
+        history->view = frame.view;
+        history->worldKey = input.historyKey;
+        history->sceneInput = sceneInput;
+        history->status = ViewHistoryStatus::Continuous;
         lastMotionView_ = options.viewId;
     }
     return frame;
@@ -127,7 +148,10 @@ void Renderer::resize(int width, int height) {
         Logger::Error("Renderer resize failed. Keeping the previous scene target.");
         return;
     }
-    viewHistories_.clear();
+    for (auto& slot : viewHistories_) {
+        slot.second.scenePoses.reset();
+        slot.second.status = ViewHistoryStatus::TargetChanged;
+    }
     lastMotionView_.reset();
     if (sizeChanged) {
         postProcessRenderer_->releaseMotionTargets();

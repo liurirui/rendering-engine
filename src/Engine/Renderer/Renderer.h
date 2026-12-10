@@ -21,6 +21,12 @@ class Scene;
 class Texture2D;
 struct RenderStats;
 
+// 描述稳定相机历史在本帧的可用性，供宿主诊断重投影的起始帧。
+enum class ViewHistoryStatus {
+    NoOutput, Continuous, FirstFrame, UntrackedWorld, ExplicitReset, GenerationChanged,
+    WorldChanged, InputChanged, CameraChanged, TargetChanged, PreviousFrameFailed
+};
+
 struct RenderedFrame {
     // 借用的线性 HDR 颜色纹理，有效期到下次渲染、调整尺寸或销毁为止。
     const Texture2D* color = nullptr;
@@ -47,6 +53,7 @@ struct RenderedFrame {
     const Texture2D* sceneVelocityValidity = nullptr;
     // RG 为八面体编码的世界着色法线，B 为粗糙度，A 为有效位。借用期限与 HDR 相同。
     const Texture2D* sceneNormalRoughness = nullptr;
+    ViewHistoryStatus viewHistoryStatus = ViewHistoryStatus::NoOutput;
 };
 
 class Renderer {
@@ -86,10 +93,12 @@ private:
     };
     struct ViewHistory {
         CameraView view;
-        std::uint64_t worldKey;
+        std::uint64_t worldKey = 0;
         RenderViewId viewId;
-        bool sceneInput;
+        bool sceneInput = false;
         std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
+        ViewHistoryStatus status = ViewHistoryStatus::FirstFrame;
+        ViewHistoryStatus match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const;
     };
     std::map<std::uint64_t, ViewHistory> viewHistories_;
     // 残影效果只有一对颜色目标，跨视口切换后须从当前颜色重新累积。

@@ -589,7 +589,8 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
 
     renderer.resize(width + 13, height + 7);
     const auto recovered = renderer.renderFrame(input, camera, options);
-    require(recovered.color && !recovered.previousStableView && recovered.sceneSamples == baseline.sceneSamples &&
+    require(recovered.color && !recovered.previousStableView && recovered.viewHistoryStatus == ViewHistoryStatus::TargetChanged &&
+        recovered.sceneSamples == baseline.sceneSamples &&
         recovered.sceneSampleFallback == SceneSampleFallback::None &&
         recovered.color->width() == width + 13 && recovered.color->height() == height + 7,
         "MSAA did not recover on resize");
@@ -608,7 +609,8 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     const auto previousResolveAttempts = context.resolveAttempts;
     options.exportSceneDepth = true;
     const auto unwritten = renderer.renderFrame(input, camera, options);
-    require(!unwritten.color && !unwritten.displayColor && !unwritten.sceneDepth && !unwritten.previousStableView,
+    require(!unwritten.color && !unwritten.displayColor && !unwritten.sceneDepth && !unwritten.previousStableView &&
+        unwritten.viewHistoryStatus == ViewHistoryStatus::NoOutput,
         "resolve failure published a stale frame");
     options.viewId = {1, 1};
     const auto unaffected = renderer.renderFrame(input, camera, options);
@@ -618,7 +620,9 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     for (float clear : {.2f, .4f}) {
         options.clearColor = glm::vec4(clear, 0.0f, 0.0f, 1.0f);
         const auto singleSample = renderer.renderFrame(input, camera, options);
-        require(singleSample.previousStableView.has_value() == expectPreviousView, "incorrect camera history after resolve failure");
+        require(singleSample.previousStableView.has_value() == expectPreviousView &&
+            singleSample.viewHistoryStatus == (expectPreviousView ? ViewHistoryStatus::Continuous : ViewHistoryStatus::PreviousFrameFailed),
+            "incorrect camera history after resolve failure");
         expectPreviousView = true;
         require(singleSample.color && singleSample.displayColor && singleSample.sceneDepth && singleSample.sceneSamples == 1 &&
             singleSample.sceneSampleFallback == SceneSampleFallback::PreviousResolveFailed &&

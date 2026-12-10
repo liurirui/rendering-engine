@@ -761,20 +761,22 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
     require(camera->getView(1.f).cameraId == id && copied.getView(1.f).cameraId == copyId &&
         camera->position() == glm::vec3(3, 2, 1), "camera assignment lost the destination identity or pose");
     std::optional<CameraView> previousView;
-    const auto captureRed = [&](float red, bool expectPreviousView) {
+    using Status = ViewHistoryStatus;
+    const auto captureRed = [&](float red, Status expectedStatus) {
         options.clearColor.r = red;
         beginFrame();
         const auto frame = renderer.renderFrame(input, *camera, options);
         endFrame();
-        require(frame.color && frame.previousStableView.has_value() == expectPreviousView, "incorrect camera history frame");
+        require(frame.color && frame.viewHistoryStatus == expectedStatus &&
+            frame.previousStableView.has_value() == (expectedStatus == Status::Continuous), "incorrect camera history status");
         previousView = frame.previousStableView;
         return readPixel(*frame.color, 0, 0).r;
     };
-    require(std::abs(captureRed(0.f, false)) < .001f, "unexpected initial camera history");
-    const float accumulated = captureRed(1.f, true);
+    require(std::abs(captureRed(0.f, Status::FirstFrame)) < .001f, "unexpected initial camera history");
+    const float accumulated = captureRed(1.f, Status::Continuous);
     require(std::abs(accumulated - .1f) < .001f, "same camera did not reuse history");
     camera.emplace(glm::vec3(3, 2, 1)); // 在相同的存储位置，以完全相同的姿态重新构造。
-    const float rebuilt = captureRed(2.f, false);
+    const float rebuilt = captureRed(2.f, Status::CameraChanged);
     std::cout << "Camera motion HDR red: accumulated=" << accumulated << " rebuilt=" << rebuilt << '\n';
     require(std::abs(rebuilt - 2.f) < .001f, "new camera inherited history at a reused address");
 
@@ -791,29 +793,30 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
     endFrame();
     require(second.color && !second.previousStableView, "second viewport inherited a previous view");
     const float switched = readPixel(*second.color, 0, 0).r;
-    const float continued = captureRed(2.f, true);
+    const float continued = captureRed(2.f, Status::Continuous);
     options.viewId = {1, 1};
-    const float returned = captureRed(6.f, true);
+    const float returned = captureRed(6.f, Status::Continuous);
     require(std::abs(returned - 6.f) < .001f && previousView->viewProjection() == firstViewport.view.viewProjection() &&
         previousView->viewProjection() != second.view.viewProjection(), "returning viewport mixed camera or afterimage histories");
     options.viewId = {2, 1};
     options.viewId.generation++;
-    const float recycled = captureRed(0.f, false);
+    const float recycled = captureRed(0.f, Status::GenerationChanged);
     renderer.releaseViewHistory({2, 1});
-    captureRed(0.f, true);
+    captureRed(0.f, Status::Continuous);
     renderer.releaseViewHistory(options.viewId);
-    captureRed(0.f, false);
+    captureRed(0.f, Status::FirstFrame);
     options.viewId = {1, 1};
-    captureRed(0.f, true);
+    captureRed(0.f, Status::Continuous);
     std::cout << "Viewport motion HDR red: switched=" << switched << " continued=" << continued
               << " recycled=" << recycled << '\n';
     require(std::abs(switched - 4.f) < .001f && std::abs(continued - 3.8f) < .001f &&
         std::abs(recycled) < .001f, "viewport slot or generation did not isolate motion history");
     ++input.historyKey;
-    captureRed(0.f, false);
+    captureRed(0.f, Status::WorldChanged);
     input.historyKey = 0;
-    captureRed(0.f, false);
-    captureRed(0.f, false);
+    captureRed(0.f, Status::UntrackedWorld);
+    options.resetMotionHistory = true;
+    captureRed(0.f, Status::UntrackedWorld);
 }
 
 void verifyTransientAttachments(RenderContext& context, const FrameCallback& beginFrame,
@@ -1085,7 +1088,8 @@ void verifyCameraReprojection(RenderContext& context, AssetManager& assets, Rend
     beginFrame();
     const auto first = renderer.renderFrame(scene, camera, options);
     endFrame();
-    require(first.sceneDepth && !first.previousStableView, "camera cut retained a previous view");
+    require(first.sceneDepth && !first.previousStableView && first.viewHistoryStatus == ViewHistoryStatus::ExplicitReset,
+        "camera cut did not report an explicit reset");
 
     // 相机离 z=0 平面 3 个世界单位，视场角 45 度。相机向右下各移一像素，静止表面向左上移动。
     const auto initialPosition = camera.position();
@@ -1206,7 +1210,8 @@ void verifySceneVelocityHistory(RenderContext& context, AssetManager& assets, Re
     beginFrame();
     const auto direct = renderer.renderFrame(extractRenderFrameInput(scene), camera, options);
     endFrame();
-    require(direct.sceneVelocityValidity && readPixel(*direct.sceneVelocityValidity, probe.x, probe.y).r == 0.f,
+    require(direct.sceneVelocityValidity && direct.viewHistoryStatus == ViewHistoryStatus::InputChanged &&
+        readPixel(*direct.sceneVelocityValidity, probe.x, probe.y).r == 0.f,
         "direct submission inherited a Scene pose");
     check({0, 0}, false);
 }

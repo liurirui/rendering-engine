@@ -101,6 +101,8 @@ Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显
 
 `RenderedFrame::previousStableView` 保存该视口上一次连续成功提交的稳定相机值。同一槽位的两次提交必须来自同一世代、输入入口、非零世界键和相机。其他槽位可穿插提交。同槽更换世代会取代旧记录；关闭视口时可调用 `releaseViewHistory(viewId)`，过期世代的释放通知不会清除新记录。首帧、切镜、本 Renderer 的有效附件尺寸变化或该槽中间一帧缺 HDR 时重新开始记录。共用上下文的 Renderer 各自维护渲染目标，另一个视口 resize 后仍可继续使用本视口的附件和历史。初始尺寸无效时，等待第一次有效 resize 再创建目标。宿主用当前和前一稳定视图分别投影同一静止世界点，将两次透视除法后的 XY 差乘以 0.5 即得当前 UV 减前一 UV；两帧的光栅抖动均不计入位移。运动物体还需要该表面点前一帧的世界姿态。
 
+`RenderedFrame::viewHistoryStatus` 说明本帧稳定相机快照的连续性。空帧返回 `NoOutput`。有 HDR 时优先报告零世界键 `UntrackedWorld`，其次是宿主请求的 `ExplicitReset`。新槽或显式释放后为 `FirstFrame`；已有槽先核对世代（`GenerationChanged`），然后报告最近的目标变化（`TargetChanged`）或本槽上一次未能发布 HDR（`PreviousFrameFailed`）。可用记录依次核对世界、入口与相机身份，对应 `WorldChanged`、`InputChanged`、`CameraChanged`。全部匹配时为 `Continuous`，此时可读 `previousStableView`。目标改变即释放全部姿态；每个已登记视口仅保留诊断所需的槽记录，关闭后用 `releaseViewHistory` 回收。
+
 **刚体速度。** 设置 `exportSceneVelocity` 后，有效的 1× 帧可借用 `sceneVelocity`（RG16F，每帧 UV 位移，正方向为右、上）及 `sceneVelocityValidity`（RGBA8 红通道，1 有效、0 无效），期限与 HDR 相同。几何阶段复用不透明队列、前向顶点变换和材质遮罩，在单独的两个颜色附件和深度附件上绘制。光栅位置含当前抖动，两组稳定裁剪坐标在片元内各自除以 w，再计算当前减前一。缺少稳定相机、实例键或前姿态的可见表面仍遮挡后方，写入零速度和无效标志；有效静止表面写零速度和有效标志。透明队列与灯光标记不写入。
 
 `renderFrame(Scene&, ...)` 在成功发布速度后，按节点和子网格键保存该次提交的世界矩阵及几何弱引用。下次连续提交中，键与几何均匹配的实例自动取得前姿态。新节点或同槽替换几何从无效开始。关闭速度或速度输出不可用会中断这份记录；同槽切换世界、相机、世代和输入入口遵循前述连续性规则。直接提交输入的宿主自行填写 `key` 与 `previousWorldMatrix`，也可从指定的前次模拟快照提取，控制姿态随模拟推进的时机。
