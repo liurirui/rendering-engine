@@ -590,6 +590,28 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
         context.failTexture.clear();
         require(foregroundRenderer.renderFrame(input, camera, foregroundOptions).foregroundMotion, "nearest motion did not recover");
     }
+    {
+        Renderer nativeRenderer(context, assets);
+        RenderFrameOptions native;
+        native.nativeTaa = native.display.enabled = true;
+        native.bloom.enabled = true;
+        native.clearColor = {.25f, .5f, .75f, .375f};
+        context.failTexture = "temporal/scene-color:color0";
+        const auto before = context.failedTextureCount;
+        const auto fallback = nativeRenderer.renderFrame(input, camera, native);
+        require(context.failedTextureCount == before + 1 && fallback.temporalResolvedHistory && !fallback.nativeTaaApplied &&
+            fallback.color && fallback.displayColor,
+            "failed TAA scene color did not leave current HDR and display available");
+        context.failTexture.clear();
+        const auto fallbackBloom = readColor(context, fallback.color);
+        Renderer rawRenderer(context, assets);
+        RenderFrameOptions raw = native;
+        raw.nativeTaa = false;
+        raw.jitterPixels = fallback.jitterPixels;
+        require(fallbackBloom == readColor(context, rawRenderer.renderFrame(input, camera, raw).color),
+            "TAA fallback shifted the emissive mask relative to the raw HDR base");
+        require(nativeRenderer.renderFrame(input, camera, native).nativeTaaApplied, "TAA scene color did not recover");
+    }
     options.captureSceneHistory = false;
     using Failure = FaultInjectingContext::VelocityFailure;
     for (const auto failure : {Failure::Pipeline, Failure::TextureLayout, Failure::EndTransition}) {

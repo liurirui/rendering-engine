@@ -92,7 +92,8 @@ bool PostProcessRenderer::allocateMotionTargets(int width, int height) {
 }
 
 RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, const ScenePassOutput& scene,
-    int width, int height, const SamplerInfo& bloomSampler, const ResolvedPostProcess& settings) {
+    int width, int height, const SamplerInfo& bloomSampler, const ResolvedPostProcess& settings,
+    RenderGraphResourceHandle reconstructedScene, glm::vec2 jitterUV) {
     const auto highlights = settings.sceneHighlights;
     if (!highlights && !rg.getTexture(scene.emissiveMask)) {
         Logger::Error("Bloom pass skipped: scene bloom mask attachment is missing.");
@@ -127,14 +128,23 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
     struct Input {
         RenderGraphResourceHandle texture;
         const char* sampler;
+        RenderGraphResourceHandle preferred{};
     };
     const auto scheduleBloom = [&, this](const char* name, Shader& shader, TransientColorOutput output,
         std::vector<Input> inputs, bool useTexelSize, float bloomIntensity = 0.0f,
         std::optional<BloomHighlights> extraction = std::nullopt) {
+        const bool firstMask = !highlights && inputs.front().texture == scene.emissiveMask;
+        const bool downsampling = &shader == downsample;
         std::vector<RenderGraphResourceAccess> resources{{output.color, TextureAccess::ColorAttachment}};
-        for (const auto& input : inputs) resources.emplace_back(input.texture, TextureAccess::ShaderSample);
+        if (firstMask && reconstructedScene.isValid()) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(reconstructedScene));
+        for (const auto& input : inputs) {
+            resources.emplace_back(input.texture, TextureAccess::ShaderSample);
+            if (input.preferred.isValid()) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(input.preferred));
+        }
         rg.addPass(name, std::move(resources),
-            [this, &rg, name, &shader, framebuffer = output.framebuffer, inputs, useTexelSize, bloomIntensity, extraction](RenderContext* context) {
+            [this, &rg, name, &shader, framebuffer = output.framebuffer, inputs, useTexelSize, bloomIntensity, extraction,
+                firstMask, downsampling, reconstructedScene, jitterUV]
+            (RenderContext* context, const RenderGraphPassInputs& passInputs) {
                 auto* target = rg.framebufferTarget(framebuffer);
                 if (!target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
                 PostProcessRenderer_graphicsPipeline.shader = &shader;
@@ -143,13 +153,18 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
                 if (useTexelSize) {
                     shader.setVec2("textureSize", 1.0f / target->width(), 1.0f / target->height());
                 }
+                if (downsampling) {
+                    const auto offset = firstMask && passInputs.sampledTexture(reconstructedScene) ? jitterUV : glm::vec2(0.f);
+                    shader.setVec2("sourceOffsetUV", offset.x, offset.y);
+                }
                 if (bloomIntensity > 0.0f) {
                     shader.setFloat("bloomIntensity", bloomIntensity);
                 }
                 if (extraction) shader.setVec2("thresholdKnee", extraction->threshold, extraction->knee);
                 for (std::uint32_t slot = 0; slot < inputs.size(); ++slot) {
                     shader.setInt(inputs[slot].sampler, slot);
-                    context->bindTexture2D(slot, rg.getTexture(inputs[slot].texture));
+                    const auto* preferred = passInputs.sampledTexture(inputs[slot].preferred);
+                    context->bindTexture2D(slot, preferred ? preferred : passInputs.sampledTexture(inputs[slot].texture));
                 }
                 context->draw(*quad_, 0, 6);
                 context->endRendering();
@@ -158,7 +173,7 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
     };
 
     scheduleBloom(highlights ? "bloom.scene-highlights" : "bloom.downsample", *prefilter, downSampleHandles[0],
-        {{firstInput, "u_texture"}}, !highlights, 0.0f, highlights);
+        {{firstInput, "u_texture", highlights ? reconstructedScene : RenderGraphResourceHandle{}}}, !highlights, 0.0f, highlights);
     for (int i = 1; i < levels; ++i) {
         scheduleBloom("bloom.downsample", *downsample, downSampleHandles[i], {{downSampleHandles[i - 1].color, "u_texture"}}, true);
     }
@@ -169,13 +184,14 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
         reconstructed = upSampleHandles[i].color;
     }
     scheduleBloom("bloom.composite", *bloom, bloomOutput,
-        {{scene.hdr, "scene"}, {reconstructed, "bloomBlur"}}, false, settings.bloomIntensity);
+        {{scene.hdr, "scene", reconstructedScene}, {reconstructed, "bloomBlur"}}, false, settings.bloomIntensity);
     return bloomOutput.color;
 }
 
 FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePassOutput& scene,
-    const RenderFrameOptions& options) {
+    const RenderFrameOptions& options, RenderGraphResourceHandle reconstructedScene, glm::vec2 jitterPixels) {
     FrameColorCandidates outputs{scene.hdr};
+    if (reconstructedScene.isValid()) outputs.push_back(reconstructedScene);
     const bool hadMotionHistory = motionHistoryValid_;
     motionHistoryValid_ = false;
     const auto* sceneColor = rg.getTexture(scene.hdr);
@@ -188,7 +204,8 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
     const auto settings = resolvePostProcess(options);
     RenderGraphResourceHandle bloomOutput;
     if (settings.bloomIntensity > 0.0f) {
-        bloomOutput = addBloomPasses(rg, scene, width, height, sampler, settings);
+        bloomOutput = addBloomPasses(rg, scene, width, height, sampler, settings, reconstructedScene,
+            jitterPixels / glm::vec2(width, height));
         if (bloomOutput.isValid()) outputs.push_back(bloomOutput);
     }
 
@@ -197,6 +214,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
 
     const auto inputs = outputs;
     std::vector<RenderGraphResourceAccess> resources{{scene.hdr, TextureAccess::ShaderSample}};
+    if (reconstructedScene.isValid()) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(reconstructedScene));
     if (bloomOutput.isValid()) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(bloomOutput));
     if (settings.lensEffect == PostProcessEffect::MotionBlur) {
         const bool hasMatchingTargets = motionTargetA_ &&

@@ -29,6 +29,7 @@ struct ReprojectionExports {
 struct TemporalResolveExports {
     RenderGraphExportHandle colorDepth;
     RenderGraphExportHandle feedback;
+    RenderGraphResourceHandle resolvedInput;
 };
 
 class SceneHistoryCapture {
@@ -40,14 +41,17 @@ public:
         SceneHistoryTargets& history, RenderGraphResourceHandle color, RenderGraphResourceHandle depth,
         glm::ivec2 extent, glm::vec2 jitterPixels, const glm::mat4& projection);
     ReprojectionExports addReprojection(RenderGraph& graph, ShaderLibrary& shaders, const Texture2D& previous, RenderGraphResourceHandle current,
-        RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth, bool clipColors);
+        RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth,
+        bool clipColors, bool useForegroundMotion);
+    RenderGraphResourceHandle addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
+        RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterPixels);
     TemporalResolveExports addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, SceneHistoryTargets& targets,
         RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
         const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterPixels);
 private:
     enum class Filter { DepthTest, ColorClip };
     RenderGraphResourceHandle addFilter(RenderGraph& graph, ShaderLibrary& shaders, Filter filter, RenderGraphResourceHandle history,
-        RenderGraphResourceHandle reference, glm::ivec2 extent, glm::vec2 jitterPixels);
+        RenderGraphResourceHandle reference, glm::ivec2 extent, glm::vec2 jitterPixels, bool useForegroundMotion = false);
     std::unique_ptr<Geometry> quad_;
 };
 

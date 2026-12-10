@@ -114,8 +114,10 @@ RenderGraphResourceHandle SceneHistoryCapture::addForegroundMotion(RenderGraph& 
 
 ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, ShaderLibrary& shaders,
     const Texture2D& previous, RenderGraphResourceHandle current, RenderGraphResourceHandle velocity,
-    RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth, bool clipColors) {
-    auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::HistoryReprojectionShaderName()), ShaderPassType::Forward);
+    RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth, bool clipColors, bool useForegroundMotion) {
+    ShaderHandle handle(ShaderLibrary::HistoryReprojectionShaderName());
+    if (useForegroundMotion) handle.defines.emplace_back("ENGINE_FOREGROUND_MOTION");
+    auto shader = shaders.getPassStrict(handle, ShaderPassType::Forward);
     if (!shader || !quad_) return {};
     const glm::ivec2 extent(previous.width(), previous.height());
     const auto output = createHistoryOutput(graph, "temporal/reprojection", extent);
@@ -141,7 +143,8 @@ ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, Sha
     const auto raw = output.colors.front();
     ReprojectionExports exports{graph.exportTexture("reprojected scene history", {raw})};
     if (!hasPreviousDepth) return exports;
-    const auto validated = addFilter(graph, shaders, Filter::DepthTest, raw, validity, extent, jitterPixels);
+    const auto validated = addFilter(graph, shaders, Filter::DepthTest, raw, useForegroundMotion ? velocity : validity,
+        extent, jitterPixels, useForegroundMotion);
     if (!validated.isValid()) return exports;
     exports.depthValidated = graph.exportTexture("depth validated scene history", {validated});
     if (clipColors) {
@@ -155,11 +158,12 @@ ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, Sha
 }
 
 RenderGraphResourceHandle SceneHistoryCapture::addFilter(RenderGraph& graph, ShaderLibrary& shaders, Filter filter,
-    RenderGraphResourceHandle history, RenderGraphResourceHandle reference, glm::ivec2 extent, glm::vec2 jitterPixels) {
+    RenderGraphResourceHandle history, RenderGraphResourceHandle reference, glm::ivec2 extent, glm::vec2 jitterPixels, bool useForegroundMotion) {
     const bool depthTest = filter == Filter::DepthTest;
     const char* name = depthTest ? "temporal/depth-test" : "temporal/color-clip";
-    auto shader = shaders.getPassStrict(ShaderHandle(depthTest ? ShaderLibrary::HistoryDepthTestShaderName() :
-        ShaderLibrary::HistoryColorClipShaderName()), ShaderPassType::Forward);
+    ShaderHandle handle(depthTest ? ShaderLibrary::HistoryDepthTestShaderName() : ShaderLibrary::HistoryColorClipShaderName());
+    if (useForegroundMotion) handle.defines.emplace_back("ENGINE_FOREGROUND_MOTION");
+    auto shader = shaders.getPassStrict(handle, ShaderPassType::Forward);
     if (!shader) return {};
     const auto output = createHistoryOutput(graph, name, extent);
     graph.addPass(name, {{history, TextureAccess::ShaderSample}, {reference, TextureAccess::ShaderSample},
@@ -213,7 +217,28 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
             }
         });
     });
-    return {graph.exportTexture("resolved temporal history", {color}), graph.exportTexture("temporal feedback state", {state})};
+    return {graph.exportTexture("resolved temporal history", {color}), graph.exportTexture("temporal feedback state", {state}), color};
+}
+
+RenderGraphResourceHandle SceneHistoryCapture::addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
+    RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterPixels) {
+    auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::TemporalSceneColorShaderName()), ShaderPassType::Forward);
+    if (!shader) return {};
+    const auto output = createHistoryOutput(graph, "temporal/scene-color", extent);
+    graph.addPass("temporal scene color", {{resolved, TextureAccess::ShaderSample}, {scene, TextureAccess::ShaderSample},
+        {output.colors.front(), TextureAccess::ColorAttachment}}, [this, &graph, framebuffer = output.framebuffer, shader,
+        resolved, scene, jitterUV = jitterPixels / glm::vec2(extent)](RenderContext* ctx, const RenderGraphPassInputs& inputs) {
+            auto* target = graph.framebufferTarget(framebuffer);
+            if (!target) return RenderGraphPassResult::Skipped;
+            return drawHistoryPass(*ctx, *target, *shader, *quad_, "temporal scene color", [&] {
+                shader->setVec2("jitterUV", jitterUV.x, jitterUV.y);
+                shader->setInt("resolved", 0);
+                shader->setInt("scene", 1);
+                ctx->bindTexture2D(0, inputs.sampledTexture(resolved));
+                ctx->bindTexture2D(1, inputs.sampledTexture(scene));
+            });
+        });
+    return output.colors.front();
 }
 
 NAMESPACE_END

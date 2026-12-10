@@ -25,7 +25,13 @@ struct RenderStats;
 // 描述稳定相机历史在本帧的可用性，供宿主诊断重投影的起始帧。
 enum class ViewHistoryStatus {
     NoOutput, Continuous, FirstFrame, UntrackedWorld, ExplicitReset, GenerationChanged,
-    WorldChanged, InputChanged, CameraChanged, TargetChanged, PreviousFrameFailed
+    WorldChanged, InputChanged, CameraChanged, TargetChanged, PreviousFrameFailed, ReconstructionChanged
+};
+
+struct ViewSamplingHistory {
+    glm::vec2 jitterPixels{0.f};
+    glm::ivec2 extent{0};
+    float displayExposure = DisplayOptions{}.exposure;
 };
 
 struct RenderedFrame {
@@ -69,6 +75,8 @@ struct RenderedFrame {
     const Texture2D* temporalFeedback = nullptr;
     // RG 为最近前景的稳定 UV 速度，B 为预期前视深度（无效为零），A 为所选表面的当前正向深度。
     const Texture2D* foregroundMotion = nullptr;
+    bool nativeTaaApplied = false;
+    std::optional<ViewSamplingHistory> previousSampling;
 };
 
 class Renderer {
@@ -91,7 +99,7 @@ public:
 
 private:
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera,
-        const RenderFrameOptions& options, bool sceneInput);
+        RenderFrameOptions options, bool sceneInput);
     RenderContext& renderContext_;
     AssetManager& assetManager_;
     std::unique_ptr<MeshRenderer> meshRenderer_;
@@ -109,9 +117,11 @@ private:
     };
     struct ViewHistory {
         CameraView view;
+        ViewSamplingHistory sampling;
         std::uint64_t worldKey = 0;
         RenderViewId viewId;
         bool sceneInput = false;
+        bool nativeTaa = false;
         std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
         ViewHistoryStatus status = ViewHistoryStatus::FirstFrame;
         SceneHistoryTargets gpu;

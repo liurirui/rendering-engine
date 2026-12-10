@@ -21,7 +21,7 @@ enum class PostProcessEffect {
 
 enum class DisplayAntiAliasing { None, FXAA };
 
-enum class SceneSampleFallback { None, InvalidRequest, UnsupportedAttachments, TargetCreationFailed, PreviousResolveFailed };
+enum class SceneSampleFallback { None, InvalidRequest, UnsupportedAttachments, TargetCreationFailed, PreviousResolveFailed, NativeTaa };
 
 inline const char* sceneSampleFallbackText(SceneSampleFallback reason) {
     switch (reason) {
@@ -30,6 +30,7 @@ inline const char* sceneSampleFallbackText(SceneSampleFallback reason) {
     case SceneSampleFallback::UnsupportedAttachments: return "unsupported attachment samples";
     case SceneSampleFallback::TargetCreationFailed: return "target creation failed";
     case SceneSampleFallback::PreviousResolveFailed: return "previous resolve failed";
+    case SceneSampleFallback::NativeTaa: return "native TAA uses 1x";
     }
     return "unknown";
 }
@@ -38,6 +39,7 @@ struct DisplayOptions {
     bool enabled = false;
     float exposure = 1.35f;
     DisplayAntiAliasing antiAliasing = DisplayAntiAliasing::None;
+    float effectiveExposure() const { return std::isfinite(exposure) ? (std::max)(.001f, exposure) : DisplayOptions{}.exposure; }
 };
 
 enum class BloomSource { EmissiveMask, SceneHighlights };
@@ -128,10 +130,15 @@ struct RenderFrameOptions {
     bool exportTemporalResolve = false;
     // 导出光栅网格中每个 3×3 邻域最近表面的速度、预期前深度和当前深度。
     bool exportForegroundMotion = false;
-    bool needsColorClippedHistory() const { return exportColorClippedHistory || exportTemporalResolve; }
+    // 原生分辨率 TAA 在单采样场景上运行，使用视口自己的八帧抖动和递归历史。
+    bool nativeTaa = false;
+    bool needsTemporalResolve() const { return exportTemporalResolve || nativeTaa; }
+    bool needsForegroundMotion() const { return exportForegroundMotion || nativeTaa; }
+    bool needsHaltonJitter() const { return useHaltonJitter || nativeTaa; }
+    bool needsColorClippedHistory() const { return exportColorClippedHistory || needsTemporalResolve(); }
     bool needsDepthValidatedHistory() const { return exportDepthValidatedHistory || needsColorClippedHistory(); }
     bool needsReprojectedHistory() const { return exportReprojectedHistory || needsDepthValidatedHistory(); }
-    bool needsSceneVelocity() const { return exportSceneVelocity || exportForegroundMotion || needsReprojectedHistory(); }
+    bool needsSceneVelocity() const { return exportSceneVelocity || needsForegroundMotion() || needsReprojectedHistory(); }
 };
 
 struct ResolvedPostProcess {

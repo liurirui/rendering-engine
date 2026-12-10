@@ -110,7 +110,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         unsigned int frames = 0;
         unsigned int targetExtents = 0;
         unsigned int clearFrames = 0;
-        std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback> displayedSampleStatus{};
+        std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, bool> displayedSampleStatus{};
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
@@ -146,13 +146,14 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             options.time = static_cast<float>(glfwGetTime());
             const auto frame = renderer.renderFrame(scene, camera, options);
-            const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback);
+            const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback, frame.nativeTaaApplied);
             if (frame.color && sampleStatus != displayedSampleStatus) {
                 displayedSampleStatus = sampleStatus;
                 auto title = "Render Engine | Vulkan | requested " + std::to_string(options.sceneSamples) +
                     "x, active " + std::to_string(frame.sceneSamples) + "x";
                 if (frame.sceneSampleFallback != SceneSampleFallback::None)
                     title += std::string(" | ") + sceneSampleFallbackText(frame.sceneSampleFallback);
+                if (options.nativeTaa) title += frame.nativeTaaApplied ? " | TAA" : " | TAA unavailable";
                 glfwSetWindowTitle(window.get(), title.c_str());
             }
             const auto presentation = presentFrame(context, frame.displayColor,
@@ -170,7 +171,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 const bool hasExpectedDisplay = frames == 1 ? !frame.displayColor :
                     frame.displayColor && frame.displayColor->width() == backbuffer.width() &&
                     frame.displayColor->height() == backbuffer.height();
-                if (!hasExpectedHdr || !hasExpectedDisplay || cleared != expectClear) {
+                const bool expectedReconstruction = !options.nativeTaa || (frame.nativeTaaApplied && frame.sceneSamples == 1);
+                if (!hasExpectedHdr || !hasExpectedDisplay || !expectedReconstruction || cleared != expectClear) {
                     throw std::runtime_error("Vulkan smoke frame has invalid HDR, display size, or fallback status.");
                 }
             }

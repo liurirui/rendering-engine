@@ -1413,6 +1413,172 @@ void verifyHistoryColorClip(AssetManager& assets, Renderer& renderer, Camera& ca
     require(std::abs(dark.r - .001f) < 1e-6f && retained == dark, "color clip lost an in-box HDR history across a high-contrast diagonal");
 }
 
+void verifyNativeMaskAlignment(RenderContext& context, AssetManager& assets, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    const int savedWidth = context.windowsWidth, savedHeight = context.windowsHeight;
+    Renderer taa(context, assets), reference(context, assets);
+    taa.resize(3, 3);
+    reference.resize(3, 3);
+    Scene scene("Asymmetric emissive mask");
+    require(addViewerBloomSample(scene, assets), "missing alignment geometry");
+    auto& transform = scene.getRootChildren().front()->getTransform();
+    transform.setLocalScale({3.f, 2.7f, 1.f});
+    transform.setLocalPosition({-1.59f, -2.1f, 0});
+    const auto draw = [&](Renderer& renderer, const RenderFrameOptions& options) {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color, "missing alignment frame");
+        return frame;
+    };
+    RenderFrameOptions options;
+    options.nativeTaa = true;
+    options.bloom.enabled = true;
+    options.bloom.intensity = 1.f;
+    for (int phase = 0; phase < 2; ++phase) {
+        const auto f = draw(taa, options);
+        require(f.nativeTaaApplied, "missing aligned TAA base");
+        const float halo = readPixel(*f.color, 0, 2).r - readPixel(*f.temporalResolvedHistory, 0, 2).r;
+        // 夹具只有一个底行中心的发光纹素。3×3 只产生一层 1×1 Bloom，四个轴向采样中仅底边有贡献。
+        RenderFrameOptions raster;
+        raster.jitterPixels = f.jitterPixels;
+        const auto raw = draw(reference, raster);
+        for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x)
+            require(std::abs(readPixel(*raw.color, x, y).r - (x == 1 && y == 0 ? 8.f : 0.f)) < .001f, "asymmetric mask changed coverage");
+        const float expected = 2.f * (1.f - std::abs(f.jitterPixels.x));
+        require(std::abs(halo - expected) < .01f && std::abs(halo - 2.f) > .05f,
+            "emissive Bloom mask did not track the stable TAA base");
+        std::cout << "Native mask phase=" << phase << " halo/reference=" << halo << '/' << expected << '\n';
+    }
+    context.windowsWidth = savedWidth;
+    context.windowsHeight = savedHeight;
+}
+
+void verifyNativeEdgeMotion(RenderContext& context, AssetManager& assets, Renderer& renderer, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("Paired native motion");
+    const auto addSurface = [&](float gray) {
+        require(addViewerBloomSample(scene, assets), "missing temporal edge surface");
+        auto* node = scene.getRootChildren().back().get();
+        node->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(gray);
+        return node;
+    };
+    // 在 97×61 稳定网格指定四边。改变 Z 时也调整模型比例，保持投影大小，便于独立预测八像素平移。
+    const auto place = [](SceneNode& node, float z, float left, float right, float bottom, float top) {
+        const float scale = 2.f * z * std::tan(glm::radians(22.5f)) / 61.f;
+        const glm::vec2 stretch = glm::vec2(right - left, top - bottom) * scale / glm::vec2(.30f, .34f);
+        node.getTransform().setLocalScale({stretch.x, stretch.y, 1.f});
+        node.getTransform().setLocalPosition({(left - 48.5f) * scale - .38f * stretch.x,
+            (bottom - 30.5f) * scale - .30f * stretch.y, 3.f - z});
+    };
+    auto* rear = addSurface(1.f);
+    auto* donor = addSurface(5.f);
+    auto* front = addSurface(5.f);
+    place(*rear, 3.f, 30, 80, 20, 55);
+    place(*donor, 2.51f, 38, 59, 35, 50);
+    place(*front, 2.5f, 48, 54, 37, 47);
+    RenderFrameOptions options;
+    options.nativeTaa = true;
+    const auto draw = [&] {
+        beginFrame();
+        auto f = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(f.nativeTaaApplied && f.temporalFeedback, "missing native edge history");
+        return f;
+    };
+    const auto feedback = [&](const RenderedFrame& f, int x) {
+        return glm::vec2(sampleFrameTexture(context, assets, *f.temporalFeedback, {x,42}, beginFrame, endFrame, readPixel).foreground);
+    };
+    for (int i = 0; i < 7; ++i) draw();
+    rear->markMotionDiscontinuity();
+    const auto before = draw();
+    require(feedback(before, 54).g == 8.f && feedback(before, 62).g == 1.f &&
+        std::abs(readPixel(*before.temporalResolvedHistory, 54, 42).r - 5.f) < .001f &&
+        std::abs(readPixel(*before.temporalResolvedHistory, 62, 42).r - 1.f) < .001f, "prior motion candidates are not distinguishable");
+    place(*donor, 2.51f, 0, 21, 35, 50);
+    place(*front, 2.99f, 56, 62, 37, 47);
+    const auto moved = draw();
+    const auto at = [&](const Texture2D* t) { require(t, "missing native motion stage"); return readPixel(*t, 62, 42); };
+    const auto motion = at(moved.foregroundMotion);
+    const auto state = feedback(moved, 62);
+    const auto centerMotion = sampleFrameTexture(context, assets, *moved.sceneVelocity, {62,42}, beginFrame, endFrame, readPixel);
+    require(glm::length(glm::vec2(centerMotion.foreground)) < .0001f && std::abs(motion.r * 97.f - 8.f) < .02f &&
+        std::abs(motion.b - 2.5f) < .001f && std::abs(motion.a - 2.99f) < .001f, "wrong motion or depth at native edge");
+    const auto past = at(moved.reprojectedSceneHistory);
+    require(std::abs(past.r - 5.f) < .001f && std::abs(past.a - 2.51f) < .001f && at(moved.depthValidatedSceneHistory) == past,
+        "native reprojection or depth test used the stationary center");
+    const float current = at(moved.currentSceneHistory).r, clipped = at(moved.colorClippedSceneHistory).r;
+    const float relative = std::abs(current - clipped) / (std::max)(current, clipped);
+    const float weight = .875f / (2.f + relative);
+    require(state.g == 8.f && std::abs(state.r - weight) < .001f &&
+        std::abs(at(moved.color).r - glm::mix(current, clipped, weight)) < .003f, "native feedback used the center sample count or speed");
+    place(*front, 2.5f, 56, 62, 37, 47);
+    const auto separated = draw();
+    require(feedback(separated, 62) == glm::vec2(0,1) && at(separated.depthValidatedSceneHistory) == glm::vec4(0),
+        "separate foreground layer leaked into the rear surface");
+    std::cout << "Native moving edge prior=" << past.r << " age/weight=" << state.g << '/' << state.r << '\n';
+}
+
+void verifyNativeTaa(AssetManager& assets, Renderer& renderer, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("Native TAA");
+    require(addViewerBloomSample(scene, assets), "missing TAA geometry");
+    auto& emitter = scene.getRootChildren().front()->getMeshes().front()->materialAsset->material;
+    emitter.emissiveColor = glm::vec3(2.f);
+    RenderFrameOptions options;
+    options.viewId = {27, 1};
+    options.sceneSamples = 4;
+    options.display.enabled = true;
+    options.display.exposure = .75f;
+    options.clearColor = {0, 0, 0, .375f};
+    const auto draw = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && frame.displayColor, "missing native TAA frame");
+        return frame;
+    };
+    const auto spatial = draw();
+    require(!spatial.nativeTaaApplied, "TAA ran before selection");
+    options.nativeTaa = true;
+    const auto first = draw();
+    require(first.nativeTaaApplied && first.sceneSamples == 1 && first.sceneSampleFallback == SceneSampleFallback::NativeTaa &&
+        first.viewHistoryStatus == ViewHistoryStatus::ReconstructionChanged && !first.previousStableView &&
+        first.jitterPixels != glm::vec2(0) && first.temporalResolvedHistory && first.foregroundMotion,
+        "native TAA did not select its single-sample jittered input");
+    const float seed = readPixel(*first.temporalResolvedHistory, 64, 42).r;
+    require(std::abs(readPixel(*first.currentSceneHistory, 64, 42).r - seed) < .001f &&
+        std::abs(readPixel(*first.color, 64, 42).r - seed) < .001f &&
+        std::abs(readPixel(*first.color, 0, 0).a - .375f) < .001f, "TAA seed did not preserve current reconstruction or alpha");
+    options.bloom.enabled = true;
+    options.bloom.source = BloomSource::SceneHighlights;
+    options.bloom.highlights.threshold = 100.f;
+    options.bloom.highlights.knee = 0.f;
+    emitter.emissiveColor = glm::vec3(8.f);
+    options.display.exposure = .5f;
+    const auto second = draw();
+    require(second.nativeTaaApplied && second.colorClippedSceneHistory && second.jitterPixels != first.jitterPixels &&
+        second.previousSampling && second.previousSampling->jitterPixels == first.jitterPixels &&
+        second.previousSampling->extent == glm::ivec2(97, 61) && second.previousSampling->displayExposure == .75f,
+        "native TAA did not use continuous foreground history");
+    const float filtered = readPixel(*second.temporalResolvedHistory, 64, 42).r;
+    const float rawStable = readPixel(*second.currentSceneHistory, 64, 42).r;
+    std::cout << "Native TAA current/resolved/Bloom/display=" << rawStable << '/' << filtered << '/'
+        << readPixel(*second.color, 64, 42).r << '/' << readPixel(*second.displayColor, 64, 42).r << '\n';
+    require(std::abs(filtered - rawStable) > .01f && std::abs(readPixel(*second.color, 64, 42).r - filtered) < .003f &&
+        std::abs(readPixel(*second.displayColor, 64, 42).r - (1.f - std::exp(-filtered * .5f))) < .002f,
+        "Bloom or tone mapping bypassed temporal reconstruction");
+    options.resetMotionHistory = true;
+    const auto cut = draw();
+    require(cut.nativeTaaApplied && !cut.previousStableView && !cut.previousSampling && cut.jitterPixels == first.jitterPixels &&
+        readPixel(*cut.currentSceneHistory, 64, 42) == readPixel(*cut.temporalResolvedHistory, 64, 42), "native cut reused stale samples");
+    options.nativeTaa = options.resetMotionHistory = false;
+    const auto restored = draw();
+    require(!restored.nativeTaaApplied && restored.sceneSamples == spatial.sceneSamples && restored.jitterPixels == glm::vec2(0),
+        "disabling native TAA did not restore the requested scene sampling");
+    std::cout << "Native TAA stable/resolved=" << rawStable << '/' << filtered << " restored samples=" << restored.sceneSamples << '\n';
+}
+
 void verifyTemporalFeedback(RenderContext& context, AssetManager& assets, Renderer& renderer, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     Scene scene("Temporal feedback");
@@ -1785,6 +1951,9 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyHistoryColorClip(assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyTemporalFeedback(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyForegroundMotion(context, assets, renderer, beginFrame, endFrame, readPixel);
+    verifyNativeTaa(assets, renderer, camera, beginFrame, endFrame, readPixel);
+    verifyNativeEdgeMotion(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
+    verifyNativeMaskAlignment(context, assets, camera, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);

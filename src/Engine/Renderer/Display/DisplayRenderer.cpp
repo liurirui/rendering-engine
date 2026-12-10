@@ -18,7 +18,7 @@ FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColo
     if (!quad_) quad_ = createFullscreenQuad(context_);
     if (!quad_) return {};
 
-    const float exposure = std::isfinite(options.exposure) ? options.exposure : DisplayOptions{}.exposure;
+    const float exposure = options.effectiveExposure();
     const auto toneMap = addPass(graph, hdr, width, height, "display/tone-map", ShaderLibrary::ToneMapShaderName(),
         [exposure](Shader& shader, const Texture2D&) { shader.setFloat("exposure", exposure); });
     if (!toneMap.isValid()) return {};

@@ -17,7 +17,8 @@ class PostProcessRenderer {
 public:
     PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~PostProcessRenderer();
-    FrameColorCandidates render(RenderGraph& graph, const ScenePassOutput& scene, const RenderFrameOptions& options);
+    FrameColorCandidates render(RenderGraph& graph, const ScenePassOutput& scene, const RenderFrameOptions& options,
+        RenderGraphResourceHandle reconstructedScene = {}, glm::vec2 jitterPixels = {});
     void releaseMotionTargets();
     void invalidateMotionHistory() { motionHistoryValid_ = false; }
 
@@ -28,7 +29,7 @@ private:
     };
     EffectPass effectPass(PostProcessEffect effect);
     RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, const ScenePassOutput& scene, int width, int height,
-        const SamplerInfo& sampler, const ResolvedPostProcess& settings);
+        const SamplerInfo& sampler, const ResolvedPostProcess& settings, RenderGraphResourceHandle reconstructedScene, glm::vec2 jitterUV);
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
     bool allocateMotionTargets(int width, int height);
     RenderGraphPassResult drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
