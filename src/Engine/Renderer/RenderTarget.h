@@ -16,6 +16,7 @@ struct RenderTargetColorDesc {
     AttachmentAction loadAction = AttachmentAction::Clear;
     glm::vec4 clearColor = glm::vec4(0.0f);
     bool resolveDestination = false;
+    AttachmentStoreAction storeAction = AttachmentStoreAction::Store;
 };
 
 struct RenderTargetDepthDesc {
@@ -26,6 +27,7 @@ struct RenderTargetDepthDesc {
     double clearDepth = 1.0;
     uint32_t clearStencil = 0;
     bool useStencil = true;
+    AttachmentStoreAction storeAction = AttachmentStoreAction::Store;
 };
 
 struct RenderTargetDesc {

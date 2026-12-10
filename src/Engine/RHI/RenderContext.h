@@ -25,12 +25,16 @@ enum class AttachmentAction {
     Clear
 };
 
+// Discard 允许后端丢弃附件内容，后续读取前必须重新写入。
+enum class AttachmentStoreAction { Store, Discard };
+
 struct ColorAttachment {
     unsigned int attachment = 0;
     Texture2D* texture = nullptr;
     TextureSubresource subresource;
     AttachmentAction action = AttachmentAction::Clear;
     glm::vec4 clearColor;
+    AttachmentStoreAction storeAction = AttachmentStoreAction::Store;
 };
 
 struct DepthStencilAttachment {
@@ -41,7 +45,7 @@ struct DepthStencilAttachment {
     double depthClearValue = 1.0;
     uint32_t stencilClearValue = 0;
     bool useStencil = true;
-
+    AttachmentStoreAction storeAction = AttachmentStoreAction::Store;
 };
 
 enum class CullMode : uint32_t {

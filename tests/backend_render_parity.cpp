@@ -656,6 +656,56 @@ void verifyTransientAttachments(RenderContext& context, const FrameCallback& beg
         "clear retained a framebuffer lease or an attachment view");
 }
 
+void verifyAttachmentStores(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    RenderTargetPool pool(context);
+    RenderTargetDesc desc;
+    desc.debugName = "attachment store";
+    desc.colors.resize(2);
+    desc.colors[0].clearColor = {2, 0, 0, 1};
+    desc.colors[1].clearColor = {0, 3, 0, 1};
+    desc.depth.enabled = true;
+    for (const auto store : {AttachmentStoreAction::Discard, AttachmentStoreAction::Store}) {
+        desc.colors[1].storeAction = desc.depth.storeAction = store;
+        RenderGraph graph(&pool);
+        const auto attachments = graph.createTransientFramebuffer("store fixture", desc);
+        const auto red = attachments.colors[0], green = attachments.colors[1], depth = attachments.depth;
+        graph.addPass("clear with store actions", {{red, TextureAccess::ColorAttachment},
+            {green, TextureAccess::ColorAttachment}, {depth, TextureAccess::DepthAttachment}},
+            [&](RenderContext*) {
+                auto* target = graph.getRenderTarget(red);
+                require(target, "store fixture missing attachments");
+                auto& fb = target->framebuffer();
+                require(fb.colorAttachments[1].storeAction == store && fb.depthStencilAttachment.storeAction == store,
+                    "pool did not apply the new store actions");
+                require(context.beginRendering(fb), "failed to begin store fixture");
+                context.endRendering();
+                return context.checkErrors("attachment store") ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+            });
+        bool sampled = false;
+        graph.addPass("sample green slot", {{green, TextureAccess::ShaderSample}},
+            [&](RenderContext*) { sampled = true; return RenderGraphPassResult::Success; });
+        beginFrame();
+        require(graph.execute(&context), "invalid attachment store graph");
+        endFrame();
+        const bool stored = store == AttachmentStoreAction::Store;
+        require(graph.wasWritten(red) && graph.wasWritten(green) == stored && graph.wasWritten(depth) == stored &&
+            sampled == stored && graph.stats().failedPassCount == 0, "discarded output published or stored sibling lost");
+        require(glm::length(readPixel(*graph.getTexture(red), 0, 0) - glm::vec4(2, 0, 0, 1)) < .001f,
+            "discarding an attachment damaged its stored sibling");
+        if (stored) require(glm::length(readPixel(*graph.getTexture(green), 0, 0) - glm::vec4(0, 3, 0, 1)) < .001f,
+            "reused target lost stored color");
+        if (!stored) {
+            ColorAttachment conflictingView;
+            conflictingView.storeAction = AttachmentStoreAction::Store;
+            graph.addPass("conflicting store", {RenderGraphResourceAccess::colorAttachment(green, conflictingView)},
+                [](RenderContext*) { return RenderGraphPassResult::Success; });
+            require(!graph.execute(&context), "accepted a store action conflicting with the transient attachment");
+        }
+    }
+    require(pool.stats().createCount == 1 && pool.stats().reuseCount == 1, "store action prevented allocation reuse");
+}
+
 void verifyProjectionJitter(Renderer& renderer, Scene& scene, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     // 在 97×61 的目标上，发光体右上角投影到约 (65.19, 46.21)。
@@ -1379,6 +1429,8 @@ int main(int argc, char** argv) {
         verifyCameraHistory(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyTransientAttachments(gl, noop, noop, readGL);
         verifyTransientAttachments(vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyAttachmentStores(gl, noop, noop, readGL);
+        verifyAttachmentStores(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyMsaa("OpenGL", gl, noop, noop, readGL);
         verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyBloomHalo(gl, noop, noop, readGL);

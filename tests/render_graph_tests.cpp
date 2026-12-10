@@ -262,6 +262,19 @@ void verifyAttachmentLoads() {
         graph.wasWritten(color, {2, 1, 3, 1}) && !graph.wasWritten(color, {2, 1, 2, 1}) &&
         graph.wasWritten(depth, {1, 1, 2, 1}) && !graph.wasWritten(depth, testFace),
         "attachment load/clear changed unrelated subresources or published test-only depth");
+    depthView.storeAction = AttachmentStoreAction::Discard;
+    const auto discardDepth = RenderGraphResourceAccess::depthAttachment(depth, depthView, DepthAttachmentUse::TestOnly);
+    bool skipDiscard = true;
+    int depthReads = 0;
+    graph.addPass("discard loaded depth", {discardDepth}, [&](RenderContext*) {
+        return skipDiscard ? Result::Skipped : Result::Success;
+    });
+    graph.addPass("read depth after discard", {{depth, RenderGraphAccess::Read, TextureAccess::DepthAttachment, testFace}},
+        [&](RenderContext*) { ++depthReads; return Result::Success; });
+    require(graph.execute(&context) && depthReads == 1, "skipped discard lost the loaded depth");
+    skipDiscard = false;
+    require(graph.execute(&context) && depthReads == 1 && graph.wasWritten(depth, {1, 1, 2, 1}),
+        "test-only depth discard retained contents or invalidated a sibling face");
 }
 
 void verifyImportedSubresources() {

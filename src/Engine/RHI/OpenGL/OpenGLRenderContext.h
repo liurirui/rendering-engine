@@ -40,6 +40,8 @@ private:
     unsigned int textureName(const Texture2D* texture, TextureUsage requiredUsage) const;
 
     struct PassState {
+        RenderArea area;
+        std::vector<unsigned int> discardAttachments;
         int drawFramebuffer = 0;
         int readFramebuffer = 0;
         int viewport[4]{};

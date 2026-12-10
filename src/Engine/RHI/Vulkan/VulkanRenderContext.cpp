@@ -691,7 +691,7 @@ bool VulkanRenderContext::beginRendering(FrameBufferInfo& framebuffer) {
         info.imageView = attachments.colors[index];
         info.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         info.loadOp = color.action == AttachmentAction::Clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-        info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        info.storeOp = color.storeAction == AttachmentStoreAction::Discard ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         std::memcpy(info.clearValue.color.float32, &color.clearColor.x, 4 * sizeof(float));
         colors.push_back(info);
     }
@@ -702,7 +702,7 @@ bool VulkanRenderContext::beginRendering(FrameBufferInfo& framebuffer) {
         depth.imageView = attachments.depth;
         depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         depth.loadOp = depthDesc.action == AttachmentAction::Clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-        depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depth.storeOp = depthDesc.storeAction == AttachmentStoreAction::Discard ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         depth.clearValue.depthStencil = {static_cast<float>(depthDesc.depthClearValue), depthDesc.stencilClearValue};
     }
     VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};

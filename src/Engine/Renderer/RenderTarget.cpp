@@ -110,6 +110,7 @@ bool RenderTarget::createAttachments(int width, int height) {
         attachment.attachment = static_cast<unsigned int>(i);
         attachment.texture = texture.get();
         attachment.action = color.loadAction;
+        attachment.storeAction = color.storeAction;
         attachment.clearColor = color.clearColor;
         candidate.colorAttachments.emplace_back(attachment);
         colors.emplace_back(std::move(texture));
@@ -123,6 +124,7 @@ bool RenderTarget::createAttachments(int width, int height) {
         if (!depth) return false;
         depthAttachment.texture = depth.get();
         depthAttachment.action = desc_.depth.loadAction;
+        depthAttachment.storeAction = desc_.depth.storeAction;
         depthAttachment.depthClearValue = desc_.depth.clearDepth;
         depthAttachment.stencilClearValue = desc_.depth.clearStencil;
         depthAttachment.useStencil = desc_.depth.useStencil;
@@ -160,16 +162,20 @@ void RenderTarget::updatePassDesc(const RenderTargetDesc& desc) {
     desc_.debugName = desc.debugName;
     for (size_t index = 0; index < desc_.colors.size(); ++index) {
         desc_.colors[index].loadAction = desc.colors[index].loadAction;
+        desc_.colors[index].storeAction = desc.colors[index].storeAction;
         desc_.colors[index].clearColor = desc.colors[index].clearColor;
         framebuffer_.colorAttachments[index].action = desc.colors[index].loadAction;
+        framebuffer_.colorAttachments[index].storeAction = desc.colors[index].storeAction;
         framebuffer_.colorAttachments[index].clearColor = desc.colors[index].clearColor;
     }
     if (desc_.depth.enabled) {
         desc_.depth.loadAction = desc.depth.loadAction;
+        desc_.depth.storeAction = desc.depth.storeAction;
         desc_.depth.clearDepth = desc.depth.clearDepth;
         desc_.depth.clearStencil = desc.depth.clearStencil;
         desc_.depth.useStencil = desc.depth.useStencil;
         framebuffer_.depthStencilAttachment.action = desc.depth.loadAction;
+        framebuffer_.depthStencilAttachment.storeAction = desc.depth.storeAction;
         framebuffer_.depthStencilAttachment.depthClearValue = desc.depth.clearDepth;
         framebuffer_.depthStencilAttachment.stencilClearValue = desc.depth.clearStencil;
         framebuffer_.depthStencilAttachment.useStencil = desc.depth.useStencil;

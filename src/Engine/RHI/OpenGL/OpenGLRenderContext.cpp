@@ -233,7 +233,20 @@ bool OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
         Logger::Error("OpenGL pass render area exceeds the attachment extent.");
         return false;
     }
-    passStates_.emplace_back();
+    PassState pass;
+    pass.area = area;
+    if (GLAD_GL_VERSION_4_3 && glInvalidateSubFramebuffer) {
+        for (const auto& color : fbo.colorAttachments) {
+            if (color.storeAction == AttachmentStoreAction::Discard)
+                pass.discardAttachments.push_back(GL_COLOR_ATTACHMENT0 + color.attachment);
+        }
+        const auto& depth = fbo.depthStencilAttachment;
+        if (depth.texture && depth.storeAction == AttachmentStoreAction::Discard) {
+            pass.discardAttachments.push_back(GL_DEPTH_ATTACHMENT);
+            if (depth.useStencil) pass.discardAttachments.push_back(GL_STENCIL_ATTACHMENT);
+        }
+    }
+    passStates_.push_back(std::move(pass));
     auto& state = passStates_.back();
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &state.drawFramebuffer);
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &state.readFramebuffer);
@@ -289,6 +302,10 @@ bool OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
 void OpenGLRenderContext::endRendering() {
     if (passStates_.empty()) return;
     const auto& state = passStates_.back();
+    if (!state.discardAttachments.empty()) {
+        glInvalidateSubFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLsizei>(state.discardAttachments.size()),
+            state.discardAttachments.data(), state.area.x, state.area.y, state.area.width, state.area.height);
+    }
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, state.drawFramebuffer);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, state.readFramebuffer);
     glViewport(state.viewport[0], state.viewport[1], state.viewport[2], state.viewport[3]);

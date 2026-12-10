@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RenderGraphResource.h"
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -20,13 +21,15 @@ struct RenderGraphResourceAccess {
     realtimerenderingengine::TextureAccess textureAccess;
     realtimerenderingengine::TextureSubresourceRange range;
     bool optional = false;
+    // 省略时继承图自建附件的保存动作，外部附件默认保留。
+    std::optional<realtimerenderingengine::AttachmentStoreAction> storeAction;
 
     static RenderGraphResourceAccess colorAttachment(RenderGraphResourceHandle handle,
         const realtimerenderingengine::ColorAttachment& color) {
         const auto access = color.action == realtimerenderingengine::AttachmentAction::Load
             ? RenderGraphAccess::ReadWrite : RenderGraphAccess::Write;
         return {handle, access, realtimerenderingengine::TextureAccess::ColorAttachment,
-            {color.subresource.mipLevel, 1, color.subresource.layer, 1}};
+            {color.subresource.mipLevel, 1, color.subresource.layer, 1}, color.storeAction};
     }
 
     static RenderGraphResourceAccess depthAttachment(RenderGraphResourceHandle handle,
@@ -35,7 +38,7 @@ struct RenderGraphResourceAccess {
         if (depth.action == realtimerenderingengine::AttachmentAction::Load)
             access = use == DepthAttachmentUse::TestOnly ? RenderGraphAccess::Read : RenderGraphAccess::ReadWrite;
         return {handle, access, realtimerenderingengine::TextureAccess::DepthAttachment,
-            {depth.subresource.mipLevel, 1, depth.subresource.layer, 1}};
+            {depth.subresource.mipLevel, 1, depth.subresource.layer, 1}, depth.storeAction};
     }
 
     // 采样视图覆盖的每个 mip 和层都在本次执行中标记为 Written 后，才准备这项可选采样。
@@ -54,8 +57,9 @@ struct RenderGraphResourceAccess {
                 ? RenderGraphAccess::Write : RenderGraphAccess::Read, usage, range) {}
 
     RenderGraphResourceAccess(RenderGraphResourceHandle handle, RenderGraphAccess access,
-        realtimerenderingengine::TextureAccess usage, const realtimerenderingengine::TextureSubresourceRange& range = {})
-        : handle(handle), access(access), textureAccess(usage), range(range) {}
+        realtimerenderingengine::TextureAccess usage, const realtimerenderingengine::TextureSubresourceRange& range = {},
+        std::optional<realtimerenderingengine::AttachmentStoreAction> store = std::nullopt)
+        : handle(handle), access(access), textureAccess(usage), range(range), storeAction(store) {}
 };
 
 enum class RenderGraphPassResult {

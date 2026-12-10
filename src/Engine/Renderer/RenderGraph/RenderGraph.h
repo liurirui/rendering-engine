@@ -59,6 +59,7 @@ public:
 private:
     RenderGraphResourceHandle findOrImportTexture(const char* name, const realtimerenderingengine::Texture2D& texture);
     bool validate() const;
+    realtimerenderingengine::AttachmentStoreAction attachmentStoreAction(const RenderGraphResourceAccess& use) const;
     void allocateTransientResources();
     void releaseTransientResources();
     bool isValidHandle(RenderGraphResourceHandle handle) const;

@@ -47,6 +47,8 @@ bool overlaps(const TextureSubresourceRange& lhs, const TextureSubresourceRange&
 }
 
 bool supportsAccess(const TextureDesc& desc, const RenderGraphResourceAccess& use) {
+    if (use.storeAction == AttachmentStoreAction::Discard && use.textureAccess != TextureAccess::ColorAttachment &&
+        use.textureAccess != TextureAccess::DepthAttachment) return false;
     switch (use.textureAccess) {
     case TextureAccess::ShaderSample:
         return use.access == RenderGraphAccess::Read && hasUsage(desc.usage, TextureUsage::Sampled);
@@ -78,6 +80,18 @@ RenderGraph::~RenderGraph() {
     releaseTransientResources();
 }
 
+AttachmentStoreAction RenderGraph::attachmentStoreAction(const RenderGraphResourceAccess& use) const {
+    const auto& resource = resources_[use.handle.index];
+    if (resource.transientFramebuffer) {
+        const auto& framebuffer = transientFramebuffers_[*resource.transientFramebuffer];
+        if (use.textureAccess == TextureAccess::ColorAttachment)
+            return framebuffer.desc.colors[use.handle.index - framebuffer.firstResource].storeAction;
+        if (use.textureAccess == TextureAccess::DepthAttachment)
+            return framebuffer.desc.depth.storeAction;
+    }
+    return use.storeAction.value_or(AttachmentStoreAction::Store);
+}
+
 bool RenderGraph::validate() const {
     for (const auto& pass : passes_) {
         const auto& uses = pass->resources();
@@ -92,6 +106,11 @@ bool RenderGraph::validate() const {
             if (!resolveRange(resource.textureDesc, range) || !supportsAccess(resource.textureDesc, use) ||
                 (use.optional && use.textureAccess != TextureAccess::ShaderSample)) {
                 Logger::Error("RenderGraph invalid texture range or access. pass=" + pass->name() +
+                    ", resource=" + resource.name);
+                return false;
+            }
+            if (use.storeAction && *use.storeAction != attachmentStoreAction(use)) {
+                Logger::Error("RenderGraph attachment store action conflicts with framebuffer. pass=" + pass->name() +
                     ", resource=" + resource.name);
                 return false;
             }
@@ -194,10 +213,12 @@ bool RenderGraph::execute(RenderContext* context) {
         }
         if (result == RenderGraphPassResult::Failed) ++stats_.failedPassCount;
         for (const auto& use : pass->resources()) {
-            if (use.access == RenderGraphAccess::Read) continue;
+            const bool discard = attachmentStoreAction(use) == AttachmentStoreAction::Discard;
+            if (use.access == RenderGraphAccess::Read && !discard) continue;
             auto& resource = resources_[use.handle.index];
             visitSubresources(resource.textureDesc, use.range, [&](std::size_t index) {
-                resource.contents[index] = result == RenderGraphPassResult::Success ? Contents::Written : Contents::Undefined;
+                resource.contents[index] = result == RenderGraphPassResult::Success && !discard
+                    ? Contents::Written : Contents::Undefined;
                 return true;
             });
         }
