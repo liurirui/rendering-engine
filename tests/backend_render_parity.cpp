@@ -1055,6 +1055,65 @@ void verifyProjectionJitter(Renderer& renderer, Scene& scene, Camera& camera,
         glm::length(horizontal - glm::vec2(8, 0)) < .001f, "incorrect per-axis raster displacement");
 }
 
+void verifySceneVelocityHistory(RenderContext& context, AssetManager& assets, Renderer& renderer, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("Scene velocity history");
+    require(addViewerBloomSample(scene, assets), "missing surface for scene velocity");
+    RenderFrameOptions options;
+    options.exportSceneVelocity = true;
+    const auto draw = [&] {
+        beginFrame();
+        auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color, "missing scene history frame");
+        return frame;
+    };
+    const glm::ivec2 probe(61, 42);
+    const auto check = [&](glm::vec2 expectedPixels, bool valid) {
+        const auto frame = draw();
+        require(frame.sceneVelocity && frame.sceneVelocityValidity, "missing scene velocity");
+        const auto samples = sampleFrameTexture(context, assets, *frame.sceneVelocity, probe, beginFrame, endFrame, readPixel);
+        const glm::vec2 measured = glm::vec2(samples.foreground) * glm::vec2(97, 61);
+        require(glm::length(measured - expectedPixels) < .002f && readPixel(*frame.sceneVelocityValidity, probe.x, probe.y).r == float(valid),
+            "Scene velocity did not match the submitted instance history");
+        std::cout << "Scene instance velocity pixels=(" << measured.x << ',' << measured.y << ") valid=" << valid << '\n';
+    };
+
+    check({0, 0}, false);
+    auto* node = scene.getMeshNodes().front();
+    const float worldUnitsPerPixel = 6.f * std::tan(glm::radians(22.5f)) / 61.f;
+    node->getTransform().setLocalPosition({worldUnitsPerPixel, -worldUnitsPerPixel, 0});
+    check({1, -1}, true);
+    check({0, 0}, true);
+    options.exportSceneVelocity = false;
+    require(!draw().sceneVelocity, "disabled Scene velocity returned an attachment");
+    options.exportSceneVelocity = true;
+    check({0, 0}, false);
+    check({0, 0}, true);
+
+    // 用几何相同的独立资源替换原槽，像素保持可见，但无法沿用旧表面的前一姿态。
+    AssetManager otherAssets(context, ".");
+    Scene other("Replacement surface");
+    require(addViewerBloomSample(other, otherAssets), "could not create independent geometry");
+    auto& geometry = node->getMeshes().front()->resource;
+    const auto replacement = other.getMeshNodes().front()->getMeshes().front()->resource;
+    require(geometry != replacement, "fixture reused the same geometry");
+    geometry = replacement;
+    check({0, 0}, false);
+    check({0, 0}, true);
+    scene.detach(node).reset();
+    require(addViewerBloomSample(scene, otherAssets), "could not recreate surface");
+    check({0, 0}, false);
+    check({0, 0}, true);
+
+    beginFrame();
+    const auto direct = renderer.renderFrame(extractRenderFrameInput(scene), camera, options);
+    endFrame();
+    require(direct.sceneVelocityValidity && readPixel(*direct.sceneVelocityValidity, probe.x, probe.y).r == 0.f,
+        "direct submission inherited a Scene pose");
+    check({0, 0}, false);
+}
+
 void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     constexpr int width = 97, height = 61;
@@ -1109,6 +1168,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyProjectionJitter(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyDepthReconstruction(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyCameraReprojection(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
+    verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyTinyBloom(renderer, scene, beginFrame, endFrame, readPixel);
     verifySceneHighlights(renderer, scene, beginFrame, endFrame, readPixel);

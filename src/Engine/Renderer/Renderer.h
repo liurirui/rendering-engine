@@ -7,6 +7,7 @@
 #include <Renderer/RenderFrameInput.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <cstdint>
+#include <map>
 #include <memory>
 
 NAMESPACE_START
@@ -74,11 +75,16 @@ private:
     RenderTargetPool renderTargetPool_;
     RenderGraph frameGraph_;
     RenderGraph::Stats lastRenderGraphStats_;
+    struct ScenePose {
+        glm::mat4 world;
+        std::weak_ptr<const MeshResource> geometry;
+    };
     struct ViewHistory {
         CameraView view;
         std::uint64_t worldKey;
         RenderViewId viewId;
         bool sceneInput;
+        std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
     };
     std::optional<ViewHistory> previousFrame_;
 };

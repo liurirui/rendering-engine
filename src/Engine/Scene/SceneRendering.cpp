@@ -61,7 +61,26 @@ const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFram
 }
 
 RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options) {
-    return renderFrame(extractRenderFrameInput(scene), camera, options, true);
+    auto input = extractRenderFrameInput(scene);
+    if (options.exportSceneVelocity && previousFrame_ && previousFrame_->worldKey == input.historyKey && previousFrame_->scenePoses) {
+        const auto& poses = *previousFrame_->scenePoses;
+        for (auto& instance : input.instances) {
+            const auto pose = poses.find(*instance.key);
+            if (pose != poses.end() && pose->second.geometry.lock() == instance.meshResource) {
+                instance.previousWorldMatrix = pose->second.world;
+            }
+        }
+    }
+
+    auto frame = renderFrame(input, camera, options, true);
+    if (frame.sceneVelocity && previousFrame_) {
+        // 仅记录成功发布速度的 Scene 提交；弱引用区分同槽更换几何，也允许旧资源释放。
+        auto& poses = previousFrame_->scenePoses.emplace();
+        for (const auto& instance : input.instances) {
+            poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource});
+        }
+    }
+    return frame;
 }
 
 NAMESPACE_END
