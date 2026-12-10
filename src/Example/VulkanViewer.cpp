@@ -126,6 +126,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             if (smoke) {
                 options.effect = effects[frames];
+                options.bloom.enabled = frames == 1;
                 options.debugLightMarkers = frames == 1;
                 options.sceneSamples = frames == 0 || frames == 5 ? 1 : (frames == 6 ? 2 : 4);
                 options.display.antiAliasing = frames % 2 == 0 ? DisplayAntiAliasing::None : DisplayAntiAliasing::FXAA;

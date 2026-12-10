@@ -59,6 +59,7 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
     shader.setBool("hasHeightMap", material.hasHeightMap());
 
     int slot = firstTextureSlot;
+    // Preserve the diffuse-sampler alias for host-registered techniques.
     shader.setInt("baseTexture", firstTextureSlot);
     bindMaterialTexture(context, material.diffuseMap, shader, "diffuseMap", slot);
     bindMaterialTexture(context, material.normalMap, shader, "normalMap", slot);

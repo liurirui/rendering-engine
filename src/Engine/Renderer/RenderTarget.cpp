@@ -63,6 +63,18 @@ bool SupportsRenderTargetSamples(const RenderContext& context, const RenderTarge
     return !desc.depth.enabled || context.supportsAttachmentSamples(desc.depth.format, depthUsage(desc.samples), desc.samples);
 }
 
+TextureDesc describeRenderTargetColor(const RenderTargetColorDesc& color, int width, int height,
+    std::uint32_t samples) {
+    TextureDesc desc;
+    desc.width = (std::max)(1, width);
+    desc.height = (std::max)(1, height);
+    desc.samples = samples;
+    desc.format = color.format;
+    desc.usage = colorUsage(color, samples);
+    desc.sampler = color.sampler;
+    return desc;
+}
+
 RenderTarget::RenderTarget(RenderContext& renderContext, const RenderTargetDesc& desc)
     : renderContext_(renderContext), desc_(desc) {
     desc_.width = (std::max)(1, desc_.width);
@@ -82,11 +94,9 @@ bool RenderTarget::createAttachments(int width, int height) {
     const auto& debugName = desc_.debugName;
     for (size_t i = 0; i < desc_.colors.size(); ++i) {
         const auto& color = desc_.colors[i];
-        desc.debugName = debugName + ":color" + std::to_string(i);
-        desc.format = color.format;
-        desc.usage = colorUsage(color, desc.samples);
-        desc.sampler = color.sampler;
-        auto texture = renderContext_.createTexture2D(desc);
+        auto colorDesc = describeRenderTargetColor(color, width, height, desc_.samples);
+        colorDesc.debugName = debugName + ":color" + std::to_string(i);
+        auto texture = renderContext_.createTexture2D(colorDesc);
         if (!texture) return false;
 
         ColorAttachment attachment;

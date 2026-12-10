@@ -42,6 +42,8 @@ struct RenderTargetDesc {
 bool IsRenderTargetAllocationCompatible(const RenderTargetDesc& lhs, const RenderTargetDesc& rhs);
 size_t EstimateRenderTargetBytes(const RenderTargetDesc& desc);
 bool SupportsRenderTargetSamples(const RenderContext& context, const RenderTargetDesc& desc);
+TextureDesc describeRenderTargetColor(const RenderTargetColorDesc& color, int width, int height,
+    std::uint32_t samples);
 
 // RenderTarget 拥有一个 framebuffer 的 attachment 纹理，并统一维护尺寸和生命周期。
 class RenderTarget final {

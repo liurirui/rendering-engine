@@ -151,6 +151,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     bool smoke = false;
     RenderFrameOptions frameOptions;
     frameOptions.display.enabled = true;
+    frameOptions.bloom.enabled = false;
     std::string backend = "opengl";
     std::istringstream arguments(lpCmdLine ? lpCmdLine : "");
     for (std::string argument; arguments >> argument;) {
@@ -158,6 +159,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--vk-validation") validation = true;
         else if (argument == "--vulkan-smoke") smoke = true;
         else if (argument == "--fxaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::FXAA;
+        else if (argument == "--bloom") frameOptions.bloom.enabled = true;
         else if (argument.compare(0, 7, "--msaa=") == 0) {
             const auto value = argument.substr(7);
             if (value == "1" || value == "2" || value == "4") {

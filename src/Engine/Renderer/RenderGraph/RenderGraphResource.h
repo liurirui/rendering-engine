@@ -6,13 +6,14 @@
 #include <string>
 
 // 值语义的图资源句柄，不暴露 RenderTarget 的所有权。仅在创建它的 RenderGraph
-// 当帧内有效；跨帧保存结果必须通过 import/export 语义明确转为外部资源。
+// 当帧内有效。跨帧使用的纹理由调用方持有并重新导入。
 struct RenderGraphResourceHandle {
     static constexpr uint32_t InvalidIndex = (std::numeric_limits<uint32_t>::max)();
     uint32_t index = InvalidIndex;
+    std::uint64_t frame = 0;
 
-    bool isValid() const { return index != InvalidIndex; }
-    bool operator==(const RenderGraphResourceHandle& other) const { return index == other.index; }
+    bool isValid() const { return index != InvalidIndex && frame != 0; }
+    bool operator==(const RenderGraphResourceHandle& other) const { return index == other.index && frame == other.frame; }
     bool operator!=(const RenderGraphResourceHandle& other) const { return !(*this == other); }
 };
 
@@ -26,13 +27,14 @@ enum class RenderGraphResourceKind {
 };
 
 struct RenderGraphResource {
+    enum class Contents { Undefined, Imported, Written };
+
     std::string name;
     RenderGraphResourceKind kind = RenderGraphResourceKind::External;
     RenderGraphTextureDesc desc;
+    realtimerenderingengine::TextureDesc textureDesc;
     realtimerenderingengine::RenderTarget* target = nullptr; // 非拥有：External 由调用方拥有，Transient 由 Pool 拥有。
     const realtimerenderingengine::Texture2D* texture = nullptr;
-    const void* externalIdentity = nullptr;
-    bool written = false;
-    int firstUsePass = -1;
-    int lastUsePass = -1;
+    bool initialized = false;
+    std::vector<Contents> contents;
 };

@@ -143,12 +143,14 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
     sceneTargetDesc.height = renderContext_.windowsHeight;
     RenderTargetColorDesc sceneColor;
     sceneColor.format = TextureFormat::RGBA32_Float;
+    sceneColor.sampler.addressMode = SamplerAddressMode::ClampToEdge;
     sceneColor.clearColor = glm::vec4(0.1f, 0.05f, 0.15f, 1.0f);
     sceneColor.resolveDestination = true;
     sceneTargetDesc.colors.emplace_back(sceneColor);
     // Bloom reads the material emissive mask independently of the scene color.
     RenderTargetColorDesc bloomMask;
     bloomMask.format = TextureFormat::RGBA32_Float;
+    bloomMask.sampler.addressMode = sceneColor.sampler.addressMode;
     bloomMask.clearColor = glm::vec4(0.0f);
     bloomMask.resolveDestination = true;
     sceneTargetDesc.colors.emplace_back(bloomMask);
@@ -267,9 +269,9 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
     lightSpaceMatrix = projection * glm::lookAt(-40.0f * direction, glm::vec3(0), up);
 
     const auto shadowTarget = graph.importTexture("shadow.depth", *shadowTarget_->depthTexture());
-    graph.addPass("shadowPass", queue.get(), {{shadowTarget, TextureAccess::DepthAttachment}},
-        [this, &graph, queue, lightSpaceMatrix, shadowTarget](RenderContext* renderContext) {
-        if (!renderContext->beginRendering(shadowTarget_->framebuffer())) return;
+    graph.addPass("shadowPass", {{shadowTarget, TextureAccess::DepthAttachment}},
+        [this, queue, lightSpaceMatrix](RenderContext* renderContext) {
+        if (!renderContext->beginRendering(shadowTarget_->framebuffer())) return RenderGraphPassResult::Skipped;
         depthStencilState.depthTest = true;
         depthStencilState.depthWrite = true;
         // Offset depth-map rasterization to prevent a receiver from shadowing itself.
@@ -295,7 +297,7 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
         }
         renderContext->endRendering();
 
-        graph.markWritten(shadowTarget);
+        return renderContext->checkErrors("shadow pass") ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
     return shadowTarget;
 }
@@ -363,13 +365,13 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         {bloomMask, TextureAccess::ColorAttachment},
         {depth, TextureAccess::DepthAttachment}
     };
-    if (shadowTarget.isValid()) sceneResources.emplace_back(shadowTarget, TextureAccess::ShaderSample);
+    if (shadowTarget.isValid()) sceneResources.push_back(RenderGraphResourceAccess::sampleIfWritten(shadowTarget));
     const auto& pointLights = input.pointLights;
-    rg.addPass("scenePass", renderQueue.get(), std::move(sceneResources),
-        [this, &rg, &drawTarget, view, renderQueue, mainLight, pointLights, lightSpaceMatrix,
-            sceneTarget, bloomMask, shadowTarget](RenderContext* renderContext) {
-        if (!renderContext->beginRendering(drawTarget.framebuffer())) return;
-        const auto* shadowDepth = rg.wasWritten(shadowTarget) ? shadowTarget_->depthTexture() : nullptr;
+    rg.addPass("scenePass", std::move(sceneResources),
+        [this, &drawTarget, view, renderQueue, mainLight, pointLights, lightSpaceMatrix,
+            shadowTarget](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
+        if (!renderContext->beginRendering(drawTarget.framebuffer())) return RenderGraphPassResult::Skipped;
+        const auto* shadowDepth = inputs.sampledTexture(shadowTarget);
 
         depthStencilState.depthTest = true;
         depthStencilState.depthWrite = true;
@@ -388,10 +390,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         }
 
         renderContext->endRendering();
-        if (renderContext->checkErrors("scene pass")) {
-            rg.markWritten(sceneTarget);
-            rg.markWritten(bloomMask);
-        }
+        return renderContext->checkErrors("scene pass") ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty())) {
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
@@ -400,15 +399,12 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
     const auto resolvedBloom = rg.importTexture("scene.bloomMask", *sceneTarget_->colorTexture(1));
-    rg.addPass("sceneResolve", &drawTarget,
+    rg.addPass("sceneResolve",
         {{sceneTarget, TextureAccess::ResolveSource}, {bloomMask, TextureAccess::ResolveSource},
             {resolvedHdr, TextureAccess::ResolveDestination}, {resolvedBloom, TextureAccess::ResolveDestination}},
-        [this, &rg, &drawTarget, sceneTarget, bloomMask, resolvedHdr, resolvedBloom](RenderContext* context) {
-            if (!rg.wasWritten(sceneTarget) || !rg.wasWritten(bloomMask)) return;
-            if (context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())) {
-                rg.markWritten(resolvedHdr);
-                rg.markWritten(resolvedBloom);
-            }
+        [this, &drawTarget](RenderContext* context) {
+            return context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())
+                ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
     return {resolvedHdr, sceneTarget};
 }
@@ -451,17 +447,17 @@ void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const Camera
 
     const auto* direction = input.directionalLight;
     const auto& pointLights = input.pointLights;
-    graph.addPass("lightDebugPass", &lightDebugFramebuffer_,
+    graph.addPass("lightDebugPass",
         {{sceneResource, RenderGraphAccess::ReadWrite, TextureAccess::ColorAttachment},
             {sceneDepth, RenderGraphAccess::Read, TextureAccess::DepthAttachment}},
-        [this, &graph, direction, pointLights, view, sceneResource](RenderContext* context) {
-            if (!graph.wasWritten(sceneResource) || !context->beginRendering(lightDebugFramebuffer_)) return;
+        [this, direction, pointLights, view](RenderContext* context) {
+            if (!context->beginRendering(lightDebugFramebuffer_)) return RenderGraphPassResult::Skipped;
             DepthStencilState depth;
             depth.depthTest = true;
             depth.depthWrite = false;
             context->setDepthStencilState(depth);
 
-            GraphicsPipeline pipeline = graphicsPipeline;
+            GraphicsPipeline pipeline;
             pipeline.shader = lightDebugShader.get();
             context->bindPipeline(pipeline);
             auto& shader = *lightDebugShader;
@@ -484,6 +480,7 @@ void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const Camera
                 if (point) drawMarker(*point, point->getPosition(), 0.1f);
             }
             context->endRendering();
+            return context->checkErrors("light debug pass") ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
 }
 

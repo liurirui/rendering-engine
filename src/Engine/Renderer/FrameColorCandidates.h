@@ -14,4 +14,11 @@ inline const Texture2D* resolveFrameColor(const RenderGraph& graph, const FrameC
     return nullptr;
 }
 
+inline const Texture2D* resolveSampledFrameColor(const RenderGraphPassInputs& inputs, const FrameColorCandidates& candidates) {
+    for (auto candidate = candidates.rbegin(); candidate != candidates.rend(); ++candidate) {
+        if (const auto* texture = inputs.sampledTexture(*candidate)) return texture;
+    }
+    return nullptr;
+}
+
 } // namespace realtimerenderingengine

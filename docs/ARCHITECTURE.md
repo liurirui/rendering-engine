@@ -17,7 +17,7 @@ Renderer
   ├─ MeshRenderer：拥有方向光阴影目标、计算光空间矩阵，调度 PBR、灯光调试和 IBL
   ├─ PostProcessRenderer：Bloom 与其他 HDR 后处理
   ├─ DisplayRenderer：曝光映射到线性显示颜色，按设置执行 FXAA
-  ├─ RenderGraph：分析资源依赖并执行当前帧 Pass
+  ├─ RenderGraph：校验资源访问并按声明顺序执行当前帧 Pass
   ├─ RenderQueueBuilder：从 RenderFrameInput 构建 RenderItem，执行视锥裁剪与分类
   ├─ RenderQueue：保存 shadow / opaque / transparent 队列并完成排序
   ├─ RenderTarget：拥有 framebuffer attachment 和尺寸
@@ -77,7 +77,9 @@ Viewer
   -> ImGui -> swap buffers
 ```
 
-帧选项包含清屏颜色、HDR 后处理、时间、灯光标记和显示设置。后处理阶段在建图时登记场景、Bloom 和所选效果的候选句柄。HDR 返回值和 Tone Mapping 使用同一候选顺序，从成功写入的候选中优先选取所选效果，其次选 Bloom，最后选场景颜色。显示 Pass 仍依赖所有候选的生产 Pass，只有本帧成功写入的候选才参与采样布局转换。场景 Pass 未写入时返回空帧。灯光调试默认关闭，开启时使用共享场景颜色与深度的独立 framebuffer，保留附件内容并关闭深度写入。
+HDR 返回值与 Tone Mapping 使用同一候选顺序，优先选择成功写入的所选效果，其次是 Bloom，最后是场景颜色。其他 HDR 效果优先消费同帧 Bloom，并可在 Bloom 关闭或链路未写入时消费场景 HDR。场景 Pass 未写入时返回空帧。灯光调试默认关闭，开启时使用共享场景颜色和深度的独立 framebuffer 及独立管线，保留附件内容并关闭深度写入。
+
+`RenderFrameOptions::bloom.enabled` 独立控制材质自发光 Bloom，`bloom.intensity` 控制线性 HDR 合成强度。强度为零、负数或非有限值时跳过 Bloom 链。省略开关时保留旧效果预设，`None` 关闭 Bloom，其余预设默认启用 Bloom。两个 Viewer 默认关闭 Bloom。普通场景光照、IBL 和调试灯标记仍只影响场景颜色。场景 HDR、自发光遮罩和后处理纹理使用 `ClampToEdge`，让屏幕边缘在启用 Bloom 和回退时表现一致。
 
 `RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。开启 FXAA 时，边缘判定使用感知亮度估计，滤波从线性纹理采样，像素步长由输入纹理尺寸计算。FXAA 未写入时回退到同帧的 Tone Mapping 结果。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。
 
@@ -95,7 +97,7 @@ OpenGL RHI 在顶层 Pass 开始时报告并清除遗留错误。多采样 Pass 
 
 具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。两种输入入口共用渲染队列、Pass 和帧输出。
 
-当前 `RenderGraph` 分析写后读、读后写和写后写关系，并使用稳定拓扑排序。纹理可声明颜色附件、深度附件、采样、resolve 源或目标以及呈现用途，依赖按 mip 和层计算。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从帧输入构建的 `RenderItem`。
+当前 `RenderGraph` 在录制前校验纹理句柄、用途和 mip／层范围，并按 Pass 声明顺序执行。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。乱序调度、跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从帧输入构建的 `RenderItem`。
 
 ```text
 RenderFrameInput
@@ -181,6 +183,7 @@ MeshRenderer
 - glTF 的 UNKNOWN[0] MR 与 DIFFUSE[1] BaseColor 别名只用于 glTF；不再因 UNKNOWN 或多张 Diffuse 推断其他格式的 PBR 工作流。旧 HEIGHT/AMBIENT 不自动解释成 Normal/Reflection；本版 Assimp 的 glTF LIGHTMAP 按其格式约定读取为 AO。
 - 读取基础色、自发光、透明度和 double-sided，glTF 保留 Opaque/Mask/Blend；Auto 仅用于旧材质/人工编辑。Mask 在 Forward 和 Shadow 使用相同 alpha cutoff；Blend 关闭深度写入并使用 straight-alpha over，不生成二值阴影。
 - Renderer 根据材质设置剔除和混合，并根据世界矩阵设置镜像网格的正面绕序。即使关闭剔除，OpenGL 后端也更新绕序，以便双面 Shader 正确判断正反面。法线贴图仅在 Mesh 具有 UV 与切线基时启用。
+- 内置 PBR 用 `diffuseMap` 采样基础色。MaterialSystem 继续为自定义 Technique 绑定 `baseTexture` 别名和 Height 槽。内置 PBR 的高度贴图效果仍待设计。
 - Renderer 通过 MaterialSystem 从最终 MaterialInstance/MaterialAsset 和 Mesh 能力计算 ShaderHandle，法线变体随实例贴图增删变化；ShaderLibrary 的 get/getPass 都使用 Handle 宏，额外宏合并去重。导入阶段记录的宏不是实例渲染的唯一依据。
 - 当前仅支持 UV0；非 UV0 和非恒等纹理 UV 变换会记录警告并跳过该图。多 UV、纹理 UV 变换、未压缩内嵌图片、蒙皮与标准 glTF specular-glossiness 扩展仍未实现。旧 Phong→PBR 仍是近似转换。
 
@@ -281,7 +284,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 ### 模板与多态
 
-`RenderGraph::addPass` 使用模板保存不同参数类型和 lambda，再通过 `RenderGraphPass` 基类统一执行，是异构可调用对象封装的简单实现。
+`RenderGraph::addPass` 持有回调和纹理访问声明。回调通过捕获保存执行数据，并返回 Pass 结果。
 
 ## 10. 当前仍存在的问题
 
@@ -377,24 +380,20 @@ example
 
 这样调整的原因是隔离运行时引擎和开发期工具：未来可以构建不带 ImGui 的纯 Runtime，同时编辑器面板不会继续侵入 `Example/main.cpp`。
 
-## 17. RenderGraph 2.0 阶段
+## 17. RenderGraph 的资源和执行契约
 
-RenderGraph 不再只是按提交顺序执行的 lambda 容器。每个 Pass 可以声明对逻辑资源的 `Read`、`Write` 或 `ReadWrite` 访问，Graph 在执行前根据写后读、读后写和写后写关系生成依赖边，并使用稳定拓扑排序得到执行顺序。资源可通过 `RenderGraphResourceHandle` 表达；导入目标不改变其所有权，临时目标由 `Renderer -> RenderTargetPool` 跨帧缓存、由单帧 RenderGraph 借用和归还。
+每个 Pass 声明纹理的 `Read`、`Write` 或 `ReadWrite` 访问。调用方先声明生产者，再声明消费者。RenderGraph 在分配临时目标和录制命令前验证整张图。句柄仅在创建它的图的当前帧有效。同一外部纹理的多次导入共用一个句柄和写入状态。临时目标句柄指向颜色附件 0，整个目标由 RenderTargetPool 持有。
 
 ```text
 Pass A --write--> scene.color --read--> Pass B
 Pass C --write--> shadow.depth --read--> scenePass
 ```
 
-- `RenderGraphResourceAccess` 可描述兼容的资源名/身份指针，也可直接引用 `RenderGraphResourceHandle`。
-- 同一外部 FBO/目标的多次导入会按 identity 去重，Scene 与 PostProcess 不会再因不同调用点生成虚假的独立依赖。
-- Bloom 的高光提取、down/up mip、合成输出，以及 Radial、Cartoon、Ripple 的输出均为临时资源。当前帧保留 Graph 的借用，使调用方可以消费最终 HDR 输出。
-- Motion Blur 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。有效场景尺寸变化时释放旧目标，在启用 Motion Blur 时按需成组分配。分配失败时返回 Bloom 候选，保持效果开启即可在至少 500 毫秒后重试。分配恢复后的首帧只使用当前颜色。场景、相机或效果切换及渲染失败同样会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
+- 必需读取需要覆盖范围内的所有 mip 和层均可用，外部历史纹理可显式标记为已初始化。`sampleIfWritten()` 仅在完整采样视图已由本次图执行写入时准备该输入。可选输入未就绪或采样转换失败时，消费者可通过 `RenderGraphPassInputs` 选择当前 Pass 已准备好的回退输入。转换失败仅影响本次采样，帧级写入记录仍可用于 HDR 输出或后续 Pass。
+- `ShaderSample` 声明必须覆盖整张纹理的采样视图，默认范围和显式完整范围均可用。附件访问仍可声明局部 mip 和层。局部采样需先由 RHI 提供匹配的视图及绑定接口。
+- Pass 返回 `Success` 时统一发布全部声明的输出。返回 `Skipped` 表示附件内容未改变，返回 `Failed` 使声明的写入范围失效。阴影、场景深度、HDR、Bloom mask 和成组 resolve 均遵守这套规则。
+- Bloom 的自发光 mask 提取、下采样、上采样、合成输出，以及 Radial、Cartoon、Ripple 的输出均为临时资源。当前帧保留 Graph 的借用，使调用方可以消费最终 HDR 输出。
+- Radial 对线性 HDR 颜色做归一化加权采样，中心采样占总权重的一半。高亮经过显示阶段的 Tone Mapping 后才进入显示范围。
+- Motion Blur 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。当前在相同屏幕坐标下混合本帧和历史的线性 HDR，之后由显示阶段统一进行 Tone Mapping。有效场景尺寸变化时释放旧目标，在启用 Motion Blur 时按需成组分配。分配失败时回退到本帧已有的 HDR，保持效果开启可在至少 500 毫秒后重试。尺寸、场景、相机、效果、实际使用的 Bloom 强度变化及渲染失败会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
 - `RenderTargetPool` 按尺寸、颜色与深度格式、采样数、采样器以及 resolve 分配用途匹配资源。清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
-- 没有资源声明的旧 `addPass` 接口仍保留，保证旧调用代码可以渐进迁移。
-- `RenderGraph::Stats` 记录 Pass 数量、依赖边数量、重排数量和循环依赖数量。
-- 资源依赖覆盖 Shadow、Scene、可选 Light Debug、Bloom 和后续屏幕效果。
-- 检测到循环依赖时输出错误并回退到提交顺序，避免无声地跳过 Pass。
-- EditorUI 的 RenderGraph 面板可查看当前帧的 Pass、依赖边、重排和循环统计。
-
-这样做的价值是把“执行顺序”从调用者手写顺序提升为资源依赖结果，为后续 RenderTarget Pool、资源别名、Pass 合并和异步计算留出统一入口。
+- `RenderGraph::Stats` 和 EditorUI 展示已声明、跳过和失败的 Pass 数量。必需资源不可用、访问声明错误和 RHI 转换失败的日志携带 Pass 名与资源名。

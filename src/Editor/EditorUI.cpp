@@ -481,10 +481,9 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (ImGui::CollapsingHeader("RenderGraph")) {
             const RenderGraph::Stats& stats = renderer.getLastRenderGraphStats();
             ImGui::Text("Passes: %llu", static_cast<unsigned long long>(stats.passCount));
-            ImGui::Text("Dependency Edges: %llu", static_cast<unsigned long long>(stats.dependencyEdgeCount));
-            ImGui::Text("Reordered / Cycles: %llu / %llu",
-                static_cast<unsigned long long>(stats.reorderedPassCount),
-                static_cast<unsigned long long>(stats.cycleCount));
+            ImGui::Text("Skipped / Failed: %llu / %llu",
+                static_cast<unsigned long long>(stats.skippedPassCount),
+                static_cast<unsigned long long>(stats.failedPassCount));
             ImGui::Text("Resources (Imported / Transient): %llu (%llu / %llu)",
                 static_cast<unsigned long long>(stats.resourceCount),
                 static_cast<unsigned long long>(stats.importedResourceCount),
@@ -591,11 +590,13 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
 
         ImGui::Text("Post-processing");
+        bool bloomEnabled = frameOptions.bloom.enabled.value_or(frameOptions.effect != PostProcessEffect::None);
+        if (ImGui::Checkbox("Bloom", &bloomEnabled)) frameOptions.bloom.enabled = bloomEnabled;
+        if (bloomEnabled) ImGui::SliderFloat("Bloom intensity", &frameOptions.bloom.intensity, 0.0f, 4.0f, "%.2f");
         const auto selectEffect = [&](const char* label, PostProcessEffect effect) {
             if (ImGui::RadioButton(label, frameOptions.effect == effect)) frameOptions.effect = effect;
         };
         selectEffect("Origin", PostProcessEffect::None); ImGui::SameLine();
-        selectEffect("Bloom", PostProcessEffect::Bloom); ImGui::SameLine();
         selectEffect("Radial", PostProcessEffect::RadialBlur); ImGui::SameLine();
         selectEffect("Motion", PostProcessEffect::MotionBlur); ImGui::SameLine();
         selectEffect("Cartoon", PostProcessEffect::Cartoon); ImGui::SameLine();

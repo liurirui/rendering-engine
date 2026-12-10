@@ -51,13 +51,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     const auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         sceneColor->width(), sceneColor->height(), options.display);
 
-    frameGraph_.execute(&renderContext_);
+    const bool graphValid = frameGraph_.execute(&renderContext_);
     lastRenderGraphStats_ = frameGraph_.stats();
-    if (lastRenderGraphStats_.reorderedPassCount > 0) {
-        Logger::Info("RenderGraph reordered passes. passCount=" + std::to_string(lastRenderGraphStats_.passCount) +
-            ", edges=" + std::to_string(lastRenderGraphStats_.dependencyEdgeCount) +
-            ", moved=" + std::to_string(lastRenderGraphStats_.reorderedPassCount));
-    }
+    if (!graphValid) return {};
 
     if (!frameGraph_.wasWritten(sceneOutput.hdr)) {
         meshRenderer_->handleUnwrittenScene(frameGraph_, sceneOutput);

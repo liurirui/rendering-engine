@@ -1,3 +1,11 @@
+add_executable(render_graph_tests render_graph_tests.cpp)
+set_property(TARGET render_graph_tests PROPERTY FOLDER "Tests")
+target_link_libraries(render_graph_tests PRIVATE engine)
+if(MSVC)
+    target_compile_options(render_graph_tests PRIVATE /utf-8)
+endif()
+add_test(NAME render_graph COMMAND render_graph_tests)
+
 find_package(glfw REQUIRED)
 add_executable(material_pipeline_tests material_pipeline_tests.cpp
     ../src/Example/ViewerScene.cpp ../src/Example/FlyCameraController.cpp)

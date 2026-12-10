@@ -53,11 +53,12 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
     for (const auto candidate : inputs) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(candidate));
     resources.emplace_back(output, TextureAccess::ColorAttachment);
 
-    graph.addPass(name, this, std::move(resources),
-        [this, &graph, inputs, output, shader, name, setParameters](RenderContext* context) {
-            const auto* input = resolveFrameColor(graph, inputs);
+    graph.addPass(name, std::move(resources),
+        [this, &graph, inputs, output, shader, name, setParameters](RenderContext* context,
+            const RenderGraphPassInputs& passInputs) {
+            const auto* input = resolveSampledFrameColor(passInputs, inputs);
             auto* target = graph.getRenderTarget(output);
-            if (!input || !target || !context->beginRendering(target->framebuffer())) return;
+            if (!input || !target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
             DepthStencilState depth;
             depth.depthTest = depth.depthWrite = false;
             context->setDepthStencilState(depth);
@@ -70,7 +71,7 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
             context->bindTexture2D(0, input);
             context->draw(*quad_, 0, 6);
             context->endRendering();
-            if (context->checkErrors(name)) graph.markWritten(output);
+            return context->checkErrors(name) ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
     return output;
 }

@@ -1,0 +1,207 @@
+#include <Renderer/FrameColorCandidates.h>
+#include <RHI/Shader.h>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace realtimerenderingengine;
+using Result = RenderGraphPassResult;
+
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+class TestTexture final : public Texture2D {
+public:
+    explicit TestTexture(TextureUsage usage, TextureKind kind = TextureKind::TwoD)
+        : Texture2D(makeDesc(usage, kind)) {}
+
+private:
+    static TextureDesc makeDesc(TextureUsage usage, TextureKind kind) {
+        TextureDesc desc;
+        desc.width = desc.height = 8;
+        desc.usage = usage;
+        desc.kind = kind;
+        desc.mipLevels = kind == TextureKind::Cube ? 3u : 1u;
+        return desc;
+    }
+};
+
+class TestContext final : public RenderContext {
+public:
+    bool transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange&) override {
+        ++transitions;
+        if (&texture == rejectNextSample && access == TextureAccess::ShaderSample) {
+            rejectNextSample = nullptr;
+            return false;
+        }
+        return true;
+    }
+    std::unique_ptr<Shader> createShader(const std::string&) override { return {}; }
+    std::unique_ptr<Texture2D> createTexture(const TextureDesc&, const TextureUpload2D*) override { return {}; }
+    void bindTexture(std::uint32_t, const Texture2D*, TextureKind) override {}
+    bool generateMipmaps(const Texture2D&) override { return false; }
+    bool checkErrors(const char*) override { return true; }
+    bool prepareFramebuffer(FrameBufferInfo&) override { return false; }
+    bool beginRendering(FrameBufferInfo&) override { return false; }
+    void endRendering() override {}
+    void setDepthStencilState(const DepthStencilState&) override {}
+    void bindPipeline(GraphicsPipeline&) override {}
+    std::unique_ptr<Geometry> createGeometry(const GeometryDesc&, const void*, const void*) override { return {}; }
+    void draw(const Geometry&, std::uint32_t, std::uint32_t, PrimitiveTopology) override {}
+    void drawIndexed(const Geometry&, std::uint32_t, std::uint32_t, PrimitiveTopology) override {}
+    int transitions = 0;
+    const Texture2D* rejectNextSample = nullptr;
+};
+
+void verifyInvalidDeclarations() {
+    TestContext context;
+    TestTexture texture(TextureUsage::Sampled);
+    RenderGraph graph;
+    RenderGraph other;
+    const auto stale = graph.importTexture("old", texture, true);
+    graph.clear();
+    const auto foreign = other.importTexture("foreign", texture, true);
+    const auto fresh = graph.importTexture("current", texture, true);
+    require(stale.index == fresh.index && foreign.index == fresh.index, "handle reuse fixture is invalid");
+    require(!graph.getTexture(stale) && !graph.getTexture(foreign), "stale or foreign handle resolved");
+
+    const auto expectInvalid = [&](RenderGraphResourceAccess access) {
+        bool executed = false;
+        graph.addPass("valid before invalid", {}, [&](RenderContext*) {
+            executed = true;
+            return Result::Success;
+        });
+        graph.addPass("invalid", {access}, [](RenderContext*) { return Result::Success; });
+        require(!graph.execute(&context) && !executed && context.transitions == 0,
+            "invalid graph began recording before validation");
+        graph.clear();
+    };
+    expectInvalid({stale, TextureAccess::ShaderSample});
+    graph.importTexture("current", texture, true);
+    expectInvalid({foreign, TextureAccess::ShaderSample});
+    expectInvalid({graph.importTexture("current", texture, true), TextureAccess::ShaderSample, {1, 1, 0, 1}});
+    expectInvalid({graph.importTexture("current", texture, true), TextureAccess::ResolveSource});
+
+    TestTexture cube(TextureUsage::Sampled, TextureKind::Cube);
+    expectInvalid({graph.importTexture("cube mip", cube, true), TextureAccess::ShaderSample, {1, 1, 0, 0}});
+    auto singleFace = RenderGraphResourceAccess::sampleIfWritten(graph.importTexture("cube face", cube, true));
+    singleFace.range = {0, 0, 2, 1};
+    expectInvalid(singleFace);
+}
+
+void verifySubresourcesAndFailure() {
+    TestContext context;
+    RenderGraph graph;
+    TestTexture cube(TextureUsage::Sampled | TextureUsage::ColorAttachment, TextureKind::Cube);
+    TestTexture resolved(TextureUsage::Sampled | TextureUsage::ResolveDestination);
+    const auto cubemap = graph.importTexture("cube", cube);
+    const auto output = graph.importTexture("resolve output", resolved);
+    const TextureSubresourceRange written{1, 1, 2, 1};
+    const TextureSubresourceRange otherFace{1, 1, 3, 1};
+    const auto success = [](RenderContext*) { return Result::Success; };
+    graph.addPass("partial write", {{cubemap, TextureAccess::ColorAttachment, written}}, success);
+    graph.addPass("required read", {{cubemap, TextureAccess::ShaderSample}}, [](RenderContext*) -> Result {
+        throw std::runtime_error("full read executed after a partial write");
+    });
+    graph.addPass("failed output set",
+        {{cubemap, TextureAccess::ColorAttachment, otherFace}, {output, TextureAccess::ResolveDestination}},
+        [](RenderContext*) { return Result::Failed; });
+    graph.addPass("optional fallback", {RenderGraphResourceAccess::sampleIfWritten(cubemap),
+        RenderGraphResourceAccess::sampleIfWritten(output)}, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+            require(!inputs.sampledTexture(cubemap) && !inputs.sampledTexture(output),
+                "a partially written or failed texture became available for sampling");
+            return Result::Success;
+        });
+    graph.addPass("skip without modification",
+        {{cubemap, RenderGraphAccess::ReadWrite, TextureAccess::ColorAttachment, written}},
+        [](RenderContext*) { return Result::Skipped; });
+    require(graph.execute(&context) && context.transitions == 4, "unexpected subresource transition count");
+    require(graph.wasWritten(cubemap, written) && !graph.wasWritten(cubemap) &&
+        !graph.wasWritten(cubemap, otherFace) && !graph.wasWritten(output), "partial or failed write escaped its range");
+    require(graph.stats().skippedPassCount == 2 && graph.stats().failedPassCount == 1,
+        "incorrect graph pass outcomes");
+
+    graph.clear();
+    const auto external = graph.importTexture("initialized import", cube, true);
+    graph.addPass("external read", {{external, TextureAccess::ShaderSample, {0, 3, 0, 6}}},
+        [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+            require(inputs.sampledTexture(external) == &cube, "an explicit full sampling view was not prepared");
+            return Result::Success;
+        });
+    require(graph.execute(&context) && context.transitions == 5 && !graph.wasWritten(external),
+        "initialized import was treated as unwritten or published as a current frame output");
+}
+
+void verifyOptionalSampleRequiresWrite() {
+    TestContext context;
+    RenderGraph graph;
+    TestTexture texture(TextureUsage::Sampled | TextureUsage::ColorAttachment);
+    const auto input = graph.importTexture("initialized import", texture, true);
+    const auto optionalSample = RenderGraphResourceAccess::sampleIfWritten(input);
+    graph.addPass("optional before write", {optionalSample}, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        require(!inputs.sampledTexture(input) && !graph.wasWritten(input) && context.transitions == 0,
+            "an initialized import was prepared as an optional current-frame sample before it was written");
+        return Result::Success;
+    });
+    graph.addPass("required read of initialized import", {{input, TextureAccess::ShaderSample}},
+        [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+            require(inputs.sampledTexture(input) == &texture && !graph.wasWritten(input),
+                "required read no longer accepts an initialized import");
+            return Result::Success;
+        });
+    graph.addPass("write import", {{input, TextureAccess::ColorAttachment}},
+        [](RenderContext*) { return Result::Success; });
+    graph.addPass("optional after write", {optionalSample}, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        require(inputs.sampledTexture(input) == &texture && graph.wasWritten(input),
+            "optional sample did not become available after a successful write");
+        return Result::Success;
+    });
+    require(graph.execute(&context) && context.transitions == 3 && graph.stats().skippedPassCount == 0 &&
+        graph.stats().failedPassCount == 0, "optional sample affected required graph execution");
+}
+
+void verifyOptionalSampleTransition() {
+    TestContext context;
+    RenderGraph graph;
+    TestTexture sceneTexture(TextureUsage::Sampled | TextureUsage::ColorAttachment);
+    TestTexture bloomTexture(TextureUsage::Sampled | TextureUsage::ColorAttachment);
+    const auto scene = graph.importTexture("scene", sceneTexture);
+    const auto bloom = graph.importTexture("bloom", bloomTexture);
+    const FrameColorCandidates candidates{scene, bloom};
+    graph.addPass("produce", {{scene, TextureAccess::ColorAttachment}, {bloom, TextureAccess::ColorAttachment}},
+        [](RenderContext*) { return Result::Success; });
+    const std::vector<RenderGraphResourceAccess> samples{
+        {scene, TextureAccess::ShaderSample}, RenderGraphResourceAccess::sampleIfWritten(bloom)};
+    const Texture2D* selected = nullptr;
+    const Texture2D* retried = nullptr;
+    context.rejectNextSample = &bloomTexture;
+    graph.addPass("use scene fallback", samples, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        selected = resolveSampledFrameColor(inputs, candidates);
+        return Result::Success;
+    });
+    graph.addPass("retry preferred input", samples, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        retried = resolveSampledFrameColor(inputs, candidates);
+        return Result::Success;
+    });
+    require(graph.execute(&context) && graph.stats().failedPassCount == 0 &&
+        selected == &sceneTexture && retried == &bloomTexture,
+        "optional transition failure did not stay local to its consumer");
+    require(graph.wasWritten(bloom) && resolveFrameColor(graph, candidates) == &bloomTexture,
+        "read transition failure erased a successfully written result");
+}
+}
+
+int main() {
+    try {
+        verifyInvalidDeclarations();
+        verifySubresourcesAndFailure();
+        verifyOptionalSampleRequiresWrite();
+        verifyOptionalSampleTransition();
+        return 0;
+    }
+    catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -33,6 +33,8 @@ class FaultInjectingContext : public OpenGLRenderContext {
 public:
     std::string failTexture;
     std::string failPass;
+    std::string failSampleTransition;
+    unsigned int rejectedSampleTransitions = 0;
     int geometryUploadsBeforeFailure = -1;
     unsigned int beginCount = 0;
     unsigned int failedTextureCount = 0;
@@ -78,6 +80,11 @@ public:
 
     bool transitionTexture(const Texture2D& texture, TextureAccess access,
         const TextureSubresourceRange& range) override {
+        if (access == TextureAccess::ShaderSample && !failSampleTransition.empty() &&
+            texture.desc().debugName == failSampleTransition) {
+            ++rejectedSampleTransitions;
+            return false;
+        }
         return (!failResolveTransition || access != TextureAccess::ResolveSource) &&
             OpenGLRenderContext::transitionTexture(texture, access, range);
     }
@@ -160,6 +167,72 @@ static std::vector<glm::vec4> readColor(RenderContext& context, const Texture2D*
     context.bindTexture2D(0, texture);
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
     return pixels;
+}
+
+static void verifyPostProcessSampling(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    MeshAsset mesh;
+    mesh.hasNormals = true;
+    mesh.vertices = {
+        {{.2f, -2.f, 0.f}, {0, 0, 1}, {}, {}, {}},
+        {{2.f, -2.f, 0.f}, {0, 0, 1}, {}, {}, {}},
+        {{2.f, 2.f, 0.f}, {0, 0, 1}, {}, {}, {}},
+        {{.2f, 2.f, 0.f}, {0, 0, 1}, {}, {}, {}}
+    };
+    mesh.indices = {0, 1, 2, 0, 2, 3};
+    for (const auto& vertex : mesh.vertices) mesh.localBounds.encapsulate(vertex.position);
+    auto material = std::make_shared<MaterialAsset>();
+    material->material.emissiveColor = glm::vec3(4.f, 2.f, 1.f);
+    RenderFrameInput input;
+    auto& instance = input.instances.emplace_back();
+    instance.meshResource = assets.loadMeshResource("tests:post-process-edge", mesh);
+    instance.materialAsset = material;
+    instance.localBounds = mesh.localBounds;
+    require(instance.meshResource != nullptr, "could not upload the asymmetric screen-edge fixture");
+
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.effect = PostProcessEffect::Cartoon;
+    options.bloom.enabled = true;
+    const auto bloomPixels = readColor(context, renderer.renderFrame(input, camera, options).color);
+    const auto previousRejections = context.rejectedSampleTransitions;
+    context.failSampleTransition = "post/bloom:color0";
+    const auto fallback = renderer.renderFrame(input, camera, options);
+    context.failSampleTransition.clear();
+    require(context.rejectedSampleTransitions > previousRejections && fallback.color && fallback.displayColor &&
+        fallback.color->desc().debugName == "post.cartoon:color0", "Cartoon skipped a usable scene after Bloom transition failed");
+    const auto fallbackPixels = readColor(context, fallback.color);
+
+    options.bloom.enabled = false;
+    const auto cartoon = renderer.renderFrame(input, camera, options);
+    const auto cartoonPixels = readColor(context, cartoon.color);
+    require(cartoonPixels == fallbackPixels && cartoonPixels != bloomPixels,
+        "Cartoon sampled an unprepared Bloom texture instead of scene HDR");
+
+    const auto width = cartoon.color->width();
+    const auto height = cartoon.color->height();
+    const auto row = height / 2 * width;
+    require(cartoonPixels[row + width - 1].r > 3.f && std::abs(cartoonPixels[row].r) < .001f,
+        "Cartoon sampled the bright screen edge from the opposite side");
+
+    options.effect = PostProcessEffect::Ripple;
+    const auto leftPixelFromCenter = glm::vec2(.5f / width - .5f, (height / 2 + .5f) / height - .5f);
+    options.time = (20.f * glm::length(leftPixelFromCenter) - 1.57079633f) / 5.f;
+    const auto ripplePixels = readColor(context, renderer.renderFrame(input, camera, options).color);
+    require(ripplePixels[row + width - 1].r > 3.f && std::abs(ripplePixels[row].r) < .001f,
+        "Ripple's linear filtering sampled the opposite screen edge");
+
+    options.effect = PostProcessEffect::None;
+    const auto sceneDisplay = readColor(context, renderer.renderFrame(input, camera, options).displayColor);
+    options.bloom.enabled = true;
+    context.failSampleTransition = "post/bloom:color0";
+    const auto displayFallback = renderer.renderFrame(input, camera, options);
+    context.failSampleTransition.clear();
+    require(displayFallback.color && displayFallback.color->desc().debugName == "post/bloom:color0" &&
+        readColor(context, displayFallback.displayColor) == sceneDisplay,
+        "Tone Mapping did not fall back independently of the HDR output");
 }
 
 static void verifySceneErrorBoundary(FaultInjectingContext& context) {
@@ -824,13 +897,19 @@ void main() {
             checkDisplay(bloomFallback);
             context.failTexture.clear();
             context.failPass = "post/bloom:color0";
-            const auto sceneFallback = renderer.renderFrame(scene, camera, displayOptions);
-            require(sceneFallback.color && glm::length(centerPixel(sceneFallback.color) - displayOptions.clearColor) < 1e-5f,
-                "failed Bloom pass did not fall back to the scene");
-            checkDisplay(sceneFallback);
+            const auto withoutBloom = renderer.renderFrame(scene, camera, displayOptions);
+            require(withoutBloom.color && withoutBloom.color->desc().debugName == "post.cartoon:color0",
+                "Cartoon did not continue after the Bloom pass failed");
+            checkDisplay(withoutBloom);
+            const auto fallbackPixels = readColor(context, withoutBloom.color);
             context.failPass.clear();
+            displayOptions.bloom.enabled = false;
+            const auto standalone = renderer.renderFrame(scene, camera, displayOptions);
+            require(standalone.color && readColor(context, standalone.color) == fallbackPixels,
+                "Bloom failure and explicit Bloom disable produced different standalone effects");
         }
         verifyFxaa(context);
+        verifyPostProcessSampling(context);
         verifyMsaaRecovery(context);
         verifyInitialSceneTargetRetry(context);
 

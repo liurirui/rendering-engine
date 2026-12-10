@@ -257,6 +257,111 @@ void verifyMsaa(RenderContext& context, const FrameCallback& beginFrame,
     require(draw().sceneSamples == 1, "switching back to 1x retained multisample attachments");
 }
 
+void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    auto input = display_tests::createEdgeScene(assets);
+    require(input.instances.front().meshResource != nullptr, "backend could not upload the Bloom fixture");
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    constexpr std::size_t probeCount = 9;
+    using BloomSamples = std::array<float, probeCount>;
+    const std::array<glm::ivec2, probeCount> probes{{{7, 20}, {8, 24}, {8, 32}, {9, 38}, {10, 42},
+        {41, 24}, {43, 32}, {46, 42}, {14, 24}}};
+    const auto capture = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        require(frame.color && frame.displayColor && frame.sceneSamples == options.sceneSamples,
+            "Bloom fixture did not produce the requested HDR and display frame");
+        if (options.effect == PostProcessEffect::MotionBlur) {
+            require(frame.color->desc().debugName.find("post/motion-") == 0,
+                "Bloom fixture fell back instead of running Motion Blur");
+        }
+        if (options.effect == PostProcessEffect::RadialBlur) {
+            require(frame.color->desc().debugName == "post.radial:color0",
+                "Bloom fixture fell back instead of running Radial Blur");
+        }
+        endFrame();
+        BloomSamples samples{};
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            samples[i] = readPixel(*frame.color, probes[i].x, probes[i].y).r;
+        }
+        return samples;
+    };
+    for (const auto samples : {1u, 2u, 4u}) {
+        if (samples > 1 && (!context.supportsAttachmentSamples(TextureFormat::RGBA32_Float,
+                TextureUsage::ColorAttachment | TextureUsage::ResolveSource, samples) ||
+            !context.supportsAttachmentSamples(TextureFormat::D24_UNorm_S8_UInt,
+                TextureUsage::DepthStencilAttachment, samples))) continue;
+        options.sceneSamples = samples;
+        options.bloom.enabled = false;
+        options.bloom.intensity = 1.0f;
+        const auto baseline = capture();
+        const auto baselinePasses = renderer.getLastRenderGraphStats().passCount;
+        if (baseline.back() <= 2.9f) {
+            std::cerr << "Bloom fixture, " << samples << "x, red probes:";
+            for (const auto value : baseline) std::cerr << ' ' << value;
+            std::cerr << '\n';
+            throw std::runtime_error("Bloom fixture did not cover its interior probe");
+        }
+        options.bloom.enabled = true;
+        const auto normal = capture();
+        options.bloom.intensity = 2.0f;
+        const auto strong = capture();
+        unsigned int haloProbes = 0;
+        for (std::size_t i = 0; i < baseline.size(); ++i) {
+            const float contribution = normal[i] - baseline[i];
+            if (baseline[i] < .001f && contribution > .01f) ++haloProbes;
+            require(std::abs(strong[i] - baseline[i] - 2.0f * contribution) < .003f,
+                "Bloom intensity did not scale the added light");
+        }
+        require(haloProbes >= 3, "Bloom did not extend beyond the geometry silhouette");
+        options.bloom.intensity = 0.0f;
+        const auto zero = capture();
+        require(renderer.getLastRenderGraphStats().passCount == baselinePasses && zero == baseline,
+            "zero Bloom intensity scheduled work or changed HDR");
+    }
+
+    options.sceneSamples = 1;
+    options.bloom.intensity = 1.0f;
+    const auto withBloomOnly = capture();
+    options.effect = PostProcessEffect::RadialBlur;
+    const auto withRadial = capture();
+    require(withRadial.back() + .003f >= 0.5f * withBloomOnly.back(),
+        "Radial Blur clipped the HDR core below its center tap's contribution");
+
+    input.historyKey = 1;
+    options.effect = PostProcessEffect::MotionBlur;
+    for (int frame = 0; frame < 2; ++frame) {
+        const auto afterMotion = capture();
+        for (std::size_t i = 0; i < withBloomOnly.size(); ++i) {
+            require(std::abs(afterMotion[i] - withBloomOnly[i]) < .003f,
+                "Motion Blur changed a stationary emissive core or its Bloom halo");
+        }
+    }
+    options.effect = PostProcessEffect::None;
+
+    auto litMaterial = std::make_shared<MaterialAsset>(*input.instances.front().materialAsset);
+    litMaterial->material.emissiveColor = glm::vec3(0.0f);
+    litMaterial->material.diffuseColor = glm::vec3(1.0f);
+    input.instances.front().materialAsset = litMaterial;
+    DirectionLight sun(glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(1.0f), 20.0f);
+    input.directionalLight = &sun;
+    options.sceneSamples = 1;
+    options.bloom.enabled = false;
+    options.bloom.intensity = 1.0f;
+    const auto brightlyLit = capture();
+    require(brightlyLit.back() > 1.0f, "non-emissive Bloom fixture was not bright enough");
+    options.bloom.enabled = true;
+    const auto withBloom = capture();
+    for (std::size_t i = 0; i < brightlyLit.size(); ++i) {
+        require(std::abs(withBloom[i] - brightlyLit[i]) < .001f, "direct lighting leaked into the emissive Bloom mask");
+    }
+}
+
 void measureAntiAliasing(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const std::function<bool()>& beginTiming, const FrameCallback& endTiming,
     const std::function<bool(double&)>& elapsedMilliseconds) {
@@ -568,6 +673,8 @@ int main(int argc, char** argv) {
         }
         verifyMsaa(gl, noop, noop, readGL);
         verifyMsaa(vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyBloomHalo(gl, noop, noop, readGL);
+        verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyColorResolve(gl, noop, noop, readGL);
         if (argc == 2 && std::string(argv[1]) == "--measure-aa") {
             GLint timerBits = 0;

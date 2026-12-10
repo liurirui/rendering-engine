@@ -28,9 +28,11 @@ private:
         Shader* shader = nullptr;
     };
     EffectPass effectPass(PostProcessEffect effect);
+    RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, FrameBufferInfo& sceneFBO,
+        RenderGraphResourceHandle sceneOutput, const SamplerInfo& sampler, float intensity);
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
     bool allocateMotionTargets(int width, int height);
-    bool drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
+    RenderGraphPassResult drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
         const RenderFrameOptions& options, const Texture2D& input, const Texture2D* previous = nullptr);
 
     RenderContext& renderContext_;
@@ -57,6 +59,7 @@ private:
 
     bool motionHistoryValid_ = false;
     bool motionWriteA_ = true;
+    float motionBloomIntensity_ = 0.0f;
 
     std::unique_ptr<Geometry> quad_;
 };
