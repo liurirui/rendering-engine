@@ -383,7 +383,8 @@ static void verifySceneErrorBoundary(FaultInjectingContext& context) {
 
 static void verifyMsaaRecovery(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
-    const auto input = display_tests::createEdgeScene(assets);
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
     const int width = context.windowsWidth, height = context.windowsHeight;
     Renderer renderer(context, assets);
     Camera camera(glm::vec3(0, 0, 3));
@@ -488,14 +489,14 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
 
     renderer.resize(width + 13, height + 7);
     const auto recovered = renderer.renderFrame(input, camera, options);
-    require(recovered.color && recovered.sceneSamples == baseline.sceneSamples &&
+    require(recovered.color && !recovered.previousStableView && recovered.sceneSamples == baseline.sceneSamples &&
         recovered.sceneSampleFallback == SceneSampleFallback::None &&
         recovered.color->width() == width + 13 && recovered.color->height() == height + 7,
         "MSAA did not recover on resize");
     context.failTexture = "scene/hdr:color1";
     renderer.resize(width, height);
     const auto preserved = renderer.renderFrame(input, camera, options);
-    require(preserved.color && preserved.sceneSamples == baseline.sceneSamples &&
+    require(preserved.color && preserved.previousStableView && preserved.sceneSamples == baseline.sceneSamples &&
         preserved.color->width() == width + 13 && preserved.color->height() == height + 7,
         "failed resize did not preserve the active scene and resolve attachments");
     context.failTexture.clear();
@@ -503,10 +504,14 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     const auto previousResolveAttempts = context.resolveAttempts;
     options.exportSceneDepth = true;
     const auto unwritten = renderer.renderFrame(input, camera, options);
-    require(!unwritten.color && !unwritten.displayColor && !unwritten.sceneDepth, "resolve failure published a stale frame");
+    require(!unwritten.color && !unwritten.displayColor && !unwritten.sceneDepth && !unwritten.previousStableView,
+        "resolve failure published a stale frame");
+    bool expectPreviousView = false;
     for (float clear : {.2f, .4f}) {
         options.clearColor = glm::vec4(clear, 0.0f, 0.0f, 1.0f);
         const auto singleSample = renderer.renderFrame(input, camera, options);
+        require(singleSample.previousStableView.has_value() == expectPreviousView, "incorrect camera history after resolve failure");
+        expectPreviousView = true;
         require(singleSample.color && singleSample.displayColor && singleSample.sceneDepth && singleSample.sceneSamples == 1 &&
             singleSample.sceneSampleFallback == SceneSampleFallback::PreviousResolveFailed &&
             glm::length(readColor(context, singleSample.color).front() - options.clearColor) < .001f &&
@@ -538,10 +543,45 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
         "MSAA did not recover from a failed resolve after resize");
 }
 
+static void verifySharedContextViewHistory(FaultInjectingContext& context) {
+    const int width = context.windowsWidth, height = context.windowsHeight;
+    AssetManager assets(context, ".");
+    Renderer first(context, assets), second(context, assets);
+    RenderFrameInput input;
+    input.historyKey = 1;
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    const auto original = first.renderFrame(input, camera, options);
+    require(original.color && !original.previousStableView, "missing first shared-context frame");
+    second.resize(width + 33, height - 3);
+    const auto independent = first.renderFrame(input, camera, options);
+    require(independent.color && independent.color->width() == width && independent.previousStableView,
+        "shared context dimensions hid a renderer's valid target");
+    first.resize(width, height);
+    const auto sameSize = first.renderFrame(input, camera, options);
+    require(sameSize.color && sameSize.previousStableView && sameSize.previousStableView->viewProjection() == original.view.viewProjection(),
+        "another renderer's resize interrupted the original viewport history");
+    second.resize(width + 33, height - 3);
+    first.resize(width + 33, height - 3);
+    const auto resized = first.renderFrame(input, camera, options);
+    require(resized.color && resized.color->width() == width + 33 && resized.color->height() == height - 3 &&
+        !resized.previousStableView, "actual viewport resize retained camera history");
+    first.resize(width, height);
+}
+
 static void verifyInitialSceneTargetRetry(FaultInjectingContext& context) {
     const int width = context.windowsWidth;
     const int height = context.windowsHeight;
     AssetManager assets(context, ".");
+    {
+        context.windowsWidth = context.windowsHeight = 0;
+        Renderer unavailable(context, assets);
+        Camera camera;
+        const RenderFrameInput empty;
+        require(!unavailable.renderFrame(empty, camera).color, "zero initial extent published a placeholder frame");
+        unavailable.resize(width, height);
+        require(unavailable.renderFrame(empty, camera).color, "first positive extent did not create a scene target");
+    }
     const auto failures = context.failedTextureCount;
     context.failTexture = "scene/hdr:color1";
     Renderer renderer(context, assets);
@@ -1110,6 +1150,7 @@ void main() {
         verifyFxaa(context);
         verifyPostProcessSampling(context);
         verifyMsaaRecovery(context);
+        verifySharedContextViewHistory(context);
         verifyInitialSceneTargetRetry(context);
 
         {

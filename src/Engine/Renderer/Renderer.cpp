@@ -37,6 +37,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     assetManager_.getShaderLibrary().updateHotReload();
     frameGraph_.clear();
     if (!meshRenderer_->hasValidTarget()) {
+        previousFrame_.reset();
         postProcessRenderer_->invalidateMotionHistory();
         return {};
     }
@@ -44,14 +45,14 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     const auto extent = meshRenderer_->targetExtent();
     RenderedFrame frame;
     frame.view = camera.getView(static_cast<float>(extent.x) / extent.y);
-    if (input.historyKey == 0 || previousHistoryKey_ != input.historyKey || previousSceneInput_ != sceneInput ||
-        previousCameraId_ != frame.view.cameraId || !(previousViewId_ == options.viewId) || options.resetMotionHistory) {
+    if (previousFrame_ && previousFrame_->worldKey == input.historyKey && previousFrame_->sceneInput == sceneInput &&
+        previousFrame_->view.cameraId == frame.view.cameraId && previousFrame_->viewId == options.viewId && !options.resetMotionHistory) {
+        frame.previousStableView = previousFrame_->view;
+    } else {
         postProcessRenderer_->invalidateMotionHistory();
     }
-    previousHistoryKey_ = input.historyKey;
-    previousSceneInput_ = sceneInput;
-    previousCameraId_ = frame.view.cameraId;
-    previousViewId_ = options.viewId;
+    // 消费后只在本次成功发布 HDR 时续写，任何提前返回都会中断连续性。
+    previousFrame_.reset();
 
     const auto subpixel = [](float offset) {
         return std::isfinite(offset) ? std::clamp(offset, -.5f, .5f) : 0.f;
@@ -89,6 +90,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();
+    if (input.historyKey && frame.color) {
+        previousFrame_ = ViewHistory{frame.view, input.historyKey, options.viewId, sceneInput};
+    }
     return frame;
 }
 
@@ -97,14 +101,19 @@ void Renderer::resize(int width, int height) {
     if (width <= 0 || height <= 0) {
         return;
     }
-    const bool sizeChanged = renderContext_.windowsWidth != width || renderContext_.windowsHeight != height;
-    if (!sizeChanged && meshRenderer_->hasValidTarget()) return;
+    const bool sizeChanged = meshRenderer_->targetExtent() != glm::ivec2(width, height);
+    if (!sizeChanged && meshRenderer_->hasValidTarget()) {
+        renderContext_.windowsWidth = width;
+        renderContext_.windowsHeight = height;
+        return;
+    }
 
     frameGraph_.clear();
     if (!meshRenderer_->resize(width, height)) {
         Logger::Error("Renderer resize failed. Keeping the previous scene target.");
         return;
     }
+    previousFrame_.reset();
     if (sizeChanged) {
         postProcessRenderer_->releaseMotionTargets();
         renderTargetPool_.clear();

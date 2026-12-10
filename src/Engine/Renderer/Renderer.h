@@ -39,6 +39,8 @@ struct RenderedFrame {
     const Texture2D* sceneDepth = nullptr;
     // pixel 从深度附件左下角计数，deviceDepth 来自同一像素。清屏背景没有表面坐标。
     std::optional<glm::vec3> worldPositionFromDepth(glm::ivec2 pixel, float deviceDepth) const;
+    // 连续有效帧的稳定相机快照，不含前帧的光栅化抖动。
+    std::optional<CameraView> previousStableView;
 };
 
 class Renderer {
@@ -69,10 +71,13 @@ private:
     RenderTargetPool renderTargetPool_;
     RenderGraph frameGraph_;
     RenderGraph::Stats lastRenderGraphStats_;
-    std::uint64_t previousHistoryKey_ = 0;
-    bool previousSceneInput_ = false;
-    std::uint64_t previousCameraId_ = 0;
-    RenderViewId previousViewId_;
+    struct ViewHistory {
+        CameraView view;
+        std::uint64_t worldKey;
+        RenderViewId viewId;
+        bool sceneInput;
+    };
+    std::optional<ViewHistory> previousFrame_;
 };
 
 NAMESPACE_END

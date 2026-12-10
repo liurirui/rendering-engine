@@ -592,19 +592,19 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
     *camera = std::move(copied);
     require(camera->getView(1.f).cameraId == id && copied.getView(1.f).cameraId == copyId &&
         camera->position() == glm::vec3(3, 2, 1), "camera assignment lost the destination identity or pose");
-    const auto captureRed = [&](float red) {
+    const auto captureRed = [&](float red, bool expectPreviousView) {
         options.clearColor.r = red;
         beginFrame();
         const auto frame = renderer.renderFrame(input, *camera, options);
         endFrame();
-        require(frame.color, "missing camera history frame");
+        require(frame.color && frame.previousStableView.has_value() == expectPreviousView, "incorrect camera history frame");
         return readPixel(*frame.color, 0, 0).r;
     };
-    require(std::abs(captureRed(0.f)) < .001f, "unexpected initial camera history");
-    const float accumulated = captureRed(1.f);
+    require(std::abs(captureRed(0.f, false)) < .001f, "unexpected initial camera history");
+    const float accumulated = captureRed(1.f, true);
     require(std::abs(accumulated - .1f) < .001f, "same camera did not reuse history");
     camera.emplace(glm::vec3(3, 2, 1)); // 在相同的存储位置，以完全相同的姿态重新构造。
-    const float rebuilt = captureRed(2.f);
+    const float rebuilt = captureRed(2.f, false);
     std::cout << "Camera motion HDR red: accumulated=" << accumulated << " rebuilt=" << rebuilt << '\n';
     require(std::abs(rebuilt - 2.f) < .001f, "new camera inherited history at a reused address");
 
@@ -617,15 +617,20 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
     options.clearColor.r = 4.f;
     const auto second = renderer.renderFrame(input, *camera, options);
     endFrame();
-    require(second.color, "second viewport has no HDR output");
+    require(second.color && !second.previousStableView, "second viewport inherited a previous view");
     const float switched = readPixel(*second.color, 0, 0).r;
-    const float continued = captureRed(2.f);
+    const float continued = captureRed(2.f, true);
     options.viewId.generation++;
-    const float recycled = captureRed(0.f);
+    const float recycled = captureRed(0.f, false);
     std::cout << "Viewport motion HDR red: switched=" << switched << " continued=" << continued
               << " recycled=" << recycled << '\n';
     require(std::abs(switched - 4.f) < .001f && std::abs(continued - 3.8f) < .001f &&
         std::abs(recycled) < .001f, "viewport slot or generation did not isolate motion history");
+    ++input.historyKey;
+    captureRed(0.f, false);
+    input.historyKey = 0;
+    captureRed(0.f, false);
+    captureRed(0.f, false);
 }
 
 void verifyTransientAttachments(RenderContext& context, const FrameCallback& beginFrame,
@@ -888,6 +893,41 @@ void verifyDepthReconstruction(RenderContext& context, AssetManager& assets, Ren
     }
 }
 
+void verifyCameraReprojection(RenderContext& context, AssetManager& assets, Renderer& renderer, Scene& scene, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    RenderFrameOptions options;
+    options.exportSceneDepth = true;
+    options.resetMotionHistory = true;
+    options.jitterPixels = {.45f, -.35f};
+    beginFrame();
+    const auto first = renderer.renderFrame(scene, camera, options);
+    endFrame();
+    require(first.sceneDepth && !first.previousStableView, "camera cut retained a previous view");
+
+    // 相机离 z=0 平面 3 个世界单位，视场角 45 度。相机向右下各移一像素，静止表面向左上移动。
+    const auto initialPosition = camera.position();
+    const float worldUnitsPerPixel = 6.f * std::tan(glm::radians(22.5f)) / 61.f;
+    camera.setPosition(initialPosition + glm::vec3(worldUnitsPerPixel, -worldUnitsPerPixel, 0));
+    options.resetMotionHistory = false;
+    options.jitterPixels = {-.25f, .5f};
+    beginFrame();
+    const auto frame = renderer.renderFrame(scene, camera, options);
+    endFrame();
+    camera.setPosition(initialPosition);
+    require(frame.sceneDepth && frame.previousStableView && frame.previousStableView->viewProjection() == first.view.viewProjection(),
+        "camera reprojection missing the previous stable view");
+    const glm::ivec2 pixel(61, 42);
+    const auto samples = sampleSceneDepth(context, assets, *frame.sceneDepth, pixel, beginFrame, endFrame, readPixel);
+    const auto world = frame.worldPositionFromDepth(pixel, samples.foreground);
+    require(world.has_value(), "missing static surface for camera reprojection");
+    const auto currentClip = frame.view.viewProjection() * glm::vec4(*world, 1);
+    const auto previousClip = frame.previousStableView->viewProjection() * glm::vec4(*world, 1);
+    const auto displacement = .5f * glm::vec2(97, 61) *
+        (glm::vec2(currentClip) / currentClip.w - glm::vec2(previousClip) / previousClip.w);
+    std::cout << "Stable camera displacement pixels=(" << displacement.x << ',' << displacement.y << ")\n";
+    require(glm::length(displacement - glm::vec2(-1, 1)) < .0001f, "incorrect stable camera displacement");
+}
+
 void verifyProjectionJitter(Renderer& renderer, Scene& scene, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     // 在 97×61 的目标上，发光体右上角投影到约 (65.19, 46.21)。
@@ -973,6 +1013,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
     verifyProjectionJitter(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyDepthReconstruction(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
+    verifyCameraReprojection(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyTinyBloom(renderer, scene, beginFrame, endFrame, readPixel);
     verifySceneHighlights(renderer, scene, beginFrame, endFrame, readPixel);

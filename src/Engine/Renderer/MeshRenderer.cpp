@@ -125,24 +125,14 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
         drawMesh(*renderContext, *item.meshResource);
     }
 }
-MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetManager)
-    : renderContext_(renderContext), assetManager_(assetManager) {
-    depthStencilState.depthTest = true;
-    depthStencilState.depthWrite = true;
-
-    // 着色器
-    depthMapShader = assetManager_.getShaderLibrary().getPassStrict(
-        ShaderHandle(ShaderLibrary::DepthOnlyShaderName()), ShaderPassType::Shadow);
-    defaultLitShader = assetManager_.getShaderLibrary().getPass(
-        ShaderHandle(ShaderLibrary::DefaultLitShaderName()), ShaderPassType::Forward);
-    // 主场景的 HDR 渲染目标。
+static RenderTargetDesc sceneTargetDescription(int width, int height) {
     SamplerInfo depthSampler;
     depthSampler.minFilter = depthSampler.magFilter = TexelFilter::Nearest;
     depthSampler.addressMode = SamplerAddressMode::ClampToEdge;
     RenderTargetDesc sceneTargetDesc;
     sceneTargetDesc.debugName = "scene/hdr";
-    sceneTargetDesc.width = renderContext_.windowsWidth;
-    sceneTargetDesc.height = renderContext_.windowsHeight;
+    sceneTargetDesc.width = width;
+    sceneTargetDesc.height = height;
     RenderTargetColorDesc sceneColor;
     sceneColor.format = TextureFormat::RGBA32_Float;
     sceneColor.sampler.addressMode = SamplerAddressMode::ClampToEdge;
@@ -159,7 +149,20 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
     sceneTargetDesc.depth.enabled = true;
     sceneTargetDesc.depth.format = TextureFormat::D24_UNorm_S8_UInt;
     sceneTargetDesc.depth.sampler = depthSampler;
-    sceneTarget_.reset(new RenderTarget(renderContext_, sceneTargetDesc));
+    return sceneTargetDesc;
+}
+
+MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetManager)
+    : renderContext_(renderContext), assetManager_(assetManager) {
+    depthStencilState.depthTest = true;
+    depthStencilState.depthWrite = true;
+    depthMapShader = assetManager_.getShaderLibrary().getPassStrict(
+        ShaderHandle(ShaderLibrary::DepthOnlyShaderName()), ShaderPassType::Shadow);
+    defaultLitShader = assetManager_.getShaderLibrary().getPass(
+        ShaderHandle(ShaderLibrary::DefaultLitShaderName()), ShaderPassType::Forward);
+    if (renderContext_.windowsWidth > 0 && renderContext_.windowsHeight > 0) {
+        resize(renderContext_.windowsWidth, renderContext_.windowsHeight);
+    }
     Logger::Info("Scene HDR target configured. colorAttachment=0, bloomMaskAttachment=1");
     graphicsPipeline.shader = defaultLitShader.get();
     PipelineColorBlendAttachment pipelineColorBlendAttachment;
@@ -227,15 +230,22 @@ std::uint32_t MeshRenderer::sceneSamples() const {
 }
 
 std::size_t MeshRenderer::sceneAttachmentBytes() const {
+    if (!hasValidTarget()) return 0;
     const auto resolvedBytes = EstimateRenderTargetBytes(sceneTarget_->desc());
     return resolvedBytes + (multisampleTarget_ ? EstimateRenderTargetBytes(multisampleTarget_->desc()) : 0);
 }
 
 bool MeshRenderer::resize(int width, int height) {
+    if (width <= 0 || height <= 0) return false;
     if (hasValidTarget() && sceneTarget_->width() == width && sceneTarget_->height() == height) return true;
     // 替换附件之前，先释放引用它们的调试视图。
     lightDebugFramebuffer_ = {};
-    if (!sceneTarget_->resize(width, height)) return false;
+    if (!sceneTarget_) {
+        sceneTarget_ = std::make_unique<RenderTarget>(renderContext_, sceneTargetDescription(width, height));
+        if (!sceneTarget_->isValid()) return false;
+    } else if (!sceneTarget_->resize(width, height)) {
+        return false;
+    }
     multisampleTarget_.reset();
     requestedSamples_ = 1;
     sampleFallback_ = SceneSampleFallback::None;
@@ -349,6 +359,7 @@ void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
 
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
     RenderGraph& rg, const RenderFrameOptions& options) {
+    if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
     updateEnvironment(input.environmentHdrPath);
     std::shared_ptr<RenderQueue> renderQueue(new RenderQueue());
@@ -507,12 +518,11 @@ void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const Camera
 }
 
 bool MeshRenderer::hasValidTarget() const {
-    return sceneTarget_->isValid() &&
-        sceneTarget_->width() == renderContext_.windowsWidth && sceneTarget_->height() == renderContext_.windowsHeight;
+    return sceneTarget_ && sceneTarget_->isValid();
 }
 
 glm::ivec2 MeshRenderer::targetExtent() const {
-    return {sceneTarget_->width(), sceneTarget_->height()};
+    return sceneTarget_ ? glm::ivec2(sceneTarget_->width(), sceneTarget_->height()) : glm::ivec2(0);
 }
 
 MeshRenderer::~MeshRenderer() = default;
