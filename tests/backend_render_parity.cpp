@@ -428,6 +428,25 @@ struct AaSampleWindow {
     int measuredFrames;
 };
 
+void verifyOpenGLComputeLimits(const RenderDeviceInfo& info) {
+    const bool hasCompute = info.apiMajor > 4 || (info.apiMajor == 4 && info.apiMinor >= 3) ||
+        glfwExtensionSupported("GL_ARB_compute_shader");
+    require(info.computeWorkGroups.has_value() == hasCompute, "GL compute limit availability differs from GLFW");
+    if (!hasCompute) return;
+
+    const auto& limits = *info.computeWorkGroups;
+    for (GLuint axis = 0; axis < 3; ++axis) {
+        GLint64 count = 0, size = 0;
+        glGetInteger64i_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, axis, &count);
+        glGetInteger64i_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, axis, &size);
+        require(count == limits.maxGroupCount[axis] && size == limits.maxGroupSize[axis],
+            "GL reported different work group dimensions from the native context");
+    }
+    GLint64 invocations = 0;
+    glGetInteger64v(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, &invocations);
+    require(invocations == limits.maxInvocationsPerGroup, "GL reported an incorrect work group invocation limit");
+}
+
 void reportAaDevice(const char* backend, const std::optional<RenderDeviceInfo>& info) {
     require(info && !info->deviceName.empty() && info->apiMajor != 0 && !info->driverDescription.empty(),
         "backend did not report the AA measurement device");
@@ -438,6 +457,19 @@ void reportAaDevice(const char* backend, const std::optional<RenderDeviceInfo>& 
         << info->apiMajor << '.' << info->apiMinor << " driver=\"" << info->driverDescription << "\""
         << " maxTexture2DDimension=" << info->maxTexture2DDimension
         << " maxSimultaneousColorOutputs=" << info->maxSimultaneousColorOutputs << '\n';
+    std::cout << "Compute limits " << backend;
+    if (info->computeWorkGroups) {
+        const auto& limits = *info->computeWorkGroups;
+        const auto& count = limits.maxGroupCount;
+        const auto& size = limits.maxGroupSize;
+        require(count[0] && count[1] && count[2] && size[0] && size[1] && size[2] && limits.maxInvocationsPerGroup,
+            "reported compute limits contain zero");
+        std::cout << " maxGroupCount=" << count[0] << 'x' << count[1] << 'x' << count[2]
+            << " maxGroupSize=" << size[0] << 'x' << size[1] << 'x' << size[2]
+            << " maxInvocationsPerGroup=" << limits.maxInvocationsPerGroup << '\n';
+    } else {
+        std::cout << " unavailable\n";
+    }
 }
 
 void measureAntiAliasing(const char* backend, AaSampleWindow window, RenderContext& context, const FrameCallback& beginFrame,
@@ -723,7 +755,10 @@ int main(int argc, char** argv) {
             glInfo->maxSimultaneousColorOutputs == static_cast<std::uint32_t>((std::min)(drawBufferLimit, attachmentLimit)),
             "reported OpenGL limits differ from the active context");
         reportAaDevice("OpenGL", glInfo);
-        reportAaDevice("Vulkan", vulkan.deviceInfo());
+        verifyOpenGLComputeLimits(*glInfo);
+        const auto vkInfo = vulkan.deviceInfo();
+        require(vkInfo && vkInfo->computeWorkGroups, "selected Vulkan physical device did not report compute limits");
+        reportAaDevice("Vulkan", vkInfo);
         const auto readGL = [&](const Texture2D& texture, int x, int y) {
             std::vector<glm::vec4> pixels(texture.width() * texture.height());
             gl.bindTexture2D(0, &texture);

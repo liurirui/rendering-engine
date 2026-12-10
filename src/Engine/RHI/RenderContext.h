@@ -3,6 +3,7 @@
 #include<Base/Constants.h>
 #include <RHI/Geometry.h>
 #include <RHI/Texture2D.h>
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -181,6 +182,12 @@ inline bool compatibleColorResolve(const FrameBufferInfo& source, const FrameBuf
     return true;
 }
 
+struct ComputeWorkGroupLimits {
+    std::array<std::uint32_t, 3> maxGroupCount{}; // Groups per dispatch, by axis.
+    std::array<std::uint32_t, 3> maxGroupSize{};  // Local invocations per group, by axis.
+    std::uint32_t maxInvocationsPerGroup = 0;     // Limit on the product of the local dimensions.
+};
+
 struct RenderDeviceInfo {
     std::string deviceName;
     // Current OpenGL context version or the selected Vulkan physical device's advertised version.
@@ -190,6 +197,8 @@ struct RenderDeviceInfo {
     // Device-wide upper bounds, before format, usage and implementation restrictions; zero means unreported.
     std::uint32_t maxTexture2DDimension = 0;
     std::uint32_t maxSimultaneousColorOutputs = 0;
+    // Native device diagnostics. An absent value means the limits are unavailable.
+    std::optional<ComputeWorkGroupLimits> computeWorkGroups;
 };
 
 class RenderContext

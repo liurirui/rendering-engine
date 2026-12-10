@@ -261,9 +261,15 @@ std::optional<RenderDeviceInfo> VulkanRenderContext::deviceInfo() const {
     std::string description = driver.driverName;
     if (driver.driverInfo[0]) description += std::string(" ") + driver.driverInfo;
     description += " (driverVersion=" + std::to_string(properties.driverVersion) + ")";
+    ComputeWorkGroupLimits compute;
+    for (std::size_t axis = 0; axis < compute.maxGroupCount.size(); ++axis) {
+        compute.maxGroupCount[axis] = properties.limits.maxComputeWorkGroupCount[axis];
+        compute.maxGroupSize[axis] = properties.limits.maxComputeWorkGroupSize[axis];
+    }
+    compute.maxInvocationsPerGroup = properties.limits.maxComputeWorkGroupInvocations;
     return RenderDeviceInfo{properties.deviceName, VK_API_VERSION_MAJOR(properties.apiVersion),
         VK_API_VERSION_MINOR(properties.apiVersion), description, properties.limits.maxImageDimension2D,
-        (std::min)(properties.limits.maxColorAttachments, properties.limits.maxFragmentOutputAttachments)};
+        (std::min)(properties.limits.maxColorAttachments, properties.limits.maxFragmentOutputAttachments), compute};
 }
 
 bool VulkanRenderContext::supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const {

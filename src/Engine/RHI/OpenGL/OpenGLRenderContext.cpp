@@ -2,6 +2,7 @@
 #include "OpenGLErrors.h"
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <glad.h>
 #include<Base/Logger.h>
 #include <RHI/Shader.h>
@@ -54,6 +55,34 @@ void setEnabled(GLenum capability, bool enabled) {
     if (enabled) glEnable(capability);
     else glDisable(capability);
 }
+
+bool hasComputeShaderExtension() {
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; ++i) {
+        const auto* extension = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, i));
+        if (extension && std::strcmp(extension, "GL_ARB_compute_shader") == 0) return true;
+    }
+    return false;
+}
+
+std::optional<ComputeWorkGroupLimits> queryComputeWorkGroupLimits(GLint major, GLint minor) {
+    const bool coreCompute = major > 4 || (major == 4 && minor >= 3);
+    if (!coreCompute && !hasComputeShaderExtension()) return std::nullopt;
+
+    ComputeWorkGroupLimits limits;
+    for (GLuint axis = 0; axis < limits.maxGroupCount.size(); ++axis) {
+        GLint count = 0, size = 0;
+        glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, axis, &count);
+        glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, axis, &size);
+        limits.maxGroupCount[axis] = static_cast<std::uint32_t>(count);
+        limits.maxGroupSize[axis] = static_cast<std::uint32_t>(size);
+    }
+    GLint invocations = 0;
+    glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, &invocations);
+    limits.maxInvocationsPerGroup = static_cast<std::uint32_t>(invocations);
+    return limits;
+}
 } // namespace
 
 std::optional<RenderDeviceInfo> OpenGLRenderContext::deviceInfo() const {
@@ -71,7 +100,8 @@ std::optional<RenderDeviceInfo> OpenGLRenderContext::deviceInfo() const {
     // GL_VERSION retains the implementation's driver suffix when one is provided.
     return RenderDeviceInfo{reinterpret_cast<const char*>(renderer), static_cast<std::uint32_t>(major),
         static_cast<std::uint32_t>(minor), reinterpret_cast<const char*>(version),
-        static_cast<std::uint32_t>(textureDimension), static_cast<std::uint32_t>((std::min)(colorAttachments, drawBuffers))};
+        static_cast<std::uint32_t>(textureDimension), static_cast<std::uint32_t>((std::min)(colorAttachments, drawBuffers)),
+        queryComputeWorkGroupLimits(major, minor)};
 }
 
 bool OpenGLRenderContext::checkErrors(const char* operation) {
