@@ -84,26 +84,32 @@ private:
     std::vector<Sample> samples_;
 };
 
+enum class RenderGraphPassPurpose { TextureOutput, SideEffect };
+
 class RenderGraphPass {
 public:
-    RenderGraphPass(const char* name, std::vector<RenderGraphResourceAccess> resources)
-        : name_(name ? name : "unnamed"), resources_(std::move(resources)) {}
+    RenderGraphPass(const char* name, std::vector<RenderGraphResourceAccess> resources,
+        RenderGraphPassPurpose purpose = RenderGraphPassPurpose::TextureOutput)
+        : name_(name ? name : "unnamed"), resources_(std::move(resources)), purpose_(purpose) {}
     virtual ~RenderGraphPass() = default;
     virtual RenderGraphPassResult execute(realtimerenderingengine::RenderContext* context,
         const RenderGraphPassInputs& inputs) = 0;
     const std::string& name() const { return name_; }
     const std::vector<RenderGraphResourceAccess>& resources() const { return resources_; }
+    bool hasSideEffect() const { return purpose_ == RenderGraphPassPurpose::SideEffect; }
 
 private:
     std::string name_;
     std::vector<RenderGraphResourceAccess> resources_;
+    RenderGraphPassPurpose purpose_;
 };
 
 template<typename Execute>
 class RenderGraphExecutePass final : public RenderGraphPass {
 public:
-    RenderGraphExecutePass(const char* name, std::vector<RenderGraphResourceAccess> resources, Execute execute)
-        : RenderGraphPass(name, std::move(resources)), execute_(std::move(execute)) {}
+    RenderGraphExecutePass(const char* name, std::vector<RenderGraphResourceAccess> resources, Execute execute,
+        RenderGraphPassPurpose purpose = RenderGraphPassPurpose::TextureOutput)
+        : RenderGraphPass(name, std::move(resources), purpose), execute_(std::move(execute)) {}
 
     RenderGraphPassResult execute(realtimerenderingengine::RenderContext* context,
         const RenderGraphPassInputs& inputs) override {

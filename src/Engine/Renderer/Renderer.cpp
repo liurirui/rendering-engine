@@ -63,7 +63,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     const auto hdrExport = frameGraph_.exportTexture("frame HDR", std::move(hdrOutputs));
     const auto displayExport = frameGraph_.exportTexture("frame display", std::move(displayOutputs));
 
-    const bool graphValid = frameGraph_.execute(&renderContext_);
+    const bool graphValid = frameGraph_.executeForOutputs(&renderContext_);
     lastRenderGraphStats_ = frameGraph_.stats();
     if (!graphValid) return {};
 

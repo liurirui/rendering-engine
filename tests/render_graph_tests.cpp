@@ -484,6 +484,61 @@ void verifyPassOrder() {
         "cyclic graph allocated work or ran a callback");
 }
 
+void verifyOutputCulling() {
+    TestContext context;
+    RenderGraph graph;
+    TestTexture base(TextureUsage::Sampled | TextureUsage::ColorAttachment);
+    TestTexture effect(TextureUsage::ColorAttachment);
+    TestTexture depth(TextureUsage::DepthStencilAttachment, TextureKind::Cube);
+    const auto color = graph.importTexture("base", base), preferred = graph.importTexture("effect", effect);
+    const auto cube = graph.importTexture("depth", depth);
+    const auto hdr = graph.exportTexture("HDR", {color, preferred});
+    const TextureSubresourceRange face{0, 1, 3, 1}, unusedFace{0, 1, 4, 1};
+    std::string trace;
+    const auto record = [&](char name, Result result = Result::Success) {
+        return [&, name, result](RenderContext*) { trace += name; return result; };
+    };
+    graph.addPass("base", {{color, TextureAccess::ColorAttachment}}, record('B'));
+    graph.addPass("skipped replacement", {{color, TextureAccess::ColorAttachment}}, record('S', Result::Skipped));
+    graph.addPass("unused face", {{cube, TextureAccess::DepthAttachment, unusedFace}}, record('X'));
+    graph.addPass("depth for readback", {{cube, TextureAccess::DepthAttachment, face}}, record('D'));
+    graph.addPass("readback", {{cube, RenderGraphAccess::Read, TextureAccess::DepthAttachment, face}},
+        record('R'), RenderGraphPassPurpose::SideEffect);
+    graph.addPass("effect", {RenderGraphResourceAccess::sampleIfWritten(color), {preferred, TextureAccess::ColorAttachment}},
+        [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+            require(inputs.sampledTexture(color) == &base, "culled optional producer or prior fallback write");
+            trace += 'E';
+            return Result::Failed;
+        });
+    graph.addPass("unobserved callback", {}, record('X'));
+    require(graph.executeForOutputs(&context) && trace == "BSDRE" && graph.exportedTexture(hdr) == &base &&
+        graph.stats().culledPassCount == 2 && graph.stats().skippedPassCount == 1 && graph.stats().failedPassCount == 1,
+        "culling lost a root, fallback candidate or subresource boundary");
+    trace.clear();
+    require(graph.execute(&context) && trace == "BSXDREX" && !graph.stats().culledPassCount,
+        "full graph execution omitted an unmarked callback");
+
+    graph.clear();
+    const auto source = graph.importTexture("versioned input", base);
+    graph.addPass("obsolete write", {{source, TextureAccess::ColorAttachment}}, record('X'));
+    const auto producer = graph.addPass("selected write", {{source, TextureAccess::ColorAttachment}}, record('P'));
+    auto replacement = Result::Skipped;
+    graph.addPass("later write", {{source, TextureAccess::ColorAttachment}},
+        [&](RenderContext*) { trace += 'W'; return replacement; });
+    auto sample = RenderGraphResourceAccess::sampleIfWritten(source);
+    sample.producer = producer;
+    graph.addPass("observe version", {sample}, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        trace += inputs.sampledTexture(source) ? 'R' : '-';
+        return Result::Success;
+    }, RenderGraphPassPurpose::SideEffect);
+    for (auto result : {Result::Skipped, Result::Success}) {
+        trace.clear();
+        replacement = result;
+        require(graph.executeForOutputs(&context) && trace == (result == Result::Skipped ? "PWR" : "PW-") &&
+            graph.stats().culledPassCount == 1, "version culling lost the optional producer or a later overwrite");
+    }
+}
+
 void verifyTextureExports() {
     TestContext context;
     TestTexture base(TextureUsage::ColorAttachment), effect(TextureUsage::ColorAttachment);
@@ -618,6 +673,7 @@ int main() {
         verifySubresourcesAndFailure();
         verifyAttachmentLoads();
         verifyTextureExports();
+        verifyOutputCulling();
         verifyTextureProducers();
         verifyPassOrder();
         verifyReadBeforeVersionOverwrite();

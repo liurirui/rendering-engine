@@ -231,7 +231,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
                     motionWriteA_ = !motionWriteA_;
                 }
                 return result;
-            });
+            }, RenderGraphPassPurpose::SideEffect);
         return outputs;
     }
 

@@ -20,6 +20,7 @@ public:
         std::size_t importedResourceCount = 0;
         std::size_t transientResourceCount = 0;
         std::size_t transientAllocationCount = 0;
+        std::size_t culledPassCount = 0;
     };
 
     explicit RenderGraph(realtimerenderingengine::RenderTargetPool* transientPool = nullptr);
@@ -30,6 +31,8 @@ public:
     // 分配或录制前验证并排序；就绪的 Pass 优先选择登记顺序靠前的项。
     // 返回 false 表示渲染图无效。各阶段的执行结果另记在 Stats 中。
     bool execute(realtimerenderingengine::RenderContext* context);
+    // 仅运行可能影响导出或显式副作用的阶段；所有候选和可选输入都参与依赖。
+    bool executeForOutputs(realtimerenderingengine::RenderContext* context);
     bool wasWritten(RenderGraphResourceHandle handle,
         const realtimerenderingengine::TextureSubresourceRange& range = {}) const;
     const Stats& stats() const { return stats_; }
@@ -58,19 +61,21 @@ public:
     // 两步登记允许消费者先占据自己的顺序位置，获得生产者句柄后再填写访问和回调。
     RenderGraphPassHandle reservePass();
     template<typename Execute>
-    bool definePass(RenderGraphPassHandle slot, const char* name, std::vector<RenderGraphResourceAccess> resources, Execute&& execute) {
+    bool definePass(RenderGraphPassHandle slot, const char* name, std::vector<RenderGraphResourceAccess> resources,
+        Execute&& execute, RenderGraphPassPurpose purpose = RenderGraphPassPurpose::TextureOutput) {
         if (slot.frame != frame_ || slot.index >= passes_.size() || passes_[slot.index]) return false;
         inheritTransientAttachmentActions(resources);
         passes_[slot.index] = std::make_unique<RenderGraphExecutePass<std::decay_t<Execute>>>(
-            name, std::move(resources), std::forward<Execute>(execute));
+            name, std::move(resources), std::forward<Execute>(execute), purpose);
         return true;
     }
 
     template<typename Execute>
-    RenderGraphPassHandle addPass(const char* name, std::vector<RenderGraphResourceAccess> resources, Execute&& execute) {
+    RenderGraphPassHandle addPass(const char* name, std::vector<RenderGraphResourceAccess> resources, Execute&& execute,
+        RenderGraphPassPurpose purpose = RenderGraphPassPurpose::TextureOutput) {
         inheritTransientAttachmentActions(resources);
         passes_.push_back(std::make_unique<RenderGraphExecutePass<std::decay_t<Execute>>>(
-            name, std::move(resources), std::forward<Execute>(execute)));
+            name, std::move(resources), std::forward<Execute>(execute), purpose));
         return {passes_.size() - 1, frame_};
     }
 
@@ -78,6 +83,8 @@ private:
     RenderGraphResourceHandle findOrImportTexture(const char* name, const realtimerenderingengine::Texture2D& texture);
     bool validate() const;
     bool compileOrder(std::vector<std::size_t>& order) const;
+    bool executePasses(realtimerenderingengine::RenderContext* context, bool outputsOnly);
+    void cullUnusedPasses(std::vector<std::size_t>& order, std::vector<bool>& neededFramebuffers) const;
     bool declaresProducer(const RenderGraphResourceAccess& read, std::size_t consumer) const;
     struct AttachmentActions {
         realtimerenderingengine::AttachmentAction load;
@@ -85,7 +92,7 @@ private:
     };
     std::optional<AttachmentActions> transientAttachmentActions(const RenderGraphResourceAccess& use) const;
     void inheritTransientAttachmentActions(std::vector<RenderGraphResourceAccess>& resources) const;
-    void allocateTransientResources();
+    void allocateTransientResources(const std::vector<bool>& neededFramebuffers);
     void releaseTransientResources();
     bool isValidHandle(RenderGraphResourceHandle handle) const;
 

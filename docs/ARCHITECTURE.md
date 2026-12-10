@@ -85,6 +85,8 @@ HDR 返回值与 Tone Mapping 使用同一候选顺序，优先选择成功写�
 
 Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显示输出的有序候选。整张图执行完毕后，每组发布优先级最高且本次完整写出的纹理。再次执行先撤下上次结果；清图归还借用的目标，旧导出句柄随帧失效。
 
+`Renderer` 使用 `executeForOutputs`。图先校验整图并排序，再从所有导出候选和标记为 SideEffect 的阶段反向保留所需写入，按 mip 与层区分访问。可选采样和可能在后续覆盖写跳过时提供内容的旧写入都保留。Motion 更新跨帧历史，显式登记为副作用。裁剪的阶段计入 `culledPassCount`，只有保留的阶段需要的瞬态 framebuffer 才首次借池。供直接调用者使用的 `execute` 继续执行整图。
+
 每项成功保留的写入记录其 Pass 句柄，粒度为 mip 与层。读取或加载可指定生产者，图在执行前核对它声明写出的范围；执行时仅在该范围仍属于指定写入时准备输入。局部重写只替换覆盖的子资源，跳过保留旧版本，可能部分写入的失败使该范围失效。MSAA resolve 的自发光遮罩指定场景 Pass，颜色则允许使用本帧后续灯光标记写入的结果。需要提前声明消费者时，可用 `reservePass` 留出位置，取得生产者句柄后用 `definePass` 填写访问和回调。每个预留位置必须恰好定义一次。
 
 `RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。开启 FXAA 时，边缘判定使用感知亮度估计，滤波从线性纹理采样，像素步长由输入纹理尺寸计算。FXAA 未写入时回退到同帧的 Tone Mapping 结果。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。

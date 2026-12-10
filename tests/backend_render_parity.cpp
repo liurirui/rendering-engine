@@ -659,6 +659,21 @@ void verifyTransientAttachments(RenderContext& context, const FrameCallback& beg
     require(graph.execute(&context) && next.framebuffer.index == mrt.framebuffer.index &&
         graph.framebufferTarget(next.framebuffer) && !graph.framebufferTarget(mrt.framebuffer),
         "stale framebuffer resolved after slot reuse");
+    graph.clear();
+    const auto used = graph.createTransientFramebuffer("used depth", desc);
+    const auto unused = graph.createTransientFramebuffer("unused depth", desc);
+    const auto acquisitions = pool.stats().acquireCount;
+    graph.addPass("clear used depth", {{used.depth, TextureAccess::DepthAttachment}},
+        [&](RenderContext*) { return clear(used.framebuffer); });
+    graph.addPass("clear unused depth", {{unused.depth, TextureAccess::DepthAttachment}},
+        [&](RenderContext*) { return clear(unused.framebuffer); });
+    const auto depthOutput = graph.exportTexture("used depth", {used.depth});
+    beginFrame();
+    const bool valid = graph.executeForOutputs(&context);
+    endFrame();
+    require(valid && graph.exportedTexture(depthOutput) && !graph.framebufferTarget(unused.framebuffer) &&
+        graph.stats().culledPassCount == 1 && pool.stats().acquireCount == acquisitions + 1,
+        "a culled framebuffer borrowed a pool target");
 }
 
 void verifyTransientAttachmentActions(RenderContext& context, const FrameCallback& beginFrame,

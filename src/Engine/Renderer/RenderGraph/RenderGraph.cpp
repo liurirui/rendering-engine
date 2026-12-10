@@ -403,6 +403,55 @@ bool RenderGraph::compileOrder(std::vector<std::size_t>& order) const {
 }
 
 bool RenderGraph::execute(RenderContext* context) {
+    return executePasses(context, false);
+}
+
+bool RenderGraph::executeForOutputs(RenderContext* context) {
+    return executePasses(context, true);
+}
+
+void RenderGraph::cullUnusedPasses(std::vector<std::size_t>& order, std::vector<bool>& neededFramebuffers) const {
+    std::vector<std::size_t> position(passes_.size());
+    for (std::size_t i = 0; i < order.size(); ++i) position[order[i]] = i;
+    // 普通读取可回退到任何较早写入。指定版本的读取只受生产者及其后的覆盖影响。
+    std::vector<std::vector<std::size_t>> neededFrom;
+    neededFrom.reserve(resources_.size());
+    for (const auto& resource : resources_)
+        neededFrom.emplace_back(static_cast<std::size_t>(layerCount(resource.textureDesc)) * textureMipCount(resource.textureDesc),
+            order.size());
+    for (const auto& output : exports_) {
+        for (const auto candidate : output.candidates)
+            std::fill(neededFrom[candidate.index].begin(), neededFrom[candidate.index].end(), 0);
+    }
+    std::vector<bool> keep(passes_.size());
+    for (std::size_t i = order.size(); i-- > 0;) {
+        const auto& pass = *passes_[order[i]];
+        const bool used = pass.hasSideEffect() || std::any_of(pass.resources().begin(), pass.resources().end(),
+            [&](const RenderGraphResourceAccess& use) {
+                if (use.access == RenderGraphAccess::Read && use.storeAction != AttachmentStoreAction::Discard) return false;
+                const auto index = use.handle.index;
+                return !visitSubresources(resources_[index].textureDesc, use.range,
+                    [&](std::size_t subresource) { return neededFrom[index][subresource] > i; });
+            });
+        if (!used) continue;
+        keep[order[i]] = true;
+        for (const auto& use : pass.resources()) {
+            const auto index = use.handle.index;
+            const auto& resource = resources_[index];
+            if (resource.transientFramebuffer) neededFramebuffers[*resource.transientFramebuffer] = true;
+            if (use.access == RenderGraphAccess::Write) continue;
+            const auto from = use.producer ? position[use.producer->index] : std::size_t{0};
+            visitSubresources(resource.textureDesc, use.range, [&](std::size_t subresource) {
+                auto& start = neededFrom[index][subresource];
+                start = (std::min)(start, from);
+                return true;
+            });
+        }
+    }
+    order.erase(std::remove_if(order.begin(), order.end(), [&](auto pass) { return !keep[pass]; }), order.end());
+}
+
+bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly) {
     for (auto& output : exports_) output.published = nullptr;
     stats_ = {};
     stats_.passCount = passes_.size();
@@ -415,7 +464,10 @@ bool RenderGraph::execute(RenderContext* context) {
     std::vector<std::size_t> order;
     if (!validate() || !compileOrder(order)) return false;
 
-    allocateTransientResources();
+    std::vector<bool> neededFramebuffers(transientFramebuffers_.size(), !outputsOnly);
+    if (outputsOnly) cullUnusedPasses(order, neededFramebuffers);
+    stats_.culledPassCount = passes_.size() - order.size();
+    allocateTransientResources(neededFramebuffers);
     for (auto& resource : resources_) {
         const auto& desc = resource.textureDesc;
         if (resource.initialContents.empty())
@@ -635,10 +687,11 @@ bool RenderGraph::isValidHandle(RenderGraphResourceHandle handle) const {
     return handle.isValid() && handle.frame == frame_ && handle.index < resources_.size();
 }
 
-void RenderGraph::allocateTransientResources() {
+void RenderGraph::allocateTransientResources(const std::vector<bool>& neededFramebuffers) {
     if (!transientPool_) return;
-    for (auto& framebuffer : transientFramebuffers_) {
-        if (framebuffer.target) continue;
+    for (std::size_t i = 0; i < transientFramebuffers_.size(); ++i) {
+        auto& framebuffer = transientFramebuffers_[i];
+        if (!neededFramebuffers[i] || framebuffer.target) continue;
         framebuffer.target = transientPool_->acquire(framebuffer.desc);
         if (!framebuffer.target) continue;
         ++stats_.transientAllocationCount;
