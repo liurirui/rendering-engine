@@ -626,12 +626,19 @@ void reportAaDevice(const char* backend, const std::optional<RenderDeviceInfo>& 
 struct BenchmarkCase {
     std::string name;
     RenderFrameOptions options;
+    const char* expectedHdr = nullptr;
 };
 
-std::vector<BenchmarkCase> benchmarkCases(bool radial) {
+struct BenchmarkSuite {
+    const char* name;
+    std::vector<BenchmarkCase> cases;
+    bool reportBloomStorage = false;
+};
+
+std::optional<BenchmarkSuite> selectBenchmark(const std::string& option) {
     RenderFrameOptions options;
     options.display.enabled = true;
-    if (!radial) {
+    if (option == "--measure-aa" || option == "--measure-aa-stable") {
         std::vector<BenchmarkCase> cases{{"1x", options}};
         options.display.antiAliasing = DisplayAntiAliasing::FXAA;
         cases.push_back({"FXAA", options});
@@ -640,21 +647,36 @@ std::vector<BenchmarkCase> benchmarkCases(bool radial) {
         cases.push_back({"2x", options});
         options.sceneSamples = 4;
         cases.push_back({"4x", options});
-        return cases;
+        return BenchmarkSuite{"AA", std::move(cases)};
     }
+    if (option == "--measure-bloom") {
+        BenchmarkSuite suite{"Bloom", {}, true};
+        options.bloom.intensity = 1.0f;
+        for (auto samples : {1u, 2u, 4u}) {
+            options.sceneSamples = samples;
+            const auto prefix = std::to_string(samples) + "x-";
+            options.bloom.enabled = false;
+            suite.cases.push_back({prefix + "off", options, "scene/hdr:color0"});
+            options.bloom.enabled = true;
+            suite.cases.push_back({prefix + "on", options, "post/bloom:color0"});
+        }
+        return suite;
+    }
+    if (option != "--measure-radial") return std::nullopt;
+
     options.bloom.enabled = false;
-    std::vector<BenchmarkCase> cases{{"off", options}};
+    std::vector<BenchmarkCase> cases{{"off", options, "scene/hdr:color0"}};
     options.effect = PostProcessEffect::RadialBlur;
-    cases.push_back({"legacy10", options});
+    cases.push_back({"legacy10", options, "post.radial:color0"});
     options.radialBlur.pixelFilter.enabled = true;
     for (auto taps : {RadialSampleCount::Four, RadialSampleCount::Ten, RadialSampleCount::Sixteen}) {
         options.radialBlur.pixelFilter.samples = taps;
-        cases.push_back({"pixel" + std::to_string(static_cast<int>(taps)), options});
+        cases.push_back({"pixel" + std::to_string(static_cast<int>(taps)), options, "post.radial:color0"});
     }
-    return cases;
+    return BenchmarkSuite{"Radial", std::move(cases)};
 }
 
-void measureFrames(const char* backend, bool radial, SampleWindow window, RenderContext& context, const FrameCallback& beginFrame,
+void measureFrames(const char* backend, const BenchmarkSuite& suite, SampleWindow window, RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const std::function<bool()>& beginTiming, const FrameCallback& endTiming,
     const std::function<bool(double&)>& elapsedMilliseconds) {
     constexpr int width = 1280, height = 720;
@@ -663,7 +685,7 @@ void measureFrames(const char* backend, bool radial, SampleWindow window, Render
     AssetManager assets(context, ".");
     const auto input = display_tests::createEdgeScene(assets);
     Camera camera(glm::vec3(0, 0, 3));
-    for (const auto& mode : benchmarkCases(radial)) {
+    for (const auto& mode : suite.cases) {
         Renderer renderer(context, assets);
         std::vector<double> times;
         RenderedFrame frame;
@@ -677,12 +699,12 @@ void measureFrames(const char* backend, bool radial, SampleWindow window, Render
             if (timing) endTiming();
             endFrame();
             require(frame.color && frame.displayColor, "benchmark frame is missing");
-            if (radial) {
+            if (mode.expectedHdr) {
                 // Each case owns a fresh pool with fixed passes, so its first allocation names are stable.
-                const char* expectedHdr = mode.options.effect == PostProcessEffect::None ? "scene/hdr:color0" : "post.radial:color0";
-                require(frame.color->desc().debugName == expectedHdr && frame.sceneSamples == 1 &&
+                require(frame.color->desc().debugName == mode.expectedHdr && validAttachmentSamples(frame.sceneSamples) &&
+                    frame.sceneSamples <= mode.options.sceneSamples &&
                     frame.displayColor->desc().debugName == "display/tone-map:color0",
-                    "radial benchmark did not produce its expected HDR and display outputs");
+                    "benchmark did not produce its expected HDR and display outputs");
             }
             if (!measuring) continue;
             const bool hasFxaa = frame.displayColor->desc().debugName == "display/fxaa:color0";
@@ -698,13 +720,21 @@ void measureFrames(const char* backend, bool radial, SampleWindow window, Render
             }
         }
         std::sort(times.begin(), times.end());
-        std::cout << (radial ? "Radial GPU " : "AA GPU ") << backend << " " << width << "x" << height << " requested=" << mode.name
+        std::cout << suite.name << " GPU " << backend << " " << width << "x" << height << " requested=" << mode.name
                   << " actual=" << frame.sceneSamples << "x sceneBytes=" << frame.sceneAttachmentBytes
                   << " displayPoolBytes=" << renderer.getRenderTargetPoolStats().estimatedBytes
                   << " peakLeasedPoolBytes=" << renderer.getRenderTargetPoolStats().peakEstimatedInUseBytes
                   << " sceneSampleFallback=\"" << sceneSampleFallbackText(frame.sceneSampleFallback) << "\""
                   << " actualFxaa=" << (effectiveFxaa ? "on" : "off") << " warmup=" << window.warmupFrames
                   << " samples=" << times.size() << "/" << window.measuredFrames;
+        if (suite.reportBloomStorage) {
+            // The legacy fixture retains two RGBA32F attachments and one D24S8 at 1x even with Bloom off.
+            constexpr std::size_t maskBytes = std::size_t(width) * height * 16;
+            constexpr std::size_t resolvedBytes = 2 * maskBytes + std::size_t(width) * height * 4;
+            const auto msaaBytes = frame.sceneSamples > 1 ? resolvedBytes * frame.sceneSamples : 0;
+            require(frame.sceneAttachmentBytes == resolvedBytes + msaaBytes, "legacy Bloom scene layout changed");
+            std::cout << " resolvedMaskBytes=" << maskBytes << " extraMsaaBytes=" << msaaBytes;
+        }
         if (times.size() == static_cast<std::size_t>(window.measuredFrames)) {
             // Nearest rank: the first sample at or above the requested cumulative fraction.
             const auto percentile = [&](std::size_t percent) {
@@ -1013,14 +1043,13 @@ int main(int argc, char** argv) {
         verifyRectangularBloom(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyColorResolve(gl, noop, noop, readGL);
         const std::string benchmarkOption = argc == 2 ? argv[1] : "";
-        const bool measureRadial = benchmarkOption == "--measure-radial";
-        if (measureRadial || benchmarkOption == "--measure-aa" || benchmarkOption == "--measure-aa-stable") {
+        if (const auto suite = selectBenchmark(benchmarkOption)) {
             const SampleWindow window = benchmarkOption == "--measure-aa" ? SampleWindow{5, 15} : SampleWindow{30, 120};
             GLint timerBits = 0;
             glGetQueryiv(GL_TIME_ELAPSED, GL_QUERY_COUNTER_BITS, &timerBits);
             GLuint timer = 0;
             if (timerBits > 0) glGenQueries(1, &timer);
-            measureFrames("OpenGL", measureRadial, window, gl, noop, noop,
+            measureFrames("OpenGL", *suite, window, gl, noop, noop,
                 [&] {
                     if (!timer) return false;
                     glBeginQuery(GL_TIME_ELAPSED, timer);
@@ -1034,7 +1063,7 @@ int main(int argc, char** argv) {
                     return true;
                 });
             glDeleteQueries(1, &timer);
-            measureFrames("Vulkan", measureRadial, window, vulkan, beginVulkan, endVulkan,
+            measureFrames("Vulkan", *suite, window, vulkan, beginVulkan, endVulkan,
                 [&] { return vulkan.beginGpuTiming(); }, [&] { vulkan.endGpuTiming(); },
                 [&](double& milliseconds) { return vulkan.readGpuMilliseconds(milliseconds); });
         }
