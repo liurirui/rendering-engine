@@ -22,6 +22,7 @@ list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.cpp"
     "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.h"
     "${CURRENT_DIR}/Renderer/Surface/SceneSurfacePass.cpp"
+    "${CURRENT_DIR}/Renderer/Temporal/SceneHistory.cpp"
     "${CURRENT_DIR}/Renderer/Surface/SceneNormalRoughnessPass.h"
     "${CURRENT_DIR}/Renderer/Surface/SceneVelocityPass.h"
 )

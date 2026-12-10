@@ -485,6 +485,19 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     context.failTexture.clear();
     require(renderer.renderFrame(input, camera, options).sceneNormalRoughness, "normal output did not recover");
     options.exportNormalRoughness = false;
+    options.captureSceneHistory = true;
+    require(renderer.renderFrame(input, camera, options).currentSceneHistory, "first history allocation failed");
+    context.failTexture = "temporal/scene-history:color0";
+    const auto beforeHistoryFailure = context.failedTextureCount;
+    const auto missedHistory = renderer.renderFrame(input, camera, options);
+    require(context.failedTextureCount == beforeHistoryFailure + 1 && !missedHistory.currentSceneHistory &&
+        !missedHistory.previousSceneHistory && missedHistory.color && missedHistory.displayColor && missedHistory.sceneVelocity,
+        "failed second history allocation damaged independent frame outputs");
+    context.failTexture.clear();
+    const auto freshHistory = renderer.renderFrame(input, camera, options);
+    require(freshHistory.currentSceneHistory && !freshHistory.previousSceneHistory &&
+        renderer.renderFrame(input, camera, options).previousSceneHistory, "history recovery consumed stale data");
+    options.captureSceneHistory = false;
     using Failure = FaultInjectingContext::VelocityFailure;
     for (const auto failure : {Failure::Pipeline, Failure::TextureLayout, Failure::EndTransition}) {
         const auto ended = context.velocityPassEnds;

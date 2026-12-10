@@ -3,27 +3,13 @@
 
 #include <Assets/Material.h>
 #include <Assets/MeshResource.h>
-#include <Base/Logger.h>
+#include <Renderer/RenderCommand.h>
 #include <RHI/Shader.h>
 #include <Renderer/MaterialSystem.h>
 #include <Renderer/RenderGraph/RenderGraph.h>
 #include <Renderer/RenderQueue.h>
-#include <exception>
 
 NAMESPACE_START
-
-template<typename Command>
-static bool runSurfaceCommand(const char* operation, Command&& command) {
-    try {
-        command();
-        return true;
-    } catch (const std::exception& error) {
-        Logger::Error(std::string(operation) + ": " + error.what());
-    } catch (...) {
-        Logger::Error(std::string(operation) + ": unknown exception");
-    }
-    return false;
-}
 
 struct VelocityMatrices {
     glm::mat4 current;
@@ -90,11 +76,11 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
         [&graph, target = outputs.framebuffer, queue, programs = std::move(programs), rasterView, motion, label](RenderContext* context) {
             auto* framebuffer = graph.framebufferTarget(target);
             if (!framebuffer || !context->beginRendering(framebuffer->framebuffer())) return RenderGraphPassResult::Skipped;
-            const bool drawn = runSurfaceCommand(motion ? "Scene velocity draw failed" : "Normal roughness draw failed", [&] {
+            const bool drawn = runRenderCommand(motion ? "Scene velocity draw failed" : "Normal roughness draw failed", [&] {
                 drawSurfaces(*context, *queue, programs, rasterView, motion);
             });
             // 即使绘制失败也结束已开始的阶段。结束时的附件转换同样可能失败。
-            const bool ended = runSurfaceCommand(motion ? "Scene velocity end failed" : "Normal roughness end failed", [&] { context->endRendering(); });
+            const bool ended = runRenderCommand(motion ? "Scene velocity end failed" : "Normal roughness end failed", [&] { context->endRendering(); });
             return context->checkErrors(label) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
     return outputs;

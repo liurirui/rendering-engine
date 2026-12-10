@@ -54,6 +54,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     const bool hasTarget = meshRenderer_->hasValidTarget();
     if (hasTarget) frame.view = camera.getView(static_cast<float>(extent.x) / extent.y);
     ViewHistory* history = nullptr;
+    const Texture2D* previousCapture = nullptr;
     if (input.historyKey) {
         auto [slot, inserted] = viewHistories_.try_emplace(options.viewId.slot);
         history = &slot->second;
@@ -61,6 +62,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         frame.viewHistoryStatus = options.resetMotionHistory ? ViewHistoryStatus::ExplicitReset :
             history->match(options.viewId, input.historyKey, sceneInput, frame.view.cameraId);
         if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous) frame.previousStableView = history->view;
+        if (frame.previousStableView && history->gpu.hasPrevious) {
+            previousCapture = history->gpu.targets[1 - history->gpu.writeIndex]->colorTexture();
+        }
+        history->gpu.hasPrevious = false;
         // 从这里到发布 HDR 之间的每个失败出口都会中断本槽，其他槽不受影响。
         history->viewId = options.viewId;
         history->scenePoses.reset();
@@ -84,6 +89,15 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         rasterView.projection = shift * frame.view.projection;
     }
     const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options);
+    RenderGraphExportHandle capture;
+    if (history) {
+        if (options.captureSceneHistory && sceneOutput.singleSampleDepth.isValid()) {
+            capture = historyCapture_.addPass(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
+                history->gpu, sceneOutput.hdr, sceneOutput.singleSampleDepth, extent, frame.jitterPixels, frame.view.projection);
+        } else {
+            history->gpu = {};
+        }
+    }
     SceneVelocityExports velocityExports;
     if (options.exportSceneVelocity && sceneOutput.surfaceQueue) {
         velocityExports = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
@@ -122,6 +136,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();
     if (!frame.color) return {};
     if (history) {
+        frame.currentSceneHistory = frameGraph_.exportedTexture(capture);
+        if (frame.currentSceneHistory) {
+            frame.previousSceneHistory = previousCapture;
+            history->gpu.writeIndex = 1 - history->gpu.writeIndex;
+            history->gpu.hasPrevious = true;
+        }
         history->view = frame.view;
         history->worldKey = input.historyKey;
         history->sceneInput = sceneInput;
@@ -150,6 +170,7 @@ void Renderer::resize(int width, int height) {
     }
     for (auto& slot : viewHistories_) {
         slot.second.scenePoses.reset();
+        slot.second.gpu = {};
         slot.second.status = ViewHistoryStatus::TargetChanged;
     }
     lastMotionView_.reset();

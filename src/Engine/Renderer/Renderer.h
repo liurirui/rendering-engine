@@ -6,6 +6,7 @@
 #include <Renderer/RenderTargetPool.h>
 #include <Renderer/RenderFrameInput.h>
 #include <Renderer/RenderFrameOptions.h>
+#include <Renderer/Temporal/SceneHistory.h>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -54,6 +55,9 @@ struct RenderedFrame {
     // RG 为八面体编码的世界着色法线，B 为粗糙度，A 为有效位。借用期限与 HDR 相同。
     const Texture2D* sceneNormalRoughness = nullptr;
     ViewHistoryStatus viewHistoryStatus = ViewHistoryStatus::NoOutput;
+    // 稳定网格中的场景线性 RGB 与正向视空间深度（背景为零）。借用至下一次提交、调整尺寸或释放该视口。
+    const Texture2D* currentSceneHistory = nullptr;
+    const Texture2D* previousSceneHistory = nullptr;
 };
 
 class Renderer {
@@ -82,6 +86,7 @@ private:
     std::unique_ptr<MeshRenderer> meshRenderer_;
     std::unique_ptr<PostProcessRenderer> postProcessRenderer_;
     std::unique_ptr<DisplayRenderer> displayRenderer_;
+    SceneHistoryCapture historyCapture_;
     // Renderer 是跨帧 transient GPU 资源缓存的唯一所有者；每帧 RenderGraph 只借用它。
     RenderTargetPool renderTargetPool_;
     RenderGraph frameGraph_;
@@ -98,6 +103,7 @@ private:
         bool sceneInput = false;
         std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
         ViewHistoryStatus status = ViewHistoryStatus::FirstFrame;
+        SceneHistoryTargets gpu;
         ViewHistoryStatus match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const;
     };
     std::map<std::uint64_t, ViewHistory> viewHistories_;

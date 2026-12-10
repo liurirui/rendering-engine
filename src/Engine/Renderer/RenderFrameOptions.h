@@ -117,6 +117,8 @@ struct RenderFrameOptions {
     // 请求不透明刚体表面的每帧 UV 位移及其有效性。
     bool exportSceneVelocity = false;
     bool exportNormalRoughness = false;
+    // 将单采样场景的颜色和深度记入该视口的稳定网格，需要非零世界键。
+    bool captureSceneHistory = false;
 };
 
 struct ResolvedPostProcess {

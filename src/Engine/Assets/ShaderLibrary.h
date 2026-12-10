@@ -65,6 +65,7 @@ public:
     static const char* ScreenShaderName();
     static const char* ToneMapShaderName();
     static const char* FxaaShaderName();
+    static const char* SceneHistoryShaderName();
     static const char* PostProcessShaderName();
     static const char* IBLShaderName();
 

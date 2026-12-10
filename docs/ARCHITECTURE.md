@@ -103,6 +103,10 @@ Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显
 
 `RenderedFrame::viewHistoryStatus` 说明本帧稳定相机快照的连续性。空帧返回 `NoOutput`。有 HDR 时优先报告零世界键 `UntrackedWorld`，其次是宿主请求的 `ExplicitReset`。新槽或显式释放后为 `FirstFrame`；已有槽先核对世代（`GenerationChanged`），然后报告最近的目标变化（`TargetChanged`）或本槽上一次未能发布 HDR（`PreviousFrameFailed`）。可用记录依次核对世界、入口与相机身份，对应 `WorldChanged`、`InputChanged`、`CameraChanged`。全部匹配时为 `Continuous`，此时可读 `previousStableView`。目标改变即释放全部姿态；每个已登记视口仅保留诊断所需的槽记录，关闭后用 `releaseViewHistory` 回收。
 
+`captureSceneHistory` 默认关闭。开启后，具有非零世界键、实际以 1× 绘制的视口可从 `currentSceneHistory` 借用稳定输出网格上的 RGBA32F 纹理。RGB 是镜头效果、Bloom 和曝光处理前的场景线性颜色，包含场景中的透明混合；A 是最近写入场景深度的表面到相机的正向视空间 Z 距离，单位与世界坐标一致，背景为零。透明材质沿用前向深度写入规则。对稳定 UV 加本次像素抖动除以附件尺寸，在场景 HDR 中双线性取色，在深度中取最近纹素并用逆投影还原距离。场景透明度不存入历史。
+
+每个开启捕获的视口按需分配两张目标，均成功分配时每像素合计 32 字节，在瞬态池计数之外。同一槽连续两帧捕获并成功发布 HDR 后，`previousSceneHistory` 指向上一张，写入目标与读取目标交替。切镜或捕获失败中断前图；成功 resize、关闭捕获、切到实际多采样或释放视口时回收对应目标。公开纹理借用期到下一次渲染、resize、释放该视口或销毁 Renderer；Vulkan 对在途资源按 RHI 退休机制处理。此阶段供宿主读取历史，还未对显示颜色做时域反馈。
+
 **刚体速度。** 设置 `exportSceneVelocity` 后，有效的 1× 帧可借用 `sceneVelocity`（RG16F，每帧 UV 位移，正方向为右、上）及 `sceneVelocityValidity`（RGBA8 红通道，1 有效、0 无效），期限与 HDR 相同。几何阶段复用不透明队列、前向顶点变换和材质遮罩，在单独的两个颜色附件和深度附件上绘制。光栅位置含当前抖动，两组稳定裁剪坐标在片元内各自除以 w，再计算当前减前一。缺少稳定相机、实例键或前姿态的可见表面仍遮挡后方，写入零速度和无效标志；有效静止表面写零速度和有效标志。透明队列与灯光标记不写入。
 
 `renderFrame(Scene&, ...)` 在成功发布速度后，按节点和子网格键保存该次提交的世界矩阵及几何弱引用。下次连续提交中，键与几何均匹配的实例自动取得前姿态。新节点或同槽替换几何从无效开始。关闭速度或速度输出不可用会中断这份记录；同槽切换世界、相机、世代和输入入口遵循前述连续性规则。直接提交输入的宿主自行填写 `key` 与 `previousWorldMatrix`，也可从指定的前次模拟快照提取，控制姿态随模拟推进的时机。

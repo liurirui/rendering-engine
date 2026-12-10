@@ -1079,6 +1079,67 @@ void verifyDepthReconstruction(RenderContext& context, AssetManager& assets, Ren
     }
 }
 
+void verifySceneHistoryCapture(Renderer& renderer, Scene& scene, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    RenderFrameOptions options;
+    options.viewId = {23, 1};
+    const auto draw = [&] {
+        beginFrame();
+        auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color, "missing HDR during history capture");
+        return frame;
+    };
+    require(!draw().currentSceneHistory, "disabled capture published a history");
+    options.captureSceneHistory = true;
+    options.jitterPixels = {.25f, -.375f};
+    const auto first = draw();
+    require(first.currentSceneHistory && !first.previousSceneHistory && first.currentSceneHistory->desc().format == TextureFormat::RGBA32_Float,
+        "first capture unexpectedly reused a history");
+    const auto foreground = readPixel(*first.currentSceneHistory, 61, 42);
+    require(std::abs(foreground.r - 8.f) < .001f && std::abs(foreground.a - 3.f) < .001f &&
+        readPixel(*first.currentSceneHistory, 0, 0).a == 0.f, "wrong scene history color or positive view depth");
+    // 从当前抖动画面定位右边、上边，独立按纹素距离计算稳定网格的双线性权重。
+    int right = 62, above = 43;
+    while (right < 68 && readPixel(*first.color, right + 1, 42).r > 4.f) ++right;
+    while (above < 49 && readPixel(*first.color, 61, above).r > 4.f) ++above;
+    const float rightRed = readPixel(*first.currentSceneHistory, right, 42).r;
+    const float aboveRed = readPixel(*first.currentSceneHistory, 61, above).r;
+    require(std::abs(rightRed - 6.f) < .003f && std::abs(aboveRed - 3.f) < .003f, "history capture sampled the wrong jitter offset");
+    options.jitterPixels = {};
+    options.viewId.slot++;
+    options.clearColor.r = 4.f;
+    const auto other = draw();
+    require(other.currentSceneHistory && !other.previousSceneHistory, "new viewport inherited a GPU history");
+    options.viewId.slot--;
+    options.bloom.enabled = true;
+    options.clearColor.r = 2.f;
+    const auto second = draw();
+    require(second.currentSceneHistory && second.previousSceneHistory && second.currentSceneHistory != second.previousSceneHistory &&
+        std::abs(readPixel(*second.previousSceneHistory, right, 42).r - rightRed) < .003f &&
+        std::abs(readPixel(*second.currentSceneHistory, 0, 0).r - 2.f) < .001f &&
+        std::abs(readPixel(*second.currentSceneHistory, 61, 42).r - 8.f) < .001f &&
+        readPixel(*second.color, 61, 42).r > 8.1f, "GPU history mixed viewports, frame indices, or post effects");
+    const auto third = draw();
+    require(third.currentSceneHistory == first.currentSceneHistory && third.previousSceneHistory == second.currentSceneHistory,
+        "scene history did not alternate its two targets");
+    options.resetMotionHistory = true;
+    const auto cut = draw();
+    require(cut.currentSceneHistory && !cut.previousSceneHistory, "camera cut retained a GPU history");
+    options.resetMotionHistory = false;
+    options.captureSceneHistory = false;
+    require(!draw().currentSceneHistory, "capture did not turn off");
+    options.captureSceneHistory = true;
+    require(!draw().previousSceneHistory, "capture reused history across a gap");
+    options.sceneSamples = 4;
+    const auto multi = draw();
+    require((multi.currentSceneHistory != nullptr) == (multi.sceneSamples == 1), "capture disagrees with actual sample count");
+    renderer.releaseViewHistory(options.viewId);
+    options.viewId.slot++;
+    renderer.releaseViewHistory(options.viewId);
+    std::cout << "Stable scene history right/above HDR=" << rightRed << '/' << aboveRed << " view depth=" << foreground.a << '\n';
+}
+
 void verifyCameraReprojection(RenderContext& context, AssetManager& assets, Renderer& renderer, Scene& scene, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     RenderFrameOptions options;
@@ -1322,6 +1383,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyProjectionJitter(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyDepthReconstruction(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyCameraReprojection(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
+    verifySceneHistoryCapture(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);
