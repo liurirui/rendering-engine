@@ -1219,6 +1219,9 @@ void main() {
             auto* subtree = model.get();
             require(model && scene.attach(std::move(firstParent)) && !firstParent, "mounting first parent failed");
             require(scene.attach(std::move(nextParent)) && !nextParent, "mounting next parent failed");
+            auto* sceneRoot = first->getParent();
+            require(scene.findNode(sceneRoot->getId()) == sceneRoot && !scene.findNode(0),
+                "scene root or empty ID resolved incorrectly");
             Scene otherScene("foreign scene");
             auto foreignOwner = std::make_unique<SceneNode>("foreign parent");
             auto* foreignParent = foreignOwner.get();

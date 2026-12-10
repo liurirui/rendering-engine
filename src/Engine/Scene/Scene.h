@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 NAMESPACE_START
@@ -53,6 +54,8 @@ public:
 private:
 	std::unique_ptr<SceneNode> root_;
 	const std::uint64_t instanceId_;
+	std::unordered_map<SceneNode::Id, SceneNode*> nodesById_;
+	void unindexSubtree(SceneNode& node);
 	bool owns(const SceneNode* node) const;
 	std::shared_ptr<LightCollection> lights_ = std::make_shared<LightCollection>();
 	DirectionLight* mainDirectionalLight = nullptr;

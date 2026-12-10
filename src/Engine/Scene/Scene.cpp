@@ -51,18 +51,19 @@ std::uint64_t nextSceneInstanceId() {
 	return next.fetch_add(1, std::memory_order_relaxed);
 }
 
-SceneNode* findNodeInSubtree(SceneNode& node, SceneNode::Id id) {
-	if (node.getId() == id) return &node;
+template<class Visitor>
+void visitSubtree(SceneNode& node, const Visitor& visit) {
+	visit(node);
 	for (const auto& child : node.getChildren()) {
-		if (auto* found = findNodeInSubtree(*child, id)) return found;
+		visitSubtree(*child, visit);
 	}
-	return nullptr;
 }
 }
 
 Scene::Scene(const std::string& sceneName)
 	: root_(std::make_unique<SceneNode>(sceneName)), instanceId_(nextSceneInstanceId()) {
 	root_->sceneRoot_ = true;
+	nodesById_.emplace(root_->getId(), root_.get());
 }
 
 void Scene::collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly) {
@@ -94,16 +95,20 @@ bool Scene::isVisibleInHierarchy(const SceneNode* node) const {
 }
 
 bool Scene::owns(const SceneNode* node) const {
-	for (auto* ancestor = node; ancestor; ancestor = ancestor->getParent()) {
-		if (ancestor == root_.get()) return true;
-	}
-	return false;
+	return node && findNode(node->getId()) == node;
 }
 
 bool Scene::attach(std::unique_ptr<SceneNode>&& node, SceneNode* parent) {
 	if (!parent) parent = root_.get();
 	if (!node || node->sceneRoot_ || node->getParent() || !owns(parent)) return false;
-	parent->linkChild(std::move(node));
+	try {
+		visitSubtree(*node, [this](SceneNode& entry) { nodesById_.emplace(entry.getId(), &entry); });
+		parent->linkChild(std::move(node));
+	} catch (...) {
+		// Allocation can fail in the index or the parent's child vector. Ownership is still with the caller.
+		unindexSubtree(*node);
+		throw;
+	}
 	return true;
 }
 
@@ -126,11 +131,18 @@ bool Scene::reparent(SceneNode* node, SceneNode* parent) {
 
 std::unique_ptr<SceneNode> Scene::detach(SceneNode* node) {
 	if (!node || node == root_.get() || !owns(node)) return {};
-	return node->getParent()->unlinkChild(node);
+	auto detached = node->getParent()->unlinkChild(node);
+	unindexSubtree(*detached);
+	return detached;
+}
+
+void Scene::unindexSubtree(SceneNode& node) {
+	visitSubtree(node, [this](SceneNode& entry) { nodesById_.erase(entry.getId()); });
 }
 
 SceneNode* Scene::findNode(SceneNode::Id id) const {
-	return id ? findNodeInSubtree(*root_, id) : nullptr;
+	const auto found = nodesById_.find(id);
+	return found == nodesById_.end() ? nullptr : found->second;
 }
 
 std::unique_ptr<SceneNode> Scene::instantiateModel(const ModelAsset& asset) {

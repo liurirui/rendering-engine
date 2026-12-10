@@ -143,9 +143,9 @@ Viewer 创建的默认地板经同一个 `Scene::attach` 入树。Example 用 `M
 
 Example 为点光源配上同位置的灯体网格。灯体共用轴对齐的立方体几何，材质的 HDR 自发光颜色独立于点光照明参数，由 PBR 场景 Pass 写入场景颜色和 Bloom mask。灯体不投影。OpenGL Viewer 在提交帧前用灯体当前的场景树变换更新点光位置。
 
-Scene 用 `unique_ptr` 持有根节点和灯光。每个 `SceneNode` 独占其子节点和 Mesh 实例，节点是声明为 `final` 的具体类型。用具名的 `std::unique_ptr<SceneNode>` 调用 `scene.attach(std::move(node), parent)` 时，成功才转移所有权，失败后可用同一个指针重试。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点地址、ID 和局部矩阵。`Scene::detach` 将子树的 `unique_ptr` 交回调用方。`getChildren()`、`getRootChildren()`、`getMeshes()` 和 `GetAllLights()` 返回集合的常量引用。遍历时可用 `const auto&` 访问条目，需要传递借用指针时用 `.get()`。调整树或追加元素后应重新取得迭代器。
+Scene 独占根节点，并与提取结果共享灯光集合的生命周期。每个 `SceneNode` 独占其子节点和 Mesh 实例，节点是声明为 `final` 的具体类型。用具名的 `std::unique_ptr<SceneNode>` 调用 `scene.attach(std::move(node), parent)` 时，成功才转移所有权，失败后可用同一个指针重试。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点地址、ID 和局部矩阵。`Scene::detach` 将子树的 `unique_ptr` 交回调用方。`getChildren()`、`getRootChildren()`、`getMeshes()` 和 `GetAllLights()` 返回集合的常量引用。遍历时可用 `const auto&` 访问条目，需要传递借用指针时用 `.get()`。调整树或追加元素后应重新取得迭代器。
 
-节点只保存自身的可见开关。生成绘制、阴影候选和拾取时统一遍历可见网格，隐藏父节点会跳过整棵子树。恢复父节点时仍遵守子节点自己的开关。Editor 的场景树始终列出隐藏节点。Editor 跨帧保存场景 ID、节点 ID 和可选的 Mesh 下标。Mesh 集合只允许追加，节点 ID 在换父节点后保持有效。`Scene::findNode` 从当前树解析 ID，切换场景或子树已摘除时，Editor 清除失效选择。
+节点只保存自身的可见开关。生成绘制、阴影候选和拾取时统一遍历可见网格，隐藏父节点会跳过整棵子树。恢复父节点时仍遵守子节点自己的开关。Editor 的场景树始终列出隐藏节点。Editor 跨帧保存场景 ID、节点 ID 和可选的 Mesh 下标。Mesh 集合只允许追加，节点 ID 在换父节点后保持有效。Scene 的 ID 索引借用根节点和全部已挂载后代。attach 登记整棵子树，detach 移除其所有条目，场景内改父保留条目。`Scene::findNode` 通过该索引解析 ID，切换场景或子树已摘除时，Editor 清除失效选择。
 
 模型导入器使用两个同步回调请求外部文件与压缩内嵌图片。AssetManager 负责解码和上传图片、准备共享几何，并在全部必需网格上传成功后发布模型和新贴图缓存。失败的候选资源随本次导入释放，重试仍可复用此前成功发布的贴图。Scene 实例化已准备的 ModelAsset，节点保留相应资源引用。
 
@@ -297,7 +297,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 ## 10. 当前仍存在的问题
 
-1. `Scene::findNode` 使用实时遍历，查找耗时随场景节点数量增长。
+1. 世界矩阵仍在提取前遍历整棵场景树更新。
 2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
 3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
