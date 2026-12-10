@@ -215,6 +215,48 @@ SceneAttachmentSupport querySceneAttachmentSupport(const RenderContext& context,
             context.supportsAttachmentSamples(TextureFormat::D24_UNorm_S8_UInt, depthUsage, samples)};
 }
 
+void verifySceneDepth(const char* backend, RenderContext& context, AssetManager& assets, const RenderedFrame& frame,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    require(frame.sceneDepth && frame.sceneDepth->desc().format == TextureFormat::D24_UNorm_S8_UInt &&
+        frame.sceneDepth->desc().samples == 1 && frame.sceneDepth->width() == extent && frame.sceneDepth->height() == extent,
+        "scene depth export is missing or has the wrong description");
+    const auto quad = createFullscreenQuad(context);
+    ShaderHandle handle(ShaderLibrary::ScreenShaderName());
+    handle.defines.push_back("SCREEN_FRAMEBUFFER_SRGB");
+    const auto shader = assets.getShaderLibrary().getPassStrict(handle, ShaderPassType::Forward);
+    RenderTargetDesc outputDesc;
+    outputDesc.width = outputDesc.height = extent;
+    outputDesc.colors.emplace_back().format = TextureFormat::RGBA32_Float;
+    RenderTarget output(context, outputDesc);
+    require(quad && shader && output.isValid(), "could not create scene depth sampling fixture");
+
+    beginFrame();
+    require(context.transitionTexture(*frame.sceneDepth, TextureAccess::ShaderSample, {}) &&
+        context.beginRendering(output.framebuffer()), "could not sample scene depth");
+    DepthStencilState depth;
+    depth.depthTest = depth.depthWrite = false;
+    context.setDepthStencilState(depth);
+    GraphicsPipeline pipeline;
+    pipeline.shader = shader.get();
+    pipeline.rasterizationState.cullMode = CullMode::None;
+    context.bindPipeline(pipeline);
+    shader->setInt("screenTexture", 0);
+    context.bindTexture2D(0, frame.sceneDepth);
+    context.draw(*quad, 0, 6);
+    context.endRendering();
+    endFrame();
+
+    // 夹具前景三角形位于世界坐标 z=0 的平面上。
+    const auto clip = frame.view.viewProjection() * glm::vec4(0, 0, 0, 1);
+    const float expected = .5f * (clip.z / clip.w + 1.f);
+    const float foreground = readPixel(*output.colorTexture(), 14, 24).r;
+    const float background = readPixel(*output.colorTexture(), 2, 2).r;
+    std::cout << "Scene depth " << backend << " foreground=" << foreground << " expected=" << expected
+              << " background=" << background << '\n';
+    require(std::abs(foreground - expected) < .00002f && background == 1.f,
+        "sampled scene depth disagrees with projected geometry or background clear");
+}
+
 void verifyMsaa(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     context.windowsWidth = context.windowsHeight = extent;
@@ -242,10 +284,11 @@ void verifyMsaa(const char* backend, RenderContext& context, const FrameCallback
         return false;
     };
     const auto baseline = draw();
-    require(baseline.sceneSamples == 1 && baseline.sceneAttachmentBytes == extent * extent * 36 &&
+    require(!baseline.sceneDepth && baseline.sceneSamples == 1 && baseline.sceneAttachmentBytes == extent * extent * 36 &&
         !hasFractionalCoverage(*baseline.color, 3.0f), "invalid single-sample baseline");
 
     std::uint32_t best = 1;
+    options.exportSceneDepth = true;
     for (std::uint32_t requested : {1u, 2u, 4u}) {
         const auto support = querySceneAttachmentSupport(context, requested);
         std::cout << "Scene attachment support " << backend << " samples=" << requested
@@ -253,12 +296,14 @@ void verifyMsaa(const char* backend, RenderContext& context, const FrameCallback
                   << " D24_UNorm_S8_UInt=" << (support.depthStencil ? "yes" : "no") << '\n';
         if (requested == 1) {
             require(support.hdrColor && support.depthStencil, "single-sample queries disagree with rendered baseline");
+            verifySceneDepth(backend, context, assets, draw(), beginFrame, endFrame, readPixel);
             continue;
         }
         if (support.hdrColor && support.depthStencil) best = requested;
         options.sceneSamples = requested;
         const auto frame = draw();
         require(frame.sceneSamples == best, "scene did not select the best shared attachment sample count");
+        require((frame.sceneDepth != nullptr) == (best == 1), "depth export disagrees with actual scene samples");
         require(frame.sceneSampleFallback == (best == requested ? SceneSampleFallback::None :
             SceneSampleFallback::UnsupportedAttachments), "incorrect MSAA capability fallback reason");
         const auto bytes = baseline.sceneAttachmentBytes * (best == 1 ? 1 : 1 + best);

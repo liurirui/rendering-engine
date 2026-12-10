@@ -112,6 +112,8 @@ struct RenderFrameOptions {
     RenderViewId viewId; // 默认的槽位和代号兼容原有的单视图调用方。
     // 光栅化图像的亚像素位移，以目标像素为单位，向右和向上为正。
     glm::vec2 jitterPixels{0.f};
+    // 请求本帧实际以单采样绘制的场景深度。
+    bool exportSceneDepth = false;
 };
 
 struct ResolvedPostProcess {

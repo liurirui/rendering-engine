@@ -93,6 +93,8 @@ Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显
 
 两个 Viewer 都显式启用显示输出。窗口呈现负责一次 sRGB 编码，Vulkan 的 sRGB 附件使用硬件转换，普通目标由呈现 Shader 应用标准分段函数。Vulkan Viewer 单帧缺少显示结果或无法绘制呈现画面时，对已获取的交换链图像清屏并提交呈现，下一帧继续尝试。Vulkan Viewer 每次取得交换链图像时都同步其尺寸，Renderer 对已经有效的同尺寸请求直接返回，首次分配或后续 resize 失败时会继续尝试。OpenGL 的 ImGui 在画面呈现之后绘制。Renderer 根据有效目标生成实际帧的 `CameraView`，resize 回退时 Editor 仍使用实际显示帧的视图进行拾取、选框和 Gizmo 操作。
 
+宿主可设置 `RenderFrameOptions::exportSceneDepth`。实际以 1× 绘制并成功发布颜色时，`RenderedFrame::sceneDepth` 借用同帧的 D24S8 深度附件，有效期与 HDR 相同。宿主在绘制前将它转换为 `TextureAccess::ShaderSample`，按最近邻采样红通道即可取得 [0,1] 的设备深度。透视投影下该值随视距非线性变化；背景清为 1，透明队列保留已有深度。默认关闭导出。多采样场景只解析颜色，因此即使请求深度也返回空指针；原采样档位与颜色结果照常发布。
+
 宿主可用 `RenderFrameOptions::jitterPixels` 为本次栅格化指定位移，单位是实际渲染目标像素，正 X 向右、正 Y 向上。每轴限制在半个像素以内，非有限分量按零处理。Renderer 按各轴尺寸换算为 NDC，给场景的投影和视锥应用偏移；光源阴影投影独立。`RenderedFrame::jitterPixels` 记录生效值，返回的 `view` 继续提供稳定投影与拾取射线。默认偏移为零。
 
 `RenderFrameOptions::sceneSamples` 可请求 1×、2× 或 4×，默认为 1×。Renderer 根据两张 `RGBA32_Float` 颜色附件和 `D24_UNorm_S8_UInt` 深度模板附件的实际用途，选取共同支持且可成功分配的最高档位。帧输出报告实际采样数与常驻场景附件的估算字节数。单采样目标同时用于 1× 绘制及接收 resolve 结果，供后处理和宿主消费。

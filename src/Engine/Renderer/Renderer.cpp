@@ -62,6 +62,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         extent.x, extent.y, options.display);
     const auto hdrExport = frameGraph_.exportTexture("frame HDR", std::move(hdrOutputs));
     const auto displayExport = frameGraph_.exportTexture("frame display", std::move(displayOutputs));
+    RenderGraphExportHandle depthExport;
+    if (options.exportSceneDepth && sceneOutput.singleSampleDepth.isValid()) {
+        depthExport = frameGraph_.exportTexture("frame scene depth", {sceneOutput.singleSampleDepth});
+    }
 
     const bool graphValid = frameGraph_.executeForOutputs(&renderContext_);
     lastRenderGraphStats_ = frameGraph_.stats();
@@ -73,6 +77,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     }
     frame.color = frameGraph_.exportedTexture(hdrExport);
     frame.displayColor = frameGraph_.exportedTexture(displayExport);
+    frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();

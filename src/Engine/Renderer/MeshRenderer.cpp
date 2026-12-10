@@ -137,7 +137,8 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
         ShaderHandle(ShaderLibrary::DefaultLitShaderName()), ShaderPassType::Forward);
     // 主场景的 HDR 渲染目标。
     SamplerInfo depthSampler;
-    depthSampler.mipmapMode = MipmapMode::None;
+    depthSampler.minFilter = depthSampler.magFilter = TexelFilter::Nearest;
+    depthSampler.addressMode = SamplerAddressMode::ClampToEdge;
     RenderTargetDesc sceneTargetDesc;
     sceneTargetDesc.debugName = "scene/hdr";
     sceneTargetDesc.width = renderContext_.windowsWidth;
@@ -413,7 +414,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty())) {
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
     }
-    if (!multisampled) return {sceneTarget, {}, bloomMask};
+    if (!multisampled) return {sceneTarget, {}, bloomMask, depth};
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
     const auto resolvedBloom = rg.importTexture("scene.bloomMask", *sceneTarget_->colorTexture(1));
@@ -426,7 +427,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             return context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())
                 ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
-    return {resolvedHdr, sceneTarget, resolvedBloom};
+    return {resolvedHdr, sceneTarget, resolvedBloom, {}};
 }
 
 void MeshRenderer::handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output) {

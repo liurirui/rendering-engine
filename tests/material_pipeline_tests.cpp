@@ -501,12 +501,13 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     context.failTexture.clear();
     context.failResolve = true;
     const auto previousResolveAttempts = context.resolveAttempts;
+    options.exportSceneDepth = true;
     const auto unwritten = renderer.renderFrame(input, camera, options);
-    require(!unwritten.color && !unwritten.displayColor, "resolve failure published a stale frame");
+    require(!unwritten.color && !unwritten.displayColor && !unwritten.sceneDepth, "resolve failure published a stale frame");
     for (float clear : {.2f, .4f}) {
         options.clearColor = glm::vec4(clear, 0.0f, 0.0f, 1.0f);
         const auto singleSample = renderer.renderFrame(input, camera, options);
-        require(singleSample.color && singleSample.displayColor && singleSample.sceneSamples == 1 &&
+        require(singleSample.color && singleSample.displayColor && singleSample.sceneDepth && singleSample.sceneSamples == 1 &&
             singleSample.sceneSampleFallback == SceneSampleFallback::PreviousResolveFailed &&
             glm::length(readColor(context, singleSample.color).front() - options.clearColor) < .001f &&
             context.resolveAttempts == previousResolveAttempts + 1,

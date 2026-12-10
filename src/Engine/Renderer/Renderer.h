@@ -35,6 +35,8 @@ struct RenderedFrame {
     SceneSampleFallback sceneSampleFallback = SceneSampleFallback::None;
     // 实际施加的光栅化偏移。发布的视图保持稳定，供拾取使用。
     glm::vec2 jitterPixels{0.f};
+    // 借用期限与 color 相同。采样红通道得到 [0,1] 的设备深度，背景为 1。
+    const Texture2D* sceneDepth = nullptr;
 };
 
 class Renderer {
