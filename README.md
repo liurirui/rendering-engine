@@ -47,7 +47,7 @@ OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当�
 
 启用 Vulkan 的构建会注册双后端像素对照和 Vulkan Viewer 冒烟测试。运行 `ctest --test-dir build/vulkan -C Release --output-on-failure` 时，Vulkan Loader 需要能定位 SDK 的 Khronos 验证层。
 
-从仓库根目录运行 `.\build\vulkan\tests\Release\backend_render_parity.exe --measure-aa` 做短测（每档预热 5 帧、测量 15 帧），或改用 `--measure-aa-stable`（预热 30 帧、测量 120 帧）。两种模式均在 1280×720 的同一离屏场景测量 OpenGL 和 Vulkan。每行列出请求档位、实际场景采样数、FXAA 实际状态、附件估算字节与有效样本数。
+从仓库根目录运行 `.\build\vulkan\tests\Release\backend_render_parity.exe --measure-aa` 做短测（每档预热 5 帧、测量 15 帧），或改用 `--measure-aa-stable`（预热 30 帧、测量 120 帧）。两种模式均在 1280×720 的同一离屏场景测量 OpenGL 和 Vulkan。每行列出请求档位、实际场景采样数、FXAA 实际状态、附件估算字节与有效样本数。`buildConfig` 记录构建该基准时的 CMake 配置名（如 `Release` 或 `RelWithDebInfo`）。配置名为空时显示 `unspecified`。
 
 基准开头的两行 `AA device` 分别记录当前 OpenGL 上下文和所选 Vulkan 物理设备的名称、API 主次版本和驱动描述。OpenGL 保留实现返回的版本字符串；Vulkan 保留驱动名称、描述和厂商编码的原始版本号。`reportedApi` 在 Vulkan 行表示物理设备支持的版本，应用当前请求 Vulkan 1.3。
 

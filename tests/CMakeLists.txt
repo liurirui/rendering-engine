@@ -26,6 +26,7 @@ set_tests_properties(material_pipeline PROPERTIES WORKING_DIRECTORY "${CMAKE_SOU
 if(BUILD_VULKAN)
     add_executable(backend_render_parity backend_render_parity.cpp ../src/Example/ViewerScene.cpp)
     set_property(TARGET backend_render_parity PROPERTY FOLDER "Tests")
+    target_compile_definitions(backend_render_parity PRIVATE AA_BUILD_CONFIG="$<CONFIG>")
     target_include_directories(backend_render_parity PRIVATE ${glfw_INCLUDE_DIRS})
     target_link_libraries(backend_render_parity PRIVATE engine_opengl engine_vulkan ${glfw_LIBRARIES})
     if(MSVC)

@@ -532,7 +532,8 @@ void measureAntiAliasing(const char* backend, AaSampleWindow window, RenderConte
         } else {
             std::cout << " GPU timer unavailable";
         }
-        std::cout << '\n';
+        constexpr char buildConfig[] = AA_BUILD_CONFIG;
+        std::cout << " buildConfig=\"" << (buildConfig[0] ? buildConfig : "unspecified") << "\"\n";
     }
 }
 
