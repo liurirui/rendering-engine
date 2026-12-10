@@ -53,6 +53,8 @@ OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当�
 
 设备行还列出二维纹理最大边长（纹素）和可同时写入的颜色输出数。它们是设备上限；具体 HDR 附件能否按指定格式、尺寸和 MSAA 档位分配，由对应资源的能力查询和实际创建结果决定。
 
+常规 parity 和两种 AA 基准都输出 `Scene attachment support`。每个后端按 1×、2×、4× 分别列出场景 HDR 颜色及自发光遮罩共用格式 `RGBA32_Float` 与深度模板格式 `D24_UNorm_S8_UInt` 的查询结果。1× 查询包含采样用途，颜色还用作 resolve 目标。多采样颜色用作 resolve 源。两列均为 `yes` 时该档通过附件能力检查，实际渲染档位见测量行的 `actual`。
+
 `Compute limits` 行按 X/Y/Z 顺序列出单次 dispatch 的最大工作组数和每组的最大局部尺寸。选择局部尺寸时，三个维度的乘积还必须满足 `maxInvocationsPerGroup`。OpenGL 上下文缺少计算着色器支持时显示 `unavailable`。这些数据供设备诊断使用，当前 RHI 尚无 dispatch 命令。
 
 GPU 查询包围 `renderFrame`，覆盖场景与显示处理。完整窗口输出以毫秒计的中位数和最近秩 P50/P95。如果某个测量帧未能启动查询，输出有效样本数和 `GPU timer unavailable`，省略该档时间统计。已启动的查询若读回失败，或耗时为负数、非有限值，基准会报错退出。对比时记录显卡、驱动和构建配置；逐帧查询读回的离屏耗时不能直接换算为交互式 Viewer 帧率。

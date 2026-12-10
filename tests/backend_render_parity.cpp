@@ -162,7 +162,23 @@ FxaaSamples captureFxaa(RenderContext& context, const FrameCallback& beginFrame,
     return samples;
 }
 
-void verifyMsaa(RenderContext& context, const FrameCallback& beginFrame,
+struct SceneAttachmentSupport {
+    bool hdrColor;
+    bool depthStencil;
+};
+
+SceneAttachmentSupport querySceneAttachmentSupport(const RenderContext& context, std::uint32_t samples) {
+    // The single-sample HDR color doubles as the sampled resolve destination.
+    const auto colorUsage = samples == 1
+        ? TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::ResolveDestination
+        : TextureUsage::ColorAttachment | TextureUsage::ResolveSource;
+    const auto depthUsage = samples == 1
+        ? TextureUsage::DepthStencilAttachment | TextureUsage::Sampled : TextureUsage::DepthStencilAttachment;
+    return {context.supportsAttachmentSamples(TextureFormat::RGBA32_Float, colorUsage, samples),
+            context.supportsAttachmentSamples(TextureFormat::D24_UNorm_S8_UInt, depthUsage, samples)};
+}
+
+void verifyMsaa(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     context.windowsWidth = context.windowsHeight = extent;
     AssetManager assets(context, ".");
@@ -193,11 +209,16 @@ void verifyMsaa(RenderContext& context, const FrameCallback& beginFrame,
         !hasFractionalCoverage(*baseline.color, 3.0f), "invalid single-sample baseline");
 
     std::uint32_t best = 1;
-    for (std::uint32_t requested : {2u, 4u}) {
-        if (context.supportsAttachmentSamples(TextureFormat::RGBA32_Float,
-                TextureUsage::ColorAttachment | TextureUsage::ResolveSource, requested) &&
-            context.supportsAttachmentSamples(TextureFormat::D24_UNorm_S8_UInt,
-                TextureUsage::DepthStencilAttachment, requested)) best = requested;
+    for (std::uint32_t requested : {1u, 2u, 4u}) {
+        const auto support = querySceneAttachmentSupport(context, requested);
+        std::cout << "Scene attachment support " << backend << " samples=" << requested
+                  << " RGBA32_Float=" << (support.hdrColor ? "yes" : "no")
+                  << " D24_UNorm_S8_UInt=" << (support.depthStencil ? "yes" : "no") << '\n';
+        if (requested == 1) {
+            require(support.hdrColor && support.depthStencil, "single-sample queries disagree with rendered baseline");
+            continue;
+        }
+        if (support.hdrColor && support.depthStencil) best = requested;
         options.sceneSamples = requested;
         const auto frame = draw();
         require(frame.sceneSamples == best, "scene did not select the best shared attachment sample count");
@@ -353,10 +374,10 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
         return samples;
     };
     for (const auto samples : {1u, 2u, 4u}) {
-        if (samples > 1 && (!context.supportsAttachmentSamples(TextureFormat::RGBA32_Float,
-                TextureUsage::ColorAttachment | TextureUsage::ResolveSource, samples) ||
-            !context.supportsAttachmentSamples(TextureFormat::D24_UNorm_S8_UInt,
-                TextureUsage::DepthStencilAttachment, samples))) continue;
+        if (samples > 1) {
+            const auto support = querySceneAttachmentSupport(context, samples);
+            if (!support.hdrColor || !support.depthStencil) continue;
+        }
         options.sceneSamples = samples;
         options.bloom.enabled = false;
         options.bloom.intensity = 1.0f;
@@ -821,8 +842,8 @@ int main(int argc, char** argv) {
                     "FXAA fixture differed between OpenGL and Vulkan");
             }
         }
-        verifyMsaa(gl, noop, noop, readGL);
-        verifyMsaa(vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyMsaa("OpenGL", gl, noop, noop, readGL);
+        verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyBloomHalo(gl, noop, noop, readGL);
         verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyRectangularBloom(gl, noop, noop, readGL);
