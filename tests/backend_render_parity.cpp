@@ -421,11 +421,15 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
     }
 }
 
-void measureAntiAliasing(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
+struct AaSampleWindow {
+    int warmupFrames;
+    int measuredFrames;
+};
+
+void measureAntiAliasing(const char* backend, AaSampleWindow window, RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const std::function<bool()>& beginTiming, const FrameCallback& endTiming,
     const std::function<bool(double&)>& elapsedMilliseconds) {
     constexpr int width = 1280, height = 720;
-    constexpr int warmupFrames = 5, measuredFrames = 15;
     context.windowsWidth = width;
     context.windowsHeight = height;
     AssetManager assets(context, ".");
@@ -440,25 +444,47 @@ void measureAntiAliasing(const char* backend, RenderContext& context, const Fram
         options.sceneSamples = mode < 2 ? 1 : static_cast<std::uint32_t>(mode == 2 ? 2 : 4);
         std::vector<double> times;
         RenderedFrame frame;
-        for (int i = 0; i < warmupFrames + measuredFrames; ++i) {
+        std::uint32_t effectiveSamples = 0;
+        bool effectiveFxaa = false;
+        for (int i = 0; i < window.warmupFrames + window.measuredFrames; ++i) {
             beginFrame();
-            const bool timing = i >= warmupFrames && beginTiming();
+            const bool measuring = i >= window.warmupFrames;
+            const bool timing = measuring && beginTiming();
             frame = renderer.renderFrame(input, camera, options);
             if (timing) endTiming();
             endFrame();
             require(frame.color && frame.displayColor, "AA benchmark frame is missing");
+            if (!measuring) continue;
+            const bool hasFxaa = frame.displayColor->desc().debugName == "display/fxaa:color0";
+            require(!effectiveSamples || (frame.sceneSamples == effectiveSamples && hasFxaa == effectiveFxaa),
+                "AA benchmark mode changed within the measurement window");
+            effectiveSamples = frame.sceneSamples;
+            effectiveFxaa = hasFxaa;
             if (timing) {
                 double elapsed = 0.0;
-                require(elapsedMilliseconds(elapsed) && std::isfinite(elapsed), "AA benchmark GPU time is unavailable");
+                require(elapsedMilliseconds(elapsed) && std::isfinite(elapsed) && elapsed >= 0.0,
+                    "AA benchmark GPU query returned an invalid time");
                 times.push_back(elapsed);
             }
         }
         std::sort(times.begin(), times.end());
         std::cout << "AA GPU " << backend << " " << width << "x" << height << " requested=" << names[mode]
                   << " actual=" << frame.sceneSamples << "x sceneBytes=" << frame.sceneAttachmentBytes
-                  << " displayPoolBytes=" << renderer.getRenderTargetPoolStats().estimatedBytes;
-        if (!times.empty()) std::cout << " medianMs=" << times[times.size() / 2];
-        else std::cout << " GPU timer unavailable";
+                  << " displayPoolBytes=" << renderer.getRenderTargetPoolStats().estimatedBytes
+                  << " peakLeasedPoolBytes=" << renderer.getRenderTargetPoolStats().peakEstimatedInUseBytes
+                  << " actualFxaa=" << (effectiveFxaa ? "on" : "off") << " warmup=" << window.warmupFrames
+                  << " samples=" << times.size() << "/" << window.measuredFrames;
+        if (times.size() == static_cast<std::size_t>(window.measuredFrames)) {
+            // Nearest rank: the first sample at or above the requested cumulative fraction.
+            const auto percentile = [&](std::size_t percent) {
+                return times[(percent * times.size() + 99) / 100 - 1];
+            };
+            const auto middle = times.size() / 2;
+            const double median = (times[(times.size() - 1) / 2] + times[middle]) * 0.5;
+            std::cout << " medianMs=" << median << " p50Ms=" << percentile(50) << " p95Ms=" << percentile(95);
+        } else {
+            std::cout << " GPU timer unavailable";
+        }
         std::cout << '\n';
     }
 }
@@ -737,12 +763,14 @@ int main(int argc, char** argv) {
         verifyRectangularBloom(gl, noop, noop, readGL);
         verifyRectangularBloom(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyColorResolve(gl, noop, noop, readGL);
-        if (argc == 2 && std::string(argv[1]) == "--measure-aa") {
+        const std::string benchmarkOption = argc == 2 ? argv[1] : "";
+        if (benchmarkOption == "--measure-aa" || benchmarkOption == "--measure-aa-stable") {
+            const AaSampleWindow window = benchmarkOption == "--measure-aa" ? AaSampleWindow{5, 15} : AaSampleWindow{30, 120};
             GLint timerBits = 0;
             glGetQueryiv(GL_TIME_ELAPSED, GL_QUERY_COUNTER_BITS, &timerBits);
             GLuint timer = 0;
             if (timerBits > 0) glGenQueries(1, &timer);
-            measureAntiAliasing("OpenGL", gl, noop, noop,
+            measureAntiAliasing("OpenGL", window, gl, noop, noop,
                 [&] {
                     if (!timer) return false;
                     glBeginQuery(GL_TIME_ELAPSED, timer);
@@ -756,7 +784,7 @@ int main(int argc, char** argv) {
                     return true;
                 });
             glDeleteQueries(1, &timer);
-            measureAntiAliasing("Vulkan", vulkan, beginVulkan, endVulkan,
+            measureAntiAliasing("Vulkan", window, vulkan, beginVulkan, endVulkan,
                 [&] { return vulkan.beginGpuTiming(); }, [&] { vulkan.endGpuTiming(); },
                 [&](double& milliseconds) { return vulkan.readGpuMilliseconds(milliseconds); });
         }

@@ -45,7 +45,9 @@ cmake --build build/vulkan --config Release
 
 启用 Vulkan 的构建会注册双后端像素对照和 Vulkan Viewer 冒烟测试。运行 `ctest --test-dir build/vulkan -C Release --output-on-failure` 时，Vulkan Loader 需要能定位 SDK 的 Khronos 验证层。
 
-从仓库根目录运行 `.\build\vulkan\tests\Release\backend_render_parity.exe --measure-aa`，可对同一测试场景比较两后端的 GPU 时间和附件估算开销。结果会记录请求档位与实际档位。
+从仓库根目录运行 `.\build\vulkan\tests\Release\backend_render_parity.exe --measure-aa` 做短测（每档预热 5 帧、测量 15 帧），或改用 `--measure-aa-stable`（预热 30 帧、测量 120 帧）。两种模式均在 1280×720 的同一离屏场景测量 OpenGL 和 Vulkan。每行列出请求档位、实际场景采样数、FXAA 实际状态、附件估算字节与有效样本数。
+
+GPU 查询包围 `renderFrame`，覆盖场景与显示处理。完整窗口输出以毫秒计的中位数和最近秩 P50/P95。如果某个测量帧未能启动查询，输出有效样本数和 `GPU timer unavailable`，省略该档时间统计。已启动的查询若读回失败，或耗时为负数、非有限值，基准会报错退出。对比时记录显卡、驱动和构建配置；逐帧查询读回的离屏耗时不能直接换算为交互式 Viewer 帧率。
 
 ## 当前能力
 
