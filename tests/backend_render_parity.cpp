@@ -201,6 +201,8 @@ void verifyMsaa(RenderContext& context, const FrameCallback& beginFrame,
         options.sceneSamples = requested;
         const auto frame = draw();
         require(frame.sceneSamples == best, "scene did not select the best shared attachment sample count");
+        require(frame.sceneSampleFallback == (best == requested ? SceneSampleFallback::None :
+            SceneSampleFallback::UnsupportedAttachments), "incorrect MSAA capability fallback reason");
         const auto bytes = baseline.sceneAttachmentBytes * (best == 1 ? 1 : 1 + best);
         require(frame.sceneAttachmentBytes == bytes, "multisampled attachment estimate is wrong");
         require(std::abs(readPixel(*frame.color, 14, 24).r - 3.0f) < .001f &&
@@ -484,6 +486,7 @@ void measureAntiAliasing(const char* backend, AaSampleWindow window, RenderConte
                   << " actual=" << frame.sceneSamples << "x sceneBytes=" << frame.sceneAttachmentBytes
                   << " displayPoolBytes=" << renderer.getRenderTargetPoolStats().estimatedBytes
                   << " peakLeasedPoolBytes=" << renderer.getRenderTargetPoolStats().peakEstimatedInUseBytes
+                  << " sceneSampleFallback=\"" << sceneSampleFallbackText(frame.sceneSampleFallback) << "\""
                   << " actualFxaa=" << (effectiveFxaa ? "on" : "off") << " warmup=" << window.warmupFrames
                   << " samples=" << times.size() << "/" << window.measuredFrames;
         if (times.size() == static_cast<std::size_t>(window.measuredFrames)) {

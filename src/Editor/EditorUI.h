@@ -38,7 +38,7 @@ public:
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
         const CameraView* displayedView, bool cameraIsLooking,
         RenderFrameOptions& frameOptions, std::uint32_t sceneSamples,
-        const MaterialTextureAction& textureAction = {});
+        const MaterialTextureAction& textureAction = {}, SceneSampleFallback sampleFallback = SceneSampleFallback::None);
     void render();
     void shutdown();
 

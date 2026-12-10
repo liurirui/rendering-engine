@@ -390,7 +390,7 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Mesh* mesh, const Cam
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     const CameraView* displayedView, bool cameraIsLooking,
     RenderFrameOptions& frameOptions, std::uint32_t sceneSamples,
-    const MaterialTextureAction& textureAction) {
+    const MaterialTextureAction& textureAction, SceneSampleFallback sampleFallback) {
     if (!initialized_) return;
 
     const auto sceneId = scene.getInstanceId();
@@ -449,11 +449,17 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (ImGui::Combo("Display anti-aliasing", &antiAliasing, "None\0FXAA\0")) {
             frameOptions.display.antiAliasing = antiAliasing == 1 ? DisplayAntiAliasing::FXAA : DisplayAntiAliasing::None;
         }
-        int requestedSamples = frameOptions.sceneSamples == 4 ? 2 : (frameOptions.sceneSamples == 2 ? 1 : 0);
+        // The combo edits the next frame. Keep this frame's request paired with its result.
+        const auto frameSampleRequest = frameOptions.sceneSamples;
+        int requestedSamples = frameSampleRequest == 4 ? 2 : (frameSampleRequest == 2 ? 1 : 0);
         if (ImGui::Combo("Scene MSAA", &requestedSamples, "1x\0" "2x\0" "4x\0")) {
             frameOptions.sceneSamples = 1u << requestedSamples;
         }
-        if (sceneSamples) ImGui::Text("Active scene samples: %ux", sceneSamples);
+        if (sceneSamples) {
+            ImGui::Text("Frame MSAA: requested %ux, active %ux", frameSampleRequest, sceneSamples);
+            if (sampleFallback != SceneSampleFallback::None)
+                ImGui::Text("MSAA fallback: %s", sceneSampleFallbackText(sampleFallback));
+        }
 
         if (ImGui::CollapsingHeader("Render Statistics")) {
             const RenderStats& stats = renderer.getRenderStats();

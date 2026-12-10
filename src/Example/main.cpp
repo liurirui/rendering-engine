@@ -365,7 +365,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             openGLRenderContext.draw(*screenQuad, 0, 6);
         }
         editorUI.draw(renderer, scene, assetManager, displayedFrame ? &frame.view : nullptr, flyCamera.isLooking(),
-            frameOptions, frame.color ? frame.sceneSamples : 0, textureAction);
+            frameOptions, frame.color ? frame.sceneSamples : 0, textureAction, frame.sceneSampleFallback);
         editorUI.render();
 
         glfwSwapBuffers(window);

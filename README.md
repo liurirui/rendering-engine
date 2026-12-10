@@ -39,7 +39,9 @@ cmake --build build/vulkan --config Release
 
 每次启动固定选择一个后端。默认是 OpenGL，使用 `--vk-validation` 可开启 Vulkan 验证层。Vulkan Viewer 呈现共享渲染流程的输出，ImGui 编辑面板由 OpenGL Viewer 提供。
 
-两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 独立开启显示阶段抗锯齿，用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置，并显示实际采样数。Vulkan Viewer 在窗口标题显示实际采样数。
+两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 独立开启显示阶段抗锯齿，用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
+
+OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当前帧没有 HDR 输出时隐藏该行。Vulkan 窗口标题仅在取得 HDR 输出时更新，遇到空帧会保留原有标题。发生降级时，两端都会显示原因，例如附件不支持请求的档位、创建多采样目标失败，或此前的 resolve 失败。AA 基准在 `sceneSampleFallback` 字段记录相同原因。
 
 用 `--bloom` 开启自发光光晕。两个 Viewer 的默认场景都包含橙色自发光样例，各点光源也配有同色的自发光灯体。OpenGL Viewer 可在编辑面板单独切换 Bloom、调节强度，并与其他后处理效果组合。场景树中移动灯体时，对应点光源也会移动。
 

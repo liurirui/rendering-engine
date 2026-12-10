@@ -2,6 +2,7 @@
 #include <Base/Constants.h>
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderGraph/RenderGraphResource.h>
+#include <Renderer/RenderFrameOptions.h>
 #include <memory>
 #include "Renderer/RenderQueue.h"
 class RenderGraph;
@@ -14,7 +15,6 @@ class DirectionLight;
 class Shader;
 class Texture2D;
 struct RenderFrameInput;
-struct RenderFrameOptions;
 class IBLSystem;
 class RenderTarget;
 
@@ -34,6 +34,7 @@ public:
     bool hasValidTarget() const;
     FrameBufferInfo& getTargetFrameBuffer();
     std::uint32_t sceneSamples() const;
+    SceneSampleFallback sceneSampleFallback() const { return sampleFallback_; }
     std::size_t sceneAttachmentBytes() const;
     const RenderStats& getRenderStats() const { return lastRenderStats_; }
 
@@ -51,6 +52,7 @@ private:
     std::unique_ptr<RenderTarget> sceneTarget_;
     std::unique_ptr<RenderTarget> multisampleTarget_;
     std::uint32_t requestedSamples_ = 1;
+    SceneSampleFallback sampleFallback_ = SceneSampleFallback::None;
     bool resolveFailed_ = false;
     RenderTarget& selectSceneTarget(std::uint32_t requestedSamples);
     std::unique_ptr<RenderTarget> shadowTarget_;

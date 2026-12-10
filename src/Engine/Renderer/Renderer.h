@@ -31,6 +31,8 @@ struct RenderedFrame {
     std::uint32_t sceneSamples = 1;
     // Estimated storage for persistent scene color, Bloom mask and depth attachments.
     std::size_t sceneAttachmentBytes = 0;
+    // Why the requested tier was unavailable. Meaningful only on a published color frame.
+    SceneSampleFallback sceneSampleFallback = SceneSampleFallback::None;
 };
 
 class Renderer {

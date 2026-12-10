@@ -13,6 +13,7 @@
 #include <glfw3.h>
 #include <algorithm>
 #include <stdexcept>
+#include <tuple>
 
 namespace {
 using namespace realtimerenderingengine;
@@ -109,7 +110,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         unsigned int frames = 0;
         unsigned int targetExtents = 0;
         unsigned int clearFrames = 0;
-        std::uint32_t displayedSamples = 0;
+        std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback> displayedSampleStatus{};
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
@@ -145,9 +146,13 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             options.time = static_cast<float>(glfwGetTime());
             const auto frame = renderer.renderFrame(scene, camera, options);
-            if (frame.color && frame.sceneSamples != displayedSamples) {
-                displayedSamples = frame.sceneSamples;
-                const auto title = "Render Engine | Vulkan | " + std::to_string(displayedSamples) + "x scene samples";
+            const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback);
+            if (frame.color && sampleStatus != displayedSampleStatus) {
+                displayedSampleStatus = sampleStatus;
+                auto title = "Render Engine | Vulkan | requested " + std::to_string(options.sceneSamples) +
+                    "x, active " + std::to_string(frame.sceneSamples) + "x";
+                if (frame.sceneSampleFallback != SceneSampleFallback::None)
+                    title += std::string(" | ") + sceneSampleFallbackText(frame.sceneSampleFallback);
                 glfwSetWindowTitle(window.get(), title.c_str());
             }
             const auto presentation = presentFrame(context, frame.displayColor,

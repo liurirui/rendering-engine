@@ -40,9 +40,15 @@ public:
     unsigned int failedTextureCount = 0;
     unsigned int resolveAttempts = 0;
     bool failResolve = false;
+    bool rejectFourSampleDepth = false;
     bool failResolveTransition = false;
     bool injectSceneError = false;
     bool sawMultisampleShading = false;
+
+    bool supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const override {
+        if (rejectFourSampleDepth && format == TextureFormat::D24_UNorm_S8_UInt && samples == 4) return false;
+        return OpenGLRenderContext::supportsAttachmentSamples(format, usage, samples);
+    }
 
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* upload = nullptr) override {
@@ -293,6 +299,40 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     Camera camera(glm::vec3(0, 0, 3));
     RenderFrameOptions options;
     options.display.enabled = true;
+    options.sceneSamples = 3;
+    const auto invalid = renderer.renderFrame(input, camera, options);
+    require(invalid.color && invalid.sceneSamples == 1 && invalid.sceneSampleFallback == SceneSampleFallback::InvalidRequest,
+        "invalid sample count did not report the 1x fallback");
+    options.sceneSamples = 1;
+    const auto valid = renderer.renderFrame(input, camera, options);
+    require(valid.color && valid.sceneSampleFallback == SceneSampleFallback::None,
+        "valid 1x inherited the invalid request diagnostic on its cached target");
+    options.sceneSamples = 4;
+    context.rejectFourSampleDepth = true;
+    const auto unsupported = renderer.renderFrame(input, camera, options);
+    require(unsupported.color && unsupported.sceneSamples < 4 &&
+        unsupported.sceneSampleFallback == SceneSampleFallback::UnsupportedAttachments,
+        "unsupported depth sample count did not explain the requested tier fallback");
+    options.sceneSamples = 2;
+    const auto lowerTier = renderer.renderFrame(input, camera, options);
+    require(lowerTier.color, "lower-tier probe lost scene HDR");
+    options.sceneSamples = 4;
+    context.failTexture = "scene/msaa:color1";
+    const auto failuresBeforeMixedFallback = context.failedTextureCount;
+    const auto mixedFallback = renderer.renderFrame(input, camera, options);
+    if (lowerTier.sceneSamples == 2) {
+        require(context.failedTextureCount == failuresBeforeMixedFallback + 1,
+            "mixed fallback skipped the supported 2x target creation attempt");
+    }
+    require(mixedFallback.color && mixedFallback.sceneSamples == 1 &&
+        mixedFallback.sceneSampleFallback == SceneSampleFallback::UnsupportedAttachments,
+        "lower-tier failure replaced the reason for rejecting the requested tier");
+    context.failTexture.clear();
+    context.rejectFourSampleDepth = false;
+    options.sceneSamples = 1;
+    const auto single = renderer.renderFrame(input, camera, options);
+    require(single.color && single.sceneSamples == 1 && single.sceneSampleFallback == SceneSampleFallback::None,
+        "explicit 1x kept a previous fallback reason");
     options.sceneSamples = 4;
     const auto baseline = renderer.renderFrame(input, camera, options);
     require(baseline.color && baseline.displayColor, "MSAA did not produce a frame");
@@ -341,20 +381,25 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
 
     options.sceneSamples = 1;
     require(renderer.renderFrame(input, camera, options).sceneSamples == 1, "single sample switch failed");
-    options.sceneSamples = 4;
+    // Inject a creation failure at a tier that this device actually allocated earlier.
+    options.sceneSamples = baseline.sceneSamples;
     context.failTexture = "scene/msaa:color1";
     const auto previousFailures = context.failedTextureCount;
     const auto fallback = renderer.renderFrame(input, camera, options);
     require(fallback.color && fallback.displayColor && fallback.sceneSamples == 1 &&
+        fallback.sceneSampleFallback == SceneSampleFallback::TargetCreationFailed &&
         context.failedTextureCount > previousFailures, "partial MSAA allocation did not retain the single-sample scene");
     const auto failedAllocation = context.failedTextureCount;
-    require(renderer.renderFrame(input, camera, options).color && context.failedTextureCount == failedAllocation,
+    const auto cachedFallback = renderer.renderFrame(input, camera, options);
+    require(cachedFallback.color && cachedFallback.sceneSampleFallback == SceneSampleFallback::TargetCreationFailed &&
+        context.failedTextureCount == failedAllocation,
         "MSAA allocation fallback retried immediately at the same extent");
     context.failTexture.clear();
 
     renderer.resize(width + 13, height + 7);
     const auto recovered = renderer.renderFrame(input, camera, options);
     require(recovered.color && recovered.sceneSamples == baseline.sceneSamples &&
+        recovered.sceneSampleFallback == SceneSampleFallback::None &&
         recovered.color->width() == width + 13 && recovered.color->height() == height + 7,
         "MSAA did not recover on resize");
     context.failTexture = "scene/hdr:color1";
@@ -372,6 +417,7 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
         options.clearColor = glm::vec4(clear, 0.0f, 0.0f, 1.0f);
         const auto singleSample = renderer.renderFrame(input, camera, options);
         require(singleSample.color && singleSample.displayColor && singleSample.sceneSamples == 1 &&
+            singleSample.sceneSampleFallback == SceneSampleFallback::PreviousResolveFailed &&
             glm::length(readColor(context, singleSample.color).front() - options.clearColor) < .001f &&
             context.resolveAttempts == previousResolveAttempts + 1,
             "persistent resolve failure did not keep rendering new 1x frames");
@@ -392,7 +438,8 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     require(!skippedResolve.color && context.resolveAttempts == drawsBeforeTransitionFailure,
         "a failed resolve transition still executed the resolve pass");
     const auto afterTransitionFailure = renderer.renderFrame(input, camera, options);
-    require(afterTransitionFailure.color && afterTransitionFailure.sceneSamples == 1,
+    require(afterTransitionFailure.color && afterTransitionFailure.sceneSamples == 1 &&
+        afterTransitionFailure.sceneSampleFallback == SceneSampleFallback::PreviousResolveFailed,
         "a skipped resolve pass did not fall back to 1x on the next frame");
     context.failResolveTransition = false;
     renderer.resize(width, height);

@@ -89,6 +89,8 @@ HDR 返回值与 Tone Mapping 使用同一候选顺序，优先选择成功写�
 
 `RenderFrameOptions::sceneSamples` 可请求 1×、2× 或 4×，默认为 1×。Renderer 根据两张 `RGBA32_Float` 颜色附件和 `D24_UNorm_S8_UInt` 深度模板附件的实际用途，选取共同支持且可成功分配的最高档位。帧输出报告实际采样数与常驻场景附件的估算字节数。单采样目标同时用于 1× 绘制及接收 resolve 结果，供后处理和宿主消费。
 
+当前实现为有颜色输出的帧提供 `RenderedFrame::sceneSampleFallback`。正常取得请求档位时为 None。协商降级时记录原请求档位的首个失败原因（附件不支持该采样数，或多采样目标创建失败），较低档位的尝试不会覆盖该原因。无效请求按 1× 渲染并报告 InvalidRequest。resolve 未写出结果的帧继续返回空输出；同一请求后续成功发布的 1× 帧报告 PreviousResolveFailed，直到请求或有效尺寸变化并重新协商。
+
 MSAA 开启时，Scene Pass 写入多采样 HDR、Bloom mask 和深度。Light Debug Pass 使用同一多采样颜色与深度，随后 RenderGraph 调度 HDR 和 Bloom mask 的成组 resolve，仅在两者成功后发布结果。OpenGL 使用按格式查询的 renderbuffer 与 framebuffer blit，Vulkan 使用图像采样数、兼容的图形管线和显式 resolve 访问状态。Bloom、Tone Mapping 和 FXAA 继续消费单采样纹理，阴影与显示阶段使用单采样。FXAA 可独立开关。
 
 成组颜色 resolve 接受线性颜色格式，每个单采样目标子资源在同一组中只出现一次。两套后端的能力查询和纹理创建共用这套格式与用途规则。宿主直接调用 RHI 时，先准备两个 framebuffer，在源 Pass 结束后将颜色附件分别转换为 `ResolveSource` 和 `ResolveDestination`，随后在 Pass 外执行 resolve，Vulkan 还需要处于帧录制中。Vulkan 在录制整组 resolve 前后检查本帧的新增验证错误，只有 RHI 返回成功时 Renderer 才发布目标。

@@ -18,6 +18,19 @@ enum class PostProcessEffect {
 
 enum class DisplayAntiAliasing { None, FXAA };
 
+enum class SceneSampleFallback { None, InvalidRequest, UnsupportedAttachments, TargetCreationFailed, PreviousResolveFailed };
+
+inline const char* sceneSampleFallbackText(SceneSampleFallback reason) {
+    switch (reason) {
+    case SceneSampleFallback::None: return "none";
+    case SceneSampleFallback::InvalidRequest: return "invalid sample request";
+    case SceneSampleFallback::UnsupportedAttachments: return "unsupported attachment samples";
+    case SceneSampleFallback::TargetCreationFailed: return "target creation failed";
+    case SceneSampleFallback::PreviousResolveFailed: return "previous resolve failed";
+    }
+    return "unknown";
+}
+
 struct DisplayOptions {
     bool enabled = false;
     float exposure = 1.35f;

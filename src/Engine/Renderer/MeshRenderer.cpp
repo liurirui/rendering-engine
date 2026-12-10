@@ -176,8 +176,12 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
 
 }
 
-RenderTarget& MeshRenderer::selectSceneTarget(std::uint32_t requested) {
-    if (!validAttachmentSamples(requested)) requested = 1;
+RenderTarget& MeshRenderer::selectSceneTarget(std::uint32_t rawRequest) {
+    const auto requested = validAttachmentSamples(rawRequest) ? rawRequest : 1u;
+    // Invalid inputs share the 1x target, but their diagnostic must follow the current caller.
+    if (requested == 1) {
+        sampleFallback_ = rawRequest == 1 ? SceneSampleFallback::None : SceneSampleFallback::InvalidRequest;
+    }
     const bool requestChanged = requested != requestedSamples_;
     if (!requestChanged && !resolveFailed_) return multisampleTarget_ ? *multisampleTarget_ : *sceneTarget_;
 
@@ -185,22 +189,32 @@ RenderTarget& MeshRenderer::selectSceneTarget(std::uint32_t requested) {
     lightDebugFramebuffer_ = {};
     multisampleTarget_.reset();
     resolveFailed_ = false;
-    if (requested == 1 || !requestChanged) return *sceneTarget_;
+    if (requested == 1) return *sceneTarget_;
+    if (!requestChanged) {
+        sampleFallback_ = SceneSampleFallback::PreviousResolveFailed;
+        return *sceneTarget_;
+    }
 
     auto desc = sceneTarget_->desc();
     desc.debugName = "scene/msaa";
+    sampleFallback_ = SceneSampleFallback::None;
     for (std::uint32_t samples = requested; samples > 1; samples /= 2) {
         desc.samples = samples;
-        if (!SupportsRenderTargetSamples(renderContext_, desc)) continue;
+        if (!SupportsRenderTargetSamples(renderContext_, desc)) {
+            if (samples == requested) sampleFallback_ = SceneSampleFallback::UnsupportedAttachments;
+            continue;
+        }
         auto candidate = std::make_unique<RenderTarget>(renderContext_, desc);
         if (candidate->isValid()) {
             multisampleTarget_ = std::move(candidate);
             break;
         }
+        if (samples == requested) sampleFallback_ = SceneSampleFallback::TargetCreationFailed;
     }
     const auto actual = sceneSamples();
     if (actual != requested) {
-        Logger::Warn("Scene MSAA fallback. requested=" + std::to_string(requested) + ", actual=" + std::to_string(actual));
+        Logger::Warn("Scene MSAA fallback. requested=" + std::to_string(requested) + ", actual=" + std::to_string(actual) +
+            ", reason=" + sceneSampleFallbackText(sampleFallback_));
     } else {
         Logger::Info("Scene MSAA configured. samples=" + std::to_string(actual));
     }
@@ -223,6 +237,7 @@ bool MeshRenderer::resize(int width, int height) {
     if (!sceneTarget_->resize(width, height)) return false;
     multisampleTarget_.reset();
     requestedSamples_ = 1;
+    sampleFallback_ = SceneSampleFallback::None;
     resolveFailed_ = false;
     return true;
 }

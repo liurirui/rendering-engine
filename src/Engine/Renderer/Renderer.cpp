@@ -62,6 +62,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.color = resolveFrameColor(frameGraph_, hdrOutputs);
     frame.displayColor = resolveFrameColor(frameGraph_, displayOutputs);
     frame.sceneSamples = meshRenderer_->sceneSamples();
+    frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();
     return frame;
 }
