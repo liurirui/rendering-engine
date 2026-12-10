@@ -17,7 +17,7 @@ Renderer
   ├─ MeshRenderer：拥有方向光阴影目标、计算光空间矩阵，调度 PBR、灯光调试和 IBL
   ├─ PostProcessRenderer：Bloom 与其他 HDR 后处理
   ├─ DisplayRenderer：曝光映射到线性显示颜色，按设置执行 FXAA
-  ├─ RenderGraph：校验资源访问并按声明顺序执行当前帧 Pass
+  ├─ RenderGraph：校验资源访问并按依赖稳定排序后执行当前帧 Pass
   ├─ RenderQueueBuilder：从 RenderFrameInput 构建 RenderItem，执行视锥裁剪与分类
   ├─ RenderQueue：保存 shadow / opaque / transparent 队列并完成排序
   ├─ RenderTarget：拥有 framebuffer attachment 和尺寸
@@ -85,7 +85,7 @@ HDR 返回值与 Tone Mapping 使用同一候选顺序，优先选择成功写�
 
 Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显示输出的有序候选。整张图执行完毕后，每组发布优先级最高且本次完整写出的纹理。再次执行先撤下上次结果；清图归还借用的目标，旧导出句柄随帧失效。
 
-每项成功保留的写入记录其 Pass 句柄，粒度为 mip 与层。读取或加载可指定生产者，图在执行前核对它声明写出的范围；执行时仅在该范围仍属于指定写入时准备输入。局部重写只替换覆盖的子资源，跳过保留旧版本，可能部分写入的失败使该范围失效。MSAA resolve 的自发光遮罩指定场景 Pass，颜色则允许使用本帧后续灯光标记写入的结果。当前生产者须先登记，图仍按登记顺序执行。
+每项成功保留的写入记录其 Pass 句柄，粒度为 mip 与层。读取或加载可指定生产者，图在执行前核对它声明写出的范围；执行时仅在该范围仍属于指定写入时准备输入。局部重写只替换覆盖的子资源，跳过保留旧版本，可能部分写入的失败使该范围失效。MSAA resolve 的自发光遮罩指定场景 Pass，颜色则允许使用本帧后续灯光标记写入的结果。需要提前声明消费者时，可用 `reservePass` 留出位置，取得生产者句柄后用 `definePass` 填写访问和回调。每个预留位置必须恰好定义一次。
 
 `RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。开启 FXAA 时，边缘判定使用感知亮度估计，滤波从线性纹理采样，像素步长由输入纹理尺寸计算。FXAA 未写入时回退到同帧的 Tone Mapping 结果。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。
 
@@ -109,7 +109,9 @@ OpenGL RHI 在顶层 Pass 开始时报告并清除遗留错误。多采样 Pass 
 
 宿主可用 `extractRenderFrameInput(scene, previous)` 传入前一次模拟的快照。同世界内唯一匹配的实例把前次的世界矩阵复制到 `previousWorldMatrix`。新出现的实例、已换世界或前次键重复的实例保留空值。宿主选择何时替换前次快照，因此为多个视口提取不会推进姿态。单参数提取只提供当前矩阵，直接提交也可自行提供前次矩阵。
 
-当前 `RenderGraph` 在录制前校验纹理句柄、用途和 mip／层范围，并按 Pass 声明顺序执行。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。乱序调度、跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从帧输入构建的 `RenderItem`。
+当前 `RenderGraph` 在录制前校验纹理句柄、用途和 mip／层范围。当读取显式依赖后登记的生产者时，图按重叠的 mip／层建立读写依赖，先执行就绪且登记最早的 Pass。环会在借池或录制前报错。没有前向引用时沿用登记顺序。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从帧输入构建的 `RenderItem`。
+
+调序时每个子资源的读者归属到它消费的版本。原地改写排在该版本的读者之后；两个改写同时要求覆盖同一个旧版本时报告冲突。未指定生产者的加载或只读后丢弃先消费登记在它前面的写入。图先收齐所有资源的版本依赖，再安排同一物理位置的覆盖顺序；没有依赖的写入链按链首登记顺序共用纹理。
 
 ```text
 RenderFrameInput
@@ -403,7 +405,7 @@ example
 
 颜色和深度附件默认 Store。声明 Discard 时，Pass 结束后该 mip/层的内容在图中失效，包括只读测试后丢弃的深度。Skipped 保留旧内容。图按整个子资源保守跟踪，部分渲染区域也适用这一边界。Vulkan 使用 DONT_CARE storeOp；OpenGL 4.3 及以上在区间失效入口可用时提示驱动丢弃渲染区域，否则允许底层保留字节。业务不能读取已丢弃内容。池重用目标时刷新动作。 图自建附件的简写访问继承 framebuffer 描述中的保存动作；显式声明与该描述冲突时，图在分配和执行前报错。外部附件可由访问工厂从当前 framebuffer 读取保存动作。
 
-调用方先声明生产者，再声明消费者。RenderGraph 在分配临时目标和录制命令前验证整张图。句柄仅在创建它的图的当前帧有效。同一纹理在本图内多次导入共用一个句柄和写入状态。已经分配的临时附件再次导入时保留原句柄，其可读性仍取决于本次执行的写入。只有外部纹理可声明已有初始内容。`importInitializedTexture` 可指定已有内容的 mip 和层范围（计数零表示到末尾），重复声明取并集。旧 `importTexture(..., true)` 声明整张纹理。每次执行从这些初始内容开始；当帧写出状态仍由实际 Pass 结果决定。`createTransientFramebuffer` 接受 framebuffer 描述，按槽号返回各颜色纹理句柄，并为启用的深度附件返回独立句柄。支持仅深度目标。每张附件独立检查读写范围、用途和写出状态；同一 framebuffer 只从 RenderTargetPool 借用一次，各附件都能定位这个目标。旧 `createTransientRenderTarget` 入口继续返回颜色附件 0。图统计中的临时资源数按纹理计数，临时分配数按成功借出的 framebuffer 计数。
+RenderGraph 在分配临时目标和录制命令前验证整张图。句柄仅在创建它的图的当前帧有效。同一纹理在本图内多次导入共用一个句柄和写入状态。已经分配的临时附件再次导入时保留原句柄，其可读性仍取决于本次执行的写入。只有外部纹理可声明已有初始内容。`importInitializedTexture` 可指定已有内容的 mip 和层范围（计数零表示到末尾），重复声明取并集。旧 `importTexture(..., true)` 声明整张纹理。每次执行从这些初始内容开始；当帧写出状态仍由实际 Pass 结果决定。`createTransientFramebuffer` 接受 framebuffer 描述，按槽号返回各颜色纹理句柄，并为启用的深度附件返回独立句柄。支持仅深度目标。每张附件独立检查读写范围、用途和写出状态；同一 framebuffer 只从 RenderTargetPool 借用一次，各附件都能定位这个目标。旧 `createTransientRenderTarget` 入口继续返回颜色附件 0。图统计中的临时资源数按纹理计数，临时分配数按成功借出的 framebuffer 计数。
 
 建图时得到的 `RenderGraphFramebufferViews::framebuffer` 标识整组绘制附件。Bloom、镜头与显示 Pass 用 `framebufferTarget` 借用绘制目标，用颜色纹理句柄声明图访问及候选输出。建图尚未分配目标时查询返回空，清图后旧 framebuffer 句柄失效。按纹理句柄查所属目标的旧入口仍可用。
 

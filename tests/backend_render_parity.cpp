@@ -1303,17 +1303,19 @@ void verifyColorResolve(RenderContext& context, const FrameCallback& beginFrame,
         resolveAccess.emplace_back(src, TextureAccess::ResolveSource);
         resolveAccess.emplace_back(loaded.colors[slot], TextureAccess::ResolveDestination);
     }
-    graph.addPass("resolve into load attachments", std::move(resolveAccess), [&](RenderContext*) {
+    const auto loadPass = graph.reservePass();
+    const auto resolvePass = graph.addPass("resolve into load attachments", std::move(resolveAccess), [&](RenderContext*) {
         auto* target = graph.getRenderTarget(loaded.colors[0]);
         require(target && context.resolveColors(source.framebuffer(), target->framebuffer()), "graph color resolve failed");
         return RenderGraphPassResult::Success;
     });
-    graph.addPass("load both resolved colors", {{loaded.colors[0], TextureAccess::ColorAttachment},
-        {loaded.colors[1], TextureAccess::ColorAttachment}}, [&](RenderContext*) {
+    std::vector<RenderGraphResourceAccess> loads;
+    for (auto color : loaded.colors) loads.emplace_back(color, TextureAccess::ColorAttachment).producer = resolvePass;
+    require(graph.definePass(loadPass, "load both resolved colors", std::move(loads), [&](RenderContext*) {
         require(context.beginRendering(graph.getRenderTarget(loaded.colors[0])->framebuffer()), "could not load resolved colors");
         context.endRendering();
         return RenderGraphPassResult::Success;
-    });
+    }), "failed to define deferred load pass");
     beginFrame();
     const bool loadedFrame = graph.execute(&context);
     endFrame();

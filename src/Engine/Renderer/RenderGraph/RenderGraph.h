@@ -27,7 +27,7 @@ public:
     RenderGraph(const RenderGraph&) = delete;
     RenderGraph& operator=(const RenderGraph&) = delete;
 
-    // 分配资源或录制命令之前先验证全部声明，再按注册顺序执行。
+    // 分配或录制前验证并排序；就绪的 Pass 优先选择登记顺序靠前的项。
     // 返回 false 表示渲染图无效。各阶段的执行结果另记在 Stats 中。
     bool execute(realtimerenderingengine::RenderContext* context);
     bool wasWritten(RenderGraphResourceHandle handle,
@@ -55,6 +55,17 @@ public:
     RenderGraphExportHandle exportTexture(const char* name, std::vector<RenderGraphResourceHandle> candidates);
     const realtimerenderingengine::Texture2D* exportedTexture(RenderGraphExportHandle handle) const;
 
+    // 两步登记允许消费者先占据自己的顺序位置，获得生产者句柄后再填写访问和回调。
+    RenderGraphPassHandle reservePass();
+    template<typename Execute>
+    bool definePass(RenderGraphPassHandle slot, const char* name, std::vector<RenderGraphResourceAccess> resources, Execute&& execute) {
+        if (slot.frame != frame_ || slot.index >= passes_.size() || passes_[slot.index]) return false;
+        inheritTransientAttachmentActions(resources);
+        passes_[slot.index] = std::make_unique<RenderGraphExecutePass<std::decay_t<Execute>>>(
+            name, std::move(resources), std::forward<Execute>(execute));
+        return true;
+    }
+
     template<typename Execute>
     RenderGraphPassHandle addPass(const char* name, std::vector<RenderGraphResourceAccess> resources, Execute&& execute) {
         inheritTransientAttachmentActions(resources);
@@ -66,6 +77,7 @@ public:
 private:
     RenderGraphResourceHandle findOrImportTexture(const char* name, const realtimerenderingengine::Texture2D& texture);
     bool validate() const;
+    bool compileOrder(std::vector<std::size_t>& order) const;
     bool declaresProducer(const RenderGraphResourceAccess& read, std::size_t consumer) const;
     struct AttachmentActions {
         realtimerenderingengine::AttachmentAction load;

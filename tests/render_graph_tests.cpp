@@ -329,6 +329,161 @@ void verifyTextureProducers() {
     require(!graph.execute(&context) && context.transitions == transitions, "accepted a producer from a previous graph frame");
 }
 
+void verifyReadBeforeVersionOverwrite() {
+    TestContext context;
+    TestTexture x(TextureUsage::Sampled | TextureUsage::ColorAttachment);
+    TestTexture y(TextureUsage::Sampled | TextureUsage::ColorAttachment);
+    enum class Reader { Required, Optional, WithSideOutput };
+    for (auto mode : {Reader::Required, Reader::Optional, Reader::WithSideOutput}) {
+        RenderGraph graph;
+        const auto color = graph.importTexture("X", x);
+        const auto side = graph.importTexture("Y", y);
+        const auto edit = graph.reservePass();
+        const auto reader = graph.reservePass();
+        std::string trace;
+        const auto producer = graph.addPass("produce X", {{color, TextureAccess::ColorAttachment}},
+            [&](RenderContext*) { trace += 'P'; return Result::Success; });
+        RenderGraphResourceAccess load(color, RenderGraphAccess::ReadWrite, TextureAccess::ColorAttachment);
+        load.producer = producer;
+        auto sample = RenderGraphResourceAccess::sampleIfWritten(color);
+        sample.producer = producer;
+        sample.optional = mode == Reader::Optional;
+        std::vector<RenderGraphResourceAccess> edits{load}, reads{sample};
+        if (mode == Reader::WithSideOutput) {
+            reads.emplace_back(side, TextureAccess::ColorAttachment);
+            edits.emplace_back(side, TextureAccess::ShaderSample).producer = reader;
+        }
+        graph.definePass(edit, "edit X", std::move(edits),
+            [&](RenderContext*) { trace += 'A'; return Result::Success; });
+        graph.definePass(reader, "read X", std::move(reads), [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+            require(inputs.sampledTexture(color) == &x, "a competing edit displaced the requested version");
+            trace += 'R';
+            return Result::Success;
+        });
+        require(graph.execute(&context) && trace == "PRA" && !graph.stats().skippedPassCount,
+            "a version overwrite ran before another reader of the same producer");
+        graph.addPass("competing overwrite", {load}, [](RenderContext*) { return Result::Success; });
+        const int transitions = context.transitions;
+        require(!graph.execute(&context) && context.transitions == transitions,
+            "accepted two in-place successors of a single version");
+    }
+}
+
+void verifyImplicitOverwriteOrder() {
+    TestContext context;
+    for (bool discard : {false, true}) {
+        TestTexture depth(TextureUsage::DepthStencilAttachment);
+        RenderGraph graph;
+        const auto x = graph.importTexture("X", depth);
+        const auto edit = graph.reservePass();
+        std::string trace;
+        RenderGraphResourceAccess update(x, discard ? RenderGraphAccess::Read : RenderGraphAccess::ReadWrite,
+            TextureAccess::DepthAttachment);
+        if (discard) update.storeAction = AttachmentStoreAction::Discard;
+        graph.addPass("consume current depth", {update}, [&](RenderContext*) { trace += 'U'; return Result::Success; });
+        const auto producer = graph.addPass("produce depth", {{x, TextureAccess::DepthAttachment}},
+            [&](RenderContext*) { trace += 'P'; return Result::Success; });
+        RenderGraphResourceAccess load(x, RenderGraphAccess::ReadWrite, TextureAccess::DepthAttachment);
+        load.producer = producer;
+        graph.definePass(edit, "edit depth", {load}, [&](RenderContext*) { trace += 'A'; return Result::Success; });
+        require(graph.execute(&context) && trace == "PAU" && graph.stats().skippedPassCount == 0 &&
+            graph.wasWritten(x) == !discard, "unversioned load lost its predecessor or failed to discard");
+    }
+
+    RenderGraph graph;
+    TestTexture x(TextureUsage::ColorAttachment), y(TextureUsage::ColorAttachment | TextureUsage::Sampled);
+    const auto color = graph.importTexture("X", x), signal = graph.importTexture("Y", y);
+    const auto edit = graph.reservePass(), overwrite = graph.reservePass();
+    std::string trace;
+    const auto producer = graph.addPass("produce X", {{color, TextureAccess::ColorAttachment}},
+        [&](RenderContext*) { trace += 'P'; return Result::Success; });
+    RenderGraphResourceAccess load(color, RenderGraphAccess::ReadWrite, TextureAccess::ColorAttachment);
+    load.producer = producer;
+    graph.definePass(edit, "edit X and emit Y", {load, {signal, TextureAccess::ColorAttachment}},
+        [&](RenderContext*) { trace += 'A'; return Result::Success; });
+    RenderGraphResourceAccess wait(signal, TextureAccess::ShaderSample);
+    wait.producer = edit;
+    graph.definePass(overwrite, "overwrite X after Y", {wait, {color, TextureAccess::ColorAttachment}},
+        [&](RenderContext*) { trace += 'U'; return Result::Success; });
+    require(graph.execute(&context) && trace == "PAU", "write chain ordering ignored another texture's dependency");
+
+    graph.clear();
+    trace.clear();
+    TestTexture depth(TextureUsage::DepthStencilAttachment);
+    const auto depthView = graph.importTexture("depth", depth);
+    const auto yView = graph.importTexture("Y", y);
+    const auto discard = graph.reservePass(), change = graph.reservePass();
+    graph.addPass("update current depth", {{depthView, RenderGraphAccess::ReadWrite, TextureAccess::DepthAttachment}},
+        [&](RenderContext*) { trace += 'U'; return Result::Success; });
+    const auto first = graph.addPass("initialize depth", {{depthView, TextureAccess::DepthAttachment}},
+        [&](RenderContext*) { trace += 'P'; return Result::Success; });
+    RenderGraphResourceAccess editDepth(depthView, RenderGraphAccess::ReadWrite, TextureAccess::DepthAttachment);
+    editDepth.producer = first;
+    graph.definePass(change, "edit depth and emit Y", {editDepth, {yView, TextureAccess::ColorAttachment}},
+        [&](RenderContext*) { trace += 'A'; return Result::Success; });
+    RenderGraphResourceAccess sampleY(yView, TextureAccess::ShaderSample);
+    sampleY.producer = change;
+    RenderGraphResourceAccess discardDepth(depthView, TextureAccess::DepthAttachment);
+    discardDepth.storeAction = AttachmentStoreAction::Discard;
+    graph.definePass(discard, "discard after Y", {sampleY, discardDepth},
+        [&](RenderContext*) { trace += 'W'; return Result::Success; });
+    require(graph.execute(&context) && trace == "PAUW" && !graph.stats().skippedPassCount && !graph.wasWritten(depthView),
+        "an unrelated discard displaced the previous version before its implicit load");
+}
+
+void verifyPassOrder() {
+    TestContext context;
+    RenderGraph graph;
+    TestTexture texture(TextureUsage::Sampled | TextureUsage::ColorAttachment);
+    const auto color = graph.importTexture("ordered color", texture);
+    const auto consumer = graph.reservePass();
+    std::string trace;
+    const auto record = [&](char name) {
+        return [&, name](RenderContext*) { trace += name; return Result::Success; };
+    };
+    graph.addPass("independent", {}, record('I'));
+    const auto producer = graph.addPass("write color", {{color, TextureAccess::ColorAttachment}}, record('W'));
+    RenderGraphResourceAccess sample(color, TextureAccess::ShaderSample);
+    sample.producer = producer;
+    require(graph.definePass(consumer, "read color", {sample}, record('R')) &&
+        !graph.definePass(consumer, "duplicate", {}, record('X')), "reserved pass defined more than once");
+    graph.addPass("replace color", {{color, TextureAccess::ColorAttachment}}, record('N'));
+    require(graph.execute(&context) && trace == "IWRN", "unstable ordering or overwrite before version read");
+
+    graph.clear();
+    trace.clear();
+    TestTexture depthCube(TextureUsage::DepthStencilAttachment, TextureKind::Cube);
+    const auto depth = graph.importInitializedTexture("depth cube", depthCube);
+    const auto signal = graph.importTexture("signal", texture);
+    const auto delayed = graph.reservePass();
+    const TextureSubresourceRange face{0, 1, 1, 1}, otherMip{1, 1, 1, 1};
+    graph.addPass("first overwrite", {{depth, TextureAccess::DepthAttachment, face}}, record('A'));
+    graph.addPass("second overwrite", {{depth, TextureAccess::DepthAttachment, face}}, record('B'));
+    graph.addPass("independent mip", {{depth, TextureAccess::DepthAttachment, otherMip}}, record('M'));
+    const auto signalWriter = graph.addPass("signal", {{signal, TextureAccess::ColorAttachment}}, record('S'));
+    RenderGraphResourceAccess waitForSignal(signal, TextureAccess::ShaderSample);
+    waitForSignal.producer = signalWriter;
+    require(graph.definePass(delayed, "read original depth", {waitForSignal,
+        {depth, RenderGraphAccess::Read, TextureAccess::DepthAttachment, face}}, record('D')) &&
+        graph.execute(&context) && trace == "MSDAB", "lost ordering of aliased accesses or serialized unrelated mip");
+
+    graph.clear();
+    TestTexture second(TextureUsage::Sampled | TextureUsage::ColorAttachment);
+    const auto a = graph.importTexture("cycle a", texture), b = graph.importTexture("cycle b", second);
+    const auto left = graph.reservePass();
+    auto readA = RenderGraphResourceAccess::sampleIfWritten(a);
+    readA.producer = left;
+    const auto right = graph.addPass("right", {readA, {b, TextureAccess::ColorAttachment}}, record('B'));
+    RenderGraphResourceAccess readB(b, TextureAccess::ShaderSample);
+    readB.producer = right;
+    const int transitions = context.transitions;
+    require(!graph.execute(&context) && !graph.definePass(consumer, "stale", {}, record('X')),
+        "accepted an empty reservation or stale definition");
+    require(graph.definePass(left, "left", {readB, {a, TextureAccess::ColorAttachment}}, record('A')) &&
+        !graph.execute(&context) && context.transitions == transitions && trace == "MSDAB",
+        "cyclic graph allocated work or ran a callback");
+}
+
 void verifyTextureExports() {
     TestContext context;
     TestTexture base(TextureUsage::ColorAttachment), effect(TextureUsage::ColorAttachment);
@@ -464,6 +619,9 @@ int main() {
         verifyAttachmentLoads();
         verifyTextureExports();
         verifyTextureProducers();
+        verifyPassOrder();
+        verifyReadBeforeVersionOverwrite();
+        verifyImplicitOverwriteOrder();
         verifyImportedSubresources();
         verifyOptionalSampleRequiresWrite();
         verifyOptionalSampleTransition();

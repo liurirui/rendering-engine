@@ -2,7 +2,10 @@
 
 #include <Base/Logger.h>
 #include <Renderer/RenderTargetPool.h>
+#include <algorithm>
 #include <atomic>
+#include <numeric>
+#include <queue>
 
 using namespace realtimerenderingengine;
 
@@ -110,7 +113,8 @@ void RenderGraph::inheritTransientAttachmentActions(std::vector<RenderGraphResou
 
 bool RenderGraph::declaresProducer(const RenderGraphResourceAccess& read, std::size_t consumer) const {
     const auto writer = *read.producer;
-    if (writer.frame != frame_ || writer.index >= consumer || read.access == RenderGraphAccess::Write) return false;
+    if (writer.frame != frame_ || writer.index >= passes_.size() || writer.index == consumer ||
+        read.access == RenderGraphAccess::Write) return false;
     const auto& desc = resources_[read.handle.index].textureDesc;
     std::vector<bool> written(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc));
     for (const auto& use : passes_[writer.index]->resources()) {
@@ -122,6 +126,12 @@ bool RenderGraph::declaresProducer(const RenderGraphResourceAccess& read, std::s
 }
 
 bool RenderGraph::validate() const {
+    for (const auto& pass : passes_) {
+        if (!pass) {
+            Logger::Error("RenderGraph reserved pass has no definition.");
+            return false;
+        }
+    }
     for (const auto& output : exports_) {
         for (const auto candidate : output.candidates) {
             if (!isValidHandle(candidate)) {
@@ -182,6 +192,216 @@ bool RenderGraph::validate() const {
     return true;
 }
 
+namespace {
+struct DependencyEdge {
+    std::size_t target;
+    std::size_t resource;
+};
+
+class PassDependencies {
+public:
+    explicit PassDependencies(std::size_t count) : outgoing(count), incoming(count) {}
+
+    void add(std::size_t from, std::size_t to, std::size_t resource) {
+        auto& edges = outgoing[from];
+        if (std::any_of(edges.begin(), edges.end(), [to](const auto& edge) { return edge.target == to; })) return;
+        edges.push_back({to, resource});
+        ++incoming[to];
+    }
+
+    bool sort(std::vector<std::size_t>& order) {
+        std::priority_queue<std::size_t, std::vector<std::size_t>, std::greater<>> ready;
+        for (std::size_t i = 0; i < incoming.size(); ++i)
+            if (!incoming[i]) ready.push(i);
+        order.clear();
+        while (!ready.empty()) {
+            const auto pass = ready.top();
+            ready.pop();
+            order.push_back(pass);
+            for (const auto& edge : outgoing[pass])
+                if (--incoming[edge.target] == 0) ready.push(edge.target);
+        }
+        return order.size() == incoming.size();
+    }
+
+    std::vector<std::vector<DependencyEdge>> outgoing;
+    std::vector<std::size_t> incoming;
+};
+
+struct SubresourceUse {
+    std::size_t pass;
+    const RenderGraphResourceAccess* access;
+};
+
+struct WriteChain {
+    std::size_t first;
+    std::size_t last;
+    std::vector<std::size_t> members;
+    std::vector<std::size_t> lastReaders;
+};
+
+struct SubresourceChains {
+    std::size_t resource;
+    std::vector<WriteChain> chains;
+};
+
+// 先登记版本本身要求的边，等所有资源都处理完，再决定独立写入链的物理覆盖顺序。
+bool collectVersions(const std::vector<SubresourceUse>& uses, SubresourceChains& result,
+    PassDependencies& graph, std::size_t& blockedPass) {
+    struct Version {
+        std::optional<std::size_t> overwrite;
+        std::vector<std::size_t> readers;
+        bool ordered = false;
+    };
+    std::vector<Version> versions(uses.size());
+    std::vector<std::size_t> initialReaders, roots;
+    std::optional<std::size_t> precedingWrite;
+    std::optional<std::size_t> initialOverwrite;
+    for (std::size_t i = 0; i < uses.size(); ++i) {
+        const auto& access = *uses[i].access;
+        auto source = precedingWrite;
+        if (access.producer) {
+            const auto found = std::lower_bound(uses.begin(), uses.end(), access.producer->index,
+                [](const auto& use, std::size_t pass) { return use.pass < pass; });
+            source = static_cast<std::size_t>(found - uses.begin());
+        }
+        // 只读后丢弃同样先消费旧内容，再终止这个版本。
+        if (source && access.access != RenderGraphAccess::Write)
+            graph.add(uses[*source].pass, uses[i].pass, result.resource);
+        if (access.access == RenderGraphAccess::Read && access.storeAction != AttachmentStoreAction::Discard) {
+            if (source) versions[*source].readers.push_back(uses[i].pass);
+            else initialReaders.push_back(uses[i].pass);
+        } else {
+            if (source && access.access != RenderGraphAccess::Write) {
+                auto& overwrite = versions[*source].overwrite;
+                if (overwrite) {
+                    blockedPass = uses[i].pass;
+                    return false;
+                }
+                overwrite = i;
+            } else {
+                roots.push_back(i);
+                if (access.access != RenderGraphAccess::Write) initialOverwrite = i;
+            }
+            precedingWrite = i;
+        }
+    }
+    for (const auto root : roots) {
+        auto& chain = result.chains.emplace_back(WriteChain{uses[root].pass, uses[root].pass, {}, {}});
+        for (const auto reader : initialReaders) graph.add(reader, chain.first, result.resource);
+        if (initialOverwrite && *initialOverwrite != root)
+            graph.add(uses[*initialOverwrite].pass, chain.first, result.resource);
+        for (std::optional<std::size_t> writer = root; writer; writer = versions[*writer].overwrite) {
+            auto& version = versions[*writer];
+            chain.last = uses[*writer].pass;
+            chain.members.push_back(chain.last);
+            chain.members.insert(chain.members.end(), version.readers.begin(), version.readers.end());
+            if (version.overwrite) {
+                for (const auto reader : version.readers)
+                    graph.add(reader, uses[*version.overwrite].pass, result.resource);
+            } else {
+                chain.lastReaders = std::move(version.readers);
+            }
+            version.ordered = true;
+        }
+    }
+    const auto cyclic = std::find_if(versions.begin(), versions.end(), [](const auto& v) { return v.overwrite && !v.ordered; });
+    if (cyclic == versions.end()) return true;
+    blockedPass = uses[static_cast<std::size_t>(cyclic - versions.begin())].pass;
+    return false;
+}
+
+// 链成员间的传递依赖也约束链的先后，依赖路径允许经过其他纹理。
+bool orderWriteChains(const SubresourceChains& data, PassDependencies& graph) {
+    const auto& chains = data.chains;
+    if (chains.size() < 2) return true;
+    PassDependencies constraints(chains.size());
+    std::vector<std::optional<std::size_t>> owner(graph.outgoing.size());
+    for (std::size_t i = 0; i < chains.size(); ++i)
+        for (const auto pass : chains[i].members) owner[pass] = i;
+    for (std::size_t i = 0; i < chains.size(); ++i) {
+        std::vector<bool> visited(owner.size());
+        auto pending = chains[i].members;
+        while (!pending.empty()) {
+            const auto pass = pending.back();
+            pending.pop_back();
+            if (visited[pass]) continue;
+            visited[pass] = true;
+            if (owner[pass] && *owner[pass] != i) constraints.add(i, *owner[pass], data.resource);
+            for (const auto& edge : graph.outgoing[pass]) pending.push_back(edge.target);
+        }
+    }
+    std::vector<std::size_t> order;
+    if (!constraints.sort(order)) return false;
+    for (std::size_t i = 1; i < order.size(); ++i) {
+        const auto& previous = chains[order[i - 1]];
+        const auto next = chains[order[i]].first;
+        graph.add(previous.last, next, data.resource);
+        for (const auto reader : previous.lastReaders) graph.add(reader, next, data.resource);
+    }
+    return true;
+}
+}
+
+bool RenderGraph::compileOrder(std::vector<std::size_t>& order) const {
+    bool hasForwardReference = false;
+    for (std::size_t i = 0; i < passes_.size(); ++i)
+        for (const auto& use : passes_[i]->resources())
+            if (use.producer && use.producer->index > i) hasForwardReference = true;
+    if (!hasForwardReference) {
+        order.resize(passes_.size());
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        return true;
+    }
+
+    using UsesBySubresource = std::vector<std::vector<SubresourceUse>>;
+    std::vector<UsesBySubresource> uses(resources_.size());
+    for (std::size_t pass = 0; pass < passes_.size(); ++pass) {
+        for (const auto& use : passes_[pass]->resources()) {
+            auto& subresources = uses[use.handle.index];
+            const auto& desc = resources_[use.handle.index].textureDesc;
+            if (subresources.empty()) subresources.resize(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc));
+            visitSubresources(desc, use.range, [&](std::size_t index) {
+                subresources[index].push_back({pass, &use});
+                return true;
+            });
+        }
+    }
+
+    PassDependencies dependencies(passes_.size());
+    std::vector<SubresourceChains> sharedStorage;
+    for (std::size_t resource = 0; resource < uses.size(); ++resource) {
+        for (const auto& subresource : uses[resource]) {
+            if (subresource.size() < 2) continue;
+            SubresourceChains data{resource, {}};
+            std::size_t blocked = 0;
+            if (!collectVersions(subresource, data, dependencies, blocked)) {
+                Logger::Error("RenderGraph incompatible in-place versions. blocked pass=" + passes_[blocked]->name() +
+                    ", resource=" + resources_[resource].name);
+                return false;
+            }
+            if (data.chains.size() > 1) sharedStorage.push_back(std::move(data));
+        }
+    }
+    for (const auto& data : sharedStorage) {
+        if (!orderWriteChains(data, dependencies)) {
+            Logger::Error("RenderGraph incompatible write chains. pass=" + passes_[data.chains.front().first]->name() +
+                ", resource=" + resources_[data.resource].name);
+            return false;
+        }
+    }
+    if (dependencies.sort(order)) return true;
+    for (std::size_t from = 0; from < passes_.size(); ++from) {
+        if (!dependencies.incoming[from]) continue;
+        for (const auto& edge : dependencies.outgoing[from]) {
+            if (dependencies.incoming[edge.target])
+                Logger::Error("RenderGraph dependency cycle blocks " + passes_[from]->name() + " -> " +
+                    passes_[edge.target]->name() + ", resource=" + resources_[edge.resource].name);
+        }
+    }
+    return false;
+}
+
 bool RenderGraph::execute(RenderContext* context) {
     for (auto& output : exports_) output.published = nullptr;
     stats_ = {};
@@ -192,7 +412,8 @@ bool RenderGraph::execute(RenderContext* context) {
         if (!resource.transientFramebuffer) ++stats_.importedResourceCount;
         else ++stats_.transientResourceCount;
     }
-    if (!validate()) return false;
+    std::vector<std::size_t> order;
+    if (!validate() || !compileOrder(order)) return false;
 
     allocateTransientResources();
     for (auto& resource : resources_) {
@@ -205,7 +426,7 @@ bool RenderGraph::execute(RenderContext* context) {
 
     std::vector<const RenderGraphResourceAccess*> ready;
     RenderGraphPassInputs inputs;
-    for (std::size_t passIndex = 0; passIndex < passes_.size(); ++passIndex) {
+    for (const auto passIndex : order) {
         const auto& pass = passes_[passIndex];
         // 记录本阶段的任何资源状态转换之前，先确认所需资源已就绪。
         ready.clear();
@@ -280,6 +501,11 @@ bool RenderGraph::execute(RenderContext* context) {
         }
     }
     return true;
+}
+
+RenderGraphPassHandle RenderGraph::reservePass() {
+    passes_.emplace_back();
+    return {passes_.size() - 1, frame_};
 }
 
 RenderGraphExportHandle RenderGraph::exportTexture(const char* name, std::vector<RenderGraphResourceHandle> candidates) {
