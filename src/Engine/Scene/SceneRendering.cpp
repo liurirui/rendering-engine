@@ -1,6 +1,7 @@
 #include "SceneRendering.h"
 #include "Scene.h"
 #include <Renderer/Renderer.h>
+#include <map>
 #include <utility>
 
 NAMESPACE_START
@@ -36,6 +37,23 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
         }
     }
     return input;
+}
+
+RenderFrameInput extractRenderFrameInput(Scene& scene, const RenderFrameInput& previous) {
+    auto current = extractRenderFrameInput(scene);
+    if (previous.historyKey != current.historyKey) return current;
+
+    std::map<InstanceKey, const glm::mat4*> poses;
+    for (const auto& instance : previous.instances) {
+        if (!instance.key) continue;
+        const auto entry = poses.emplace(*instance.key, &instance.worldMatrix);
+        if (!entry.second) entry.first->second = nullptr; // Ambiguous host key.
+    }
+    for (auto& instance : current.instances) {
+        const auto pose = poses.find(*instance.key);
+        if (pose != poses.end() && pose->second) instance.previousWorldMatrix = *pose->second;
+    }
+    return current;
 }
 
 const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFrameOptions& options) {

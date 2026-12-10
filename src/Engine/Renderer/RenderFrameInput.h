@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 NAMESPACE_START
@@ -23,6 +24,9 @@ struct InstanceKey {
     bool operator==(const InstanceKey& other) const {
         return node == other.node && submesh == other.submesh;
     }
+    bool operator<(const InstanceKey& other) const {
+        return std::tie(node, submesh) < std::tie(other.node, other.submesh);
+    }
 };
 
 struct RenderInstance {
@@ -35,6 +39,7 @@ struct RenderInstance {
     bool castShadows = true;
     bool receiveShadows = true;
     std::optional<InstanceKey> key;
+    std::optional<glm::mat4> previousWorldMatrix;
 };
 
 struct RenderFrameInput {

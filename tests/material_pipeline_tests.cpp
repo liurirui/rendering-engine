@@ -325,14 +325,38 @@ static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshResource>& geo
     };
     require(first->getId() != second->getId() && keys() == std::vector<InstanceKey>{a, b},
         "shared geometry or skipped submesh collapsed the instance keys");
+    first->getTransform().localPosition.x = 2.f;
+    second->getTransform().localPosition.x = 3.f;
+    const auto previous = extractRenderFrameInput(scene);
     first->getMeshes().front()->resource = geometry;
     const InstanceKey sibling{first->getId(), 0};
-    require(scene.reparent(first, second) && keys() == std::vector<InstanceKey>{b, sibling, a},
+    require(!(sibling == a) && scene.reparent(first, second) && keys() == std::vector<InstanceKey>{b, sibling, a},
         "reparenting or enabling a sibling submesh changed an existing key");
+    const auto current = extractRenderFrameInput(scene, previous);
+    require(current.instances.size() == 3 && !previous.instances[0].previousWorldMatrix && !current.instances[1].previousWorldMatrix &&
+        current.instances[0].previousWorldMatrix == previous.instances[1].worldMatrix &&
+        current.instances[2].previousWorldMatrix == previous.instances[0].worldMatrix &&
+        previous.instances[0].worldMatrix[3].x == 2.f && current.instances[2].worldMatrix[3].x == 5.f,
+        "previous poses did not follow surviving instances across reparenting");
+    const auto secondView = extractRenderFrameInput(scene, previous);
+    require(secondView.instances[2].previousWorldMatrix == current.instances[2].previousWorldMatrix,
+        "extracting for a second view advanced the previous pose");
+    auto hostPrevious = previous;
+    hostPrevious.instances[1].key.reset();
+    hostPrevious.instances.push_back(previous.instances[0]);
+    const auto unmatched = extractRenderFrameInput(scene, hostPrevious);
+    require(!unmatched.instances[0].previousWorldMatrix && !unmatched.instances[2].previousWorldMatrix,
+        "missing or ambiguous prior keys produced a previous pose");
+    auto otherWorld = previous;
+    otherWorld.historyKey = Scene("another world").getInstanceId();
+    require(!extractRenderFrameInput(scene, otherWorld).instances[2].previousWorldMatrix,
+        "an instance inherited a pose from another world");
     scene.detach(first).reset();
     auto* replacement = addNode();
     require(replacement->getId() != a.node && keys() == std::vector<InstanceKey>{b, {replacement->getId(), 1}},
         "recreated instance reused a deleted key");
+    require(!extractRenderFrameInput(scene, previous).instances.back().previousWorldMatrix,
+        "recreated instance inherited a deleted pose");
 }
 
 static void verifySceneErrorBoundary(FaultInjectingContext& context) {
