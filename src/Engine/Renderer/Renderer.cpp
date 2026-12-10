@@ -46,7 +46,18 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     previousCameraId_ = frame.view.cameraId;
     previousViewId_ = options.viewId;
 
-    const auto sceneOutput = meshRenderer_->render(input, frame.view, frameGraph_, options);
+    const auto subpixel = [](float offset) {
+        return std::isfinite(offset) ? std::clamp(offset, -.5f, .5f) : 0.f;
+    };
+    frame.jitterPixels = {subpixel(options.jitterPixels.x), subpixel(options.jitterPixels.y)};
+    CameraView rasterView = frame.view;
+    if (frame.jitterPixels != glm::vec2(0.f)) {
+        glm::mat4 shift(1.f);
+        shift[3].x = 2.f * frame.jitterPixels.x / sceneColor->width();
+        shift[3].y = 2.f * frame.jitterPixels.y / sceneColor->height();
+        rasterView.projection = shift * frame.view.projection;
+    }
+    const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options);
     const auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneTarget, sceneOutput.hdr, options);
     const auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         sceneColor->width(), sceneColor->height(), options.display);

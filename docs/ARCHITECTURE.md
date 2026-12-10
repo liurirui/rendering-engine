@@ -87,6 +87,8 @@ HDR 返回值与 Tone Mapping 使用同一候选顺序，优先选择成功写�
 
 两个 Viewer 都显式启用显示输出。窗口呈现负责一次 sRGB 编码，Vulkan 的 sRGB 附件使用硬件转换，普通目标由呈现 Shader 应用标准分段函数。Vulkan Viewer 单帧缺少显示结果或无法绘制呈现画面时，对已获取的交换链图像清屏并提交呈现，下一帧继续尝试。Vulkan Viewer 每次取得交换链图像时都同步其尺寸，Renderer 对已经有效的同尺寸请求直接返回，首次分配或后续 resize 失败时会继续尝试。OpenGL 的 ImGui 在画面呈现之后绘制。Renderer 根据有效目标生成实际帧的 `CameraView`，resize 回退时 Editor 仍使用实际显示帧的视图进行拾取、选框和 Gizmo 操作。
 
+宿主可用 `RenderFrameOptions::jitterPixels` 为本次栅格化指定位移，单位是实际渲染目标像素，正 X 向右、正 Y 向上。每轴限制在半个像素以内，非有限分量按零处理。Renderer 按各轴尺寸换算为 NDC，给场景的投影和视锥应用偏移；光源阴影投影独立。`RenderedFrame::jitterPixels` 记录生效值，返回的 `view` 继续提供稳定投影与拾取射线。默认偏移为零。
+
 `RenderFrameOptions::sceneSamples` 可请求 1×、2× 或 4×，默认为 1×。Renderer 根据两张 `RGBA32_Float` 颜色附件和 `D24_UNorm_S8_UInt` 深度模板附件的实际用途，选取共同支持且可成功分配的最高档位。帧输出报告实际采样数与常驻场景附件的估算字节数。单采样目标同时用于 1× 绘制及接收 resolve 结果，供后处理和宿主消费。
 
 当前实现为有颜色输出的帧提供 `RenderedFrame::sceneSampleFallback`。正常取得请求档位时为 None。协商降级时记录原请求档位的首个失败原因（附件不支持该采样数，或多采样目标创建失败），较低档位的尝试不会覆盖该原因。无效请求按 1× 渲染并报告 InvalidRequest。resolve 未写出结果的帧继续返回空输出；同一请求后续成功发布的 1× 帧报告 PreviousResolveFailed，直到请求或有效尺寸变化并重新协商。

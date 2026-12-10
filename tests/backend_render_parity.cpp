@@ -577,6 +577,38 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
         std::abs(recycled) < .001f, "viewport slot or generation did not isolate motion history");
 }
 
+void verifyProjectionJitter(Renderer& renderer, Scene& scene, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    // On this 97x61 target the emitter's upper right edge projects to about (65.19, 46.21).
+    const glm::vec2 extent(97, 61);
+    const auto stable = camera.getView(extent.x / extent.y);
+    RenderFrameOptions options;
+    const auto capture = [&](glm::vec2 requested, glm::vec2 expected) {
+        options.jitterPixels = requested;
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && frame.jitterPixels == expected && frame.view.cameraId == stable.cameraId &&
+            frame.view.viewProjection() == stable.viewProjection(), "jitter changed the stable camera or reported offset");
+        glm::vec3 origin, direction, stableOrigin, stableDirection;
+        require(frame.view.screenRay({65.5f, 18.5f}, extent, origin, direction) &&
+            stable.screenRay({65.5f, 18.5f}, extent, stableOrigin, stableDirection) &&
+            origin == stableOrigin && direction == stableDirection, "projection jitter moved the picking ray");
+        return glm::vec2(readPixel(*frame.color, 65, 42).r, readPixel(*frame.color, 61, 46).r);
+    };
+    const auto base = capture({0, 0}, {0, 0});
+    const auto shifted = capture({.45f, .35f}, {.45f, .35f});
+    // At +.25 px the right edge is still left of x=65.5. Dividing X by height would cross it.
+    const auto belowRightEdge = capture({.25f, .35f}, {.25f, .35f});
+    const auto horizontal = capture({2.f, std::numeric_limits<float>::infinity()}, {.5f, 0.f});
+    std::cout << "Projection jitter edge HDR red: base=" << base.x << ',' << base.y
+              << " shifted=" << shifted.x << ',' << shifted.y << " belowRightEdge=" << belowRightEdge.x << ',' << belowRightEdge.y
+              << " horizontal=" << horizontal.x << ',' << horizontal.y << '\n';
+    require(glm::length(base) < .001f && glm::length(shifted - glm::vec2(8.f)) < .001f &&
+        glm::length(belowRightEdge - glm::vec2(0, 8)) < .001f &&
+        glm::length(horizontal - glm::vec2(8, 0)) < .001f, "incorrect per-axis raster displacement");
+}
+
 void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     constexpr int width = 97, height = 61;
@@ -628,6 +660,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
         require(std::abs(redHalo - expectedRedHalo[i]) < .003f, "misplaced rectangular Bloom response");
     }
     verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
+    verifyProjectionJitter(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyTinyBloom(renderer, scene, beginFrame, endFrame, readPixel);
     verifySceneHighlights(renderer, scene, beginFrame, endFrame, readPixel);

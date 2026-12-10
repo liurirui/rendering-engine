@@ -110,6 +110,8 @@ struct RenderFrameOptions {
     RadialBlurOptions radialBlur;
     PixelRippleOptions pixelRipple;
     RenderViewId viewId; // The default pair preserves single-view callers.
+    // Subpixel displacement of rasterized features, in render-target pixels (+right, +up).
+    glm::vec2 jitterPixels{0.f};
 };
 
 struct ResolvedPostProcess {

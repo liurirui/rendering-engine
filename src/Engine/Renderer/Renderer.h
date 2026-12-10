@@ -33,6 +33,8 @@ struct RenderedFrame {
     std::size_t sceneAttachmentBytes = 0;
     // Why the requested tier was unavailable. Meaningful only on a published color frame.
     SceneSampleFallback sceneSampleFallback = SceneSampleFallback::None;
+    // Applied raster displacement. The published view remains stable for picking.
+    glm::vec2 jitterPixels{0.f};
 };
 
 class Renderer {
