@@ -1512,7 +1512,8 @@ void verifyNativeEdgeMotion(RenderContext& context, AssetManager& assets, Render
     require(std::abs(past.r - 5.f) < .001f && std::abs(past.a - 2.51f) < .001f && at(moved.depthValidatedSceneHistory) == past,
         "native reprojection or depth test used the stationary center");
     const float current = at(moved.currentSceneHistory).r, clipped = at(moved.colorClippedSceneHistory).r;
-    const float relative = std::abs(current - clipped) / (std::max)(current, clipped);
+    const float relative = std::max(std::abs(current - clipped) / std::max(current, clipped),
+        std::abs(current - past.r) / std::max(current, past.r));
     const float weight = .875f / (2.f + relative);
     require(state.g == 8.f && std::abs(state.r - weight) < .001f &&
         std::abs(at(moved.color).r - glm::mix(current, clipped, weight)) < .003f, "native feedback used the center sample count or speed");
@@ -1523,6 +1524,68 @@ void verifyNativeEdgeMotion(RenderContext& context, AssetManager& assets, Render
         "separate foreground layer leaked into the rear surface");
     require(glm::vec3(at(separated.displayColor)) == glm::vec3(1,.5,0), "debug view did not identify the separated foreground layer");
     std::cout << "Native moving edge prior=" << past.r << " age/weight=" << state.g << '/' << state.r << '\n';
+}
+
+void verifyTemporalReactivity(RenderContext& context, AssetManager& assets, Renderer& renderer, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("Temporal reactivity");
+    require(addViewerBloomSample(scene, assets), "missing reactive base");
+    auto* base = scene.getRootChildren().front().get();
+    auto& gray = base->getMeshes().front()->materialAsset->material.emissiveColor;
+    gray = glm::vec3(1.f);
+    base->getTransform().setLocalScale({6.f, 3.f, 1.f});
+    base->getTransform().setLocalPosition({-2.7f, -1.f, 0.f});
+    RenderFrameOptions options;
+    options.nativeTaa = true;
+    options.viewId = {48, 1};
+    const auto draw = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.nativeTaaApplied && frame.temporalFeedback, "missing reactive output");
+        return frame;
+    };
+    const auto weight = [&](const RenderedFrame& frame, int x) {
+        return sampleFrameTexture(context, assets, *frame.temporalFeedback, {x,42}, beginFrame, endFrame, readPixel).foreground.r;
+    };
+    for (int i = 0; i < 8; ++i) draw();
+    require(weight(draw(), 61) == .875f, "opaque reference lost history");
+    require(addViewerBloomSample(scene, assets), "missing transparent surface");
+    auto* glass = scene.getRootChildren().back().get();
+    auto& material = glass->getMeshes().front()->materialAsset->material;
+    material.alphaMode = MaterialAlphaMode::Blend;
+    material.opacity = .5f;
+    material.emissiveColor = glm::vec3(1.f);
+    glass->getTransform().setLocalPosition({0,0,.1f});
+    const auto covered = draw();
+    const float inside = weight(covered, 61), outside = weight(covered, 47);
+    require(inside == .125f && outside == .875f, "transparent coverage was not localized");
+    glass->getTransform().setLocalPosition({20,0,.1f});
+    const float vacated = weight(draw(), 61);
+    require(vacated == .125f && weight(draw(), 61) == .875f, "vacated transparent bounds were not limited for one frame");
+    gray = glm::vec3(9.f);
+    const auto flash = draw();
+    const float flashWeight = weight(flash, 61);
+    require(std::abs(flashWeight - .875f / (1.f + 8.f/9.f)) < .001f &&
+        std::abs(readPixel(*flash.temporalResolvedHistory, 61,42).r - 9.f) < .001f,
+        "color clipping hid the highlight change from the feedback weight");
+    std::cout << "Native reactive weight covered/outside/vacated/flash=" << inside << '/' << outside << '/' << vacated << '/' << flashWeight << '\n';
+    material.emissiveColor = gray;
+    glass->getTransform().setLocalPosition({0,0,.1f});
+    draw();
+    glass->getTransform().setLocalPosition({20,0,.1f});
+    // 底面水平移动八个像素。当前 69、55 都在旧玻璃之外，回查的 61 在玻璃内，47 在外。
+    const float unitsPerPixel = 6.f * std::tan(glm::radians(22.5f)) / 61.f;
+    base->getTransform().setLocalPosition({-2.7f + 8.f * unitsPerPixel, -1.f, 0.f});
+    const auto moved = draw();
+    require(moved.depthValidatedSceneHistory && moved.foregroundMotion &&
+        std::abs(readPixel(*moved.foregroundMotion, 69,42).r * 97.f - 8.f) < .02f &&
+        readPixel(*moved.depthValidatedSceneHistory, 69,42).a > 0.f, "missing validated eight-pixel reactive motion");
+    const float movingInside = weight(moved, 69), movingOutside = weight(moved, 55);
+    require(movingInside == .125f && std::abs(movingOutside - .4375f) < .001f,
+        "transparent history bounds did not follow the reprojected sample");
+    std::cout << "Native moving reactive inside/outside=" << movingInside << '/' << movingOutside << '\n';
+    renderer.releaseViewHistory(options.viewId);
 }
 
 void verifyTemporalPlayback(AssetManager& assets, Renderer& renderer, Camera& camera,
@@ -2031,6 +2094,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyNativeMaskAlignment(context, assets, camera, beginFrame, endFrame, readPixel);
     verifyTemporalDebugViews(assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyTemporalPlayback(assets, renderer, camera, beginFrame, endFrame, readPixel);
+    verifyTemporalReactivity(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);

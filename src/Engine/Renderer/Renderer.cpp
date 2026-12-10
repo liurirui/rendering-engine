@@ -156,10 +156,15 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         }
     }
     TemporalResolveExports resolved;
+    std::optional<TemporalReactiveInputs> reactive;
     if (history) {
         if (options.needsTemporalResolve() && capture.isValid() && feedbackMotion.isValid()) {
+            if (options.nativeTaa) {
+                reactive = TemporalReactiveInputs{reprojection.rawInput,
+                    transparentHistoryBounds(*sceneOutput.surfaceQueue, frame.view.viewProjection(), extent), history->transparentBounds};
+            }
             resolved = historyCapture_.addResolve(frameGraph_, renderContext_, assetManager_.getShaderLibrary(), history->feedback,
-                capture, reprojection.clippedInput, feedbackMotion, previousFeedback, extent, frame.jitterPixels);
+                capture, reprojection.clippedInput, feedbackMotion, previousFeedback, extent, frame.jitterPixels, reactive);
         } else {
             history->feedback = {};
         }
@@ -220,7 +225,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             history->gpu.commit();
             frame.temporalResolvedHistory = frameGraph_.exportedTexture(resolved.colorDepth);
             frame.temporalFeedback = frameGraph_.exportedTexture(resolved.feedback);
-            if (frame.temporalResolvedHistory && frame.temporalFeedback) history->feedback.commit();
+            if (frame.temporalResolvedHistory && frame.temporalFeedback) {
+                history->feedback.commit();
+                if (reactive) history->transparentBounds = reactive->current;
+            }
         }
         history->view = frame.view;
         history->sampling = {frame.jitterPixels, extent, options.display.effectiveExposure()};

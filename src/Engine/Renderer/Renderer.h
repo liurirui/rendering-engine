@@ -126,6 +126,7 @@ private:
         ViewHistoryStatus status = ViewHistoryStatus::FirstFrame;
         SceneHistoryTargets gpu;
         SceneHistoryTargets feedback;
+        TemporalUvBounds transparentBounds;
         std::size_t nextJitterSample = 0;
         ViewHistoryStatus match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const;
     };

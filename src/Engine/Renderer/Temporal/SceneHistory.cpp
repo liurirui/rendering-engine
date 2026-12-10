@@ -2,9 +2,32 @@
 #include <Assets/ShaderLibrary.h>
 #include <Renderer/RenderCommand.h>
 #include <Renderer/FullscreenQuad.h>
+#include <Renderer/RenderQueue.h>
+#include <cmath>
 #include <RHI/Shader.h>
 
 NAMESPACE_START
+
+TemporalUvBounds transparentHistoryBounds(const RenderQueue& queue, const glm::mat4& stableViewProjection, glm::ivec2 extent) {
+    TemporalUvBounds result;
+    const glm::vec2 margin = 1.f / glm::vec2(extent);
+    for (const auto& item : queue.transparentItems) {
+        const auto& box = item.worldBounds;
+        if (!box.isValid()) return {glm::vec2(0.f), glm::vec2(1.f)};
+        for (int corner = 0; corner < 8; ++corner) {
+            const glm::vec3 world(corner & 1 ? box.max.x : box.min.x, corner & 2 ? box.max.y : box.min.y,
+                corner & 4 ? box.max.z : box.min.z);
+            const auto clip = stableViewProjection * glm::vec4(world, 1.f);
+            // 包围盒穿过眼平面时，透视除法不能给出可靠的有限屏幕边界。
+            if (!(clip.w > 0.f)) return {glm::vec2(0.f), glm::vec2(1.f)};
+            const auto uv = .5f + .5f * glm::vec2(clip) / clip.w;
+            if (!std::isfinite(uv.x) || !std::isfinite(uv.y)) return {glm::vec2(0.f), glm::vec2(1.f)};
+            result.minUV = glm::min(result.minUV, uv - margin);
+            result.maxUV = glm::max(result.maxUV, uv + margin);
+        }
+    }
+    return result;
+}
 
 template<typename BindInputs>
 static RenderGraphPassResult drawHistoryPass(RenderContext& context, RenderTarget& target, Shader& shader,
@@ -186,10 +209,11 @@ RenderGraphResourceHandle SceneHistoryCapture::addFilter(RenderGraph& graph, Sha
 
 TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
     SceneHistoryTargets& targets, RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
-    const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterPixels) {
+    const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterPixels, std::optional<TemporalReactiveInputs> reactive) {
     if (previous && (!clipped.isValid() || !velocity.isValid())) return {};
     ShaderHandle handle(ShaderLibrary::TemporalResolveShaderName());
     if (previous) handle.defines.emplace_back("ENGINE_USE_HISTORY");
+    if (previous && reactive) handle.defines.emplace_back("ENGINE_REACTIVE_HISTORY");
     auto shader = shaders.getPassStrict(handle, ShaderPassType::Forward);
     if (!shader) return {};
     auto* target = targets.acquireWriteTarget(context, extent, true);
@@ -202,8 +226,9 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
     if (previous) {
         priorState = graph.importInitializedTexture("previous feedback state", *previous->colorTexture(1));
         for (auto input : {clipped, velocity, priorState}) accesses.emplace_back(input, TextureAccess::ShaderSample);
+        if (reactive) accesses.emplace_back(reactive->unfiltered, TextureAccess::ShaderSample);
     }
-    graph.addPass("temporal feedback", std::move(accesses), [this, target, shader, current, clipped, velocity, priorState,
+    graph.addPass("temporal feedback", std::move(accesses), [this, target, shader, current, clipped, velocity, priorState, reactive,
         jitterUV = jitterPixels / glm::vec2(extent)](RenderContext* ctx, const RenderGraphPassInputs& inputs) {
         return drawHistoryPass(*ctx, *target, *shader, *quad_, "temporal feedback", [&] {
             shader->setInt("currentHistory", 0);
@@ -216,6 +241,14 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
                 ctx->bindTexture2D(1, inputs.sampledTexture(clipped));
                 ctx->bindTexture2D(2, inputs.sampledTexture(velocity));
                 ctx->bindTexture2D(3, inputs.sampledTexture(priorState));
+                if (reactive) {
+                    shader->setInt("unfilteredHistory", 4);
+                    ctx->bindTexture2D(4, inputs.sampledTexture(reactive->unfiltered));
+                    shader->setVec2("reactiveMin", reactive->current.minUV);
+                    shader->setVec2("reactiveMax", reactive->current.maxUV);
+                    shader->setVec2("previousReactiveMin", reactive->previous.minUV);
+                    shader->setVec2("previousReactiveMax", reactive->previous.maxUV);
+                }
             }
         });
     });

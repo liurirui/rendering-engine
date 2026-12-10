@@ -5,9 +5,24 @@
 #include <array>
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
+#include <optional>
 
 NAMESPACE_START
 class ShaderLibrary;
+class RenderQueue;
+
+struct TemporalUvBounds {
+    glm::vec2 minUV{1.f};
+    glm::vec2 maxUV{0.f};
+};
+
+TemporalUvBounds transparentHistoryBounds(const RenderQueue& queue, const glm::mat4& stableViewProjection, glm::ivec2 extent);
+
+struct TemporalReactiveInputs {
+    RenderGraphResourceHandle unfiltered;
+    TemporalUvBounds current;
+    TemporalUvBounds previous;
+};
 
 // 每个视口独占一对目标。只有本次捕获和场景 HDR 均已成功发布，才交换读写位置。
 struct SceneHistoryTargets {
@@ -50,7 +65,7 @@ public:
         RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterPixels);
     TemporalResolveExports addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, SceneHistoryTargets& targets,
         RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
-        const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterPixels);
+        const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterPixels, std::optional<TemporalReactiveInputs> reactive);
 private:
     enum class Filter { DepthTest, ColorClip };
     RenderGraphResourceHandle addFilter(RenderGraph& graph, ShaderLibrary& shaders, Filter filter, RenderGraphResourceHandle history,
