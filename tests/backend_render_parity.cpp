@@ -343,6 +343,9 @@ void verifyPixelRadial(Renderer& renderer, Scene& scene, Camera& camera, RenderF
         const float expected = raw[corner].r + (raw[0].r - raw[corner].r) * cornerWeights[i];
         require(std::abs(corners[corner].r - expected) < .003f, "incorrect rectangular radial corner sample");
     }
+    filter.maxLengthPx = 0.0f;
+    require(capture() == raw, "zero radial length changed the HDR RGBA probes");
+    filter.maxLengthPx = 128.0f;
     filter.sourceWeight = 1.0f;
     require(capture() == raw, "full radial source weight changed the HDR probes");
 }
@@ -519,6 +522,21 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
     std::cout << "Radial red HDR (" << probes[dark].x << ',' << probes[dark].y << ") defaultWithBloom="
               << withRadial[dark] << " noBloomZero=" << zeroStrength[dark] << " centeredOnDark=" << centeredOnDark[dark]
               << " centeredOnLight=" << centeredOnLight[dark] << " interiorCenterRaised=" << centeredAbove.back() << '\n';
+
+    // The probe at (8,24) is exactly six texels from (14,24) in this 64x64 attachment.
+    // Moving the hard radius inward by one texel must switch directly to the full ten-tap response.
+    options.radialBlur.centerUV = pixelCenterUV(probes.back());
+    auto& filter = options.radialBlur.pixelFilter;
+    filter.enabled = true;
+    filter.innerRadiusPx = filter.outerRadiusPx = 6.0f;
+    const float atBoundary = capture()[dark];
+    filter.innerRadiusPx = filter.outerRadiusPx = 5.0f;
+    const float onePixelOutside = capture()[dark];
+    std::cout << "pixel radial hard radius: source=" << raw[dark] << " atBoundary=" << atBoundary
+              << " onePixelOutside=" << onePixelOutside << " unrestricted=" << centeredOnLight[dark] << '\n';
+    require(atBoundary == raw[dark], "pixel radial blurred the inclusive hard boundary");
+    require(std::abs(onePixelOutside - centeredOnLight[dark]) < .003f,
+        "pixel radial did not reach full response one texel outside the hard boundary");
 
     options.radialBlur = {{0.5f, 1.0f}, 0.3f};
     const auto normalized = capture();
