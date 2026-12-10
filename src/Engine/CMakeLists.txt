@@ -37,6 +37,7 @@ set(Scene_SOURCES
     "${CURRENT_DIR}/Scene/SceneNode.cpp"
     "${CURRENT_DIR}/Scene/SceneNode.h"
     "${CURRENT_DIR}/Scene/SceneRendering.cpp"
+    "${CURRENT_DIR}/Scene/SceneRendering.h"
     "${CURRENT_DIR}/Scene/Transform.h"
 )
 FilterFolder("${Scene_SOURCES}")

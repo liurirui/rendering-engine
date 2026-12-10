@@ -60,7 +60,7 @@ RHI
 Viewer
   -> 收集输入，提供 RenderFrameOptions
   -> Renderer::renderFrame(scene, camera, options)
-      -> 更新 Scene 世界矩阵，从可见节点生成 RenderFrameInput
+      -> extractRenderFrameInput(Scene&) 更新世界矩阵，从可见节点生成 RenderFrameInput
   -> Renderer::renderFrame(input, camera, options) 的共用渲染流程
       -> 构建 RenderQueue
       -> 解析输入的 HDR 路径，按需准备 IBL
@@ -99,7 +99,7 @@ MSAA 开启时，Scene Pass 写入多采样 HDR、Bloom mask 和深度。Light D
 
 OpenGL RHI 在顶层 Pass 开始时报告并清除遗留错误。多采样 Pass 临时禁用宿主的 sample mask、sample coverage、alpha-to-coverage、alpha-to-one 和 sample shading，结束后恢复其开关，保留宿主设定的覆盖值和最小逐采样着色比例。Vulkan RHI 每帧记录验证错误计数基线，只用相对该基线新增的错误判断当前输出。Context 的累计诊断仍用于日志和测试。
 
-具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。两种输入入口共用渲染队列、Pass 和帧输出。
+具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。两种输入入口共用渲染队列、Pass 和帧输出。 Scene 适配函数声明在 `Scene/SceneRendering.h`。它复制世界矩阵、局部 Bounds 和环境路径，共享网格与材质，借用 Scene 的灯光指针。调用方在使用提取结果期间须保持灯光存活。显式提交该结果使用直接提交入口的历史身份规则。
 
 当前 `RenderGraph` 在录制前校验纹理句柄、用途和 mip／层范围，并按 Pass 声明顺序执行。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。临时目标从 `RenderTargetPool` 借用并保留到下一帧、resize 或析构。乱序调度、跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从帧输入构建的 `RenderItem`。
 

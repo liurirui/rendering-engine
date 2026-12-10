@@ -1,14 +1,11 @@
+#include "SceneRendering.h"
 #include "Scene.h"
 #include <Renderer/Renderer.h>
 #include <utility>
 
 NAMESPACE_START
 
-const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFrameOptions& options) {
-    return renderFrame(scene, camera, options).color;
-}
-
-RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options) {
+RenderFrameInput extractRenderFrameInput(Scene& scene) {
     scene.updateWorldTransforms();
     RenderFrameInput input;
     input.historyKey = scene.getInstanceId();
@@ -34,7 +31,15 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
             input.instances.push_back(std::move(instance));
         }
     }
-    return renderFrame(input, camera, options, true);
+    return input;
+}
+
+const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFrameOptions& options) {
+    return renderFrame(scene, camera, options).color;
+}
+
+RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options) {
+    return renderFrame(extractRenderFrameInput(scene), camera, options, true);
 }
 
 NAMESPACE_END

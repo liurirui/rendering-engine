@@ -4,6 +4,7 @@
 #include <Engine/Base/Camera.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>
+#include <Engine/Scene/SceneRendering.h>
 #include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/RenderTarget.h>
 #include <Engine/Renderer/Renderer.h>
@@ -84,6 +85,27 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
                 "culled fixture affected the frame or picking");
         }
     }
+    // Extraction observes pending parent edits before a render. Value fields survive subsequent scene edits.
+    transform.localPosition.x = 0.0f;
+    const auto extracted = extractRenderFrameInput(scene);
+    require(extracted.historyKey == scene.getInstanceId() && extracted.directionalLight == scene.GetMainDirectionalLight() &&
+        extracted.pointLights.size() == 1 && extracted.pointLights.front() == scene.GetAllLights().back().get(),
+        "scene extraction lost world identity or lights");
+    require(!extracted.instances.empty() && extracted.instances.front().meshResource == scene.getMeshNodes().front()->getMeshes().front()->resource,
+        "scene extraction lost shared geometry");
+    const auto originalWorld = extracted.instances.front().worldMatrix;
+    transform.localPosition.x = 30.f;
+    const auto moved = extractRenderFrameInput(scene);
+    require(moved.instances.size() == extracted.instances.size() &&
+        std::abs(moved.instances.front().worldMatrix[3].x - originalWorld[3].x - 30.f) < 1e-5f &&
+        extracted.instances.front().worldMatrix == originalWorld, "scene extraction did not copy current world transforms");
+    scene.getRootChildren().front()->setVisible(false);
+    require(extractRenderFrameInput(scene).instances.empty(), "hidden parent submitted mesh instances");
+    beginFrame();
+    const auto direct = renderer.renderFrame(extracted, camera, options);
+    endFrame();
+    require(direct.color && glm::length(readPixel(*direct.color, extent / 2, extent / 2) - samples.front().color) < .001f,
+        "submitting the extracted input differed from rendering the visible scene");
     return samples;
 }
 
