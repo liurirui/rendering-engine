@@ -760,12 +760,14 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
     *camera = std::move(copied);
     require(camera->getView(1.f).cameraId == id && copied.getView(1.f).cameraId == copyId &&
         camera->position() == glm::vec3(3, 2, 1), "camera assignment lost the destination identity or pose");
+    std::optional<CameraView> previousView;
     const auto captureRed = [&](float red, bool expectPreviousView) {
         options.clearColor.r = red;
         beginFrame();
         const auto frame = renderer.renderFrame(input, *camera, options);
         endFrame();
         require(frame.color && frame.previousStableView.has_value() == expectPreviousView, "incorrect camera history frame");
+        previousView = frame.previousStableView;
         return readPixel(*frame.color, 0, 0).r;
     };
     require(std::abs(captureRed(0.f, false)) < .001f, "unexpected initial camera history");
@@ -780,16 +782,29 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
     beginFrame();
     options.viewId = {1, 1};
     options.clearColor.r = 0.f;
-    require(renderer.renderFrame(input, *camera, options).color, "first viewport has no HDR output");
+    const auto firstViewport = renderer.renderFrame(input, *camera, options);
+    require(firstViewport.color, "first viewport has no HDR output");
     options.viewId = {2, 1};
+    camera->setPosition({4, 2, 1});
     options.clearColor.r = 4.f;
     const auto second = renderer.renderFrame(input, *camera, options);
     endFrame();
     require(second.color && !second.previousStableView, "second viewport inherited a previous view");
     const float switched = readPixel(*second.color, 0, 0).r;
     const float continued = captureRed(2.f, true);
+    options.viewId = {1, 1};
+    const float returned = captureRed(6.f, true);
+    require(std::abs(returned - 6.f) < .001f && previousView->viewProjection() == firstViewport.view.viewProjection() &&
+        previousView->viewProjection() != second.view.viewProjection(), "returning viewport mixed camera or afterimage histories");
+    options.viewId = {2, 1};
     options.viewId.generation++;
     const float recycled = captureRed(0.f, false);
+    renderer.releaseViewHistory({2, 1});
+    captureRed(0.f, true);
+    renderer.releaseViewHistory(options.viewId);
+    captureRed(0.f, false);
+    options.viewId = {1, 1};
+    captureRed(0.f, true);
     std::cout << "Viewport motion HDR red: switched=" << switched << " continued=" << continued
               << " recycled=" << recycled << '\n';
     require(std::abs(switched - 4.f) < .001f && std::abs(continued - 3.8f) < .001f &&
@@ -1158,6 +1173,15 @@ void verifySceneVelocityHistory(RenderContext& context, AssetManager& assets, Re
     node->getTransform().setLocalPosition({worldUnitsPerPixel, -worldUnitsPerPixel, 0});
     check({1, -1}, true);
     check({0, 0}, true);
+    // 两个视口以不同姿态起步，回看同一个新姿态应各自只沿一条轴移动一像素。
+    options.viewId = {1, 1};
+    node->getTransform().setLocalPosition({0, 0, 0});
+    check({0, 0}, false);
+    node->getTransform().setLocalPosition({worldUnitsPerPixel, 0, 0});
+    options.viewId = {};
+    check({0, 1}, true);
+    options.viewId = {1, 1};
+    check({1, 0}, true);
     options.exportSceneVelocity = false;
     require(!draw().sceneVelocity, "disabled Scene velocity returned an attachment");
     options.exportSceneVelocity = true;

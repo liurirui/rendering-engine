@@ -38,23 +38,22 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     // 每 500 毫秒检查一次外部着色器文件。重编译成功后原子替换程序，失败则保留上一版。
     assetManager_.getShaderLibrary().updateHotReload();
     frameGraph_.clear();
-    if (!meshRenderer_->hasValidTarget()) {
-        previousFrame_.reset();
-        postProcessRenderer_->invalidateMotionHistory();
-        return {};
-    }
+    const auto previous = viewHistories_.extract(options.viewId.slot);
+    const bool continuesMotionView = lastMotionView_ && *lastMotionView_ == options.viewId;
+    lastMotionView_.reset();
+    if (!meshRenderer_->hasValidTarget()) return {};
 
     const auto extent = meshRenderer_->targetExtent();
     RenderedFrame frame;
     frame.view = camera.getView(static_cast<float>(extent.x) / extent.y);
-    if (previousFrame_ && previousFrame_->worldKey == input.historyKey && previousFrame_->sceneInput == sceneInput &&
-        previousFrame_->view.cameraId == frame.view.cameraId && previousFrame_->viewId == options.viewId && !options.resetMotionHistory) {
-        frame.previousStableView = previousFrame_->view;
-    } else {
-        postProcessRenderer_->invalidateMotionHistory();
+    if (!previous.empty()) {
+        const auto& history = previous.mapped();
+        if (history.viewId == options.viewId && history.worldKey == input.historyKey && history.sceneInput == sceneInput &&
+            history.view.cameraId == frame.view.cameraId && !options.resetMotionHistory) {
+            frame.previousStableView = history.view;
+        }
     }
-    // 消费后只在本次成功发布 HDR 时续写，任何提前返回都会中断连续性。
-    previousFrame_.reset();
+    if (!continuesMotionView || !frame.previousStableView) postProcessRenderer_->invalidateMotionHistory();
 
     const auto subpixel = [](float offset) {
         return std::isfinite(offset) ? std::clamp(offset, -.5f, .5f) : 0.f;
@@ -105,7 +104,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();
     if (input.historyKey && frame.color) {
-        previousFrame_ = ViewHistory{frame.view, input.historyKey, options.viewId, sceneInput};
+        viewHistories_.emplace(options.viewId.slot, ViewHistory{frame.view, input.historyKey, options.viewId, sceneInput});
+        lastMotionView_ = options.viewId;
     }
     return frame;
 }
@@ -127,7 +127,8 @@ void Renderer::resize(int width, int height) {
         Logger::Error("Renderer resize failed. Keeping the previous scene target.");
         return;
     }
-    previousFrame_.reset();
+    viewHistories_.clear();
+    lastMotionView_.reset();
     if (sizeChanged) {
         postProcessRenderer_->releaseMotionTargets();
         renderTargetPool_.clear();
@@ -140,6 +141,12 @@ void Renderer::resize(int width, int height) {
 
 const RenderStats& Renderer::getRenderStats() const {
     return meshRenderer_->getRenderStats();
+}
+
+void Renderer::releaseViewHistory(RenderViewId viewId) {
+    const auto history = viewHistories_.find(viewId.slot);
+    if (history != viewHistories_.end() && history->second.viewId == viewId) viewHistories_.erase(history);
+    if (lastMotionView_ && *lastMotionView_ == viewId) lastMotionView_.reset();
 }
 
 NAMESPACE_END

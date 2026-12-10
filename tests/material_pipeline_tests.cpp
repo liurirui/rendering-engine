@@ -600,12 +600,20 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
         preserved.color->width() == width + 13 && preserved.color->height() == height + 7,
         "failed resize did not preserve the active scene and resolve attachments");
     context.failTexture.clear();
+    options.viewId = {1, 1};
+    const auto otherViewport = renderer.renderFrame(input, camera, options);
+    require(otherViewport.color && !otherViewport.previousStableView, "resolve fixture did not seed a separate viewport");
+    options.viewId = {};
     context.failResolve = true;
     const auto previousResolveAttempts = context.resolveAttempts;
     options.exportSceneDepth = true;
     const auto unwritten = renderer.renderFrame(input, camera, options);
     require(!unwritten.color && !unwritten.displayColor && !unwritten.sceneDepth && !unwritten.previousStableView,
         "resolve failure published a stale frame");
+    options.viewId = {1, 1};
+    const auto unaffected = renderer.renderFrame(input, camera, options);
+    require(unaffected.color && unaffected.previousStableView, "resolve failure invalidated another viewport");
+    options.viewId = {};
     bool expectPreviousView = false;
     for (float clear : {.2f, .4f}) {
         options.clearColor = glm::vec4(clear, 0.0f, 0.0f, 1.0f);

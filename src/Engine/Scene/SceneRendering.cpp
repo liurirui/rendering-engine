@@ -65,8 +65,10 @@ const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFram
 
 RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options) {
     auto input = extractRenderFrameInput(scene);
-    if (options.exportSceneVelocity && previousFrame_ && previousFrame_->worldKey == input.historyKey && previousFrame_->scenePoses) {
-        const auto& poses = *previousFrame_->scenePoses;
+    const auto previous = viewHistories_.find(options.viewId.slot);
+    if (options.exportSceneVelocity && previous != viewHistories_.end() && previous->second.viewId == options.viewId &&
+        previous->second.worldKey == input.historyKey && previous->second.scenePoses) {
+        const auto& poses = *previous->second.scenePoses;
         for (auto& instance : input.instances) {
             const auto pose = poses.find(*instance.key);
             if (pose != poses.end() && pose->second.motionGeneration == instance.motionGeneration &&
@@ -77,9 +79,9 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
     }
 
     auto frame = renderFrame(input, camera, options, true);
-    if (frame.sceneVelocity && previousFrame_) {
+    if (frame.sceneVelocity) {
         // 仅记录成功发布速度的 Scene 提交；弱引用区分同槽更换几何，也允许旧资源释放。
-        auto& poses = previousFrame_->scenePoses.emplace();
+        auto& poses = viewHistories_.at(options.viewId.slot).scenePoses.emplace();
         for (const auto& instance : input.instances) {
             poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration});
         }

@@ -60,6 +60,8 @@ public:
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options = {});
     // 即使尺寸未变，也要重试此前不可用的目标。相同尺寸的有效目标可直接复用。
     void resize(int width, int height);
+    // 视口关闭时释放它的相机和实例历史；过期世代的通知不会清除新视口。
+    void releaseViewHistory(RenderViewId viewId);
 
     const RenderStats& getRenderStats() const;
     const RenderGraph::Stats& getLastRenderGraphStats() const { return lastRenderGraphStats_; }
@@ -89,7 +91,9 @@ private:
         bool sceneInput;
         std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
     };
-    std::optional<ViewHistory> previousFrame_;
+    std::map<std::uint64_t, ViewHistory> viewHistories_;
+    // 残影效果只有一对颜色目标，跨视口切换后须从当前颜色重新累积。
+    std::optional<RenderViewId> lastMotionView_;
 };
 
 NAMESPACE_END
