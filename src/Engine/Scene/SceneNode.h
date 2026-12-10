@@ -29,7 +29,7 @@ public:
     const std::vector<std::unique_ptr<Mesh>>& getMeshes() const { return meshes_; }
     const std::vector<std::unique_ptr<SceneNode>>& getChildren() const { return children_; }
     SceneNode* getParent() const { return parent_; }
-    // Mesh slots are append-only; extracted instance keys use the slot within this node.
+    // 网格槽位只在末尾追加，提取出的实例键依赖槽位在节点内的位置。
     void addMesh(std::unique_ptr<Mesh> mesh);
 
     bool isVisibleSelf() const { return visible_; }

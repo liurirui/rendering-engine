@@ -12,7 +12,7 @@ struct ModelAsset;
 
 struct ModelTextureRequests {
     std::function<std::shared_ptr<Texture2D>(const std::string& path, bool useSrgb)> file;
-    // The importer owns the encoded bytes for the duration of the synchronous request.
+    // 同步请求期间，编码后的字节数据由导入器持有。
     std::function<std::shared_ptr<Texture2D>(const std::string& key, const unsigned char* data,
         int size, bool useSrgb)> embedded;
 };

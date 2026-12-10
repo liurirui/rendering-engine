@@ -205,7 +205,7 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     options.bloom.enabled = true;
     const auto composite = readColor(context, renderer.renderFrame(input, camera, options).color);
     require(composite != sceneHdr, "emissive edge did not produce a Bloom contribution");
-    // This fresh pool has one allocation per mip. Reject a required read at each stage of the pyramid.
+    // 依次拒绝读取场景自发光遮罩、最小降采样结果和最终升采样结果，验证三处故障都能回退到场景 HDR。
     for (const char* inputName : {"scene/hdr:color1", "post/bloom-down-4:color0", "post/bloom-up-0:color0"}) {
         const auto before = context.rejectedSampleTransitions;
         context.failSampleTransition = inputName;
@@ -369,7 +369,7 @@ static void verifySceneErrorBoundary(FaultInjectingContext& context) {
     require(glGetError() == GL_NO_ERROR, "unexpected GL error before the scene boundary test");
 
     options.clearColor = glm::vec4(.1f, .2f, .3f, 1.0f);
-    glEnable(GL_TEXTURE_2D); // A core-profile host error before a draw with a cached framebuffer.
+    glEnable(GL_TEXTURE_2D); // 模拟宿主使用已缓存的帧缓冲绘制前，在核心模式下产生的 OpenGL 错误。
     const auto frame = renderer.renderFrame(input, camera, options);
     require(frame.color && glm::length(readColor(context, frame.color).front() - options.clearColor) < .001f,
         "a pending host GL error rejected a current scene frame");
@@ -471,7 +471,7 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
 
     options.sceneSamples = 1;
     require(renderer.renderFrame(input, camera, options).sceneSamples == 1, "single sample switch failed");
-    // Inject a creation failure at a tier that this device actually allocated earlier.
+    // 在设备此前确实成功分配过的采样档位注入创建失败。
     options.sceneSamples = baseline.sceneSamples;
     context.failTexture = "scene/msaa:color1";
     const auto previousFailures = context.failedTextureCount;
@@ -588,7 +588,7 @@ static void verifyFxaa(FaultInjectingContext& context) {
     const auto passCount = renderer.getLastRenderGraphStats().passCount;
     const auto width = referenceFrame.displayColor->width();
     const auto height = referenceFrame.displayColor->height();
-    // Tone mapping leases one RGBA16F image. Scene HDR and depth live outside the pool.
+    // 色调映射从池中借用一张 RGBA16F 图像，场景 HDR 与深度附件在池外单独持有。
     const size_t displayTargetBytes = static_cast<size_t>(width) * height * 8;
     const auto& pool = renderer.getRenderTargetPoolStats();
     require(pool.estimatedInUseBytes == displayTargetBytes && pool.peakEstimatedInUseBytes == displayTargetBytes &&
@@ -624,7 +624,7 @@ static void verifyFxaa(FaultInjectingContext& context) {
     require(smoothedTriangle > 5 && smoothedRod > 5, "FXAA did not affect both the diagonal edge and thin rod");
 
     options.effect = PostProcessEffect::Bloom;
-    // The HDR-only Bloom chain cannot reuse the two cached RGBA16F display targets.
+    // 仅处理 HDR 的泛光链无法复用缓存的两个 RGBA16F 显示目标。
     options.display.enabled = false;
     require(renderer.renderFrame(input, camera, options).color, "HDR-only Bloom frame missing");
     require(pool.estimatedInUseBytes > 2 * displayTargetBytes &&
@@ -690,7 +690,7 @@ static void checkRhiTextureUpload(FaultInjectingContext& context) {
     desc.debugName = "RHI upload regression";
     desc.width = 2;
     desc.height = 2;
-    // Two 8-byte rows with three padding bytes between them.
+    // 两行像素数据各占 8 字节，行间有 3 个填充字节。
     const unsigned char source[] = {
         1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0,
         9, 10, 11, 12, 13, 14, 15, 16
@@ -767,7 +767,7 @@ static void checkOpenGLFailureBoundaries(OpenGLRenderContext& context) {
     desc.debugName = "pre-existing error isolation regression";
     desc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
     require(glGetError() == GL_NO_ERROR, "unexpected error before the GL failure test");
-    // GL_TEXTURE_2D is not an enable capability in a core-profile context.
+    // 在核心模式上下文中，GL_TEXTURE_2D 不能用作 glEnable 的参数。
     glEnable(GL_TEXTURE_2D);
     auto color = context.createTexture2D(desc);
     require(color && glGetError() == GL_NO_ERROR, "an earlier GL error rejected a valid upload");
@@ -800,7 +800,7 @@ static void checkOpenGLFailureBoundaries(OpenGLRenderContext& context) {
     incompatible.depthStencilAttachment.useStencil = false;
     require(context.beginRendering(incompatible), "corrected framebuffer did not retry preparation");
     context.endRendering();
-    context.endRendering(); // Close the enclosing baseline pass.
+    context.endRendering(); // 结束外层的基准渲染阶段。
     require(glGetError() == GL_NO_ERROR, "unexpected error after framebuffer retry");
 }
 
@@ -854,7 +854,7 @@ static void run() {
     Logger::Initialize("logs/material-regression", false);
     FaultInjectingContext context;
     context.windowsWidth = context.windowsHeight = 64;
-    // Exercise deliberately invalid GL input before counting unexpected debug errors.
+    // 先测试刻意构造的无效 GL 输入，再开始统计意料之外的调试错误。
     checkOpenGLFailureBoundaries(context);
     verifySceneErrorBoundary(context);
     if (glDebugMessageCallback) {
@@ -975,7 +975,7 @@ static void run() {
     require(!glIsEnabled(GL_CULL_FACE) && frontFace == GL_CCW,
         "double-sided pipeline inherited the previous front-face winding");
 
-    // Evaluate the actual production GGX function into a float target, without screenshot comparisons.
+    // 把实际渲染路径使用的 GGX 函数结果写入浮点目标，直接比较数值。
     std::string fragment = read("resources/shaders/default_lit.frag");
     auto main = fragment.find("void main()"); require(main != std::string::npos, "main missing");
     fragment.replace(main, 11, "void unusedMain()");
@@ -1110,7 +1110,7 @@ void main() {
             root.setLocalPosition(glm::vec3(.65f, .2f, 0.0f));
             root.setLocalScale(glm::vec3(.2f));
             auto* expectedPick = resizeScene.getMeshNodes().front();
-            const glm::vec2 displaySize(80, 48); // A 160x96 framebuffer at 2x DPI.
+            const glm::vec2 displaySize(80, 48); // 两倍像素密度下，帧缓冲尺寸为 160×96。
             const auto verifyPick = [&](const RenderedFrame& frame) {
                 const glm::vec4 clip = frame.view.viewProjection() * glm::vec4(root.localPosition(), 1.0f);
                 const glm::vec2 ndc = glm::vec2(clip) / clip.w;

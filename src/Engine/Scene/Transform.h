@@ -22,8 +22,8 @@ public:
     void setLocalRotation(const glm::vec3& degrees) { local_.rotation = degrees; dirty_ = true; }
     void setLocalScale(const glm::vec3& value) { local_.scale = value; dirty_ = true; }
 
-    // Authored local transform imported from the model hierarchy. Runtime TRS
-    // is composed on top so the model instance can still be moved or scaled.
+    // 模型层级中定义的局部变换。在此基础上叠加运行时的平移、旋转和缩放，
+    // 使模型实例在导入后仍可移动或缩放。
     void SetSourceLocalMatrix(const glm::mat4& matrix) { local_.source = matrix; dirty_ = true; }
     const glm::mat4& GetSourceLocalMatrix() const { return local_.source; }
 
@@ -32,9 +32,9 @@ public:
         glm::mat4 modelMatrix = glm::mat4(1.0f);
         modelMatrix = glm::translate(modelMatrix, local_.position);
         modelMatrix = glm::scale(modelMatrix, local_.scale);
-        modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.z), glm::vec3(0, 0, 1)); // Roll
-        modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.y), glm::vec3(0, 1, 0)); // Yaw
-        modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.x), glm::vec3(1, 0, 0)); // Pitch
+        modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.z), glm::vec3(0, 0, 1)); // 滚转
+        modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.y), glm::vec3(0, 1, 0)); // 偏航
+        modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.x), glm::vec3(1, 0, 0)); // 俯仰
         return modelMatrix * local_.source;
     }
 

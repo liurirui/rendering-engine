@@ -17,7 +17,7 @@ struct RenderItem {
     std::shared_ptr<const MeshResource> meshResource;
     std::shared_ptr<const MaterialAsset> materialAsset;
     std::shared_ptr<const MaterialInstance> materialInstance;
-    // Points to the material held by one of the shared references above, or to the static default.
+    // 指向上述共享引用之一持有的材质，或静态默认材质。
     const Material* material = nullptr;
     bool supportsNormalMapping = false;
     glm::mat4 worldMatrix = glm::mat4(1.0f);

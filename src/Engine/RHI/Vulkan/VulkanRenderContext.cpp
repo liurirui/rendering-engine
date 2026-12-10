@@ -25,7 +25,7 @@ bool supportsColorReadback(TextureFormat format) {
         format == TextureFormat::RGBA8_UNorm || format == TextureFormat::RGBA8_SRGB;
 }
 
-// The RHI supports sample counts whose numeric values match Vulkan's flag bits.
+// RHI 支持的采样数，其数值与 Vulkan 对应标志位的值相同。
 VkSampleCountFlagBits vulkanSamples(std::uint32_t samples) {
     return static_cast<VkSampleCountFlagBits>(samples);
 }
@@ -122,7 +122,7 @@ VkSamplerAddressMode addressMode(SamplerAddressMode mode) {
 
 VkFilter filter(TexelFilter tap) { return tap == TexelFilter::Linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST; }
 
-} // namespace
+} // 匿名命名空间结束
 
 VkFormat vulkanFormat(TextureFormat format) {
     switch (format) {
@@ -257,7 +257,7 @@ std::optional<RenderDeviceInfo> VulkanRenderContext::deviceInfo() const {
     device.pNext = &driver;
     vkGetPhysicalDeviceProperties2(state.physical, &device);
     const auto& properties = device.properties;
-    // driverVersion has vendor-specific encoding. Preserve the raw value alongside the driver's text.
+    // driverVersion 由厂商自行编码，保留原始值和驱动提供的文本以便诊断。
     std::string description = driver.driverName;
     if (driver.driverInfo[0]) description += std::string(" ") + driver.driverInfo;
     description += " (driverVersion=" + std::to_string(properties.driverVersion) + ")";
@@ -718,7 +718,7 @@ bool VulkanRenderContext::beginRendering(FrameBufferInfo& framebuffer) {
     const auto height = static_cast<float>(area.height);
     s.presenting = std::any_of(framebuffer.colorAttachments.begin(), framebuffer.colorAttachments.end(),
         [](const ColorAttachment& color) { return !static_cast<const State::Texture&>(*color.texture).ownsImage; });
-    // Intermediate textures preserve the engine's lower-left UV convention. The window surface uses top-left rows.
+    // 中间纹理沿用引擎左下角为原点的 UV 约定，窗口表面按从上到下的顺序排列各行。
     const VkViewport viewport{static_cast<float>(area.x), area.y + (s.presenting ? height : 0.f),
         width, s.presenting ? -height : height, 0, 1};
     vkCmdSetViewport(s.frame, 0, 1, &viewport);

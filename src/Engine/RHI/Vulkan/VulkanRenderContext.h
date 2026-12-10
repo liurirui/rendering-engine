@@ -20,12 +20,12 @@ public:
     Texture2D& backbuffer();
     void present();
     void waitIdle();
-    // Cumulative for this context, including validation errors from past frames.
+    // 按上下文累计，包含此前各帧的验证错误。
     unsigned int validationErrors() const;
-    // Synchronous diagnostics for a rendered RGBA8, RGBA16F or RGBA32F image.
-    // Values are returned in the stored encoding, outside frame recording.
+    // 同步读取已渲染的 RGBA8、RGBA16F 或 RGBA32F 图像以供诊断。
+    // 在帧录制之外读取，返回值保留图像存储时的编码。
     glm::vec4 readColorPixel(const Texture2D& texture, std::uint32_t x, std::uint32_t y);
-    // Optional synchronous diagnostics. Record one interval per frame and read it after submission.
+    // 可选的同步诊断。每帧记录一个计时间隔，在提交后读取。
     bool beginGpuTiming();
     void endGpuTiming();
     bool readGpuMilliseconds(double& milliseconds) const;

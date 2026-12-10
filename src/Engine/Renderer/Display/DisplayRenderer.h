@@ -28,4 +28,4 @@ private:
     std::unique_ptr<Geometry> quad_;
 };
 
-} // namespace realtimerenderingengine
+} // 命名空间 realtimerenderingengine 结束

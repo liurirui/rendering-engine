@@ -36,7 +36,7 @@ private:
 
     RenderContext& renderContext_;
     ShaderLibrary& shaders_;
-    //shader
+    // 着色器
     std::shared_ptr<Shader> DownSampleShader;
     std::shared_ptr<Shader> sceneHighlightsShader_;
     std::shared_ptr<Shader> UpSampleShader;

@@ -16,7 +16,7 @@ class MeshResource;
 struct MaterialAsset;
 struct MaterialInstance;
 
-// Scoped to the input's world. A host may use its own stable object and submesh identifiers.
+// 标识在输入所属的世界内有效。宿主可以提供自己的稳定对象标识和子网格标识。
 struct InstanceKey {
     std::uint64_t node = 0;
     std::uint64_t submesh = 0;
@@ -43,16 +43,16 @@ struct RenderInstance {
 };
 
 struct RenderFrameInput {
-    // Submit visible instances. GPU resources must belong to the renderer's context.
+    // 提交可见实例时，GPU 资源必须属于当前渲染器的上下文。
     std::vector<RenderInstance> instances;
-    // Direct hosts keep these lights alive during renderFrame(); scene extraction retains their owner below.
+    // 直接调用的宿主须让光源存活到 renderFrame() 返回。通过场景提取时，由下方的所有者引用保证生命周期。
     const DirectionLight* directionalLight = nullptr;
     std::vector<const PointLight*> pointLights;
     std::string environmentHdrPath;
-    // Use a stable nonzero key across consecutive frames of the same world.
-    // Zero starts fresh temporal history on every call.
+    // 同一世界的连续帧应使用稳定的非零键。
+    // 传零会在每次调用时重新建立时域历史。
     std::uint64_t historyKey = 0;
-    // Keeps extracted light objects alive without freezing their properties.
+    // 延长已提取光源对象的生命周期，其属性仍可修改。
     std::shared_ptr<const LightCollection> lightLifetime;
 };
 

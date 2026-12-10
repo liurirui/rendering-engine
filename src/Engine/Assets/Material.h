@@ -18,7 +18,7 @@ enum class MaterialAlphaMode { Auto, Opaque, Mask, Blend };
 
 class Material {
 public:
-    // Material 是纯材质数据，不持有具体 Shader program，也不直接调用 OpenGL。
+    // Material 只保存材质数据。着色器程序和 OpenGL 调用由渲染层管理。
     std::string name;
 
     std::shared_ptr<Texture2D> diffuseMap;

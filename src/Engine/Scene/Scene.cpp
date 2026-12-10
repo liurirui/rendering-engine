@@ -43,7 +43,7 @@ bool intersectRayBounds(const glm::vec3& origin, const glm::vec3& direction,
     return farDistance >= 0.0f;
 }
 
-} // namespace
+} // 匿名命名空间结束
 
 namespace {
 std::uint64_t nextSceneInstanceId() {
@@ -106,7 +106,7 @@ bool Scene::attach(std::unique_ptr<SceneNode>&& node, SceneNode* parent) {
 		visitSubtree(subtree, [this](SceneNode& entry) { nodesById_.emplace(entry.getId(), &entry); });
 		parent->linkChild(std::move(node));
 	} catch (...) {
-		// Allocation can fail in the index or the parent's child vector. Ownership is still with the caller.
+		// 向索引或父节点的子节点数组分配空间时都可能失败，此时所有权仍在调用方。
 		unindexSubtree(subtree);
 		throw;
 	}
@@ -123,7 +123,7 @@ bool Scene::reparent(SceneNode* node, SceneNode* parent) {
 	}
 	auto* previousParent = node->getParent();
 	if (previousParent != parent) {
-		// Allocate before unlinking so the original tree survives an allocation failure.
+		// 先分配空间再解除原父子关系，分配失败时原场景树仍然完整。
 		auto& destination = parent->children_.emplace_back();
 		destination = previousParent->unlinkChild(node);
 		node->parent_ = parent;
@@ -153,7 +153,7 @@ std::unique_ptr<SceneNode> Scene::instantiateModel(const ModelAsset& asset) {
 }
 
 std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset) {
-    // 实例化只创建场景树和实例状态；MeshAsset 的 GPU resource 通过 shared_ptr 复用。
+    // 实例化只创建场景树和实例状态。不同实例通过 shared_ptr 共享 MeshAsset 的 GPU 资源。
     auto go = std::make_unique<SceneNode>(node.name);
     go->getTransform().SetSourceLocalMatrix(node.localTransform);
 
@@ -164,7 +164,7 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
         const std::shared_ptr<MeshAsset>& meshAsset = asset.meshes[meshIndex];
         auto mesh = std::make_unique<Mesh>();
         mesh->name = meshAsset->name;
-        // 实例只保存轻量 Bounds、材质与共享 GPU resource；正常路径不再复制整份 CPU 几何。
+        // 实例只保存包围体、材质和共享 GPU 资源，无需复制整份 CPU 几何数据。
         mesh->localBounds = meshAsset->localBounds;
         mesh->hasNormals = meshAsset->hasNormals;
         mesh->hasTexCoords = meshAsset->hasTexCoords;

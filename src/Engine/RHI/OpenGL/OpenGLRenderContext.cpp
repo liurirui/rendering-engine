@@ -83,7 +83,7 @@ std::optional<ComputeWorkGroupLimits> queryComputeWorkGroupLimits(GLint major, G
     limits.maxInvocationsPerGroup = static_cast<std::uint32_t>(invocations);
     return limits;
 }
-} // namespace
+} // 匿名命名空间结束
 
 std::optional<RenderDeviceInfo> OpenGLRenderContext::deviceInfo() const {
     if (!GLAD_GL_VERSION_3_0) return std::nullopt;
@@ -97,7 +97,7 @@ std::optional<RenderDeviceInfo> OpenGLRenderContext::deviceInfo() const {
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &textureDimension);
     glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &colorAttachments);
     glGetIntegerv(GL_MAX_DRAW_BUFFERS, &drawBuffers);
-    // GL_VERSION retains the implementation's driver suffix when one is provided.
+    // 若驱动在版本号后附加说明，GL_VERSION 会保留该后缀。
     return RenderDeviceInfo{reinterpret_cast<const char*>(renderer), static_cast<std::uint32_t>(major),
         static_cast<std::uint32_t>(minor), reinterpret_cast<const char*>(version),
         static_cast<std::uint32_t>(textureDimension), static_cast<std::uint32_t>((std::min)(colorAttachments, drawBuffers)),
@@ -387,7 +387,7 @@ void OpenGLRenderContext::bindPipeline(GraphicsPipeline& pipeline) {
     setEnabled(GL_POLYGON_OFFSET_FILL, slope != 0.0f || constant != 0.0f);
     glPolygonOffset(slope, constant);
 
-    // gl_FrontFacing still depends on the winding when face culling is disabled.
+    // 即使关闭面剔除，gl_FrontFacing 仍由顶点绕序决定。
     glFrontFace(pipeline.rasterizationState.frontFaceDir == FrontFaceDir::CCW ? GL_CCW : GL_CW);
     if (pipeline.rasterizationState.cullMode != CullMode::None) {
         glEnable(GL_CULL_FACE);
@@ -456,7 +456,7 @@ GLuint uploadBuffer(GLenum target, GLenum binding, const void* data, GLsizeiptr 
 GLenum glTopology(PrimitiveTopology topology) {
     return topology == PrimitiveTopology::Lines ? GL_LINES : GL_TRIANGLES;
 }
-} // namespace
+} // 匿名命名空间结束
 
 std::unique_ptr<Geometry> OpenGLRenderContext::createGeometry(const GeometryDesc& desc,
     const void* vertices, const void* indices) {
@@ -554,5 +554,5 @@ void OpenGLRenderContext::setDepthStencilState(const DepthStencilState& depthSte
 //    glClearColor(r, g, b, a);
 //}
 
-// Uniform Buffer Object (UBO) methods implementation
+// 统一缓冲区对象（UBO）的操作
 NAMESPACE_END

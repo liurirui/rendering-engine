@@ -4,7 +4,7 @@
 
 namespace realtimerenderingengine {
 
-// Add candidates from the base scene color to the highest-priority post effect.
+// 候选项按后处理优先级由低到高排列，基础场景颜色排在首位。
 using FrameColorCandidates = std::vector<RenderGraphResourceHandle>;
 
 inline const Texture2D* resolveFrameColor(const RenderGraph& graph, const FrameColorCandidates& candidates) {
@@ -21,4 +21,4 @@ inline const Texture2D* resolveSampledFrameColor(const RenderGraphPassInputs& in
     return nullptr;
 }
 
-} // namespace realtimerenderingengine
+} // 命名空间 realtimerenderingengine 结束

@@ -88,7 +88,7 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
                 "culled fixture affected the frame or picking");
         }
     }
-    // Extraction observes pending parent edits before a render. Value fields survive subsequent scene edits.
+    // 渲染前提取应能看到父节点尚未传播的修改。后续编辑场景时，已提取的值仍保留原值。
     transform.setLocalPosition(glm::vec3(0.0f, 0.f, 0.f));
     auto extracted = extractRenderFrameInput(scene);
     require(extracted.historyKey == scene.getInstanceId() && extracted.directionalLight == scene.GetMainDirectionalLight() &&
@@ -205,7 +205,7 @@ struct SceneAttachmentSupport {
 };
 
 SceneAttachmentSupport querySceneAttachmentSupport(const RenderContext& context, std::uint32_t samples) {
-    // The single-sample HDR color doubles as the sampled resolve destination.
+    // 单采样 HDR 颜色附件同时用作解析后供采样的目标。
     const auto colorUsage = samples == 1
         ? TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::ResolveDestination
         : TextureUsage::ColorAttachment | TextureUsage::ResolveSource;
@@ -326,7 +326,7 @@ void verifyMsaa(const char* backend, RenderContext& context, const FrameCallback
 
 void verifyPixelRadial(Renderer& renderer, Scene& scene, Camera& camera, RenderFrameOptions options,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
-    // Same 97x61 Viewer quad: center, points five pixels right and above it, then the four corners.
+    // 在同一张 97×61 查看器画面上，依次测量四边形中心、向右和向上各五像素处，以及视口四角。
     const std::array<glm::ivec2, 7> probes{{{61,42}, {66,42}, {61,47}, {0,0}, {96,0}, {0,60}, {96,60}}};
     options.bloom.enabled = false;
     options.clearColor.a = .375f;
@@ -350,8 +350,8 @@ void verifyPixelRadial(Renderer& renderer, Scene& scene, Camera& camera, RenderF
     radial.strength = 1.0f;
     filter.maxLengthPx = 4.0f;
     filter.outerRadiusPx = 10.0f;
-    // At radius 5, smoothstep(0,10,5)=0.5 and the capped 4px ray travels 2px.
-    // Bilinear coverage of the eight-red quad on either axis is clamp(offsetPx - 1, 0, 1).
+    // 半径为 5 时，smoothstep(0,10,5) 为 0.5，长度上限为 4 像素的射线实际移动 2 像素。
+    // 沿任一坐标轴双线性采样时，红色通道为 8 的四边形所占权重为 clamp(offsetPx - 1, 0, 1)。
     struct Case { RadialSampleCount taps; float meanCoverage; };
     for (const auto& row : {Case{RadialSampleCount::Four, .375f}, Case{RadialSampleCount::Ten, .3f},
                             Case{RadialSampleCount::Sixteen, .28125f}}) {
@@ -371,8 +371,8 @@ void verifyPixelRadial(Renderer& renderer, Scene& scene, Camera& camera, RenderF
     filter.maxLengthPx = 128.0f;
     filter.samples = RadialSampleCount::Ten;
     const auto corners = capture();
-    // Four rays end at the off-center bright texel. With source weight 1/2, each of ten taps weighs .05.
-    // The last tap is fully lit. The penultimate tap contributes .4 and .5 texels on the two right rays.
+    // 四条射线终点均为偏离中心的亮纹素。源像素权重为 1/2，其余十次采样各占 0.05。
+    // 最后一次采样完全落在亮纹素上。右侧两条射线倒数第二次采样的亮纹素贡献分别为 0.4 和 0.5。
     const float cornerWeights[]{.05f, .07f, .05f, .075f};
     for (std::size_t i = 0; i < 4; ++i) {
         const auto corner = i + 3;
@@ -411,10 +411,10 @@ void verifyPixelRipple(Renderer& renderer, Scene& scene, Camera& camera, const F
     ripple.amplitudePx = 4;
     options.time = 9;
     require(capture() == raw, "Ripple moved pixels before its start");
-    options.time = 10.03125f; // Front at .25 px, still short of either axial probe.
+    options.time = 10.03125f; // 波前位于 0.25 像素处，尚未到达两个轴向采样点。
     require(capture() == raw, "Ripple displaced pixels ahead of its front");
-    // At t=10.875 the front is at 7 px. At 5 px sin(-pi/2)=-1 and the fade is 1/2,
-    // so both axial probes move 2 source texels inward, onto the emissive quad.
+    // t=10.875 时波前位于 7 像素处。在半径 5 像素处，sin(-π/2)=-1，衰减系数为 1/2，
+    // 因此两个轴向采样点都向内移动 2 个源纹素，落在自发光四边形上。
     options.time = 10.875f;
     const auto wave = capture();
     require(raw[0].r > 7.9f && raw[1].r < .1f && raw[2].r < .1f && wave[0] == raw[0] &&
@@ -424,7 +424,7 @@ void verifyPixelRipple(Renderer& renderer, Scene& scene, Camera& camera, const F
     require(capture() == wave, "Ripple phase changed after an integral number of wavelengths");
     ripple.amplitudePx = 3;
     const auto halfTexel = capture();
-    // A 1.5 px displacement samples halfway across the dark/bright edge on each axis.
+    // 沿两个轴分别偏移 1.5 像素时，采样点恰好落在明暗边缘的中点。
     require(glm::length(halfTexel[1] - .5f * (raw[1] + raw[0])) < .003f &&
         glm::length(halfTexel[2] - .5f * (raw[2] + raw[0])) < .003f, "incorrect pixel Ripple radial attenuation");
     std::cout << "pixel Ripple 97x61 red: center=" << wave[0].r << " right=" << wave[1].r
@@ -439,7 +439,7 @@ void verifyPixelRipple(Renderer& renderer, Scene& scene, Camera& camera, const F
 
 void verifyTinyBloom(Renderer& renderer, Scene& emitterScene, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
-    // Aim inside the existing Viewer quad so its (8,3,.5) emission covers even the 17:1 viewport.
+    // 将相机对准查看器四边形内部，使其 (8, 3, 0.5) 的自发光颜色也能覆盖宽高比为 17:1 的视口。
     Camera camera(glm::vec3(.53f, .47f, .5f));
     camera.setVerticalFov(1.0f);
     struct Case { int width, height, levels; };
@@ -458,7 +458,7 @@ void verifyTinyBloom(Renderer& renderer, Scene& emitterScene, const FrameCallbac
         const auto source = capture(false);
         const auto scenePasses = renderer.getLastRenderGraphStats().passCount;
         const auto composite = capture(true);
-        // A constant field survives each normalized filter. At intensity one the composite adds it once.
+        // 每一级归一化滤波都保持常量场。强度为 1 时，合成阶段恰好叠加一次该常量。
         require(glm::length(source - glm::vec3(8, 3, .5f)) < .003f &&
             glm::length(composite - 2.0f * source) < .003f, "tiny Bloom changed constant-field gain");
         const auto& stats = renderer.getLastRenderGraphStats();
@@ -469,7 +469,7 @@ void verifyTinyBloom(Renderer& renderer, Scene& emitterScene, const FrameCallbac
 
 void verifySceneHighlights(Renderer& renderer, Scene& scene, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
-    // The 2x2 camera puts the lower-left corner of the Viewer quad at the center of the frame.
+    // 在 2×2 用例中，相机让查看器四边形的左下角落在画面中心。
     renderer.resize(2, 2);
     Camera camera(glm::vec3(.38f, .30f, .3f));
     RenderFrameOptions options;
@@ -486,12 +486,12 @@ void verifySceneHighlights(Renderer& renderer, Scene& scene, const FrameCallback
     options.bloom.highlights = {2.0f, 0.0f};
     const glm::vec3 emitter(8.0f, 3.0f, .5f);
     const float luminance = glm::dot(emitter, glm::vec3(.2126f, .7152f, .0722f));
-    // Exactly one source texel exceeds the threshold. Extracting after averaging would yield zero.
+    // 恰有一个源纹素超过阈值。若先求平均再提取高亮，结果就会是零。
     const glm::vec3 halo = .25f * emitter * (1.0f - 2.0f / luminance);
     require(glm::length(capture(0, 0) - halo) < .003f && glm::length(capture(1, 1) - (emitter + halo)) < .003f,
         "scene highlights did not extract per sample or preserve hue");
 
-    // Move the quad outside the view. The scene clear color has zero material emission.
+    // 将四边形移出视野。场景清除色的材质自发光分量为零。
     renderer.resize(97, 61);
     camera = Camera(glm::vec3(10, 10, 3));
     options.clearColor = glm::vec4(1);
@@ -500,7 +500,7 @@ void verifySceneHighlights(Renderer& renderer, Scene& scene, const FrameCallback
     options.bloom.source = BloomSource::SceneHighlights;
     options.bloom.highlights = {1.0f, .5f};
     options.effect = PostProcessEffect::MotionBlur;
-    // At the threshold the quadratic knee contributes knee/4, independent of display exposure.
+    // 输入亮度等于阈值时，二次软过渡项的贡献为半宽的 1/4，与显示曝光无关。
     require(glm::length(capture(0, 0) - glm::vec3(1.125f)) < .003f, "incorrect soft-knee midpoint");
     options.display.exposure = 4.0f;
     require(glm::length(capture(0, 0) - glm::vec3(1.125f)) < .003f, "exposure changed scene highlights HDR");
@@ -509,7 +509,7 @@ void verifySceneHighlights(Renderer& renderer, Scene& scene, const FrameCallback
     options.bloom.highlights.threshold = 0.0f;
     require(glm::length(capture(0, 0) - glm::vec3(2)) < .003f, "zero threshold lost non-emissive HDR");
     options.clearColor = glm::vec4(2, 2, 2, 1);
-    // Current HDR is 4. With unchanged extraction, Motion retains 90% of the previous HDR value 2.
+    // 本帧 HDR 值为 4。高亮提取不变时，运动模糊保留上一帧 HDR 值 2 的 90%。
     const auto accumulated = capture(0, 0);
     require(glm::length(accumulated - glm::vec3(2.2f)) < .003f, "scene highlights did not reuse motion history");
     options.bloom.source = BloomSource::EmissiveMask;
@@ -552,12 +552,12 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
     require(std::abs(captureRed(0.f)) < .001f, "unexpected initial camera history");
     const float accumulated = captureRed(1.f);
     require(std::abs(accumulated - .1f) < .001f, "same camera did not reuse history");
-    camera.emplace(glm::vec3(3, 2, 1)); // Rebuild in the same storage with an identical pose.
+    camera.emplace(glm::vec3(3, 2, 1)); // 在相同的存储位置，以完全相同的姿态重新构造。
     const float rebuilt = captureRed(2.f);
     std::cout << "Camera motion HDR red: accumulated=" << accumulated << " rebuilt=" << rebuilt << '\n';
     require(std::abs(rebuilt - 2.f) < .001f, "new camera inherited history at a reused address");
 
-    // Two viewports submit the same simulation snapshot and camera during one device frame.
+    // 两个视口在同一设备帧内提交同一份模拟快照和同一台相机。
     beginFrame();
     options.viewId = {1, 1};
     options.clearColor.r = 0.f;
@@ -658,7 +658,7 @@ void verifyTransientAttachments(RenderContext& context, const FrameCallback& beg
 
 void verifyProjectionJitter(Renderer& renderer, Scene& scene, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
-    // On this 97x61 target the emitter's upper right edge projects to about (65.19, 46.21).
+    // 在 97×61 的目标上，发光体右上角投影到约 (65.19, 46.21)。
     const glm::vec2 extent(97, 61);
     const auto stable = camera.getView(extent.x / extent.y);
     RenderFrameOptions options;
@@ -677,7 +677,7 @@ void verifyProjectionJitter(Renderer& renderer, Scene& scene, Camera& camera,
     };
     const auto base = capture({0, 0}, {0, 0});
     const auto shifted = capture({.45f, .35f}, {.45f, .35f});
-    // At +.25 px the right edge is still left of x=65.5. Dividing X by height would cross it.
+    // 沿 X 正向移动 0.25 像素后，右边缘仍在 x=65.5 左侧。若误用高度归一化 X，右边缘就会越过该点。
     const auto belowRightEdge = capture({.25f, .35f}, {.25f, .35f});
     const auto horizontal = capture({2.f, std::numeric_limits<float>::infinity()}, {.5f, 0.f});
     std::cout << "Projection jitter edge HDR red: base=" << base.x << ',' << base.y
@@ -701,7 +701,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     options.display.enabled = true;
     options.display.exposure = 1.f;
     options.clearColor = glm::vec4(.03f, .07f, .11f, 1.f);
-    // Attachment coordinates: core, just right and above the quad, then the opposite corner.
+    // 按附件坐标依次采样亮核、四边形右侧和上方紧邻处，以及对角。
     const std::array<glm::ivec2, 4> probes{{{61, 42}, {66, 42}, {61, 48}, {0, 0}}};
     const auto captureHdr = [&](bool bloom) {
         options.bloom.enabled = bloom;
@@ -724,10 +724,10 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     require(addViewerBloomSample(scene, assets), "Viewer Bloom sample unavailable");
     const auto baseline = captureHdr(false);
     const auto bloom = captureHdr(true);
-    // At 45 degrees vertical FOV, the quad covers x=58..64 and y=38..45 (inclusive).
-    // Filtering that binary mask (red=8) at texel centers with bilinear clamp,
-    // the four-tap down and five-tap up kernels give these linear HDR increments.
-    // Using 1/width for both axes would give .2944 instead of .5111 above the quad.
+    // 垂直视场角为 45 度时，四边形覆盖 x=58..64、y=38..45，含两端。
+    // 对红色通道亮值为 8 的二值遮罩，在纹素中心进行边缘钳制的双线性采样。
+    // 四点下采样和五点上采样得到下列线性 HDR 增量。
+    // 若两轴都用宽度的倒数计算偏移，四边形上方的增量会从 0.5111 变为 0.2944。
     const std::array<float, 4> expectedRedHalo{{2.0325f, .5902f, .5111f, .0148f}};
     for (std::size_t i = 0; i < probes.size(); ++i) {
         const float expectedBase = i == 0 ? 8.f : options.clearColor.r;
@@ -735,7 +735,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
         std::cout << "rectangular red HDR (" << probes[i].x << ", " << probes[i].y << ") off=" << baseline[i].r
             << " on=" << bloom[i].r << " delta=" << redHalo << '\n';
         require(std::abs(baseline[i].r - expectedBase) < .001f, "misplaced Viewer Bloom sample");
-        // Match the existing halo tolerance to allow GPU interpolation rounding.
+        // 沿用光晕测试的容差，以容纳 GPU 插值的舍入误差。
         require(std::abs(redHalo - expectedRedHalo[i]) < .003f, "misplaced rectangular Bloom response");
     }
     verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
@@ -770,7 +770,7 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
                 "Bloom fixture fell back instead of running Motion Blur");
         }
         if (options.effect == PostProcessEffect::RadialBlur) {
-            // A pooled texture may still carry a previous allocation's debug name.
+            // 从池中取得的纹理可能仍保留上一次分配时的调试名称。
             const auto& stats = renderer.getLastRenderGraphStats();
             require(stats.passCount == beforeRadial.passCount + 1 &&
                 stats.skippedPassCount == beforeRadial.skippedPassCount && stats.failedPassCount == beforeRadial.failedPassCount,
@@ -823,8 +823,8 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
     beforeRadial = renderer.getLastRenderGraphStats();
     options.effect = PostProcessEffect::RadialBlur;
     const auto withRadial = capture();
-    constexpr std::size_t dark = 1; // (8,24) in the 64x64 fixture, outside the emissive triangle.
-    // Both backends read 2.41155 linear HDR red here with the original Bloom + Radial kernel.
+    constexpr std::size_t dark = 1; // 在 64×64 的测试场景中，(8, 24) 位于自发光三角形之外。
+    // 使用原有的泛光与径向模糊滤波核时，两个后端在此处读出的线性 HDR 红色分量均为 2.41155。
     require(std::abs(withRadial[dark] - 2.41155f) < .003f, "default Radial response changed at the legacy HDR probe");
     require(withRadial.back() + .003f >= 0.5f * withBloomOnly.back(),
         "Radial Blur clipped the HDR core below its center tap's contribution");
@@ -848,7 +848,7 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
         require(std::abs(zeroStrength[i] - raw[i]) < .003f, "zero Radial strength changed linear HDR");
     }
 
-    // The dark probe and the emissive interior share a row. At full strength the last tap reaches the center.
+    // 暗处采样点与发光区域内部位于同一行。强度最大时，最后一次采样到达中心。
     const auto pixelCenterUV = [](glm::ivec2 pixel) { return (glm::vec2(pixel) + 0.5f) / float(extent); };
     options.radialBlur.strength = 1.0f;
     options.radialBlur.centerUV = pixelCenterUV(probes[dark]);
@@ -857,7 +857,7 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
     const auto centeredOnLight = capture();
     options.radialBlur.centerUV.y = 1.0f;
     const auto centeredAbove = capture();
-    // One noncentral tap contributes 0.05 * 3 HDR red on this fixture.
+    // 本用例中，一次非中心采样对 HDR 红色分量的贡献为 0.05 × 3。
     require(std::abs(centeredOnDark[dark] - raw[dark]) < .003f &&
         centeredOnLight[dark] > centeredOnDark[dark] + .1f &&
         centeredAbove.back() < centeredOnLight.back() - .1f, "Radial center did not steer both sampling axes");
@@ -865,8 +865,8 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
               << withRadial[dark] << " noBloomZero=" << zeroStrength[dark] << " centeredOnDark=" << centeredOnDark[dark]
               << " centeredOnLight=" << centeredOnLight[dark] << " interiorCenterRaised=" << centeredAbove.back() << '\n';
 
-    // The probe at (8,24) is exactly six texels from (14,24) in this 64x64 attachment.
-    // Moving the hard radius inward by one texel must switch directly to the full ten-tap response.
+    // 在 64×64 的附件上，采样点 (8, 24) 距 (14, 24) 恰好六个纹素。
+    // 将硬边界半径向内缩一个纹素，结果应直接切换为十次采样全部生效的值。
     options.radialBlur.centerUV = pixelCenterUV(probes.back());
     auto& filter = options.radialBlur.pixelFilter;
     filter.enabled = true;
@@ -941,7 +941,7 @@ void verifyOpenGLComputeLimits(const RenderDeviceInfo& info) {
 void reportAaDevice(const char* backend, const std::optional<RenderDeviceInfo>& info) {
     require(info && !info->deviceName.empty() && info->apiMajor != 0 && !info->driverDescription.empty(),
         "backend did not report the AA measurement device");
-    // This fixture renders at 1280x720 and writes scene HDR and the emissive mask together.
+    // 本用例以 1280×720 渲染，同时写入场景 HDR 颜色和自发光遮罩。
     require(info->maxTexture2DDimension >= 1280 && info->maxSimultaneousColorOutputs >= 2,
         "reported device limits cannot cover the AA fixture");
     std::cout << "AA device " << backend << " name=\"" << info->deviceName << "\" reportedApi="
@@ -1040,7 +1040,7 @@ void measureFrames(const char* backend, const BenchmarkSuite& suite, SampleWindo
             endFrame();
             require(frame.color && frame.displayColor, "benchmark frame is missing");
             if (mode.expectedHdr) {
-                // Each case owns a fresh pool with fixed passes, so its first allocation names are stable.
+                // 每个用例都使用新资源池和固定的渲染阶段，因此首次分配的资源名称稳定。
                 require(frame.color->desc().debugName == mode.expectedHdr && validAttachmentSamples(frame.sceneSamples) &&
                     frame.sceneSamples <= mode.options.sceneSamples &&
                     frame.displayColor->desc().debugName == "display/tone-map:color0",
@@ -1068,7 +1068,7 @@ void measureFrames(const char* backend, const BenchmarkSuite& suite, SampleWindo
                   << " actualFxaa=" << (effectiveFxaa ? "on" : "off") << " warmup=" << window.warmupFrames
                   << " samples=" << times.size() << "/" << window.measuredFrames;
         if (suite.reportBloomStorage) {
-            // The legacy fixture retains two RGBA32F attachments and one D24S8 at 1x even with Bloom off.
+            // 即使关闭泛光，旧用例在单采样下仍保留两个 RGBA32F 附件和一个 D24S8 附件。
             constexpr std::size_t maskBytes = std::size_t(width) * height * 16;
             constexpr std::size_t resolvedBytes = 2 * maskBytes + std::size_t(width) * height * 4;
             const auto msaaBytes = frame.sceneSamples > 1 ? resolvedBytes * frame.sceneSamples : 0;
@@ -1076,7 +1076,7 @@ void measureFrames(const char* backend, const BenchmarkSuite& suite, SampleWindo
             std::cout << " resolvedMaskBytes=" << maskBytes << " extraMsaaBytes=" << msaaBytes;
         }
         if (times.size() == static_cast<std::size_t>(window.measuredFrames)) {
-            // Nearest rank: the first sample at or above the requested cumulative fraction.
+            // 采用最近秩法，取累计样本比例首次达到或超过目标比例时的样本。
             const auto percentile = [&](std::size_t percent) {
                 return times[(percent * times.size() + 99) / 100 - 1];
             };
@@ -1228,7 +1228,7 @@ void verifyColorResolve(RenderContext& context, const FrameCallback& beginFrame,
 }
 
 void submitVulkanDiagnostic(VkInstance instance, const char* message) {
-    // Exercise the real debug callback without recording an invalid GPU command.
+    // 触发真实的调试回调，同时保持录制的 GPU 命令有效。
     const auto submitDiagnostic = reinterpret_cast<PFN_vkSubmitDebugUtilsMessageEXT>(
         vkGetInstanceProcAddr(instance, "vkSubmitDebugUtilsMessageEXT"));
     require(submitDiagnostic != nullptr, "could not load the Vulkan debug callback entry point");
@@ -1267,7 +1267,7 @@ void verifyVulkanValidationRecovery(VulkanRenderContext& context, VkInstance ins
     context.waitIdle();
     require(context.validationErrors() == 1, "Vulkan recovery lost the diagnostic or produced unexpected validation errors");
 }
-} // namespace
+} // 匿名命名空间结束
 
 int main(int argc, char** argv) {
     if (!glfwInit()) return 1;

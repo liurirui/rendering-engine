@@ -47,7 +47,7 @@ RenderFrameInput extractRenderFrameInput(Scene& scene, const RenderFrameInput& p
     for (const auto& instance : previous.instances) {
         if (!instance.key) continue;
         const auto entry = poses.emplace(*instance.key, &instance.worldMatrix);
-        if (!entry.second) entry.first->second = nullptr; // Ambiguous host key.
+        if (!entry.second) entry.first->second = nullptr; // 宿主提供的键存在歧义。
     }
     for (auto& instance : current.instances) {
         const auto pose = poses.find(*instance.key);

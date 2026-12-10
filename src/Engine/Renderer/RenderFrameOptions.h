@@ -43,14 +43,14 @@ struct DisplayOptions {
 enum class BloomSource { EmissiveMask, SceneHighlights };
 
 struct BloomHighlights {
-    // Exposure-independent linear Rec.709 luminance. Knee is a half-width in the same units.
+    // 按线性 Rec.709 计算亮度，与曝光无关。软阈值过渡区的半宽与亮度同单位。
     float threshold = 1.0f;
     float knee = 0.5f;
     bool operator==(const BloomHighlights& other) const { return threshold == other.threshold && knee == other.knee; }
 };
 
 struct BloomOptions {
-    // An unspecified value preserves the legacy effect presets.
+    // 未指定时沿用旧版效果预设。
     std::optional<bool> enabled;
     float intensity = 1.0f;
     BloomSource source = BloomSource::EmissiveMask;
@@ -62,31 +62,31 @@ enum class RadialSampleCount { Four = 4, Ten = 10, Sixteen = 16 };
 struct RadialPixelFilter {
     bool enabled = false;
     float innerRadiusPx = 0.0f;
-    float outerRadiusPx = 0.0f; // Equal radii select a hard boundary.
+    float outerRadiusPx = 0.0f; // 内外半径相等时使用硬边界。
     float maxLengthPx = 48.0f;
     float sourceWeight = 0.5f;
     RadialSampleCount samples = RadialSampleCount::Ten;
 };
 
 struct RadialBlurOptions {
-    // Normalized viewport coordinates, with (0, 0) at the lower left.
+    // 归一化视口坐标，左下角为 (0, 0)。
     glm::vec2 centerUV{0.5f, 0.5f};
-    // Fraction of the distance from each pixel to the center sampled by the furthest tap.
+    // 最远采样点到当前像素的距离，占该像素到中心距离的比例。
     float strength = 0.3f;
     RadialPixelFilter pixelFilter;
 };
 
 struct PixelRippleOptions {
     bool enabled = false;
-    glm::vec2 centerUV{0.5f, 0.5f}; // Lower-left viewport origin.
+    glm::vec2 centerUV{0.5f, 0.5f}; // 视口原点在左下角。
     float amplitudePx = 4.0f;
     float wavelengthPx = 32.0f;
     float speedPxPerSecond = 64.0f;
-    float radiusPx = 96.0f; // Displacement fades to zero here.
-    float startTimeSeconds = 0.0f; // Same clock as RenderFrameOptions::time.
+    float radiusPx = 96.0f; // 位移在此处衰减为零。
+    float startTimeSeconds = 0.0f; // 与 RenderFrameOptions::time 使用同一时钟。
 };
 
-// The host chooses the viewport slot and advances its generation when reusing the slot.
+// 宿主选择视口槽位，复用槽位时递增 generation，以区分前后两次使用。
 struct RenderViewId {
     std::uint64_t slot = 0;
     std::uint64_t generation = 0;
@@ -101,22 +101,22 @@ struct RenderFrameOptions {
     PostProcessEffect effect = PostProcessEffect::None;
     float time = 0.0f;
     bool debugLightMarkers = false;
-    // Set for a camera cut or other discontinuity in the current view.
+    // 当前视图发生镜头切换或其他不连续变化时设置。
     bool resetMotionHistory = false;
     DisplayOptions display;
-    // Maximum scene sample count. One of 1, 2 or 4.
+    // 场景采样数上限，可取 1、2 或 4。
     std::uint32_t sceneSamples = 1;
     BloomOptions bloom;
     RadialBlurOptions radialBlur;
     PixelRippleOptions pixelRipple;
-    RenderViewId viewId; // The default pair preserves single-view callers.
-    // Subpixel displacement of rasterized features, in render-target pixels (+right, +up).
+    RenderViewId viewId; // 默认的槽位和代号兼容原有的单视图调用方。
+    // 光栅化图像的亚像素位移，以目标像素为单位，向右和向上为正。
     glm::vec2 jitterPixels{0.f};
 };
 
 struct ResolvedPostProcess {
-    bool bloomEnabled;    // The resolved switch stays editable even at zero intensity.
-    float bloomIntensity; // Positive only when the Bloom stage should be scheduled.
+    bool bloomEnabled;    // 即使强度为零，解析后的开关仍可编辑。
+    float bloomIntensity; // 仅在需要调度泛光阶段时为正。
     PostProcessEffect lensEffect;
     RadialBlurOptions radialBlur;
     float time;

@@ -1,16 +1,15 @@
-# a function to generate filters by folders
+# 按源码目录生成 IDE 中的文件分组。
 function(FilterFolder srcs)
 foreach(FILE ${srcs}) 
-    # Get the directory of the source file
+    # 取源文件所在目录。
     get_filename_component(PARENT_DIR "${FILE}" DIRECTORY)
 
-    # Remove common directory prefix to make the group
+    # 分组名使用相对于当前源码目录的路径。
     string(REPLACE "${CMAKE_CURRENT_SOURCE_DIR}" "" GROUP "${PARENT_DIR}")
 
-    # Make sure we are using windows slashes
+    # Visual Studio 的分组路径使用反斜杠。
     string(REPLACE "/" "\\" GROUP "${GROUP}")
 
-    # Group into "Source Files" and "Header Files"
     if ("${FILE}" MATCHES ".*\\.cpp")
        set(GROUP "${GROUP}")
     elseif("${FILE}" MATCHES ".*\\.c")

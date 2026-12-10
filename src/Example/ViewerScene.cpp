@@ -29,7 +29,7 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, MeshAsset& asset
     return scene.attach(std::move(node)) ? result : nullptr;
 }
 
-} // namespace
+} // 匿名命名空间结束
 
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets) {
     MeshAsset floor;
@@ -116,8 +116,8 @@ ViewerLightEmitter addViewerPointLight(Scene& scene, AssetManager& assets, const
 }
 
 std::array<ViewerLightEmitter, 3> addViewerAccentLights(Scene& scene, AssetManager& assets) {
-    // Leave the center of the viewer floor clear for imported models.
-    // The default exposure compresses the bright emitter cores. The weaker halo keeps its hue.
+    // 查看器地面的中心区域留给导入的模型。
+    // 默认曝光会压缩发光体高亮中心的亮度，较暗的光晕仍保留原有色相。
     return {
         addViewerPointLight(scene, assets, "Amber Point Light",
             {-12.f, .27f, -9.f}, {1.f, .5f, .08f}, .8f, 2.6f, {7.8f, 3.6f, 1.2f}),
@@ -132,7 +132,7 @@ void ViewerLightEmitter::syncLightPosition(const Scene& scene) const {
     const auto* node = scene.findNode(nodeId);
     if (!node || !light) return;
 
-    // Editor transforms can change after the last render, so use the current local matrices.
+    // 上次渲染后编辑器可能已修改变换，因此使用当前局部矩阵。
     glm::vec4 position(0.0f, 0.0f, 0.0f, 1.0f);
     for (auto* ancestor = node; ancestor; ancestor = ancestor->getParent()) {
         position = ancestor->getTransform().getLocalMatrix() * position;

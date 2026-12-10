@@ -70,7 +70,7 @@ std::string injectDefines(const std::string& source, const std::vector<std::stri
     return block.str() + source;
 }
 
-} // namespace
+} // 匿名命名空间结束
 
 const char* ShaderLibrary::DefaultLitShaderName() { return "engine/default-lit"; }
 const char* ShaderLibrary::DepthOnlyShaderName() { return "engine/depth-only"; }

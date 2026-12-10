@@ -27,7 +27,7 @@ static void drawMesh(RenderContext& context, const MeshResource& mesh) {
 }
 
 static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderItem& item, const std::shared_ptr<Shader>& fallbackShader) {
-    // 材质只保存 ShaderHandle；实际 program 从 ShaderLibrary 查找，找不到时回退默认 lit。
+    // 材质只保存 ShaderHandle。绘制时从 ShaderLibrary 查找着色器程序，找不到时使用默认光照着色器。
     const ShaderHandle handle = MaterialSystem::resolveShaderHandle(item.materialAsset.get(),
         item.materialInstance.get(), item.supportsNormalMapping);
     if (std::shared_ptr<Shader> shader = assetManager.getShaderLibrary().get(handle))
@@ -38,7 +38,7 @@ static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderIte
 static void setupLitShaderCommon(RenderContext& context, Shader& shader, const CameraView& view,
     const DirectionLight* mainLight, const std::vector<const PointLight*>& pointLights,
     const glm::mat4& lightSpaceMatrix, const IBLSystem* iblSystem) {
-    // 这些是当前 pass 的共享参数：相机、主方向光、点光源、阴影和 IBL。
+    // 相机、主方向光、点光源、阴影和基于图像的光照（IBL）由本渲染阶段内的绘制共享。
     shader.use();
     ShaderFrameParameters frame;
     frame.projection = view.projection;
@@ -62,7 +62,7 @@ static void setupLitShaderCommon(RenderContext& context, Shader& shader, const C
     shader.setInt("shadowMap", 1);
     IBLSystem::bindToShader(context, shader, iblSystem);
 
-    constexpr int maxForwardPointLights = 8; // Matches the default lit shader's point array.
+    constexpr int maxForwardPointLights = 8; // 与默认光照着色器中的点光源数组容量一致。
     int pointLightCount = 0;
     for (const PointLight* light : pointLights) {
         if (pointLightCount >= maxForwardPointLights) break;
@@ -86,7 +86,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
     const glm::mat4& lightSpaceMatrix,
     GraphicsPipeline basePipeline, const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
     const std::vector<RenderItem>& items, const Texture2D* shadowDepth) {
-    // RenderQueue 已按 Shader/Material/Mesh 排序，同一 Shader 连续绘制时可复用 pass 公共状态。
+    // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
     Shader* boundShader = nullptr;
     for (const RenderItem& item : items) {
         if (!item.meshResource || !item.material) {
@@ -130,12 +130,12 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
     depthStencilState.depthTest = true;
     depthStencilState.depthWrite = true;
 
-    //Shader
+    // 着色器
     depthMapShader = assetManager_.getShaderLibrary().getPassStrict(
         ShaderHandle(ShaderLibrary::DepthOnlyShaderName()), ShaderPassType::Shadow);
     defaultLitShader = assetManager_.getShaderLibrary().getPass(
         ShaderHandle(ShaderLibrary::DefaultLitShaderName()), ShaderPassType::Forward);
-    // Main scene HDR target.
+    // 主场景的 HDR 渲染目标。
     SamplerInfo depthSampler;
     depthSampler.mipmapMode = MipmapMode::None;
     RenderTargetDesc sceneTargetDesc;
@@ -148,7 +148,7 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
     sceneColor.clearColor = glm::vec4(0.1f, 0.05f, 0.15f, 1.0f);
     sceneColor.resolveDestination = true;
     sceneTargetDesc.colors.emplace_back(sceneColor);
-    // Bloom reads the material emissive mask independently of the scene color.
+    // 泛光单独读取材质自发光遮罩。
     RenderTargetColorDesc bloomMask;
     bloomMask.format = TextureFormat::RGBA32_Float;
     bloomMask.sampler.addressMode = sceneColor.sampler.addressMode;
@@ -178,7 +178,7 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
 
 RenderTarget& MeshRenderer::selectSceneTarget(std::uint32_t rawRequest) {
     const auto requested = validAttachmentSamples(rawRequest) ? rawRequest : 1u;
-    // Invalid inputs share the 1x target, but their diagnostic must follow the current caller.
+    // 无效输入共用单采样目标，但诊断信息要反映本次请求。
     if (requested == 1) {
         sampleFallback_ = rawRequest == 1 ? SceneSampleFallback::None : SceneSampleFallback::InvalidRequest;
     }
@@ -232,7 +232,7 @@ std::size_t MeshRenderer::sceneAttachmentBytes() const {
 
 bool MeshRenderer::resize(int width, int height) {
     if (hasValidTarget() && sceneTarget_->width() == width && sceneTarget_->height() == height) return true;
-    // Drop the debug views before any of the attachments they reference are replaced.
+    // 替换附件之前，先释放引用它们的调试视图。
     lightDebugFramebuffer_ = {};
     if (!sceneTarget_->resize(width, height)) return false;
     multisampleTarget_.reset();
@@ -269,7 +269,7 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
         desc.depth.enabled = true;
         desc.depth.format = TextureFormat::D24_UNorm;
         desc.depth.useStencil = false;
-        // The edge of the shadow map is unoccluded.
+        // 阴影贴图边缘按无遮挡处理。
         desc.depth.sampler.addressMode = SamplerAddressMode::ClampToBorder;
         shadowTarget_.reset(new RenderTarget(renderContext_, desc));
         if (!shadowTarget_->isValid()) return {};
@@ -291,7 +291,7 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
         if (!renderContext->beginRendering(shadowTarget_->framebuffer())) return RenderGraphPassResult::Skipped;
         depthStencilState.depthTest = true;
         depthStencilState.depthWrite = true;
-        // Offset depth-map rasterization to prevent a receiver from shadowing itself.
+        // 绘制阴影深度图时施加深度偏移，防止接收面产生自身阴影。
         graphicsPipeline_DepthMap.rasterizationState.depthBiasSlope = 2.0f;
         graphicsPipeline_DepthMap.rasterizationState.depthBiasConstant = 4.0f;
 
@@ -348,7 +348,7 @@ void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
 
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
     RenderGraph& rg, const RenderFrameOptions& options) {
-    // Forward PBR pass 将场景数据、材质数据和共享 GPU MeshResource 组合后提交绘制。
+    // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
     updateEnvironment(input.environmentHdrPath);
     std::shared_ptr<RenderQueue> renderQueue(new RenderQueue());
     RenderQueueBuilder().build(input, view, *renderQueue);
@@ -429,7 +429,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
 
 void MeshRenderer::handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output) {
     if (!graph.wasWritten(output.multisampledHdr)) return;
-    // The graph still references the attachments. Release them when selecting the next frame's target.
+    // 渲染图仍引用这些附件，等下一帧选择渲染目标时再释放。
     resolveFailed_ = true;
     Logger::Error("Scene MSAA resolve did not write a frame. Falling back to 1x until the request or size changes.");
 }

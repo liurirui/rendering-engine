@@ -24,8 +24,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
 
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
     const RenderFrameOptions& options, bool sceneInput) {
-    // 每帧由 Renderer 组织完整流程；Example 不再直接拼接 shadow、scene 和 post pass。
-    // 500ms 节流检查外置 Shader 文件；成功时原子替换 program，失败保留上一版。
+    // Renderer 统一调度每帧的阴影、场景与后处理阶段。
+    // 每 500 毫秒检查一次外部着色器文件。重编译成功后原子替换程序，失败则保留上一版。
     assetManager_.getShaderLibrary().updateHotReload();
     frameGraph_.clear();
     if (!meshRenderer_->hasValidTarget()) {

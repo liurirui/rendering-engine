@@ -98,7 +98,7 @@ std::unique_ptr<Texture2D> AssetManager::loadEnvironmentTexture(const std::strin
         return nullptr;
     }
 
-    // Equirectangular capture expects the first uploaded row at the lower edge.
+    // 等距柱状全景图按底部为首行上传，才能与采样方向一致。
     const auto rowElements = static_cast<std::size_t>(width) * 4;
     for (int row = 0; row < height / 2; ++row) {
         float* front = pixels.get() + row * rowElements;
@@ -131,7 +131,7 @@ std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, 
     Logger::Info("Loading texture. path=" + resolvedPath);
     int width = 0;
     int height = 0;
-    // The bundled PNM decoder always writes the source channel count.
+    // 随附的 PNM 解码器总是按源图像的通道数写入。
     int channels = 0;
     auto* decoded = stbi_load(resolvedPath.c_str(), &width, &height, &channels, STBI_rgb_alpha);
     auto texture = uploadDecodedTexture(renderContext_, decoded, width, height, useSrgb, key);
@@ -199,7 +199,7 @@ std::shared_ptr<ModelAsset> AssetManager::loadModelAsset(const std::string& path
         return nullptr;
     }
 
-    // Imported meshes are owned by their ModelAsset. An aborted import publishes no mesh or texture.
+    // 导入的网格由 ModelAsset 持有。导入中止时，网格和纹理均不对外发布。
     for (std::size_t i = 0; i < modelAsset->meshes.size(); ++i) {
         auto& mesh = modelAsset->meshes[i];
         const std::string key = resolvedPath + "#mesh:" + std::to_string(i);

@@ -21,16 +21,15 @@ struct DirectionalShadowSettings {
 
 class Light {
 public:
-    //initialization
     Light(LightType type, const glm::vec3& color, float intensity);
 
     virtual ~Light();
 
-    LightType getType() const;    //get light type
+    LightType getType() const;
 
-    glm::vec3 getColor() const;   //get light color
+    glm::vec3 getColor() const;
 
-    float getIntensity() const;   //get light intensity
+    float getIntensity() const;
 
     void setColor(const glm::vec3& color);
     
@@ -40,15 +39,15 @@ public:
 
     void turnOff();
 
-    bool Switch = true;         // light status
+    bool Switch = true;         // 光源开关
 
 protected:
     LightType type;
     glm::vec3 color;
-    glm::vec3 colorOn;           // The color when the light source is on 
-    glm::vec3 colorOff;          // The color when the light source is off
+    glm::vec3 colorOn;           // 开启时的颜色
+    glm::vec3 colorOff;          // 关闭时的颜色
     float intensity;
-    float intensityOrigin;      // the intensity of the light when it is turned on
+    float intensityOrigin;      // 开启时恢复的光照强度
 };
 
 
@@ -63,7 +62,7 @@ public:
     DirectionalShadowSettings shadowSettings;
 
 private:
-    glm::vec3 direction;  // Direction of directional light
+    glm::vec3 direction;  // 方向光的照射方向
 };
 
 
@@ -84,11 +83,11 @@ public:
     void setAttenuation(float constant, float linear, float quadratic);
 
 private:
-    glm::vec3 position;          // The position of the point light source
-    float constant = 1.0f;       // Decay constant term
-    float linear = 0.09f;        // decay linear term
-    float quadratic = 0.032f;    // decay quadratic term
-    float range = 8.0f;          // finite point-light influence range
+    glm::vec3 position;          // 点光源位置
+    float constant = 1.0f;       // 距离衰减的常数项
+    float linear = 0.09f;        // 距离衰减的一次项
+    float quadratic = 0.032f;    // 距离衰减的二次项
+    float range = 8.0f;          // 点光源的有效作用半径
 };
 
 using LightCollection = std::vector<std::unique_ptr<Light>>;

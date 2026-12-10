@@ -95,7 +95,7 @@ bool RenderGraph::validate() const {
                     ", resource=" + resource.name);
                 return false;
             }
-            // Texture bindings expose every mip and layer of the sampling view.
+            // 纹理绑定会暴露采样视图中的所有 mip 层级和数组层。
             if (use.textureAccess == TextureAccess::ShaderSample &&
                 (range.mipCount != textureMipCount(resource.textureDesc) ||
                     range.layerCount != layerCount(resource.textureDesc))) {
@@ -142,7 +142,7 @@ bool RenderGraph::execute(RenderContext* context) {
     std::vector<const RenderGraphResourceAccess*> ready;
     RenderGraphPassInputs inputs;
     for (const auto& pass : passes_) {
-        // Check readiness before recording any transitions for this pass.
+        // 记录本阶段的任何资源状态转换之前，先确认所需资源已就绪。
         ready.clear();
         ready.reserve(pass->resources().size());
         inputs.samples_.clear();

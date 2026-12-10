@@ -31,7 +31,7 @@ class MeshResource;
         const Material& resolvedMaterial() const {
             return resolveMaterial(materialAsset.get(), materialInstance.get());
         }
-        // Multiple instances share the same geometry resource.
+        // 多个实例共用同一份几何资源。
         std::shared_ptr<MeshResource> resource;
         bool castShadows = true;
         bool receiveShadows = true;

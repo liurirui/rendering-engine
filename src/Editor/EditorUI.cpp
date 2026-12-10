@@ -34,9 +34,9 @@ const std::array<ImU32, 3> kAxisColors = {
     IM_COL32(235, 75, 75, 255), IM_COL32(90, 220, 110, 255), IM_COL32(80, 140, 245, 255)
 };
 const std::array<std::array<glm::vec3, 2>, 3> kRotationPlaneBases = {{
-    {{ glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f) }}, // X normal: YZ plane
-    {{ glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(1.0f, 0.0f, 0.0f) }}, // Y normal: ZX plane
-    {{ glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f) }}  // Z normal: XY plane
+    {{ glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f) }}, // 法线沿 X 轴，投影到 YZ 平面
+    {{ glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(1.0f, 0.0f, 0.0f) }}, // 法线沿 Y 轴，投影到 ZX 平面
+    {{ glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f) }}  // 法线沿 Z 轴，投影到 XY 平面
 }};
 
 bool projectWorldPoint(const glm::vec3& worldPoint, const glm::mat4& viewProjection,
@@ -121,7 +121,7 @@ void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
     }
 }
 
-} // namespace
+} // 匿名命名空间结束
 
 EditorUI::~EditorUI() {
     shutdown();
@@ -452,7 +452,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (ImGui::Combo("Display anti-aliasing", &antiAliasing, "None\0FXAA\0")) {
             frameOptions.display.antiAliasing = antiAliasing == 1 ? DisplayAntiAliasing::FXAA : DisplayAntiAliasing::None;
         }
-        // The combo edits the next frame. Keep this frame's request paired with its result.
+        // 下拉框修改下一帧的请求，本帧仍显示与本帧请求对应的结果。
         const auto frameSampleRequest = frameOptions.sceneSamples;
         int requestedSamples = frameSampleRequest == 4 ? 2 : (frameSampleRequest == 2 ? 1 : 0);
         if (ImGui::Combo("Scene MSAA", &requestedSamples, "1x\0" "2x\0" "4x\0")) {
@@ -711,4 +711,4 @@ void EditorUI::shutdown() {
     activeGizmoAxis_ = -1;
 }
 
-} // namespace realtimerenderingengine
+} // 命名空间 realtimerenderingengine 结束

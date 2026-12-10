@@ -27,24 +27,24 @@ public:
     RenderGraph(const RenderGraph&) = delete;
     RenderGraph& operator=(const RenderGraph&) = delete;
 
-    // Validate all declarations before allocation or command recording, then execute in registration order.
-    // False indicates an invalid graph. Pass-local results are reported separately in Stats.
+    // 分配资源或录制命令之前先验证全部声明，再按注册顺序执行。
+    // 返回 false 表示渲染图无效。各阶段的执行结果另记在 Stats 中。
     bool execute(realtimerenderingengine::RenderContext* context);
     bool wasWritten(RenderGraphResourceHandle handle,
         const realtimerenderingengine::TextureSubresourceRange& range = {}) const;
     const Stats& stats() const { return stats_; }
     void clear();
 
-    // An initialized external import may be read before any write in this graph, e.g. frame history.
-    // Reimporting a materialized transient view returns its existing handle and preserves transient readiness.
+    // 已初始化的外部资源（如帧历史）在本图首次写入前即可读取。
+    // 再次导入已分配的瞬态视图会返回原句柄，并保留其就绪状态。
     RenderGraphResourceHandle importTexture(const char* name, const realtimerenderingengine::Texture2D& texture,
         bool initialized = false);
-    // Repeated declarations union the supplied mip/layer ranges of the same external texture.
+    // 重复声明同一外部纹理时，合并各次声明覆盖的 mip 层级和数组层范围。
     RenderGraphResourceHandle importInitializedTexture(const char* name, const realtimerenderingengine::Texture2D& texture,
         const realtimerenderingengine::TextureSubresourceRange& range = {});
-    // The handle describes color attachment zero. The whole target is borrowed from the pool.
+    // 句柄对应第 0 个颜色附件，向资源池借用的是整个渲染目标。
     RenderGraphResourceHandle createTransientRenderTarget(const char* name, const RenderGraphTextureDesc& desc);
-    // Each texture has independent contents. All views share a single pool lease for their framebuffer.
+    // 各纹理的内容相互独立，属于同一帧缓冲的视图共用一次资源池借用。
     RenderGraphFramebufferViews createTransientFramebuffer(const char* name,
         const realtimerenderingengine::RenderTargetDesc& desc);
     realtimerenderingengine::RenderTarget* getRenderTarget(RenderGraphResourceHandle handle);
@@ -67,7 +67,7 @@ private:
     std::vector<RenderGraphResource> resources_;
     struct TransientFramebuffer {
         realtimerenderingengine::RenderTargetDesc desc;
-        std::size_t firstResource; // Color slots in order, followed by depth if present.
+        std::size_t firstResource; // 依次列出各颜色槽位，若有深度附件则置于末尾。
         realtimerenderingengine::RenderTarget* target = nullptr;
     };
     std::vector<TransientFramebuffer> transientFramebuffers_;

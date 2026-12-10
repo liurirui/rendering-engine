@@ -21,7 +21,7 @@ struct DepthStencilState {
 
 enum class AttachmentAction {
     Load,
-    None = Load, // Compatibility with the original spelling for preserving contents.
+    None = Load, // 保留旧拼写，兼容原先要求保留附件内容的调用方。
     Clear
 };
 
@@ -145,11 +145,11 @@ inline bool resolveRenderArea(const RenderArea& requested, int width, int height
 }
 
 struct FrameBufferInfo {
-    // Attachment identity is fixed once prepared. Replace the descriptor to change attachments.
+    // 准备完成后附件绑定固定，须更换描述符才能更换附件。
     std::vector<ColorAttachment> colorAttachments;
     DepthStencilAttachment depthStencilAttachment;
     std::unique_ptr<FramebufferResource> resource;
-    // Zero width and height use the remaining attachment extent from the offset.
+    // 宽高为零时，从偏移位置一直覆盖到附件边缘。
     RenderArea area;
 
     void swap(FrameBufferInfo& other) noexcept {
@@ -175,7 +175,7 @@ inline bool compatibleColorResolve(const FrameBufferInfo& source, const FrameBuf
             a.format != b.format || a.width != b.width || a.height != b.height ||
             !hasUsage(a.usage, TextureUsage::ResolveSource) ||
             !hasUsage(b.usage, TextureUsage::ResolveDestination)) return false;
-        // This resolve only addresses mip zero, layer zero of each destination.
+        // 此次解析只写入各目标的第 0 个 mip 层级和第 0 个数组层。
         for (std::size_t previous = 0; previous < index; ++previous) {
             if (destination.colorAttachments[previous].texture == dst.texture) return false;
         }
@@ -184,21 +184,21 @@ inline bool compatibleColorResolve(const FrameBufferInfo& source, const FrameBuf
 }
 
 struct ComputeWorkGroupLimits {
-    std::array<std::uint32_t, 3> maxGroupCount{}; // Groups per dispatch, by axis.
-    std::array<std::uint32_t, 3> maxGroupSize{};  // Local invocations per group, by axis.
-    std::uint32_t maxInvocationsPerGroup = 0;     // Limit on the product of the local dimensions.
+    std::array<std::uint32_t, 3> maxGroupCount{}; // 单次调度在各轴上的工作组数。
+    std::array<std::uint32_t, 3> maxGroupSize{};  // 每个工作组在各轴上的局部调用数。
+    std::uint32_t maxInvocationsPerGroup = 0;     // 各轴局部尺寸乘积的上限。
 };
 
 struct RenderDeviceInfo {
     std::string deviceName;
-    // Current OpenGL context version or the selected Vulkan physical device's advertised version.
+    // 当前 OpenGL 上下文的版本，或所选 Vulkan 物理设备声明的版本。
     std::uint32_t apiMajor = 0;
     std::uint32_t apiMinor = 0;
     std::string driverDescription;
-    // Device-wide upper bounds, before format, usage and implementation restrictions; zero means unreported.
+    // 设备级上限，具体格式、用途和实现可能进一步限制取值。零表示未报告。
     std::uint32_t maxTexture2DDimension = 0;
     std::uint32_t maxSimultaneousColorOutputs = 0;
-    // Native device diagnostics. An absent value means the limits are unavailable.
+    // 设备原生诊断数据，缺值表示无法查询相应上限。
     std::optional<ComputeWorkGroupLimits> computeWorkGroups;
 };
 
@@ -206,13 +206,13 @@ class RenderContext
 {
 
 public:
-    // Diagnostic snapshot. Backends without a ready device may return no information.
+    // 诊断快照。后端设备尚未就绪时可能无数据。
     virtual std::optional<RenderDeviceInfo> deviceInfo() const { return std::nullopt; }
 
-    // Creates a backend program object before any source is compiled.
+    // 编译源代码前先创建后端程序对象。
     virtual std::unique_ptr<Shader> createShader(const std::string& debugName) = 0;
 
-    // Returns an owned resource on success. The caller may release initialData after this call.
+    // 成功时返回由调用方持有的资源。调用结束后即可释放 initialData。
     virtual std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* initialData = nullptr) = 0;
     std::unique_ptr<Texture2D> createTexture2D(const TextureDesc& desc, const TextureUpload2D* initialData = nullptr) {
@@ -226,16 +226,16 @@ public:
     virtual bool supportsAttachmentSamples(TextureFormat, TextureUsage, std::uint32_t samples) const {
         return samples == 1;
     }
-    // Resolve matching full-size linear color attachments into distinct single-sample destinations.
-    // Prepare both framebuffers first. After ending the source pass, transition each color attachment
-    // to ResolveSource or ResolveDestination as appropriate. Call outside a render pass
-    // and within an active frame on Vulkan.
-    // The caller may publish the destinations only if recording succeeds for the entire set.
+    // 将匹配且尺寸相同的完整线性颜色附件分别解析到独立的单采样目标。
+    // 先准备源和目标帧缓冲。结束源渲染阶段后，分别将颜色附件转换为
+    // ResolveSource 或 ResolveDestination 状态。解析须在渲染阶段之外调用，
+    // Vulkan 后端还要求当前帧处于录制状态。
+    // 仅在整组解析命令录制成功后，调用方才可发布目标纹理。
     virtual bool resolveColors(const FrameBufferInfo&, const FrameBufferInfo&) { return false; }
 
-    // Prepare without clearing attachments or changing the caller's current framebuffer.
+    // 准备帧缓冲时保留附件内容和调用方当前绑定的帧缓冲。
     virtual bool prepareFramebuffer(FrameBufferInfo& fbo) = 0;
-    // On failure the previous framebuffer remains bound and no attachment is cleared.
+    // 失败时保持原帧缓冲绑定，且保留全部附件内容。
     virtual bool beginRendering(FrameBufferInfo& fbo) = 0;
 
     virtual void endRendering() = 0;
@@ -244,7 +244,7 @@ public:
 
     virtual void bindPipeline(GraphicsPipeline & pipeline) = 0;
 
-    // Uploads interleaved float attributes and optional indices before returning.
+    // 返回前完成交错排列的浮点顶点属性及可选索引的上传。
     virtual std::unique_ptr<Geometry> createGeometry(const GeometryDesc& desc,
         const void* vertices, const void* indices = nullptr) = 0;
     virtual void draw(const Geometry& geometry, std::uint32_t firstVertex, std::uint32_t vertexCount,

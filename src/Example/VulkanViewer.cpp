@@ -52,14 +52,14 @@ Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, 
             return Presentation::Scene;
         }
     }
-    // Clear the acquired image even if display processing or presentation setup failed.
-    // present() owns the final layout transition and consumes the acquire semaphore.
+    // 即使显示处理或呈现准备失败，也要清除已获取的交换链图像。
+    // present() 负责最终的布局转换，并消费获取图像时的信号量。
     if (!context.beginRendering(screen)) throw std::runtime_error("Vulkan cannot clear the acquired image.");
     context.endRendering();
     context.present();
     return Presentation::Clear;
 }
-} // namespace
+} // 匿名命名空间结束
 
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);

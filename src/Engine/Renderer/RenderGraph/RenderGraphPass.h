@@ -31,14 +31,14 @@ struct RenderGraphResourceAccess {
 
     static RenderGraphResourceAccess depthAttachment(RenderGraphResourceHandle handle,
         const realtimerenderingengine::DepthStencilAttachment& depth, DepthAttachmentUse use) {
-        auto access = RenderGraphAccess::Write; // A clear writes even with depth writes disabled for draws.
+        auto access = RenderGraphAccess::Write; // 即使绘制时关闭深度写入，清除操作仍会写入深度。
         if (depth.action == realtimerenderingengine::AttachmentAction::Load)
             access = use == DepthAttachmentUse::TestOnly ? RenderGraphAccess::Read : RenderGraphAccess::ReadWrite;
         return {handle, access, realtimerenderingengine::TextureAccess::DepthAttachment,
             {depth.subresource.mipLevel, 1, depth.subresource.layer, 1}};
     }
 
-    // Prepare this optional sample only after a pass has written the full view in this execution.
+    // 采样视图覆盖的每个 mip 和层都在本次执行中标记为 Written 后，才准备这项可选采样。
     static RenderGraphResourceAccess sampleIfWritten(RenderGraphResourceHandle handle) {
         RenderGraphResourceAccess use(handle, realtimerenderingengine::TextureAccess::ShaderSample);
         use.optional = true;
@@ -59,14 +59,14 @@ struct RenderGraphResourceAccess {
 };
 
 enum class RenderGraphPassResult {
-    Success, // All declared writes finished successfully.
-    Skipped, // No attachment contents were modified.
-    Failed // Declared outputs may have been partially modified.
+    Success, // 已成功完成全部声明的写入。
+    Skipped, // 所有附件均保留原有内容。
+    Failed // 已声明的输出可能已被部分修改。
 };
 
 class RenderGraphPassInputs {
 public:
-    // Borrowed for this callback after the full sampling view has been prepared.
+    // 准备好整个采样视图后，仅在本次回调期间借用。
     const realtimerenderingengine::Texture2D* sampledTexture(RenderGraphResourceHandle handle) const;
 
 private:

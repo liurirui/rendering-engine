@@ -60,7 +60,7 @@ struct TextureDesc {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     TextureKind kind = TextureKind::TwoD;
-    // Zero selects the full chain for a mipmapped sampler, otherwise one level.
+    // 传零时，使用 mip 采样的采样器选择完整层级链，其余只选一层。
     std::uint32_t mipLevels = 0;
     TextureFormat format = TextureFormat::RGBA8_UNorm;
     TextureUsage usage = TextureUsage::Sampled;
@@ -72,7 +72,7 @@ struct TextureDesc {
 struct TextureUpload2D {
     const void* pixels = nullptr;
     std::size_t sizeBytes = 0;
-    // Zero means tightly packed rows. Pixels are in the layout of the requested format.
+    // 零表示各行紧密排列。像素布局由请求的格式决定。
     std::size_t rowPitchBytes = 0;
 };
 

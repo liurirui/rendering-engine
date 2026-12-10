@@ -17,10 +17,10 @@ public:
         size_t acquireCount = 0;
         size_t reuseCount = 0;
         size_t createCount = 0;
-        // Attachment storage estimates. The pool retains idle targets until clear().
+        // 附件存储量的估算值。空闲目标保留在池中，直到调用 clear()。
         size_t estimatedBytes = 0;
         size_t estimatedInUseBytes = 0;
-        size_t peakEstimatedInUseBytes = 0; // Maximum simultaneous leases in bytes since clear().
+        size_t peakEstimatedInUseBytes = 0; // 自上次 clear() 以来同时借出的最大字节数。
     };
 
     explicit RenderTargetPool(RenderContext& renderContext);

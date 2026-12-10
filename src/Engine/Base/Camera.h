@@ -11,10 +11,10 @@ struct CameraView {
     glm::mat4 view{1.0f};
     glm::mat4 projection{1.0f};
     glm::vec3 position{0.0f};
-    std::uint64_t cameraId = 0; // Process-local identity of the camera that produced this view.
+    std::uint64_t cameraId = 0; // 生成此视图的相机标识，仅在当前进程内有效。
 
     glm::mat4 viewProjection() const { return projection * view; }
-    // Screen coordinates are relative to the top-left of the displayed image.
+    // 屏幕坐标以显示图像的左上角为原点。
     bool screenRay(const glm::vec2& point, const glm::vec2& viewportSize,
         glm::vec3& origin, glm::vec3& direction) const;
 };
@@ -39,7 +39,7 @@ public:
     void setVerticalFov(float degrees) { verticalFov_ = degrees; }
 
 private:
-    // A new object gets a new identity. Assigning a pose preserves the destination camera's identity.
+    // 新建相机会分配新标识。赋值更新姿态时保留目标相机的标识。
     struct Identity {
         Identity() noexcept;
         Identity(const Identity&) noexcept : Identity() {}

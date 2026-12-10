@@ -16,17 +16,17 @@ glm::vec4 normalizePlane(const glm::vec4& plane) {
     return length > 0.0f ? plane / length : plane;
 }
 
-} // namespace
+} // 匿名命名空间结束
 
 Frustum::Frustum(const glm::mat4& viewProjection) {
     // 转置后每一列对应原矩阵的一行，可直接使用 row4 +/- rowN 提取六个裁剪平面。
     const glm::mat4 rows = glm::transpose(viewProjection);
-    planes_[0] = normalizePlane(rows[3] + rows[0]); // Left
-    planes_[1] = normalizePlane(rows[3] - rows[0]); // Right
-    planes_[2] = normalizePlane(rows[3] + rows[1]); // Bottom
-    planes_[3] = normalizePlane(rows[3] - rows[1]); // Top
-    planes_[4] = normalizePlane(rows[3] + rows[2]); // Near
-    planes_[5] = normalizePlane(rows[3] - rows[2]); // Far
+    planes_[0] = normalizePlane(rows[3] + rows[0]); // 左侧
+    planes_[1] = normalizePlane(rows[3] - rows[0]); // 右侧
+    planes_[2] = normalizePlane(rows[3] + rows[1]); // 底部
+    planes_[3] = normalizePlane(rows[3] - rows[1]); // 顶部
+    planes_[4] = normalizePlane(rows[3] + rows[2]); // 近端
+    planes_[5] = normalizePlane(rows[3] - rows[2]); // 远端
 }
 
 bool Frustum::intersects(const Bounds& bounds) const {

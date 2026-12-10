@@ -50,7 +50,7 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
         shaders_.registerPass(technique + "/" + variant, ShaderPassType::Forward,
             { "resources/shaders/fullscreen.vert", fragment, "" });
     };
-    // Keep the legacy variant available to shader-library callers.
+    // 保留旧版变体，供着色器库的调用方选择。
     registerPass("highlight", "resources/shaders/post_highlight.frag");
     registerPass("downsample", "resources/shaders/post_downsample.frag");
     registerPass("scene-highlights", "resources/shaders/post_scene_highlights.frag");
@@ -90,7 +90,7 @@ bool PostProcessRenderer::allocateMotionTargets(int width, int height) {
             return true;
         }
     }
-    // Keep the current HDR input during a transient failure and throttle retries.
+    // 暂时失败时保留当前 HDR 输入，并限制重试频率。
     retryMotionTargetsAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     return false;
 }
@@ -104,7 +104,7 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
     }
     constexpr int maxLevels = 5;
     int levels = 1;
-    // The first downsample always exists. Stop when both axes have reached one texel.
+    // 始终保留第一层下采样，两个维度都缩到一个纹素时停止。
     for (int edge = (std::max)(width, height) / 2; edge > 1 && levels < maxLevels; edge /= 2) {
         ++levels;
     }
@@ -318,7 +318,7 @@ static void bindRippleSettings(Shader& shader, const PixelRippleOptions& ripple,
     const float speed = nonnegativeValue(ripple.speedPxPerSecond, defaults.speedPxPerSecond);
     const float start = std::isfinite(ripple.startTimeSeconds) ? ripple.startTimeSeconds : 0.0f;
     const double age = std::isfinite(time) ? (std::max)(0.0, static_cast<double>(time) - start) : 0.0;
-    // Keep the phase precise and the front bounded when the application clock runs for a long time.
+    // 应用长时间运行时，仍需保持相位精度并限制波前范围。
     const double travel = age * speed;
     shader.setVec2("rippleCenter", unitValue(ripple.centerUV.x, defaults.centerUV.x),
         unitValue(ripple.centerUV.y, defaults.centerUV.y));

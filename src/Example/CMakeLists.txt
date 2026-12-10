@@ -39,7 +39,7 @@ if(BUILD_VULKAN)
     endif()
 endif()
 
-# Check runtime DLLs whenever example is built, including builds that skip the linker.
+# 每次构建 example 都检查运行时 DLL，即使本次跳过链接也要检查。
 set(example_runtime_copy_rule "${CMAKE_CURRENT_BINARY_DIR}/copy_example_runtime_dlls")
 add_custom_command(OUTPUT "${example_runtime_copy_rule}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:example>"

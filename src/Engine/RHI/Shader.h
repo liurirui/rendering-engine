@@ -23,7 +23,7 @@ public:
     Shader(const Shader&) = delete;
     Shader& operator=(const Shader&) = delete;
 
-    // Successful compilation replaces the executable program. Failure preserves any previous program.
+    // 编译成功后替换可执行程序，失败时保留之前的程序。
     virtual bool compileAndReplace(const char* vertex, const char* fragment, const char* geometry = nullptr) = 0;
     virtual bool isValid() const = 0;
 

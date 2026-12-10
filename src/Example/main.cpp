@@ -48,19 +48,19 @@ void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 static void processInput(GLFWwindow* window, bool inputAvailable);
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions);
 
-// settings
+// 初始窗口尺寸
 const unsigned int SRC_WIDTH = 800;
 const unsigned int SRC_HEIGHT = 600;
 
-// camera
+// 相机
 Camera camera(glm::vec3(0.0f, 0.0f, 3.0f));
 static FlyCameraController flyCamera(camera);
 
-// timing
+// 帧计时
 float deltaTime = 0.0f;	
 float lastFrame = 0.0f;
 
-// lighting
+// 光照
 glm::vec3 lightPos(1.2f, 1.0f, 2.0f);
 
 
@@ -132,7 +132,6 @@ static void APIENTRY opengl_debug_message_callback(GLenum source, GLenum type, G
         ", message=" + std::string(message, length));
 }
 
-// Main code
 //int main(int, char**)
 int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPSTR lpCmdLine, _In_ int nShowCmd)
 {
@@ -200,35 +199,35 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 }
 
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions) {
-    // 选择当前平台的 OpenGL Context 和 GLSL 版本。
+    // 选择当前平台的 OpenGL 上下文和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
-    // GL ES 2.0 + GLSL 100
+    // OpenGL ES 2.0 对应 GLSL 100
     const char* glsl_version = "#version 100";
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
     glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_ES_API);
 #elif defined(__APPLE__)
-    // GL 3.2 + GLSL 150
+    // OpenGL 3.2 对应 GLSL 150
     const char* glsl_version = "#version 150";
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);  // 3.2+ only
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);            // Required on Mac
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);  // 仅适用于 OpenGL 3.2 及以上版本
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);            // macOS 要求启用前向兼容
 #else
     // 旧版 OpenGL 3.0 / GLSL 130 配置已停用，仅保留注释供后续跨平台扩展参考。
     //const char* glsl_version = "#version 130";
     //glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     //glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
     
-     // 当前 Windows 路径创建 OpenGL 4.2 Core Context，Shader 使用 GLSL 330。
+     // Windows 使用 OpenGL 4.2 核心模式上下文和 GLSL 330 着色器。
       const char* glsl_version = "#version 330";
      glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
      glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
-     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);  // 3.2+ only
-    //glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);            // 3.0+ only
+     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);  // 仅适用于 OpenGL 3.2 及以上版本
+    // glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);            // 仅适用于 OpenGL 3.0 及以上版本
 #endif
 
-    // Create window with graphics context
+    // 创建窗口和图形上下文
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> windowOwner(
         glfwCreateWindow(SRC_WIDTH, SRC_HEIGHT, "Render Engine", nullptr, nullptr), glfwDestroyWindow);
     GLFWwindow* window = windowOwner.get();
@@ -241,9 +240,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     glfwSetMouseButtonCallback(window, mouse_button_callback);
     glfwSetScrollCallback(window, scroll_callback);
     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-    glfwSwapInterval(1); // Enable vsync
+    glfwSwapInterval(1); // 启用垂直同步
 
-        // glad: load all OpenGL function pointers
+        // 通过 GLAD 加载 OpenGL 函数指针
     // ---------------------------------------
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
     {
@@ -305,7 +304,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     };
     const auto accentLights = addViewerAccentLights(scene, assetManager);
 
-    // Main loop
+    // 主循环
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_BEGIN
 #else
@@ -325,7 +324,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         }
         editorUI.beginFrame();
 
-        // Rendering
+        // 绘制当前帧
         
         int display_w, display_h;
         glfwGetFramebufferSize(window, &display_w, &display_h);
@@ -336,13 +335,13 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 
 
 
-        // per-frame time logic
+        // 更新本帧时间
        // --------------------
         float currentFrame = static_cast<float>(glfwGetTime());
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
         frameOptions.time = lastFrame;
-        // input
+        // 处理输入
         // -----
         processInput(window, glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE);
         for (const auto& light : pointLights) light.syncLightPosition(scene);
@@ -350,7 +349,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         const auto frame = renderer.renderFrame(scene, camera, frameOptions);
         glViewport(0, 0, display_w, display_h);
 
-        glDisable(GL_DEPTH_TEST); // disable depth test so screen-space quad isn't discarded due to depth test.
+        glDisable(GL_DEPTH_TEST); // 绘制屏幕四边形时关闭深度测试，确保画面能够呈现。
         glDepthMask(GL_FALSE);
         glDisable(GL_CULL_FACE);
         if (!screenShader) {
@@ -376,7 +375,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     return 0;
 }
 
-// process all input: query GLFW whether relevant keys are pressed/released this frame and react accordingly
+// 查询本帧 GLFW 按键状态并更新输入。
 // ---------------------------------------------------------------------------------------------------------
 static void processInput(GLFWwindow* window, bool inputAvailable)
 {
@@ -392,7 +391,7 @@ static void processInput(GLFWwindow* window, bool inputAvailable)
     }
     if (!looking) return;
 
-    // Capture initializes GLFW's virtual cursor. Record its origin before the next event poll.
+    // 捕获鼠标时 GLFW 会初始化虚拟光标，应在下次轮询事件前记录其起点。
     double x = 0.0;
     double y = 0.0;
     glfwGetCursorPos(window, &x, &y);
@@ -411,12 +410,11 @@ static void processInput(GLFWwindow* window, bool inputAvailable)
         axis(GLFW_KEY_W, GLFW_KEY_S)), deltaTime);
 }
 
-// glfw: whenever the window size changed (by OS or user resize) this callback function executes
+// 窗口大小改变时，GLFW 会调用此回调。
 // ---------------------------------------------------------------------------------------------
 void framebuffer_size_callback(GLFWwindow* window, int width, int height)
 {
-    // make sure the viewport matches the new window dimensions; note that width and 
-    // height will be significantly larger than specified on retina displays.
+    // 视口采用帧缓冲的实际像素尺寸。高像素密度显示器的帧缓冲可能比窗口的逻辑尺寸更大。
     glViewport(0, 0, width, height);
     WindowRenderState* state = static_cast<WindowRenderState*>(glfwGetWindowUserPointer(window));
     if (state) {
@@ -441,7 +439,7 @@ static void mouse_button_callback(GLFWwindow* window, int button, int action, in
 }
 
 
-// glfw: whenever the mouse scroll wheel scrolls, this callback is called
+// GLFW 在鼠标滚轮滚动时调用此回调。
 // ----------------------------------------------------------------------
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset)
 {

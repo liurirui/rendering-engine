@@ -66,7 +66,7 @@ GLint addressMode(SamplerAddressMode mode) {
     return GL_REPEAT;
 }
 
-// Uploads use client memory even when the host has configured a pixel-unpack buffer.
+// 即使宿主已绑定像素解包缓冲区，上传仍从客户端内存读取。
 class TextureUploadState {
 public:
     explicit TextureUploadState(GLenum target) : target_(target) {
@@ -197,7 +197,7 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
         }
         pixels = upload->pixels;
         if (pitch != rowBytes) {
-            // The contract permits byte strides that GL_UNPACK_ROW_LENGTH cannot express.
+            // 接口允许按字节指定行跨度，某些跨度无法用 GL_UNPACK_ROW_LENGTH 表示。
             packed.resize(rowBytes * desc.height);
             const auto* src = static_cast<const unsigned char*>(pixels);
             for (std::size_t row = 0; row < desc.height; ++row) {

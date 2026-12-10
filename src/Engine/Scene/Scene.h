@@ -25,7 +25,7 @@ public:
 	const std::string& getEnvironmentHdrPath() const { return environmentHdrPath_; }
 	static std::unique_ptr<SceneNode> instantiateModel(const ModelAsset& asset);
 	void createModel(const std::string& modelPath, AssetManager& assets);
-	// Returns the number of world matrices recomputed, including affected descendants.
+	// 返回重新计算的世界矩阵数量，包含受影响的后代节点。
 	std::size_t updateWorldTransforms();
 	std::uint64_t getInstanceId() const { return instanceId_; }
 	// 从屏幕像素生成拾取结果。第一版使用 Mesh 的世界空间 AABB，避免编辑器依赖 GPU ID Pass。
@@ -33,13 +33,13 @@ public:
 		int viewportWidth, int viewportHeight, Mesh** pickedMesh = nullptr);
 	SceneNode* pickObject(const CameraView& view, const glm::vec2& point,
 		const glm::vec2& viewportSize, Mesh** pickedMesh = nullptr);
-	// Ownership transfers on success. On rejection, the passed unique_ptr is left unchanged.
-	// Pass nullptr as the parent to attach to the scene root.
+	// 成功时移交所有权。拒绝操作时，传入的 unique_ptr 仍持有原对象。
+	// 父节点传 nullptr 表示挂到场景根节点。
 	bool attach(std::unique_ptr<SceneNode>&& node, SceneNode* parent = nullptr);
-	// Keep the local transform when moving a node to a new parent.
+	// 重新指定父节点时保留节点的局部变换。
 	bool reparent(SceneNode* node, SceneNode* parent = nullptr);
 	std::unique_ptr<SceneNode> detach(SceneNode* node);
-	// Resolve an ID in the current scene tree. The returned pointer is borrowed.
+	// 按标识在当前场景树中查找，返回的指针仅供借用。
 	SceneNode* findNode(SceneNode::Id id) const;
 	Light* AddLight(LightType type, const glm::vec3& param,
 		const glm::vec3& color, float intensity);

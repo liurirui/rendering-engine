@@ -20,7 +20,7 @@ class Mesh;
 
 struct MaterialTextureAction {
     const char* label = nullptr;
-    // Borrowed for the duration of EditorUI::draw().
+    // 仅在 EditorUI::draw() 调用期间借用。
     Mesh* mesh = nullptr;
 };
 
@@ -78,4 +78,4 @@ private:
     float gizmoWorldPerPixel_ = 0.0f;
 };
 
-} // namespace realtimerenderingengine
+} // 命名空间 realtimerenderingengine 结束

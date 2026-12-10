@@ -54,7 +54,7 @@ private:
     RenderContext& renderContext_;
     std::string rootPath_;
     ShaderLibrary shaderLibrary_;
-    // Windows absolute lexical paths plus color-space identity; case/symlink aliases remain distinct.
+    // 缓存键包含按 Windows 路径规则规范化的绝对路径及颜色空间。大小写或符号链接产生的别名仍分别处理。
     TextureCache textureCache_;
     std::unordered_map<std::string, std::shared_ptr<ModelAsset>> modelCache_;
     // MeshResource 的生命周期由缓存和 Mesh 实例共同持有，多个实例共享 GPU buffer。

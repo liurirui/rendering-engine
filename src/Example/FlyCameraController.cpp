@@ -46,4 +46,4 @@ void FlyCameraController::releaseLookCapture(double x, double y) {
     updateLookCapture(false, true, false);
 }
 
-} // namespace realtimerenderingengine
+} // 命名空间 realtimerenderingengine 结束

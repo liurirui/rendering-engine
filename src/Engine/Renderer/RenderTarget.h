@@ -47,7 +47,7 @@ TextureDesc describeRenderTargetColor(const RenderTargetColorDesc& color, int wi
 TextureDesc describeRenderTargetDepth(const RenderTargetDepthDesc& depth, int width, int height,
     std::uint32_t samples);
 
-// RenderTarget 拥有一个 framebuffer 的 attachment 纹理，并统一维护尺寸和生命周期。
+// RenderTarget 持有一个帧缓冲的附件纹理，统一管理尺寸和生命周期。
 class RenderTarget final {
 public:
     RenderTarget(RenderContext& renderContext, const RenderTargetDesc& desc);

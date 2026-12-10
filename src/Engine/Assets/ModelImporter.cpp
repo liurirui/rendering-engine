@@ -186,7 +186,7 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
         mat->Get(AI_MATKEY_GLTF_TEXTURE_SCALE(aiTextureType_NORMALS, 0), material.normalScale);
         mat->Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_AMBIENT_OCCLUSION, 0), material.occlusionStrength);
     }
-    // Legacy glTF aliases are only meaningful for a glTF source.
+    // 仅对 glTF 来源识别旧版 glTF 属性别名。
     if (sourceIsGltf)
         material.setDiffuseMap(loadMaterialTexture(mat, scene, textures, sourcePath,
             AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_BASE_COLOR_TEXTURE, "baseColor"));
@@ -209,7 +209,7 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
     if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_AMBIENT_OCCLUSION, 0, "ao")) {
         material.setAoMap(texture);
     }
-    // This bundled Assimp glTF importer exposes occlusion through LIGHTMAP.
+    // 随附版本的 Assimp 通过 LIGHTMAP 提供 glTF 遮蔽贴图。
     if (sourceIsGltf && !material.hasAoMap()) {
         material.setAoMap(loadMaterialTexture(mat, scene, textures, sourcePath,
             aiTextureType_LIGHTMAP, 0, "ao"));
@@ -219,9 +219,8 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
         material.setEmissiveMap(texture);
     }
 
-    // A material only opts into metallic-roughness when its source actually
-    // declares that workflow.  OBJ/MTL, DAE and arbitrary FBX properties are
-    // not reliably convertible to PBR, so they use the engine default data.
+    // 只有源材质明确声明了金属度与粗糙度工作流时才启用它。
+    // OBJ/MTL、DAE 和任意 FBX 属性都无法可靠地转换成 PBR 参数，因此沿用引擎默认值。
     bool hasMetallicFactor = false;
     bool hasRoughnessFactor = false;
     float value = 0.0f;
@@ -240,7 +239,7 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
 
     if (usesMetallicRoughness) {
         material.workflow = MaterialWorkflow::MetallicRoughness;
-        // glTF defaults these factors to 1.0 when a factor is omitted.
+        // glTF 缺省的这些因子均为 1.0。
         if (!hasMetallicFactor) {
             material.metallic = sourceIsGltf || mat->GetTextureCount(aiTextureType_METALNESS) > 0 ? 1.0f : 0.0f;
         }
@@ -264,9 +263,8 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
         }
     }
     else {
-        // Explicitly convert the old specular-gloss workflow when it is
-        // actually present.  This preserves legacy PBR-like assets without
-        // treating every diffuse-only OBJ/DAE material as specular-gloss.
+        // 仅在源材质确实声明旧版镜面反射与光泽度工作流时执行转换。
+        // 这样既能保留旧资产的 PBR 外观，也能让只有漫反射信息的 OBJ 或 DAE 材质走默认路径。
         float shininess = 0.0f;
         const bool hasShininess = mat->Get(AI_MATKEY_SHININESS, shininess) == AI_SUCCESS;
         if (material.hasSpecularMap() || material.hasReflectionMap() || hasShininess) {
@@ -299,7 +297,7 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
         ", metallic=" + std::to_string(material.metallic) +
         ", roughness=" + std::to_string(material.roughness));
 
-    // Variant 宏属于 Shader 资源引用的一部分。当前先把法线贴图分支编译成独立 program，
+    // 变体宏是着色器资源引用的一部分。法线贴图分支编译为独立的着色器程序，
     // 无法线贴图材质不再携带切线空间采样代码；后续可继续扩展 Alpha/Skinned 等关键字。
     if (material.hasNormalMap()) {
         materialAsset->shader.defines.emplace_back("MATERIAL_NORMAL_MAP");

@@ -56,7 +56,7 @@ bool drawCapture(RenderContext& context, GraphicsPipeline& pipeline, const Geome
     context.endRendering();
     return context.checkErrors(target.desc().debugName.c_str());
 }
-} // namespace
+} // 匿名命名空间结束
 
 IBLSystem::IBLSystem(RenderContext& context) : context_(context) {}
 IBLSystem::~IBLSystem() = default;

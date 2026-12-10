@@ -12,7 +12,7 @@ ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAs
     ShaderHandle handle = materialAsset && materialAsset->shader.isValid()
         ? materialAsset->shader : ShaderHandle(ShaderLibrary::DefaultLitShaderName());
     const Material& material = resolveMaterial(materialAsset, materialInstance);
-    // Variant selection uses the same resolved material as uniform binding.
+    // 选择着色器变体和绑定 uniform 时使用同一份已解析的材质数据。
     auto& defines = handle.defines;
     defines.erase(std::remove(defines.begin(), defines.end(), "MATERIAL_NORMAL_MAP"), defines.end());
     if (supportsNormalMapping && material.hasNormalMap())
@@ -27,7 +27,7 @@ static void bindMaterialTexture(RenderContext& context, const std::shared_ptr<Te
 }
 
 void MaterialSystem::bindMaterial(RenderContext& context, const Material& material, Shader& shader, int firstTextureSlot) {
-    // MaterialSystem 是材质数据到 Shader uniform/texture 的唯一绑定入口。
+    // 由 MaterialSystem 统一将材质数据绑定到着色器的 uniform 和纹理采样器。
     shader.use();
     shader.setVec3("ambientColor", material.ambientColor);
     shader.setVec3("diffuseColor", material.diffuseColor);
@@ -59,7 +59,7 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
     shader.setBool("hasHeightMap", material.hasHeightMap());
 
     int slot = firstTextureSlot;
-    // Preserve the diffuse-sampler alias for host-registered techniques.
+    // 保留漫反射采样器的别名，供宿主注册的渲染技术使用。
     shader.setInt("baseTexture", firstTextureSlot);
     bindMaterialTexture(context, material.diffuseMap, shader, "diffuseMap", slot);
     bindMaterialTexture(context, material.normalMap, shader, "normalMap", slot);

@@ -11,12 +11,12 @@ class Mesh;
 class PointLight;
 class Scene;
 
-// Returned mesh is owned by the scene.
+// 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);
 bool addViewerBloomSample(Scene& scene, AssetManager& assets);
 
 struct ViewerLightEmitter {
-    PointLight* light = nullptr; // Borrowed from the scene.
+    PointLight* light = nullptr; // 从场景借用。
     std::uint64_t nodeId = 0;
 
     bool hasEmitter() const { return nodeId != 0; }

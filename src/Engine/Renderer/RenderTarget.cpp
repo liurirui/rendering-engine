@@ -133,7 +133,7 @@ bool RenderTarget::createAttachments(int width, int height) {
         return false;
     }
 
-    // Candidate owns the old framebuffer after the swap and releases it before the old textures.
+    // 交换后由候选对象持有旧帧缓冲，先释放旧帧缓冲，再释放旧纹理。
     framebuffer_.swap(candidate);
     colorTextures_.swap(colors);
     depthTexture_.swap(depth);

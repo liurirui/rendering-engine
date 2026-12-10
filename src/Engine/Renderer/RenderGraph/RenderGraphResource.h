@@ -34,6 +34,6 @@ struct RenderGraphResource {
     std::optional<std::size_t> transientFramebuffer;
     realtimerenderingengine::TextureDesc textureDesc;
     const realtimerenderingengine::Texture2D* texture = nullptr;
-    std::vector<Contents> initialContents; // Empty when no external contents were declared.
+    std::vector<Contents> initialContents; // 未声明外部内容时为空。
     std::vector<Contents> contents;
 };

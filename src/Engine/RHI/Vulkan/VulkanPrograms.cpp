@@ -30,7 +30,7 @@ struct VulkanRenderContext::State::Program final : Shader {
 
     bool compileAndReplace(const char* vertexSource, const char* fragmentSource, const char* geometrySource) override;
     bool isValid() const override { return vertex && fragment; }
-    // Uniform writes are stored with the program and snapshotted at draw submission.
+    // uniform 值随程序保存，提交绘制时记录当时的值。
     void use() const override {}
     void setInt(const char* name, int value) const override {
         for (auto& binding : bindings) {
@@ -98,7 +98,7 @@ namespace {
 void requireReflection(spvc_result result, const char* operation) {
     if (result != SPVC_SUCCESS) throw std::runtime_error(operation);
 }
-} // namespace
+} // 匿名命名空间结束
 
 void VulkanRenderContext::State::Program::reflectMembers(spvc_compiler compiler, spvc_type type,
     const std::string& prefix, std::size_t base, std::size_t binding) {
@@ -222,7 +222,7 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
         shaderc::CompileOptions options;
         options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
         options.SetTargetSpirv(shaderc_spirv_version_1_3);
-        // Lower the engine's existing named GLSL parameters to uniform blocks and descriptors.
+        // 将引擎已有的 GLSL 具名参数转换为统一缓冲块和描述符。
         options.SetVulkanRulesRelaxed(true);
         options.SetAutoBindUniforms(true);
         options.SetAutoMapLocations(true);
@@ -356,7 +356,7 @@ std::uint32_t bits(float value) {
     std::memcpy(&result, &value, sizeof(result));
     return result;
 }
-} // namespace
+} // 匿名命名空间结束
 
 VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, PrimitiveTopology topology) {
     const auto& extent = *owner.active;

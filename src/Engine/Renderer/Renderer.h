@@ -21,19 +21,19 @@ class Texture2D;
 struct RenderStats;
 
 struct RenderedFrame {
-    // Borrowed linear HDR color, valid until the next render, resize, or destruction.
+    // 借用的线性 HDR 颜色纹理，有效期到下次渲染、调整尺寸或销毁为止。
     const Texture2D* color = nullptr;
-    // The camera snapshot used to render color. Meaningful only when color is present.
+    // 渲染颜色纹理时的相机快照，仅在有颜色输出时有效。
     CameraView view;
-    // Borrowed tone-mapped linear color, valid for the same interval as color.
+    // 借用的线性色调映射结果，有效期与 color 相同。
     const Texture2D* displayColor = nullptr;
-    // Actual scene samples before resolve. The exported textures are single-sampled.
+    // 多重采样解析前的实际场景采样数。导出的纹理均为单采样。
     std::uint32_t sceneSamples = 1;
-    // Estimated storage for persistent scene color, Bloom mask and depth attachments.
+    // 常驻场景颜色、泛光遮罩和深度附件的存储估算值。
     std::size_t sceneAttachmentBytes = 0;
-    // Why the requested tier was unavailable. Meaningful only on a published color frame.
+    // 请求的采样档位不可用的原因，仅在已发布颜色输出的帧上有效。
     SceneSampleFallback sceneSampleFallback = SceneSampleFallback::None;
-    // Applied raster displacement. The published view remains stable for picking.
+    // 实际施加的光栅化偏移。发布的视图保持稳定，供拾取使用。
     glm::vec2 jitterPixels{0.f};
 };
 
@@ -42,11 +42,11 @@ public:
     Renderer(RenderContext& renderContext, AssetManager& assetManager);
     ~Renderer();
 
-    // Borrowed linear HDR color, valid until the next render, resize, or destruction.
+    // 借用的线性 HDR 颜色纹理，有效期到下次渲染、调整尺寸或销毁为止。
     const Texture2D* render(Scene& scene, Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options = {});
-    // Retry unavailable targets even at the current extent. An already valid extent is a no-op.
+    // 即使尺寸未变，也要重试此前不可用的目标。相同尺寸的有效目标可直接复用。
     void resize(int width, int height);
 
     const RenderStats& getRenderStats() const;

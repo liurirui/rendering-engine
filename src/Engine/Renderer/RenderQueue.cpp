@@ -45,7 +45,7 @@ bool opaqueLess(const RenderItem& lhs, const RenderItem& rhs) {
     return lhs.cameraDistance < rhs.cameraDistance;
 }
 
-} // namespace
+} // 匿名命名空间结束
 
 void RenderQueue::clear() {
     shadowCasters.clear();

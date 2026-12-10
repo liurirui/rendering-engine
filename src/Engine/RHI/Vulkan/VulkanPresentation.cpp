@@ -46,7 +46,7 @@ TextureFormat swapchainTextureFormat(VkFormat format) {
     default: throw std::runtime_error("Unsupported Vulkan swapchain format.");
     }
 }
-} // namespace
+} // 匿名命名空间结束
 
 VulkanRenderContext::VulkanRenderContext() : state_(new State) {}
 VulkanRenderContext::~VulkanRenderContext() = default;
