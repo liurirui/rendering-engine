@@ -24,7 +24,7 @@ add_test(NAME material_pipeline COMMAND material_pipeline_tests)
 set_tests_properties(material_pipeline PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
 if(BUILD_VULKAN)
-    add_executable(backend_render_parity backend_render_parity.cpp)
+    add_executable(backend_render_parity backend_render_parity.cpp ../src/Example/ViewerScene.cpp)
     set_property(TARGET backend_render_parity PROPERTY FOLDER "Tests")
     target_include_directories(backend_render_parity PRIVATE ${glfw_INCLUDE_DIRS})
     target_link_libraries(backend_render_parity PRIVATE engine_opengl engine_vulkan ${glfw_LIBRARIES})

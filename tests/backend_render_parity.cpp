@@ -12,6 +12,7 @@
 #include <RHI/Shader.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
 #include "display_test_scene.h"
+#include "../src/Example/ViewerScene.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
 
@@ -261,6 +262,58 @@ void verifyMsaa(RenderContext& context, const FrameCallback& beginFrame,
         "MSAA did not survive resize");
     options.sceneSamples = 1;
     require(draw().sceneSamples == 1, "switching back to 1x retained multisample attachments");
+}
+
+void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel) {
+    constexpr int width = 97, height = 61;
+    context.windowsWidth = width;
+    context.windowsHeight = height;
+    AssetManager assets(context, ".");
+    Scene scene("Rectangular Bloom baseline");
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.display.exposure = 1.f;
+    options.clearColor = glm::vec4(.03f, .07f, .11f, 1.f);
+    // Attachment coordinates: core, just right and above the quad, then the opposite corner.
+    const std::array<glm::ivec2, 4> probes{{{61, 42}, {66, 42}, {61, 48}, {0, 0}}};
+    const auto captureHdr = [&](bool bloom) {
+        options.bloom.enabled = bloom;
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        require(frame.color && frame.displayColor && frame.color->width() == width && frame.color->height() == height &&
+            frame.displayColor->width() == width && frame.displayColor->height() == height, "incorrect rectangular frame size");
+        require(!bloom || frame.color->desc().debugName == "post/bloom:color0", "rectangular Bloom fell back");
+        endFrame();
+        std::array<glm::vec3, 4> hdr;
+        for (std::size_t i = 0; i < probes.size(); ++i) {
+            hdr[i] = glm::vec3(readPixel(*frame.color, probes[i].x, probes[i].y));
+        }
+        return hdr;
+    };
+    for (const auto& pixel : captureHdr(true)) {
+        require(glm::length(pixel - glm::vec3(options.clearColor)) < .001f, "Bloom changed flat scene HDR");
+    }
+
+    require(addViewerBloomSample(scene, assets), "Viewer Bloom sample unavailable");
+    const auto baseline = captureHdr(false);
+    const auto bloom = captureHdr(true);
+    // At 45 degrees vertical FOV, the quad covers x=58..64 and y=38..45 (inclusive).
+    // Filtering that binary mask (red=8) at texel centers with bilinear clamp,
+    // the four-tap down and five-tap up kernels give these linear HDR increments.
+    // Using 1/width for both axes would give .2944 instead of .5111 above the quad.
+    const std::array<float, 4> expectedRedHalo{{2.0325f, .5902f, .5111f, .0148f}};
+    for (std::size_t i = 0; i < probes.size(); ++i) {
+        const float expectedBase = i == 0 ? 8.f : options.clearColor.r;
+        const float redHalo = bloom[i].r - baseline[i].r;
+        std::cout << "rectangular red HDR (" << probes[i].x << ", " << probes[i].y << ") off=" << baseline[i].r
+            << " on=" << bloom[i].r << " delta=" << redHalo << '\n';
+        require(std::abs(baseline[i].r - expectedBase) < .001f, "misplaced Viewer Bloom sample");
+        // Match the existing halo tolerance to allow GPU interpolation rounding.
+        require(std::abs(redHalo - expectedRedHalo[i]) < .003f, "misplaced rectangular Bloom response");
+    }
 }
 
 void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
@@ -681,6 +734,8 @@ int main(int argc, char** argv) {
         verifyMsaa(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyBloomHalo(gl, noop, noop, readGL);
         verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyRectangularBloom(gl, noop, noop, readGL);
+        verifyRectangularBloom(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyColorResolve(gl, noop, noop, readGL);
         if (argc == 2 && std::string(argv[1]) == "--measure-aa") {
             GLint timerBits = 0;
