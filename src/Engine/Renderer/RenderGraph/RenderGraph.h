@@ -50,6 +50,10 @@ public:
     realtimerenderingengine::RenderTarget* getRenderTarget(RenderGraphResourceHandle handle);
     const realtimerenderingengine::Texture2D* getTexture(RenderGraphResourceHandle handle) const;
 
+    // 候选从低到高排列。每次执行结束时发布优先级最高且整张已写出的纹理。
+    RenderGraphExportHandle exportTexture(const char* name, std::vector<RenderGraphResourceHandle> candidates);
+    const realtimerenderingengine::Texture2D* exportedTexture(RenderGraphExportHandle handle) const;
+
     template<typename Execute>
     void addPass(const char* name, std::vector<RenderGraphResourceAccess> resources, Execute&& execute) {
         passes_.push_back(std::make_unique<RenderGraphExecutePass<std::decay_t<Execute>>>(
@@ -66,6 +70,12 @@ private:
 
     std::vector<std::unique_ptr<RenderGraphPass>> passes_;
     std::vector<RenderGraphResource> resources_;
+    struct TextureExport {
+        std::string name;
+        std::vector<RenderGraphResourceHandle> candidates;
+        const realtimerenderingengine::Texture2D* published = nullptr;
+    };
+    std::vector<TextureExport> exports_;
     struct TransientFramebuffer {
         realtimerenderingengine::RenderTargetDesc desc;
         std::size_t firstResource; // 依次列出各颜色槽位，若有深度附件则置于末尾。

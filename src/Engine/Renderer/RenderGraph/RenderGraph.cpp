@@ -93,6 +93,14 @@ AttachmentStoreAction RenderGraph::attachmentStoreAction(const RenderGraphResour
 }
 
 bool RenderGraph::validate() const {
+    for (const auto& output : exports_) {
+        for (const auto candidate : output.candidates) {
+            if (!isValidHandle(candidate)) {
+                Logger::Error("RenderGraph invalid export candidate. output=" + output.name);
+                return false;
+            }
+        }
+    }
     for (const auto& pass : passes_) {
         const auto& uses = pass->resources();
         for (std::size_t index = 0; index < uses.size(); ++index) {
@@ -139,6 +147,7 @@ bool RenderGraph::validate() const {
 }
 
 bool RenderGraph::execute(RenderContext* context) {
+    for (auto& output : exports_) output.published = nullptr;
     stats_ = {};
     stats_.passCount = passes_.size();
     stats_.resourceCount = resources_.size();
@@ -223,7 +232,25 @@ bool RenderGraph::execute(RenderContext* context) {
             });
         }
     }
+    for (auto& output : exports_) {
+        for (auto it = output.candidates.rbegin(); it != output.candidates.rend(); ++it) {
+            if (wasWritten(*it)) {
+                output.published = getTexture(*it);
+                break;
+            }
+        }
+    }
     return true;
+}
+
+RenderGraphExportHandle RenderGraph::exportTexture(const char* name, std::vector<RenderGraphResourceHandle> candidates) {
+    if (candidates.empty()) return {};
+    exports_.push_back({name ? name : "output", std::move(candidates)});
+    return {exports_.size() - 1, frame_};
+}
+
+const Texture2D* RenderGraph::exportedTexture(RenderGraphExportHandle handle) const {
+    return handle.frame == frame_ && handle.index < exports_.size() ? exports_[handle.index].published : nullptr;
 }
 
 bool RenderGraph::wasWritten(RenderGraphResourceHandle handle, const TextureSubresourceRange& range) const {
@@ -234,6 +261,7 @@ bool RenderGraph::wasWritten(RenderGraphResourceHandle handle, const TextureSubr
 }
 
 void RenderGraph::clear() {
+    exports_.clear();
     releaseTransientResources();
     passes_.clear();
     resources_.clear();

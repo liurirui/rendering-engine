@@ -277,6 +277,41 @@ void verifyAttachmentLoads() {
         "test-only depth discard retained contents or invalidated a sibling face");
 }
 
+void verifyTextureExports() {
+    TestContext context;
+    TestTexture base(TextureUsage::ColorAttachment), effect(TextureUsage::ColorAttachment);
+    RenderGraph graph;
+    const auto scene = graph.importTexture("scene", base);
+    const auto lens = graph.importTexture("lens", effect, true);
+    const auto hdr = graph.exportTexture("HDR", {scene, lens});
+    const auto effectOnly = graph.exportTexture("effect only", {lens});
+    const auto empty = graph.exportTexture("disabled", {});
+    auto effectResult = Result::Skipped;
+    graph.addPass("scene", {{scene, TextureAccess::ColorAttachment}}, [&](RenderContext*) {
+        require(!graph.exportedTexture(hdr), "published a frame while its graph was executing");
+        return Result::Success;
+    });
+    graph.addPass("effect", {{lens, TextureAccess::ColorAttachment}}, [&](RenderContext*) { return effectResult; });
+    require(!graph.exportedTexture(hdr) && graph.execute(&context) && graph.exportedTexture(hdr) == &base &&
+        !graph.exportedTexture(effectOnly) && !graph.exportedTexture(empty), "published imported or absent output");
+    effectResult = Result::Success;
+    require(graph.execute(&context) && graph.exportedTexture(hdr) == &effect &&
+        graph.exportedTexture(effectOnly) == &effect, "did not publish the highest-priority written output");
+    effectResult = Result::Failed;
+    require(graph.execute(&context) && graph.exportedTexture(hdr) == &base &&
+        !graph.exportedTexture(effectOnly), "failed producer leaked its previous output");
+    graph.clear();
+    const auto next = graph.importTexture("next", base);
+    const auto nextExport = graph.exportTexture("next", {next});
+    graph.addPass("write next", {{next, TextureAccess::ColorAttachment}}, [](RenderContext*) { return Result::Success; });
+    require(graph.execute(&context) && graph.exportedTexture(nextExport) == &base && !graph.exportedTexture(hdr),
+        "old export resolved after clear and slot reuse");
+    graph.exportTexture("stale candidate", {scene});
+    const int previousTransitions = context.transitions;
+    require(!graph.execute(&context) && !graph.exportedTexture(nextExport) && context.transitions == previousTransitions,
+        "invalid export left a result published or started recording");
+}
+
 void verifyImportedSubresources() {
     TestContext context;
     TestTexture cube(TextureUsage::Sampled | TextureUsage::DepthStencilAttachment, TextureKind::Cube);
@@ -344,6 +379,7 @@ void verifyOptionalSampleTransition() {
     const auto scene = graph.importTexture("scene", sceneTexture);
     const auto bloom = graph.importTexture("bloom", bloomTexture);
     const FrameColorCandidates candidates{scene, bloom};
+    const auto hdr = graph.exportTexture("HDR", candidates);
     graph.addPass("produce", {{scene, TextureAccess::ColorAttachment}, {bloom, TextureAccess::ColorAttachment}},
         [](RenderContext*) { return Result::Success; });
     const std::vector<RenderGraphResourceAccess> samples{
@@ -362,7 +398,7 @@ void verifyOptionalSampleTransition() {
     require(graph.execute(&context) && graph.stats().failedPassCount == 0 &&
         selected == &sceneTexture && retried == &bloomTexture,
         "optional transition failure did not stay local to its consumer");
-    require(graph.wasWritten(bloom) && resolveFrameColor(graph, candidates) == &bloomTexture,
+    require(graph.wasWritten(bloom) && graph.exportedTexture(hdr) == &bloomTexture,
         "read transition failure erased a successfully written result");
 }
 }
@@ -374,6 +410,7 @@ int main() {
         verifyInvalidDeclarations();
         verifySubresourcesAndFailure();
         verifyAttachmentLoads();
+        verifyTextureExports();
         verifyImportedSubresources();
         verifyOptionalSampleRequiresWrite();
         verifyOptionalSampleTransition();

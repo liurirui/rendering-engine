@@ -83,6 +83,8 @@ HDR 返回值与 Tone Mapping 使用同一候选顺序，优先选择成功写�
 
 `RenderFrameOptions::bloom.enabled` 独立控制材质自发光 Bloom，`bloom.intensity` 控制线性 HDR 合成强度。强度为零、负数或非有限值时跳过 Bloom 链。省略开关时保留旧效果预设，`None` 关闭 Bloom，其余预设默认启用 Bloom。两个 Viewer 默认关闭 Bloom，并共用一个明确带 HDR 自发光的样例。普通场景光照、IBL 和调试灯标记仍只影响场景颜色。场景 HDR、自发光遮罩和后处理纹理使用 `ClampToEdge`，让屏幕边缘在启用 Bloom 和回退时表现一致。
 
+Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显示输出的有序候选。整张图执行完毕后，每组发布优先级最高且本次完整写出的纹理。再次执行先撤下上次结果；清图归还借用的目标，旧导出句柄随帧失效。
+
 `RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。开启 FXAA 时，边缘判定使用感知亮度估计，滤波从线性纹理采样，像素步长由输入纹理尺寸计算。FXAA 未写入时回退到同帧的 Tone Mapping 结果。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。
 
 两个 Viewer 都显式启用显示输出。窗口呈现负责一次 sRGB 编码，Vulkan 的 sRGB 附件使用硬件转换，普通目标由呈现 Shader 应用标准分段函数。Vulkan Viewer 单帧缺少显示结果或无法绘制呈现画面时，对已获取的交换链图像清屏并提交呈现，下一帧继续尝试。Vulkan Viewer 每次取得交换链图像时都同步其尺寸，Renderer 对已经有效的同尺寸请求直接返回，首次分配或后续 resize 失败时会继续尝试。OpenGL 的 ImGui 在画面呈现之后绘制。Renderer 根据有效目标生成实际帧的 `CameraView`，resize 回退时 Editor 仍使用实际显示帧的视图进行拾取、选框和 Gizmo 操作。

@@ -57,9 +57,11 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         rasterView.projection = shift * frame.view.projection;
     }
     const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options);
-    const auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options);
-    const auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
+    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options);
+    auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         extent.x, extent.y, options.display);
+    const auto hdrExport = frameGraph_.exportTexture("frame HDR", std::move(hdrOutputs));
+    const auto displayExport = frameGraph_.exportTexture("frame display", std::move(displayOutputs));
 
     const bool graphValid = frameGraph_.execute(&renderContext_);
     lastRenderGraphStats_ = frameGraph_.stats();
@@ -69,8 +71,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         meshRenderer_->handleUnwrittenScene(frameGraph_, sceneOutput);
         return {};
     }
-    frame.color = resolveFrameColor(frameGraph_, hdrOutputs);
-    frame.displayColor = resolveFrameColor(frameGraph_, displayOutputs);
+    frame.color = frameGraph_.exportedTexture(hdrExport);
+    frame.displayColor = frameGraph_.exportedTexture(displayExport);
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();

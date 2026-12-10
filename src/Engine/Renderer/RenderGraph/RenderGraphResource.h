@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Renderer/RenderTarget.h>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -25,6 +26,11 @@ struct RenderGraphTextureDesc {
 struct RenderGraphFramebufferViews {
     std::vector<RenderGraphResourceHandle> colors;
     RenderGraphResourceHandle depth;
+};
+
+struct RenderGraphExportHandle {
+    std::size_t index = 0;
+    std::uint64_t frame = 0;
 };
 
 struct RenderGraphResource {
