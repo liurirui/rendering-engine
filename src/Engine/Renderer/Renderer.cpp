@@ -106,19 +106,29 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         rasterView.projection = shift * frame.view.projection;
     }
     const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options);
-    RenderGraphExportHandle capture;
+    RenderGraphResourceHandle capture;
+    RenderGraphExportHandle captureExport;
     if (history) {
-        if (options.captureSceneHistory && sceneOutput.singleSampleDepth.isValid()) {
+        if ((options.captureSceneHistory || options.exportReprojectedHistory) && sceneOutput.singleSampleDepth.isValid()) {
             capture = historyCapture_.addPass(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
                 history->gpu, sceneOutput.hdr, sceneOutput.singleSampleDepth, extent, frame.jitterPixels, frame.view.projection);
+            if (capture.isValid()) captureExport = frameGraph_.exportTexture("captured scene history", {capture});
         } else {
             history->gpu = {};
         }
     }
-    SceneVelocityExports velocityExports;
-    if (options.exportSceneVelocity && sceneOutput.surfaceQueue) {
-        velocityExports = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
+    RenderGraphExportHandle velocityExport, validityExport, reprojection;
+    if (options.needsSceneVelocity() && sceneOutput.surfaceQueue) {
+        const auto velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
             extent, rasterView, frame.view, frame.previousStableView);
+        if (velocity.velocity.isValid()) {
+            velocityExport = frameGraph_.exportTexture("frame scene velocity", {velocity.velocity});
+            validityExport = frameGraph_.exportTexture("frame velocity validity", {velocity.validity});
+            if (options.exportReprojectedHistory && previousCapture && capture.isValid()) {
+                reprojection = historyCapture_.addReprojection(frameGraph_, assetManager_.getShaderLibrary(), *previousCapture, capture,
+                    velocity.velocity, velocity.validity, frame.jitterPixels);
+            }
+        }
     }
     RenderGraphExportHandle normalExport;
     if (options.exportNormalRoughness && sceneOutput.surfaceQueue) {
@@ -145,17 +155,18 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.color = frameGraph_.exportedTexture(hdrExport);
     frame.displayColor = frameGraph_.exportedTexture(displayExport);
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
-    frame.sceneVelocity = frameGraph_.exportedTexture(velocityExports.velocity);
-    frame.sceneVelocityValidity = frameGraph_.exportedTexture(velocityExports.validity);
+    frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
+    frame.sceneVelocityValidity = frameGraph_.exportedTexture(validityExport);
     frame.sceneNormalRoughness = frameGraph_.exportedTexture(normalExport);
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();
     if (!frame.color) return {};
     if (history) {
-        frame.currentSceneHistory = frameGraph_.exportedTexture(capture);
+        frame.currentSceneHistory = frameGraph_.exportedTexture(captureExport);
         if (frame.currentSceneHistory) {
             frame.previousSceneHistory = previousCapture;
+            frame.reprojectedSceneHistory = frameGraph_.exportedTexture(reprojection);
             history->gpu.writeIndex = 1 - history->gpu.writeIndex;
             history->gpu.hasPrevious = true;
         }

@@ -80,6 +80,7 @@ const char* ShaderLibrary::ScreenShaderName() { return "engine/screen"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::FxaaShaderName() { return "engine/display/fxaa"; }
 const char* ShaderLibrary::SceneHistoryShaderName() { return "engine/temporal/scene-history"; }
+const char* ShaderLibrary::HistoryReprojectionShaderName() { return "engine/temporal/reprojection"; }
 const char* ShaderLibrary::PostProcessShaderName() { return "engine/post-process"; }
 const char* ShaderLibrary::IBLShaderName() { return "engine/ibl"; }
 
@@ -118,6 +119,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
 
     registerPass(SceneHistoryShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/scene_history.frag", ""});
+    registerPass(HistoryReprojectionShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/history_reprojection.frag", ""});
     registerPass(ToneMapShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_tonemap.frag", ""});
     registerPass(FxaaShaderName(), ShaderPassType::Forward,

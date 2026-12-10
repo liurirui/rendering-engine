@@ -86,14 +86,13 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     return outputs;
 }
 
-SceneVelocityExports addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
+SceneVelocityOutputs addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
     glm::ivec2 extent, const CameraView& rasterView, const CameraView& stableView, const std::optional<CameraView>& previousView) {
     VelocityMatrices motion{stableView.viewProjection()};
     if (previousView) motion.previous = previousView->viewProjection();
     const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, motion);
     if (outputs.colors.empty()) return {};
-    return {graph.exportTexture("frame scene velocity", {outputs.colors[0]}),
-        graph.exportTexture("frame velocity validity", {outputs.colors[1]})};
+    return {outputs.colors[0], outputs.colors[1]};
 }
 
 RenderGraphExportHandle addSceneNormalRoughnessPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,

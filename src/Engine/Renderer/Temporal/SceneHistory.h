@@ -18,9 +18,11 @@ struct SceneHistoryTargets {
 
 class SceneHistoryCapture {
 public:
-    RenderGraphExportHandle addPass(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
+    RenderGraphResourceHandle addPass(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
         SceneHistoryTargets& history, RenderGraphResourceHandle color, RenderGraphResourceHandle depth,
         glm::ivec2 extent, glm::vec2 jitterPixels, const glm::mat4& projection);
+    RenderGraphExportHandle addReprojection(RenderGraph& graph, ShaderLibrary& shaders, const Texture2D& previous, RenderGraphResourceHandle current,
+        RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterPixels);
 private:
     std::unique_ptr<Geometry> quad_;
 };

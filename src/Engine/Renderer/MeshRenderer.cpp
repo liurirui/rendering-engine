@@ -426,7 +426,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
     }
     if (!multisampled) {
-        const bool exportSurface = options.exportSceneVelocity || options.exportNormalRoughness;
+        const bool exportSurface = options.needsSceneVelocity() || options.exportNormalRoughness;
         return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr};
     }
 

@@ -6,7 +6,26 @@
 
 NAMESPACE_START
 
-RenderGraphExportHandle SceneHistoryCapture::addPass(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
+template<typename BindInputs>
+static RenderGraphPassResult drawHistoryPass(RenderContext& context, RenderTarget& target, Shader& shader,
+    Geometry& quad, const char* label, BindInputs bindInputs) {
+    if (!context.beginRendering(target.framebuffer())) return RenderGraphPassResult::Skipped;
+    const bool drawn = runRenderCommand(label, [&] {
+        DepthStencilState state;
+        state.depthTest = state.depthWrite = false;
+        context.setDepthStencilState(state);
+        GraphicsPipeline pipeline;
+        pipeline.shader = &shader;
+        pipeline.rasterizationState.cullMode = CullMode::None;
+        context.bindPipeline(pipeline);
+        bindInputs();
+        context.draw(quad, 0, 6);
+    });
+    const bool ended = runRenderCommand(label, [&] { context.endRendering(); });
+    return context.checkErrors(label) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+}
+
+RenderGraphResourceHandle SceneHistoryCapture::addPass(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
     SceneHistoryTargets& history, RenderGraphResourceHandle color, RenderGraphResourceHandle depth,
     glm::ivec2 extent, glm::vec2 jitterPixels, const glm::mat4& projection) {
     auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::SceneHistoryShaderName()), ShaderPassType::Forward);
@@ -32,27 +51,51 @@ RenderGraphExportHandle SceneHistoryCapture::addPass(RenderGraph& graph, RenderC
         {output, TextureAccess::ColorAttachment}}, [shader, color, depth, target = writeTarget.get(), geometry = quad_.get(),
             jitterUV = jitterPixels / glm::vec2(extent), inverseProjection = glm::inverse(projection)]
             (RenderContext* context, const RenderGraphPassInputs& inputs) {
-        if (!context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
-        const bool drawn = runRenderCommand("Scene history draw failed", [&] {
-            DepthStencilState state;
-            state.depthTest = state.depthWrite = false;
-            context->setDepthStencilState(state);
-            GraphicsPipeline pipeline;
-            pipeline.shader = shader.get();
-            pipeline.rasterizationState.cullMode = CullMode::None;
-            context->bindPipeline(pipeline);
+        return drawHistoryPass(*context, *target, *shader, *geometry, "scene history capture", [&] {
             shader->setVec2("jitterUV", jitterUV.x, jitterUV.y);
             shader->setMat4("inverseProjection", inverseProjection);
             shader->setInt("sceneColor", 0);
             shader->setInt("sceneDepth", 1);
             context->bindTexture2D(0, inputs.sampledTexture(color));
             context->bindTexture2D(1, inputs.sampledTexture(depth));
-            context->draw(*geometry, 0, 6);
         });
-        const bool ended = runRenderCommand("Scene history end failed", [&] { context->endRendering(); });
-        return context->checkErrors("scene history") && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
     });
-    return graph.exportTexture("captured scene history", {output});
+    return output;
+}
+
+RenderGraphExportHandle SceneHistoryCapture::addReprojection(RenderGraph& graph, ShaderLibrary& shaders,
+    const Texture2D& previous, RenderGraphResourceHandle current, RenderGraphResourceHandle velocity,
+    RenderGraphResourceHandle validity, glm::vec2 jitterPixels) {
+    auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::HistoryReprojectionShaderName()), ShaderPassType::Forward);
+    if (!shader || !quad_) return {};
+    RenderTargetDesc desc;
+    desc.debugName = "temporal/reprojection";
+    desc.width = previous.width();
+    desc.height = previous.height();
+    auto& attachment = desc.colors.emplace_back();
+    attachment.format = TextureFormat::RGBA32_Float;
+    attachment.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    const auto output = graph.createTransientFramebuffer(desc.debugName.c_str(), desc);
+    const auto past = graph.importInitializedTexture("previous stable scene history", previous);
+    graph.addPass("history reprojection", {{current, TextureAccess::ShaderSample}, {past, TextureAccess::ShaderSample},
+        {velocity, TextureAccess::ShaderSample}, {validity, TextureAccess::ShaderSample}, {output.colors.front(), TextureAccess::ColorAttachment}},
+        [this, &graph, framebuffer = output.framebuffer, shader, current, past, velocity, validity,
+            jitterUV = jitterPixels / glm::vec2(desc.width, desc.height)](RenderContext* context, const RenderGraphPassInputs& inputs) {
+            auto* target = graph.framebufferTarget(framebuffer);
+            if (!target) return RenderGraphPassResult::Skipped;
+            return drawHistoryPass(*context, *target, *shader, *quad_, "history reprojection", [&] {
+                shader->setVec2("jitterUV", jitterUV.x, jitterUV.y);
+                shader->setInt("currentHistory", 0);
+                shader->setInt("previousHistory", 1);
+                shader->setInt("velocity", 2);
+                shader->setInt("validity", 3);
+                context->bindTexture2D(0, inputs.sampledTexture(current));
+                context->bindTexture2D(1, inputs.sampledTexture(past));
+                context->bindTexture2D(2, inputs.sampledTexture(velocity));
+                context->bindTexture2D(3, inputs.sampledTexture(validity));
+            });
+        });
+    return graph.exportTexture("reprojected scene history", {output.colors.front()});
 }
 
 NAMESPACE_END

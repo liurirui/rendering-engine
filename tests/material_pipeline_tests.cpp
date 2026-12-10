@@ -497,6 +497,16 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     const auto freshHistory = renderer.renderFrame(input, camera, options);
     require(freshHistory.currentSceneHistory && !freshHistory.previousSceneHistory &&
         renderer.renderFrame(input, camera, options).previousSceneHistory, "history recovery consumed stale data");
+    options.exportReprojectedHistory = true;
+    context.failTexture = "temporal/reprojection:color0";
+    const auto beforeReprojectionFailure = context.failedTextureCount;
+    const auto missedReprojection = renderer.renderFrame(input, camera, options);
+    require(context.failedTextureCount == beforeReprojectionFailure + 1 && !missedReprojection.reprojectedSceneHistory &&
+        missedReprojection.currentSceneHistory && missedReprojection.previousSceneHistory &&
+        missedReprojection.color && missedReprojection.displayColor, "reprojection target failure invalidated frame or stored history");
+    context.failTexture.clear();
+    require(renderer.renderFrame(input, camera, options).reprojectedSceneHistory, "reprojection target did not recover");
+    options.exportReprojectedHistory = false;
     options.captureSceneHistory = false;
     using Failure = FaultInjectingContext::VelocityFailure;
     for (const auto failure : {Failure::Pipeline, Failure::TextureLayout, Failure::EndTransition}) {

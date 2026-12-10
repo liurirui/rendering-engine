@@ -58,6 +58,8 @@ struct RenderedFrame {
     // 稳定网格中的场景线性 RGB 与正向视空间深度（背景为零）。借用至下一次提交、调整尺寸或释放该视口。
     const Texture2D* currentSceneHistory = nullptr;
     const Texture2D* previousSceneHistory = nullptr;
+    // 稳定像素按速度回查的前帧 RGB 和正向深度。无效位置全零，借用期同 color。
+    const Texture2D* reprojectedSceneHistory = nullptr;
 };
 
 class Renderer {

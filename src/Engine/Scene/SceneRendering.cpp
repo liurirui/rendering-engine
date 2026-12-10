@@ -66,7 +66,7 @@ const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFram
 RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options) {
     auto input = extractRenderFrameInput(scene);
     const auto previous = viewHistories_.find(options.viewId.slot);
-    if (options.exportSceneVelocity && previous != viewHistories_.end() && previous->second.viewId == options.viewId &&
+    if (options.needsSceneVelocity() && previous != viewHistories_.end() && previous->second.viewId == options.viewId &&
         previous->second.worldKey == input.historyKey && previous->second.scenePoses) {
         const auto& poses = *previous->second.scenePoses;
         for (auto& instance : input.instances) {

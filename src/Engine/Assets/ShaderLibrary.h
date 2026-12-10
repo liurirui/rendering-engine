@@ -66,6 +66,7 @@ public:
     static const char* ToneMapShaderName();
     static const char* FxaaShaderName();
     static const char* SceneHistoryShaderName();
+    static const char* HistoryReprojectionShaderName();
     static const char* PostProcessShaderName();
     static const char* IBLShaderName();
 

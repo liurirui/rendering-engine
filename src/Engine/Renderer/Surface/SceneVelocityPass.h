@@ -12,12 +12,12 @@ NAMESPACE_START
 class RenderQueue;
 class ShaderLibrary;
 
-struct SceneVelocityExports {
-    RenderGraphExportHandle velocity;
-    RenderGraphExportHandle validity;
+struct SceneVelocityOutputs {
+    RenderGraphResourceHandle velocity;
+    RenderGraphResourceHandle validity;
 };
 
-SceneVelocityExports addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
+SceneVelocityOutputs addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
     glm::ivec2 extent, const CameraView& rasterView, const CameraView& stableView, const std::optional<CameraView>& previousView);
 
 NAMESPACE_END

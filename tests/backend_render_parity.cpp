@@ -1144,6 +1144,87 @@ void verifySceneHistoryCapture(Renderer& renderer, Scene& scene, Camera& camera,
     std::cout << "Stable scene history right/above HDR=" << rightRed << '/' << aboveRed << " view depth=" << foreground.a << '\n';
 }
 
+void verifyReprojectedHistory(RenderContext& context, AssetManager& assets, Renderer& renderer, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("History reprojection");
+    require(addViewerBloomSample(scene, assets), "missing moving reprojection surface");
+    auto* mover = scene.getRootChildren().back().get();
+    require(addViewerBloomSample(scene, assets), "missing reprojection border surface");
+    const float pixelSize = 6.f * std::tan(glm::radians(22.5f)) / 61.f;
+    scene.getRootChildren().back()->getTransform().setLocalPosition({-61 * pixelSize, 0, 0});
+    RenderFrameOptions options;
+    options.exportReprojectedHistory = true;
+    options.jitterPixels = {.25f, -.375f};
+    const auto draw = [&] {
+        beginFrame();
+        auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.currentSceneHistory && frame.sceneVelocity && frame.sceneVelocityValidity, "missing reprojection inputs");
+        return frame;
+    };
+    const auto first = draw();
+    require(!first.reprojectedSceneHistory, "first frame published a reprojected image");
+    mover->getTransform().setLocalPosition({12 * pixelSize, -6 * pixelSize, 0});
+    auto material = std::make_shared<MaterialAsset>(*mover->getMeshes().front()->materialAsset);
+    material->material.emissiveColor.r = 2.f;
+    mover->getMeshes().front()->materialAsset = material;
+    options.jitterPixels = {-.375f, .25f};
+    const auto moved = draw();
+    require(moved.reprojectedSceneHistory && moved.previousSceneHistory, "moving surface lost its reprojection");
+    const auto atMover = readPixel(*moved.reprojectedSceneHistory, 73, 36);
+    // 左侧亮块静止，右边缘已在前图稳定网格中重建为 6。速度严格为零，两帧不同的光栅抖动不能再次加到前图 UV。
+    const auto edge = readPixel(*moved.reprojectedSceneHistory, 3, 42);
+    std::cout << "Reprojected stationary edge red/depth=" << edge.r << '/' << edge.a << '\n';
+    require(std::abs(edge.r - 6.f) < .003f && std::abs(edge.a - 3.f) < .001f, "history reprojection applied jitter twice");
+    require(std::abs(atMover.r - 8.f) < .003f && std::abs(atMover.a - 3.f) < .001f &&
+        readPixel(*moved.previousSceneHistory, 73, 36).a == 0 && std::abs(readPixel(*moved.currentSceneHistory, 73, 36).r - 2.f) < .003f &&
+        readPixel(*moved.reprojectedSceneHistory, 61, 42) == glm::vec4(0), "reprojection selected current color, wrong direction or background");
+    mover->markMotionDiscontinuity();
+    const auto cut = draw();
+    require(cut.reprojectedSceneHistory && readPixel(*cut.reprojectedSceneHistory, 73, 36) == glm::vec4(0),
+        "invalid instance velocity sampled history");
+    // 将上一帧物体移出左边界；边界内另有静止亮块，错误地钳制 UV 会从该亮块取色。
+    mover->getTransform().setLocalPosition({-80 * pixelSize, 0, 0});
+    draw();
+    mover->getTransform().setLocalPosition({0, 0, 0});
+    const auto entered = draw();
+    require(entered.previousSceneHistory && entered.reprojectedSceneHistory && readPixel(*entered.previousSceneHistory, 0, 42).a > 0 &&
+        readPixel(*entered.sceneVelocityValidity, 61, 42).r == 1 && readPixel(*entered.reprojectedSceneHistory, 61, 42) == glm::vec4(0),
+        "out-of-bounds reprojection sampled the clamped border");
+    std::cout << "Reprojected moving surface prior/current red=" << atMover.r << "/2 prior depth=" << atMover.a << '\n';
+
+    // 前图第 64 列是亮块，65 列是背景。当前点更近，调整平移让它回查约第 64.375 列。
+    options.jitterPixels = {};
+    options.resetMotionHistory = true;
+    material->material.emissiveColor.r = 8.f;
+    draw();
+    options.resetMotionHistory = false;
+    const glm::ivec2 probe(28, 42);
+    const float currentDepth = 2.5f, previousDepth = 3.f;
+    const glm::vec2 centerIndex(48, 30), previousIndex(64.375f, 42.f);
+    const glm::vec2 shift = pixelSize * ((glm::vec2(probe) - centerIndex) * (currentDepth / previousDepth) -
+        (previousIndex - centerIndex));
+    mover->getTransform().setLocalPosition({shift.x, shift.y, previousDepth - currentDepth});
+    material->material.emissiveColor.r = 2.f;
+    const auto fractional = draw();
+    require(fractional.reprojectedSceneHistory && fractional.previousSceneHistory, "missing fractional reprojection");
+    const auto motion = sampleFrameTexture(context, assets, *fractional.sceneVelocity, probe, beginFrame, endFrame, readPixel);
+    const glm::vec2 priorPixel = glm::vec2(probe) - glm::vec2(motion.foreground) * glm::vec2(97, 61);
+    require(glm::length(priorPixel - previousIndex) < .04f, "unexpected RG16F displacement at fractional probe");
+    const auto left = readPixel(*fractional.previousSceneHistory, 64, 42);
+    const auto right = readPixel(*fractional.previousSceneHistory, 65, 42);
+    const auto current = readPixel(*fractional.currentSceneHistory, probe.x, probe.y);
+    const auto sampled = readPixel(*fractional.reprojectedSceneHistory, probe.x, probe.y);
+    const float expected = glm::mix(left.r, right.r, priorPixel.x - 64.f);
+    require(std::abs(left.r - 8.f) < .001f && std::abs(left.a - previousDepth) < .001f && right == glm::vec4(0) &&
+        std::abs(current.a - currentDepth) < .001f, "fractional history fixture has no color or depth discontinuity");
+    // 允许滤波权重在 1/16 纹素内量化；最近邻会返回 8，与期望约 5 的差值远超该误差。
+    require(std::abs(sampled.r - expected) <= std::abs(left.r - right.r) / 16.f + .001f &&
+        std::abs(sampled.a - left.a) < .001f, "fractional reprojection must filter prior RGB and fetch nearest prior depth");
+    std::cout << "Fractional reprojection prior x=" << priorPixel.x << " red/expected=" << sampled.r << '/' << expected
+              << " prior/current depth=" << sampled.a << '/' << current.a << '\n';
+}
+
 void verifyCameraReprojection(RenderContext& context, AssetManager& assets, Renderer& renderer, Scene& scene, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     RenderFrameOptions options;
@@ -1445,6 +1526,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyDepthReconstruction(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyCameraReprojection(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifySceneHistoryCapture(renderer, scene, camera, beginFrame, endFrame, readPixel);
+    verifyReprojectedHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);
