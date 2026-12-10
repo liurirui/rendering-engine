@@ -275,11 +275,16 @@ PostProcessRenderer::EffectPass PostProcessRenderer::effectPass(PostProcessEffec
     return pass;
 }
 
+static float unitValue(float value, float fallback) {
+    return std::isfinite(value) ? glm::clamp(value, 0.0f, 1.0f) : fallback;
+}
+
+static float nonnegativeValue(float value, float fallback) {
+    return std::isfinite(value) ? (std::max)(0.0f, value) : fallback;
+}
+
 static void bindRadialSettings(Shader& shader, const RadialBlurOptions& radial) {
     const RadialBlurOptions defaults;
-    const auto unitValue = [](float value, float fallback) {
-        return std::isfinite(value) ? glm::clamp(value, 0.0f, 1.0f) : fallback;
-    };
     shader.setVec2("center", unitValue(radial.centerUV.x, defaults.centerUV.x),
         unitValue(radial.centerUV.y, defaults.centerUV.y));
     shader.setFloat("strength", unitValue(radial.strength, defaults.strength));
@@ -289,17 +294,41 @@ static void bindRadialSettings(Shader& shader, const RadialBlurOptions& radial) 
         return;
     }
 
-    const auto pixels = [](float value, float fallback) {
-        return std::isfinite(value) ? (std::max)(0.0f, value) : fallback;
-    };
-    const float inner = pixels(filter.innerRadiusPx, 0.0f);
-    const float outer = (std::max)(inner, pixels(filter.outerRadiusPx, 0.0f));
+    const float inner = nonnegativeValue(filter.innerRadiusPx, 0.0f);
+    const float outer = (std::max)(inner, nonnegativeValue(filter.outerRadiusPx, 0.0f));
     shader.setVec2("radiusRangePx", inner, outer);
-    shader.setFloat("maxLengthPx", pixels(filter.maxLengthPx, defaults.pixelFilter.maxLengthPx));
+    shader.setFloat("maxLengthPx", nonnegativeValue(filter.maxLengthPx, defaults.pixelFilter.maxLengthPx));
     shader.setFloat("sourceWeight", unitValue(filter.sourceWeight, defaults.pixelFilter.sourceWeight));
     const auto taps = filter.samples;
     shader.setInt("pixelTaps", taps == RadialSampleCount::Four || taps == RadialSampleCount::Sixteen
         ? static_cast<int>(taps) : static_cast<int>(RadialSampleCount::Ten));
+}
+
+static void bindRippleSettings(Shader& shader, const PixelRippleOptions& ripple, float time) {
+    shader.setInt("pixelRipple", ripple.enabled ? 1 : 0);
+    if (!ripple.enabled) {
+        shader.setVec2("rippleCenter", glm::vec2(0.5f, 0.5f));
+        shader.setFloat("time", time);
+        shader.setFloat("waveAmplitude", 0.02f);
+        shader.setFloat("waveFrequency", 20.0f);
+        shader.setFloat("waveSpeed", 5.0f);
+        return;
+    }
+    const PixelRippleOptions defaults;
+    const float radius = nonnegativeValue(ripple.radiusPx, defaults.radiusPx);
+    const float wavelength = (std::max)(1.0f, nonnegativeValue(ripple.wavelengthPx, defaults.wavelengthPx));
+    const float speed = nonnegativeValue(ripple.speedPxPerSecond, defaults.speedPxPerSecond);
+    const float start = std::isfinite(ripple.startTimeSeconds) ? ripple.startTimeSeconds : 0.0f;
+    const double age = std::isfinite(time) ? (std::max)(0.0, static_cast<double>(time) - start) : 0.0;
+    // Keep the phase precise and the front bounded when the application clock runs for a long time.
+    const double travel = age * speed;
+    shader.setVec2("rippleCenter", unitValue(ripple.centerUV.x, defaults.centerUV.x),
+        unitValue(ripple.centerUV.y, defaults.centerUV.y));
+    shader.setFloat("amplitudePx", nonnegativeValue(ripple.amplitudePx, defaults.amplitudePx));
+    shader.setFloat("wavelengthPx", wavelength);
+    shader.setFloat("radiusPx", radius);
+    shader.setFloat("frontPx", static_cast<float>((std::min)(travel, static_cast<double>(radius))));
+    shader.setFloat("phasePx", static_cast<float>(std::fmod(travel, wavelength)));
 }
 
 RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
@@ -319,11 +348,7 @@ RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, Re
         bindRadialSettings(shader, settings.radialBlur);
     }
     if (settings.lensEffect == PostProcessEffect::Ripple) {
-        shader.setVec2("rippleCenter", glm::vec2(0.5f, 0.5f));
-        shader.setFloat("time", settings.time);
-        shader.setFloat("waveAmplitude", 0.02f);
-        shader.setFloat("waveFrequency", 20.0f);
-        shader.setFloat("waveSpeed", 5.0f);
+        bindRippleSettings(shader, settings.pixelRipple, settings.time);
     }
     context.draw(*quad_, 0, 6);
     context.endRendering();

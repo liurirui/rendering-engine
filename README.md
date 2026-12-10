@@ -49,6 +49,8 @@ OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当�
 
 在 OpenGL Viewer 的 Post-processing 中选 Radial。关闭 Bloom 并固定镜头，先将 Radial strength 调为 0 观察原图，再调到 1 并移动 Radial center UV。每个像素沿指向中心的线段取样，亮物体的拖影向远离中心的一侧延伸。中心坐标以左下为 (0, 0)、右上为 (1, 1)。默认中心为 (0.5, 0.5)，默认强度为 0.3。
 
+选择 Ripple 并勾选 `Pixel ripple`，将波源 UV 放在亮物体边缘，按 `Restart wave`。圆形波前从中心以 `Wave speed (px/s)` 向外传播。振幅和波长以输入纹理像素计，位移在 `Wave radius (px)` 处衰减至零。把振幅调为 0 可对照原图，取消勾选可返回旧 UV 波纹。
+
 面板的 `Next HDR` 显示当前设置为下一帧选择的处理顺序。例如勾选 Bloom、强度大于零并选择 Radial 时显示 `Scene -> Bloom -> Radial`。将 Bloom 强度调到零后，勾选状态保留，顺序变为 `Scene -> Radial`。发生资源或着色器故障时，渲染器仍会回退到最后一个有效 HDR 输出。
 
 在 Radial 下勾选 `Pixel filter` 可按渲染目标像素控制拖影。内半径以内保留原图，内外半径之间平滑加强，外半径以外使用完整长度。`Max length (px)` 限制最远采样点的位移；同样的像素距离在宽屏的水平和竖直方向上含义相同。`Source weight` 为 1 时保留原色，为 0 时只取偏移样本的平均值。可选 4、10 或 16 个偏移样本；取消勾选即返回原有十点径向模式。

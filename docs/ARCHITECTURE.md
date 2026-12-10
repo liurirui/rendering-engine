@@ -267,6 +267,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 - 主 HDR color + depth/stencil 合并为 `sceneTarget_`。
 - Bloom 默认用单采样自发光遮罩生成半尺寸第一层，显式选择 `BloomSource::SceneHighlights` 时，第一层改读场景 HDR，在四个源纹素采样位置提取曝光前高亮。多采样场景先 resolve。每级宽高减半向下取整、各轴至少 1，首次达到 1×1 或完成 5 级时停止。L 层需要 L 次降采样、L−1 次升采样和一次全尺寸 HDR 合成。只有一层时直接合成该层。旧降采样和重建核沿用目标宽高倒数和边缘钳制。
 - Radial、Motion ping-pong、Cartoon、Ripple 统一管理。
+- Ripple 默认沿用原 UV 波纹。应用可在 `RenderFrameOptions::pixelRipple` 启用像素模式，提供左下原点中心 UV、起始秒数、波长、速度、最大半径与振幅。Renderer 从本帧时钟计算已到达的半径和按波长取余的相位。shader 在输入纹理的像素坐标中计算径向正弦位移、线性半径衰减和前沿，最后换回 UV 并钳制到边缘。中心一像素内按距离连续减弱方向向量，避免奇点。起始时刻之前或速度为零时波前停在中心，零振幅保留输入 RGBA。
 - 删除十余个裸纹理字段和手写 delete。
 - Bloom viewport 与 texel size 直接读取对应 RenderTarget 实际尺寸。
 - `Renderer` 显式注入 `RenderContext&` 给子 Renderer，减少新代码对 singleton 的依赖。

@@ -352,6 +352,57 @@ void verifyPixelRadial(Renderer& renderer, Scene& scene, Camera& camera, RenderF
     require(capture() == raw, "full radial source weight changed the HDR probes");
 }
 
+void verifyPixelRipple(Renderer& renderer, Scene& scene, Camera& camera, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    RenderFrameOptions options;
+    options.clearColor = glm::vec4(.03f, .07f, .11f, .375f);
+    options.bloom.enabled = false;
+    const auto capture = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && frame.color->width() == 97 && frame.color->height() == 61, "missing rectangular Ripple HDR");
+        return std::array<glm::vec4, 3>{readPixel(*frame.color, 61, 42), readPixel(*frame.color, 66, 42),
+            readPixel(*frame.color, 61, 47)};
+    };
+    const auto raw = capture();
+    options.effect = PostProcessEffect::Ripple;
+    auto& ripple = options.pixelRipple;
+    ripple.enabled = true;
+    ripple.centerUV = {61.5f / 97, 42.5f / 61};
+    ripple.startTimeSeconds = 10;
+    ripple.radiusPx = 10;
+    ripple.wavelengthPx = 8;
+    ripple.speedPxPerSecond = 8;
+    ripple.amplitudePx = 4;
+    options.time = 9;
+    require(capture() == raw, "Ripple moved pixels before its start");
+    options.time = 10.03125f; // Front at .25 px, still short of either axial probe.
+    require(capture() == raw, "Ripple displaced pixels ahead of its front");
+    // At t=10.875 the front is at 7 px. At 5 px sin(-pi/2)=-1 and the fade is 1/2,
+    // so both axial probes move 2 source texels inward, onto the emissive quad.
+    options.time = 10.875f;
+    const auto wave = capture();
+    require(raw[0].r > 7.9f && raw[1].r < .1f && raw[2].r < .1f && wave[0] == raw[0] &&
+        glm::length(wave[1] - raw[0]) < .003f && glm::length(wave[2] - raw[0]) < .003f,
+        "Ripple changed its center or displaced equal pixel radii differently");
+    options.time += 1000.0f;
+    require(capture() == wave, "Ripple phase changed after an integral number of wavelengths");
+    ripple.amplitudePx = 3;
+    const auto halfTexel = capture();
+    // A 1.5 px displacement samples halfway across the dark/bright edge on each axis.
+    require(glm::length(halfTexel[1] - .5f * (raw[1] + raw[0])) < .003f &&
+        glm::length(halfTexel[2] - .5f * (raw[2] + raw[0])) < .003f, "incorrect pixel Ripple radial attenuation");
+    std::cout << "pixel Ripple 97x61 red: center=" << wave[0].r << " right=" << wave[1].r
+              << " above=" << wave[2].r << " beforeFront=" << raw[1].r
+              << " halfTexelRight=" << halfTexel[1].r << " halfTexelAbove=" << halfTexel[2].r << '\n';
+    ripple.amplitudePx = 0;
+    require(capture() == raw, "zero Ripple amplitude changed HDR RGBA");
+    ripple.amplitudePx = 4;
+    ripple.radiusPx = 5;
+    require(capture() == raw, "Ripple displaced pixels at its outer radius");
+}
+
 void verifyTinyBloom(Renderer& renderer, Scene& emitterScene, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     // Aim inside the existing Viewer quad so its (8,3,.5) emission covers even the 17:1 viewport.
@@ -484,6 +535,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
         require(std::abs(redHalo - expectedRedHalo[i]) < .003f, "misplaced rectangular Bloom response");
     }
     verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
+    verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyTinyBloom(renderer, scene, beginFrame, endFrame, readPixel);
     verifySceneHighlights(renderer, scene, beginFrame, endFrame, readPixel);
 }

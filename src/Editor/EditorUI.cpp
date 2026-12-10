@@ -646,6 +646,18 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 if (ImGui::Combo("Radial taps", &index, "4\0" "10\0" "16\0")) filter.samples = counts[index];
             }
         }
+        if (selectedLens == PostProcessEffect::Ripple) {
+            auto& ripple = frameOptions.pixelRipple;
+            ImGui::Checkbox("Pixel ripple", &ripple.enabled);
+            if (ripple.enabled) {
+                ImGui::SliderFloat2("Wave center UV", &ripple.centerUV.x, 0.0f, 1.0f);
+                ImGui::DragFloat("Amplitude (px)", &ripple.amplitudePx, .1f, 0.0f, FLT_MAX);
+                ImGui::DragFloat("Wavelength (px)", &ripple.wavelengthPx, .5f, 1.0f, FLT_MAX);
+                ImGui::DragFloat("Wave speed (px/s)", &ripple.speedPxPerSecond, 1.0f, 0.0f, FLT_MAX);
+                ImGui::DragFloat("Wave radius (px)", &ripple.radiusPx, 1.0f, 0.0f, FLT_MAX);
+                if (ImGui::Button("Restart wave")) ripple.startTimeSeconds = frameOptions.time;
+            }
+        }
         const auto stages = resolvePostProcess(frameOptions);
         const bool hasLens = stages.lensEffect != PostProcessEffect::None;
         ImGui::Text("Next HDR: Scene%s%s%s", stages.bloomIntensity > 0.0f ? " -> Bloom" : "",

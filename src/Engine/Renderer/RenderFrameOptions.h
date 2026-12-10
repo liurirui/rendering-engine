@@ -76,6 +76,16 @@ struct RadialBlurOptions {
     RadialPixelFilter pixelFilter;
 };
 
+struct PixelRippleOptions {
+    bool enabled = false;
+    glm::vec2 centerUV{0.5f, 0.5f}; // Lower-left viewport origin.
+    float amplitudePx = 4.0f;
+    float wavelengthPx = 32.0f;
+    float speedPxPerSecond = 64.0f;
+    float radiusPx = 96.0f; // Displacement fades to zero here.
+    float startTimeSeconds = 0.0f; // Same clock as RenderFrameOptions::time.
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -88,6 +98,7 @@ struct RenderFrameOptions {
     std::uint32_t sceneSamples = 1;
     BloomOptions bloom;
     RadialBlurOptions radialBlur;
+    PixelRippleOptions pixelRipple;
 };
 
 struct ResolvedPostProcess {
@@ -97,6 +108,7 @@ struct ResolvedPostProcess {
     RadialBlurOptions radialBlur;
     float time;
     std::optional<BloomHighlights> sceneHighlights;
+    PixelRippleOptions pixelRipple;
 };
 
 inline ResolvedPostProcess resolvePostProcess(const RenderFrameOptions& options) {
@@ -112,7 +124,7 @@ inline ResolvedPostProcess resolvePostProcess(const RenderFrameOptions& options)
     }
     return {enabled, enabled && std::isfinite(intensity) && intensity > 0.0f ? intensity : 0.0f,
         options.effect == PostProcessEffect::Bloom ? PostProcessEffect::None : options.effect,
-        options.radialBlur, options.time, highlights};
+        options.radialBlur, options.time, highlights, options.pixelRipple};
 }
 
 NAMESPACE_END
