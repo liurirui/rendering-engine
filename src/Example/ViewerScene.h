@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
 #include <glm/vec3.hpp>
 
 namespace realtimerenderingengine {
@@ -14,6 +15,21 @@ class Scene;
 // 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);
 bool addViewerBloomSample(Scene& scene, AssetManager& assets);
+
+class ViewerTemporalDemo {
+public:
+    bool initialize(Scene& scene, AssetManager& assets);
+    // 推进一帧，并报告本次回放操作是否中断时间连续性。
+    bool update(Scene& scene, bool toggle, bool step, bool rewind);
+    void setTick(Scene& scene, unsigned tick);
+    unsigned tick() const { return tick_; }
+    std::string playbackLabel() const;
+    static float movingX(unsigned tick);
+private:
+    std::uint64_t movingNode_ = 0;
+    unsigned tick_ = 0;
+    bool started_ = false, paused_ = false;
+};
 
 struct ViewerLightEmitter {
     PointLight* light = nullptr; // 从场景借用。

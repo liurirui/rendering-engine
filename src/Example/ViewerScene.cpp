@@ -73,6 +73,84 @@ bool addViewerBloomSample(Scene& scene, AssetManager& assets) {
     return attachViewerMesh(scene, assets, emitter, "viewer:bloom-sample", false) != nullptr;
 }
 
+namespace {
+MeshAsset demoSurface(const char* name, float emission) {
+    MeshAsset mesh;
+    mesh.name = name;
+    mesh.hasNormals = true;
+    mesh.material = std::make_shared<MaterialAsset>();
+    mesh.material->name = name;
+    mesh.material->material.diffuseColor = glm::vec3(0);
+    mesh.material->material.emissiveColor = glm::vec3(emission);
+    mesh.material->material.doubleSided = true;
+    return mesh;
+}
+
+void addDemoQuad(MeshAsset& mesh, float left, float bottom, float right, float top, float z, float lean = 0.f) {
+    const auto i = static_cast<unsigned int>(mesh.vertices.size());
+    for (auto position : {glm::vec3(left,bottom,z), glm::vec3(right,bottom,z),
+        glm::vec3(right + lean,top,z), glm::vec3(left + lean,top,z)}) {
+        MeshVertex vertex{};
+        vertex.position = position;
+        vertex.normal = {0, 0, 1};
+        mesh.vertices.push_back(vertex);
+    }
+    mesh.indices.insert(mesh.indices.end(), {i, i+1, i+2, i, i+2, i+3});
+}
+}
+
+bool ViewerTemporalDemo::initialize(Scene& scene, AssetManager& assets) {
+    auto board = demoSurface("Checker backing", .125f);
+    auto squares = demoSurface("Checker light squares", .75f);
+    auto wires = demoSurface("Static fine lines", 2.f);
+    auto moving = demoSurface("Moving wire panel", 3.f);
+    addDemoQuad(board, -2.f, -1.f, 2.f, 1.f, -.002f);
+    for (int y = 0; y < 4; ++y) for (int x = 0; x < 16; ++x) {
+        if ((x + y) % 2 == 0) addDemoQuad(squares, -2.f + x * .25f, -1.f + y * .25f,
+            -1.75f + x * .25f, -.75f + y * .25f, 0.f);
+    }
+    for (int i = 0; i < 30; ++i) {
+        const float left = -1.8f + i * .12f;
+        addDemoQuad(wires, left, .12f, left + .018f, .92f, 0.f, .11f);
+    }
+    // 宽边持续遮挡并露出棋盘，细杆提供可跟踪的运动采样点。
+    addDemoQuad(moving, -.36f, -.72f, -.13f, -.08f, .4f);
+    for (int i = 0; i < 6; ++i) {
+        const float left = -.10f + i * .075f;
+        addDemoQuad(moving, left, -.72f, left + .025f, -.08f, .4f);
+    }
+    if (!attachViewerMesh(scene, assets, board, "demo:taa-backing", false) ||
+        !attachViewerMesh(scene, assets, squares, "demo:taa-squares", false) ||
+        !attachViewerMesh(scene, assets, wires, "demo:taa-wires", false)) return false;
+    auto* node = attachViewerMesh(scene, assets, moving, "demo:taa-moving", false);
+    if (!node) return false;
+    movingNode_ = node->getId();
+    setTick(scene, 0);
+    return true;
+}
+
+float ViewerTemporalDemo::movingX(unsigned tick) {
+    const unsigned phase = tick % 240;
+    return -.75f + .0125f * static_cast<float>(phase <= 120 ? phase : 240 - phase);
+}
+
+std::string ViewerTemporalDemo::playbackLabel() const {
+    return paused_ ? "TAA demo paused | tick " + std::to_string(tick_) : "TAA demo playing";
+}
+
+void ViewerTemporalDemo::setTick(Scene& scene, unsigned tick) {
+    tick_ = tick % 240;
+    if (auto* node = scene.findNode(movingNode_)) node->getTransform().setLocalPosition({movingX(tick_), 0, 0});
+}
+
+bool ViewerTemporalDemo::update(Scene& scene, bool toggle, bool step, bool rewind) {
+    if (toggle) paused_ = !paused_;
+    if (rewind) setTick(scene, 0);
+    else if (started_ && !toggle && (!paused_ || step)) setTick(scene, tick_ + 1);
+    started_ = true;
+    return toggle || rewind || (paused_ && step);
+}
+
 ViewerLightEmitter addViewerPointLight(Scene& scene, AssetManager& assets, const char* name,
     const glm::vec3& position, const glm::vec3& lightColor, float intensity, float range,
     const glm::vec3& emissiveColor) {

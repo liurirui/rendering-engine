@@ -16,6 +16,7 @@
 #include "../src/Example/ViewerScene.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
+#include "../src/Example/ViewerTemporalInput.h"
 
 #include <algorithm>
 #include <array>
@@ -1524,6 +1525,43 @@ void verifyNativeEdgeMotion(RenderContext& context, AssetManager& assets, Render
     std::cout << "Native moving edge prior=" << past.r << " age/weight=" << state.g << '/' << state.r << '\n';
 }
 
+void verifyTemporalPlayback(AssetManager& assets, Renderer& renderer, Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("Temporal playback");
+    ViewerTemporalDemo demo;
+    require(demo.initialize(scene, assets), "could not initialize playback fixture");
+    RenderFrameOptions options;
+    options.nativeTaa = true;
+    options.viewId = {46, 1};
+    ViewerTemporalInput input;
+    const auto submit = [&](bool pause, bool step, bool rewind, unsigned tick, ViewHistoryStatus status, bool accept = true) {
+        options.resetMotionHistory = input.update({pause, step, rewind, false}, demo, scene, camera, accept);
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(demo.tick() == tick && frame.nativeTaaApplied && frame.viewHistoryStatus == status, "wrong playback tick or reset state");
+        if (status != ViewHistoryStatus::Continuous) {
+            require(!frame.previousSampling && readPixel(*frame.temporalResolvedHistory, 20, 20) ==
+                readPixel(*frame.currentSceneHistory, 20, 20), "playback discontinuity retained previous color");
+        }
+    };
+    submit(false, false, false, 0, ViewHistoryStatus::FirstFrame);
+    submit(false, false, false, 1, ViewHistoryStatus::Continuous);
+    submit(true, false, false, 1, ViewHistoryStatus::ExplicitReset);
+    submit(true, false, false, 1, ViewHistoryStatus::Continuous, false);
+    submit(true, false, false, 1, ViewHistoryStatus::Continuous);
+    submit(false, true, false, 1, ViewHistoryStatus::Continuous, false);
+    submit(false, true, false, 1, ViewHistoryStatus::Continuous);
+    submit(false, false, false, 1, ViewHistoryStatus::Continuous);
+    submit(false, true, false, 2, ViewHistoryStatus::ExplicitReset);
+    submit(false, true, false, 2, ViewHistoryStatus::Continuous);
+    submit(false, false, true, 0, ViewHistoryStatus::ExplicitReset);
+    submit(false, false, true, 0, ViewHistoryStatus::Continuous);
+    submit(true, false, false, 0, ViewHistoryStatus::ExplicitReset);
+    submit(false, false, false, 1, ViewHistoryStatus::Continuous);
+    renderer.releaseViewHistory(options.viewId);
+}
+
 void verifyTemporalDebugViews(AssetManager& assets, Renderer& renderer, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     Scene scene("Temporal debug views");
@@ -1992,6 +2030,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyNativeEdgeMotion(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyNativeMaskAlignment(context, assets, camera, beginFrame, endFrame, readPixel);
     verifyTemporalDebugViews(assets, renderer, camera, beginFrame, endFrame, readPixel);
+    verifyTemporalPlayback(assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);

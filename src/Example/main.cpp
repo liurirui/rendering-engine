@@ -3,6 +3,7 @@
 
 #include <glad.h>
 #include <glfw3.h>
+#include "ViewerTemporalInput.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -40,14 +41,14 @@ using namespace realtimerenderingengine;
 using std::to_string;
 
 #ifdef RENDER_ENGINE_VULKAN
-int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions);
+int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions, bool temporalDemo);
 #endif
 
 void framebuffer_size_callback(GLFWwindow* window, int width, int height);
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 static void processInput(GLFWwindow* window, bool inputAvailable);
-static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions);
+static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, bool temporalDemo);
 
 // 初始窗口尺寸
 const unsigned int SRC_WIDTH = 800;
@@ -149,6 +150,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 
     bool validation = false;
     bool smoke = false;
+    bool temporalDemo = false;
     RenderFrameOptions frameOptions;
     frameOptions.display.enabled = true;
     frameOptions.bloom.enabled = false;
@@ -161,6 +163,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--fxaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::FXAA;
         else if (argument == "--jitter-sequence") frameOptions.useHaltonJitter = true;
         else if (argument == "--taa") frameOptions.nativeTaa = true;
+        else if (argument == "--taa-demo") {
+            temporalDemo = true;
+            frameOptions.nativeTaa = true;
+        }
         else if (argument.compare(0, 12, "--taa-debug=") == 0) {
             const std::string view = argument.substr(12);
             const char* names[] = {"final", "jitter", "velocity", "reprojection", "rejection", "clip", "weight"};
@@ -193,11 +199,11 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     }
     int result = 1;
     if (backend == "opengl") {
-        result = runOpenGLViewer(rootPath, frameOptions);
+        result = runOpenGLViewer(rootPath, frameOptions, temporalDemo);
     }
     else if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
-        result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions);
+        result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions, temporalDemo);
 #else
         Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
@@ -211,7 +217,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     return result;
 }
 
-static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions) {
+static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, bool temporalDemo) {
     // 选择当前平台的 OpenGL 上下文和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
     // OpenGL ES 2.0 对应 GLSL 100
@@ -300,22 +306,35 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 
     Scene scene("scene");
     MaterialTextureAction textureAction;
-    textureAction.label = "Change Floor Texture";
-    scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
-    textureAction.mesh = createViewerFloor(scene, assetManager);
-    if (!addViewerBloomSample(scene, assetManager)) Logger::Warn("Viewer Bloom sample could not be created.");
-    scene.AddLight(LightType::Direction, glm::vec3(-0.5f, -0.8f, -0.5f), glm::vec3(1.0f), 2.0f);
-    const ViewerLightEmitter pointLights[] = {
-        addViewerPointLight(scene, assetManager, "Red Point Light",
-            {0.f, 6.f, 5.f}, {1.f, 0.f, 0.f}, 1.f, 7.f, {6.f, 0.f, 0.f}),
-        addViewerPointLight(scene, assetManager, "Green Point Light",
-            {2.f, 1.f, -3.f}, {0.f, 1.f, 0.f}, 1.f, 4.f, {0.f, 4.5f, 0.f}),
-        addViewerPointLight(scene, assetManager, "Blue Point Light",
-            {3.f, 8.5f, 0.f}, {0.f, 0.f, 1.f}, 1.2f, 7.f, {0.f, 0.f, 9.2f}),
-        addViewerPointLight(scene, assetManager, "White Point Light",
-            {-8.f, 3.f, -1.f}, {1.f, 1.f, 1.f}, .9f, 5.f, {2.9f, 2.9f, 2.9f}),
-    };
-    const auto accentLights = addViewerAccentLights(scene, assetManager);
+    ViewerTemporalInput temporalInput;
+    std::string shownDemoLabel;
+    ViewerTemporalDemo demo;
+    std::array<ViewerLightEmitter, 4> pointLights{};
+    std::array<ViewerLightEmitter, 3> accentLights{};
+    if (temporalDemo) {
+        glfwSetInputMode(window, GLFW_STICKY_KEYS, GLFW_TRUE);
+        if (!demo.initialize(scene, assetManager)) {
+            Logger::Error("Temporal demo geometry unavailable.");
+            return 1;
+        }
+    } else {
+        textureAction.label = "Change Floor Texture";
+        scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
+        textureAction.mesh = createViewerFloor(scene, assetManager);
+        if (!addViewerBloomSample(scene, assetManager)) Logger::Warn("Viewer Bloom sample could not be created.");
+        scene.AddLight(LightType::Direction, glm::vec3(-0.5f, -0.8f, -0.5f), glm::vec3(1.0f), 2.0f);
+        pointLights = {
+            addViewerPointLight(scene, assetManager, "Red Point Light",
+                {0.f, 6.f, 5.f}, {1.f, 0.f, 0.f}, 1.f, 7.f, {6.f, 0.f, 0.f}),
+            addViewerPointLight(scene, assetManager, "Green Point Light",
+                {2.f, 1.f, -3.f}, {0.f, 1.f, 0.f}, 1.f, 4.f, {0.f, 4.5f, 0.f}),
+            addViewerPointLight(scene, assetManager, "Blue Point Light",
+                {3.f, 8.5f, 0.f}, {0.f, 0.f, 1.f}, 1.2f, 7.f, {0.f, 0.f, 9.2f}),
+            addViewerPointLight(scene, assetManager, "White Point Light",
+                {-8.f, 3.f, -1.f}, {1.f, 1.f, 1.f}, .9f, 5.f, {2.9f, 2.9f, 2.9f}),
+        };
+        accentLights = addViewerAccentLights(scene, assetManager);
+    }
 
     // 主循环
 #ifdef __EMSCRIPTEN__
@@ -359,7 +378,17 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         processInput(window, glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE);
         for (const auto& light : pointLights) light.syncLightPosition(scene);
         for (const auto& light : accentLights) light.syncLightPosition(scene);
+        if (temporalDemo) {
+            if (temporalInput.update(window, demo, scene, camera, !ImGui::GetIO().WantCaptureKeyboard))
+                frameOptions.resetMotionHistory = true;
+            const auto label = demo.playbackLabel();
+            if (shownDemoLabel != label) {
+                shownDemoLabel = label;
+                glfwSetWindowTitle(window, ("Render Engine | OpenGL | " + label).c_str());
+            }
+        }
         const auto frame = renderer.renderFrame(scene, camera, frameOptions);
+        frameOptions.resetMotionHistory = false;
         glViewport(0, 0, display_w, display_h);
 
         glDisable(GL_DEPTH_TEST); // 绘制屏幕四边形时关闭深度测试，确保画面能够呈现。

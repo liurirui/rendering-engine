@@ -550,7 +550,10 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (ImGuiFileDialog::Instance()->Display("ChooseTextureDlgKey")) {
             if (textureAction.mesh && ImGuiFileDialog::Instance()->IsOk()) {
                 auto texture = assetManager.loadTexture2D(ImGuiFileDialog::Instance()->GetFilePathName(), true);
-                if (texture) textureAction.mesh->ensureMaterialInstance().material.setDiffuseMap(texture);
+                if (texture) {
+                    textureAction.mesh->ensureMaterialInstance().material.setDiffuseMap(texture);
+                    frameOptions.resetMotionHistory = true;
+                }
             }
             ImGuiFileDialog::Instance()->Close();
         }
@@ -590,11 +593,13 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
 
                 if (materialChanged) {
                     selectedMesh->ensureMaterialInstance().material = editableMaterial;
+                    frameOptions.resetMotionHistory = true;
                 }
                 if (selectedMesh->materialInstance) {
                     ImGui::TextUnformatted("Instance override active");
                     if (ImGui::Button("Reset Material to Asset")) {
                         selectedMesh->resetMaterialInstance();
+                        frameOptions.resetMotionHistory = true;
                     }
                 }
                 else {

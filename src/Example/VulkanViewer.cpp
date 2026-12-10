@@ -11,6 +11,7 @@
 #include <RHI/Vulkan/VulkanRenderContext.h>
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
+#include "ViewerTemporalInput.h"
 #include <algorithm>
 #include <stdexcept>
 #include <tuple>
@@ -61,7 +62,7 @@ Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, 
 }
 } // 匿名命名空间结束
 
-int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions) {
+int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions, bool temporalDemo) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -78,22 +79,28 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
 
         AssetManager assets(context, rootPath);
         Scene scene("Vulkan viewer");
-        const auto* floor = createViewerFloor(scene, assets);
-        if (!floor || !floor->resolvedMaterial().hasDiffuseMap()) throw std::runtime_error("Vulkan scene texture failed to load.");
-        if (!addViewerBloomSample(scene, assets)) {
-            if (smoke) throw std::runtime_error("Vulkan Viewer Bloom sample failed to load.");
-            Logger::Warn("Viewer Bloom sample could not be created.");
+        ViewerTemporalDemo demo;
+        if (temporalDemo) {
+            glfwSetInputMode(window.get(), GLFW_STICKY_KEYS, GLFW_TRUE);
+            if (!demo.initialize(scene, assets)) throw std::runtime_error("Temporal demo geometry unavailable.");
+        } else {
+            const auto* floor = createViewerFloor(scene, assets);
+            if (!floor || !floor->resolvedMaterial().hasDiffuseMap()) throw std::runtime_error("Vulkan scene texture failed to load.");
+            if (!addViewerBloomSample(scene, assets)) {
+                if (smoke) throw std::runtime_error("Vulkan Viewer Bloom sample failed to load.");
+                Logger::Warn("Viewer Bloom sample could not be created.");
+            }
+            scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
+            scene.AddLight(LightType::Direction, glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1.0f), 2.0f);
+            const auto pointLight = addViewerPointLight(scene, assets, "Violet Point Light",
+                {.6f, 1.f, -.75f}, {.8f, .6f, 1.f}, 1.f, 8.f, {2.5f, 1.55f, 4.1f});
+            const auto accentLights = addViewerAccentLights(scene, assets);
+            if (smoke && (!pointLight.hasEmitter() || std::any_of(accentLights.begin(), accentLights.end(),
+                [](const ViewerLightEmitter& light) { return !light.hasEmitter(); }))) {
+                throw std::runtime_error("Vulkan Viewer light emitter failed to load.");
+            }
+            if (smoke) scene.createModel("tests/fixtures/packed.gltf", assets);
         }
-        scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
-        scene.AddLight(LightType::Direction, glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1.0f), 2.0f);
-        const auto pointLight = addViewerPointLight(scene, assets, "Violet Point Light",
-            {.6f, 1.f, -.75f}, {.8f, .6f, 1.f}, 1.f, 8.f, {2.5f, 1.55f, 4.1f});
-        const auto accentLights = addViewerAccentLights(scene, assets);
-        if (smoke && (!pointLight.hasEmitter() || std::any_of(accentLights.begin(), accentLights.end(),
-            [](const ViewerLightEmitter& light) { return !light.hasEmitter(); }))) {
-            throw std::runtime_error("Vulkan Viewer light emitter failed to load.");
-        }
-        if (smoke) scene.createModel("tests/fixtures/packed.gltf", assets);
 
         auto& shaders = assets.getShaderLibrary();
         const auto quad = createFullscreenQuad(context);
@@ -101,7 +108,10 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
 
         glfwGetFramebufferSize(window.get(), &context.windowsWidth, &context.windowsHeight);
         Renderer renderer(context, assets);
-        Camera camera(glm::vec3(0, 1.75f, 2.0f), glm::vec3(0, 1, 0), -90.0f, -26.0f);
+        Camera camera(temporalDemo ? glm::vec3(0, 0, 3.f) : glm::vec3(0, 1.75f, 2.f),
+            glm::vec3(0, 1, 0), -90.0f, temporalDemo ? 0.f : -26.f);
+        ViewerTemporalInput temporalInput;
+        std::string shownDemoLabel;
         RenderFrameOptions options = initialOptions;
         options.clearColor = glm::vec4(.45f, .55f, .60f, 1.0f);
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
@@ -145,15 +155,19 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 options.display.enabled = frames != 1;
             }
             options.time = static_cast<float>(glfwGetTime());
+            if (temporalDemo) options.resetMotionHistory = temporalInput.update(window.get(), demo, scene, camera, true);
             const auto frame = renderer.renderFrame(scene, camera, options);
             const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback, frame.nativeTaaApplied);
-            if (frame.color && sampleStatus != displayedSampleStatus) {
+            const auto label = temporalDemo ? demo.playbackLabel() : std::string{};
+            if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel)) {
                 displayedSampleStatus = sampleStatus;
+                shownDemoLabel = label;
                 auto title = "Render Engine | Vulkan | requested " + std::to_string(options.sceneSamples) +
                     "x, active " + std::to_string(frame.sceneSamples) + "x";
                 if (frame.sceneSampleFallback != SceneSampleFallback::None)
                     title += std::string(" | ") + sceneSampleFallbackText(frame.sceneSampleFallback);
                 if (options.nativeTaa) title += frame.nativeTaaApplied ? " | TAA" : " | TAA unavailable";
+                if (temporalDemo) title += " | " + label;
                 glfwSetWindowTitle(window.get(), title.c_str());
             }
             const auto presentation = presentFrame(context, frame.displayColor,
