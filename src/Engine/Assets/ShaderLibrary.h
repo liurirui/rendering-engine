@@ -70,6 +70,7 @@ public:
     static const char* SceneHistoryShaderName();
     static const char* HistoryReprojectionShaderName();
     static const char* HistoryDepthTestShaderName();
+    static const char* HistoryColorClipShaderName();
     static const char* PostProcessShaderName();
     static const char* IBLShaderName();
 

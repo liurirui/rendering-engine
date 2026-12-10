@@ -124,7 +124,9 @@ struct RenderFrameOptions {
     // 同时请求稳定场景历史与刚体速度，导出按速度查询的前帧颜色和深度。
     bool exportReprojectedHistory = false;
     bool exportDepthValidatedHistory = false;
-    bool needsReprojectedHistory() const { return exportReprojectedHistory || exportDepthValidatedHistory; }
+    bool exportColorClippedHistory = false;
+    bool needsDepthValidatedHistory() const { return exportDepthValidatedHistory || exportColorClippedHistory; }
+    bool needsReprojectedHistory() const { return exportReprojectedHistory || needsDepthValidatedHistory(); }
     bool needsSceneVelocity() const { return exportSceneVelocity || needsReprojectedHistory(); }
 };
 

@@ -548,6 +548,15 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     context.failTexture.clear();
     require(renderer.renderFrame(input, camera, options).depthValidatedSceneHistory, "depth test did not recover");
     options.exportDepthValidatedHistory = false;
+    options.exportColorClippedHistory = true;
+    context.failTexture = "temporal/color-clip:color0";
+    const auto beforeClipFailure = context.failedTextureCount;
+    const auto failedClip = renderer.renderFrame(input, camera, options);
+    require(context.failedTextureCount == beforeClipFailure + 1 && !failedClip.colorClippedSceneHistory &&
+        failedClip.depthValidatedSceneHistory && failedClip.color && failedClip.displayColor, "failed clip damaged previous stages");
+    context.failTexture.clear();
+    require(renderer.renderFrame(input, camera, options).colorClippedSceneHistory, "color clip did not recover");
+    options.exportColorClippedHistory = false;
     options.captureSceneHistory = false;
     using Failure = FaultInjectingContext::VelocityFailure;
     for (const auto failure : {Failure::Pipeline, Failure::TextureLayout, Failure::EndTransition}) {

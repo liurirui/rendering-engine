@@ -1302,6 +1302,70 @@ void verifyHistoryDepthTest(AssetManager& assets, Renderer& renderer, const Fram
     require(glm::ivec4(glm::round(encoded * 255.f)) == glm::ivec4(255, 0x40, 0x49, 0x0F), "previous depth bytes changed order or precision");
 }
 
+void verifyHistoryColorClip(AssetManager& assets, Renderer& renderer, Camera& camera, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("Temporal color clipping");
+    require(addViewerBloomSample(scene, assets), "missing color clip geometry");
+    auto& material = scene.getRootChildren().front()->getMeshes().front()->materialAsset->material;
+    material.emissiveColor = glm::vec3(0);
+    RenderFrameOptions options;
+    options.exportColorClippedHistory = true;
+    options.clearColor = {4, 0, 0, 1};
+    const auto draw = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && frame.currentSceneHistory, "missing clipping inputs");
+        return frame;
+    };
+    require(!draw().colorClippedSceneHistory, "first frame published clipped history");
+    material.emissiveColor = {0, 4, 0};
+    const auto changed = draw();
+    require(changed.depthValidatedSceneHistory && changed.colorClippedSceneHistory, "missing clipped history");
+    const auto validated = readPixel(*changed.depthValidatedSceneHistory, 64, 42);
+    const auto edge = readPixel(*changed.colorClippedSceneHistory, 64, 42);
+    const auto middle = readPixel(*changed.colorClippedSceneHistory, 61, 42);
+    // 绿前景 Y=2，红背景 Y=1，历史黑色 Y=0。沿绿到黑的线段，边缘邻域容许走一半，内部邻域容许零步。
+    require(glm::vec3(validated) == glm::vec3(0) && std::abs(validated.a - 3.f) < .001f &&
+        glm::length(edge - glm::vec4(0, 2, 0, validated.a)) < .001f &&
+        glm::length(middle - glm::vec4(0, 4, 0, validated.a)) < .001f &&
+        readPixel(*changed.colorClippedSceneHistory, 65, 42) == glm::vec4(0), "history escaped its current YCoCg neighborhood");
+    const auto stable = draw();
+    require(stable.colorClippedSceneHistory && readPixel(*stable.colorClippedSceneHistory, 64, 42) ==
+        readPixel(*stable.depthValidatedSceneHistory, 64, 42), "in-range history was modified");
+    // 保持同一红绿邻域。第一组受 Co 上限 2 约束，第二组受 Cg 下限 -1 约束，三个 RGB 通道共用线段比例。
+    struct ChromaCase { glm::vec3 history; float fraction; };
+    for (const auto& test : {ChromaCase{{6, 1, 0}, 2.f / 3.f}, ChromaCase{{3, 0, 3}, 6.f / 7.f}}) {
+        material.emissiveColor = test.history;
+        draw();
+        material.emissiveColor = {0, 4, 0};
+        const auto clipped = draw();
+        require(clipped.colorClippedSceneHistory && glm::length(glm::vec3(readPixel(*clipped.colorClippedSceneHistory, 64, 42)) -
+            glm::mix(material.emissiveColor, test.history, test.fraction)) < .001f, "chroma did not limit the history segment");
+    }
+    std::cout << "YCoCg clip green interior/edge=" << middle.g << '/' << edge.g << " validated depth=" << edge.a << '\n';
+    material.emissiveColor = glm::vec3(.001f);
+    draw();
+    material.emissiveColor = glm::vec3(65504.f);
+    require(addViewerBloomSample(scene, assets), "missing diagonal neighbor");
+    auto* corner = scene.getRootChildren().back().get();
+    corner->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(0);
+    // 把更靠近相机的小方片放在 (62,43) 纹素中心，与 (61,42) 仅对角相邻。
+    const float unitsPerPixel = 2.f * 2.9f * std::tan(glm::radians(22.5f)) / 61.f;
+    corner->getTransform().setLocalScale({.1f, .1f, 1.f});
+    corner->getTransform().setLocalPosition({14 * unitsPerPixel - .053f, 13 * unitsPerPixel - .047f, .1f});
+    const auto contrast = draw();
+    for (int y = 41; y <= 43; ++y) for (int x = 60; x <= 62; ++x) {
+        const auto rgb = glm::vec3(readPixel(*contrast.currentSceneHistory, x, y));
+        require(rgb == glm::vec3(x == 62 && y == 43 ? 0.f : 65504.f), "incorrect diagonal-only color clip fixture");
+    }
+    require(contrast.depthValidatedSceneHistory && contrast.colorClippedSceneHistory, "missing high-contrast clip output");
+    const auto dark = readPixel(*contrast.depthValidatedSceneHistory, 61, 42);
+    const auto retained = readPixel(*contrast.colorClippedSceneHistory, 61, 42);
+    std::cout << "In-box HDR gray prior/clipped=" << dark.r << '/' << retained.r << '\n';
+    require(std::abs(dark.r - .001f) < 1e-6f && retained == dark, "color clip lost an in-box HDR history across a high-contrast diagonal");
+}
+
 void verifyCameraReprojection(RenderContext& context, AssetManager& assets, Renderer& renderer, Scene& scene, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     RenderFrameOptions options;
@@ -1605,6 +1669,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifySceneHistoryCapture(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyReprojectedHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyHistoryDepthTest(assets, renderer, beginFrame, endFrame, readPixel);
+    verifyHistoryColorClip(assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);

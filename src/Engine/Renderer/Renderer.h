@@ -62,6 +62,8 @@ struct RenderedFrame {
     const Texture2D* reprojectedSceneHistory = nullptr;
     // 与原始重投影同域。前图深度和当前表面的前姿态不一致时四通道均为零。
     const Texture2D* depthValidatedSceneHistory = nullptr;
+    // RGB 为当前 3×3 邻域范围内的历史颜色，A 保留通过验证的前深度。
+    const Texture2D* colorClippedSceneHistory = nullptr;
 };
 
 class Renderer {

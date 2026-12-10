@@ -76,7 +76,7 @@ static RenderGraphFramebufferViews createHistoryOutput(RenderGraph& graph, const
 
 ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, ShaderLibrary& shaders,
     const Texture2D& previous, RenderGraphResourceHandle current, RenderGraphResourceHandle velocity,
-    RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth) {
+    RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth, bool clipColors) {
     auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::HistoryReprojectionShaderName()), ShaderPassType::Forward);
     if (!shader || !quad_) return {};
     const glm::ivec2 extent(previous.width(), previous.height());
@@ -102,29 +102,39 @@ ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, Sha
         });
     const auto raw = output.colors.front();
     ReprojectionExports exports{graph.exportTexture("reprojected scene history", {raw})};
-    if (hasPreviousDepth) exports.depthValidated = addDepthTest(graph, shaders, raw, validity, extent, jitterPixels);
+    if (!hasPreviousDepth) return exports;
+    const auto validated = addFilter(graph, shaders, Filter::DepthTest, raw, validity, extent, jitterPixels);
+    if (!validated.isValid()) return exports;
+    exports.depthValidated = graph.exportTexture("depth validated scene history", {validated});
+    if (clipColors) {
+        const auto clipped = addFilter(graph, shaders, Filter::ColorClip, validated, current, extent, jitterPixels);
+        if (clipped.isValid()) exports.colorClipped = graph.exportTexture("color clipped scene history", {clipped});
+    }
     return exports;
 }
 
-RenderGraphExportHandle SceneHistoryCapture::addDepthTest(RenderGraph& graph, ShaderLibrary& shaders,
-    RenderGraphResourceHandle reprojected, RenderGraphResourceHandle validityDepth, glm::ivec2 extent, glm::vec2 jitterPixels) {
-    auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::HistoryDepthTestShaderName()), ShaderPassType::Forward);
+RenderGraphResourceHandle SceneHistoryCapture::addFilter(RenderGraph& graph, ShaderLibrary& shaders, Filter filter,
+    RenderGraphResourceHandle history, RenderGraphResourceHandle reference, glm::ivec2 extent, glm::vec2 jitterPixels) {
+    const bool depthTest = filter == Filter::DepthTest;
+    const char* name = depthTest ? "temporal/depth-test" : "temporal/color-clip";
+    auto shader = shaders.getPassStrict(ShaderHandle(depthTest ? ShaderLibrary::HistoryDepthTestShaderName() :
+        ShaderLibrary::HistoryColorClipShaderName()), ShaderPassType::Forward);
     if (!shader) return {};
-    const auto output = createHistoryOutput(graph, "temporal/depth-test", extent);
-    graph.addPass("history depth test", {{reprojected, TextureAccess::ShaderSample}, {validityDepth, TextureAccess::ShaderSample},
+    const auto output = createHistoryOutput(graph, name, extent);
+    graph.addPass(name, {{history, TextureAccess::ShaderSample}, {reference, TextureAccess::ShaderSample},
         {output.colors.front(), TextureAccess::ColorAttachment}}, [this, &graph, framebuffer = output.framebuffer, shader,
-            reprojected, validityDepth, jitterUV = jitterPixels / glm::vec2(extent)](RenderContext* context, const RenderGraphPassInputs& inputs) {
+            name, depthTest, history, reference, jitterUV = jitterPixels / glm::vec2(extent)](RenderContext* context, const RenderGraphPassInputs& inputs) {
             auto* target = graph.framebufferTarget(framebuffer);
             if (!target) return RenderGraphPassResult::Skipped;
-            return drawHistoryPass(*context, *target, *shader, *quad_, "history depth test", [&] {
-                shader->setVec2("jitterUV", jitterUV.x, jitterUV.y);
-                shader->setInt("reprojectedHistory", 0);
-                shader->setInt("validityDepth", 1);
-                context->bindTexture2D(0, inputs.sampledTexture(reprojected));
-                context->bindTexture2D(1, inputs.sampledTexture(validityDepth));
+            return drawHistoryPass(*context, *target, *shader, *quad_, name, [&] {
+                if (depthTest) shader->setVec2("jitterUV", jitterUV.x, jitterUV.y);
+                shader->setInt(depthTest ? "reprojectedHistory" : "validatedHistory", 0);
+                shader->setInt(depthTest ? "validityDepth" : "currentHistory", 1);
+                context->bindTexture2D(0, inputs.sampledTexture(history));
+                context->bindTexture2D(1, inputs.sampledTexture(reference));
             });
         });
-    return graph.exportTexture("depth validated scene history", {output.colors.front()});
+    return output.colors.front();
 }
 
 NAMESPACE_END

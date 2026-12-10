@@ -19,6 +19,7 @@ struct SceneHistoryTargets {
 struct ReprojectionExports {
     RenderGraphExportHandle raw;
     RenderGraphExportHandle depthValidated;
+    RenderGraphExportHandle colorClipped;
 };
 
 class SceneHistoryCapture {
@@ -27,10 +28,11 @@ public:
         SceneHistoryTargets& history, RenderGraphResourceHandle color, RenderGraphResourceHandle depth,
         glm::ivec2 extent, glm::vec2 jitterPixels, const glm::mat4& projection);
     ReprojectionExports addReprojection(RenderGraph& graph, ShaderLibrary& shaders, const Texture2D& previous, RenderGraphResourceHandle current,
-        RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth);
+        RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth, bool clipColors);
 private:
-    RenderGraphExportHandle addDepthTest(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle reprojected,
-        RenderGraphResourceHandle validityDepth, glm::ivec2 extent, glm::vec2 jitterPixels);
+    enum class Filter { DepthTest, ColorClip };
+    RenderGraphResourceHandle addFilter(RenderGraph& graph, ShaderLibrary& shaders, Filter filter, RenderGraphResourceHandle history,
+        RenderGraphResourceHandle reference, glm::ivec2 extent, glm::vec2 jitterPixels);
     std::unique_ptr<Geometry> quad_;
 };
 
