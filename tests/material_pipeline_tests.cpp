@@ -1335,7 +1335,9 @@ void main() {
         shaders.registerPass(radialTechnique, ShaderPassType::Forward,
             {"resources/shaders/fullscreen.vert", radialSource.path, ""});
         options.effect = PostProcessEffect::None;
-        require(renderer.render(scene, camera, options) != nullptr, "could not establish the scene pass count");
+        const auto* sceneOnly = renderer.render(scene, camera, options);
+        require(sceneOnly != nullptr, "could not establish the scene pass count");
+        const auto scenePixels = readFrame(sceneOnly);
         const auto scenePasses = renderer.getLastRenderGraphStats().passCount;
         options.effect = PostProcessEffect::Bloom;
         const auto bloomPixels = readFrame(renderer.render(scene, camera, options));
@@ -1344,6 +1346,15 @@ void main() {
         options.effect = PostProcessEffect::RadialBlur;
         require(readFrame(renderer.render(scene, camera, options)) == bloomPixels &&
             renderer.getLastRenderGraphStats().passCount == bloomPasses, "missing radial shader did not return Bloom output");
+        options.radialBlur.pixelFilter.enabled = true;
+        require(readFrame(renderer.render(scene, camera, options)) == bloomPixels &&
+            renderer.getLastRenderGraphStats().passCount == bloomPasses, "missing pixel radial shader did not return Bloom output");
+        const auto savedBloom = options.bloom.enabled;
+        options.bloom.enabled = false;
+        require(readFrame(renderer.render(scene, camera, options)) == scenePixels &&
+            renderer.getLastRenderGraphStats().passCount == scenePasses, "missing pixel radial shader did not return scene HDR");
+        options.bloom.enabled = savedBloom;
+        options.radialBlur.pixelFilter.enabled = false;
         radialSource.restore("resources/shaders/post_radial_blur.frag");
         shaders.requestReload();
         require(readFrame(renderer.render(scene, camera, options)) != bloomPixels &&

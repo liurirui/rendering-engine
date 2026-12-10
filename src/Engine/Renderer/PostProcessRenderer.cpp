@@ -262,6 +262,33 @@ PostProcessRenderer::EffectPass PostProcessRenderer::effectPass(PostProcessEffec
     return pass;
 }
 
+static void bindRadialSettings(Shader& shader, const RadialBlurOptions& radial) {
+    const RadialBlurOptions defaults;
+    const auto unitValue = [](float value, float fallback) {
+        return std::isfinite(value) ? glm::clamp(value, 0.0f, 1.0f) : fallback;
+    };
+    shader.setVec2("center", unitValue(radial.centerUV.x, defaults.centerUV.x),
+        unitValue(radial.centerUV.y, defaults.centerUV.y));
+    shader.setFloat("strength", unitValue(radial.strength, defaults.strength));
+    const auto& filter = radial.pixelFilter;
+    if (!filter.enabled) {
+        shader.setInt("pixelTaps", 0);
+        return;
+    }
+
+    const auto pixels = [](float value, float fallback) {
+        return std::isfinite(value) ? (std::max)(0.0f, value) : fallback;
+    };
+    const float inner = pixels(filter.innerRadiusPx, 0.0f);
+    const float outer = (std::max)(inner, pixels(filter.outerRadiusPx, 0.0f));
+    shader.setVec2("radiusRangePx", inner, outer);
+    shader.setFloat("maxLengthPx", pixels(filter.maxLengthPx, defaults.pixelFilter.maxLengthPx));
+    shader.setFloat("sourceWeight", unitValue(filter.sourceWeight, defaults.pixelFilter.sourceWeight));
+    const auto taps = filter.samples;
+    shader.setInt("pixelTaps", taps == RadialSampleCount::Four || taps == RadialSampleCount::Sixteen
+        ? static_cast<int>(taps) : static_cast<int>(RadialSampleCount::Ten));
+}
+
 RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
     const ResolvedPostProcess& settings, const Texture2D& input, const Texture2D* previous) {
     PostProcessRenderer_graphicsPipeline.shader = &shader;
@@ -276,13 +303,7 @@ RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, Re
         context.bindTexture2D(1, previous);
     }
     if (settings.lensEffect == PostProcessEffect::RadialBlur) {
-        const RadialBlurOptions defaults;
-        const auto unitValue = [](float value, float fallback) {
-            return std::isfinite(value) ? glm::clamp(value, 0.0f, 1.0f) : fallback;
-        };
-        shader.setVec2("center", unitValue(settings.radialBlur.centerUV.x, defaults.centerUV.x),
-            unitValue(settings.radialBlur.centerUV.y, defaults.centerUV.y));
-        shader.setFloat("strength", unitValue(settings.radialBlur.strength, defaults.strength));
+        bindRadialSettings(shader, settings.radialBlur);
     }
     if (settings.lensEffect == PostProcessEffect::Ripple) {
         shader.setVec2("rippleCenter", glm::vec2(0.5f, 0.5f));

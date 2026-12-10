@@ -403,6 +403,7 @@ Pass C --write--> shadow.depth --read--> scenePass
 - Radial 对线性 HDR 颜色做归一化加权采样，原像素占总权重的一半。高亮经过显示阶段的 Tone Mapping 后才进入显示范围。
 - 两后端共用 `RenderFrameOptions::radialBlur`。选用 Radial 时，`centerUV` 是以视口左下为原点的归一化中心，`strength` 是最远采样点向中心移动的距离比例。渲染器将三个分量分别限制在 [0, 1]，非有限分量采用对应默认值（中心 0.5，强度 0.3）。工作台修改当前选项，Bloom 继续独立控制。默认采样核保留原有十个偏移样本。
 - `resolvePostProcess` 是 Renderer 与 Editor 共用的纯函数。旧预设中，未指定 Bloom 开关时只有 None 默认关闭，显式开关优先。仅在开关生效且强度为有限正数时安排 Bloom，随后运行选定的镜头效果。旧 Bloom 预设本身没有镜头阶段。Editor 的 Next HDR 显示解析出的顺序；图执行时依然按成功写出的附件选择各阶段输入。
+- `RadialBlurOptions::pixelFilter` 默认为关闭。启用后，shader 以输入纹理的实际宽、高把中心偏移换算为像素，沿指向中心的线段均匀采样。最大位移为 `min(radius * strength, maxLengthPx)` 乘以两半径间的 smoothstep。半径均非负，外半径小于内半径时按内半径处理；两者相等时使用硬边界。中心、强度和原色权重都在 [0,1] 内，使线段始终在视口内。三个采样档均在原分辨率运行，未识别的档位使用 10 个偏移样本。资源缺失沿用原 Radial 的 HDR 回退路径。
 - Motion Blur 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。当前在相同屏幕坐标下混合本帧和历史的线性 HDR，之后由显示阶段统一进行 Tone Mapping。有效场景尺寸变化时释放旧目标，在启用 Motion Blur 时按需成组分配。分配失败时回退到本帧已有的 HDR，保持效果开启可在至少 500 毫秒后重试。尺寸、场景、相机、效果、实际使用的 Bloom 强度变化及渲染失败会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
 - `RenderTargetPool` 按尺寸、颜色与深度格式、采样数、采样器以及 resolve 分配用途匹配资源。清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
 - 当前工作台的 RenderGraph 面板以 MiB 展示池内附件的三个估算值：当前借用量、上次清池以来的同时借用峰值、含空闲缓存的已分配总量。归还只减少当前借用量，清池（例如成功改变渲染尺寸）重置三个值。估算按附件尺寸、格式和采样数计算，范围仅限池内目标；场景常驻附件、跨帧历史及驱动分配开销另计。

@@ -18,6 +18,7 @@
 #include <glm/gtc/matrix_inverse.hpp>
 
 #include <array>
+#include <cfloat>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -622,6 +623,17 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (selectedLens == PostProcessEffect::RadialBlur) {
             ImGui::SliderFloat2("Radial center UV", &frameOptions.radialBlur.centerUV.x, 0.0f, 1.0f, "%.2f");
             ImGui::SliderFloat("Radial strength", &frameOptions.radialBlur.strength, 0.0f, 1.0f, "%.2f");
+            auto& filter = frameOptions.radialBlur.pixelFilter;
+            ImGui::Checkbox("Pixel filter", &filter.enabled);
+            if (filter.enabled) {
+                ImGui::DragFloat("Inner radius (px)", &filter.innerRadiusPx, 1.0f, 0.0f, FLT_MAX, "%.1f");
+                ImGui::DragFloat("Outer radius (px)", &filter.outerRadiusPx, 1.0f, 0.0f, FLT_MAX, "%.1f");
+                ImGui::DragFloat("Max length (px)", &filter.maxLengthPx, 1.0f, 0.0f, FLT_MAX, "%.1f");
+                ImGui::SliderFloat("Source weight", &filter.sourceWeight, 0.0f, 1.0f, "%.2f");
+                constexpr RadialSampleCount counts[]{RadialSampleCount::Four, RadialSampleCount::Ten, RadialSampleCount::Sixteen};
+                int index = filter.samples == counts[0] ? 0 : filter.samples == counts[2] ? 2 : 1;
+                if (ImGui::Combo("Radial taps", &index, "4\0" "10\0" "16\0")) filter.samples = counts[index];
+            }
         }
         const auto stages = resolvePostProcess(frameOptions);
         const bool hasLens = stages.lensEffect != PostProcessEffect::None;

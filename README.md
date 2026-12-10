@@ -49,6 +49,8 @@ OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当�
 
 面板的 `Next HDR` 显示当前设置为下一帧选择的处理顺序。例如勾选 Bloom、强度大于零并选择 Radial 时显示 `Scene -> Bloom -> Radial`。将 Bloom 强度调到零后，勾选状态保留，顺序变为 `Scene -> Radial`。发生资源或着色器故障时，渲染器仍会回退到最后一个有效 HDR 输出。
 
+在 Radial 下勾选 `Pixel filter` 可按渲染目标像素控制拖影。内半径以内保留原图，内外半径之间平滑加强，外半径以外使用完整长度。`Max length (px)` 限制最远采样点的位移；同样的像素距离在宽屏的水平和竖直方向上含义相同。`Source weight` 为 1 时保留原色，为 0 时只取偏移样本的平均值。可选 4、10 或 16 个偏移样本；取消勾选即返回原有十点径向模式。
+
 启用 Vulkan 的构建会注册双后端像素对照和 Vulkan Viewer 冒烟测试。运行 `ctest --test-dir build/vulkan -C Release --output-on-failure` 时，Vulkan Loader 需要能定位 SDK 的 Khronos 验证层。
 
 从仓库根目录运行 `.\build\vulkan\tests\Release\backend_render_parity.exe --measure-aa` 做短测（每档预热 5 帧、测量 15 帧），或改用 `--measure-aa-stable`（预热 30 帧、测量 120 帧）。两种模式均在 1280×720 的同一离屏场景测量 OpenGL 和 Vulkan。每行列出请求档位、实际场景采样数、FXAA 实际状态、附件估算字节与有效样本数。`buildConfig` 记录构建该基准时的 CMake 配置名（如 `Release` 或 `RelWithDebInfo`）。配置名为空时显示 `unspecified`。

@@ -288,6 +288,65 @@ void verifyMsaa(const char* backend, RenderContext& context, const FrameCallback
     require(draw().sceneSamples == 1, "switching back to 1x retained multisample attachments");
 }
 
+void verifyPixelRadial(Renderer& renderer, Scene& scene, Camera& camera, RenderFrameOptions options,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    // Same 97x61 Viewer quad: center, points five pixels right and above it, then the four corners.
+    const std::array<glm::ivec2, 7> probes{{{61,42}, {66,42}, {61,47}, {0,0}, {96,0}, {0,60}, {96,60}}};
+    options.bloom.enabled = false;
+    options.clearColor.a = .375f;
+    const auto capture = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        require(frame.color && frame.color->width() == 97 && frame.color->height() == 61, "incorrect radial HDR target");
+        endFrame();
+        std::array<glm::vec4, 7> hdr{};
+        for (std::size_t i = 0; i < probes.size(); ++i) hdr[i] = readPixel(*frame.color, probes[i].x, probes[i].y);
+        return hdr;
+    };
+    const auto raw = capture();
+    options.effect = PostProcessEffect::RadialBlur;
+    auto& radial = options.radialBlur;
+    radial.centerUV = {61.5f / 97.0f, 42.5f / 61.0f};
+    radial.strength = 0.0f;
+    auto& filter = radial.pixelFilter;
+    filter.enabled = true;
+    require(capture() == raw, "zero pixel radial strength changed the HDR image probes");
+    radial.strength = 1.0f;
+    filter.maxLengthPx = 4.0f;
+    filter.outerRadiusPx = 10.0f;
+    // At radius 5, smoothstep(0,10,5)=0.5 and the capped 4px ray travels 2px.
+    // Bilinear coverage of the eight-red quad on either axis is clamp(offsetPx - 1, 0, 1).
+    struct Case { RadialSampleCount taps; float meanCoverage; };
+    for (const auto& row : {Case{RadialSampleCount::Four, .375f}, Case{RadialSampleCount::Ten, .3f},
+                            Case{RadialSampleCount::Sixteen, .28125f}}) {
+        filter.samples = row.taps;
+        const auto hdr = capture();
+        const float expected = raw[1].r + (raw[0].r - raw[1].r) * .5f * row.meanCoverage;
+        std::cout << "pixel radial 97x61 taps=" << static_cast<int>(row.taps)
+                  << " right=" << hdr[1].r << " above=" << hdr[2].r << " expected=" << expected << '\n';
+        require(std::abs(hdr[0].r - raw[0].r) < .003f && std::abs(hdr[1].r - expected) < .003f &&
+            std::abs(hdr[2].r - expected) < .003f, "pixel radial length, fade or tap count changed");
+    }
+    filter.innerRadiusPx = 5.5f;
+    const auto protectedCore = capture();
+    require(protectedCore[1] == raw[1] && protectedCore[2] == raw[2], "inner radius blurred protected pixels");
+
+    filter.innerRadiusPx = filter.outerRadiusPx = 0.0f;
+    filter.maxLengthPx = 128.0f;
+    filter.samples = RadialSampleCount::Ten;
+    const auto corners = capture();
+    // Four rays end at the off-center bright texel. With source weight 1/2, each of ten taps weighs .05.
+    // The last tap is fully lit. The penultimate tap contributes .4 and .5 texels on the two right rays.
+    const float cornerWeights[]{.05f, .07f, .05f, .075f};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto corner = i + 3;
+        const float expected = raw[corner].r + (raw[0].r - raw[corner].r) * cornerWeights[i];
+        require(std::abs(corners[corner].r - expected) < .003f, "incorrect rectangular radial corner sample");
+    }
+    filter.sourceWeight = 1.0f;
+    require(capture() == raw, "full radial source weight changed the HDR probes");
+}
+
 void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     constexpr int width = 97, height = 61;
@@ -338,6 +397,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
         // Match the existing halo tolerance to allow GPU interpolation rounding.
         require(std::abs(redHalo - expectedRedHalo[i]) < .003f, "misplaced rectangular Bloom response");
     }
+    verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
 }
 
 void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
@@ -425,6 +485,12 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
         "Radial Blur clipped the HDR core below its center tap's contribution");
     options.radialBlur = {{0.5f, 0.5f}, 0.3f};
     require(capture() == withRadial, "default Radial settings differ from the legacy preset");
+    options.radialBlur.pixelFilter.enabled = true;
+    const auto pixelEquivalent = capture();
+    for (std::size_t i = 0; i < probes.size(); ++i) {
+        require(std::abs(pixelEquivalent[i] - withRadial[i]) < .003f, "unrestricted ten-tap pixel filter differs from legacy");
+    }
+    options.radialBlur.pixelFilter.enabled = false;
 
     options.bloom.enabled = false;
     options.effect = PostProcessEffect::None;

@@ -45,11 +45,23 @@ struct BloomOptions {
     float intensity = 1.0f;
 };
 
+enum class RadialSampleCount { Four = 4, Ten = 10, Sixteen = 16 };
+
+struct RadialPixelFilter {
+    bool enabled = false;
+    float innerRadiusPx = 0.0f;
+    float outerRadiusPx = 0.0f; // Equal radii select a hard boundary.
+    float maxLengthPx = 48.0f;
+    float sourceWeight = 0.5f;
+    RadialSampleCount samples = RadialSampleCount::Ten;
+};
+
 struct RadialBlurOptions {
     // Normalized viewport coordinates, with (0, 0) at the lower left.
     glm::vec2 centerUV{0.5f, 0.5f};
     // Fraction of the distance from each pixel to the center sampled by the furthest tap.
     float strength = 0.3f;
+    RadialPixelFilter pixelFilter;
 };
 
 struct RenderFrameOptions {
