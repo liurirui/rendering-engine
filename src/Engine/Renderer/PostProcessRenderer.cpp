@@ -181,20 +181,20 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, FrameBufferInf
     const int height = sceneColor->height();
     SamplerInfo sampler;
     sampler.addressMode = SamplerAddressMode::ClampToEdge;
-    const float intensity = std::isfinite(options.bloom.intensity) ? options.bloom.intensity : 0.0f;
+    const auto settings = resolvePostProcess(options);
     RenderGraphResourceHandle bloomOutput;
-    if (intensity > 0.0f && options.bloom.enabled.value_or(options.effect != PostProcessEffect::None)) {
-        bloomOutput = addBloomPasses(rg, sceneFBO, sceneOutput, sampler, intensity);
+    if (settings.bloomIntensity > 0.0f) {
+        bloomOutput = addBloomPasses(rg, sceneFBO, sceneOutput, sampler, settings.bloomIntensity);
         if (bloomOutput.isValid()) outputs.push_back(bloomOutput);
     }
 
-    const EffectPass pass = effectPass(options.effect);
+    const EffectPass pass = effectPass(settings.lensEffect);
     if (!pass.shader) return outputs;
 
     const auto inputs = outputs;
     std::vector<RenderGraphResourceAccess> resources{{sceneOutput, TextureAccess::ShaderSample}};
     if (bloomOutput.isValid()) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(bloomOutput));
-    if (options.effect == PostProcessEffect::MotionBlur) {
+    if (settings.lensEffect == PostProcessEffect::MotionBlur) {
         const bool hasMatchingTargets = motionTargetA_ &&
             motionTargetA_->width() == width && motionTargetA_->height() == height;
         if (!hasMatchingTargets && !allocateMotionTargets(width, height)) return outputs;
@@ -210,15 +210,15 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, FrameBufferInf
             resources.emplace_back(historyInput, TextureAccess::ShaderSample);
         }
         rg.addPass(pass.name, std::move(resources),
-            [this, inputs, bloomOutput, intensity, target, historyInput, pass, options](RenderContext* context,
+            [this, inputs, bloomOutput, target, historyInput, pass, settings](RenderContext* context,
                 const RenderGraphPassInputs& passInputs) {
                 const auto* input = resolveSampledFrameColor(passInputs, inputs);
                 if (!input) return RenderGraphPassResult::Skipped;
                 const bool hasBloom = passInputs.sampledTexture(bloomOutput) != nullptr;
-                const float frameBloomIntensity = hasBloom ? intensity : 0.0f;
+                const float frameBloomIntensity = hasBloom ? settings.bloomIntensity : 0.0f;
                 const auto* previous = motionBloomIntensity_ == frameBloomIntensity
                     ? passInputs.sampledTexture(historyInput) : nullptr;
-                const auto result = drawEffect(*context, *target, *pass.shader, options, *input, previous ? previous : input);
+                const auto result = drawEffect(*context, *target, *pass.shader, settings, *input, previous ? previous : input);
                 if (result == RenderGraphPassResult::Success) {
                     motionHistoryValid_ = true;
                     motionBloomIntensity_ = frameBloomIntensity;
@@ -234,10 +234,10 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, FrameBufferInf
     outputs.push_back(output);
     resources.emplace_back(output, TextureAccess::ColorAttachment);
     rg.addPass(pass.name, std::move(resources),
-        [this, &rg, output, inputs, pass, options](RenderContext* context, const RenderGraphPassInputs& passInputs) {
+        [this, &rg, output, inputs, pass, settings](RenderContext* context, const RenderGraphPassInputs& passInputs) {
             const auto* input = resolveSampledFrameColor(passInputs, inputs);
             if (!input) return RenderGraphPassResult::Skipped;
-            return drawEffect(*context, *rg.getRenderTarget(output), *pass.shader, options, *input);
+            return drawEffect(*context, *rg.getRenderTarget(output), *pass.shader, settings, *input);
         });
     return outputs;
 }
@@ -263,7 +263,7 @@ PostProcessRenderer::EffectPass PostProcessRenderer::effectPass(PostProcessEffec
 }
 
 RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
-    const RenderFrameOptions& options, const Texture2D& input, const Texture2D* previous) {
+    const ResolvedPostProcess& settings, const Texture2D& input, const Texture2D* previous) {
     PostProcessRenderer_graphicsPipeline.shader = &shader;
     if (!context.beginRendering(target.framebuffer())) return RenderGraphPassResult::Skipped;
     context.setDepthStencilState(PostProcessRenderer_depthStencilState);
@@ -275,18 +275,18 @@ RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, Re
         shader.setInt("lastTexture", 1);
         context.bindTexture2D(1, previous);
     }
-    if (options.effect == PostProcessEffect::RadialBlur) {
+    if (settings.lensEffect == PostProcessEffect::RadialBlur) {
         const RadialBlurOptions defaults;
         const auto unitValue = [](float value, float fallback) {
             return std::isfinite(value) ? glm::clamp(value, 0.0f, 1.0f) : fallback;
         };
-        shader.setVec2("center", unitValue(options.radialBlur.centerUV.x, defaults.centerUV.x),
-            unitValue(options.radialBlur.centerUV.y, defaults.centerUV.y));
-        shader.setFloat("strength", unitValue(options.radialBlur.strength, defaults.strength));
+        shader.setVec2("center", unitValue(settings.radialBlur.centerUV.x, defaults.centerUV.x),
+            unitValue(settings.radialBlur.centerUV.y, defaults.centerUV.y));
+        shader.setFloat("strength", unitValue(settings.radialBlur.strength, defaults.strength));
     }
-    if (options.effect == PostProcessEffect::Ripple) {
+    if (settings.lensEffect == PostProcessEffect::Ripple) {
         shader.setVec2("rippleCenter", glm::vec2(0.5f, 0.5f));
-        shader.setFloat("time", options.time);
+        shader.setFloat("time", settings.time);
         shader.setFloat("waveAmplitude", 0.02f);
         shader.setFloat("waveFrequency", 20.0f);
         shader.setFloat("waveSpeed", 5.0f);

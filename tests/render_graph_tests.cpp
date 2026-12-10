@@ -1,6 +1,8 @@
 #include <Renderer/FrameColorCandidates.h>
+#include <Renderer/RenderFrameOptions.h>
 #include <RHI/Shader.h>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -9,6 +11,50 @@ using Result = RenderGraphPassResult;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void verifyPostProcessPresets() {
+    using Effect = PostProcessEffect;
+    struct PresetCase {
+        Effect effect;
+        std::optional<bool> overrideBloom;
+        bool expectedBloom;
+        Effect expectedLens;
+    };
+    const PresetCase cases[] = {
+        {Effect::None,      std::nullopt, false, Effect::None},
+        {Effect::None,      false,        false, Effect::None},
+        {Effect::None,      true,         true,  Effect::None},
+        {Effect::Bloom,     std::nullopt, true,  Effect::None},
+        {Effect::Bloom,     false,        false, Effect::None},
+        {Effect::Bloom,     true,         true,  Effect::None},
+        {Effect::RadialBlur, std::nullopt, true,  Effect::RadialBlur},
+        {Effect::RadialBlur, false,        false, Effect::RadialBlur},
+        {Effect::RadialBlur, true,         true,  Effect::RadialBlur}
+    };
+    RenderFrameOptions options;
+    for (const auto& row : cases) {
+        options.effect = row.effect;
+        options.bloom.enabled = row.overrideBloom;
+        for (float intensity : {0.0f, 2.0f}) {
+            options.bloom.intensity = intensity;
+            const auto stages = resolvePostProcess(options);
+            require(stages.bloomEnabled == row.expectedBloom && stages.lensEffect == row.expectedLens &&
+                stages.bloomIntensity == (row.expectedBloom ? intensity : 0.0f), "incorrect legacy post-process preset");
+        }
+    }
+    options.bloom.enabled.reset();
+    options.bloom.intensity = 2.0f;
+    for (Effect lens : {Effect::MotionBlur, Effect::Cartoon, Effect::Ripple}) {
+        options.effect = lens;
+        const auto stages = resolvePostProcess(options);
+        require(stages.lensEffect == lens && stages.bloomIntensity == 2.0f, "legacy lens lost implicit Bloom");
+    }
+    for (float intensity : {-1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        options.bloom.intensity = intensity;
+        const auto stages = resolvePostProcess(options);
+        require(stages.bloomEnabled && stages.bloomIntensity == 0.0f, "invalid Bloom intensity scheduled a stage");
+    }
 }
 
 class TestTexture final : public Texture2D {
@@ -194,6 +240,7 @@ void verifyOptionalSampleTransition() {
 
 int main() {
     try {
+        verifyPostProcessPresets();
         verifyInvalidDeclarations();
         verifySubresourcesAndFailure();
         verifyOptionalSampleRequiresWrite();

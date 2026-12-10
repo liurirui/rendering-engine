@@ -3,6 +3,7 @@
 #include <Base/Constants.h>
 #include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 
@@ -64,5 +65,21 @@ struct RenderFrameOptions {
     BloomOptions bloom;
     RadialBlurOptions radialBlur;
 };
+
+struct ResolvedPostProcess {
+    bool bloomEnabled;    // The resolved switch stays editable even at zero intensity.
+    float bloomIntensity; // Positive only when the Bloom stage should be scheduled.
+    PostProcessEffect lensEffect;
+    RadialBlurOptions radialBlur;
+    float time;
+};
+
+inline ResolvedPostProcess resolvePostProcess(const RenderFrameOptions& options) {
+    const bool enabled = options.bloom.enabled.value_or(options.effect != PostProcessEffect::None);
+    const float intensity = options.bloom.intensity;
+    return {enabled, enabled && std::isfinite(intensity) && intensity > 0.0f ? intensity : 0.0f,
+        options.effect == PostProcessEffect::Bloom ? PostProcessEffect::None : options.effect,
+        options.radialBlur, options.time};
+}
 
 NAMESPACE_END

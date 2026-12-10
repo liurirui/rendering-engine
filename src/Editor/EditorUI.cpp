@@ -601,21 +601,32 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
 
         ImGui::Text("Post-processing");
-        bool bloomEnabled = frameOptions.bloom.enabled.value_or(frameOptions.effect != PostProcessEffect::None);
-        if (ImGui::Checkbox("Bloom", &bloomEnabled)) frameOptions.bloom.enabled = bloomEnabled;
-        if (bloomEnabled) ImGui::SliderFloat("Bloom intensity", &frameOptions.bloom.intensity, 0.0f, 4.0f, "%.2f");
+        auto selectedLens = resolvePostProcess(frameOptions).lensEffect;
+        const char* lensLabel = "";
         const auto selectEffect = [&](const char* label, PostProcessEffect effect) {
-            if (ImGui::RadioButton(label, frameOptions.effect == effect)) frameOptions.effect = effect;
+            const bool selected = selectedLens == effect;
+            if (ImGui::RadioButton(label, selected) && !selected) {
+                frameOptions.effect = effect;
+                selectedLens = effect;
+            }
+            if (selectedLens == effect) lensLabel = label;
         };
         selectEffect("Origin", PostProcessEffect::None); ImGui::SameLine();
         selectEffect("Radial", PostProcessEffect::RadialBlur); ImGui::SameLine();
         selectEffect("Motion", PostProcessEffect::MotionBlur); ImGui::SameLine();
         selectEffect("Cartoon", PostProcessEffect::Cartoon); ImGui::SameLine();
         selectEffect("Ripple", PostProcessEffect::Ripple);
-        if (frameOptions.effect == PostProcessEffect::RadialBlur) {
+        bool bloomEnabled = resolvePostProcess(frameOptions).bloomEnabled;
+        if (ImGui::Checkbox("Bloom", &bloomEnabled)) frameOptions.bloom.enabled = bloomEnabled;
+        if (bloomEnabled) ImGui::SliderFloat("Bloom intensity", &frameOptions.bloom.intensity, 0.0f, 4.0f, "%.2f");
+        if (selectedLens == PostProcessEffect::RadialBlur) {
             ImGui::SliderFloat2("Radial center UV", &frameOptions.radialBlur.centerUV.x, 0.0f, 1.0f, "%.2f");
             ImGui::SliderFloat("Radial strength", &frameOptions.radialBlur.strength, 0.0f, 1.0f, "%.2f");
         }
+        const auto stages = resolvePostProcess(frameOptions);
+        const bool hasLens = stages.lensEffect != PostProcessEffect::None;
+        ImGui::Text("Next HDR: Scene%s%s%s", stages.bloomIntensity > 0.0f ? " -> Bloom" : "",
+            hasLens ? " -> " : "", hasLens ? lensLabel : "");
         ImGui::Text("%.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
     }
     ImGui::End();

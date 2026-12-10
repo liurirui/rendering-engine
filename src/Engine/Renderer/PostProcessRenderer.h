@@ -33,7 +33,7 @@ private:
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
     bool allocateMotionTargets(int width, int height);
     RenderGraphPassResult drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
-        const RenderFrameOptions& options, const Texture2D& input, const Texture2D* previous = nullptr);
+        const ResolvedPostProcess& settings, const Texture2D& input, const Texture2D* previous = nullptr);
 
     RenderContext& renderContext_;
     ShaderLibrary& shaders_;
