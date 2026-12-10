@@ -5,6 +5,7 @@
 #include "RenderGraph/RenderGraph.h"
 #include "RenderTarget.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 NAMESPACE_START
 
@@ -99,23 +100,29 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
         return {};
     }
     const auto* sceneColor = sceneFBO.colorAttachments.front().texture;
-    auto* downsample = getShader(DownSampleShader, "downsample");
-    auto* upsample = getShader(UpSampleShader, "upsample");
-    auto* bloom = getShader(BloomShader, "bloom");
-    if (!downsample || !upsample || !bloom) return {};
-
     const int width = sceneColor->width();
     const int height = sceneColor->height();
+    constexpr int maxLevels = 5;
+    int levels = 1;
+    // The first downsample always exists. Stop when both axes have reached one texel.
+    for (int edge = (std::max)(width, height) / 2; edge > 1 && levels < maxLevels; edge /= 2) {
+        ++levels;
+    }
+    auto* downsample = getShader(DownSampleShader, "downsample");
+    auto* upsample = levels > 1 ? getShader(UpSampleShader, "upsample") : nullptr;
+    auto* bloom = getShader(BloomShader, "bloom");
+    if (!downsample || (levels > 1 && !upsample) || !bloom) return {};
+
     const RenderGraphTextureDesc bloomDesc = CreateTransientColorDesc("post/bloom", width, height, bloomSampler);
     const RenderGraphResourceHandle bloomTargetHandle = rg.createTransientRenderTarget("post.bloom", bloomDesc);
-    std::array<RenderGraphResourceHandle, bloomLevel> downSampleHandles;
-    std::array<RenderGraphResourceHandle, bloomLevel - 1> upSampleHandles;
-    for (int i = 0; i < bloomLevel; ++i) {
+    std::array<RenderGraphResourceHandle, maxLevels> downSampleHandles;
+    std::array<RenderGraphResourceHandle, maxLevels - 1> upSampleHandles;
+    for (int i = 0; i < levels; ++i) {
         const int mipWidth = (std::max)(1, width / (1 << (i + 1)));
         const int mipHeight = (std::max)(1, height / (1 << (i + 1)));
         downSampleHandles[i] = rg.createTransientRenderTarget(("post.bloom-down-" + std::to_string(i)).c_str(),
             CreateTransientColorDesc("post/bloom-down-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
-        if (i < bloomLevel - 1) {
+        if (i < levels - 1) {
             upSampleHandles[i] = rg.createTransientRenderTarget(("post.bloom-up-" + std::to_string(i)).c_str(),
                 CreateTransientColorDesc("post/bloom-up-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
         }
@@ -152,17 +159,18 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, F
             });
     };
 
-    for (int i = 0; i < bloomLevel; ++i) {
+    for (int i = 0; i < levels; ++i) {
         const auto input = i == 0 ? bloomMask : downSampleHandles[i - 1];
         scheduleBloom("bloom.downsample", *downsample, downSampleHandles[i], {{input, "u_texture"}}, true);
     }
-    for (int i = bloomLevel - 2; i >= 0; --i) {
-        const auto lowerMip = i == bloomLevel - 2 ? downSampleHandles[i + 1] : upSampleHandles[i + 1];
+    auto reconstructed = downSampleHandles[levels - 1];
+    for (int i = levels - 2; i >= 0; --i) {
         scheduleBloom("bloom.upsample", *upsample, upSampleHandles[i],
-            {{downSampleHandles[i], "curMipDownSampletexture"}, {lowerMip, "lastMipUpSampletexture"}}, true);
+            {{downSampleHandles[i], "curMipDownSampletexture"}, {reconstructed, "lastMipUpSampletexture"}}, true);
+        reconstructed = upSampleHandles[i];
     }
     scheduleBloom("bloom.composite", *bloom, bloomTargetHandle,
-        {{sceneOutput, "scene"}, {upSampleHandles[0], "bloomBlur"}}, false, intensity);
+        {{sceneOutput, "scene"}, {reconstructed, "bloomBlur"}}, false, intensity);
     return bloomTargetHandle;
 }
 

@@ -352,6 +352,36 @@ void verifyPixelRadial(Renderer& renderer, Scene& scene, Camera& camera, RenderF
     require(capture() == raw, "full radial source weight changed the HDR probes");
 }
 
+void verifyTinyBloom(Renderer& renderer, Scene& emitterScene, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    // Aim inside the existing Viewer quad so its (8,3,.5) emission covers even the 17:1 viewport.
+    Camera camera(glm::vec3(.53f, .47f, .5f));
+    camera.setVerticalFov(1.0f);
+    struct Case { int width, height, levels; };
+    for (const Case size : {Case{1, 1, 1}, Case{2, 2, 1}, Case{5, 3, 2}, Case{17, 1, 4}, Case{1, 17, 4}}) {
+        renderer.resize(size.width, size.height);
+        RenderFrameOptions options;
+        const auto capture = [&](bool bloom) {
+            options.bloom.enabled = bloom;
+            beginFrame();
+            const auto frame = renderer.renderFrame(emitterScene, camera, options);
+            endFrame();
+            require(frame.color && frame.color->width() == size.width && frame.color->height() == size.height,
+                "incorrect tiny Bloom frame size");
+            return glm::vec3(readPixel(*frame.color, size.width / 2, size.height / 2));
+        };
+        const auto source = capture(false);
+        const auto scenePasses = renderer.getLastRenderGraphStats().passCount;
+        const auto composite = capture(true);
+        // A constant field survives each normalized filter. At intensity one the composite adds it once.
+        require(glm::length(source - glm::vec3(8, 3, .5f)) < .003f &&
+            glm::length(composite - 2.0f * source) < .003f, "tiny Bloom changed constant-field gain");
+        const auto& stats = renderer.getLastRenderGraphStats();
+        require(stats.passCount == scenePasses + 2 * size.levels && stats.skippedPassCount == 0 &&
+            stats.failedPassCount == 0, "tiny Bloom pyramid scheduled the wrong number of levels");
+    }
+}
+
 void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     constexpr int width = 97, height = 61;
@@ -403,6 +433,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
         require(std::abs(redHalo - expectedRedHalo[i]) < .003f, "misplaced rectangular Bloom response");
     }
     verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
+    verifyTinyBloom(renderer, scene, beginFrame, endFrame, readPixel);
 }
 
 void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,

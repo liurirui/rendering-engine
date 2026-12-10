@@ -265,7 +265,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 ### 改造结果
 
 - 主 HDR color + depth/stencil 合并为 `sceneTarget_`。
-- Bloom 从场景的自发光遮罩直接生成半尺寸第一层，经过共 5 级 downsample、4 级 upsample 和一次全尺寸 HDR composite。首层读取遮罩 RGB，多采样场景先 resolve。各级核沿用目标宽高倒数和边缘钳制。
+- Bloom 从场景单采样遮罩 RGB 生成半尺寸第一层，多采样场景先 resolve。每级宽高减半向下取整、各轴至少 1，首次达到 1×1 或完成 5 级时停止。L 层需要 L 次降采样、L−1 次升采样和一次全尺寸 HDR 合成。只有一层时直接合成该层。各级核沿用目标宽高倒数和边缘钳制。
 - Radial、Motion ping-pong、Cartoon、Ripple 统一管理。
 - 删除十余个裸纹理字段和手写 delete。
 - Bloom viewport 与 texel size 直接读取对应 RenderTarget 实际尺寸。

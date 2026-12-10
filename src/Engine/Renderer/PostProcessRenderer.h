@@ -5,7 +5,6 @@
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderFrameOptions.h>
 #include "FrameColorCandidates.h"
-#include <array>
 #include <chrono>
 #include <memory>
 class RenderGraph;
@@ -48,7 +47,6 @@ private:
 
     // Motion Blur 的 A/B 目标是跨帧历史，必须保持持久所有权；其余后处理目标均为
     // 当前 Graph 的 transient 资源。
-    static const int bloomLevel = 5;
     std::unique_ptr<RenderTarget> motionTargetA_;
     std::unique_ptr<RenderTarget> motionTargetB_;
     std::chrono::steady_clock::time_point retryMotionTargetsAt_ = (std::chrono::steady_clock::time_point::min)();
