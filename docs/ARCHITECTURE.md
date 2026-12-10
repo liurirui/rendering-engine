@@ -127,6 +127,8 @@ Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显
 
 连续视口的 `previousSampling` 与 `previousStableView` 来自同一成功 HDR 帧，包含实际抖动（像素）、渲染尺寸（纹素）及有效显示曝光。切镜、更改重建模式、尺寸不兼容或上一帧 HDR 失败时，该采样快照为空。
 
+帧图返回的当前颜色可供同一批命令继续呈现。Renderer 为该视口记录候选相机、姿态、颜色深度及采样相位；延迟提交的 RenderContext 通过 `recordingSubmission()` 提供本批次的只读凭据。Vulkan 仅在 `vkQueueSubmit2` 成功后确认，同一命令缓冲内再次绘制同一视口或丢弃批次后重新绘制，报告 `PreviousFrameNotSubmitted` 并从纯当前色及第一抖动相位开始。其他批次的提交不会确认旧凭据。OpenGL 的命令按调用顺序提交，使用默认空凭据。凭据在渲染线程访问，GPU 资源仍在 fence 完成后回收。
+
 自发光 Bloom 遮罩保存在光栅网格。用稳定场景作为底图时，遮罩首层的四个采样位置都加上当前抖动 UV，使光晕与底图对齐。首层取得原始底图时偏移为零；金字塔后续各层保持自身网格。场景高光模式直接从选中的同一底图提取。
 
 原生 TAA 的 `temporalDebug` 由显示阶段消费，仅替换 `RenderedFrame::displayColor` 的优先显示候选。诊断阶段失败时仍可选择常规显示；HDR 及持久历史照常推进。速度在光栅网格取样，历史、裁剪差值及权重在稳定网格取样。拒绝图结合本次提交前是否有反馈、当前/最近前景深度、回查边界、原始和已验证的前深度定位拒绝阶段。各视图颜色含义见 README。

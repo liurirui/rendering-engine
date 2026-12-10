@@ -35,6 +35,7 @@ Renderer::~Renderer() = default;
 ViewHistoryStatus Renderer::ViewHistory::match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const {
     if (!(viewId == requested)) return ViewHistoryStatus::GenerationChanged;
     if (status != ViewHistoryStatus::Continuous) return status;
+    if (!hasSubmittedHistory()) return ViewHistoryStatus::PreviousFrameNotSubmitted;
     if (worldKey != world) return ViewHistoryStatus::WorldChanged;
     if (sceneInput != fromScene) return ViewHistoryStatus::InputChanged;
     if (view.cameraId != cameraId) return ViewHistoryStatus::CameraChanged;
@@ -231,6 +232,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             }
         }
         history->view = frame.view;
+        history->submission = renderContext_.recordingSubmission();
         history->sampling = {frame.jitterPixels, extent, options.display.effectiveExposure()};
         history->worldKey = input.historyKey;
         history->sceneInput = sceneInput;

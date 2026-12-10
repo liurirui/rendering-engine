@@ -17,6 +17,7 @@ public:
     void initialize(const std::vector<const char*>& instanceExtensions,
         const std::function<VkResult(VkInstance, VkSurfaceKHR*)>& createSurface, bool validation);
     bool beginFrame(int width, int height);
+    std::shared_ptr<const FrameSubmission> recordingSubmission() const override;
     Texture2D& backbuffer();
     void present();
     void waitIdle();

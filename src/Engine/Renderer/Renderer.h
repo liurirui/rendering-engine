@@ -25,7 +25,7 @@ struct RenderStats;
 // 描述稳定相机历史在本帧的可用性，供宿主诊断重投影的起始帧。
 enum class ViewHistoryStatus {
     NoOutput, Continuous, FirstFrame, UntrackedWorld, ExplicitReset, GenerationChanged,
-    WorldChanged, InputChanged, CameraChanged, TargetChanged, PreviousFrameFailed, ReconstructionChanged
+    WorldChanged, InputChanged, CameraChanged, TargetChanged, PreviousFrameFailed, ReconstructionChanged, PreviousFrameNotSubmitted
 };
 
 struct ViewSamplingHistory {
@@ -124,6 +124,8 @@ private:
         bool nativeTaa = false;
         std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
         ViewHistoryStatus status = ViewHistoryStatus::FirstFrame;
+        std::shared_ptr<const FrameSubmission> submission;
+        bool hasSubmittedHistory() const { return !submission || submission->submitted; }
         SceneHistoryTargets gpu;
         SceneHistoryTargets feedback;
         TemporalUvBounds transparentBounds;

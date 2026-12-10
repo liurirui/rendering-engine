@@ -67,7 +67,7 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
     auto input = extractRenderFrameInput(scene);
     const auto previous = viewHistories_.find(options.viewId.slot);
     if (options.needsSceneVelocity() && previous != viewHistories_.end() && previous->second.viewId == options.viewId &&
-        previous->second.worldKey == input.historyKey && previous->second.scenePoses) {
+        previous->second.worldKey == input.historyKey && previous->second.hasSubmittedHistory() && previous->second.scenePoses) {
         const auto& poses = *previous->second.scenePoses;
         for (auto& instance : input.instances) {
             const auto pose = poses.find(*instance.key);

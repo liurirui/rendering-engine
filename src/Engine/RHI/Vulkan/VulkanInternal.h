@@ -56,6 +56,7 @@ struct VulkanRenderContext::State {
     std::uint32_t imageIndex = 0;
     bool resizePending = true;
     bool recording = false;
+    std::shared_ptr<FrameSubmission> frameSubmission;
     bool submitted = false;
     bool rendering = false;
     std::atomic<unsigned int> validationErrorCount{0};

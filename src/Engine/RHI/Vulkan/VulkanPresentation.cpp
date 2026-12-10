@@ -345,6 +345,7 @@ bool VulkanRenderContext::beginFrame(int width, int height) {
     auto& s = *state_;
     if (s.recording) throw std::logic_error("Vulkan frame already active.");
     if (width <= 0 || height <= 0) return false;
+    auto submission = std::make_shared<FrameSubmission>();
     requireVulkan(vkWaitForFences(s.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "Wait for Vulkan frame");
     s.submitted = false;
     s.collect();
@@ -369,10 +370,15 @@ bool VulkanRenderContext::beginFrame(int width, int height) {
     s.sampled.fill(nullptr);
     s.uniformOffset = 0;
     s.frameValidationErrorBaseline = validationBaseline;
+    s.frameSubmission = std::move(submission);
     s.recording = true;
     s.timingActive = false;
     s.timingFinished = false;
     return true;
+}
+
+std::shared_ptr<const FrameSubmission> VulkanRenderContext::recordingSubmission() const {
+    return state_->recording ? state_->frameSubmission : nullptr;
 }
 
 Texture2D& VulkanRenderContext::backbuffer() {
@@ -404,6 +410,7 @@ void VulkanRenderContext::present() {
     submit.pSignalSemaphoreInfos = &release;
     requireVulkan(vkResetFences(s.device, 1, &s.fence), "Reset Vulkan frame fence");
     requireVulkan(vkQueueSubmit2(s.queue, 1, &submit, s.fence), "Submit Vulkan frame");
+    s.frameSubmission->submitted = true;
     s.recording = false;
     s.submitted = true;
 

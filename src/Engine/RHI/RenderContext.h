@@ -206,12 +206,20 @@ struct RenderDeviceInfo {
     std::optional<ComputeWorkGroupLimits> computeWorkGroups;
 };
 
+// 在渲染线程读取。后端仅在该批命令成功进入队列时置位，GPU 完成由 fence 单独跟踪。
+struct FrameSubmission {
+    bool submitted = false;
+};
+
 class RenderContext
 {
 
 public:
     // 诊断快照。后端设备尚未就绪时可能无数据。
     virtual std::optional<RenderDeviceInfo> deviceInfo() const { return std::nullopt; }
+
+    // 延迟提交后端返回当前录制批次的只读凭据；即时提交后端返回空指针。
+    virtual std::shared_ptr<const FrameSubmission> recordingSubmission() const { return {}; }
 
     // 编译源代码前先创建后端程序对象。
     virtual std::unique_ptr<Shader> createShader(const std::string& debugName) = 0;

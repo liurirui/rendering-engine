@@ -2786,6 +2786,33 @@ void submitVulkanDiagnostic(VkInstance instance, const char* message) {
         VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT, &diagnostic);
 }
 
+void verifyVulkanSubmissionHistory(VulkanRenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    Scene scene("Submission boundary");
+    require(addViewerBloomSample(scene, assets), "missing submission geometry");
+    Camera camera(glm::vec3(0,0,3));
+    RenderFrameOptions options;
+    options.nativeTaa = true;
+    beginFrame();
+    const auto batch = context.recordingSubmission();
+    require(batch && !batch->submitted, "Vulkan prematurely reported a submission");
+    require(renderer.renderFrame(scene, camera, options).nativeTaaApplied, "missing first temporal recording");
+    const auto repeated = renderer.renderFrame(scene, camera, options);
+    require(repeated.nativeTaaApplied && repeated.viewHistoryStatus == ViewHistoryStatus::PreviousFrameNotSubmitted &&
+        !repeated.previousSceneHistory && !repeated.previousSampling && !batch->submitted,
+        "two recordings consumed unsubmitted history");
+    endFrame();
+    require(batch->submitted && !context.recordingSubmission(), "Vulkan did not confirm its completed submission");
+    beginFrame();
+    const auto next = context.recordingSubmission();
+    const auto continued = renderer.renderFrame(scene, camera, options);
+    require(next && next != batch && !next->submitted && continued.nativeTaaApplied && continued.previousSampling &&
+        continued.colorClippedSceneHistory, "next recording did not consume the submitted history");
+    endFrame();
+    require(next->submitted, "second Vulkan submission was not confirmed");
+}
+
 void verifyVulkanValidationRecovery(VulkanRenderContext& context, VkInstance instance,
     const FrameCallback& beginFrame, const FrameCallback& endFrame) {
     context.windowsWidth = context.windowsHeight = extent;
@@ -2970,6 +2997,7 @@ int main(int argc, char** argv) {
                 [&] { return vulkan.beginGpuTiming(); }, [&] { vulkan.endGpuTiming(); },
                 [&](double& milliseconds) { return vulkan.readGpuMilliseconds(milliseconds); });
         }
+        verifyVulkanSubmissionHistory(vulkan, beginVulkan, endVulkan);
         require(vulkan.validationErrors() == 0, "Vulkan validation reported errors");
         verifyVulkanValidationRecovery(vulkan, vkInstance, beginVulkan, endVulkan);
         unsigned int expectedDiagnostics = vulkan.validationErrors();

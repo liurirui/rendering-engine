@@ -33,6 +33,8 @@ static unsigned int debugErrorCount = 0;
 
 class FaultInjectingContext : public OpenGLRenderContext {
 public:
+    std::shared_ptr<FrameSubmission> batch;
+    std::shared_ptr<const FrameSubmission> recordingSubmission() const override { return batch; }
     std::string failTexture;
     std::string failPass;
     std::string failSampleTransition;
@@ -846,6 +848,43 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
         "MSAA did not recover from a failed resolve after resize");
 }
 
+static void verifyUnsubmittedHistory(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    input.instances.front().key = InstanceKey{1,0};
+    input.instances.front().previousWorldMatrix = input.instances.front().worldMatrix;
+    Camera camera(glm::vec3(0,0,3));
+    RenderFrameOptions options;
+    options.nativeTaa = true;
+    options.viewId = {49,1};
+    context.batch = std::make_shared<FrameSubmission>();
+    const auto first = renderer.renderFrame(input, camera, options);
+    require(first.nativeTaaApplied && first.viewHistoryStatus == ViewHistoryStatus::FirstFrame, "missing first recorded frame");
+    const auto firstJitter = first.jitterPixels;
+    // 丢弃这个批次，再提交另一视口的批次。后者的成功不能确认前者的颜色、相机或采样序号。
+    context.batch = std::make_shared<FrameSubmission>();
+    ++options.viewId.slot;
+    require(renderer.renderFrame(input, camera, options).nativeTaaApplied, "independent view lost temporal reconstruction");
+    context.batch->submitted = true;
+    context.batch = std::make_shared<FrameSubmission>();
+    --options.viewId.slot;
+    const auto retry = renderer.renderFrame(input, camera, options);
+    require(retry.nativeTaaApplied && retry.viewHistoryStatus == ViewHistoryStatus::PreviousFrameNotSubmitted &&
+        !retry.previousStableView && !retry.previousSampling && !retry.previousSceneHistory &&
+        !retry.reprojectedSceneHistory && retry.jitterPixels == firstJitter &&
+        readColor(context, retry.temporalResolvedHistory) == readColor(context, retry.currentSceneHistory),
+        "unsubmitted batch supplied temporal history");
+    context.batch->submitted = true;
+    context.batch = std::make_shared<FrameSubmission>();
+    const auto continued = renderer.renderFrame(input, camera, options);
+    require(continued.nativeTaaApplied && continued.viewHistoryStatus == ViewHistoryStatus::Continuous &&
+        continued.previousSampling && continued.jitterPixels != firstJitter && continued.reprojectedSceneHistory,
+        "submitted batch did not supply temporal history");
+    context.batch.reset();
+}
+
 static void verifySharedContextViewHistory(FaultInjectingContext& context) {
     const int width = context.windowsWidth, height = context.windowsHeight;
     AssetManager assets(context, ".");
@@ -1455,6 +1494,7 @@ void main() {
         verifyReplacedForwardVelocity(context);
         verifyMsaaRecovery(context);
         verifySharedContextViewHistory(context);
+        verifyUnsubmittedHistory(context);
         verifyInitialSceneTargetRetry(context);
 
         {
