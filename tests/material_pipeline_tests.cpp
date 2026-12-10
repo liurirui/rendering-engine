@@ -26,6 +26,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <cmath>
 using namespace realtimerenderingengine;
 static unsigned int debugErrorCount = 0;
@@ -45,6 +46,16 @@ public:
     bool failResolveTransition = false;
     bool injectSceneError = false;
     bool sawMultisampleShading = false;
+    enum class VelocityFailure { None, Pipeline, TextureLayout, EndTransition };
+    VelocityFailure velocityFailure = VelocityFailure::None;
+    bool insideVelocityPass = false;
+    unsigned int velocityPassEnds = 0;
+    std::string unavailableProgram;
+
+    std::unique_ptr<Shader> createShader(const std::string& name) override {
+        if (!unavailableProgram.empty() && name == unavailableProgram) return nullptr;
+        return OpenGLRenderContext::createShader(name);
+    }
 
     bool supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const override {
         if (rejectFourSampleDepth && format == TextureFormat::D24_UNorm_S8_UInt && samples == 4) return false;
@@ -77,12 +88,34 @@ public:
             return false;
         }
         const bool started = OpenGLRenderContext::beginRendering(fbo);
+        insideVelocityPass = started && !fbo.colorAttachments.empty() &&
+            fbo.colorAttachments.front().texture->desc().debugName == "scene/velocity:color0";
         if (started && !fbo.colorAttachments.empty()) {
             const auto& color = fbo.colorAttachments.front().texture->desc();
             if (injectSceneError && color.debugName == "scene/hdr:color0") glEnable(GL_TEXTURE_2D);
             if (color.samples > 1 && glIsEnabled(GL_SAMPLE_SHADING)) sawMultisampleShading = true;
         }
         return started;
+    }
+
+    void drawIndexed(const Geometry& geometry, std::uint32_t first, std::uint32_t count, PrimitiveTopology topology) override {
+        if (insideVelocityPass && (velocityFailure == VelocityFailure::Pipeline || velocityFailure == VelocityFailure::TextureLayout)) {
+            const auto failure = std::exchange(velocityFailure, VelocityFailure::None);
+            if (failure == VelocityFailure::TextureLayout) throw std::logic_error("injected velocity sample layout failure");
+            throw std::runtime_error("injected velocity pipeline creation failure");
+        }
+        OpenGLRenderContext::drawIndexed(geometry, first, count, topology);
+    }
+
+    void endRendering() override {
+        const bool failTransition = insideVelocityPass && velocityFailure == VelocityFailure::EndTransition;
+        if (insideVelocityPass) ++velocityPassEnds;
+        insideVelocityPass = false;
+        OpenGLRenderContext::endRendering();
+        if (failTransition) {
+            velocityFailure = VelocityFailure::None;
+            throw std::runtime_error("injected velocity attachment end transition failure");
+        }
     }
 
     bool transitionTexture(const Texture2D& texture, TextureAccess access,
@@ -381,6 +414,39 @@ static void verifySceneErrorBoundary(FaultInjectingContext& context) {
     require(renderer.renderFrame(input, camera, options).color, "scene did not recover from an in-pass error");
 }
 
+static void verifyReplacedForwardVelocity(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    RecoveryShaderSource constant("velocity-forward");
+    {
+        std::ofstream file(constant.path);
+        file << "#version 330 core\nlayout(location=0) out vec4 hdr; layout(location=1) out vec4 mask;\n"
+                "void main(){ hdr=vec4(6,0,0,1); mask=vec4(0); }";
+        require(file.good(), "could not write replacement forward shader");
+    }
+    assets.getShaderLibrary().registerPass(ShaderLibrary::DefaultLitShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/light_debug.vert", constant.path, ""});
+    Renderer renderer(context, assets);
+    Camera camera({0, 0, 3});
+    RenderFrameOptions options;
+    options.exportSceneVelocity = true;
+    const auto frame = renderer.renderFrame(display_tests::createEdgeScene(assets), camera, options);
+    require(frame.color && readColor(context, frame.color)[24 * frame.color->width() + 14].r == 6.f,
+        "replacement forward program did not render its constant");
+    require(!frame.sceneVelocity && !frame.sceneVelocityValidity, "replacement forward colors were published as velocity");
+
+    AssetManager unavailable(context, ".");
+    const ShaderHandle builtin(ShaderLibrary::DefaultLitShaderName());
+    context.unavailableProgram = builtin.name + "#forward";
+    require(unavailable.getShaderLibrary().getPassStrict(builtin, ShaderPassType::Forward, {"ENGINE_RIGID_VELOCITY"}) != nullptr,
+        "could not prepare the standalone velocity variant");
+    Renderer withoutForward(context, unavailable);
+    options.clearColor = {.125f, .25f, .5f, 1.f};
+    const auto skipped = withoutForward.renderFrame(display_tests::createEdgeScene(unavailable), camera, options);
+    context.unavailableProgram.clear();
+    require(skipped.color && readColor(context, skipped.color)[24 * skipped.color->width() + 14] == options.clearColor &&
+        !skipped.sceneVelocity && !skipped.sceneVelocityValidity, "undrawn forward surface published velocity");
+}
+
 static void verifyMsaaRecovery(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     auto input = display_tests::createEdgeScene(assets);
@@ -398,6 +464,28 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     const auto valid = renderer.renderFrame(input, camera, options);
     require(valid.color && valid.sceneSampleFallback == SceneSampleFallback::None,
         "valid 1x inherited the invalid request diagnostic on its cached target");
+    options.exportSceneVelocity = true;
+    const auto failuresBeforeVelocity = context.failedTextureCount;
+    context.failTexture = "scene/velocity:color1";
+    const auto missingVelocity = renderer.renderFrame(input, camera, options);
+    require(context.failedTextureCount == failuresBeforeVelocity + 1 && missingVelocity.color && missingVelocity.displayColor &&
+        !missingVelocity.sceneVelocity && !missingVelocity.sceneVelocityValidity, "partial velocity allocation damaged frame exports");
+    context.failTexture.clear();
+    const auto recoveredVelocity = renderer.renderFrame(input, camera, options);
+    require(recoveredVelocity.sceneVelocity && recoveredVelocity.sceneVelocityValidity, "velocity allocation did not recover");
+    using Failure = FaultInjectingContext::VelocityFailure;
+    for (const auto failure : {Failure::Pipeline, Failure::TextureLayout, Failure::EndTransition}) {
+        const auto ended = context.velocityPassEnds;
+        context.velocityFailure = failure;
+        const auto failedDraw = renderer.renderFrame(input, camera, options);
+        require(context.velocityFailure == Failure::None && context.velocityPassEnds == ended + 1 &&
+            !failedDraw.sceneVelocity && !failedDraw.sceneVelocityValidity &&
+            failedDraw.displayColor && readColor(context, failedDraw.color)[24 * width + 14].r == 3.f &&
+            readColor(context, failedDraw.displayColor)[24 * width + 14].r > 0.f, "velocity draw failure damaged the display chain");
+        const auto retriedDraw = renderer.renderFrame(input, camera, options);
+        require(retriedDraw.sceneVelocity && retriedDraw.sceneVelocityValidity, "velocity did not recover after draw failure");
+    }
+    options.exportSceneVelocity = false;
     options.sceneSamples = 4;
     context.rejectFourSampleDepth = true;
     const auto unsupported = renderer.renderFrame(input, camera, options);
@@ -1149,6 +1237,7 @@ void main() {
         }
         verifyFxaa(context);
         verifyPostProcessSampling(context);
+        verifyReplacedForwardVelocity(context);
         verifyMsaaRecovery(context);
         verifySharedContextViewHistory(context);
         verifyInitialSceneTargetRetry(context);

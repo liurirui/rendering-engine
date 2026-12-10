@@ -425,7 +425,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty())) {
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
     }
-    if (!multisampled) return {sceneTarget, {}, bloomMask, depth};
+    if (!multisampled) return {sceneTarget, {}, bloomMask, depth, options.exportSceneVelocity ? renderQueue : nullptr};
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
     const auto resolvedBloom = rg.importTexture("scene.bloomMask", *sceneTarget_->colorTexture(1));
@@ -438,7 +438,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             return context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())
                 ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
-    return {resolvedHdr, sceneTarget, resolvedBloom, {}};
+    return {resolvedHdr, sceneTarget, resolvedBloom, {}, nullptr};
 }
 
 void MeshRenderer::handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output) {

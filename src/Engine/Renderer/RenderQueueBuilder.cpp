@@ -60,6 +60,7 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         item.materialAsset = instance.materialAsset;
         item.materialInstance = instance.materialInstance;
         item.worldMatrix = instance.worldMatrix;
+        if (instance.key) item.previousWorldMatrix = instance.previousWorldMatrix;
         item.castShadows = instance.castShadows;
         item.receiveShadows = instance.receiveShadows;
         item.material = &resolveMaterial(instance.materialAsset.get(), instance.materialInstance.get());

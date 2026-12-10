@@ -2,6 +2,7 @@
 
 #include <Base/Constants.h>
 #include <chrono>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -35,6 +36,8 @@ struct ShaderPassDesc {
     std::string vertexPath;
     std::string fragmentPath;
     std::string geometryPath;
+    // 同一组源码实现 ENGINE_RIGID_VELOCITY 的位置、遮罩和输出约定时启用。
+    bool supportsRigidVelocity = false;
 };
 
 struct ShaderTechniqueDesc {
@@ -73,6 +76,7 @@ public:
 
     std::shared_ptr<Shader> getPassStrict(const ShaderHandle& handle, ShaderPassType pass,
         const std::vector<std::string>& defines = {});
+    std::shared_ptr<Shader> getRigidVelocityVariant(const ShaderHandle& forward);
 
     // 保留内存源码注册接口，供 IBL 或未来运行时生成 Shader 使用。
     std::shared_ptr<Shader> registerShader(const std::string& name, const char* vertexCode,
@@ -93,6 +97,8 @@ private:
         uint64_t vertexTimestamp = 0;
         uint64_t fragmentTimestamp = 0;
         uint64_t geometryTimestamp = 0;
+        // 最近一次成功编译的原始源码摘要，防止热重载失败时配对到另一版变体。
+        std::array<std::size_t, 3> compiledSources{};
     };
 
     std::shared_ptr<Shader> findPass(const ShaderHandle& handle, ShaderPassType pass,

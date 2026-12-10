@@ -114,6 +114,8 @@ struct RenderFrameOptions {
     glm::vec2 jitterPixels{0.f};
     // 请求本帧实际以单采样绘制的场景深度。
     bool exportSceneDepth = false;
+    // 请求不透明刚体表面的每帧 UV 位移及其有效性。
+    bool exportSceneVelocity = false;
 };
 
 struct ResolvedPostProcess {

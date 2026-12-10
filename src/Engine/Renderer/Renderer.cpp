@@ -3,6 +3,7 @@
 #include "Display/DisplayRenderer.h"
 #include "MeshRenderer.h"
 #include "PostProcessRenderer.h"
+#include "Surface/SceneVelocityPass.h"
 #include "RenderGraph/RenderGraph.h"
 #include <Assets/AssetManager.h>
 #include <Base/Logger.h>
@@ -66,6 +67,11 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         rasterView.projection = shift * frame.view.projection;
     }
     const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options);
+    SceneVelocityExports velocityExports;
+    if (sceneOutput.velocityQueue) {
+        velocityExports = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.velocityQueue,
+            extent, rasterView, frame.view, frame.previousStableView);
+    }
     auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options);
     auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         extent.x, extent.y, options.display);
@@ -87,6 +93,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.color = frameGraph_.exportedTexture(hdrExport);
     frame.displayColor = frameGraph_.exportedTexture(displayExport);
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
+    frame.sceneVelocity = frameGraph_.exportedTexture(velocityExports.velocity);
+    frame.sceneVelocityValidity = frameGraph_.exportedTexture(velocityExports.validity);
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();

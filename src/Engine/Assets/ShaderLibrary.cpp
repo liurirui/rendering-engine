@@ -5,6 +5,7 @@
 #include <RHI/RenderContext.h>
 #include <algorithm>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <sys/stat.h>
 #include <windows.h>
@@ -99,7 +100,7 @@ void ShaderLibrary::registerBuiltinTechniques() {
     ShaderTechniqueDesc defaultLit;
     defaultLit.name = DefaultLitShaderName();
     defaultLit.passes[passKey(ShaderPassType::Forward)] = {
-        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "" };
+        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true };
     registerTechnique(defaultLit);
 
     ShaderTechniqueDesc depthOnly;
@@ -176,6 +177,20 @@ std::shared_ptr<Shader> ShaderLibrary::getPassStrict(const ShaderHandle& handle,
     return handle.isValid() ? findPass(handle, pass, defines) : nullptr;
 }
 
+std::shared_ptr<Shader> ShaderLibrary::getRigidVelocityVariant(const ShaderHandle& forward) {
+    const auto pass = ShaderPassType::Forward;
+    if (!getPassStrict(forward, pass)) return nullptr;
+    const auto& base = programs_.at(buildProgramKey(forward.name, pass, forward.defines));
+    if (!base.source.supportsRigidVelocity) return nullptr;
+
+    auto velocity = forward;
+    velocity.defines.emplace_back("ENGINE_RIGID_VELOCITY");
+    auto shader = getPassStrict(velocity, pass);
+    if (!shader) return nullptr;
+    const auto& variant = programs_.at(buildProgramKey(velocity.name, pass, velocity.defines));
+    return variant.source.supportsRigidVelocity && base.compiledSources == variant.compiledSources ? shader : nullptr;
+}
+
 std::shared_ptr<Shader> ShaderLibrary::findPass(const ShaderHandle& handle, ShaderPassType pass,
     const std::vector<std::string>& defines) {
     std::vector<std::string> resolvedDefines = handle.defines;
@@ -236,6 +251,11 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         return false;
     }
 
+    std::array<std::size_t, 3> sources{};
+    if (record.source.supportsRigidVelocity) {
+        const std::hash<std::string> hash;
+        sources = {hash(vertexSource), hash(fragmentSource), hash(geometrySource)};
+    }
     vertexSource = injectDefines(vertexSource, record.defines);
     fragmentSource = injectDefines(fragmentSource, record.defines);
     if (!geometrySource.empty()) geometrySource = injectDefines(geometrySource, record.defines);
@@ -251,6 +271,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         return false;
     }
 
+    record.compiledSources = sources;
     if (!hadProgram) {
         ++stats_.programCount;
         if (!record.defines.empty()) ++stats_.variantCount;

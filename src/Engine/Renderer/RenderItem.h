@@ -4,6 +4,7 @@
 #include <Base/Constants.h>
 #include <glm/glm.hpp>
 #include <memory>
+#include <optional>
 
 NAMESPACE_START
 
@@ -26,6 +27,7 @@ struct RenderItem {
     bool castShadows = true;
     bool receiveShadows = true;
     bool transparent = false;
+    std::optional<glm::mat4> previousWorldMatrix;
 };
 
 NAMESPACE_END

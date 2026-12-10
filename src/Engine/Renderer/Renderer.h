@@ -41,6 +41,9 @@ struct RenderedFrame {
     std::optional<glm::vec3> worldPositionFromDepth(glm::ivec2 pixel, float deviceDepth) const;
     // 连续有效帧的稳定相机快照，不含前帧的光栅化抖动。
     std::optional<CameraView> previousStableView;
+    // 同一借用期的一对单采样纹理。RG 为当前减前帧的稳定 UV，另一张的红通道为有效标志。
+    const Texture2D* sceneVelocity = nullptr;
+    const Texture2D* sceneVelocityValidity = nullptr;
 };
 
 class Renderer {

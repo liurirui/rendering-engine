@@ -215,24 +215,24 @@ SceneAttachmentSupport querySceneAttachmentSupport(const RenderContext& context,
             context.supportsAttachmentSamples(TextureFormat::D24_UNorm_S8_UInt, depthUsage, samples)};
 }
 
-struct SceneDepthSamples { float foreground, background; };
+struct SampledFramePixels { glm::vec4 foreground, background; };
 
-SceneDepthSamples sampleSceneDepth(RenderContext& context, AssetManager& assets, const Texture2D& sceneDepth, glm::ivec2 foregroundPixel,
+SampledFramePixels sampleFrameTexture(RenderContext& context, AssetManager& assets, const Texture2D& source, glm::ivec2 foregroundPixel,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     const auto quad = createFullscreenQuad(context);
     ShaderHandle handle(ShaderLibrary::ScreenShaderName());
     handle.defines.push_back("SCREEN_FRAMEBUFFER_SRGB");
     const auto shader = assets.getShaderLibrary().getPassStrict(handle, ShaderPassType::Forward);
     RenderTargetDesc outputDesc;
-    outputDesc.width = sceneDepth.width();
-    outputDesc.height = sceneDepth.height();
+    outputDesc.width = source.width();
+    outputDesc.height = source.height();
     outputDesc.colors.emplace_back().format = TextureFormat::RGBA32_Float;
     RenderTarget output(context, outputDesc);
-    require(quad && shader && output.isValid(), "could not create scene depth sampling fixture");
+    require(quad && shader && output.isValid(), "could not create frame texture sampling fixture");
 
     beginFrame();
-    require(context.transitionTexture(sceneDepth, TextureAccess::ShaderSample, {}) &&
-        context.beginRendering(output.framebuffer()), "could not sample scene depth");
+    require(context.transitionTexture(source, TextureAccess::ShaderSample, {}) &&
+        context.beginRendering(output.framebuffer()), "could not sample frame texture");
     DepthStencilState depth;
     depth.depthTest = depth.depthWrite = false;
     context.setDepthStencilState(depth);
@@ -241,11 +241,19 @@ SceneDepthSamples sampleSceneDepth(RenderContext& context, AssetManager& assets,
     pipeline.rasterizationState.cullMode = CullMode::None;
     context.bindPipeline(pipeline);
     shader->setInt("screenTexture", 0);
-    context.bindTexture2D(0, &sceneDepth);
+    context.bindTexture2D(0, &source);
     context.draw(*quad, 0, 6);
     context.endRendering();
     endFrame();
-    return {readPixel(*output.colorTexture(), foregroundPixel.x, foregroundPixel.y).r, readPixel(*output.colorTexture(), 2, 2).r};
+    return {readPixel(*output.colorTexture(), foregroundPixel.x, foregroundPixel.y), readPixel(*output.colorTexture(), 2, 2)};
+}
+
+struct SceneDepthSamples { float foreground, background; };
+
+SceneDepthSamples sampleSceneDepth(RenderContext& context, AssetManager& assets, const Texture2D& depth, glm::ivec2 pixel,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    const auto samples = sampleFrameTexture(context, assets, depth, pixel, beginFrame, endFrame, readPixel);
+    return {samples.foreground.r, samples.background.r};
 }
 
 void verifySceneDepth(const char* backend, RenderContext& context, AssetManager& assets, const RenderedFrame& frame,
@@ -261,6 +269,93 @@ void verifySceneDepth(const char* backend, RenderContext& context, AssetManager&
               << " background=" << background << '\n';
     require(std::abs(foreground - expected) < .00002f && background == 1.f,
         "sampled scene depth disagrees with projected geometry or background clear");
+}
+
+void verifyRigidVelocity(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    Camera camera({0, 0, 3});
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    input.instances.front().key = InstanceKey{1, 0};
+    RenderFrameOptions options;
+    const auto draw = [&] {
+        beginFrame();
+        auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.color, "velocity request lost scene HDR");
+        return frame;
+    };
+    const auto disabled = draw();
+    require(!disabled.sceneVelocity && !disabled.sceneVelocityValidity && renderer.getRenderTargetPoolStats().acquireCount == 0,
+        "disabled velocity allocated or exported textures");
+    const auto check = [&](glm::vec2 expectedPixels, bool valid) {
+        const auto frame = draw();
+        require(frame.sceneVelocity && frame.sceneVelocityValidity && frame.sceneVelocity->desc().format == TextureFormat::RG16_Float,
+            "missing velocity attachments");
+        const auto samples = sampleFrameTexture(context, assets, *frame.sceneVelocity, {14, 24}, beginFrame, endFrame, readPixel);
+        const glm::vec2 actual = glm::vec2(samples.foreground) * static_cast<float>(extent);
+        require(glm::length(actual - expectedPixels) < .002f && glm::vec2(samples.background) == glm::vec2(0),
+            "incorrect screen-space velocity");
+        require(readPixel(*frame.sceneVelocityValidity, 14, 24).r == float(valid) && readPixel(*frame.sceneVelocityValidity, 2, 2).r == 0.f,
+            "incorrect velocity validity");
+        std::cout << "Rigid velocity " << backend << " pixels=(" << actual.x << ',' << actual.y << ") valid=" << valid << '\n';
+    };
+    options.exportSceneVelocity = true;
+    check({0, 0}, false);
+    input.instances[0].previousWorldMatrix = glm::mat4(1);
+    options.jitterPixels = {.45f, -.35f};
+    check({0, 0}, true);
+    const float pixelSize = 6.f * std::tan(glm::radians(22.5f)) / extent;
+    input.instances[0].worldMatrix = glm::translate(glm::mat4(1), glm::vec3(pixelSize, -pixelSize, 0));
+    options.jitterPixels = {-.25f, .5f};
+    check({1, -1}, true);
+    // 前方新生物体应遮住后方的有效速度。相同物体改成裁掉的遮罩后，后方应重新可见。
+    auto occluder = input.instances[0];
+    occluder.key = InstanceKey{2, 0};
+    occluder.previousWorldMatrix.reset();
+    occluder.worldMatrix = glm::translate(glm::mat4(1), glm::vec3(0, 0, .2f));
+    input.instances.push_back(occluder);
+    check({0, 0}, false);
+    auto masked = std::make_shared<MaterialAsset>(*occluder.materialAsset);
+    masked->material.alphaMode = MaterialAlphaMode::Mask;
+    masked->material.opacity = .1f;
+    input.instances.back().materialAsset = masked;
+    check({1, -1}, true);
+    options.resetMotionHistory = true;
+    check({0, 0}, false);
+    options.resetMotionHistory = false;
+    options.exportSceneDepth = true;
+    input.instances.pop_back();
+    // 旋转使三角形各顶点的 w 不同。用深度还原同一表面点，分别投影其当前和前一姿态。
+    auto& rigid = input.instances.front();
+    rigid.worldMatrix = glm::rotate(glm::mat4(1), glm::radians(-35.f), glm::vec3(0, 1, 0));
+    draw();
+    rigid.previousWorldMatrix = rigid.worldMatrix;
+    rigid.worldMatrix = glm::rotate(glm::mat4(1), glm::radians(25.f), glm::vec3(0, 1, 0));
+    const auto tilted = draw();
+    const glm::ivec2 probe(14, 24);
+    require(tilted.previousStableView && tilted.sceneDepth && tilted.sceneVelocity && tilted.sceneVelocityValidity,
+        "tilted velocity fixture unavailable");
+    const auto raw = sampleSceneDepth(context, assets, *tilted.sceneDepth, probe, beginFrame, endFrame, readPixel);
+    const auto point = tilted.worldPositionFromDepth(probe, raw.foreground);
+    require(point.has_value(), "tilted probe missed the triangle");
+    const auto local = glm::inverse(rigid.worldMatrix) * glm::vec4(*point, 1);
+    const auto current = tilted.view.viewProjection() * glm::vec4(*point, 1);
+    const auto previous = tilted.previousStableView->viewProjection() * *rigid.previousWorldMatrix * local;
+    const glm::vec2 expected = .5f * extent * (glm::vec2(current) / current.w - glm::vec2(previous) / previous.w);
+    const auto motion = sampleFrameTexture(context, assets, *tilted.sceneVelocity, probe, beginFrame, endFrame, readPixel);
+    const auto measured = float(extent) * glm::vec2(motion.foreground);
+    require(glm::length(measured - expected) < .005f && readPixel(*tilted.sceneVelocityValidity, probe.x, probe.y).r == 1.f,
+        "velocity did not track the same tilted surface point");
+    std::cout << "Tilted rigid velocity " << backend << " pixels=(" << measured.x << ',' << measured.y
+              << ") expected=(" << expected.x << ',' << expected.y << ")\n";
+    options.sceneSamples = 4;
+    const auto msaa = draw();
+    require((msaa.sceneVelocity != nullptr) == (msaa.sceneSamples == 1) &&
+        (msaa.sceneVelocityValidity != nullptr) == (msaa.sceneSamples == 1), "MSAA exported inconsistent velocity");
 }
 
 void verifyMsaa(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
@@ -1697,6 +1792,8 @@ int main(int argc, char** argv) {
         verifyTransientAttachmentActions(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyMsaa("OpenGL", gl, noop, noop, readGL);
         verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyRigidVelocity("OpenGL", gl, noop, noop, readGL);
+        verifyRigidVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyBloomHalo(gl, noop, noop, readGL);
         verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyRectangularBloom(gl, noop, noop, readGL);
