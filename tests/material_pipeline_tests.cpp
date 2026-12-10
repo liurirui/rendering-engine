@@ -43,6 +43,7 @@ public:
     unsigned int resolveAttempts = 0;
     bool failResolve = false;
     bool rejectFourSampleDepth = false;
+    bool rejectFloatVelocityValidity = false;
     bool failResolveTransition = false;
     bool injectSceneError = false;
     bool sawMultisampleShading = false;
@@ -64,7 +65,8 @@ public:
 
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* upload = nullptr) override {
-        if (desc.debugName == failTexture && !failTexture.empty()) {
+        if ((desc.debugName == failTexture && !failTexture.empty()) || (rejectFloatVelocityValidity &&
+            desc.debugName == "scene/velocity:color1" && desc.format == TextureFormat::RG16_Float)) {
             ++failedTextureCount;
             return nullptr;
         }
@@ -435,6 +437,19 @@ static void verifyReplacedForwardVelocity(FaultInjectingContext& context) {
         "replacement forward program did not render its constant");
     require(!frame.sceneVelocity && !frame.sceneVelocityValidity && !frame.sceneNormalRoughness,
         "replacement forward colors were published as surface data");
+    AssetManager velocityOnlyAssets(context, ".");
+    velocityOnlyAssets.getShaderLibrary().registerPass(ShaderLibrary::DefaultLitShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true});
+    Renderer velocityOnlyRenderer(context, velocityOnlyAssets);
+    auto legacyInput = display_tests::createEdgeScene(velocityOnlyAssets);
+    legacyInput.historyKey = 1;
+    options.exportDepthValidatedHistory = true;
+    velocityOnlyRenderer.renderFrame(legacyInput, camera, options);
+    const auto legacy = velocityOnlyRenderer.renderFrame(legacyInput, camera, options);
+    require(legacy.color && legacy.reprojectedSceneHistory && legacy.sceneVelocityValidity &&
+        legacy.sceneVelocityValidity->desc().format == TextureFormat::RGBA8_UNorm && !legacy.depthValidatedSceneHistory,
+        "velocity-only shader published a depth-tested history or lost its original outputs");
+    options.exportDepthValidatedHistory = false;
 
     AssetManager unavailable(context, ".");
     const ShaderHandle builtin(ShaderLibrary::DefaultLitShaderName());
@@ -456,6 +471,23 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     const int width = context.windowsWidth, height = context.windowsHeight;
     Renderer renderer(context, assets);
     Camera camera(glm::vec3(0, 0, 3));
+    {
+        Renderer historyRenderer(context, assets);
+        RenderFrameOptions historyOptions;
+        historyOptions.exportReprojectedHistory = true;
+        historyRenderer.renderFrame(input, camera, historyOptions);
+        const auto original = historyRenderer.renderFrame(input, camera, historyOptions);
+        require(original.reprojectedSceneHistory && original.sceneVelocityValidity->desc().format == TextureFormat::RGBA8_UNorm,
+            "missing original velocity attachment before depth request");
+        historyOptions.exportDepthValidatedHistory = true;
+        context.rejectFloatVelocityValidity = true;
+        const auto extended = historyRenderer.renderFrame(input, camera, historyOptions);
+        context.rejectFloatVelocityValidity = false;
+        require(extended.color && extended.sceneVelocity && extended.sceneVelocityValidity && extended.reprojectedSceneHistory,
+            "requesting validated depth lost the original velocity or raw reprojection");
+        require(extended.sceneVelocityValidity->desc().format == TextureFormat::RGBA8_UNorm && extended.depthValidatedSceneHistory,
+            "previous depth required a replacement velocity attachment");
+    }
     RenderFrameOptions options;
     options.display.enabled = true;
     options.sceneSamples = 3;
@@ -507,6 +539,15 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     context.failTexture.clear();
     require(renderer.renderFrame(input, camera, options).reprojectedSceneHistory, "reprojection target did not recover");
     options.exportReprojectedHistory = false;
+    options.exportDepthValidatedHistory = true;
+    context.failTexture = "temporal/depth-test:color0";
+    const auto beforeDepthFailure = context.failedTextureCount;
+    const auto failedTest = renderer.renderFrame(input, camera, options);
+    require(context.failedTextureCount == beforeDepthFailure + 1 && !failedTest.depthValidatedSceneHistory &&
+        failedTest.reprojectedSceneHistory && failedTest.color && failedTest.displayColor, "failed depth test damaged the raw reprojection");
+    context.failTexture.clear();
+    require(renderer.renderFrame(input, camera, options).depthValidatedSceneHistory, "depth test did not recover");
+    options.exportDepthValidatedHistory = false;
     options.captureSceneHistory = false;
     using Failure = FaultInjectingContext::VelocityFailure;
     for (const auto failure : {Failure::Pipeline, Failure::TextureLayout, Failure::EndTransition}) {

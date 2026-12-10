@@ -81,6 +81,7 @@ const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map
 const char* ShaderLibrary::FxaaShaderName() { return "engine/display/fxaa"; }
 const char* ShaderLibrary::SceneHistoryShaderName() { return "engine/temporal/scene-history"; }
 const char* ShaderLibrary::HistoryReprojectionShaderName() { return "engine/temporal/reprojection"; }
+const char* ShaderLibrary::HistoryDepthTestShaderName() { return "engine/temporal/depth-test"; }
 const char* ShaderLibrary::PostProcessShaderName() { return "engine/post-process"; }
 const char* ShaderLibrary::IBLShaderName() { return "engine/ibl"; }
 
@@ -102,7 +103,7 @@ void ShaderLibrary::registerBuiltinTechniques() {
     ShaderTechniqueDesc defaultLit;
     defaultLit.name = DefaultLitShaderName();
     defaultLit.passes[passKey(ShaderPassType::Forward)] = {
-        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true };
+        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true };
     registerTechnique(defaultLit);
 
     ShaderTechniqueDesc depthOnly;
@@ -121,6 +122,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/scene_history.frag", ""});
     registerPass(HistoryReprojectionShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/history_reprojection.frag", ""});
+    registerPass(HistoryDepthTestShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/history_depth_test.frag", ""});
     registerPass(ToneMapShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_tonemap.frag", ""});
     registerPass(FxaaShaderName(), ShaderPassType::Forward,
@@ -187,7 +190,8 @@ std::shared_ptr<Shader> ShaderLibrary::getRigidVelocityVariant(const ShaderHandl
     return getSurfaceVariant(forward, SurfaceShaderVariant::RigidVelocity);
 }
 
-std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested) {
+std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested, bool* carriesPreviousDepth) {
+    if (carriesPreviousDepth) *carriesPreviousDepth = false;
     const bool motion = requested == SurfaceShaderVariant::RigidVelocity;
     const auto supports = [motion](const ShaderPassDesc& source) {
         return motion ? source.supportsRigidVelocity : source.supportsNormalRoughness;
@@ -202,7 +206,9 @@ std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& for
     auto shader = getPassStrict(handle, pass);
     if (!shader) return nullptr;
     const auto& variant = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
-    return supports(variant.source) && base.compiledSources == variant.compiledSources ? shader : nullptr;
+    if (!supports(variant.source) || base.compiledSources != variant.compiledSources) return nullptr;
+    if (carriesPreviousDepth) *carriesPreviousDepth = motion && base.source.supportsPreviousViewDepth && variant.source.supportsPreviousViewDepth;
+    return shader;
 }
 
 std::shared_ptr<Shader> ShaderLibrary::findPass(const ShaderHandle& handle, ShaderPassType pass,

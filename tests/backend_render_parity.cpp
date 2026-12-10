@@ -1225,6 +1225,83 @@ void verifyReprojectedHistory(RenderContext& context, AssetManager& assets, Rend
               << " prior/current depth=" << sampled.a << '/' << current.a << '\n';
 }
 
+void verifyHistoryDepthTest(AssetManager& assets, Renderer& renderer, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    Scene scene("History occlusion");
+    Camera camera({0, 0, 3});
+    require(addViewerBloomSample(scene, assets), "missing rear history surface");
+    auto* rear = scene.getRootChildren().back().get();
+    require(addViewerBloomSample(scene, assets), "missing front history surface");
+    auto* front = scene.getRootChildren().back().get();
+    front->getTransform().setLocalPosition({-.08f, -.08f, .5f});
+    front->getMeshes().front()->materialAsset->material.emissiveColor.r = 4.f;
+    RenderFrameOptions options;
+    options.exportDepthValidatedHistory = true;
+    options.jitterPixels = {.25f, -.25f};
+    const auto draw = [&] {
+        beginFrame();
+        auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && frame.currentSceneHistory && frame.sceneVelocityValidity &&
+            frame.sceneVelocityValidity->desc().format == TextureFormat::RGBA8_UNorm, "missing depth-capable velocity");
+        return frame;
+    };
+    const auto seed = draw();
+    require(!seed.depthValidatedSceneHistory, "depth-tested history appeared on first frame");
+    front->getTransform().setLocalPosition({2, 0, .5f});
+    const auto exposed = draw();
+    const auto atCenter = [&](const Texture2D* texture) {
+        require(texture, "missing history depth test texture");
+        return readPixel(*texture, 62, 43);
+    };
+    const auto wrongSurface = atCenter(exposed.reprojectedSceneHistory);
+    require(std::abs(wrongSurface.r - 4.f) < .001f && std::abs(wrongSurface.a - 2.5f) < .001f &&
+        std::abs(atCenter(exposed.currentSceneHistory).a - 3.f) < .001f && atCenter(exposed.depthValidatedSceneHistory) == glm::vec4(0),
+        "previous occluder was accepted on a newly exposed surface");
+    camera.setPosition({0, 0, 2.75f});
+    const auto cameraMoved = draw();
+    const auto keptCamera = atCenter(cameraMoved.depthValidatedSceneHistory);
+    require(std::abs(keptCamera.r - 8.f) < .001f && std::abs(keptCamera.a - 3.f) < .001f &&
+        std::abs(atCenter(cameraMoved.currentSceneHistory).a - 2.75f) < .001f, "camera translation rejected the same surface");
+    // 调整横向平移，让向相机移动的亮块继续覆盖同一探针。
+    rear->getTransform().setLocalPosition({-.05f, -.04f, .25f});
+    const auto objectMoved = draw();
+    const auto keptObject = atCenter(objectMoved.depthValidatedSceneHistory);
+    require(std::abs(keptObject.r - 8.f) < .001f && std::abs(keptObject.a - 2.75f) < .001f &&
+        std::abs(atCenter(objectMoved.currentSceneHistory).a - 2.5f) < .001f, "object translation rejected the same surface");
+    std::cout << "History depth test rejected occluder=" << wrongSurface.a << " kept camera/object prior depths="
+              << keptCamera.a << '/' << keptObject.a << '\n';
+    camera.setPosition({0, 0, 3});
+    rear->getTransform().setLocalPosition({0, 0, 0});
+    for (const float separation : {.035f, .045f}) {
+        options.resetMotionHistory = true;
+        front->getTransform().setLocalPosition({0, 0, separation});
+        draw();
+        options.resetMotionHistory = false;
+        front->getTransform().setLocalPosition({2, 0, separation});
+        const auto tested = draw();
+        const auto raw = atCenter(tested.reprojectedSceneHistory);
+        const auto accepted = atCenter(tested.depthValidatedSceneHistory);
+        // 后表面前深度为 3，阈值为 0.01 + 0.01 × 3 = 0.04 世界单位。
+        require(std::abs(raw.a - (3.f - separation)) < .001f &&
+            (separation < .04f ? accepted == raw : accepted == glm::vec4(0)), "absolute plus relative depth tolerance changed");
+    }
+    // 保持同一探针落在亮块中。前深度改为 6 后阈值为 0.07，刚才被拒的 0.045 间距应通过。
+    camera.setPosition({-.53f, -.47f, 6});
+    options.resetMotionHistory = true;
+    front->getTransform().setLocalPosition({0, 0, .045f});
+    draw();
+    options.resetMotionHistory = false;
+    front->getTransform().setLocalPosition({2, 0, .045f});
+    const auto farther = draw();
+    require(std::abs(atCenter(farther.depthValidatedSceneHistory).a - 5.955f) < .001f, "relative depth tolerance did not grow with distance");
+    camera.setPosition({0, 0, 3.14159f});
+    draw();
+    const auto encoded = atCenter(draw().sceneVelocityValidity);
+    // 3.14159f 的 IEEE 754 位串为 0x40490FD0，舍弃最低字节后可直接核对 G、B、A 的次序。
+    require(glm::ivec4(glm::round(encoded * 255.f)) == glm::ivec4(255, 0x40, 0x49, 0x0F), "previous depth bytes changed order or precision");
+}
+
 void verifyCameraReprojection(RenderContext& context, AssetManager& assets, Renderer& renderer, Scene& scene, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     RenderFrameOptions options;
@@ -1527,6 +1604,7 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     verifyCameraReprojection(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifySceneHistoryCapture(renderer, scene, camera, beginFrame, endFrame, readPixel);
     verifyReprojectedHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
+    verifyHistoryDepthTest(assets, renderer, beginFrame, endFrame, readPixel);
     verifySceneVelocityHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifySubtreeTeleport(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyPixelRipple(renderer, scene, camera, beginFrame, endFrame, readPixel);

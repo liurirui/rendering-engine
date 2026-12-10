@@ -44,14 +44,16 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
 }
 
 static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
-    glm::ivec2 extent, const CameraView& rasterView, const std::optional<VelocityMatrices>& motion) {
+    glm::ivec2 extent, const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, bool* allStorePreviousDepth = nullptr) {
     const auto variant = motion ? SurfaceShaderVariant::RigidVelocity : SurfaceShaderVariant::NormalRoughness;
     std::vector<std::shared_ptr<Shader>> programs;
     programs.reserve(queue->opaqueItems.size());
     for (const auto& item : queue->opaqueItems) {
         const auto handle = MaterialSystem::resolveShaderHandle(item.materialAsset.get(), item.materialInstance.get(), item.supportsNormalMapping);
-        auto program = shaders.getSurfaceVariant(handle, variant);
+        bool storesPreviousDepth = false;
+        auto program = shaders.getSurfaceVariant(handle, variant, &storesPreviousDepth);
         if (!program) return {};
+        if (allStorePreviousDepth && !storesPreviousDepth) *allStorePreviousDepth = false;
         programs.push_back(std::move(program));
     }
 
@@ -87,12 +89,14 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
 }
 
 SceneVelocityOutputs addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
-    glm::ivec2 extent, const CameraView& rasterView, const CameraView& stableView, const std::optional<CameraView>& previousView) {
+    glm::ivec2 extent, const CameraView& rasterView, const CameraView& stableView, const std::optional<CameraView>& previousView,
+    bool requestPreviousDepth) {
     VelocityMatrices motion{stableView.viewProjection()};
     if (previousView) motion.previous = previousView->viewProjection();
-    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, motion);
+    bool hasPreviousDepth = requestPreviousDepth;
+    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, motion, &hasPreviousDepth);
     if (outputs.colors.empty()) return {};
-    return {outputs.colors[0], outputs.colors[1]};
+    return {outputs.colors[0], outputs.colors[1], hasPreviousDepth};
 }
 
 RenderGraphExportHandle addSceneNormalRoughnessPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,

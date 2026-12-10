@@ -60,6 +60,8 @@ struct RenderedFrame {
     const Texture2D* previousSceneHistory = nullptr;
     // 稳定像素按速度回查的前帧 RGB 和正向深度。无效位置全零，借用期同 color。
     const Texture2D* reprojectedSceneHistory = nullptr;
+    // 与原始重投影同域。前图深度和当前表面的前姿态不一致时四通道均为零。
+    const Texture2D* depthValidatedSceneHistory = nullptr;
 };
 
 class Renderer {

@@ -123,7 +123,9 @@ struct RenderFrameOptions {
     bool useHaltonJitter = false;
     // 同时请求稳定场景历史与刚体速度，导出按速度查询的前帧颜色和深度。
     bool exportReprojectedHistory = false;
-    bool needsSceneVelocity() const { return exportSceneVelocity || exportReprojectedHistory; }
+    bool exportDepthValidatedHistory = false;
+    bool needsReprojectedHistory() const { return exportReprojectedHistory || exportDepthValidatedHistory; }
+    bool needsSceneVelocity() const { return exportSceneVelocity || needsReprojectedHistory(); }
 };
 
 struct ResolvedPostProcess {

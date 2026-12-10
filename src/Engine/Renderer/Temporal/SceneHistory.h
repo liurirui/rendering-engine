@@ -16,14 +16,21 @@ struct SceneHistoryTargets {
     bool hasPrevious = false;
 };
 
+struct ReprojectionExports {
+    RenderGraphExportHandle raw;
+    RenderGraphExportHandle depthValidated;
+};
+
 class SceneHistoryCapture {
 public:
     RenderGraphResourceHandle addPass(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
         SceneHistoryTargets& history, RenderGraphResourceHandle color, RenderGraphResourceHandle depth,
         glm::ivec2 extent, glm::vec2 jitterPixels, const glm::mat4& projection);
-    RenderGraphExportHandle addReprojection(RenderGraph& graph, ShaderLibrary& shaders, const Texture2D& previous, RenderGraphResourceHandle current,
-        RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterPixels);
+    ReprojectionExports addReprojection(RenderGraph& graph, ShaderLibrary& shaders, const Texture2D& previous, RenderGraphResourceHandle current,
+        RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth);
 private:
+    RenderGraphExportHandle addDepthTest(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle reprojected,
+        RenderGraphResourceHandle validityDepth, glm::ivec2 extent, glm::vec2 jitterPixels);
     std::unique_ptr<Geometry> quad_;
 };
 
