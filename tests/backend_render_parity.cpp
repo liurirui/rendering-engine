@@ -2909,6 +2909,88 @@ void main() { color = vec4(colorFactor, 0.5); }
     std::cout << "Vulkan PSO cache: reused inactive depth writes and MIN/MAX factors; depth witness 0.625, MIN/MAX 0.125/0.5\n";
 }
 
+void verifyVulkanDescriptorCache(VulkanRenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame) {
+    const char* vertex = R"glsl(#version 420 core
+layout(location = 0) in vec2 position;
+void main() { gl_Position = vec4(position, 0, 1); }
+)glsl";
+    const char* fragment = R"glsl(#version 420 core
+layout(location = 0) out vec4 color;
+uniform sampler2D albedo;
+layout(std140, binding = 1) uniform Draw { float contribution; };
+layout(std140, binding = 2) uniform View { float scale; };
+void main() { color = vec4(texture(albedo, vec2(0.5)).r * contribution * scale + (scale - 0.5), 0, 0, 1); }
+)glsl";
+    auto shader = context.createShader("tests/descriptor-cache");
+    const auto quad = createFullscreenQuad(context);
+    require(shader && shader->compileAndReplace(vertex, fragment) && quad, "descriptor cache fixture creation failed");
+    TextureDesc texelDesc;
+    texelDesc.width = texelDesc.height = 1;
+    texelDesc.format = TextureFormat::RGBA32_Float;
+    const glm::vec4 texelA(.5f, 0.f, 0.f, 1.f), texelB(.75f, 0.f, 0.f, 1.f);
+    const TextureUpload2D uploadA{&texelA, sizeof(texelA)}, uploadB{&texelB, sizeof(texelB)};
+    const auto textureA = context.createTexture2D(texelDesc, &uploadA);
+    const auto textureB = context.createTexture2D(texelDesc, &uploadB);
+    RenderTargetDesc desc;
+    desc.debugName = "tests/descriptor-cache";
+    desc.width = desc.height = 8;
+    desc.colors.emplace_back().format = TextureFormat::RGBA32_Float;
+    RenderTarget targetA(context, desc), targetReuse(context, desc), targetB(context, desc);
+    RenderTarget targetReload(context, desc), targetNextFrame(context, desc);
+    require(textureA && textureB && targetA.isValid() && targetReuse.isValid() && targetB.isValid() &&
+        targetReload.isValid() && targetNextFrame.isValid(),
+        "descriptor cache textures could not be created");
+
+    const auto draw = [&](RenderTarget& target, const Texture2D& texture, float factor) {
+        require(context.transitionTexture(texture, TextureAccess::ShaderSample, {}) &&
+            context.beginRendering(target.framebuffer()), "descriptor cache render pass could not be started");
+        context.setDepthStencilState({false, false});
+        GraphicsPipeline pipeline;
+        pipeline.shader = shader.get();
+        pipeline.rasterizationState.cullMode = CullMode::None;
+        context.bindPipeline(pipeline);
+        context.bindTexture2D(2, &texture);
+        shader->setInt("albedo", 2);
+        shader->setFloat("contribution", factor * 2.f);
+        shader->setFloat("scale", .5f);
+        context.draw(*quad, 0, 6);
+        context.endRendering();
+    };
+
+    const auto initial = context.graphicsDescriptorCacheStats();
+    beginFrame();
+    draw(targetA, *textureA, .5f);
+    draw(targetReuse, *textureA, 1.f);
+    draw(targetB, *textureB, 1.f);
+    const auto cached = context.graphicsDescriptorCacheStats();
+    require(cached.created == initial.created + 2 && cached.reused == initial.reused + 1,
+        "descriptor cache did not reuse repeated textures or confused two materials");
+    const auto oldLayout = shader->programLayout()->signature;
+    std::string revised(fragment);
+    revised.insert(revised.find("float contribution"), "vec4 padding; ");
+    revised.replace(revised.find("* contribution"), std::string_view("* contribution").size(),
+        "* (contribution + padding.x)");
+    require(shader->compileAndReplace(vertex, revised.c_str()) && shader->programLayout()->signature != oldLayout,
+        "descriptor cache fixture did not publish the changed layout");
+    draw(targetReload, *textureA, .25f);
+    endFrame();
+    const auto reloaded = context.graphicsDescriptorCacheStats();
+    require(reloaded.created == cached.created + 1 && reloaded.reused == cached.reused,
+        "descriptor cache reused a set across a layout reload");
+    beginFrame();
+    draw(targetNextFrame, *textureA, .75f);
+    endFrame();
+    const auto next = context.graphicsDescriptorCacheStats();
+    require(next.created == reloaded.created + 1 && next.reused == reloaded.reused,
+        "descriptor cache reused a set from a prior pool reset");
+    const auto red = [&](const RenderTarget& target) { return context.readColorPixel(*target.colorTexture(), 4, 4).r; };
+    require(std::abs(red(targetA) - .25f) < .001f && std::abs(red(targetReuse) - .5f) < .001f &&
+        std::abs(red(targetB) - .75f) < .001f && std::abs(red(targetReload) - .125f) < .001f &&
+        std::abs(red(targetNextFrame) - .375f) < .001f,
+        "descriptor reuse did not preserve each draw's sampled texture and dynamic offset");
+    std::cout << "Vulkan descriptor cache: two textures, one reused set, layout reload and frame reset, red 0.25 / 0.5 / 0.75 / 0.125 / 0.375\n";
+}
+
 void verifyFrameGpuTiming(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const FrameCallback& finishImmediateCommands) {
     auto timer = context.createFrameGpuTimer();
@@ -4460,6 +4542,7 @@ int main(int argc, char** argv) {
         const std::string_view testMode = argc == 2 ? argv[1] : "";
         if (testMode == "--verify-pipeline-cache") {
             verifyVulkanPipelineCache(vulkan, beginVulkan, endVulkan);
+            verifyVulkanDescriptorCache(vulkan, beginVulkan, endVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan PSO cache regression reported validation errors");
             return;

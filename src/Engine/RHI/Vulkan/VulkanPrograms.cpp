@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 
 NAMESPACE_START
 
@@ -38,6 +40,12 @@ struct GraphicsPipelineKey {
     }
     bool operator<(const GraphicsPipelineKey& other) const { return fields() < other.fields(); }
 };
+
+template<class Handle>
+std::uint64_t handleValue(Handle handle) {
+    if constexpr (std::is_pointer_v<Handle>) return reinterpret_cast<std::uintptr_t>(handle);
+    else return static_cast<std::uint64_t>(handle);
+}
 } // 匿名命名空间结束
 
 struct VulkanRenderContext::State::Program final : Shader {
@@ -100,6 +108,9 @@ struct VulkanRenderContext::State::Program final : Shader {
     std::multimap<std::string, Uniform> uniforms;
     ShaderProgramLayout reflectedLayout;
     std::map<GraphicsPipelineKey, VkPipeline> pipelines;
+    bool cacheDescriptorSets = false;
+    std::weak_ptr<const FrameSubmission> descriptorFrame;
+    std::map<std::vector<std::array<std::uint64_t, 2>>, VkDescriptorSet> descriptorSets;
 };
 
 std::unique_ptr<Shader> VulkanRenderContext::createShader(const std::string& name) {
@@ -639,6 +650,15 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
         replacement.reflect(vert, VK_SHADER_STAGE_VERTEX_BIT);
         replacement.reflect(frag, VK_SHADER_STAGE_FRAGMENT_BIT);
         finalizeShaderProgramLayout(replacement.reflectedLayout);
+        const auto uniformBindings = std::count_if(replacement.bindings.begin(), replacement.bindings.end(),
+            [](const auto& binding) { return binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; });
+        // 超过设备的动态 UBO 预算时仍使用普通 UBO 和每次绘制的描述符。
+        replacement.cacheDescriptorSets = static_cast<std::size_t>(uniformBindings) <= owner.dynamicUniformBindingLimit;
+        if (replacement.cacheDescriptorSets) {
+            for (auto& binding : replacement.bindings) {
+                if (binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) binding.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            }
+        }
         replacement.vertex = createShaderModule(owner.device, vert);
         replacement.fragment = createShaderModule(owner.device, frag);
         std::vector<VkDescriptorSetLayoutBinding> descriptions;
@@ -664,6 +684,9 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
         uniforms.swap(replacement.uniforms);
         std::swap(reflectedLayout, replacement.reflectedLayout);
         pipelines.swap(replacement.pipelines);
+        std::swap(cacheDescriptorSets, replacement.cacheDescriptorSets);
+        descriptorSets.clear();
+        descriptorFrame.reset();
         Logger::Info("Vulkan shader program ready. name=" + debugName);
         return true;
     }
@@ -675,26 +698,31 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
 
 void VulkanRenderContext::State::Program::bindResources() {
     if (bindings.empty()) return;
-    std::vector<VkDescriptorBufferInfo> buffers(bindings.size());
-    std::vector<VkDescriptorImageInfo> images(bindings.size());
-    std::vector<VkWriteDescriptorSet> writes;
-    writes.reserve(bindings.size());
+    if (cacheDescriptorSets && descriptorFrame.lock() != owner.frameSubmission) {
+        descriptorSets.clear();
+        descriptorFrame = owner.frameSubmission;
+    }
+    struct DescriptorBinding {
+        VkDescriptorBufferInfo buffer{};
+        VkDescriptorImageInfo image{};
+    };
+    std::vector<DescriptorBinding> resources(bindings.size());
+    std::vector<std::uint32_t> uniformOffsets;
+    std::vector<std::array<std::uint64_t, 2>> sampledDescriptors;
+    static_assert(State::uniformCapacity <= (std::numeric_limits<std::uint32_t>::max)());
     // 只有所有绑定都可发布时才提交分配游标，失败的绘制可以安全重试。
     auto uniformAllocator = owner.uniformAllocator;
     for (std::uint32_t index = 0; index < bindings.size(); ++index) {
         const auto& binding = bindings[index];
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstBinding = index;
-        write.descriptorCount = 1;
-        write.descriptorType = binding.type;
-        if (binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+        if (binding.type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
             const auto size = binding.bytes.size();
             const auto offset = uniformAllocator.allocate(size, static_cast<std::size_t>(owner.uniformAlignment),
                 static_cast<std::size_t>(owner.uniformCapacity));
             if (!offset) throw std::runtime_error("Vulkan frame uniform storage exhausted.");
             std::memcpy(owner.mappedUniforms + *offset, binding.bytes.data(), size);
-            buffers[index] = {owner.uniforms.buffer, *offset, size};
-            write.pBufferInfo = &buffers[index];
+            const bool dynamic = binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            resources[index].buffer = {owner.uniforms.buffer, dynamic ? 0 : *offset, size};
+            if (dynamic) uniformOffsets.push_back(static_cast<std::uint32_t>(*offset));
         }
         else {
             const auto inRange = binding.slot >= 0 && static_cast<std::size_t>(binding.slot) < owner.sampled.size();
@@ -707,20 +735,40 @@ void VulkanRenderContext::State::Program::bindResources() {
             })) {
                 throw std::logic_error("Missing Vulkan shader-read transition. texture=" + image->desc().debugName);
             }
-            images[index] = {image->sampler, image->sampledView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            write.pImageInfo = &images[index];
+            resources[index].image = {image->sampler, image->sampledView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            if (cacheDescriptorSets) sampledDescriptors.push_back({handleValue(image->sampler), handleValue(image->sampledView)});
         }
-        writes.push_back(write);
     }
-    VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    allocation.descriptorPool = owner.descriptors;
-    allocation.descriptorSetCount = 1;
-    allocation.pSetLayouts = &descriptorLayout;
     VkDescriptorSet set = VK_NULL_HANDLE;
-    requireVulkan(vkAllocateDescriptorSets(owner.device, &allocation, &set), "Allocate Vulkan draw descriptors");
-    for (auto& write : writes) write.dstSet = set;
-    vkUpdateDescriptorSets(owner.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
-    vkCmdBindDescriptorSets(owner.frame, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
+    const auto cached = cacheDescriptorSets ? descriptorSets.find(sampledDescriptors) : descriptorSets.end();
+    if (cached != descriptorSets.end()) {
+        set = cached->second;
+        ++owner.graphicsDescriptorStats.reused;
+    } else {
+        std::vector<VkWriteDescriptorSet> writes;
+        writes.reserve(bindings.size());
+        for (std::uint32_t index = 0; index < bindings.size(); ++index) {
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstBinding = index;
+            write.descriptorCount = 1;
+            write.descriptorType = bindings[index].type;
+            if (write.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) write.pImageInfo = &resources[index].image;
+            else write.pBufferInfo = &resources[index].buffer;
+            writes.push_back(write);
+        }
+        VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        allocation.descriptorPool = owner.descriptors;
+        allocation.descriptorSetCount = 1;
+        allocation.pSetLayouts = &descriptorLayout;
+        requireVulkan(vkAllocateDescriptorSets(owner.device, &allocation, &set), "Allocate Vulkan draw descriptors");
+        for (auto& write : writes) write.dstSet = set;
+        vkUpdateDescriptorSets(owner.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+        if (cacheDescriptorSets) descriptorSets.emplace(std::move(sampledDescriptors), set);
+        ++owner.graphicsDescriptorStats.created;
+    }
+    // 描述符公布后保持不变。逐物参数通过按绑定号排列的动态偏移选择。
+    vkCmdBindDescriptorSets(owner.frame, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set,
+        static_cast<std::uint32_t>(uniformOffsets.size()), uniformOffsets.data());
     owner.uniformAllocator = uniformAllocator;
 }
 

@@ -225,7 +225,8 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
 
     std::vector<VkDescriptorPoolSize> descriptors{
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32768},
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8192}
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8192},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 8192}
     };
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(s.physical, &properties);
@@ -251,6 +252,7 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
     s.uniformAlignment = properties.limits.minUniformBufferOffsetAlignment;
     s.uniformRange = properties.limits.maxUniformBufferRange;
     s.vertexLocationLimit = properties.limits.maxVertexInputAttributes;
+    s.dynamicUniformBindingLimit = properties.limits.maxDescriptorSetUniformBuffersDynamic;
     s.uniforms = s.createBuffer(State::uniformCapacity, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, nullptr);
     const float defaultAttribute[] = {0.f, 0.f, 0.f, 1.f};
     s.defaultVertexAttribute = s.createBuffer(sizeof(defaultAttribute), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, defaultAttribute);
@@ -521,6 +523,10 @@ unsigned int VulkanRenderContext::validationErrors() const { return state_->vali
 
 VulkanGraphicsPipelineCacheStats VulkanRenderContext::graphicsPipelineCacheStats() const {
     return state_->graphicsPipelineStats;
+}
+
+VulkanGraphicsDescriptorCacheStats VulkanRenderContext::graphicsDescriptorCacheStats() const {
+    return state_->graphicsDescriptorStats;
 }
 
 NAMESPACE_END

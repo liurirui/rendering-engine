@@ -346,6 +346,8 @@ RenderQueueBuilder 按已解析的材质共享视图内的只读快照，并为�
 
 OpenGL 参数块绑定只在原生绘制期间生效，随后恢复宿主的 UBO 槽位和通用绑定。直接绘制的上传错误由现有阶段错误检查报告，间接绘制通过返回值报告。
 
+Vulkan 图形描述符缓存由编译完成的程序持有。键按照反射绑定顺序记录实际采样器和图像视图，描述符写入后在同一帧内保持不变。逐次绘制的参数区间通过动态 UBO 偏移选择。程序重载和帧描述符池重置都会使缓存失效，已提交的描述符和资源由现有帧栅栏保护。动态 UBO 数量超过设备上限时沿用逐绘制描述符和固定 UBO 偏移。
+
 深度测试关闭时归一化深度写入，MIN 和 MAX 混合分别归一化 RGB 与 Alpha 的源和目标因子。两种归一化直接作用于创建管线的参数，缓存键使用相同的状态。[Vulkan 深度规则](https://docs.vulkan.org/refpages/latest/refpages/source/VkPipelineDepthStencilStateCreateInfo.html) · [Vulkan 混合规则](https://docs.vulkan.org/refpages/latest/refpages/source/VkBlendOp.html)
 
 IBL 烘焙、灯光调试和后处理通过严格的 Pass 查询获取指定程序。材质仍可在它的 Forward Pass 不可用时回退到默认光照程序。缺失的后处理程序跳过该阶段，返回最后一个有效颜色目标。

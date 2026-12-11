@@ -11,6 +11,11 @@ struct VulkanGraphicsPipelineCacheStats {
     std::uint64_t reused = 0;
 };
 
+struct VulkanGraphicsDescriptorCacheStats {
+    std::uint64_t created = 0;
+    std::uint64_t reused = 0;
+};
+
 class VulkanRenderContext final : public RenderContext {
 public:
     RenderBackend backend() const override { return RenderBackend::Vulkan; }
@@ -32,6 +37,8 @@ public:
     unsigned int validationErrors() const;
     // 按渲染上下文累计，记录已创建的图形管线及缓存命中。
     VulkanGraphicsPipelineCacheStats graphicsPipelineCacheStats() const;
+    // 按渲染上下文累计，描述符集合只在对应的在录制帧内复用。
+    VulkanGraphicsDescriptorCacheStats graphicsDescriptorCacheStats() const;
     // 在帧录制之外同步读取已渲染的 R8、RG16F、RGBA8、RGBA16F 或 RGBA32F 颜色图像。
     // 保留纹理存储编码，整图按纹理行顺序返回。缺失的颜色分量补 0，缺失的 Alpha 补 1。
     glm::vec4 readColorPixel(const Texture2D& texture, std::uint32_t x, std::uint32_t y);
