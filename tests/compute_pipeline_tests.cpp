@@ -2,6 +2,7 @@
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include "compute_buffer_fixture.h"
+#include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
 #include "display_test_scene.h"
 #include "luminance_meter_fixture.h"
@@ -29,6 +30,20 @@ glm::vec4 readTexturePixel(OpenGLRenderContext& context, const Texture2D& textur
     require(context.checkErrors("OpenGL compute fixture readback"), "compute fixture color output could not be read");
     return pixels[y * texture.width() + x];
 }
+
+class ClusterFillFailureContext final : public OpenGLRenderContext {
+public:
+    void rejectNextFill() { dispatchesUntilFailure_ = 3; }
+
+    bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& bindings,
+        const std::array<std::uint32_t, 3>& groups) override {
+        if (dispatchesUntilFailure_ && --dispatchesUntilFailure_ == 0) return false;
+        return OpenGLRenderContext::dispatch(pipeline, bindings, groups);
+    }
+
+private:
+    unsigned dispatchesUntilFailure_ = 0;
+};
 
 class FailingUpscaler final : public ExternalUpscaler {
 public:
@@ -285,6 +300,15 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (testMode == "--verify-cluster-list") {
+            if (context.computeCapabilities()) {
+                const auto noop = [] {};
+                ClusterFillFailureContext clusterContext;
+                compute_test::verifyClusterLightLists(clusterContext, "OpenGL", noop, noop,
+                    [&] { clusterContext.rejectNextFill(); });
+            } else {
+                result = 77;
+            }
         } else if (testMode == "--verify-shader-layout") {
             shader_test::verifyProgramLayout(context, "OpenGL");
             shader_test::verifyVariantPruning(context);

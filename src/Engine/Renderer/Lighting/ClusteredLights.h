@@ -1,0 +1,61 @@
+#pragma once
+
+#include <Base/Constants.h>
+#include <Renderer/RenderGraph/RenderGraphPass.h>
+#include <RHI/ComputePipeline.h>
+#include <glm/glm.hpp>
+#include <memory>
+
+class RenderGraph;
+
+NAMESPACE_START
+
+class RenderContext;
+class ShaderLibrary;
+struct CameraView;
+struct LocalLights;
+
+struct ClusterLightSpan {
+    std::uint32_t offset = 0;
+    std::uint32_t count = 0;
+};
+
+struct ClusterLightMetrics {
+    std::uint32_t requestedIndices = 0;
+    std::uint32_t writtenIndices = 0;
+    std::uint32_t overflowIndices = 0;
+    std::uint32_t maxLightsInCluster = 0;
+};
+
+struct ClusterLightBuffer {
+    std::unique_ptr<Buffer> native;
+    RenderGraphResourceHandle handle;
+
+    BufferRange range() const { return {0, native->desc().byteSize}; }
+    RenderGraphResourceAccess access(BufferAccess usage) const { return {handle, usage, range()}; }
+    ComputeBufferBinding binding(std::uint32_t slot, const RenderGraphPassInputs& inputs) const {
+        return {slot, inputs.buffer(handle, range()), range()};
+    }
+};
+
+struct ClusterLightGrid {
+    static constexpr std::uint32_t tileSize = 32;
+    static constexpr std::uint32_t depthSlices = 24;
+
+    glm::uvec3 dimensions{0};
+    std::uint32_t indexCapacity = 0;
+    ClusterLightBuffer lights;
+    ClusterLightBuffer spans;
+    // 只有前 writtenIndices 个元素有效，任何消费者都通过簇的 span 读取。
+    ClusterLightBuffer indices;
+    ClusterLightBuffer metrics;
+    bool metricsReady = false; // 图中的 HostRead 转换成功后，提交该批次即可读回。
+};
+
+// 按当前帧实际视口与透视投影构建覆盖 nearDepth 到 farDepth 的整段视空间光表。
+// 导出的 GPU 区间由返回对象和已登记的阶段共用，随图资源生命周期释放。
+std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, ShaderLibrary& shaderLibrary,
+    RenderGraph& graph, const LocalLights& localLights, const CameraView& view, glm::ivec2 sceneExtent,
+    float nearDepth, float farDepth, std::uint32_t indexCapacity, bool readBackLists = false);
+
+NAMESPACE_END

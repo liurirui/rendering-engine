@@ -78,6 +78,9 @@ public:
     static const char* ScreenShaderName();
     static const char* ToneMapShaderName();
     static const char* LuminanceClearShaderName();
+    static const char* ClusterLightCountShaderName();
+    static const char* ClusterLightPrefixShaderName();
+    static const char* ClusterLightFillShaderName();
     static const char* LuminanceHistogramShaderName();
     static const char* LuminanceReduceShaderName();
     static const char* LuminanceRasterShaderName();
@@ -111,6 +114,8 @@ public:
     std::uint64_t standardShadowRevision(const Shader& program) const;
     // 返回本次编译的管线快照。成功热重载后，后续查询获得新快照，已借出的管线仍可使用。
     std::shared_ptr<const ComputePipeline> getComputePass(const ShaderHandle& handle);
+    // 按请求顺序返回同一份展开源码派生的快照。任一管线缺失或编译版本不一致时返回空列表。
+    std::vector<std::shared_ptr<const ComputePipeline>> getComputePassesWithSharedSource(const std::vector<ShaderHandle>& handles);
     std::shared_ptr<Shader> getRigidVelocityVariant(const ShaderHandle& forward);
     std::shared_ptr<Shader> getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested, bool* carriesPreviousDepth = nullptr);
 
@@ -138,6 +143,7 @@ private:
 
     struct ComputeProgramRecord {
         std::shared_ptr<const ComputePipeline> pipeline;
+        std::string compiledSource;
         std::string attemptedPath;
         shader_source::FileTimes dependencies;
         bool dirty = true;
@@ -154,6 +160,7 @@ private:
     std::shared_ptr<Shader> createProgram(const std::string& techniqueName, ShaderPassType pass,
         const std::vector<std::string>& defines);
     bool compileRecord(ProgramRecord& record, bool isReload);
+    const ComputeProgramRecord* resolveComputeProgram(const ShaderHandle& handle);
     void compileComputeRecord(const std::string& name, const ComputeShaderPassDesc& desc,
         const std::vector<std::string>& defines, const std::string& path, ComputeProgramRecord& record);
     std::string resolvePath(const std::string& path) const;

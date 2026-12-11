@@ -88,6 +88,9 @@ const char* ShaderLibrary::LightDebugShaderName() { return "engine/light-debug";
 const char* ShaderLibrary::ScreenShaderName() { return "engine/screen"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
+const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighting/cluster-count"; }
+const char* ShaderLibrary::ClusterLightPrefixShaderName() { return "engine/lighting/cluster-prefix"; }
+const char* ShaderLibrary::ClusterLightFillShaderName() { return "engine/lighting/cluster-fill"; }
 const char* ShaderLibrary::LuminanceHistogramShaderName() { return "engine/luminance/histogram-accumulate"; }
 const char* ShaderLibrary::LuminanceReduceShaderName() { return "engine/luminance/histogram-reduce"; }
 const char* ShaderLibrary::LuminanceRasterShaderName() { return "engine/luminance/raster-reduce"; }
@@ -159,6 +162,12 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/foreground_motion.frag", ""});
     registerPass(ToneMapShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_tonemap.frag", ""});
+    registerComputePass(ClusterLightCountShaderName(), {"resources/shaders/lighting/cluster_lists.comp",
+        {{0, BufferAccess::StorageRead}, {1, BufferAccess::StorageRead}, {2, BufferAccess::StorageWrite}}});
+    registerComputePass(ClusterLightPrefixShaderName(), {"resources/shaders/lighting/cluster_lists.comp",
+        {{0, BufferAccess::StorageRead}, {1, BufferAccess::StorageRead}, {2, BufferAccess::StorageWrite}, {3, BufferAccess::StorageWrite}}});
+    registerComputePass(ClusterLightFillShaderName(), {"resources/shaders/lighting/cluster_lists.comp",
+        {{0, BufferAccess::StorageRead}, {1, BufferAccess::StorageRead}, {2, BufferAccess::StorageRead}, {3, BufferAccess::StorageWrite}}});
     registerComputePass(LuminanceClearShaderName(),
         {"resources/shaders/luminance_histogram_clear.comp", {{0, BufferAccess::StorageWrite}}, {}});
     registerComputePass(LuminanceHistogramShaderName(), {"resources/shaders/luminance_histogram_accumulate.comp",
@@ -206,6 +215,25 @@ bool ShaderLibrary::registerComputePass(const std::string& name, ComputeShaderPa
 }
 
 std::shared_ptr<const ComputePipeline> ShaderLibrary::getComputePass(const ShaderHandle& handle) {
+    const auto* record = resolveComputeProgram(handle);
+    return record ? record->pipeline : nullptr;
+}
+
+std::vector<std::shared_ptr<const ComputePipeline>> ShaderLibrary::getComputePassesWithSharedSource(
+    const std::vector<ShaderHandle>& handles) {
+    std::vector<std::shared_ptr<const ComputePipeline>> pipelines;
+    pipelines.reserve(handles.size());
+    const std::string* source = nullptr;
+    for (const auto& handle : handles) {
+        const auto* record = resolveComputeProgram(handle);
+        if (!record || !record->pipeline || (source && *source != record->compiledSource)) return {};
+        source = &record->compiledSource;
+        pipelines.push_back(record->pipeline);
+    }
+    return pipelines;
+}
+
+const ShaderLibrary::ComputeProgramRecord* ShaderLibrary::resolveComputeProgram(const ShaderHandle& handle) {
     const auto found = computePasses_.find(handle.name);
     if (found == computePasses_.end() || !renderContext_.computeCapabilities()) return {};
     auto& pass = found->second;
@@ -214,7 +242,7 @@ std::shared_ptr<const ComputePipeline> ShaderLibrary::getComputePass(const Shade
     auto& variant = pass.variants[defines];
     const auto path = resolvePath(pass.source.sourcePath);
     if (variant.dirty || variant.attemptedPath != path) compileComputeRecord(handle.name, pass.source, defines, path, variant);
-    return variant.pipeline;
+    return &variant;
 }
 
 std::shared_ptr<Shader> ShaderLibrary::get(const ShaderHandle& handle) {
@@ -415,6 +443,7 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
         return;
     }
     record.pipeline = std::move(candidate);
+    record.compiledSource = std::move(source.text);
 }
 
 std::shared_ptr<Shader> ShaderLibrary::registerShader(const std::string& name, const char* vertexCode,

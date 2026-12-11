@@ -15,6 +15,7 @@
 #include <RHI/ShaderLayout.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
 #include "compute_buffer_fixture.h"
+#include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
 #include "display_test_scene.h"
 #include "luminance_meter_fixture.h"
@@ -5415,6 +5416,16 @@ int main(int argc, char** argv) {
             compute_test::verifyUploadedStorageMips(vulkan, "Vulkan", beginVulkan, endVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan storage image validation reported errors");
+            return;
+        }
+        if (testMode == "--verify-cluster-list") {
+            if (!vulkan.computeCapabilities()) {
+                result = 77;
+                return;
+            }
+            compute_test::verifyClusterLightLists(vulkan, "Vulkan", beginVulkan, endVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan cluster lists reported validation errors");
             return;
         }
         if (testMode == "--verify-compute-ssbo") {
