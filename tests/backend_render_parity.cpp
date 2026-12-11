@@ -274,6 +274,148 @@ static std::array<glm::vec3, 4> verifySmaa(RenderContext& context, const FrameCa
     return peaks;
 }
 
+std::unique_ptr<RenderTarget> resolveSsaaReference(RenderContext& context, AssetManager& assets, const Texture2D& supersampled,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame) {
+    constexpr int factor = 4;
+    require(supersampled.width() == extent * factor && supersampled.height() == extent * factor,
+        "SSAA fixture did not render a 4x scene");
+    const auto quad = createFullscreenQuad(context);
+    const ShaderHandle downsample("tests/ssaa-area");
+    auto& shaders = assets.getShaderLibrary();
+    shaders.registerPass(downsample.name, ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "tests/fixtures/ssaa_area.frag", ""});
+    const auto shader = shaders.getPassStrict(downsample, ShaderPassType::Forward);
+    RenderTargetDesc desc;
+    desc.width = desc.height = extent;
+    desc.colors.emplace_back().format = TextureFormat::RGBA32_Float;
+    auto target = std::make_unique<RenderTarget>(context, desc);
+    require(quad && shader && target->isValid(), "could not initialize SSAA area reference");
+
+    beginFrame();
+    require(context.transitionTexture(supersampled, TextureAccess::ShaderSample, {}) &&
+        context.beginRendering(target->framebuffer()), "could not render SSAA area reference");
+    DepthStencilState depth;
+    depth.depthTest = depth.depthWrite = false;
+    context.setDepthStencilState(depth);
+    GraphicsPipeline pipeline;
+    pipeline.shader = shader.get();
+    pipeline.rasterizationState.cullMode = CullMode::None;
+    context.bindPipeline(pipeline);
+    shader->setInt("screenTexture", 0);
+    context.bindTexture2D(0, &supersampled);
+    context.draw(*quad, 0, 6);
+    context.endRendering();
+    require(context.checkErrors("SSAA area reference"), "SSAA area resolve reported errors");
+    endFrame();
+    return target;
+}
+
+RenderFrameInput createSpatialAaReferenceScene(AssetManager& assets, float worldUnitsPerPixel) {
+    auto input = display_tests::createEdgeScene(assets);
+    MeshAsset mesh;
+    mesh.name = "Subpixel glyph and pickets";
+    mesh.hasNormals = true;
+    const auto quad = [&](float left, float bottom, float right, float top) {
+        const auto base = static_cast<unsigned>(mesh.vertices.size());
+        for (auto p : {glm::vec2(left, bottom), glm::vec2(right, bottom), glm::vec2(right, top), glm::vec2(left, top)}) {
+            MeshVertex vertex{};
+            vertex.position = glm::vec3((p - float(extent) / 2.f) * worldUnitsPerPixel, 0.f);
+            vertex.normal = {0.f, 0.f, 1.f};
+            mesh.vertices.push_back(vertex);
+            mesh.localBounds.encapsulate(vertex.position);
+        }
+        mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    };
+    // 字形 F 的竖笔画覆盖参考探针正好半个像素。横笔画从竖笔画右缘开始。
+    quad(50.25f, 43.f, 50.75f, 56.f);
+    quad(50.75f, 55.f, 56.f, 56.f);
+    quad(50.75f, 50.f, 54.f, 51.f);
+    for (int i = 0; i < 5; ++i) {
+        const float x = 17.2f + 2.4f * i;
+        quad(x, 45.f, x + .45f, 57.f);
+    }
+    auto& detail = input.instances.emplace_back();
+    detail.meshResource = assets.loadMeshResource("tests:spatial-aa-details", mesh);
+    detail.materialAsset = input.instances.front().materialAsset;
+    detail.localBounds = mesh.localBounds;
+    detail.castShadows = false;
+    return input;
+}
+
+std::array<float, 9> verifySpatialAaReference(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    const float worldUnitsPerPixel = 3.f * std::tan(glm::radians(camera.verticalFov() * .5f)) / (extent * .5f);
+    auto input = createSpatialAaReferenceScene(assets, worldUnitsPerPixel);
+    require(input.instances.front().meshResource && input.instances.back().meshResource,
+        "could not upload SSAA reference scene");
+    RenderFrameOptions options;
+    options.clearColor = glm::vec4(.025f, .025f, .025f, 1.f);
+    options.display.exposure = 1.f;
+    const auto render = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.color, "missing SSAA reference scene HDR");
+        return frame;
+    };
+    constexpr int factor = 4;
+    const std::array probes{glm::ivec2(22, 32), glm::ivec2(23, 32), glm::ivec2(46, 32),
+        glm::ivec2(47, 32), glm::ivec2(50, 46), glm::ivec2(51, 50)};
+    renderer.resize(extent * factor, extent * factor);
+    const auto high = render();
+    const auto area = resolveSsaaReference(context, assets, *high.color, beginFrame, endFrame);
+    const auto hdrAt = [&](glm::ivec2 p) { return readPixel(*area->colorTexture(), p.x, p.y).r; };
+    require(std::abs(hdrAt({2, 2}) - .025f) < .0001f, "SSAA weights did not preserve flat HDR energy");
+    require(std::abs(hdrAt({50, 46}) - (3.f + .025f) * .5f) < .0005f, "SSAA did not integrate the half-pixel glyph");
+    std::array<float, std::tuple_size_v<decltype(probes)>> reference{};
+    for (std::size_t i = 0; i < probes.size(); ++i) {
+        // 在 HDR 面积平均后再应用固定曝光，对照用于显示的同一映射曲线。
+        reference[i] = 1.f - std::exp(-hdrAt(probes[i]));
+    }
+
+    renderer.resize(extent, extent);
+    options.display.enabled = true;
+    constexpr std::array modes{DisplayAntiAliasing::None, DisplayAntiAliasing::FXAA,
+        DisplayAntiAliasing::FXAA, DisplayAntiAliasing::SMAA};
+    constexpr std::array names{"Off", "FXAA Low", "FXAA High", "SMAA 1x"};
+    std::array<float, 9> metrics{};
+    metrics.back() = hdrAt({50, 46});
+    for (std::size_t m = 0; m < modes.size(); ++m) {
+        input.instances.back().worldMatrix[3].x = 0.f;
+        options.display.antiAliasing = modes[m];
+        options.display.fxaaQuality = m == 1 ? FxaaQuality::Low : FxaaQuality::High;
+        const auto display = render().displayColor;
+        require(display && display->width() == extent && display->height() == extent, "missing native display comparison");
+        float error = 0.f;
+        for (std::size_t i = 0; i < probes.size(); ++i) {
+            const auto p = probes[i];
+            const float difference = readPixel(*display, p.x, p.y).r - reference[i];
+            error += difference * difference;
+        }
+        metrics[2 * m] = std::sqrt(error / float(probes.size()));
+        constexpr unsigned count = 8;
+        float sum = 0.f, squared = 0.f;
+        for (unsigned phase = 0; phase < count; ++phase) {
+            input.instances.back().worldMatrix[3].x = .25f * phase * worldUnitsPerPixel;
+            const auto moving = render();
+            require(moving.displayColor, "missing display during picket motion");
+            const float value = readPixel(*moving.displayColor, 20, 48).r;
+            sum += value;
+            squared += value * value;
+        }
+        const float mean = sum / count;
+        metrics[2 * m + 1] = squared / count - mean * mean;
+        require(std::isfinite(metrics[2 * m]) && std::isfinite(metrics[2 * m + 1]), "non-finite AA quality metric");
+        std::cout << "SSAA oracle " << names[m] << ": static RMSE=" << metrics[2 * m]
+                  << ", moving picket variance=" << metrics[2 * m + 1] << '\n';
+    }
+    require(metrics[1] > .005f && metrics[0] > .04f, "AA reference fixture did not contain moving and static aliasing");
+    return metrics;
+}
+
 struct SceneAttachmentSupport {
     bool hdrColor;
     bool depthStencil;
@@ -3077,6 +3219,15 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-spatial-aa") {
+            const auto glReference = verifySpatialAaReference(gl, noop, noop, readGL);
+            const auto vkReference = verifySpatialAaReference(vulkan, beginVulkan, endVulkan, readVulkan);
+            for (std::size_t i = 0; i < glReference.size(); ++i)
+                require(std::abs(glReference[i] - vkReference[i]) < .005f, "spatial AA metrics differed between OpenGL and Vulkan");
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan spatial AA reference validation reported errors");
+            return;
+        }
         if (testMode == "--verify-smaa") {
             const auto glSmaa = verifySmaa(gl, noop, noop, readGL);
             const auto vkSmaa = verifySmaa(vulkan, beginVulkan, endVulkan, readVulkan);
