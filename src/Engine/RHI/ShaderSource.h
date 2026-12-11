@@ -12,6 +12,13 @@ inline std::size_t lineEndingEnd(std::string_view source, std::size_t newline) {
     return newline + 1;
 }
 
+inline std::size_t countLineBreaks(std::string_view source) {
+    std::size_t lines = 0;
+    for (auto position = source.find_first_of("\r\n"); position != std::string_view::npos;
+        position = source.find_first_of("\r\n", lineEndingEnd(source, position))) ++lines;
+    return lines;
+}
+
 inline std::size_t logicalLineEnd(std::string_view source, std::size_t start) {
     for (auto newline = source.find_first_of("\r\n", start); newline != std::string_view::npos;
         newline = source.find_first_of("\r\n", start)) {

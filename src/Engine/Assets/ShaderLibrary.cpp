@@ -5,11 +5,8 @@
 #include <RHI/ShaderSource.h>
 #include <RHI/RenderContext.h>
 #include <algorithm>
-#include <fstream>
 #include <functional>
 #include <sstream>
-#include <sys/stat.h>
-#include <windows.h>
 
 NAMESPACE_START
 
@@ -28,29 +25,12 @@ const char* passName(ShaderPassType pass) {
     return "unknown";
 }
 
-bool readTextFile(const std::string& path, std::string& output) {
-    std::ifstream file(path, std::ios::in | std::ios::binary);
-    if (!file.is_open()) {
-        return false;
+void logSourceDiagnostics(const shader_source::ExpandedSource& source, const std::string& program, const char* stage) {
+    if (!source.usesIncludes) return;
+    for (std::size_t index = 0; index < source.files.size(); ++index) {
+        Logger::Info("Shader source number. name=" + program + ", stage=" + stage + ", id=" +
+            std::to_string(index) + ", path=" + source.files[index].generic_string());
     }
-    std::ostringstream stream;
-    stream << file.rdbuf();
-    output = stream.str();
-    return true;
-}
-
-uint64_t fileTimestamp(const std::string& path) {
-    if (path.empty()) {
-        return 0;
-    }
-    WIN32_FILE_ATTRIBUTE_DATA data {};
-    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &data)) {
-        return 0;
-    }
-    ULARGE_INTEGER timestamp;
-    timestamp.HighPart = data.ftLastWriteTime.dwHighDateTime;
-    timestamp.LowPart = data.ftLastWriteTime.dwLowDateTime;
-    return timestamp.QuadPart;
 }
 
 std::string injectDefines(const std::string& source, const std::vector<std::string>& defines) {
@@ -67,7 +47,12 @@ std::string injectDefines(const std::string& source, const std::vector<std::stri
 
     const auto versionEnd = glsl_source::versionDirectiveEnd(source);
     if (versionEnd == std::string::npos) return block.str() + source;
-    const auto lineBreak = source[versionEnd - 1] == '\n' || source[versionEnd - 1] == '\r' ? "" : "\n";
+    const bool endsInNewline = source[versionEnd - 1] == '\n' || source[versionEnd - 1] == '\r';
+    const auto lineBreak = endsInNewline ? "" : "\n";
+    if (versionEnd < source.size()) {
+        const auto nextLine = 1 + glsl_source::countLineBreaks(std::string_view(source).substr(0, versionEnd));
+        block << "#line " << nextLine << "\n";
+    }
     return source.substr(0, versionEnd) + lineBreak + block.str() + source.substr(versionEnd);
 }
 
@@ -106,6 +91,7 @@ void ShaderLibrary::setRootPath(std::string rootPath) {
     while (!rootPath.empty() && rootPath.back() == '/') {
         rootPath.pop_back();
     }
+    if (rootPath_ != rootPath && builtinsRegistered_) requestReload();
     rootPath_ = std::move(rootPath);
     registerBuiltinTechniques();
 }
@@ -312,14 +298,18 @@ std::shared_ptr<Shader> ShaderLibrary::createProgram(const std::string& techniqu
 }
 
 bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
-    updateRecordTimestamps(record);
     const bool hadProgram = record.shader->isValid();
     const std::string vertexPath = resolvePath(record.source.vertexPath);
     const std::string fragmentPath = resolvePath(record.source.fragmentPath);
     const std::string geometryPath = resolvePath(record.source.geometryPath);
-    std::string vertexSource, fragmentSource, geometrySource;
-    if (!readTextFile(vertexPath, vertexSource) || !readTextFile(fragmentPath, fragmentSource) ||
-        (!geometryPath.empty() && !readTextFile(geometryPath, geometrySource))) {
+    auto vertex = shader_source::expandIncludes(vertexPath);
+    auto fragment = shader_source::expandIncludes(fragmentPath);
+    auto geometry = geometryPath.empty() ? shader_source::ExpandedSource{} : shader_source::expandIncludes(geometryPath);
+    // 缺失文件也参与本次依赖快照。它们恢复时可自动重试，并继续保留上次成功的程序。
+    record.dependencies = std::move(vertex.dependencies);
+    record.dependencies.merge(fragment.dependencies);
+    record.dependencies.merge(geometry.dependencies);
+    if (!vertex.loaded || !fragment.loaded || (!geometryPath.empty() && !geometry.loaded)) {
         Logger::Error("Shader source load failed. name=" + record.key + ", vertex=" + vertexPath +
             ", fragment=" + fragmentPath + ", geometry=" + geometryPath);
         if (isReload) {
@@ -331,15 +321,18 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     std::array<std::size_t, 3> sources{};
     if (record.source.supportsRigidVelocity || record.source.supportsNormalRoughness) {
         const std::hash<std::string> hash;
-        sources = {hash(vertexSource), hash(fragmentSource), hash(geometrySource)};
+        sources = {hash(vertex.text), hash(fragment.text), hash(geometry.text)};
     }
-    vertexSource = injectDefines(vertexSource, record.defines);
-    fragmentSource = injectDefines(fragmentSource, record.defines);
-    if (!geometrySource.empty()) geometrySource = injectDefines(geometrySource, record.defines);
+    const auto vertexSource = injectDefines(vertex.text, record.defines);
+    const auto fragmentSource = injectDefines(fragment.text, record.defines);
+    if (!geometry.text.empty()) geometry.text = injectDefines(geometry.text, record.defines);
 
     const bool success = record.shader->compileAndReplace(vertexSource.c_str(), fragmentSource.c_str(),
-        geometrySource.empty() ? nullptr : geometrySource.c_str());
+        geometry.text.empty() ? nullptr : geometry.text.c_str());
     if (!success) {
+        logSourceDiagnostics(vertex, record.key, "vertex");
+        logSourceDiagnostics(fragment, record.key, "fragment");
+        logSourceDiagnostics(geometry, record.key, "geometry");
         if (isReload) {
             ++stats_.failedReloads;
         }
@@ -368,16 +361,17 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
     const std::vector<std::string>& defines, const std::string& path, ComputeProgramRecord& record) {
     // 保存本次尝试的文件状态。失败时继续使用旧快照，等文件变化或手动刷新后再试。
     record.attemptedPath = path;
-    record.timestamp = fileTimestamp(path);
     record.dirty = false;
 
-    std::string source;
-    if (!readTextFile(path, source)) {
+    auto source = shader_source::expandIncludes(path);
+    record.dependencies = std::move(source.dependencies);
+    if (!source.loaded) {
         Logger::Error("Compute shader source load failed. name=" + name + ", path=" + path);
         return;
     }
-    auto candidate = renderContext_.createComputePipeline({name, injectDefines(source, defines), desc.storageBuffers, desc.storageImages});
+    auto candidate = renderContext_.createComputePipeline({name, injectDefines(source.text, defines), desc.storageBuffers, desc.storageImages});
     if (!candidate) {
+        logSourceDiagnostics(source, name, "compute");
         Logger::Error(std::string(record.pipeline ? "Compute shader reload rejected; previous pipeline remains active. name=" :
             "Compute shader pipeline unavailable. name=") + name + ", path=" + path);
         return;
@@ -410,14 +404,11 @@ void ShaderLibrary::updateHotReload(bool force) {
     }
     lastHotReloadCheck_ = now;
 
+    shader_source::FileTimes currentTimes;
     for (auto& pair : programs_) {
         ProgramRecord& record = pair.second;
         if (record.source.vertexPath.empty() || record.source.fragmentPath.empty()) continue;
-        const uint64_t vertexTime = fileTimestamp(resolvePath(record.source.vertexPath));
-        const uint64_t fragmentTime = fileTimestamp(resolvePath(record.source.fragmentPath));
-        const uint64_t geometryTime = fileTimestamp(resolvePath(record.source.geometryPath));
-        if (force || vertexTime != record.vertexTimestamp || fragmentTime != record.fragmentTimestamp ||
-            geometryTime != record.geometryTimestamp) {
+        if (force || shader_source::dependenciesChanged(record.dependencies, currentTimes)) {
             compileRecord(record, true);
         }
     }
@@ -425,9 +416,9 @@ void ShaderLibrary::updateHotReload(bool force) {
     if (computePasses_.empty() || !renderContext_.computeCapabilities()) return;
     for (auto& [name, pass] : computePasses_) {
         const auto path = resolvePath(pass.source.sourcePath);
-        const auto timestamp = fileTimestamp(path);
         for (auto& [defines, variant] : pass.variants) {
-            if (force || variant.dirty || variant.attemptedPath != path || variant.timestamp != timestamp) {
+            if (force || variant.dirty || variant.attemptedPath != path ||
+                shader_source::dependenciesChanged(variant.dependencies, currentTimes)) {
                 compileComputeRecord(name, pass.source, defines, path, variant);
             }
         }
@@ -440,18 +431,12 @@ ShaderLibraryStats ShaderLibrary::getStats() const {
     return result;
 }
 
-void ShaderLibrary::updateRecordTimestamps(ProgramRecord& record) const {
-    record.vertexTimestamp = fileTimestamp(resolvePath(record.source.vertexPath));
-    record.fragmentTimestamp = fileTimestamp(resolvePath(record.source.fragmentPath));
-    record.geometryTimestamp = fileTimestamp(resolvePath(record.source.geometryPath));
-}
-
 std::string ShaderLibrary::resolvePath(const std::string& path) const {
     if (path.empty()) return "";
     std::string normalized = path;
     std::replace(normalized.begin(), normalized.end(), '\\', '/');
-    if (normalized.size() > 1 && normalized[1] == ':') return normalized;
-    return rootPath_.empty() ? normalized : rootPath_ + "/" + normalized;
+    const std::filesystem::path source(normalized);
+    return (std::filesystem::path(rootPath_) / source).lexically_normal().generic_string();
 }
 
 std::string ShaderLibrary::buildProgramKey(const std::string& techniqueName, ShaderPassType pass,

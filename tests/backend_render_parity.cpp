@@ -16,6 +16,7 @@
 #include "compute_image_fixture.h"
 #include "display_test_scene.h"
 #include "luminance_meter_fixture.h"
+#include "shader_include_fixture.h"
 #include "../src/Example/ViewerScene.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
@@ -4329,6 +4330,12 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-shader-includes") {
+            shader_test::verifyIncludes(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan shader include regression reported validation errors");
+            return;
+        }
         if (testMode == "--verify-luminance") {
             if (!vulkan.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
                 std::cout << "Vulkan histogram storage image format is unavailable\n";

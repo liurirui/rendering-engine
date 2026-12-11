@@ -549,7 +549,10 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
         const auto end = glsl_source::versionDirectiveEnd(vertexText);
         if (end == std::string::npos) throw std::runtime_error("Engine GLSL shaders must declare a language version.");
         const bool followsLineEnding = vertexText[end - 1] == '\n' || vertexText[end - 1] == '\r';
-        vertexText.insert(end, followsLineEnding ? "#define main engineVertexMain\n" : "\n#define main engineVertexMain\n");
+        const auto nextLine = 1 + glsl_source::countLineBreaks(std::string_view(vertexText).substr(0, end));
+        std::string wrapper = followsLineEnding ? "" : "\n";
+        wrapper += "#define main engineVertexMain\n#line " + std::to_string(nextLine) + "\n";
+        vertexText.insert(end, wrapper);
         vertexText += "\n#undef main\nvoid main() { engineVertexMain(); gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; }\n";
         auto vert = compileGlsl(compiler, options, vertexText, debugName, shaderc_vertex_shader);
         auto frag = compileGlsl(compiler, options, sourceFragment, debugName, shaderc_fragment_shader);

@@ -336,7 +336,9 @@ ShaderHandle：Technique 名称 + Variant Defines
 
 IBL 烘焙、灯光调试和后处理通过严格的 Pass 查询获取指定程序。材质仍可在它的 Forward Pass 不可用时回退到默认光照程序。缺失的后处理程序跳过该阶段，返回最后一个有效颜色目标。
 
-Renderer 每 500ms 检查 Shader 文件时间戳。热重载会先编译候选 program：成功后保持 Shader 对象地址不变并替换内部 OpenGL ID；失败时保留上一版 program，日志输出源码行号和错误信息。首次失败的程序也会保留编译记录以支持重试。记录会保存尝试版本的时间戳，再次保存文件或点击 ImGui 的 `Reload Shaders` 后重试。
+ShaderLibrary 在交给 RHI 之前展开图形各阶段与 Compute 源码的 `#include "相对路径"`，从引用它的文件解析相对路径。源编号与原始文件行号用于定位跨文件编译错误。GLSL 编译器继续处理宏、条件分支和 include guard，文件依赖按源码中出现的字面路径收集。子文件的块注释和条件指令在文件内闭合。文件内容不满足边界、活动路径成环或文件无法读取时，编译日志给出位置和依赖链。
+
+Renderer 约每 500 ms 触发 ShaderLibrary 检查已尝试编译的入口及传递依赖。同一次轮询共享文件时间戳采样，已编译的变体只在其依赖变化时重新编译，手动 `Reload Shaders` 可强制重试。缺失路径也参与检查，首次失败后补齐文件即可恢复。图形着色器在候选编译并链接成功后替换后端程序，保留 Shader 对象地址。Compute 在创建成功后发布新管线快照，已借出的快照继续有效。失败时保留上一版。
 
 PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry、Schlick Fresnel。默认前向着色使用方向光和按提交顺序取用的最多 8 个有限范围点光源，间接光来自 irradiance diffuse、prefiltered specular 和 BRDF LUT。glTF combined texture 按 G=roughness、B=metallic 读取，旧式 shininess 会近似转换为 roughness。
 
@@ -418,7 +420,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 1. 提取前仍会访问整棵树以寻找脏节点，干净节点复用其世界矩阵。
 2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
-3. Technique 当前由 C++ 注册文件路径，尚缺少 JSON/YAML 资产描述、include 预处理和依赖图。
+3. Technique 当前由 C++ 注册文件路径，JSON/YAML 资产描述仍在规划中。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
 5. 方向光阴影没有相机视锥拟合、CSM 和完善调试工具。`LightType::Spot` 目前保留枚举值，`Scene::AddLight` 对它返回空指针。
 6. glTF alpha mode 和 double-sided 已接入；transmission、skin animation、多 UV 与纹理 UV 变换尚未实现。

@@ -12,6 +12,7 @@
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
+#include <thread>
 
 namespace compute_test {
 using namespace realtimerenderingengine;
@@ -127,22 +128,32 @@ void main() { color = vec4(1.0); }
     struct TemporarySource {
         std::filesystem::path folder;
         std::filesystem::path file;
+        std::filesystem::path valueFile;
         explicit TemporarySource(const char* backend) {
             const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
             folder = std::filesystem::temp_directory_path() / (std::string("render-engine-compute-") + backend + '-' + std::to_string(stamp));
             require(std::filesystem::create_directory(folder), "could not create the temporary compute shader directory");
             file = folder / "write.comp";
+            valueFile = folder / "value.glsl";
         }
         ~TemporarySource() {
             std::error_code error;
             std::filesystem::remove(file, error);
+            std::filesystem::remove(valueFile, error);
             std::filesystem::remove(folder, error);
         }
     } source(backend);
+    const auto writeValue = [&](std::uint32_t value) {
+        std::ofstream output(source.valueFile, std::ios::binary);
+        output << "#define TEST_VALUE " << value << "u\n";
+        output.close();
+        require(static_cast<bool>(output), "could not write the compute include");
+    };
     const auto writeSource = [&](std::uint32_t value) {
+        writeValue(value);
         std::ofstream output(source.file, std::ios::binary);
         output << "/* 文件头中不生效的 #version 999 core */\r\n// 第一条指令之前允许有注释。\r\n\r\n"
-            "\t#version 430 core\r\n#define TEST_VALUE " << value << "u\n" << R"glsl(
+            "\t#version 430 core\r\n#include \"value.glsl\"\n" << R"glsl(
 layout(local_size_x = GROUP_WIDTH) in;
 layout(std430, binding = 0) writeonly buffer Output { uint value; } outputData;
 void main() {
@@ -179,7 +190,13 @@ void main() {
     const auto reloaded = library.getComputePass(standard);
     require(reloaded && reloaded != original, "the restored compute source did not publish a new pipeline");
 
-    // 同一缓冲区按顺序写入两版本的常量，最后应读回新源码的 41。
+    writeValue(53);
+    std::this_thread::sleep_for(std::chrono::milliseconds(510));
+    library.updateHotReload();
+    const auto latest = library.getComputePass(standard);
+    require(latest && latest != reloaded, "editing only the compute include did not recompile the variant");
+
+    // 同一缓冲区按顺序写入两个管线快照的常量，最后应读回 include 中的 53。
     const BufferRange range{0, 4 * sizeof(std::uint32_t)};
     const auto buffer = context.createBuffer({range.byteSize, BufferUsage::Storage, BufferHostAccess::Readback, "tests/compute-reload"});
     require(buffer != nullptr, "compute reload storage buffer allocation failed");
@@ -187,12 +204,12 @@ void main() {
     beginFrame();
     require(context.dispatch(*original, bindings, {1, 1, 1}) &&
         context.transitionBuffer(*buffer, range, BufferAccess::StorageWrite, BufferAccess::StorageWrite) &&
-        context.dispatch(*reloaded, bindings, {1, 1, 1}) &&
+        context.dispatch(*latest, bindings, {1, 1, 1}) &&
         context.transitionBuffer(*buffer, range, BufferAccess::StorageWrite, BufferAccess::HostRead),
         "compute reload dispatch or write-to-write barrier failed");
     submitFrame();
     std::uint32_t result = 0;
-    require(context.readBuffer(*buffer, {0, sizeof(result)}, &result) && result == 41,
+    require(context.readBuffer(*buffer, {0, sizeof(result)}, &result) && result == 53,
         "reloaded compute pipeline did not produce the new output");
     std::cout << backend << " compute shader reload: retained 2 variants, new output=" << result << '\n';
 }

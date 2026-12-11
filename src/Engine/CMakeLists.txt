@@ -57,6 +57,8 @@ set(Assets_SOURCES
     "${CURRENT_DIR}/Assets/MeshResource.h"
     "${CURRENT_DIR}/Assets/ModelImporter.cpp"
     "${CURRENT_DIR}/Assets/ModelImporter.h"
+    "${CURRENT_DIR}/Assets/ShaderIncludes.cpp"
+    "${CURRENT_DIR}/Assets/ShaderIncludes.h"
     "${CURRENT_DIR}/Assets/ShaderLibrary.cpp"
     "${CURRENT_DIR}/Assets/ShaderLibrary.h"
 )

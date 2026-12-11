@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ShaderIncludes.h"
 #include <Base/Constants.h>
 #include <RHI/ComputePipeline.h>
 #include <chrono>
@@ -125,17 +126,15 @@ private:
         ShaderPassDesc source;
         std::vector<std::string> defines;
         std::shared_ptr<Shader> shader;
-        uint64_t vertexTimestamp = 0;
-        uint64_t fragmentTimestamp = 0;
-        uint64_t geometryTimestamp = 0;
-        // 最近一次成功编译的原始源码摘要，防止热重载失败时配对到另一版变体。
+        shader_source::FileTimes dependencies;
+        // 最近一次成功编译的展开源码摘要，防止热重载失败时配对到另一版变体。
         std::array<std::size_t, 3> compiledSources{};
     };
 
     struct ComputeProgramRecord {
         std::shared_ptr<const ComputePipeline> pipeline;
         std::string attemptedPath;
-        std::uint64_t timestamp = 0;
+        shader_source::FileTimes dependencies;
         bool dirty = true;
     };
 
@@ -152,7 +151,6 @@ private:
     bool compileRecord(ProgramRecord& record, bool isReload);
     void compileComputeRecord(const std::string& name, const ComputeShaderPassDesc& desc,
         const std::vector<std::string>& defines, const std::string& path, ComputeProgramRecord& record);
-    void updateRecordTimestamps(ProgramRecord& record) const;
     std::string resolvePath(const std::string& path) const;
     static std::string buildProgramKey(const std::string& techniqueName, ShaderPassType pass,
         std::vector<std::string> defines);
