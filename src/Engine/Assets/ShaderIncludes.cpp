@@ -221,14 +221,15 @@ private:
         return file;
     }
 
-    void append(const std::filesystem::path& path, const File& file) {
-        if (path == captureInclude_) result_.capturedInclude = file.source;
+    void append(const std::filesystem::path& path, const File& file, bool capture = false) {
+        capture |= path == captureInclude_;
+        if (capture) result_.capturedIncludes.push_back(file.source);
         // 只检查当前路径栈。相同文件仍可经另一条边展开，由 GLSL 的宏或 include guard 决定其内容是否生效。
         stack_.push_back(&file);
         std::size_t cursor = 0;
         for (const auto& include : file.includes) {
             result_.text.append(file.source, cursor, include.start - cursor);
-            appendInclude(path, file.number, include);
+            appendInclude(path, file.number, include, capture);
             // 子文件的末行可能没有行尾或以反斜杠结尾，空行将返回指令与其隔开。
             result_.text += "\n\n#line " + std::to_string(include.nextLine) + " " + std::to_string(file.number) + "\n";
             cursor = include.end;
@@ -237,7 +238,7 @@ private:
         stack_.pop_back();
     }
 
-    void appendInclude(const std::filesystem::path& path, std::size_t parent, const IncludeDirective& include) {
+    void appendInclude(const std::filesystem::path& path, std::size_t parent, const IncludeDirective& include, bool capture) {
         if (include.path.empty()) {
             reportError("Expected a quoted shader include path", parent, include.line, nullptr);
             return;
@@ -256,7 +257,7 @@ private:
             reportError(file.issue->message, file.number, file.issue->line, &file);
         } else {
             result_.text += "#line 1 " + std::to_string(file.number) + "\n";
-            append(child, file);
+            append(child, file, capture);
         }
     }
 

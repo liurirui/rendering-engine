@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -17,6 +18,12 @@ NAMESPACE_START
 
 class Shader;
 class RenderContext;
+
+struct FroxelFogPrograms {
+    std::shared_ptr<const ComputePipeline> inject;
+    std::shared_ptr<const ComputePipeline> integrate;
+    std::shared_ptr<Shader> composite;
+};
 
 struct ShaderHandle {
     std::string name;
@@ -92,6 +99,8 @@ public:
     static const char* ScreenSpaceReflectionCompositeShaderName();
     static const char* ScreenSpaceReflectionReduceShaderName();
     static const char* AnalyticFogShaderName();
+    static const char* FroxelFogInjectShaderName();
+    static const char* FroxelFogIntegrateShaderName();
     static const char* ToneMapShaderName();
     static const char* LuminanceClearShaderName();
     static const char* ClusterLightCountShaderName();
@@ -132,6 +141,8 @@ public:
     std::shared_ptr<const ComputePipeline> getComputePass(const ShaderHandle& handle);
     // 按请求顺序返回同一份展开源码派生的快照。任一管线缺失或编译版本不一致时返回空列表。
     std::vector<std::shared_ptr<const ComputePipeline>> getComputePassesWithSharedSource(const std::vector<ShaderHandle>& handles);
+    // 注入、积分和合成必须使用同一版深度、介质和重建约定。任一阶段不可配对时返回空值。
+    std::optional<FroxelFogPrograms> getFroxelFogPrograms();
     // 自定义材质技术继续使用原始前向程序。内建材质变体必须匹配当前固定光照程序的源码和存储布局。
     std::shared_ptr<Shader> getClusteredLightingVariant(const ShaderHandle& handle);
     std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered);
@@ -159,12 +170,14 @@ private:
         shader_source::FileTimes dependencies;
         // 最近一次成功编译的展开源码摘要，防止热重载失败时配对到另一版变体。
         std::array<std::size_t, 3> compiledSources{};
+        std::vector<std::string> fogContract;
         std::uint64_t standardShadowRevision = 0;
     };
 
     struct ComputeProgramRecord {
         std::shared_ptr<const ComputePipeline> pipeline;
         std::string compiledSource;
+        std::vector<std::string> fogContract;
         std::string attemptedPath;
         shader_source::FileTimes dependencies;
         bool dirty = true;

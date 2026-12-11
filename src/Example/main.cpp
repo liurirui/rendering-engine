@@ -189,6 +189,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             frameOptions.analyticFog.enabled = true;
             frameOptions.analyticFog.heightFalloff = argument == "--height-fog" ? .35f : 0.f;
         }
+        else if (argument == "--froxel-fog" || argument == "--froxel-height-fog") {
+            frameOptions.froxelFog.enabled = true;
+            frameOptions.analyticFog.heightFalloff = argument == "--froxel-height-fog" ? .35f : 0.f;
+        }
         else if (argument == "--shadow-cascades=3") shadowOptions.cascadeCount = 3;
         else if (argument == "--shadow-cascades=4") shadowOptions.cascadeCount = 4;
         else if (argument == "--shadow-cascade-debug") shadowOptions.visualizeCascades = true;

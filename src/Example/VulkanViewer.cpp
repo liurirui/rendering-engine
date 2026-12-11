@@ -155,7 +155,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, UpscalerMode, UpscalerMode, UpscalerAvailability,
             UpscalerFallback> displayedSampleStatus{};
         glm::ivec2 shownSceneExtent{0}, shownDisplayExtent{0};
-        std::optional<SceneFogStatus> loggedFogStatus;
+        std::optional<std::pair<SceneFogStatus, FroxelFogFallback>> loggedFogStatus;
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
@@ -236,9 +236,17 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 if (!lastFrameCleared) Logger::Warn("Vulkan Viewer presented a clear frame while display output was unavailable.");
             }
             lastFrameCleared = cleared;
-            if (options.analyticFog.enabled && frame.color && frame.sceneFog != loggedFogStatus) {
-                loggedFogStatus = frame.sceneFog;
-                Logger::Info(std::string("Vulkan Viewer scene fog: ") + sceneFogStatusText(frame.sceneFog));
+            const auto fogStatus = std::pair(frame.sceneFog, frame.froxelFog.fallback);
+            if ((options.analyticFog.enabled || options.froxelFog.enabled) && frame.color && fogStatus != loggedFogStatus) {
+                loggedFogStatus = fogStatus;
+                auto label = std::string("Vulkan Viewer scene fog: ") + sceneFogStatusText(frame.sceneFog);
+                if (frame.froxelFog.fallback != FroxelFogFallback::None) label += std::string(", ") + froxelFogFallbackText(frame.froxelFog.fallback);
+                if (frame.sceneFog == SceneFogStatus::Froxel) {
+                    const auto grid = frame.froxelFog.extent;
+                    label += ", grid=" + std::to_string(grid.x) + "x" + std::to_string(grid.y) + "x" + std::to_string(grid.z) +
+                        ", image bytes=" + std::to_string(frame.froxelFog.imageBytes);
+                }
+                Logger::Info(label);
             }
             if (options.screenSpaceReflection.measureTrace) {
                 const auto counts = renderer.readLastScreenSpaceReflectionMetrics();

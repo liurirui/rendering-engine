@@ -63,7 +63,7 @@ cmake --build build/vulkan --config Release
 
 用 `--ssr` 为单采样内置 PBR 场景开启屏幕空间反射。未命中时保留环境探针。可另加 `--ssr-trace` 导出命中辐亮度和置信度。OpenGL 工作台在 **Screen Space Reflections** 中可调节射线长度、命中容差和粗糙度上限。点击 **Measure SSR Hits** 读回下一帧的追踪命中率、命中数和未命中数。可用 `--pbr-grid-demo --ssr --ssr-metrics` 请求首帧测量，OpenGL 工作台显示样本，Vulkan Viewer 写入 `logs/engine.log`。命中率以有深度、朝向相机且低于粗糙度上限的不透明纹素为分母。实际合成已启用时，未命中项报告为探针回退。没有候选时单独提示，多采样或不具备 SSR 能力时报告不可用。`screen_space_reflection_gl`、`screen_space_reflection_gl42` 和 `screen_space_reflection_vulkan` 检验命中、探针替换及能力回退。
 
-用 `--fog` 或 `--height-fog` 在单采样场景中开启均匀雾或指数高度雾。OpenGL 工作台的 **Analytic Fog** 面板可调整线性雾色、消光、高度衰减和最大距离，并显示实际状态。高度衰减设为零时使用均匀介质，消光设为零时旁路。Vulkan Viewer 在 `logs/engine.log` 记录实际模式及多采样旁路。当前解析雾覆盖天空和不透明表面，逐透明片元着雾属于后续体积合成切片。
+用 `--fog` 或 `--height-fog` 在单采样场景中开启均匀雾或指数高度雾。`--froxel-fog` 和 `--froxel-height-fog` 将相同的全局介质注入视锥网格，沿 Z 积分后合成。默认每 `8×8` 场景像素为一个瓦片，使用 64 个对数深度层。OpenGL 工作台的 **Scene Fog** 可调整线性雾色、消光、高度衰减、雾距及瓦片和切片数，并显示实际状态。体积计算或预算不可用时自动采用解析雾。Vulkan Viewer 在 `logs/engine.log` 记录实际模式、网格和图像字节数。两种雾当前覆盖天空和不透明表面，逐透明片元着雾属于后续体积合成切片。
 
 用 `--glass-demo` 查看透过互穿玻璃的双色条纹。OpenGL 工作台可在 Scene Hierarchy 选择玻璃的网格，在 Material 面板调节 Transmission、Index of Refraction、Glass Thickness 与 Absorption。IOR 设为 1 时折射位移消失，增加厚度同时加深吸收并扩大非单位 IOR 的位移。实际多采样使用普通有序混合。Vulkan smoke 日志显示实际透射绘制数，`scene_transmission_gl` 与 `scene_transmission_vulkan` 检验颜色、深度及排序。
 

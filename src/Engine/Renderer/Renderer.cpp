@@ -402,6 +402,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (options.screenSpaceReflection.exportTrace && sceneOutput.reflectionTrace.isValid()) {
         traceExport = frameGraph_.exportTexture("frame screen-space reflection trace", {sceneOutput.reflectionTrace});
     }
+    RenderGraphExportHandle fogVolumeExport;
+    if (options.froxelFog.exportIntegrated && sceneOutput.integratedFog.isValid()) {
+        fogVolumeExport = frameGraph_.exportTexture("frame integrated fog volume", {sceneOutput.integratedFog});
+    }
     if (options.exportOpaqueColor && sceneOutput.opaqueColor.isValid()) {
         opaqueExport = frameGraph_.exportTexture("frame opaque HDR", {sceneOutput.opaqueColor});
         if (sceneOutput.reflectedOpaqueColor.isValid()) {
@@ -439,6 +443,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.screenSpaceReflectionTrace = frameGraph_.exportedTexture(traceExport);
     frame.screenSpaceReflectionApplied = meshRenderer_->screenSpaceReflectionApplied();
     frame.sceneFog = meshRenderer_->sceneFogStatus();
+    frame.froxelFog = meshRenderer_->froxelFogStats();
+    if (frame.sceneFog == SceneFogStatus::Froxel) frame.integratedFogVolume = frameGraph_.exportedTexture(fogVolumeExport);
     frame.transparentTransmissionDraws = meshRenderer_->transparentTransmissionDraws();
     frame.weightedTransparencyDraws = meshRenderer_->weightedTransparencyDraws();
     frame.opaqueColor = frameGraph_.exportedTexture(frame.screenSpaceReflectionApplied ? reflectedOpaqueExport : opaqueExport);

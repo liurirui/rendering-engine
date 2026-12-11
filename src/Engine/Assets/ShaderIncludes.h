@@ -18,8 +18,8 @@ struct ExpandedSource {
     std::string text;
     std::vector<std::filesystem::path> files;
     FileTimes dependencies;
-    // 当调用方需要核对 include 的二进制布局时，保留参与本次展开的源文件内容。
-    std::string capturedInclude;
+    // 按展开顺序保留指定 include 及其子文件内容，用于核对程序间共享的数据和布局约定。
+    std::vector<std::string> capturedIncludes;
     bool loaded = false;
     bool usesIncludes = false;
 };

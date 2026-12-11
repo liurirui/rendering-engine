@@ -24,6 +24,7 @@ class RenderTarget;
 class SceneTextureHierarchy;
 class ScreenSpaceReflection;
 struct ScreenSpaceReflectionMeasurement;
+class FroxelFog;
 
 struct ScenePassOutput {
     RenderGraphResourceHandle hdr;
@@ -41,6 +42,7 @@ struct ScenePassOutput {
     RenderGraphResourceHandle reflectionTrace;
     RenderGraphResourceHandle reflectedOpaqueColor;
     std::shared_ptr<const ScreenSpaceReflectionMeasurement> reflectionMeasurement;
+    RenderGraphResourceHandle integratedFog;
 };
 
 class MeshRenderer {
@@ -63,6 +65,7 @@ public:
     bool ambientOcclusionApplied() const { return ambientOcclusionApplied_; }
     bool screenSpaceReflectionApplied() const { return screenSpaceReflectionApplied_; }
     SceneFogStatus sceneFogStatus() const { return sceneFogStatus_; }
+    const FroxelFogStats& froxelFogStats() const { return froxelFogStats_; }
     std::uint32_t transparentTransmissionDraws() const { return transparentTransmissionDraws_; }
     std::uint32_t weightedTransparencyDraws() const { return weightedTransparencyDraws_; }
 
@@ -116,6 +119,8 @@ private:
     bool ambientOcclusionApplied_ = false;
     bool screenSpaceReflectionApplied_ = false;
     SceneFogStatus sceneFogStatus_ = SceneFogStatus::Disabled;
+    FroxelFogStats froxelFogStats_;
+    std::unique_ptr<FroxelFog> froxelFog_;
     std::uint32_t transparentTransmissionDraws_ = 0;
     std::uint32_t weightedTransparencyDraws_ = 0;
     std::unique_ptr<SceneTextureHierarchy> sceneDepthHierarchy_;

@@ -21,6 +21,7 @@
 #include "compute_volume_fixture.h"
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
+#include "froxel_fog_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "depth_hierarchy_fixture.h"
 #include "opaque_color_fixture.h"
@@ -5323,6 +5324,13 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-froxel-fog") {
+            volume_test::verifyFroxelFog(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan froxel fog produced validation errors");
+            return;
+        }
         if (testMode == "--verify-analytic-fog") {
             volume_test::verifyAnalyticFog(vulkan, "Vulkan", beginVulkan, endVulkan,
                 [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });

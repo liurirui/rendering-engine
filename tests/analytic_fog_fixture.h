@@ -14,18 +14,9 @@
 
 namespace volume_test {
 
-template<class BeginFrame, class EndFrame, class ReadPixels>
-void verifyAnalyticFog(realtimerenderingengine::RenderContext& context, const char* backend,
-    BeginFrame beginFrame, EndFrame endFrame, ReadPixels readPixels, const std::function<void()>& failFog = {}) {
+inline void addFogReferencePanel(realtimerenderingengine::Scene& scene, realtimerenderingengine::AssetManager& assets) {
     using namespace realtimerenderingengine;
     using compute_test::require;
-    const glm::ivec2 extent(121, 79);
-    Camera camera({0.f, 2.f, 3.f});
-    const auto cameraView = camera.getView(float(extent.x) / extent.y);
-    AssetManager assets(context, ".");
-    Renderer renderer(context, assets);
-    renderer.resize(extent.x, extent.y);
-    Scene scene("Analytic fog reference");
     MeshAsset mesh;
     mesh.hasNormals = true;
     for (const auto& corner : std::array{glm::vec2(-1.25f, -.95f), glm::vec2(1.25f, -.95f),
@@ -48,6 +39,21 @@ void verifyAnalyticFog(realtimerenderingengine::RenderContext& context, const ch
     auto node = std::make_unique<SceneNode>("Reference opaque panel");
     node->addMesh(std::move(panel));
     require(scene.attach(std::move(node)), "analytic fog reference panel could not attach");
+}
+
+template<class BeginFrame, class EndFrame, class ReadPixels>
+void verifyAnalyticFog(realtimerenderingengine::RenderContext& context, const char* backend,
+    BeginFrame beginFrame, EndFrame endFrame, ReadPixels readPixels, const std::function<void()>& failFog = {}) {
+    using namespace realtimerenderingengine;
+    using compute_test::require;
+    const glm::ivec2 extent(121, 79);
+    Camera camera({0.f, 2.f, 3.f});
+    const auto cameraView = camera.getView(float(extent.x) / extent.y);
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(extent.x, extent.y);
+    Scene scene("Analytic fog reference");
+    addFogReferencePanel(scene, assets);
 
     RenderFrameOptions options;
     options.clearColor = {.08f, .12f, .24f, .65f};

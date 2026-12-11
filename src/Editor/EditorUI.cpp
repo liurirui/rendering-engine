@@ -608,16 +608,28 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             }
         }
 
-        if (ImGui::CollapsingHeader("Analytic Fog")) {
+        if (ImGui::CollapsingHeader("Scene Fog")) {
             auto& fog = frameOptions.analyticFog;
-            ImGui::Checkbox("Enable Fog", &fog.enabled);
-            if (fog.enabled) {
+            auto& volume = frameOptions.froxelFog;
+            ImGui::Checkbox("Enable Analytic Fog", &fog.enabled);
+            ImGui::Checkbox("Enable Froxel Fog", &volume.enabled);
+            if (volume.enabled) {
+                ImGui::InputScalar("Tile Size (px)", ImGuiDataType_U32, &volume.tileSize);
+                ImGui::InputScalar("Depth Slices", ImGuiDataType_U32, &volume.depthSlices);
+            }
+            if (fog.enabled || volume.enabled) {
                 ImGui::ColorEdit3("Fog Color (linear)", &fog.color.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
                 ImGui::DragFloat("Extinction (m^-1)", &fog.extinction, .005f, 0.f, 5.f, "%.3f");
                 ImGui::DragFloat("Reference Height (m)", &fog.referenceHeight, .1f);
                 ImGui::DragFloat("Height Falloff (m^-1)", &fog.heightFalloff, .005f, 0.f, 5.f, "%.3f");
                 ImGui::DragFloat("Max Distance (m)##fog", &fog.maxDistance, .1f, .01f, 1000.f, "%.2f");
                 if (frame.color) ImGui::TextUnformatted(sceneFogStatusText(frame.sceneFog));
+                if (frame.froxelFog.fallback != FroxelFogFallback::None)
+                    ImGui::TextUnformatted(froxelFogFallbackText(frame.froxelFog.fallback));
+                if (frame.sceneFog == SceneFogStatus::Froxel) {
+                    const auto grid = frame.froxelFog.extent;
+                    ImGui::Text("Grid %u x %u x %u, %.2f MiB", grid.x, grid.y, grid.z, frame.froxelFog.imageBytes / (1024.0 * 1024.0));
+                }
             }
         }
 

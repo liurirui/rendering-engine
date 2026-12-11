@@ -1,4 +1,5 @@
 #include "AnalyticFog.h"
+#include "FroxelFog.h"
 
 #include <Assets/ShaderLibrary.h>
 #include <Base/Camera.h>
@@ -39,22 +40,36 @@ std::optional<AnalyticFog> resolveAnalyticFog(const AnalyticFogOptions& options,
     return AnalyticFog{options.color, static_cast<float>(logEyeExtinction), options.heightFalloff, options.maxDistance};
 }
 
-void addAnalyticFogPass(RenderGraph& graph, ShaderLibrary& shaders, const Geometry& quad, FrameBufferInfo& target,
+void addSceneFogPass(RenderGraph& graph, ShaderLibrary& shaders, const Geometry& quad, FrameBufferInfo& target,
     RenderGraphResourceHandle color, RenderGraphResourceHandle emissive, RenderGraphResourceHandle depth,
-    const CameraView& view, const AnalyticFog& fog, SceneFogStatus& status) {
-    constexpr auto name = "scene/analytic-fog";
-    const auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::AnalyticFogShaderName()), ShaderPassType::Forward);
-    if (!shader) return;
+    const CameraView& view, const AnalyticFog& fog, const FroxelFogGrid& grid, SceneFogStatus& status, FroxelFogStats& stats) {
+    constexpr auto name = "scene/fog-composite";
+    const auto analytic = shaders.getPassStrict(ShaderHandle(ShaderLibrary::AnalyticFogShaderName()), ShaderPassType::Forward);
+    if (!analytic && !grid.composite) return;
 
     using Access = RenderGraphResourceAccess;
-    graph.addPass(name, {{depth, TextureAccess::ShaderSample}, Access::colorAttachment(color, target.colorAttachments[0]),
-        Access::colorAttachment(emissive, target.colorAttachments[1])},
-        [&quad, &target, &status, shader, depth, fog, inverseProjection = glm::inverse(view.projection),
+    std::vector<Access> accesses{{depth, TextureAccess::ShaderSample}, Access::colorAttachment(color, target.colorAttachments[0]),
+        Access::colorAttachment(emissive, target.colorAttachments[1])};
+    if (grid.composite) {
+        accesses.push_back(Access::sampleIfWritten(grid.integrated));
+        accesses.push_back(Access::sampleIfWritten(grid.medium));
+    }
+    graph.addPass(name, std::move(accesses),
+        [&quad, &target, &status, &stats, analytic, depth, fog, grid, inverseProjection = glm::inverse(view.projection),
             worldFromView = glm::inverse(view.view), name](RenderContext* context, const RenderGraphPassInputs& inputs) {
             const auto* sceneDepth = inputs.sampledTexture(depth);
             if (!sceneDepth || !context->beginRendering(target)) return RenderGraphPassResult::Skipped;
             constexpr auto prepare = "prepare analytic fog draw";
+            bool useVolume = false;
             const bool configured = runRenderCommand(prepare, [&] {
+                if (grid.composite) {
+                    const auto* integrated = inputs.sampledTexture(grid.integrated);
+                    const auto* medium = inputs.sampledTexture(grid.medium);
+                    useVolume = integrated && medium && context->bindPassTexture3D(1, *integrated) &&
+                        context->bindPassTexture3D(2, *medium);
+                }
+                const auto& shader = useVolume ? grid.composite : analytic;
+                if (!shader) throw std::runtime_error("Fog composite has no usable shader.");
                 GraphicsPipeline pipeline;
                 pipeline.shader = shader.get();
                 pipeline.rasterizationState.cullMode = CullMode::None;
@@ -66,11 +81,18 @@ void addAnalyticFogPass(RenderGraph& graph, ShaderLibrary& shaders, const Geomet
                 if (!context->bindPassTexture2D(0, *sceneDepth)) throw std::runtime_error("Analytic fog could not bind scene depth.");
                 shader->setInt("sceneDepth", 0);
                 shader->setMat4("inverseProjection", inverseProjection);
-                shader->setMat4("worldFromView", worldFromView);
-                shader->setVec3("fogColor", fog.color);
-                shader->setFloat("logEyeExtinction", fog.logEyeExtinction);
-                shader->setFloat("heightFalloff", fog.heightFalloff);
                 shader->setFloat("maxDistance", fog.maxDistance);
+                if (useVolume) {
+                    shader->setInt("integratedFog", 1);
+                    shader->setInt("fogMedium", 2);
+                    shader->setFloat("nearDistance", Camera::nearPlane);
+                    shader->setInt("tileSize", static_cast<int>(grid.tileSize));
+                } else {
+                    shader->setMat4("worldFromView", worldFromView);
+                    shader->setVec3("fogColor", fog.color);
+                    shader->setFloat("logEyeExtinction", fog.logEyeExtinction);
+                    shader->setFloat("heightFalloff", fog.heightFalloff);
+                }
             });
             // 两张颜色附件均为 Load。准备失败时检查并记录原生错误，结束阶段后仍可用之前的内容。
             const bool ready = context->checkErrors(prepare) && configured;
@@ -78,7 +100,8 @@ void addAnalyticFogPass(RenderGraph& graph, ShaderLibrary& shaders, const Geomet
             const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
             if (!context->checkErrors(name) || !ended) return RenderGraphPassResult::Failed;
             if (!drawn) return RenderGraphPassResult::Skipped;
-            status = SceneFogStatus::Analytic;
+            status = useVolume ? SceneFogStatus::Froxel : SceneFogStatus::Analytic;
+            if (useVolume) stats = {grid.extent, grid.imageBytes, FroxelFogFallback::None};
             return RenderGraphPassResult::Success;
         });
 }

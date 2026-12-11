@@ -230,7 +230,7 @@ struct AnalyticFogOptions {
     float maxDistance = 32.f; // 从相机沿射线积分的上限，单位 m。
 };
 
-enum class SceneFogStatus { Disabled, InvalidSettings, Multisampled, ShadowDebug, Unavailable, Analytic };
+enum class SceneFogStatus { Disabled, InvalidSettings, Multisampled, ShadowDebug, Unavailable, Analytic, Froxel };
 
 inline const char* sceneFogStatusText(SceneFogStatus status) {
     switch (status) {
@@ -240,9 +240,38 @@ inline const char* sceneFogStatusText(SceneFogStatus status) {
     case SceneFogStatus::ShadowDebug: return "directional shadow debug";
     case SceneFogStatus::Unavailable: return "fog pass unavailable";
     case SceneFogStatus::Analytic: return "analytic fog active";
+    case SceneFogStatus::Froxel: return "froxel fog active";
     }
     return "unknown";
 }
+
+struct FroxelFogOptions {
+    bool enabled = false; // 使用解析雾参数定义全局介质。体积路径不可用时沿用解析雾。
+    std::uint32_t tileSize = 8; // 场景像素，横纵使用同一瓦片宽度。
+    std::uint32_t depthSlices = 64;
+    std::uint64_t imageBudgetBytes = 128ull * 1024 * 1024; // 介质与累计散射纹理的合计预算。
+    bool exportIntegrated = false;
+};
+
+enum class FroxelFogFallback { None, ComputeUnavailable, InvalidGrid, ImageBudgetExceeded, Unavailable, ShaderUnavailable };
+
+inline const char* froxelFogFallbackText(FroxelFogFallback reason) {
+    switch (reason) {
+    case FroxelFogFallback::None: return "none";
+    case FroxelFogFallback::ComputeUnavailable: return "3D storage unavailable";
+    case FroxelFogFallback::InvalidGrid: return "invalid froxel grid";
+    case FroxelFogFallback::ImageBudgetExceeded: return "froxel image budget exceeded";
+    case FroxelFogFallback::Unavailable: return "froxel resource or pass unavailable";
+    case FroxelFogFallback::ShaderUnavailable: return "compatible froxel shaders unavailable";
+    }
+    return "unknown";
+}
+
+struct FroxelFogStats {
+    glm::uvec3 extent{0}; // 成功合成时的实际体素尺寸。
+    std::uint64_t imageBytes = 0;
+    FroxelFogFallback fallback = FroxelFogFallback::None;
+};
 
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
@@ -296,6 +325,7 @@ struct RenderFrameOptions {
     bool exportDepthHierarchy = false;
     ScreenSpaceReflectionOptions screenSpaceReflection;
     AnalyticFogOptions analyticFog;
+    FroxelFogOptions froxelFog;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

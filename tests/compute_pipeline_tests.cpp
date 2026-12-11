@@ -9,6 +9,7 @@
 #include "depth_hierarchy_fixture.h"
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
+#include "froxel_fog_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "opaque_color_fixture.h"
@@ -190,6 +191,45 @@ private:
     bool armed_ = false;
     bool isFogPass_ = false;
     bool injectedNativeError_ = false;
+};
+
+class FroxelFogFailureContext final : public OpenGLRenderContext {
+public:
+    void failNextIntegration() { fail_ = true; }
+    unsigned countLiveFogImages() const { return glIsTexture(mediumName_) + glIsTexture(integratedName_); }
+
+    std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc, const TextureUpload2D* initialData) override {
+        auto texture = OpenGLRenderContext::createTexture(desc, initialData);
+        if (texture && (desc.debugName == "fog/medium" || desc.debugName == "fog/integrated")) {
+            // 记录引擎实际创建的 GL 名称，在降预算的帧后检查名称是否已删除。
+            GLint activeUnit = 0;
+            GLint previous = 0;
+            GLint name = 0;
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+            glActiveTexture(GL_TEXTURE0);
+            glGetIntegerv(GL_TEXTURE_BINDING_3D, &previous);
+            bindTexture(0, texture.get(), TextureKind::ThreeD);
+            glGetIntegerv(GL_TEXTURE_BINDING_3D, &name);
+            glBindTexture(GL_TEXTURE_3D, static_cast<GLuint>(previous));
+            glActiveTexture(static_cast<GLenum>(activeUnit));
+            (desc.debugName == "fog/medium" ? mediumName_ : integratedName_) = static_cast<GLuint>(name);
+        }
+        return texture;
+    }
+
+    bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+        const std::array<std::uint32_t, 3>& groups, const std::vector<ComputeImageBinding>& images) override {
+        if (fail_ && images.size() == 2 && images[1].texture && images[1].texture->desc().debugName == "fog/integrated") {
+            fail_ = false;
+            return false;
+        }
+        return OpenGLRenderContext::dispatch(pipeline, buffers, groups, images);
+    }
+
+private:
+    bool fail_ = false;
+    GLuint mediumName_ = 0;
+    GLuint integratedName_ = 0;
 };
 
 class WeightedTransparencyFailureContext final : public FullscreenFailureContext {
@@ -454,12 +494,13 @@ int main(int argc, char** argv) {
     const bool gtao = testMode == "--verify-gtao";
     const bool transmission = testMode == "--verify-transmission";
     const bool analyticFog = testMode == "--verify-analytic-fog";
+    const bool rasterFroxelFog = testMode == "--verify-froxel-fog-raster";
     const bool weightedHalf = testMode == "--verify-weighted-transparency-half";
     const bool weightedRaster = testMode == "--verify-weighted-transparency" || weightedHalf;
     const bool weightedTransparency = weightedRaster || testMode == "--verify-weighted-transparency-gl43";
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
         testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" ||
-        fixedLights || hierarchyRaster || reflectionRaster || gtao || transmission || analyticFog || weightedRaster;
+        fixedLights || hierarchyRaster || reflectionRaster || gtao || transmission || analyticFog || rasterFroxelFog || weightedRaster;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -490,6 +531,12 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (rasterFroxelFog || testMode == "--verify-froxel-fog") {
+            FroxelFogFailureContext fogContext;
+            const auto noop = [] {};
+            volume_test::verifyFroxelFog(fogContext, rasterFroxelFog ? "OpenGL 4.2" : "OpenGL", noop, noop,
+                [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); },
+                [&] { fogContext.failNextIntegration(); }, [&] { return fogContext.countLiveFogImages(); });
         } else if (analyticFog) {
             AnalyticFogFailureContext fogContext;
             const auto noop = [] {};

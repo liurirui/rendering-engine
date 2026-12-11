@@ -82,6 +82,7 @@ bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragm
 }
 
 constexpr auto clusterLayoutPath = "resources/shaders/lighting/cluster_data.glsl";
+constexpr auto fogContractPath = "resources/shaders/froxel_fog_depth.glsl";
 
 bool matchesClusterStorageContract(std::string_view source) {
     // 这份声明单独维护。修改成员偏移、步长或绑定时，须同步验证 C++ 缓冲布局，再更新指纹。
@@ -107,6 +108,8 @@ const char* ShaderLibrary::ScreenSpaceReflectionShaderName() { return "engine/sc
 const char* ShaderLibrary::ScreenSpaceReflectionCompositeShaderName() { return "engine/scene/ssr-composite"; }
 const char* ShaderLibrary::ScreenSpaceReflectionReduceShaderName() { return "engine/scene/ssr-reduce"; }
 const char* ShaderLibrary::AnalyticFogShaderName() { return "engine/scene/analytic-fog"; }
+const char* ShaderLibrary::FroxelFogInjectShaderName() { return "engine/scene/fog-inject"; }
+const char* ShaderLibrary::FroxelFogIntegrateShaderName() { return "engine/scene/fog-integrate"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
 const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighting/cluster-count"; }
@@ -236,6 +239,11 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {{0, BufferAccess::StorageWrite}}, {{1, TextureFormat::RGBA32_Float, TextureAccess::StorageRead}}});
     registerPass(AnalyticFogShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/analytic_fog.frag", ""});
+    registerComputePass(FroxelFogInjectShaderName(), {"resources/shaders/froxel_fog.comp", {{0, BufferAccess::StorageRead}},
+        {{1, TextureFormat::RGBA16_Float, TextureAccess::StorageWrite, TextureKind::ThreeD}}});
+    registerComputePass(FroxelFogIntegrateShaderName(), {"resources/shaders/froxel_fog.comp", {{0, BufferAccess::StorageRead}},
+        {{1, TextureFormat::RGBA16_Float, TextureAccess::StorageRead, TextureKind::ThreeD},
+            {2, TextureFormat::RGBA16_Float, TextureAccess::StorageWrite, TextureKind::ThreeD}}});
 }
 
 void ShaderLibrary::registerTechnique(const ShaderTechniqueDesc& technique) {
@@ -285,6 +293,19 @@ std::vector<std::shared_ptr<const ComputePipeline>> ShaderLibrary::getComputePas
         pipelines.push_back(record->pipeline);
     }
     return pipelines;
+}
+
+std::optional<FroxelFogPrograms> ShaderLibrary::getFroxelFogPrograms() {
+    const ShaderHandle compositeHandle(AnalyticFogShaderName(), {"ENGINE_FROXEL_FOG"});
+    const auto composite = getPassStrict(compositeHandle, ShaderPassType::Forward);
+    if (!composite) return {};
+    const auto& graphics = programs_.at(buildProgramKey(compositeHandle.name, ShaderPassType::Forward, compositeHandle.defines));
+    const auto* inject = resolveComputeProgram(ShaderHandle(FroxelFogInjectShaderName(), {"ENGINE_FOG_INJECT"}));
+    const auto* integrate = resolveComputeProgram(ShaderHandle(FroxelFogIntegrateShaderName(), {"ENGINE_FOG_INTEGRATE"}));
+    if (!inject || !inject->pipeline || !integrate || !integrate->pipeline ||
+        inject->compiledSource != integrate->compiledSource || graphics.fogContract.empty() ||
+        graphics.fogContract != inject->fogContract || graphics.fogContract != integrate->fogContract) return {};
+    return FroxelFogPrograms{inject->pipeline, integrate->pipeline, composite};
 }
 
 const ShaderLibrary::ComputeProgramRecord* ShaderLibrary::resolveComputeProgram(const ShaderHandle& handle) {
@@ -475,8 +496,12 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     auto vertex = shader_source::expandIncludes(vertexPath);
     const bool clusterFragment = record.techniqueName == DefaultLitShaderName() &&
         std::find(record.defines.begin(), record.defines.end(), "ENGINE_CLUSTERED_LIGHTS") != record.defines.end();
-    const auto clusterLayout = clusterFragment ? std::filesystem::path(resolvePath(clusterLayoutPath)) : std::filesystem::path{};
-    auto fragment = shader_source::expandIncludes(fragmentPath, clusterLayout);
+    const bool fogComposite = record.techniqueName == AnalyticFogShaderName() &&
+        std::find(record.defines.begin(), record.defines.end(), "ENGINE_FROXEL_FOG") != record.defines.end();
+    std::filesystem::path sharedFragmentPath;
+    if (clusterFragment) sharedFragmentPath = resolvePath(clusterLayoutPath);
+    if (fogComposite) sharedFragmentPath = resolvePath(fogContractPath);
+    auto fragment = shader_source::expandIncludes(fragmentPath, sharedFragmentPath);
     auto geometry = geometryPath.empty() ? shader_source::ExpandedSource{} : shader_source::expandIncludes(geometryPath);
     // 缺失文件也参与本次依赖快照。它们恢复时可自动重试，并继续保留上次成功的程序。
     record.dependencies = std::move(vertex.dependencies);
@@ -490,7 +515,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         }
         return false;
     }
-    if (clusterFragment && !matchesClusterStorageContract(fragment.capturedInclude)) {
+    if (clusterFragment && (fragment.capturedIncludes.size() != 1 || !matchesClusterStorageContract(fragment.capturedIncludes.front()))) {
         if (isReload) ++stats_.failedReloads;
         Logger::Warn("Clustered fragment shader rejected incompatible storage layout. name=" + record.key);
         return false;
@@ -518,6 +543,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     }
 
     record.compiledSources = sources;
+    if (fogComposite) record.fogContract = std::move(fragment.capturedIncludes);
     const bool standardShadow = record.pass == ShaderPassType::Shadow && record.techniqueName == DepthOnlyShaderName() &&
         geometryPath.empty() && matchesStandardShadowSource(vertexSource, fragmentSource);
     record.standardShadowRevision = standardShadow ? record.shader->programRevision() : 0;
@@ -544,14 +570,17 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
 
     const bool clusterBuild = name == ClusterLightCountShaderName() || name == ClusterLightPrefixShaderName() ||
         name == ClusterLightFillShaderName();
-    const auto clusterLayout = clusterBuild ? std::filesystem::path(resolvePath(clusterLayoutPath)) : std::filesystem::path{};
-    auto source = shader_source::expandIncludes(path, clusterLayout);
+    const bool fogCompute = name == FroxelFogInjectShaderName() || name == FroxelFogIntegrateShaderName();
+    std::filesystem::path sharedComputePath;
+    if (clusterBuild) sharedComputePath = resolvePath(clusterLayoutPath);
+    if (fogCompute) sharedComputePath = resolvePath(fogContractPath);
+    auto source = shader_source::expandIncludes(path, sharedComputePath);
     record.dependencies = std::move(source.dependencies);
     if (!source.loaded) {
         Logger::Error("Compute shader source load failed. name=" + name + ", path=" + path);
         return;
     }
-    if (clusterBuild && !matchesClusterStorageContract(source.capturedInclude)) {
+    if (clusterBuild && (source.capturedIncludes.size() != 1 || !matchesClusterStorageContract(source.capturedIncludes.front()))) {
         Logger::Warn("Cluster compute shader rejected incompatible storage layout. name=" + name);
         return;
     }
@@ -564,6 +593,7 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
     }
     record.pipeline = std::move(candidate);
     record.compiledSource = std::move(source.text);
+    if (fogCompute) record.fogContract = std::move(source.capturedIncludes);
 }
 
 std::shared_ptr<Shader> ShaderLibrary::registerShader(const std::string& name, const char* vertexCode,

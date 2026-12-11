@@ -130,6 +130,9 @@ struct RenderedFrame {
     // 成功合成了屏幕空间反射。单个未命中纹素仍保留探针镜面光。
     bool screenSpaceReflectionApplied = false;
     SceneFogStatus sceneFog = SceneFogStatus::Disabled;
+    FroxelFogStats froxelFog;
+    // 请求导出时借用已合成的三维视锥网格。RGB 是散射辐亮度，A 是透射率。有效期同 color。
+    const Texture2D* integratedFogVolume = nullptr;
     // 本帧实际绑定不透明背景的透射绘制数。其余透明绘制沿用普通混合。
     std::uint32_t transparentTransmissionDraws = 0;
     // 成功加权合成的绘制数。不可用时这些材质回退到有序透明。

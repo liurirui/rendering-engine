@@ -22,6 +22,7 @@
 #include "Renderer/Surface/SceneTransmission.h"
 #include "Renderer/Surface/WeightedTransparency.h"
 #include "Renderer/Volume/AnalyticFog.h"
+#include "Renderer/Volume/FroxelFog.h"
 #include "RenderFrameInput.h"
 #include "RenderFrameOptions.h"
 #include <glm/glm.hpp>
@@ -734,6 +735,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     ambientOcclusionApplied_ = false;
     screenSpaceReflectionApplied_ = false;
     sceneFogStatus_ = SceneFogStatus::Disabled;
+    froxelFogStats_ = {};
     transparentTransmissionDraws_ = 0;
     weightedTransparencyDraws_ = 0;
     localLightStats_.requested = options.localLighting.mode;
@@ -946,7 +948,9 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             return item.material && item.material->hasTransmission() && item.shader.name == ShaderLibrary::DefaultLitShaderName();
         });
     const bool shadowDebug = mainLight && mainLight->shadowSettings.visualizeCascades;
-    const auto fog = resolveAnalyticFog(options.analyticFog, view.position.y, multisampled, shadowDebug, sceneFogStatus_);
+    auto requestedFog = options.analyticFog;
+    requestedFog.enabled |= options.froxelFog.enabled;
+    const auto fog = resolveAnalyticFog(requestedFog, view.position.y, multisampled, shadowDebug, sceneFogStatus_);
     const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted || fog) &&
         !renderQueue->transparentItems.empty();
     auto& framebuffer = drawTarget.framebuffer();
@@ -987,6 +991,13 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
         if (fullscreenQuad_) transmission = addTransmissionInput(rg, shaders, *fullscreenQuad_, sceneTarget, depth, view);
     }
+    FroxelFogGrid fogGrid;
+    if (!options.froxelFog.enabled) froxelFog_.reset();
+    if (froxelFog_) froxelFog_->trimImagesToBudget(options.froxelFog.imageBudgetBytes);
+    if (fog && options.froxelFog.enabled) {
+        if (!froxelFog_) froxelFog_ = std::make_unique<FroxelFog>();
+        fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), *fog, options.froxelFog, froxelFogStats_.fallback);
+    }
     if (fog) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
         if (fullscreenQuad_) {
@@ -994,7 +1005,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 fogFramebuffer_.colorAttachments = framebuffer.colorAttachments;
                 for (auto& attachment : fogFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
             }
-            addAnalyticFogPass(rg, shaders, *fullscreenQuad_, fogFramebuffer_, sceneTarget, bloomMask, depth, view, *fog, sceneFogStatus_);
+            addSceneFogPass(rg, shaders, *fullscreenQuad_, fogFramebuffer_, sceneTarget, bloomMask, depth, view, *fog, fogGrid,
+                sceneFogStatus_, froxelFogStats_);
         }
     }
     if (splitTransparency) {
@@ -1027,7 +1039,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (!multisampled) {
         const bool exportSurface = options.needsSceneVelocity() || options.usesShutterBlur();
         return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, grid, opaqueColor,
-            surface.normalRoughness, ao.full, ao.half, ao.algorithm, hierarchy, trace, reflectedOpaque, reflectionMeasurement};
+            surface.normalRoughness, ao.full, ao.half, ao.algorithm, hierarchy, trace, reflectedOpaque, reflectionMeasurement, fogGrid.integrated};
     }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
