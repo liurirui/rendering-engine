@@ -350,7 +350,15 @@ void OpenGLRenderContext::bindTexture(std::uint32_t slot, const Texture2D* textu
 }
 
 bool OpenGLRenderContext::bindPassTexture2D(std::uint32_t slot, const Texture2D& texture) {
-    if (passStates_.empty() || texture.desc().kind != TextureKind::TwoD) return false;
+    return bindPassTexture(slot, texture, TextureKind::TwoD);
+}
+
+bool OpenGLRenderContext::bindPassTexture3D(std::uint32_t slot, const Texture2D& texture) {
+    return bindPassTexture(slot, texture, TextureKind::ThreeD);
+}
+
+bool OpenGLRenderContext::bindPassTexture(std::uint32_t slot, const Texture2D& texture, TextureKind kind) {
+    if (passStates_.empty() || texture.desc().kind != kind) return false;
     const auto name = textureName(&texture, TextureUsage::Sampled);
     GLint unitCount = 0;
     glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &unitCount);
@@ -360,24 +368,28 @@ bool OpenGLRenderContext::bindPassTexture2D(std::uint32_t slot, const Texture2D&
     GLint previousName = 0;
     glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
     const auto unit = GL_TEXTURE0 + slot;
-    glActiveTexture(unit);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousName);
-    glActiveTexture(activeUnit);
-
-    auto& bindings = passStates_.back().textures2D;
-    if (std::none_of(bindings.begin(), bindings.end(), [slot](const auto& binding) { return binding.slot == slot; })) {
-        bindings.push_back({slot, static_cast<unsigned int>(previousName)});
+    const auto target = textureTarget(kind);
+    auto& bindings = passStates_.back().textures;
+    // OpenGL 的同一采样槽按纹理目标分别保存绑定。
+    const auto matches = [slot, target](const auto& binding) { return binding.slot == slot && binding.target == target; };
+    if (std::none_of(bindings.begin(), bindings.end(), matches)) {
+        glActiveTexture(unit);
+        glGetIntegerv(textureBinding(target), &previousName);
+        glActiveTexture(activeUnit);
+        bindings.push_back({slot, target, static_cast<unsigned int>(previousName)});
     }
     glActiveTexture(unit);
-    glBindTexture(GL_TEXTURE_2D, name);
+    glBindTexture(target, name);
     glActiveTexture(activeUnit);
     return true;
 }
 
 void OpenGLRenderContext::restorePassTexture2D(std::uint32_t slot) noexcept {
     if (passStates_.empty()) return;
-    auto& bindings = passStates_.back().textures2D;
-    const auto found = std::find_if(bindings.begin(), bindings.end(), [slot](const auto& binding) { return binding.slot == slot; });
+    auto& bindings = passStates_.back().textures;
+    const auto found = std::find_if(bindings.begin(), bindings.end(), [slot](const auto& binding) {
+        return binding.slot == slot && binding.target == GL_TEXTURE_2D;
+    });
     if (found == bindings.end()) return;
     GLint activeUnit = GL_TEXTURE0;
     glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);

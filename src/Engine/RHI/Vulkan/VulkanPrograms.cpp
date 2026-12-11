@@ -642,14 +642,19 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
         const auto type = spvc_compiler_get_type_handle(compiler, resource.type_id);
         const auto dim = spvc_type_get_image_dimension(type);
         if (spvc_type_get_num_array_dimensions(type) || spvc_type_get_image_arrayed(type) ||
-            spvc_type_get_image_multisampled(type) || (dim != SpvDim2D && dim != SpvDimCube)) {
-            throw std::runtime_error("Vulkan shader sampled image must be a 2D or a cube texture.");
+            spvc_type_get_image_multisampled(type) || (dim != SpvDim2D && dim != SpvDim3D && dim != SpvDimCube)) {
+            throw std::runtime_error("Vulkan shader sampled image must be a 2D, 3D or cube texture.");
         }
         Binding binding;
         binding.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         binding.stage = stage;
         binding.name = resource.name;
-        binding.kind = dim == SpvDimCube ? TextureKind::Cube : TextureKind::TwoD;
+        binding.kind = dim == SpvDimCube ? TextureKind::Cube : dim == SpvDim3D ? TextureKind::ThreeD : TextureKind::TwoD;
+        if (binding.kind == TextureKind::ThreeD) {
+            const auto sampledType = spvc_compiler_get_type_handle(compiler, spvc_type_get_image_sampled_type(type));
+            if (!sampledType || spvc_type_get_basetype(sampledType) != SPVC_BASETYPE_FP32)
+                throw std::runtime_error("Vulkan 3D samplers must read floating-point values.");
+        }
         reflectedLayout.samplers.push_back({binding.name, binding.kind, stageMask, {static_cast<std::int32_t>(bindings.size())}});
         bindings.push_back(std::move(binding));
     });
@@ -773,9 +778,12 @@ void VulkanRenderContext::State::Program::bindResources() {
             if (dynamic) uniformOffsets.push_back(static_cast<std::uint32_t>(*offset));
         }
         else {
-            const auto inRange = binding.slot >= 0 && static_cast<std::size_t>(binding.slot) < owner.sampled.size();
-            const auto* image = inRange ? owner.sampled[binding.slot] : nullptr;
+            const auto& slots = owner.textureSlots(binding.kind);
+            const auto inRange = binding.slot >= 0 && static_cast<std::size_t>(binding.slot) < slots.size();
+            const auto* image = inRange ? slots[binding.slot] : nullptr;
             if (!image || image->desc().kind != binding.kind) {
+                if (binding.kind == TextureKind::ThreeD)
+                    throw std::logic_error("Vulkan draw missing the required 3D texture. sampler=" + binding.name);
                 image = static_cast<const Texture*>(binding.kind == TextureKind::Cube ? owner.cubeFallback.get() : owner.fallback.get());
             }
             if (std::any_of(image->layouts.begin(), image->layouts.end(), [](VkImageLayout layout) {

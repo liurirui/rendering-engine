@@ -600,7 +600,8 @@ int main(int argc, char** argv) {
         } else if (testMode == "--verify-storage-volume") {
             if (context.supportsStorageImageFormat(TextureFormat::RGBA32_Float, TextureKind::ThreeD)) {
                 const auto noop = [] {};
-                compute_test::verifyStorageVolume(context, "OpenGL", noop, noop);
+                compute_test::verifyStorageVolume(context, "OpenGL", noop, noop,
+                    [&](const Texture2D& texture) { return readTexturePixels(context, texture); });
             } else {
                 std::cout << "OpenGL RGBA32F 3D storage images are unavailable\n";
                 result = 77;

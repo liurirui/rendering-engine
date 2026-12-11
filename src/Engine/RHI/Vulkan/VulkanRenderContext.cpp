@@ -966,33 +966,44 @@ bool VulkanRenderContext::resolveColors(const FrameBufferInfo& source, const Fra
 
 void VulkanRenderContext::bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) {
     auto& s = *state_;
-    if (slot >= s.sampled.size()) throw std::out_of_range("Vulkan texture slot is out of range.");
+    auto& slots = s.textureSlots(kind);
+    if (slot >= slots.size()) throw std::out_of_range("Vulkan texture slot is out of range.");
     const auto* image = dynamic_cast<const State::Texture*>(texture);
     if (texture && (!image || &image->owner != &s || image->desc().kind != kind || !image->sampledView)) {
         Logger::Error("Vulkan texture does not match the sampler or device.");
         image = nullptr;
     }
-    s.sampled[slot] = image;
+    slots[slot] = image;
 }
 
 bool VulkanRenderContext::bindPassTexture2D(std::uint32_t slot, const Texture2D& texture) {
-    auto& s = *state_;
-    const auto* image = dynamic_cast<const State::Texture*>(&texture);
-    if (!s.rendering || slot >= s.sampled.size() || !image || &image->owner != &s ||
-        image->desc().kind != TextureKind::TwoD || !image->sampledView) return false;
+    return bindPassTexture(slot, texture, TextureKind::TwoD);
+}
 
-    auto& bindings = s.passTextures2D;
-    if (std::none_of(bindings.begin(), bindings.end(), [slot](const auto& binding) { return binding.slot == slot; })) {
-        bindings.push_back({slot, s.sampled[slot]});
-    }
-    s.sampled[slot] = image;
+bool VulkanRenderContext::bindPassTexture3D(std::uint32_t slot, const Texture2D& texture) {
+    return bindPassTexture(slot, texture, TextureKind::ThreeD);
+}
+
+bool VulkanRenderContext::bindPassTexture(std::uint32_t slot, const Texture2D& texture, TextureKind kind) {
+    auto& s = *state_;
+    auto& slots = s.textureSlots(kind);
+    const auto* image = dynamic_cast<const State::Texture*>(&texture);
+    if (!s.rendering || slot >= slots.size() || !image || &image->owner != &s ||
+        image->desc().kind != kind || !image->sampledView) return false;
+
+    auto& bindings = s.passTextures;
+    const auto matches = [slot, kind](const auto& binding) { return binding.slot == slot && binding.kind == kind; };
+    if (std::none_of(bindings.begin(), bindings.end(), matches)) bindings.push_back({slot, slots[slot], kind});
+    slots[slot] = image;
     return true;
 }
 
 void VulkanRenderContext::restorePassTexture2D(std::uint32_t slot) noexcept {
     auto& s = *state_;
-    auto& bindings = s.passTextures2D;
-    const auto found = std::find_if(bindings.begin(), bindings.end(), [slot](const auto& binding) { return binding.slot == slot; });
+    auto& bindings = s.passTextures;
+    const auto found = std::find_if(bindings.begin(), bindings.end(), [slot](const auto& binding) {
+        return binding.slot == slot && binding.kind == TextureKind::TwoD;
+    });
     if (found == bindings.end()) return;
     s.sampled[slot] = found->previous;
     bindings.erase(found);
@@ -1122,8 +1133,8 @@ void VulkanRenderContext::endRendering() {
     if (!s.rendering) return;
     vkCmdEndRendering(s.frame);
     s.rendering = false;
-    for (const auto& binding : s.passTextures2D) s.sampled[binding.slot] = binding.previous;
-    s.passTextures2D.clear();
+    for (const auto& binding : s.passTextures) s.textureSlots(binding.kind)[binding.slot] = binding.previous;
+    s.passTextures.clear();
     s.fragmentStorage.clear();
     const auto readAfterWrite = [&](const Texture2D* texture, const TextureSubresource& view) {
         if (!texture || !hasUsage(texture->desc().usage, TextureUsage::Sampled)) return;

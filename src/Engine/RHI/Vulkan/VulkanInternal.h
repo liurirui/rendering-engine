@@ -88,11 +88,14 @@ struct VulkanRenderContext::State {
     VulkanGraphicsDescriptorCacheStats graphicsDescriptorStats;
     DepthStencilState depth;
     std::array<const Texture*, 32> sampled{};
+    std::array<const Texture*, 32> sampledVolumes{};
+    auto& textureSlots(TextureKind kind) { return kind == TextureKind::ThreeD ? sampledVolumes : sampled; }
     struct PassTextureBinding {
         std::uint32_t slot;
         const Texture* previous;
+        TextureKind kind;
     };
-    std::vector<PassTextureBinding> passTextures2D;
+    std::vector<PassTextureBinding> passTextures;
     std::vector<StorageBufferBinding> fragmentStorage;
     std::unique_ptr<Texture2D> fallback;
     std::unique_ptr<Texture2D> cubeFallback;

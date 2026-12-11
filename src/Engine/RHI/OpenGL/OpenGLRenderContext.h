@@ -35,6 +35,7 @@ public:
         const TextureUpload2D* initialData = nullptr) override;
     void bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) override;
     bool bindPassTexture2D(std::uint32_t slot, const Texture2D& texture) override;
+    bool bindPassTexture3D(std::uint32_t slot, const Texture2D& texture) override;
     void restorePassTexture2D(std::uint32_t slot) noexcept override;
     bool generateMipmaps(const Texture2D& texture) override;
     bool checkErrors(const char* operation) override;
@@ -98,14 +99,16 @@ private:
 
     struct PassTextureBinding {
         std::uint32_t slot;
+        unsigned int target;
         unsigned int previousName;
     };
+    bool bindPassTexture(std::uint32_t slot, const Texture2D& texture, TextureKind kind);
 
     struct PassState {
         RenderArea area;
         std::vector<unsigned int> discardAttachments;
         std::vector<FragmentStorageBinding> fragmentStorage;
-        std::vector<PassTextureBinding> textures2D;
+        std::vector<PassTextureBinding> textures;
         int drawFramebuffer = 0;
         int readFramebuffer = 0;
         int viewport[4]{};

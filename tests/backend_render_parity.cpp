@@ -5506,7 +5506,8 @@ int main(int argc, char** argv) {
                 result = 77;
                 return;
             }
-            compute_test::verifyStorageVolume(vulkan, "Vulkan", beginVulkan, endVulkan);
+            compute_test::verifyStorageVolume(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan 3D storage image validation reported errors");
             return;

@@ -277,9 +277,10 @@ public:
     }
     virtual void bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) = 0;
     void bindTexture2D(std::uint32_t slot, const Texture2D* texture) { bindTexture(slot, texture, TextureKind::TwoD); }
-    // 仅在已开始的渲染阶段中临时绑定二维采样纹理。结束阶段时恢复槽位原绑定。
+    // 仅在已开始的渲染阶段中临时绑定采样纹理。结束阶段时恢复槽位原绑定。
     // 调用方准备采样状态，并让纹理和原绑定资源存活至阶段结束。失败时保留槽位原绑定。
     virtual bool bindPassTexture2D(std::uint32_t, const Texture2D&) { return false; }
+    virtual bool bindPassTexture3D(std::uint32_t, const Texture2D&) { return false; }
     // 提前恢复本阶段在该槽位的原绑定。无临时绑定时可直接调用。
     virtual void restorePassTexture2D(std::uint32_t) noexcept {}
     virtual bool generateMipmaps(const Texture2D& texture) = 0;

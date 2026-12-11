@@ -66,6 +66,7 @@ public:
         const TextureUpload2D* initialData = nullptr) override;
     void bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) override;
     bool bindPassTexture2D(std::uint32_t slot, const Texture2D& texture) override;
+    bool bindPassTexture3D(std::uint32_t slot, const Texture2D& texture) override;
     void restorePassTexture2D(std::uint32_t slot) noexcept override;
     bool generateMipmaps(const Texture2D& texture) override;
     bool checkErrors(const char* operation) override;
@@ -99,6 +100,7 @@ private:
     std::unique_ptr<ExternalUpscaler> createFsrUpscaler();
     std::unique_ptr<ExternalUpscaler> createXessUpscaler();
     std::unique_ptr<ExternalUpscaler> createDlssUpscaler();
+    bool bindPassTexture(std::uint32_t slot, const Texture2D& texture, TextureKind kind);
     std::vector<glm::vec4> readColorRegion(const Texture2D& texture, VkOffset2D origin, VkExtent2D extent);
     void submitDraw(const Geometry& geometry, std::uint32_t first, std::uint32_t count,
         PrimitiveTopology topology, bool indexed, VkBuffer indirect = VK_NULL_HANDLE, VkDeviceSize offset = 0);

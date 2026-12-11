@@ -109,7 +109,8 @@ std::string uniformElementName(const std::string& name, std::uint32_t elements, 
 }
 
 ShaderSamplerLayout glSamplerLayout(GLuint program, std::string name, GLenum type, GLint elements) {
-    ShaderSamplerLayout sampler{std::move(name), type == GL_SAMPLER_CUBE ? TextureKind::Cube : TextureKind::TwoD, 0, {}};
+    const auto kind = type == GL_SAMPLER_CUBE ? TextureKind::Cube : type == GL_SAMPLER_3D ? TextureKind::ThreeD : TextureKind::TwoD;
+    ShaderSamplerLayout sampler{std::move(name), kind, 0, {}};
     for (GLint element = 0; element < elements; ++element) {
         const auto elementName = uniformElementName(sampler.name, static_cast<std::uint32_t>(elements),
             static_cast<std::uint32_t>(element));
@@ -144,8 +145,10 @@ void reflectGlUniforms(GLuint program, ShaderProgramLayout& layout) {
                 static_cast<std::size_t>(location(GL_UNIFORM_OFFSET)), static_cast<std::uint32_t>(elements),
                 static_cast<std::size_t>(location(GL_UNIFORM_ARRAY_STRIDE)), static_cast<std::size_t>(location(GL_UNIFORM_MATRIX_STRIDE)),
                 location(GL_UNIFORM_IS_ROW_MAJOR) != 0});
-        } else if (nativeType == GL_SAMPLER_2D || nativeType == GL_SAMPLER_CUBE) {
+        } else if (nativeType == GL_SAMPLER_2D || nativeType == GL_SAMPLER_3D || nativeType == GL_SAMPLER_CUBE) {
             layout.samplers.push_back(glSamplerLayout(program, std::move(name), nativeType, elements));
+        } else if (nativeType == GL_INT_SAMPLER_3D || nativeType == GL_UNSIGNED_INT_SAMPLER_3D) {
+            throw std::runtime_error("OpenGL 3D samplers must read floating-point values.");
         }
     }
 }

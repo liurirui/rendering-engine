@@ -443,12 +443,12 @@ void OpenGLRenderContext::endRendering() {
     if (passStates_.empty()) return;
     const auto& state = passStates_.back();
     restoreFragmentStorageBindings(state.fragmentStorage);
-    if (!state.textures2D.empty()) {
+    if (!state.textures.empty()) {
         GLint activeUnit = GL_TEXTURE0;
         glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
-        for (const auto& binding : state.textures2D) {
+        for (const auto& binding : state.textures) {
             glActiveTexture(GL_TEXTURE0 + binding.slot);
-            glBindTexture(GL_TEXTURE_2D, binding.previousName);
+            glBindTexture(binding.target, binding.previousName);
         }
         glActiveTexture(activeUnit);
     }
