@@ -4,6 +4,7 @@
 #include <Renderer/Shadow/DirectionalShadow.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <RHI/Shader.h>
+#include <RHI/ShaderLayout.h>
 #include <RHI/FrameUniformAllocator.h>
 #include <Scene/Scene.h>
 #include <Base/Camera.h>
@@ -142,6 +143,24 @@ void verifyFrameUniformAlignment() {
         "failed or exact-capacity uniform allocation corrupted the remaining range");
     allocator.reset();
     require(allocator.allocate(5, 16, 64) == 0, "uniform allocator did not start a new frame at zero");
+}
+
+void verifyGraphicsResourceBudget() {
+    const auto fragment = shaderStageMask(GraphicsShaderStage::Fragment);
+    const auto vertex = shaderStageMask(GraphicsShaderStage::Vertex);
+    ShaderProgramLayout layout;
+    layout.blocks = {{"View", ShaderParameterScope::View, GraphicsShaderStages(fragment | vertex), 0, 64},
+        {"Draw", ShaderParameterScope::Draw, vertex, 1, 64},
+        {"Material", ShaderParameterScope::Material, fragment, 2, 16}};
+    layout.samplers = {{"materialMap", TextureKind::TwoD, fragment, {3}}, {"environment", TextureKind::Cube, fragment, {4}}};
+    layout.fragmentStorageBuffers = {{"LocalLights", 0, 16}, {"ClusterSpans", 1, 16}};
+    // 片元的两种缓冲及采样器各两个。资源本身恰好可用，任意颜色附件都会增加片元开销。
+    require(validVulkanStageResources(layout, GraphicsShaderStage::Fragment, 6) &&
+        !validVulkanStageResources(layout, GraphicsShaderStage::Fragment, 6, 1) &&
+        validVulkanStageResources(layout, GraphicsShaderStage::Fragment, 8, 2) &&
+        !validVulkanStageResources(layout, GraphicsShaderStage::Fragment, 7, 2) &&
+        validVulkanStageResources(layout, GraphicsShaderStage::Vertex, 2, 2),
+        "mixed graphics resources or framebuffer attachments were charged to the wrong Vulkan stage");
 }
 
 void verifyWorldTransformUpdates() {
@@ -991,6 +1010,7 @@ int main() {
         verifyDynamicResolutionPolicy();
         verifyDirectionalShadowFit();
         verifyFrameUniformAlignment();
+        verifyGraphicsResourceBudget();
         verifyPostProcessPresets();
         verifyInvalidDeclarations();
         verifyGraphBufferRanges();

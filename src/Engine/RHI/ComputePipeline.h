@@ -13,7 +13,7 @@ NAMESPACE_START
 
 enum class BufferUsage : std::uint32_t { Storage = 1u, Indirect = 2u };
 enum class BufferHostAccess { None, Readback };
-enum class BufferAccess { Undefined, StorageRead, StorageWrite, StorageReadWrite, HostRead, IndirectRead };
+enum class BufferAccess { Undefined, StorageRead, StorageWrite, StorageReadWrite, HostRead, IndirectRead, FragmentStorageRead };
 
 constexpr BufferUsage operator|(BufferUsage left, BufferUsage right) {
     return static_cast<BufferUsage>(static_cast<std::uint32_t>(left) | static_cast<std::uint32_t>(right));
@@ -124,6 +124,7 @@ struct ComputeBufferBinding {
     const Buffer* buffer = nullptr;
     BufferRange range;
 };
+using StorageBufferBinding = ComputeBufferBinding;
 
 struct ComputeImageBinding {
     std::uint32_t binding = 0;
@@ -146,6 +147,7 @@ bool validComputeDispatch(const ComputeCapabilities& capabilities, const Compute
     const std::vector<ComputeBufferBinding>& buffers, const std::array<std::uint32_t, 3>& groupCount,
     const std::vector<ComputeImageBinding>& images);
 bool validBufferTransition(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next);
+bool validStorageBufferBindings(const ComputeCapabilities& capabilities, const std::vector<StorageBufferBinding>& buffers);
 bool validIndirectDrawBuffer(const Buffer& buffer, std::size_t offset);
 
 NAMESPACE_END

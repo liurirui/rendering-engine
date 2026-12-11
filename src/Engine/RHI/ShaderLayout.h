@@ -65,6 +65,12 @@ struct ShaderVertexInputLayout {
     std::uint32_t locationCount = 1;
 };
 
+struct ShaderFragmentStorageLayout {
+    std::string name;
+    std::uint32_t binding = 0;
+    std::size_t minimumByteSize = 0;
+};
+
 struct ShaderProgramLayout {
     GraphicsShaderStages stages = 0;
     std::vector<ShaderBlockLayout> blocks;
@@ -72,9 +78,13 @@ struct ShaderProgramLayout {
     std::vector<ShaderVertexInputLayout> vertexInputs;
     // 反射布局和绑定在同一后端内相同时签名相同，不包含程序对象地址或源码摘要。
     std::uint64_t signature = 0;
+    std::vector<ShaderFragmentStorageLayout> fragmentStorageBuffers;
 };
 
 ShaderParameterScope shaderParameterScope(std::string_view blockName);
 void finalizeShaderProgramLayout(ShaderProgramLayout& layout);
+// 按 Vulkan 的每阶段资源总量核对布局，片元阶段包含绘制目标的颜色附件。
+bool validVulkanStageResources(const ShaderProgramLayout& layout, GraphicsShaderStage stage,
+    std::uint32_t limit, std::size_t colorAttachmentCount = 0);
 
 NAMESPACE_END

@@ -5275,6 +5275,8 @@ int main(int argc, char** argv) {
             "reported OpenGL limits differ from the active context");
         reportAaDevice("OpenGL", glInfo);
         verifyOpenGLComputeLimits(*glInfo);
+        require(gl.computeCapabilities() || gl.maxFragmentStorageBuffers() == 0,
+            "OpenGL without storage capability reported fragment storage slots");
         const auto vkInfo = vulkan.deviceInfo();
         require(vkInfo && vkInfo->computeWorkGroups, "selected Vulkan physical device did not report compute limits");
         reportAaDevice("Vulkan", vkInfo);
@@ -5436,6 +5438,8 @@ void main() { outputData.value = 1.0lf; }
             require(!unsupported && vulkan.validationErrors() == validationBefore,
                 "Vulkan compute did not reject Float64 before module creation");
             compute_test::verifyComputeIndirectDraw(vulkan, *capabilities, "Vulkan", beginVulkan, endVulkan, readVulkan);
+            if (vulkan.maxFragmentStorageBuffers())
+                compute_test::verifyComputeFragmentStorage(vulkan, *capabilities, "Vulkan", beginVulkan, endVulkan, readVulkan);
             compute_test::verifyComputeFilePipeline(vulkan, "Vulkan", beginVulkan, endVulkan);
             compute_test::verifyStorageSequence(vulkan, *capabilities, "Vulkan", beginVulkan, endVulkan,
                 [&](const auto& pipeline, const auto& bindings, BufferRange) {

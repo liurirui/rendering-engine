@@ -4,6 +4,7 @@
 #include <Engine/Renderer/RenderGraph/RenderGraph.h>
 #include <Engine/Renderer/RenderTarget.h>
 #include <RHI/Shader.h>
+#include <RHI/ShaderLayout.h>
 #include <glm/geometric.hpp>
 #include <algorithm>
 #include <chrono>
@@ -110,6 +111,114 @@ void main() { color = vec4(0.25, 0.5, 0.75, 1.0); }
         "GPU-generated draw command did not produce the expected color");
     std::cout << backend << " indirect draw: offset=" << offset << ", rgba="
         << pixel.r << '/' << pixel.g << '/' << pixel.b << '/' << pixel.a << '\n';
+}
+
+template<class BeginFrame, class SubmitFrame, class ReadPixel>
+void verifyComputeFragmentStorage(RenderContext& context, const ComputeCapabilities& capabilities, const char* backend,
+    BeginFrame beginFrame, SubmitFrame submitFrame, ReadPixel readPixel) {
+    constexpr std::uint32_t drawSlot = 3;
+    const ComputePipelineDesc source{"tests/fragment-buffer-values", R"glsl(#version 430 core
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) writeonly buffer First { vec4 stored; } firstData;
+layout(std430, binding = 1) writeonly buffer Second { vec4 stored; } secondData;
+void main() {
+    firstData.stored = vec4(.25, .5, .75, 1);
+    secondData.stored = vec4(.625, .125, .375, 1);
+}
+)glsl", {{0, BufferAccess::StorageWrite}, {1, BufferAccess::StorageWrite}}};
+    const auto compute = context.createComputePipeline(source);
+    auto shader = context.createShader("tests/fragment-buffer-draw");
+    const auto vertex = R"glsl(#version 430 core
+layout(location = 0) in vec2 position;
+void main() { gl_Position = vec4(position, 0, 1); }
+)glsl";
+    require(context.maxFragmentStorageBuffers() && compute && shader && shader->compileAndReplace(vertex, R"glsl(#version 430 core
+layout(location = 0) out vec4 color;
+layout(std430, binding = 3) readonly buffer Values { vec4 stored; } data;
+void main() { color = data.stored; }
+)glsl"), "fragment storage fixture programs are unavailable");
+    const auto* layout = shader->programLayout();
+    require(layout && layout->fragmentStorageBuffers.size() == 1 &&
+        layout->fragmentStorageBuffers.front().binding == drawSlot &&
+        layout->fragmentStorageBuffers.front().minimumByteSize == sizeof(glm::vec4), "fragment storage reflection differs from GLSL");
+    if (context.backend() == RenderBackend::Vulkan) {
+        // 逻辑设备未启用 shaderFloat64。拒绝后，下方三次绘制仍使用已发布的程序。
+        const auto revision = shader->programRevision();
+        require(!shader->compileAndReplace(vertex, R"glsl(#version 430 core
+layout(location = 0) out vec4 color;
+layout(std430, binding = 3) readonly buffer Values { double stored; } data;
+void main() { color = vec4(float(data.stored)); }
+)glsl") && shader->programRevision() == revision && shader->programLayout() == layout,
+            "Vulkan accepted an unenabled Float64 fragment storage shader or lost its previous program");
+    }
+
+    constexpr float vertices[] = {-1.f, -1.f, 3.f, -1.f, -1.f, 3.f};
+    GeometryDesc geometryDesc;
+    geometryDesc.layout = {2 * sizeof(float), {{0, 2, 0}}};
+    geometryDesc.vertexCount = 3;
+    const auto triangle = context.createGeometry(geometryDesc, vertices);
+    const auto stride = std::lcm(sizeof(glm::vec4), static_cast<std::size_t>(capabilities.storageBufferOffsetAlignment));
+    const BufferRange first{0, sizeof(glm::vec4)}, second{stride, sizeof(glm::vec4)};
+    const auto data = context.createBuffer({stride + second.byteSize, BufferUsage::Storage, BufferHostAccess::None, "tests/fragment-data"});
+    require(triangle && data, "could not create fragment storage fixtures");
+
+    RenderTargetDesc targetDesc;
+    targetDesc.debugName = "tests/fragment-storage-color";
+    targetDesc.width = 5;
+    targetDesc.height = 3;
+    targetDesc.colors.emplace_back();
+    RenderGraph graph;
+    const auto input = graph.importBuffer("fragment data", *data);
+    graph.addPass("compute writes fragment data", {{input, BufferAccess::StorageWrite, first},
+        {input, BufferAccess::StorageWrite, second}}, [&](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+        const std::vector<ComputeBufferBinding> bindings{{0, inputs.buffer(input, first), first},
+            {1, inputs.buffer(input, second), second}};
+        return rhi->dispatch(*compute, bindings, {1, 1, 1}) ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+    });
+    std::array<std::unique_ptr<RenderTarget>, 3> targets;
+    for (std::size_t draw = 0; draw < targets.size(); ++draw) {
+        auto& target = targets[draw];
+        target = std::make_unique<RenderTarget>(context, targetDesc);
+        require(target->isValid(), "could not allocate fragment storage output");
+        const auto range = draw == 1 ? second : first;
+        const auto output = graph.importTexture("fragment storage output", *target->colorTexture());
+        graph.exportTexture("fragment storage color", {output});
+        graph.addPass("fragment reads compute data", {{input, BufferAccess::FragmentStorageRead, range},
+            RenderGraphResourceAccess::colorAttachment(output, target->framebuffer().colorAttachments.front())},
+            [&, range, outputTarget = target.get()](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+                const auto* buffer = inputs.buffer(input, range);
+                if (!buffer || !rhi->beginRendering(outputTarget->framebuffer())) return RenderGraphPassResult::Failed;
+                const StorageBufferBinding valid{drawSlot, buffer, range};
+                const bool rejected = !rhi->bindFragmentStorageBuffers({valid, valid}) &&
+                    !rhi->bindFragmentStorageBuffers({{drawSlot, buffer, {data->desc().byteSize, range.byteSize}}});
+                const bool bound = rhi->bindFragmentStorageBuffers({valid});
+                if (bound) {
+                    GraphicsPipeline pipeline;
+                    pipeline.shader = shader.get();
+                    pipeline.rasterizationState.cullMode = CullMode::None;
+                    rhi->bindPipeline(pipeline);
+                    rhi->setDepthStencilState({false, false});
+                    rhi->draw(*triangle, 0, 3);
+                }
+                rhi->endRendering();
+                return rejected && bound && rhi->checkErrors("fragment storage draw") ? RenderGraphPassResult::Success :
+                    RenderGraphPassResult::Failed;
+            });
+    }
+
+    beginFrame();
+    require(!context.bindFragmentStorageBuffers({{drawSlot, data.get(), first}}), "fragment storage was bound outside a graphics pass");
+    require(graph.executeForOutputs(&context) && !graph.stats().failedPassCount && !graph.stats().skippedPassCount,
+        "fragment storage graph did not execute");
+    submitFrame();
+
+    // 三次绘制共用程序和缓冲区，第二次读取另一段，第三次再次使用第一段。
+    const glm::vec4 colorA(.25f, .5f, .75f, 1.f), colorB(.625f, .125f, .375f, 1.f);
+    for (std::size_t draw = 0; draw < targets.size(); ++draw) {
+        const auto actual = readPixel(*targets[draw]->colorTexture(), 2, 1);
+        require(glm::length(actual - (draw == 1 ? colorB : colorA)) < .001f, "fragment storage differed from its GPU-written range");
+    }
+    std::cout << backend << " compute to fragment storage: offsets 0/" << stride << "/0, red .25/.625/.25\n";
 }
 
 template<class BeginFrame, class SubmitFrame>

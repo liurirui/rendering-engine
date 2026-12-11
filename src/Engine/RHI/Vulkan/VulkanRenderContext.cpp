@@ -298,6 +298,7 @@ BufferScope bufferScope(BufferAccess access) {
     case BufferAccess::HostRead: return {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
     case BufferAccess::IndirectRead: return {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT};
     case BufferAccess::StorageRead: return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
+    case BufferAccess::FragmentStorageRead: return {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
     case BufferAccess::StorageWrite: return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
     case BufferAccess::StorageReadWrite:
         return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
@@ -333,6 +334,28 @@ bool VulkanRenderContext::transitionBuffer(const Buffer& buffer, BufferRange ran
     dependency.bufferMemoryBarrierCount = 1;
     dependency.pBufferMemoryBarriers = &barrier;
     vkCmdPipelineBarrier2(s.frame, &dependency);
+    return true;
+}
+
+std::uint32_t VulkanRenderContext::maxFragmentStorageBuffers() const {
+    return state_->compute ? state_->compute->maxStorageBuffersPerStage : 0;
+}
+
+bool VulkanRenderContext::bindFragmentStorageBuffers(const std::vector<StorageBufferBinding>& bindings) {
+    auto& s = *state_;
+    if (!s.rendering || !s.compute || !validStorageBufferBindings(*s.compute, bindings)) return false;
+    for (const auto& binding : bindings) {
+        const auto* native = dynamic_cast<const State::BufferResource*>(binding.buffer);
+        if (!native || &native->owner != &s) return false;
+    }
+    s.fragmentStorage.reserve(s.fragmentStorage.size() + bindings.size());
+    for (const auto& binding : bindings) {
+        const auto existing = std::find_if(s.fragmentStorage.begin(), s.fragmentStorage.end(), [&](const auto& old) {
+            return old.binding == binding.binding;
+        });
+        if (existing == s.fragmentStorage.end()) s.fragmentStorage.push_back(binding);
+        else *existing = binding;
+    }
     return true;
 }
 
@@ -1051,6 +1074,7 @@ bool VulkanRenderContext::beginRendering(FrameBufferInfo& framebuffer) {
     vkCmdSetScissor(s.frame, 0, 1, &info.renderArea);
     s.active = &attachments;
     s.activeFramebuffer = &framebuffer;
+    s.fragmentStorage.clear();
     s.rendering = true;
     s.pipeline.shader = nullptr;
     return true;
@@ -1061,6 +1085,7 @@ void VulkanRenderContext::endRendering() {
     if (!s.rendering) return;
     vkCmdEndRendering(s.frame);
     s.rendering = false;
+    s.fragmentStorage.clear();
     const auto readAfterWrite = [&](const Texture2D* texture, const TextureSubresource& view) {
         if (!texture || !hasUsage(texture->desc().usage, TextureUsage::Sampled)) return;
         TextureSubresourceRange range;

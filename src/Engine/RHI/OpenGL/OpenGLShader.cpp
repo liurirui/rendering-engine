@@ -150,6 +150,29 @@ void reflectGlUniforms(GLuint program, ShaderProgramLayout& layout) {
     }
 }
 
+void reflectGlFragmentStorage(GLuint program, ShaderProgramLayout& layout, std::uint32_t maximumBlocks) {
+    GLint count = 0;
+    glGetProgramInterfaceiv(program, GL_SHADER_STORAGE_BLOCK, GL_ACTIVE_RESOURCES, &count);
+    if (count < 0 || static_cast<std::uint32_t>(count) > maximumBlocks)
+        throw std::runtime_error("OpenGL fragment storage block count exceeds the device limit.");
+    for (GLuint index = 0; index < static_cast<GLuint>(count); ++index) {
+        constexpr GLenum fields[] = {GL_BUFFER_BINDING, GL_BUFFER_DATA_SIZE, GL_NAME_LENGTH,
+            GL_REFERENCED_BY_VERTEX_SHADER, GL_REFERENCED_BY_FRAGMENT_SHADER, GL_REFERENCED_BY_GEOMETRY_SHADER};
+        GLint values[6]{};
+        glGetProgramResourceiv(program, GL_SHADER_STORAGE_BLOCK, index, 6, fields, 6, nullptr, values);
+        if (values[0] < 0 || values[1] <= 0 || values[2] <= 0 || values[3] || !values[4] || values[5])
+            throw std::runtime_error("OpenGL graphics storage supports fragment blocks only.");
+        ShaderFragmentStorageLayout block;
+        block.binding = static_cast<std::uint32_t>(values[0]);
+        block.minimumByteSize = static_cast<std::size_t>(values[1]);
+        block.name.resize(static_cast<std::size_t>(values[2]));
+        GLsizei length = 0;
+        glGetProgramResourceName(program, GL_SHADER_STORAGE_BLOCK, index, values[2], &length, block.name.data());
+        block.name.resize(static_cast<std::size_t>(length));
+        layout.fragmentStorageBuffers.push_back(std::move(block));
+    }
+}
+
 ShaderProgramLayout reflectGlProgram(GLuint program, bool geometry) {
     ShaderProgramLayout layout;
     layout.stages = shaderStageMask(GraphicsShaderStage::Vertex) | shaderStageMask(GraphicsShaderStage::Fragment);
@@ -247,7 +270,7 @@ public:
     const ShaderProgramLayout* programLayout() const override { return isValid() ? &layout_ : nullptr; }
     void use() const override {
         glUseProgram(program_);
-        owner_.activeParameterShader_ = parameters_.blocks.empty() ? nullptr : this;
+        owner_.activeParameterShader_ = hasDrawParameters() ? this : nullptr;
     }
     GLuint program() const { return program_; }
     bool bindParameters() const;
@@ -279,6 +302,8 @@ public:
     }
 
 private:
+    bool hasDrawParameters() const { return !parameters_.blocks.empty() || !layout_.fragmentStorageBuffers.empty(); }
+
     void writeParameter(const char* name, const void* value, std::size_t bytes, const glm::mat4* matrix = nullptr) const {
         const auto locations = parameters_.members.equal_range(name);
         for (auto current = locations.first; current != locations.second; ++current) {
@@ -380,6 +405,8 @@ bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, c
     OpenGLParameters parameters;
     try {
         layout = reflectGlProgram(candidate, geometry != nullptr);
+        if (owner_.computeCapabilities() && glGetProgramResourceName)
+            reflectGlFragmentStorage(candidate, layout, owner_.maxFragmentStorageBuffers());
         parameters = prepareGlParameters(candidate, layout);
         finalizeShaderProgramLayout(layout);
     } catch (const std::exception& error) {
@@ -394,12 +421,13 @@ bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, c
     program_ = candidate;
     layout_ = std::move(layout);
     parameters_ = std::move(parameters);
-    if (wasBound) owner_.activeParameterShader_ = parameters_.blocks.empty() ? nullptr : this;
+    if (wasBound) owner_.activeParameterShader_ = hasDrawParameters() ? this : nullptr;
     markProgramPublished();
     return true;
 }
 
 bool OpenGLShader::bindParameters() const {
+    if (parameters_.blocks.empty()) return true;
     if (!owner_.uniformAlignment_) {
         GLint alignment = 0;
         glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
@@ -492,6 +520,16 @@ bool OpenGLRenderContext::bindDrawParameters() {
     GLint current = 0;
     glGetIntegerv(GL_CURRENT_PROGRAM, &current);
     if (static_cast<GLuint>(current) != activeParameterShader_->program()) return true;
+    const auto& required = activeParameterShader_->programLayout()->fragmentStorageBuffers;
+    if (!required.empty() && (passStates_.empty() || std::any_of(required.begin(), required.end(), [&](const auto& slot) {
+        const auto& bindings = passStates_.back().fragmentStorage;
+        return std::none_of(bindings.begin(), bindings.end(), [&](const auto& binding) {
+            return binding.slot == slot.binding && binding.byteSize >= slot.minimumByteSize;
+        });
+    }))) {
+        Logger::Error("OpenGL draw missing a required fragment storage buffer range.");
+        return false;
+    }
     if (activeParameterShader_->bindParameters()) return true;
     uniformBindings_.clear();
     return false;
@@ -680,6 +718,64 @@ bool OpenGLRenderContext::transitionBuffer(const Buffer& buffer, BufferRange ran
     else if (next == BufferAccess::HostRead) bits = GL_BUFFER_UPDATE_BARRIER_BIT;
     glMemoryBarrier(bits);
     return checkErrors("OpenGL buffer barrier");
+}
+
+void OpenGLRenderContext::restoreFragmentStorageBindings(const std::vector<FragmentStorageBinding>& bindings) {
+    if (bindings.empty()) return;
+    GLint genericBinding = 0;
+    glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &genericBinding);
+    for (const auto& binding : bindings) {
+        if (binding.previousSize > 0) {
+            glBindBufferRange(GL_SHADER_STORAGE_BUFFER, binding.slot, binding.previousName,
+                static_cast<GLintptr>(binding.previousOffset), static_cast<GLsizeiptr>(binding.previousSize));
+        } else {
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding.slot, binding.previousName);
+        }
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, static_cast<GLuint>(genericBinding));
+}
+
+bool OpenGLRenderContext::bindFragmentStorageBuffers(const std::vector<StorageBufferBinding>& bindings) {
+    if (passStates_.empty()) return false;
+    const auto capabilities = computeCapabilities();
+    if (!capabilities || !maxFragmentStorageBuffers() || !validStorageBufferBindings(*capabilities, bindings)) return false;
+    std::vector<GLuint> names;
+    std::vector<FragmentStorageBinding> previous;
+    names.reserve(bindings.size());
+    previous.reserve(bindings.size());
+    for (const auto& binding : bindings) {
+        const auto name = bufferName(*binding.buffer);
+        if (!name) return false;
+        names.push_back(name);
+        GLint oldName = 0;
+        GLint64 oldOffset = 0, oldSize = 0;
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, binding.binding, &oldName);
+        glGetInteger64i_v(GL_SHADER_STORAGE_BUFFER_START, binding.binding, &oldOffset);
+        glGetInteger64i_v(GL_SHADER_STORAGE_BUFFER_SIZE, binding.binding, &oldSize);
+        previous.push_back({binding.binding, static_cast<GLuint>(oldName), oldOffset, oldSize, binding.range.byteSize});
+    }
+    GLint genericBinding = 0;
+    glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &genericBinding);
+    if (!checkErrors("OpenGL fragment storage snapshot")) return false;
+    auto& saved = passStates_.back().fragmentStorage;
+    saved.reserve(saved.size() + previous.size());
+    for (std::size_t index = 0; index < bindings.size(); ++index) {
+        const auto& binding = bindings[index];
+        glBindBufferRange(GL_SHADER_STORAGE_BUFFER, binding.binding, names[index],
+            static_cast<GLintptr>(binding.range.offset), static_cast<GLsizeiptr>(binding.range.byteSize));
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, static_cast<GLuint>(genericBinding));
+    if (!checkErrors("OpenGL fragment storage bindings")) {
+        restoreFragmentStorageBindings(previous);
+        return false;
+    }
+    // 同一阶段重复绑定时仍保留宿主进入该阶段前的槽内容。
+    for (const auto& binding : previous) {
+        const auto existing = std::find_if(saved.begin(), saved.end(), [&](const auto& item) { return item.slot == binding.slot; });
+        if (existing == saved.end()) saved.push_back(binding);
+        else existing->byteSize = binding.byteSize;
+    }
+    return true;
 }
 
 bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,

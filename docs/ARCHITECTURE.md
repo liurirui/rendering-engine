@@ -66,6 +66,8 @@ OpenGL 与 Vulkan Compute 支持 SSBO 和单采样二维 storage image。RHI 托
 
 `RenderContext::createFrameGpuTimer()` 在时间戳可用时返回渲染线程持有的可选计时器。每个计时器最多保留四个待取的区间，调用方在渲染阶段外标记起止，可丢弃某次区间。`poll()` 按提交顺序取出已完成的毫秒时长和调用方标签。槽位用尽时跳过一次计时，GPU 尚未完成时留待稍后取样。
 
+只读片元存储缓冲由 `maxFragmentStorageBuffers()` 报告。RenderGraph 在绘制前将声明的字节范围转为 `FragmentStorageRead`。图形阶段通过 `bindFragmentStorageBuffers()` 给 GLSL `readonly buffer` 提供原始槽位和字节区间，反射布局提供各槽最小长度。Vulkan 从 Compute 写入同步到片元读取，把缓冲、偏移和长度纳入不可变的描述符键。创建模块前校验片元存储程序的 SPIR-V 能力和各阶段描述符总量，创建管线时核计实际颜色附件。OpenGL 调用方保证 GLSL 使用只读限定，后端在图形阶段结束时恢复宿主存储槽。无片元存储能力的后端仍可使用固定图形输入。[Vulkan 设备上限](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceLimits.html)
+
 - OpenGL 在结束时间戳可用时读取这对结果。起始查询与结束查询同类型且先提交，此时已完成。支持查询缓冲区的上下文暂时解除宿主绑定，使结果写入 CPU 内存，在取样后恢复绑定。 [OpenGL 核心规范](https://registry.khronos.org/OpenGL/specs/gl/glspec46.core.pdf#page=71)
 - Vulkan 根据提交凭据、现有帧 fence 和非阻塞查询读取已完成的区间。复用查询槽时先确认该批次完成，以免读到重置命令前的旧值。池按现有 fence 退休流程回收。 [Vulkan 查询结果规范](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueryPoolResults.html)
 - `Camera` 提供姿态、投影和拾取视图。`CameraView::cameraId` 标识产生该视图的相机，在进程内有效。构造（包括复制和移动构造）生成新身份，赋值保留目标相机身份。Renderer 用它判定运动模糊历史是否属于当前相机，同一地址上重建相机会从当前帧重新累积。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。Viewer 按右键按下时的 ImGui 状态决定本次手势是否交给相机。切换到 GLFW 捕获模式后立即读取虚拟游标位置作为基准，随后每帧在事件轮询结束后更新。右键释放回调在恢复普通游标前结算末段位移，窗口失焦时取消捕获。

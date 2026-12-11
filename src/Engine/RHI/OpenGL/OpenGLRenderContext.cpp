@@ -240,6 +240,13 @@ bool OpenGLRenderContext::checkErrors(const char* operation) {
     return nativeSucceeded && !parameterUploadFailed;
 }
 
+std::uint32_t OpenGLRenderContext::maxFragmentStorageBuffers() const {
+    if (!computeCapabilities() || !glGetProgramResourceName) return 0;
+    GLint blocks = 0;
+    glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
+    return static_cast<std::uint32_t>((std::max)(blocks, 0));
+}
+
 bool OpenGLRenderContext::prepareFramebuffer(FrameBufferInfo& fbo) {
     if (fbo.resource) {
         const auto* existing = dynamic_cast<const OpenGLFramebuffer*>(fbo.resource.get());
@@ -434,6 +441,7 @@ bool OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
 void OpenGLRenderContext::endRendering() {
     if (passStates_.empty()) return;
     const auto& state = passStates_.back();
+    restoreFragmentStorageBindings(state.fragmentStorage);
     if (!state.discardAttachments.empty()) {
         glInvalidateSubFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLsizei>(state.discardAttachments.size()),
             state.discardAttachments.data(), state.area.x, state.area.y, state.area.width, state.area.height);

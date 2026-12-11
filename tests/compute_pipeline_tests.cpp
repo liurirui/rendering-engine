@@ -220,6 +220,28 @@ void verifyStorageBuffer(OpenGLRenderContext& context, const ComputeCapabilities
     glGetIntegerv(GL_CURRENT_PROGRAM, &currentProgram);
     require(currentProgram == 0, "destroyed graphics program remained bound before compute dispatch");
     compute_test::verifyComputeFilePipeline(context, "OpenGL", noop, noop);
+    if (context.maxFragmentStorageBuffers()) {
+        struct HostStorage {
+            GLuint names[2]{};
+            HostStorage() { glGenBuffers(2, names); }
+            ~HostStorage() { glDeleteBuffers(2, names); }
+        } host;
+        const auto alignment = static_cast<GLintptr>(capabilities.storageBufferOffsetAlignment);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, host.names[0]);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, alignment + 16, nullptr, GL_STATIC_DRAW);
+        glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 3, host.names[0], alignment, 16);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, host.names[1]);
+        compute_test::verifyComputeFragmentStorage(context, capabilities, "OpenGL", noop, noop,
+            [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
+        GLint indexed = 0, generic = 0;
+        GLint64 offset = 0, bytes = 0;
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, 3, &indexed);
+        glGetInteger64i_v(GL_SHADER_STORAGE_BUFFER_START, 3, &offset);
+        glGetInteger64i_v(GL_SHADER_STORAGE_BUFFER_SIZE, 3, &bytes);
+        glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &generic);
+        require(static_cast<GLuint>(indexed) == host.names[0] && offset == alignment && bytes == 16 &&
+            static_cast<GLuint>(generic) == host.names[1], "fragment storage did not restore the host bindings");
+    }
     compute_test::verifyStorageSequence(context, capabilities, "OpenGL", noop, noop,
         [&](const auto& pipeline, const auto& bindings, BufferRange range) {
             verifyHostBindings(context, pipeline, bindings, range);

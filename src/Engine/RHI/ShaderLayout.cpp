@@ -12,6 +12,20 @@ ShaderParameterScope shaderParameterScope(std::string_view blockName) {
     return ShaderParameterScope::Legacy;
 }
 
+bool validVulkanStageResources(const ShaderProgramLayout& layout, GraphicsShaderStage stage,
+    std::uint32_t limit, std::size_t colorAttachmentCount) {
+    const auto mask = shaderStageMask(stage);
+    std::uint64_t count = stage == GraphicsShaderStage::Fragment ? colorAttachmentCount : 0;
+    if (stage == GraphicsShaderStage::Fragment) count += layout.fragmentStorageBuffers.size();
+    for (const auto& block : layout.blocks) {
+        if (block.stages & mask) ++count;
+    }
+    for (const auto& sampler : layout.samplers) {
+        if (sampler.stages & mask) count += sampler.bindings.size();
+    }
+    return count <= limit;
+}
+
 namespace {
 
 class LayoutSignature {
@@ -90,6 +104,14 @@ void finalizeShaderProgramLayout(ShaderProgramLayout& layout) {
         hash.integer(input.arrayDimensions.size());
         for (auto dimension : input.arrayDimensions) hash.integer(dimension);
         hash.integer(input.locationCount);
+    }
+    std::sort(layout.fragmentStorageBuffers.begin(), layout.fragmentStorageBuffers.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.binding, a.name) < std::tie(b.binding, b.name);
+    });
+    for (const auto& buffer : layout.fragmentStorageBuffers) {
+        hash.text(buffer.name);
+        hash.integer(buffer.binding);
+        hash.integer(buffer.minimumByteSize);
     }
     layout.signature = hash.value();
 }

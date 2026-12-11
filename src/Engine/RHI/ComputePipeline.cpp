@@ -42,19 +42,15 @@ bool validComputeDispatch(const ComputeCapabilities& capabilities, const Compute
     const std::vector<ComputeBufferBinding>& buffers, const std::array<std::uint32_t, 3>& groupCount,
     const std::vector<ComputeImageBinding>& images) {
     if (buffers.size() != layout.storageBuffers.size() || images.size() != layout.storageImages.size() ||
-        capabilities.storageBufferOffsetAlignment == 0) return false;
+        !validStorageBufferBindings(capabilities, buffers)) return false;
     for (std::size_t axis = 0; axis < groupCount.size(); ++axis) {
         if (!groupCount[axis] || groupCount[axis] > capabilities.workGroups.maxGroupCount[axis]) return false;
     }
     for (auto buffer = buffers.begin(); buffer != buffers.end(); ++buffer) {
-        if (!buffer->buffer || !hasUsage(buffer->buffer->desc().usage, BufferUsage::Storage) || !buffer->buffer->contains(buffer->range) ||
-            buffer->range.byteSize > capabilities.maxStorageBufferRange ||
-            buffer->range.offset % capabilities.storageBufferOffsetAlignment != 0) return false;
         const auto layoutSlot = std::find_if(layout.storageBuffers.begin(), layout.storageBuffers.end(), [buffer](const auto& slot) {
             return buffer->binding == slot.slot.binding;
         });
         if (layoutSlot == layout.storageBuffers.end() || buffer->range.byteSize < layoutSlot->minimumByteSize) return false;
-        if (std::any_of(buffers.begin(), buffer, [buffer](const auto& other) { return buffer->binding == other.binding; })) return false;
     }
     for (auto image = images.begin(); image != images.end(); ++image) {
         if (!image->texture) return false;
@@ -67,11 +63,23 @@ bool validComputeDispatch(const ComputeCapabilities& capabilities, const Compute
     return true;
 }
 
+bool validStorageBufferBindings(const ComputeCapabilities& capabilities, const std::vector<StorageBufferBinding>& buffers) {
+    if (!capabilities.storageBufferOffsetAlignment) return false;
+    for (auto buffer = buffers.begin(); buffer != buffers.end(); ++buffer) {
+        if (!buffer->buffer || !hasUsage(buffer->buffer->desc().usage, BufferUsage::Storage) ||
+            !buffer->buffer->contains(buffer->range) || buffer->binding >= capabilities.maxStorageBufferBindings ||
+            buffer->range.byteSize > capabilities.maxStorageBufferRange ||
+            buffer->range.offset % capabilities.storageBufferOffsetAlignment != 0 ||
+            std::any_of(buffers.begin(), buffer, [buffer](const auto& other) { return buffer->binding == other.binding; })) return false;
+    }
+    return true;
+}
+
 bool validBufferTransition(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) {
     const auto& desc = buffer.desc();
     if (!buffer.contains(range) || !validBufferUsage(desc.usage)) return false;
     const auto allowed = [&desc](BufferAccess access) {
-        return (hasUsage(desc.usage, BufferUsage::Storage) && isStorageAccess(access)) ||
+        return (hasUsage(desc.usage, BufferUsage::Storage) && (isStorageAccess(access) || access == BufferAccess::FragmentStorageRead)) ||
             (hasUsage(desc.usage, BufferUsage::Indirect) && access == BufferAccess::IndirectRead) ||
             (desc.hostAccess == BufferHostAccess::Readback && access == BufferAccess::HostRead);
     };

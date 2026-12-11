@@ -56,6 +56,7 @@ struct VulkanRenderContext::State::Program final : Shader {
         std::vector<unsigned char> bytes;
         TextureKind kind = TextureKind::TwoD;
         int slot = 0;
+        std::size_t minimumByteSize = 0;
     };
 
     struct Uniform {
@@ -110,7 +111,7 @@ struct VulkanRenderContext::State::Program final : Shader {
     std::map<GraphicsPipelineKey, VkPipeline> pipelines;
     bool cacheDescriptorSets = false;
     std::weak_ptr<const FrameSubmission> descriptorFrame;
-    std::map<std::vector<std::array<std::uint64_t, 2>>, VkDescriptorSet> descriptorSets;
+    std::map<std::vector<std::array<std::uint64_t, 3>>, VkDescriptorSet> descriptorSets;
 };
 
 std::unique_ptr<Shader> VulkanRenderContext::createShader(const std::string& name) {
@@ -226,8 +227,8 @@ struct VulkanRenderContext::State::Compute final : ComputePipeline {
 };
 
 namespace {
-void validateComputeSpirvFeatures(spvc_compiler compiler) {
-    // 当前设备创建未启用额外的计算着色器特性，只接受已接入的核心能力。
+void validateStorageSpirvFeatures(spvc_compiler compiler) {
+    // 存储着色器只接受当前逻辑设备已接入的核心能力。
     const SpvCapability* capabilities = nullptr;
     std::size_t capabilityCount = 0;
     requireReflection(spvc_compiler_get_declared_capabilities(compiler, &capabilities, &capabilityCount),
@@ -235,7 +236,7 @@ void validateComputeSpirvFeatures(spvc_compiler compiler) {
     for (std::size_t i = 0; i < capabilityCount; ++i) {
         const auto capability = capabilities[i];
         if (capability != SpvCapabilityShader && capability != SpvCapabilityMatrix && capability != SpvCapabilityImageQuery) {
-            throw std::runtime_error("SPIR-V capability is unavailable for Vulkan compute. OpCapability=" + std::to_string(capability));
+            throw std::runtime_error("SPIR-V capability is unavailable for Vulkan storage shaders. OpCapability=" + std::to_string(capability));
         }
     }
 
@@ -246,7 +247,7 @@ void validateComputeSpirvFeatures(spvc_compiler compiler) {
     for (std::size_t i = 0; i < extensionCount; ++i) {
         // StorageBuffer 存储类已并入 Vulkan 1.1，可以接受带此扩展声明的模块。
         if (std::strcmp(extensions[i], "SPV_KHR_storage_buffer_storage_class") != 0) {
-            throw std::runtime_error(std::string("SPIR-V extension is unavailable for Vulkan compute. extension=") + extensions[i]);
+            throw std::runtime_error(std::string("SPIR-V extension is unavailable for Vulkan storage shaders. extension=") + extensions[i]);
         }
     }
 }
@@ -289,7 +290,7 @@ ComputePipelineLayout reflectCompute(const std::vector<std::uint32_t>& code, con
     const ComputeCapabilities& capabilities) {
     const ShaderReflection reflection(code);
     const auto compiler = reflection.compiler;
-    validateComputeSpirvFeatures(compiler);
+    validateStorageSpirvFeatures(compiler);
     ComputePipelineLayout layout;
     spvc_specialization_constant x{}, y{}, z{};
     spvc_compiler_get_work_group_size_specialization_constants(compiler, &x, &y, &z);
@@ -542,11 +543,11 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
     const auto stageMask = shaderStageMask(stage == VK_SHADER_STAGE_VERTEX_BIT ?
         GraphicsShaderStage::Vertex : GraphicsShaderStage::Fragment);
     reflectedLayout.stages |= stageMask;
-    const spvc_resource_type unsupported[] = {SPVC_RESOURCE_TYPE_STORAGE_BUFFER, SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
+    const spvc_resource_type unsupported[] = {SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
         SPVC_RESOURCE_TYPE_PUSH_CONSTANT, SPVC_RESOURCE_TYPE_SEPARATE_IMAGE, SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS};
     for (auto kind : unsupported) {
         reflection.forResources(kind, [](const spvc_reflected_resource&) {
-            throw std::runtime_error("The engine GLSL interface supports uniform blocks and combined samplers.");
+            throw std::runtime_error("Unsupported Vulkan graphics shader resource.");
         });
     }
     if (stage == VK_SHADER_STAGE_VERTEX_BIT) {
@@ -583,6 +584,36 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
         code[offset] = static_cast<std::uint32_t>(bindings.size());
         if (spvc_compiler_get_binary_offset_for_decoration(compiler, resource.id, SpvDecorationDescriptorSet, &offset)) code[offset] = 0;
     };
+    reflection.forResources(SPVC_RESOURCE_TYPE_STORAGE_BUFFER, [&](const spvc_reflected_resource& resource) {
+        if (reflectedLayout.fragmentStorageBuffers.empty()) validateStorageSpirvFeatures(compiler);
+        const auto resourceType = spvc_compiler_get_type_handle(compiler, resource.type_id);
+        if (stage != VK_SHADER_STAGE_FRAGMENT_BIT || !owner.compute ||
+            reflectedLayout.fragmentStorageBuffers.size() >= owner.compute->maxStorageBuffersPerStage ||
+            spvc_compiler_get_decoration(compiler, resource.id, SpvDecorationDescriptorSet) != 0 ||
+            spvc_type_get_num_array_dimensions(resourceType) != 0 ||
+            reflectedBufferAccess(compiler, resource.id) != BufferAccess::StorageRead)
+            throw std::runtime_error("Vulkan graphics storage requires single readonly fragment buffers in set 0.");
+        const auto slot = spvc_compiler_get_decoration(compiler, resource.id, SpvDecorationBinding);
+        if (slot >= owner.compute->maxStorageBufferBindings ||
+            std::any_of(reflectedLayout.fragmentStorageBuffers.begin(), reflectedLayout.fragmentStorageBuffers.end(),
+                [slot](const auto& existing) { return existing.binding == slot; }))
+            throw std::runtime_error("Vulkan fragment storage binding exceeds the limit or is duplicated.");
+        const auto blockType = spvc_compiler_get_type_handle(compiler, resource.base_type_id);
+        std::size_t bytes = 0;
+        requireReflection(spvc_compiler_get_declared_struct_size_runtime_array(compiler, blockType, 1, &bytes),
+            "Could not reflect the Vulkan fragment storage minimum size.");
+        if (!bytes || bytes > owner.compute->maxStorageBufferRange)
+            throw std::runtime_error("Vulkan fragment storage block exceeds the supported range.");
+        remap(resource);
+        Binding binding;
+        binding.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        binding.stage = stage;
+        binding.slot = static_cast<int>(slot);
+        binding.minimumByteSize = bytes;
+        const char* name = spvc_compiler_get_name(compiler, resource.base_type_id);
+        reflectedLayout.fragmentStorageBuffers.push_back({name && *name ? name : resource.name, slot, bytes});
+        bindings.push_back(std::move(binding));
+    });
     reflection.forResources(SPVC_RESOURCE_TYPE_UNIFORM_BUFFER, [&](const spvc_reflected_resource& resource) {
         remap(resource);
         const auto type = spvc_compiler_get_type_handle(compiler, resource.base_type_id);
@@ -649,6 +680,9 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
         Program replacement(owner, debugName);
         replacement.reflect(vert, VK_SHADER_STAGE_VERTEX_BIT);
         replacement.reflect(frag, VK_SHADER_STAGE_FRAGMENT_BIT);
+        if (!validVulkanStageResources(replacement.reflectedLayout, GraphicsShaderStage::Vertex, owner.stageResourceLimit) ||
+            !validVulkanStageResources(replacement.reflectedLayout, GraphicsShaderStage::Fragment, owner.stageResourceLimit))
+            throw std::runtime_error("Vulkan graphics shader stage exceeds the device resource limit.");
         finalizeShaderProgramLayout(replacement.reflectedLayout);
         const auto uniformBindings = std::count_if(replacement.bindings.begin(), replacement.bindings.end(),
             [](const auto& binding) { return binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; });
@@ -709,13 +743,24 @@ void VulkanRenderContext::State::Program::bindResources() {
     };
     std::vector<DescriptorBinding> resources(bindings.size());
     std::vector<std::uint32_t> uniformOffsets;
-    std::vector<std::array<std::uint64_t, 2>> sampledDescriptors;
+    std::vector<std::array<std::uint64_t, 3>> resourceDescriptors;
     static_assert(State::uniformCapacity <= (std::numeric_limits<std::uint32_t>::max)());
     // 只有所有绑定都可发布时才提交分配游标，失败的绘制可以安全重试。
     auto uniformAllocator = owner.uniformAllocator;
     for (std::uint32_t index = 0; index < bindings.size(); ++index) {
         const auto& binding = bindings[index];
-        if (binding.type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+        if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+            const auto slot = static_cast<std::uint32_t>(binding.slot);
+            const auto input = std::find_if(owner.fragmentStorage.begin(), owner.fragmentStorage.end(), [slot](const auto& item) {
+                return item.binding == slot;
+            });
+            if (input == owner.fragmentStorage.end() || input->range.byteSize < binding.minimumByteSize)
+                throw std::logic_error("Vulkan draw missing a required fragment storage buffer range. binding=" + std::to_string(slot));
+            const auto& buffer = static_cast<const BufferResource&>(*input->buffer);
+            resources[index].buffer = {buffer.native.buffer, input->range.offset, input->range.byteSize};
+            if (cacheDescriptorSets) resourceDescriptors.push_back({handleValue(buffer.native.buffer), input->range.offset, input->range.byteSize});
+        }
+        else if (binding.type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
             const auto size = binding.bytes.size();
             const auto offset = uniformAllocator.allocate(size, static_cast<std::size_t>(owner.uniformAlignment),
                 static_cast<std::size_t>(owner.uniformCapacity));
@@ -737,11 +782,11 @@ void VulkanRenderContext::State::Program::bindResources() {
                 throw std::logic_error("Missing Vulkan shader-read transition. texture=" + image->desc().debugName);
             }
             resources[index].image = {image->sampler, image->sampledView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            if (cacheDescriptorSets) sampledDescriptors.push_back({handleValue(image->sampler), handleValue(image->sampledView)});
+            if (cacheDescriptorSets) resourceDescriptors.push_back({handleValue(image->sampler), handleValue(image->sampledView), 0});
         }
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
-    const auto cached = cacheDescriptorSets ? descriptorSets.find(sampledDescriptors) : descriptorSets.end();
+    const auto cached = cacheDescriptorSets ? descriptorSets.find(resourceDescriptors) : descriptorSets.end();
     if (cached != descriptorSets.end()) {
         set = cached->second;
         ++owner.graphicsDescriptorStats.reused;
@@ -764,7 +809,7 @@ void VulkanRenderContext::State::Program::bindResources() {
         requireVulkan(vkAllocateDescriptorSets(owner.device, &allocation, &set), "Allocate Vulkan draw descriptors");
         for (auto& write : writes) write.dstSet = set;
         vkUpdateDescriptorSets(owner.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
-        if (cacheDescriptorSets) descriptorSets.emplace(std::move(sampledDescriptors), set);
+        if (cacheDescriptorSets) descriptorSets.emplace(std::move(resourceDescriptors), set);
         ++owner.graphicsDescriptorStats.created;
     }
     // 描述符公布后保持不变。逐物参数通过按绑定号排列的动态偏移选择。
@@ -805,6 +850,8 @@ std::uint32_t bits(float value) {
 
 VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, PrimitiveTopology topology) {
     const auto& extent = *owner.active;
+    if (!validVulkanStageResources(reflectedLayout, GraphicsShaderStage::Fragment, owner.stageResourceLimit, extent.colorFormats.size()))
+        throw std::runtime_error("Vulkan fragment resources and color attachments exceed the device limit.");
     const auto& layout = mesh.desc.layout;
     const auto& raster = owner.pipeline.rasterizationState;
     const auto& depth = owner.depth;

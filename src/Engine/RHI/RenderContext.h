@@ -232,6 +232,7 @@ public:
     virtual RenderBackend backend() const { return RenderBackend::Unknown; }
     virtual std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() { return {}; }
     virtual std::optional<ComputeCapabilities> computeCapabilities() const { return std::nullopt; }
+    virtual std::uint32_t maxFragmentStorageBuffers() const { return 0; }
     virtual bool supportsStorageImageFormat(TextureFormat) const { return false; }
 
     // initialData 非空时指向 byteSize 字节，函数返回后即可释放。资源生命周期不得超过当前上下文。
@@ -239,6 +240,9 @@ public:
     virtual std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDesc&) { return {}; }
     // 调用方声明同一范围的前后访问。barrier 与 dispatch 均须在图形渲染阶段之外录制。
     virtual bool transitionBuffer(const Buffer&, BufferRange, BufferAccess, BufferAccess) { return false; }
+    // 当前图形阶段中覆盖列出的只读片元存储槽。先在阶段外转换为 FragmentStorageRead。
+    // 后端在阶段结束时释放借用并恢复宿主绑定；范围和原始槽号与 GLSL layout 一致。
+    virtual bool bindFragmentStorageBuffers(const std::vector<StorageBufferBinding>&) { return false; }
     // 每次提供管线声明的所有绑定。带延迟提交的后端要求已开始命令录制。
     virtual bool dispatch(const ComputePipeline&, const std::vector<ComputeBufferBinding>&,
         const std::array<std::uint32_t, 3>&) { return false; }

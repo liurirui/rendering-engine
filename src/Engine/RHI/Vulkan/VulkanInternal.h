@@ -62,6 +62,7 @@ struct VulkanRenderContext::State {
     VkDeviceSize uniformRange = 0;
     std::uint32_t vertexLocationLimit = 0;
     std::uint32_t dynamicUniformBindingLimit = 0;
+    std::uint32_t stageResourceLimit = 0;
 
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     std::vector<std::unique_ptr<Texture>> images;
@@ -87,6 +88,7 @@ struct VulkanRenderContext::State {
     VulkanGraphicsDescriptorCacheStats graphicsDescriptorStats;
     DepthStencilState depth;
     std::array<const Texture*, 32> sampled{};
+    std::vector<StorageBufferBinding> fragmentStorage;
     std::unique_ptr<Texture2D> fallback;
     std::unique_ptr<Texture2D> cubeFallback;
 

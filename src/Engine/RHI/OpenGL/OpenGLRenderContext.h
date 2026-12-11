@@ -16,10 +16,12 @@ public:
     std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override;
     std::optional<RenderDeviceInfo> deviceInfo() const override;
     std::optional<ComputeCapabilities> computeCapabilities() const override;
+    std::uint32_t maxFragmentStorageBuffers() const override;
     bool supportsStorageImageFormat(TextureFormat format) const override;
     std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc, const void* initialData = nullptr) override;
     std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDesc& desc) override;
     bool transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) override;
+    bool bindFragmentStorageBuffers(const std::vector<StorageBufferBinding>& bindings) override;
     bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
         const std::array<std::uint32_t, 3>& groupCount) override;
     bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
@@ -81,9 +83,19 @@ private:
     std::vector<UniformBinding> uniformBindings_;
     unsigned int previousUniformBuffer_ = 0;
 
+    struct FragmentStorageBinding {
+        std::uint32_t slot = 0;
+        std::uint32_t previousName = 0;
+        std::int64_t previousOffset = 0;
+        std::int64_t previousSize = 0;
+        std::size_t byteSize = 0;
+    };
+    static void restoreFragmentStorageBindings(const std::vector<FragmentStorageBinding>& bindings);
+
     struct PassState {
         RenderArea area;
         std::vector<unsigned int> discardAttachments;
+        std::vector<FragmentStorageBinding> fragmentStorage;
         int drawFramebuffer = 0;
         int readFramebuffer = 0;
         int viewport[4]{};
