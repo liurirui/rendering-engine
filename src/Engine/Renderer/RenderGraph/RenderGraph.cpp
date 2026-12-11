@@ -113,6 +113,10 @@ bool supportsAccess(const TextureDesc& desc, const RenderGraphResourceAccess& us
         return use.access == RenderGraphAccess::Read && hasUsage(desc.usage, TextureUsage::ResolveSource);
     case TextureAccess::ResolveDestination:
         return use.access == RenderGraphAccess::Write && hasUsage(desc.usage, TextureUsage::ResolveDestination);
+    case TextureAccess::StorageRead:
+    case TextureAccess::StorageWrite:
+    case TextureAccess::StorageReadWrite:
+        return use.access == RenderGraphResourceAccess::textureAccessMode(use.textureAccess) && !use.storeAction && validStorageImageDesc(desc);
     default:
         return false;
     }
@@ -122,6 +126,15 @@ bool supportsAccess(const TextureDesc& desc, const RenderGraphResourceAccess& us
 const Texture2D* RenderGraphPassInputs::sampledTexture(RenderGraphResourceHandle handle) const {
     for (const auto& sample : samples_) {
         if (sample.handle == handle) return sample.texture;
+    }
+    return nullptr;
+}
+
+const Texture2D* RenderGraphPassInputs::storageImage(RenderGraphResourceHandle handle, TextureSubresource subresource) const {
+    for (const auto& image : images_) {
+        const auto& range = image.range;
+        if (image.handle == handle && subresource.mipLevel >= range.firstMip && subresource.mipLevel < range.firstMip + range.mipCount &&
+            subresource.layer >= range.firstLayer && subresource.layer < range.firstLayer + range.layerCount) return image.texture;
     }
     return nullptr;
 }
@@ -686,6 +699,7 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
     ready.clear();
     ready.reserve(pass->resources().size());
     inputs.samples_.clear();
+    inputs.images_.clear();
     inputs.buffers_.clear();
     bool requiredInputsReady = true;
     for (const auto& use : pass->resources()) {
@@ -750,6 +764,10 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
         }
         if (use->textureAccess == TextureAccess::ShaderSample) {
             inputs.samples_.push_back({use->handle, resource.texture});
+        } else if (isStorageAccess(use->textureAccess)) {
+            auto range = use->range;
+            resolveRange(resource.textureDesc, range);
+            inputs.images_.push_back({use->handle, resource.texture, range});
         }
     }
     if (!transitionsSucceeded) {

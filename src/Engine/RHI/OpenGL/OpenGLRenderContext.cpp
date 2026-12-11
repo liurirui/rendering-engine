@@ -219,8 +219,18 @@ std::optional<ComputeCapabilities> OpenGLRenderContext::computeCapabilities() co
     glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &alignment);
     glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &bufferRange);
     if (bindings <= 0 || blocks <= 0 || alignment <= 0 || bufferRange <= 0) return std::nullopt;
+    GLint imageBindings = 0, imageSlots = 0, resources = blocks;
+    if (core) {
+        glGetIntegerv(GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, &resources);
+        if (glBindImageTexture && glGetUniformiv && glGetInternalformativ) {
+            glGetIntegerv(GL_MAX_IMAGE_UNITS, &imageBindings);
+            glGetIntegerv(GL_MAX_COMPUTE_IMAGE_UNIFORMS, &imageSlots);
+        }
+    }
+    if (resources <= 0 || imageBindings < 0 || imageSlots < 0) return std::nullopt;
     return ComputeCapabilities{*limits, static_cast<std::uint32_t>(bindings), static_cast<std::uint32_t>(blocks),
-        static_cast<std::uint64_t>(bufferRange), static_cast<std::uint64_t>(alignment)};
+        static_cast<std::uint64_t>(bufferRange), static_cast<std::uint64_t>(alignment),
+        static_cast<std::uint32_t>(imageBindings), static_cast<std::uint32_t>(imageSlots), static_cast<std::uint32_t>(resources)};
 }
 
 bool OpenGLRenderContext::checkErrors(const char* operation) {

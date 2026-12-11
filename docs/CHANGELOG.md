@@ -2,6 +2,11 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 接通可写图像到全屏采样
+
+- RHI 支持单采样二维可写图像与单 mip 绑定，按后端探测格式、反射资源类型并校验访问。OpenGL 按消费者发出 image access 或 texture fetch 屏障并恢复宿主图像单元。Vulkan 按 mip 记录 GENERAL 中的读写访问，即使布局不变也同步，片元采样前切换可采样布局。
+- 双端帧图在 17×13 视图写入、原地改写后全屏采样并读回边缘像素。调整为 11×7 后验证非零 mip、销毁重建，以及格式、范围与绑定拒绝分支。纯 Storage 图像在初始上传并生成 mip 后可直接进入计算读取。
+
 ## 用 Compute 生成非索引间接绘制命令
 
 - RHI 缓冲区可同时声明 Storage 和 Indirect。帧图在计算写入之后按字节范围准备间接读取，Vulkan 使用 DRAW_INDIRECT 与 INDIRECT_COMMAND_READ，OpenGL 使用 command 屏障。

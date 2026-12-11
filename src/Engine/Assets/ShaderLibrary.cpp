@@ -361,7 +361,7 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
         Logger::Error("Compute shader source load failed. name=" + name + ", path=" + path);
         return;
     }
-    auto candidate = renderContext_.createComputePipeline({name, injectDefines(source, defines), desc.storageBuffers});
+    auto candidate = renderContext_.createComputePipeline({name, injectDefines(source, defines), desc.storageBuffers, desc.storageImages});
     if (!candidate) {
         Logger::Error(std::string(record.pipeline ? "Compute shader reload rejected; previous pipeline remains active. name=" :
             "Compute shader pipeline unavailable. name=") + name + ", path=" + path);

@@ -166,9 +166,10 @@ GLint activeResources(GLuint program, GLenum interfaceType) {
 std::optional<ComputePipelineLayout> reflectComputeLayout(GLuint program, const ComputePipelineDesc& desc,
     const ComputeCapabilities& capabilities) {
     const GLint blockCount = activeResources(program, GL_SHADER_STORAGE_BLOCK);
+    const GLint imageCount = activeResources(program, GL_UNIFORM);
     if (blockCount < 0 || static_cast<std::size_t>(blockCount) != desc.storageBuffers.size() ||
-        activeResources(program, GL_UNIFORM_BLOCK) || activeResources(program, GL_ATOMIC_COUNTER_BUFFER) ||
-        activeResources(program, GL_UNIFORM)) return std::nullopt;
+        imageCount < 0 || static_cast<std::size_t>(imageCount) != desc.storageImages.size() ||
+        activeResources(program, GL_UNIFORM_BLOCK) || activeResources(program, GL_ATOMIC_COUNTER_BUFFER)) return std::nullopt;
 
     GLint size[3]{};
     glGetProgramiv(program, GL_COMPUTE_WORK_GROUP_SIZE, size);
@@ -193,8 +194,51 @@ std::optional<ComputePipelineLayout> reflectComputeLayout(GLuint program, const 
         })) return std::nullopt;
         layout.storageBuffers.push_back({*slot, static_cast<std::size_t>(values[1])});
     }
+    for (GLint index = 0; index < imageCount; ++index) {
+        constexpr GLenum properties[] = {GL_TYPE, GL_LOCATION, GL_ARRAY_SIZE};
+        GLint values[3]{};
+        glGetProgramResourceiv(program, GL_UNIFORM, index, 3, properties, 3, nullptr, values);
+        if (values[0] != GL_IMAGE_2D || values[1] < 0 || values[2] != 1) return std::nullopt;
+        GLint binding = -1;
+        glGetUniformiv(program, values[1], &binding);
+        const auto matches = [binding](const auto& item) {
+            return binding >= 0 && item.binding == static_cast<std::uint32_t>(binding);
+        };
+        const auto slot = std::find_if(desc.storageImages.begin(), desc.storageImages.end(), matches);
+        if (slot == desc.storageImages.end() || std::any_of(layout.storageImages.begin(), layout.storageImages.end(), matches)) return std::nullopt;
+        layout.storageImages.push_back(*slot);
+    }
     return layout;
 }
+
+GLenum imageAccess(TextureAccess access) {
+    if (access == TextureAccess::StorageRead) return GL_READ_ONLY;
+    if (access == TextureAccess::StorageWrite) return GL_WRITE_ONLY;
+    return GL_READ_WRITE;
+}
+
+struct OpenGLImageUnit {
+    GLint name = 0;
+    GLint level = 0;
+    GLint layered = 0;
+    GLint layer = 0;
+    GLint access = GL_READ_ONLY;
+    GLint format = GL_R8;
+
+    void capture(GLuint unit) {
+        glGetIntegeri_v(GL_IMAGE_BINDING_NAME, unit, &name);
+        glGetIntegeri_v(GL_IMAGE_BINDING_LEVEL, unit, &level);
+        glGetIntegeri_v(GL_IMAGE_BINDING_LAYERED, unit, &layered);
+        glGetIntegeri_v(GL_IMAGE_BINDING_LAYER, unit, &layer);
+        glGetIntegeri_v(GL_IMAGE_BINDING_ACCESS, unit, &access);
+        glGetIntegeri_v(GL_IMAGE_BINDING_FORMAT, unit, &format);
+    }
+
+    void restore(GLuint unit) const {
+        glBindImageTexture(unit, static_cast<GLuint>(name), level, layered == GL_TRUE, layer,
+            static_cast<GLenum>(access), static_cast<GLenum>(format));
+    }
+};
 }
 
 std::unique_ptr<Shader> OpenGLRenderContext::createShader(const std::string& debugName) {
@@ -227,7 +271,10 @@ unsigned int OpenGLRenderContext::bufferName(const Buffer& buffer) const {
 
 std::unique_ptr<ComputePipeline> OpenGLRenderContext::createComputePipeline(const ComputePipelineDesc& desc) {
     const auto capabilities = computeCapabilities();
-    if (!capabilities || desc.source.empty() || !validComputeBufferSlots(*capabilities, desc.storageBuffers)) return {};
+    if (!capabilities || desc.source.empty() || !validComputeSlots(*capabilities, desc) ||
+        std::any_of(desc.storageImages.begin(), desc.storageImages.end(), [&](const auto& image) {
+            return !supportsStorageImageFormat(image.format);
+        })) return {};
     const ShaderStageSource stages[] = {{GL_COMPUTE_SHADER, "COMPUTE", desc.source.c_str()}};
     const auto program = compileProgram(desc.debugName, stages);
     if (!program) return {};
@@ -260,9 +307,15 @@ bool OpenGLRenderContext::transitionBuffer(const Buffer& buffer, BufferRange ran
 
 bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
     const std::array<std::uint32_t, 3>& groupCount) {
+    return dispatch(pipeline, buffers, groupCount, {});
+}
+
+bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+    const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images) {
     const auto* compute = dynamic_cast<const OpenGLComputePipeline*>(&pipeline);
-    if (!compute || &compute->owner != this || !passStates_.empty() ||
-        !validComputeDispatch(compute->capabilities, pipeline.layout(), buffers, groupCount)) return false;
+    if (!compute || &compute->owner != this || !glDispatchCompute || !passStates_.empty() ||
+        (!images.empty() && !glBindImageTexture) ||
+        !validComputeDispatch(compute->capabilities, pipeline.layout(), buffers, groupCount, images)) return false;
     struct StorageBindingState {
         GLuint name;
         GLint previousName = 0;
@@ -275,6 +328,21 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
         const auto name = bufferName(*binding.buffer);
         if (!name) return false;
         states.push_back({name});
+    }
+    struct StorageImageState {
+        GLuint name;
+        GLenum format;
+        GLenum access;
+        OpenGLImageUnit previous;
+    };
+    std::vector<StorageImageState> imageStates;
+    imageStates.reserve(images.size());
+    for (const auto& image : images) {
+        const auto name = textureName(image.texture, TextureUsage::Storage);
+        if (!name) return false;
+        const auto& slots = pipeline.layout().storageImages;
+        const auto slot = std::find_if(slots.begin(), slots.end(), [&](const auto& candidate) { return candidate.binding == image.binding; });
+        imageStates.push_back({name, imageNativeFormat(slot->format), imageAccess(slot->access), {}});
     }
 
     GLint previousProgram = 0, previousBuffer = 0;
@@ -293,6 +361,7 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
         glGetInteger64i_v(GL_SHADER_STORAGE_BUFFER_START, slot, &state.previousOffset);
         glGetInteger64i_v(GL_SHADER_STORAGE_BUFFER_SIZE, slot, &state.previousSize);
     }
+    for (std::size_t i = 0; i < images.size(); ++i) imageStates[i].previous.capture(images[i].binding);
     if (!checkErrors("OpenGL compute binding snapshot")) return false;
 
     glUseProgram(compute->name);
@@ -301,9 +370,15 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
         glBindBufferRange(GL_SHADER_STORAGE_BUFFER, binding.binding, states[i].name,
             static_cast<GLintptr>(binding.range.offset), static_cast<GLsizeiptr>(binding.range.byteSize));
     }
+    for (std::size_t i = 0; i < images.size(); ++i) {
+        const auto& state = imageStates[i];
+        glBindImageTexture(images[i].binding, state.name, static_cast<GLint>(images[i].subresource.mipLevel), GL_FALSE, 0,
+            state.access, state.format);
+    }
     const bool bound = checkErrors("OpenGL compute bindings");
     if (bound) glDispatchCompute(groupCount[0], groupCount[1], groupCount[2]);
 
+    for (std::size_t i = 0; i < images.size(); ++i) imageStates[i].previous.restore(images[i].binding);
     for (std::size_t i = 0; i < buffers.size(); ++i) {
         const auto slot = buffers[i].binding;
         const auto& state = states[i];

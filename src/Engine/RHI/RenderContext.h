@@ -231,6 +231,7 @@ public:
     virtual RenderBackend backend() const { return RenderBackend::Unknown; }
     virtual std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() { return {}; }
     virtual std::optional<ComputeCapabilities> computeCapabilities() const { return std::nullopt; }
+    virtual bool supportsStorageImageFormat(TextureFormat) const { return false; }
 
     // initialData 非空时指向 byteSize 字节，函数返回后即可释放。资源生命周期不得超过当前上下文。
     virtual std::unique_ptr<Buffer> createBuffer(const BufferDesc&, const void* = nullptr) { return {}; }
@@ -240,6 +241,11 @@ public:
     // 每次提供管线声明的所有绑定。带延迟提交的后端要求已开始命令录制。
     virtual bool dispatch(const ComputePipeline&, const std::vector<ComputeBufferBinding>&,
         const std::array<std::uint32_t, 3>&) { return false; }
+    // 每项图像绑定选择一个 2D mip 视图。调用方在派发前声明相应的存储访问。
+    virtual bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+        const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images) {
+        return images.empty() && dispatch(pipeline, buffers, groupCount);
+    }
     // 先录制 HostRead 转换并提交，再同步读回；destination 容量至少为 range.byteSize。
     virtual bool readBuffer(const Buffer&, BufferRange, void*) { return false; }
 

@@ -1,16 +1,56 @@
 #include <Engine/Base/Logger.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include "compute_buffer_fixture.h"
+#include "compute_image_fixture.h"
 #include <glad.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <iostream>
 #include <memory>
+#include <string_view>
 
 namespace {
 using namespace realtimerenderingengine;
 
 using compute_test::require;
+
+glm::vec4 readTexturePixel(OpenGLRenderContext& context, const Texture2D& texture, int x, int y) {
+    std::vector<glm::vec4> pixels(texture.width() * texture.height());
+    context.bindTexture2D(0, &texture);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
+    require(context.checkErrors("OpenGL compute fixture readback"), "compute fixture color output could not be read");
+    return pixels[y * texture.width() + x];
+}
+
+void verifyImageUnits(OpenGLRenderContext& context) {
+    TextureDesc desc;
+    desc.width = desc.height = 4;
+    desc.mipLevels = 2;
+    desc.format = TextureFormat::RGBA32_Float;
+    desc.usage = TextureUsage::Storage | TextureUsage::Sampled;
+    const auto host = context.createTexture(desc);
+    require(host != nullptr, "host image binding fixture is unavailable");
+    context.bindTexture2D(0, host.get());
+    GLint name = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &name);
+    require(name != 0, "host image binding name is invalid");
+    compute_test::verifyStorageImageGraph(context, "OpenGL", [&] {
+        glBindImageTexture(2, static_cast<GLuint>(name), 1, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32F);
+    }, [&] {
+        GLint texture = 0, level = 0, layered = 0, layer = 0, access = 0, format = 0;
+        glGetIntegeri_v(GL_IMAGE_BINDING_NAME, 2, &texture);
+        glGetIntegeri_v(GL_IMAGE_BINDING_LEVEL, 2, &level);
+        glGetIntegeri_v(GL_IMAGE_BINDING_LAYERED, 2, &layered);
+        glGetIntegeri_v(GL_IMAGE_BINDING_LAYER, 2, &layer);
+        glGetIntegeri_v(GL_IMAGE_BINDING_ACCESS, 2, &access);
+        glGetIntegeri_v(GL_IMAGE_BINDING_FORMAT, 2, &format);
+        require(texture == name && level == 1 && layered == GL_FALSE && layer == 0 && access == GL_READ_ONLY && format == GL_RGBA32F,
+            "compute dispatch did not preserve the host image unit");
+        glBindImageTexture(2, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R8);
+    }, [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
+    const auto noop = [] {};
+    compute_test::verifyUploadedStorageMips(context, "OpenGL", noop, noop);
+}
 
 void verifyHostBindings(OpenGLRenderContext& context, const ComputePipeline& pipeline,
     const std::vector<ComputeBufferBinding>& bindings, BufferRange range) {
@@ -102,13 +142,7 @@ void verifyStorageBuffer(OpenGLRenderContext& context, const ComputeCapabilities
             glBindVertexArray(0);
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         },
-        [&](const Texture2D& texture, int x, int y) {
-            std::vector<glm::vec4> pixels(texture.width() * texture.height());
-            context.bindTexture2D(0, &texture);
-            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
-            require(context.checkErrors("OpenGL indirect draw readback"), "indirect draw output could not be read");
-            return pixels[y * texture.width() + x];
-        });
+        [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
     GLint currentProgram = -1;
     glGetIntegerv(GL_CURRENT_PROGRAM, &currentProgram);
     require(currentProgram == 0, "destroyed graphics program remained bound before compute dispatch");
@@ -120,7 +154,7 @@ void verifyStorageBuffer(OpenGLRenderContext& context, const ComputeCapabilities
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     if (!glfwInit()) return 1;
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -151,12 +185,19 @@ int main() {
             debugCallbackInstalled = true;
         }
         OpenGLRenderContext context;
-        if (const auto capabilities = context.computeCapabilities()) verifyStorageBuffer(context, *capabilities);
-        else {
+        if (argc == 2 && std::string_view(argv[1]) == "--verify-storage-image") {
+            if (context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) verifyImageUnits(context);
+            else {
+                std::cout << "OpenGL RGBA32F storage images are unavailable\n";
+                result = 77;
+            }
+        } else if (const auto capabilities = context.computeCapabilities()) {
+            verifyStorageBuffer(context, *capabilities);
+        } else {
             std::cout << "OpenGL compute pipeline capability unavailable\n";
             result = 77;
         }
-        require(debugErrors == 0, "unexpected OpenGL debug errors in SSBO regression");
+        require(debugErrors == 0, "unexpected OpenGL debug errors in compute regression");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

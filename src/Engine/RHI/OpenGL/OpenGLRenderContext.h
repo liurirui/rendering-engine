@@ -11,11 +11,14 @@ public:
     std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override;
     std::optional<RenderDeviceInfo> deviceInfo() const override;
     std::optional<ComputeCapabilities> computeCapabilities() const override;
+    bool supportsStorageImageFormat(TextureFormat format) const override;
     std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc, const void* initialData = nullptr) override;
     std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDesc& desc) override;
     bool transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) override;
     bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
         const std::array<std::uint32_t, 3>& groupCount) override;
+    bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+        const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images) override;
     bool readBuffer(const Buffer& buffer, BufferRange range, void* destination) override;
 
     std::unique_ptr<Shader> createShader(const std::string& debugName) override;
@@ -25,6 +28,7 @@ public:
     void bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) override;
     bool generateMipmaps(const Texture2D& texture) override;
     bool checkErrors(const char* operation) override;
+    bool transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange& range) override;
     bool supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const override;
     bool resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) override;
 
@@ -49,6 +53,7 @@ public:
 private:
     class Texture;
     unsigned int textureName(const Texture2D* texture, TextureUsage requiredUsage) const;
+    static unsigned int imageNativeFormat(TextureFormat format);
     unsigned int bufferName(const Buffer& buffer) const;
 
     struct PassState {

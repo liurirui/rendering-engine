@@ -13,6 +13,7 @@
 #include <RHI/Shader.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
 #include "compute_buffer_fixture.h"
+#include "compute_image_fixture.h"
 #include "display_test_scene.h"
 #include "../src/Example/ViewerScene.h"
 #define GLFW_INCLUDE_NONE
@@ -4121,6 +4122,18 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-storage-image") {
+            if (!vulkan.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
+                std::cout << "Vulkan RGBA32F storage images are unavailable\n";
+                result = 77;
+                return;
+            }
+            compute_test::verifyStorageImageGraph(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
+            compute_test::verifyUploadedStorageMips(vulkan, "Vulkan", beginVulkan, endVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan storage image validation reported errors");
+            return;
+        }
         if (testMode == "--verify-compute-ssbo") {
             const auto capabilities = vulkan.computeCapabilities();
             if (!capabilities) {

@@ -25,7 +25,8 @@ enum class TextureUsage : std::uint32_t {
     ColorAttachment = 1u << 1,
     DepthStencilAttachment = 1u << 2,
     ResolveSource = 1u << 3,
-    ResolveDestination = 1u << 4
+    ResolveDestination = 1u << 4,
+    Storage = 1u << 5
 };
 
 inline TextureUsage operator|(TextureUsage lhs, TextureUsage rhs) {
@@ -95,8 +96,28 @@ enum class TextureAccess {
     ShaderSample,
     Present,
     ResolveSource,
-    ResolveDestination
+    ResolveDestination,
+    StorageRead,
+    StorageWrite,
+    StorageReadWrite
 };
+
+inline bool isStorageAccess(TextureAccess access) {
+    return access == TextureAccess::StorageRead || access == TextureAccess::StorageWrite || access == TextureAccess::StorageReadWrite;
+}
+
+inline bool writesStorage(TextureAccess access) {
+    return access == TextureAccess::StorageWrite || access == TextureAccess::StorageReadWrite;
+}
+
+inline bool storageImageFormat(TextureFormat format) {
+    return format == TextureFormat::RGBA8_UNorm || format == TextureFormat::RGBA16_Float || format == TextureFormat::RGBA32_Float;
+}
+
+inline bool validStorageImageDesc(const TextureDesc& desc) {
+    return hasUsage(desc.usage, TextureUsage::Storage) && desc.kind == TextureKind::TwoD && desc.samples == 1 &&
+        storageImageFormat(desc.format);
+}
 
 inline std::uint32_t mipExtent(std::uint32_t extent, std::uint32_t level) {
     return level >= 32 || (extent >> level) == 0 ? 1u : extent >> level;

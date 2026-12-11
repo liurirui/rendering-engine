@@ -105,6 +105,7 @@ struct VulkanRenderContext::State::Texture final : Texture2D {
     VkFormat format = VK_FORMAT_UNDEFINED;
     std::map<std::size_t, VkImageView> views;
     std::vector<VkImageLayout> layouts;
+    std::vector<TextureAccess> storageAccesses;
 };
 
 struct VulkanRenderContext::State::Attachments final : FramebufferResource {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Base/Constants.h>
+#include "Texture2D.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -69,6 +70,9 @@ struct ComputeCapabilities {
     std::uint32_t maxStorageBuffersPerStage = 0;
     std::uint64_t maxStorageBufferRange = 0;
     std::uint64_t storageBufferOffsetAlignment = 1;
+    std::uint32_t maxStorageImageBindings = 0;
+    std::uint32_t maxStorageImagesPerStage = 0;
+    std::uint32_t maxResourcesPerStage = 0;
 };
 
 struct ComputeBufferSlot {
@@ -77,10 +81,18 @@ struct ComputeBufferSlot {
     BufferAccess access = BufferAccess::StorageReadWrite;
 };
 
+struct ComputeStorageImageSlot {
+    std::uint32_t binding = 0;
+    // 与 GLSL 的格式及读写限定保持一致。OpenGL 链接反射只核对图像类型和绑定。
+    TextureFormat format = TextureFormat::RGBA32_Float;
+    TextureAccess access = TextureAccess::StorageReadWrite;
+};
+
 struct ComputePipelineDesc {
     std::string debugName;
     std::string source;
     std::vector<ComputeBufferSlot> storageBuffers;
+    std::vector<ComputeStorageImageSlot> storageImages;
 };
 
 struct ComputePipelineLayout {
@@ -90,6 +102,7 @@ struct ComputePipelineLayout {
     };
     std::array<std::uint32_t, 3> localSize{};
     std::vector<StorageBuffer> storageBuffers;
+    std::vector<ComputeStorageImageSlot> storageImages;
 };
 
 class ComputePipeline {
@@ -112,6 +125,12 @@ struct ComputeBufferBinding {
     BufferRange range;
 };
 
+struct ComputeImageBinding {
+    std::uint32_t binding = 0;
+    const Texture2D* texture = nullptr;
+    TextureSubresource subresource;
+};
+
 inline bool isStorageAccess(BufferAccess access) {
     return access == BufferAccess::StorageRead || access == BufferAccess::StorageWrite ||
         access == BufferAccess::StorageReadWrite;
@@ -121,10 +140,11 @@ inline bool writesStorage(BufferAccess access) {
     return access == BufferAccess::StorageWrite || access == BufferAccess::StorageReadWrite;
 }
 
-bool validComputeBufferSlots(const ComputeCapabilities& capabilities, const std::vector<ComputeBufferSlot>& slots);
+bool validComputeSlots(const ComputeCapabilities& capabilities, const ComputePipelineDesc& desc);
 bool validComputeLocalSize(const ComputeWorkGroupLimits& limits, const std::array<std::uint32_t, 3>& localSize);
 bool validComputeDispatch(const ComputeCapabilities& capabilities, const ComputePipelineLayout& layout,
-    const std::vector<ComputeBufferBinding>& buffers, const std::array<std::uint32_t, 3>& groupCount);
+    const std::vector<ComputeBufferBinding>& buffers, const std::array<std::uint32_t, 3>& groupCount,
+    const std::vector<ComputeImageBinding>& images);
 bool validBufferTransition(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next);
 bool validIndirectDrawBuffer(const Buffer& buffer, std::size_t offset);
 

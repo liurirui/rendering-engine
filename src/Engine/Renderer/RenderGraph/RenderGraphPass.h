@@ -70,15 +70,20 @@ struct RenderGraphResourceAccess {
     RenderGraphResourceAccess(RenderGraphResourceHandle handle, realtimerenderingengine::TextureAccess usage,
         const realtimerenderingengine::TextureSubresourceRange& range = {})
         : RenderGraphResourceAccess(handle,
-            usage == realtimerenderingengine::TextureAccess::ColorAttachment ||
-            usage == realtimerenderingengine::TextureAccess::DepthAttachment ||
-            usage == realtimerenderingengine::TextureAccess::ResolveDestination
-                ? RenderGraphAccess::Write : RenderGraphAccess::Read, usage, range) {}
+            textureAccessMode(usage), usage, range) {}
 
     RenderGraphResourceAccess(RenderGraphResourceHandle handle, RenderGraphAccess access,
         realtimerenderingengine::TextureAccess usage, const realtimerenderingengine::TextureSubresourceRange& range = {},
         std::optional<realtimerenderingengine::AttachmentStoreAction> store = std::nullopt)
         : handle(handle), access(access), textureAccess(usage), range(range), storeAction(store) {}
+
+    static RenderGraphAccess textureAccessMode(realtimerenderingengine::TextureAccess usage) {
+        using Access = realtimerenderingengine::TextureAccess;
+        if (usage == Access::StorageReadWrite) return RenderGraphAccess::ReadWrite;
+        if (usage == Access::ColorAttachment || usage == Access::DepthAttachment || usage == Access::ResolveDestination ||
+            usage == Access::StorageWrite) return RenderGraphAccess::Write;
+        return RenderGraphAccess::Read;
+    }
 };
 
 enum class RenderGraphPassResult {
@@ -91,6 +96,9 @@ class RenderGraphPassInputs {
 public:
     // 准备好整个采样视图后，仅在本次回调期间借用。
     const realtimerenderingengine::Texture2D* sampledTexture(RenderGraphResourceHandle handle) const;
+    // 仅借用本阶段已按存储访问准备好的单个 mip/层视图。
+    const realtimerenderingengine::Texture2D* storageImage(RenderGraphResourceHandle handle,
+        realtimerenderingengine::TextureSubresource subresource = {}) const;
     // 仅在本次回调借用，且请求的字节范围必须包含于本阶段的一项声明。
     const realtimerenderingengine::Buffer* buffer(RenderGraphResourceHandle handle,
         realtimerenderingengine::BufferRange range) const;
@@ -102,6 +110,12 @@ private:
         const realtimerenderingengine::Texture2D* texture;
     };
     std::vector<Sample> samples_;
+    struct ImageRange {
+        RenderGraphResourceHandle handle;
+        const realtimerenderingengine::Texture2D* texture;
+        realtimerenderingengine::TextureSubresourceRange range;
+    };
+    std::vector<ImageRange> images_;
     struct BufferedRange {
         RenderGraphResourceHandle handle;
         const realtimerenderingengine::Buffer* buffer;

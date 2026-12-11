@@ -176,8 +176,10 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
         // 绑定编号按单集合预算设定上限，元素数量还受单阶段预算限制。
         s.compute = ComputeCapabilities{groups, limits.maxDescriptorSetStorageBuffers,
             (std::min)({limits.maxDescriptorSetStorageBuffers, limits.maxPerStageDescriptorStorageBuffers, limits.maxPerStageResources}),
-            limits.maxStorageBufferRange, limits.minStorageBufferOffsetAlignment};
+            limits.maxStorageBufferRange, limits.minStorageBufferOffsetAlignment, limits.maxDescriptorSetStorageImages,
+            (std::min)(limits.maxDescriptorSetStorageImages, limits.maxPerStageDescriptorStorageImages), limits.maxPerStageResources};
         descriptors.push_back({VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8192});
+        descriptors.push_back({VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8192});
     }
     VkDescriptorPoolCreateInfo descriptorPool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     descriptorPool.maxSets = 4096;

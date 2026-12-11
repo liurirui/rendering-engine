@@ -173,14 +173,14 @@ struct VulkanRenderContext::State::Compute final : ComputePipeline {
 
 namespace {
 void validateComputeSpirvFeatures(spvc_compiler compiler) {
-    // 当前设备创建未启用额外的计算着色器特性。SSBO 路径只接收核心计算、矩阵及存储块声明。
+    // 当前设备创建未启用额外的计算着色器特性，只接受已接入的核心能力。
     const SpvCapability* capabilities = nullptr;
     std::size_t capabilityCount = 0;
     requireReflection(spvc_compiler_get_declared_capabilities(compiler, &capabilities, &capabilityCount),
         "Could not read SPIR-V capabilities.");
     for (std::size_t i = 0; i < capabilityCount; ++i) {
         const auto capability = capabilities[i];
-        if (capability != SpvCapabilityShader && capability != SpvCapabilityMatrix) {
+        if (capability != SpvCapabilityShader && capability != SpvCapabilityMatrix && capability != SpvCapabilityImageQuery) {
             throw std::runtime_error("SPIR-V capability is unavailable for Vulkan compute. OpCapability=" + std::to_string(capability));
         }
     }
@@ -213,6 +213,24 @@ BufferAccess reflectedBufferAccess(spvc_compiler compiler, spvc_variable_id id) 
     throw std::runtime_error("Vulkan storage buffer is neither readable nor writable.");
 }
 
+std::optional<TextureFormat> reflectedImageFormat(SpvImageFormat format) {
+    switch (format) {
+    case SpvImageFormatRgba8: return TextureFormat::RGBA8_UNorm;
+    case SpvImageFormatRgba16f: return TextureFormat::RGBA16_Float;
+    case SpvImageFormatRgba32f: return TextureFormat::RGBA32_Float;
+    default: return std::nullopt;
+    }
+}
+
+TextureAccess reflectedImageAccess(spvc_compiler compiler, spvc_variable_id id) {
+    const bool readable = !spvc_compiler_has_decoration(compiler, id, SpvDecorationNonReadable);
+    const bool writable = !spvc_compiler_has_decoration(compiler, id, SpvDecorationNonWritable);
+    if (readable && writable) return TextureAccess::StorageReadWrite;
+    if (readable) return TextureAccess::StorageRead;
+    if (writable) return TextureAccess::StorageWrite;
+    throw std::runtime_error("Vulkan storage image is neither readable nor writable.");
+}
+
 ComputePipelineLayout reflectCompute(const std::vector<std::uint32_t>& code, const ComputePipelineDesc& desc,
     const ComputeCapabilities& capabilities) {
     const ShaderReflection reflection(code);
@@ -229,13 +247,13 @@ ComputePipelineLayout reflectCompute(const std::vector<std::uint32_t>& code, con
         throw std::runtime_error("Vulkan compute workgroup size exceeds the device limit.");
     }
 
-    constexpr spvc_resource_type unsupported[] = {SPVC_RESOURCE_TYPE_UNIFORM_BUFFER, SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
+    constexpr spvc_resource_type unsupported[] = {SPVC_RESOURCE_TYPE_UNIFORM_BUFFER,
         SPVC_RESOURCE_TYPE_SAMPLED_IMAGE, SPVC_RESOURCE_TYPE_ATOMIC_COUNTER, SPVC_RESOURCE_TYPE_SUBPASS_INPUT,
         SPVC_RESOURCE_TYPE_PUSH_CONSTANT, SPVC_RESOURCE_TYPE_SEPARATE_IMAGE, SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS,
         SPVC_RESOURCE_TYPE_ACCELERATION_STRUCTURE, SPVC_RESOURCE_TYPE_SHADER_RECORD_BUFFER};
     for (const auto kind : unsupported) {
         reflection.forResources(kind, [](const auto&) {
-            throw std::runtime_error("Vulkan compute currently accepts only storage buffers.");
+            throw std::runtime_error("Vulkan compute currently accepts storage buffers and storage images.");
         });
     }
     reflection.forResources(SPVC_RESOURCE_TYPE_STORAGE_BUFFER, [&](const auto& resource) {
@@ -265,8 +283,27 @@ ComputePipelineLayout reflectCompute(const std::vector<std::uint32_t>& code, con
         }
         layout.storageBuffers.push_back({*slot, bytes});
     });
-    if (layout.storageBuffers.size() != desc.storageBuffers.size()) {
-        throw std::runtime_error("Vulkan compute storage buffer count does not match the program.");
+    reflection.forResources(SPVC_RESOURCE_TYPE_STORAGE_IMAGE, [&](const auto& resource) {
+        const auto resourceType = spvc_compiler_get_type_handle(compiler, resource.type_id);
+        if (spvc_compiler_get_decoration(compiler, resource.id, SpvDecorationDescriptorSet) != 0 ||
+            !spvc_compiler_has_decoration(compiler, resource.id, SpvDecorationBinding) ||
+            spvc_type_get_num_array_dimensions(resourceType) || spvc_type_get_image_dimension(resourceType) != SpvDim2D ||
+            spvc_type_get_image_arrayed(resourceType) || spvc_type_get_image_multisampled(resourceType)) {
+            throw std::runtime_error("Vulkan compute requires a single 2D storage image in descriptor set 0.");
+        }
+        const auto binding = spvc_compiler_get_decoration(compiler, resource.id, SpvDecorationBinding);
+        const auto matches = [binding](const auto& item) { return item.binding == binding; };
+        const auto slot = std::find_if(desc.storageImages.begin(), desc.storageImages.end(), matches);
+        const auto format = reflectedImageFormat(spvc_type_get_image_storage_format(resourceType));
+        if (slot == desc.storageImages.end() || !format || slot->format != *format ||
+            slot->access != reflectedImageAccess(compiler, resource.id) ||
+            std::any_of(layout.storageImages.begin(), layout.storageImages.end(), matches)) {
+            throw std::runtime_error("Vulkan compute storage image binding, format or access does not match the program.");
+        }
+        layout.storageImages.push_back(*slot);
+    });
+    if (layout.storageBuffers.size() != desc.storageBuffers.size() || layout.storageImages.size() != desc.storageImages.size()) {
+        throw std::runtime_error("Vulkan compute storage resource count does not match the program.");
     }
     return layout;
 }
@@ -274,7 +311,10 @@ ComputePipelineLayout reflectCompute(const std::vector<std::uint32_t>& code, con
 
 std::unique_ptr<ComputePipeline> VulkanRenderContext::createComputePipeline(const ComputePipelineDesc& desc) {
     auto& s = *state_;
-    if (!s.compute || desc.source.empty() || !validComputeBufferSlots(*s.compute, desc.storageBuffers)) return {};
+    if (!s.compute || desc.source.empty() || !validComputeSlots(*s.compute, desc) ||
+        std::any_of(desc.storageImages.begin(), desc.storageImages.end(), [&](const auto& image) {
+            return !supportsStorageImageFormat(image.format);
+        })) return {};
     try {
         const shaderc::Compiler compiler;
         const auto code = compileGlsl(compiler, vulkanGlslOptions(), desc.source, desc.debugName, shaderc_compute_shader);
@@ -282,6 +322,9 @@ std::unique_ptr<ComputePipeline> VulkanRenderContext::createComputePipeline(cons
         std::vector<VkDescriptorSetLayoutBinding> bindings;
         for (const auto& buffer : pipeline->layout().storageBuffers) {
             bindings.push_back({buffer.slot.binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        }
+        for (const auto& image : pipeline->layout().storageImages) {
+            bindings.push_back({image.binding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
         }
         VkDescriptorSetLayoutCreateInfo descriptors{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         descriptors.bindingCount = static_cast<std::uint32_t>(bindings.size());
@@ -315,10 +358,15 @@ std::unique_ptr<ComputePipeline> VulkanRenderContext::createComputePipeline(cons
 
 bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
     const std::array<std::uint32_t, 3>& groupCount) {
+    return dispatch(pipeline, buffers, groupCount, {});
+}
+
+bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+    const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images) {
     auto& s = *state_;
     const auto* compute = dynamic_cast<const State::Compute*>(&pipeline);
     if (!s.compute || !compute || &compute->owner != &s || !s.recording || s.rendering ||
-        !validComputeDispatch(*s.compute, pipeline.layout(), buffers, groupCount)) return false;
+        !validComputeDispatch(*s.compute, pipeline.layout(), buffers, groupCount, images)) return false;
 
     std::vector<VkDescriptorBufferInfo> bufferInfos;
     bufferInfos.reserve(buffers.size());
@@ -328,7 +376,26 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
         bufferInfos.push_back({buffer->native.buffer, binding.range.offset, binding.range.byteSize});
     }
 
-    if (!buffers.empty()) {
+    std::vector<VkDescriptorImageInfo> imageInfos;
+    imageInfos.reserve(images.size());
+    try {
+        for (const auto& binding : images) {
+            auto* image = dynamic_cast<State::Texture*>(const_cast<Texture2D*>(binding.texture));
+            if (!image || &image->owner != &s) return false;
+            const auto index = image->subresourceIndex(binding.subresource.mipLevel, binding.subresource.layer);
+            const auto& slots = pipeline.layout().storageImages;
+            const auto slot = std::find_if(slots.begin(), slots.end(), [&](const auto& item) { return item.binding == binding.binding; });
+            if (image->layouts[index] != VK_IMAGE_LAYOUT_GENERAL ||
+                (image->storageAccesses[index] != slot->access && image->storageAccesses[index] != TextureAccess::StorageReadWrite)) return false;
+            const auto view = image->view(binding.subresource.mipLevel, binding.subresource.layer);
+            imageInfos.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
+        }
+    } catch (const std::exception& error) {
+        Logger::Error(std::string("Vulkan storage image view failed. reason=") + error.what());
+        return false;
+    }
+
+    if (!buffers.empty() || !images.empty()) {
         VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         allocation.descriptorPool = s.descriptors;
         allocation.descriptorSetCount = 1;
@@ -340,7 +407,7 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
             return false;
         }
         std::vector<VkWriteDescriptorSet> writes;
-        writes.reserve(buffers.size());
+        writes.reserve(buffers.size() + images.size());
         for (std::size_t i = 0; i < buffers.size(); ++i) {
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             write.dstSet = set;
@@ -348,6 +415,15 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
             write.descriptorCount = 1;
             write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             write.pBufferInfo = &bufferInfos[i];
+            writes.push_back(write);
+        }
+        for (std::size_t i = 0; i < images.size(); ++i) {
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstSet = set;
+            write.dstBinding = images[i].binding;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            write.pImageInfo = &imageInfos[i];
             writes.push_back(write);
         }
         // 描述符集在帧 fence 完成后一起回收，每次派发均有独立的绑定快照。

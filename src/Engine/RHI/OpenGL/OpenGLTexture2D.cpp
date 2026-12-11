@@ -244,9 +244,43 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
 }
 
 std::unique_ptr<Texture2D> OpenGLRenderContext::createTexture(const TextureDesc& desc, const TextureUpload2D* initialData) {
+    if (hasUsage(desc.usage, TextureUsage::Storage) && (!validStorageImageDesc(desc) || !supportsStorageImageFormat(desc.format))) return {};
     std::unique_ptr<Texture> texture(new Texture(*this, desc));
     if (!texture->initialize(initialData)) return nullptr;
     return texture;
+}
+
+unsigned int OpenGLRenderContext::imageNativeFormat(TextureFormat format) {
+    return storageImageFormat(format) ? static_cast<unsigned int>(formatInfo(format).storage) : 0;
+}
+
+bool OpenGLRenderContext::supportsStorageImageFormat(TextureFormat format) const {
+    const auto native = imageNativeFormat(format);
+    if (!native) return false;
+    const auto capabilities = computeCapabilities();
+    if (!capabilities || !capabilities->maxStorageImagesPerStage) return false;
+    GLint load = GL_NONE, store = GL_NONE;
+    glGetInternalformativ(GL_TEXTURE_2D, native, GL_SHADER_IMAGE_LOAD, 1, &load);
+    glGetInternalformativ(GL_TEXTURE_2D, native, GL_SHADER_IMAGE_STORE, 1, &store);
+    const auto supported = [](GLint value) { return value == GL_FULL_SUPPORT || value == GL_CAVEAT_SUPPORT; };
+    return supported(load) && supported(store);
+}
+
+bool OpenGLRenderContext::transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange& range) {
+    if (!hasUsage(texture.desc().usage, TextureUsage::Storage)) return !isStorageAccess(access);
+    const auto mips = textureMipCount(texture.desc());
+    if (!passStates_.empty() || !glMemoryBarrier || !textureName(&texture, TextureUsage::Storage) ||
+        range.firstMip >= mips || range.mipCount > mips - range.firstMip || range.firstLayer != 0 || range.layerCount > 1) {
+        return false;
+    }
+    // GL 按消费者的访问类别同步，可写视图的范围由图像绑定选择。
+    GLbitfield bits = 0;
+    if (isStorageAccess(access)) bits = GL_SHADER_IMAGE_ACCESS_BARRIER_BIT;
+    else if (access == TextureAccess::ShaderSample) bits = GL_TEXTURE_FETCH_BARRIER_BIT;
+    else if (access == TextureAccess::ColorAttachment || access == TextureAccess::ResolveDestination) bits = GL_FRAMEBUFFER_BARRIER_BIT;
+    if (!bits) return false;
+    glMemoryBarrier(bits);
+    return checkErrors("OpenGL storage image barrier");
 }
 
 unsigned int OpenGLRenderContext::textureName(const Texture2D* texture, TextureUsage requiredUsage) const {

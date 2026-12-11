@@ -4,11 +4,25 @@
 
 NAMESPACE_START
 
+namespace {
 bool validComputeBufferSlots(const ComputeCapabilities& capabilities, const std::vector<ComputeBufferSlot>& slots) {
     if (slots.size() > capabilities.maxStorageBuffersPerStage) return false;
     for (auto slot = slots.begin(); slot != slots.end(); ++slot) {
         if (slot->binding >= capabilities.maxStorageBufferBindings || !isStorageAccess(slot->access)) return false;
         if (std::any_of(slots.begin(), slot, [slot](const auto& other) { return other.binding == slot->binding; })) return false;
+    }
+    return true;
+}
+}
+
+bool validComputeSlots(const ComputeCapabilities& capabilities, const ComputePipelineDesc& desc) {
+    if (!validComputeBufferSlots(capabilities, desc.storageBuffers) || desc.storageImages.size() > capabilities.maxStorageImagesPerStage ||
+        desc.storageBuffers.size() + desc.storageImages.size() > capabilities.maxResourcesPerStage) return false;
+    for (auto slot = desc.storageImages.begin(); slot != desc.storageImages.end(); ++slot) {
+        const auto sameBinding = [slot](const auto& other) { return other.binding == slot->binding; };
+        if (slot->binding >= capabilities.maxStorageImageBindings || !storageImageFormat(slot->format) || !isStorageAccess(slot->access) ||
+            std::any_of(desc.storageImages.begin(), slot, sameBinding) ||
+            std::any_of(desc.storageBuffers.begin(), desc.storageBuffers.end(), sameBinding)) return false;
     }
     return true;
 }
@@ -24,8 +38,10 @@ bool validComputeLocalSize(const ComputeWorkGroupLimits& limits, const std::arra
 }
 
 bool validComputeDispatch(const ComputeCapabilities& capabilities, const ComputePipelineLayout& layout,
-    const std::vector<ComputeBufferBinding>& buffers, const std::array<std::uint32_t, 3>& groupCount) {
-    if (buffers.size() != layout.storageBuffers.size() || capabilities.storageBufferOffsetAlignment == 0) return false;
+    const std::vector<ComputeBufferBinding>& buffers, const std::array<std::uint32_t, 3>& groupCount,
+    const std::vector<ComputeImageBinding>& images) {
+    if (buffers.size() != layout.storageBuffers.size() || images.size() != layout.storageImages.size() ||
+        capabilities.storageBufferOffsetAlignment == 0) return false;
     for (std::size_t axis = 0; axis < groupCount.size(); ++axis) {
         if (!groupCount[axis] || groupCount[axis] > capabilities.workGroups.maxGroupCount[axis]) return false;
     }
@@ -38,6 +54,14 @@ bool validComputeDispatch(const ComputeCapabilities& capabilities, const Compute
         });
         if (layoutSlot == layout.storageBuffers.end() || buffer->range.byteSize < layoutSlot->minimumByteSize) return false;
         if (std::any_of(buffers.begin(), buffer, [buffer](const auto& other) { return buffer->binding == other.binding; })) return false;
+    }
+    for (auto image = images.begin(); image != images.end(); ++image) {
+        if (!image->texture) return false;
+        const auto& desc = image->texture->desc();
+        const auto sameBinding = [image](const auto& other) { return other.binding == image->binding; };
+        const auto slot = std::find_if(layout.storageImages.begin(), layout.storageImages.end(), sameBinding);
+        if (slot == layout.storageImages.end() || !validStorageImageDesc(desc) || desc.format != slot->format || image->subresource.layer != 0 ||
+            image->subresource.mipLevel >= textureMipCount(desc) || std::any_of(images.begin(), image, sameBinding)) return false;
     }
     return true;
 }

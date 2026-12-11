@@ -35,11 +35,14 @@ public:
 
     std::unique_ptr<Shader> createShader(const std::string& debugName) override;
     std::optional<ComputeCapabilities> computeCapabilities() const override;
+    bool supportsStorageImageFormat(TextureFormat format) const override;
     std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc, const void* initialData = nullptr) override;
     std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDesc& desc) override;
     bool transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) override;
     bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
         const std::array<std::uint32_t, 3>& groupCount) override;
+    bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+        const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images) override;
     bool readBuffer(const Buffer& buffer, BufferRange range, void* destination) override;
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* initialData = nullptr) override;

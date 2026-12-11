@@ -50,6 +50,7 @@ struct ShaderPassDesc {
 struct ComputeShaderPassDesc {
     std::string sourcePath;
     std::vector<ComputeBufferSlot> storageBuffers;
+    std::vector<ComputeStorageImageSlot> storageImages;
 };
 
 struct ShaderTechniqueDesc {
