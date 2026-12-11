@@ -64,6 +64,7 @@ public:
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* initialData = nullptr) override;
     void bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) override;
+    bool bindPassTexture2D(std::uint32_t slot, const Texture2D& texture) override;
     bool generateMipmaps(const Texture2D& texture) override;
     bool checkErrors(const char* operation) override;
     bool transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange& range) override;

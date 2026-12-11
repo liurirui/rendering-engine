@@ -42,6 +42,8 @@ add_test(NAME forward_plus_gl42 COMMAND compute_pipeline_tests --verify-forward-
 set_tests_properties(forward_plus_gl forward_plus_gl42 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME ibl_cache_gl COMMAND compute_pipeline_tests --verify-ibl-cache)
 set_tests_properties(ibl_cache_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
+add_test(NAME opaque_color_gl COMMAND compute_pipeline_tests --verify-opaque-color)
+set_tests_properties(opaque_color_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME compute_storage_image_gl COMMAND compute_pipeline_tests --verify-storage-image)
 set_tests_properties(compute_storage_image_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" SKIP_RETURN_CODE 77)
 add_test(NAME shader_includes_gl COMMAND compute_pipeline_tests --verify-shader-includes)
@@ -107,6 +109,9 @@ if(BUILD_VULKAN)
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)
     add_test(NAME pbr_grid_parity COMMAND backend_render_parity --verify-pbr-grid)
     set_tests_properties(pbr_grid_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
+    add_test(NAME opaque_color_vulkan COMMAND backend_render_parity --verify-opaque-color)
+    set_tests_properties(opaque_color_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
     add_test(NAME compute_storage_image_vulkan COMMAND backend_render_parity --verify-storage-image)
     set_tests_properties(compute_storage_image_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

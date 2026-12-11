@@ -76,6 +76,7 @@ public:
     static const char* DepthOnlyShaderName();
     static const char* LightDebugShaderName();
     static const char* ScreenShaderName();
+    static const char* OpaqueColorCopyShaderName();
     static const char* ToneMapShaderName();
     static const char* LuminanceClearShaderName();
     static const char* ClusterLightCountShaderName();

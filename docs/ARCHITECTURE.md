@@ -48,6 +48,7 @@ RHI
 - `MaterialSystem` 把材质映射为 uniform 与 texture slot。
 - `RenderTarget` 负责 attachment 所有权、Framebuffer 描述和 resize。
 - `RenderContext` 以显式注入的方式提供 GPU 资源创建和渲染命令。Base 的 Camera 和 Light 保存 CPU 数据，Scene 的 Transform 与 Mesh 实例保存变换和资源引用。AssetManager 和 ShaderLibrary 通过 RHI 创建资源。
+- `RenderContext::bindPassTexture2D()` 在已开始的阶段临时绑定二维采样纹理，`endRendering()` 恢复该槽位在首次临时绑定前的值。调用方预先准备纹理采样状态。仅不透明颜色复制使用此接口，使后续自定义材质继续采样宿主绑定的纹理。
 - 当前 `RenderContext::deviceInfo()` 返回设备诊断信息的值拷贝。OpenGL 调用方应先在当前线程激活目标上下文并加载 GL 入口，查询从该上下文读取设备名、API 主次版本和实现版本字符串。Vulkan 从已选物理设备读取设备名、设备支持的 API 主次版本与驱动描述，实例请求的版本由初始化流程决定。未实现查询的后端以及尚未创建逻辑设备的 Vulkan 上下文返回空值。
 - 同一快照的 `maxTexture2DDimension` 表示二维纹理最大边长（纹素），`maxSimultaneousColorOutputs` 取颜色附件数上限与可同时写入的片元颜色输出数上限的较小值，字段为零表示该后端未报告。这两个设备上限用于诊断。创建具体资源时仍需满足格式、用途、样本数及后端实现约束。
 - 快照的可选字段 `computeWorkGroups` 报告单次 dispatch 每轴的组数上限、每组每轴的局部尺寸上限，以及每组调用总数上限。OpenGL 4.3 起从核心能力查询，较低版本在当前上下文公布 `GL_ARB_compute_shader` 时查询，否则保留空值。Vulkan 报告已选物理设备的属性。实际调度通过 `computeCapabilities()` 检查上下文、队列和资源上限。OpenGL Viewer 优先请求 4.3，失败后用 4.2 尝试创建图形上下文。Vulkan 在第一个可呈现的图形设备上优先选择支持计算的同一队列。
@@ -137,6 +138,8 @@ SMAA 1x 同样读取 Tone Mapping 后的线性显示颜色。第一阶段按感�
 两个 Viewer 都显式启用显示输出。窗口呈现负责一次 sRGB 编码，Vulkan 的 sRGB 附件使用硬件转换，普通目标由呈现 Shader 应用标准分段函数。Vulkan Viewer 单帧缺少显示结果或无法绘制呈现画面时，对已获取的交换链图像清屏并提交呈现，下一帧继续尝试。Vulkan Viewer 每次取得交换链图像时都同步其尺寸，Renderer 对已经有效的同尺寸请求直接返回，首次分配或后续 resize 失败时会继续尝试。OpenGL 的 ImGui 在画面呈现之后绘制。Renderer 根据有效目标生成实际帧的 `CameraView`，resize 回退时 Editor 仍使用实际显示帧的视图进行拾取、选框和 Gizmo 操作。
 
 宿主可设置 `RenderFrameOptions::exportSceneDepth`。实际以 1× 绘制并成功发布颜色时，`RenderedFrame::sceneDepth` 借用同帧的 D24S8 深度附件，有效期与 HDR 相同。宿主在绘制前将它转换为 `TextureAccess::ShaderSample`，按最近邻采样红通道即可取得 [0,1] 的设备深度。透视投影下该值随视距非线性变化；背景清为 1，透明队列保留已有深度。默认关闭导出。多采样场景只解析颜色，因此即使请求深度也返回空指针；原采样档位与颜色结果照常发布。
+
+宿主可设置 `RenderFrameOptions::exportOpaqueColor`，在实际以 1× 绘制时借用 `RenderedFrame::opaqueColor`。快照按实际场景尺寸逐纹素复制线性 HDR RGBA，包含清屏背景、不透明与遮罩表面。像素与同帧设备深度处于同一光栅网格，包括本帧抖动。借用期限与 `color` 相同。帧图从不透明阶段的输出版本复制颜色，之后透明阶段载入同一主场景颜色、泛光遮罩和深度，按原顺序混合且只测试深度。灯光调试标记和后处理在快照之后执行。选项默认关闭。复制失败或场景实际使用多采样时，该字段为空，主场景照常发布。采样前按场景附件的规则准备 `TextureAccess::ShaderSample`。
 
 宿主可用 `RenderFrameOptions::jitterPixels` 为本次栅格化指定位移，单位是实际渲染目标像素，正 X 向右、正 Y 向上。每轴限制在半个像素以内，非有限分量按零处理。Renderer 按各轴尺寸换算为 NDC，给场景的投影和视锥应用偏移；光源阴影投影独立。`RenderedFrame::jitterPixels` 记录生效值，返回的 `view` 继续提供稳定投影与拾取射线。默认偏移为零。
 
@@ -366,7 +369,7 @@ ShaderLibrary 在交给 RHI 之前展开图形各阶段与 Compute 源码的 `#i
 
 Renderer 约每 500 ms 触发 ShaderLibrary 检查已尝试编译的入口及传递依赖。同一次轮询共享文件时间戳采样，已编译的变体只在其依赖变化时重新编译，手动 `Reload Shaders` 可强制重试。缺失路径也参与检查，首次失败后补齐文件即可恢复。图形着色器在候选编译并链接成功后替换后端程序，保留 Shader 对象地址。Compute 在创建成功后发布新管线快照，已借出的快照继续有效。失败时保留上一版。
 
-PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry、Schlick Fresnel。默认前向着色使用方向光，以及按提交顺序取用的最多 8 个有限范围点光源和 8 个聚光灯。间接光来自 irradiance diffuse、prefiltered specular 和 BRDF LUT。glTF combined texture 按 G=roughness、B=metallic 读取，旧式 shininess 会近似转换为 roughness。
+PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry、Schlick Fresnel。默认前向着色使用方向光，以及按提交顺序取用的最多 8 个有限范围点光源和 8 个聚光灯。着色器分别计算直接光、环境漫反射、环境镜面和自发光，再合成线性 HDR。环境光来自 irradiance diffuse、prefiltered specular 和 BRDF LUT，环境不可用时使用材质环境色作为漫反射。材质 AO 仍乘到两项环境光。后续屏幕 AO 仅会衰减环境漫反射，SSR 将与环境镜面项合成。glTF combined texture 按 G=roughness、B=metallic 读取，旧式 shininess 会近似转换为 roughness。
 
 MeshRenderer 从 Scene 或宿主提交的局部光生成连续记录，包含世界空间数据、光强、衰减、聚光锥和图集瓦片。现行的固定前向数组和阴影规划读取同一快照。超出固定数组的记录保留在该帧的连续序列中，帧诊断报告实际截去的点光、聚光数。零强度点光仍保留旧数组位置，关闭的聚光不占位置。
 

@@ -1,0 +1,226 @@
+#pragma once
+
+#include "compute_buffer_fixture.h"
+#include "shader_include_fixture.h"
+#include <Engine/Assets/AssetManager.h>
+#include <Engine/Assets/AssetTypes.h>
+#include <Engine/Base/Camera.h>
+#include <Engine/Renderer/Renderer.h>
+#include <Engine/Scene/Scene.h>
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <iostream>
+
+namespace surface_test {
+
+template<class BeginFrame, class EndFrame, class ReadPixels>
+void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const char* backend,
+    BeginFrame beginFrame, EndFrame endFrame, ReadPixels readPixels, const std::function<void()>& rejectCopy = {},
+    const std::function<void()>& failCopyDraw = {}) {
+    using namespace realtimerenderingengine;
+    using compute_test::require;
+    AssetManager assets(context, ".");
+    Scene scene("Opaque color and sorted transparency");
+    const Camera camera({0.f, 0.f, 3.f});
+    Renderer renderer(context, assets);
+    renderer.resize(81, 47);
+
+    MeshAsset quad;
+    quad.hasNormals = true;
+    for (const glm::vec3 position : {glm::vec3(-1, -1, 0), glm::vec3(1, -1, 0), glm::vec3(1, 1, 0), glm::vec3(-1, 1, 0)}) {
+        MeshVertex vertex{};
+        vertex.position = position;
+        vertex.normal = {0, 0, 1};
+        quad.vertices.push_back(vertex);
+        quad.localBounds.encapsulate(position);
+    }
+    quad.indices = {0, 1, 2, 0, 2, 3};
+    const auto geometry = assets.loadMeshResource("opaque-color:quad", quad);
+    require(geometry != nullptr, "opaque color fixture mesh could not be uploaded");
+    const auto addSurface = [&](const char* name, glm::vec3 position, glm::vec2 halfExtent,
+        glm::vec3 emission, float opacity) {
+        auto material = std::make_shared<MaterialAsset>();
+        material->material.workflow = MaterialWorkflow::MetallicRoughness;
+        material->material.diffuseColor = glm::vec3(0.f);
+        material->material.emissiveColor = emission;
+        material->material.opacity = opacity;
+        material->material.alphaMode = opacity == 1.f ? MaterialAlphaMode::Opaque : MaterialAlphaMode::Blend;
+        auto mesh = std::make_unique<Mesh>();
+        mesh->resource = geometry;
+        mesh->materialAsset = material;
+        mesh->localBounds = quad.localBounds;
+        mesh->hasNormals = true;
+        mesh->castShadows = false;
+        auto node = std::make_unique<SceneNode>(name);
+        node->getTransform().setLocalPosition(position);
+        node->getTransform().setLocalScale(glm::vec3(halfExtent, 1.f));
+        node->addMesh(std::move(mesh));
+        auto* result = node.get();
+        require(scene.attach(std::move(node)), "opaque color fixture could not attach a surface");
+        return result;
+    };
+    const glm::vec3 baseColor(1.5f, .25f, .75f), farColor(0.f, 2.f, 0.f), nearColor(0.f, 0.f, 3.f);
+    auto* base = addSurface("Opaque base", {0, 0, 0}, {.65f, .58f}, baseColor, 1.f);
+    // 先插入近层来检验排序。背后的强发光片元若通过深度测试，会改变参考值。
+    auto* nearLayer = addSurface("Near layer", {0, 0, 1.f}, {.30f, .35f}, nearColor, .25f);
+    addSurface("Far layer", {0, 0, .55f}, {.45f, .40f}, farColor, .5f);
+    addSurface("Hidden layer", {0, 0, -.35f}, {.30f, .30f}, {8.f, 0, 0}, .75f);
+    const glm::vec3 markerPosition(1.15f, .55f, .4f);
+    auto* marker = static_cast<PointLight*>(scene.AddLight(LightType::Point, markerPosition, {1, 0, 0}, 0.f));
+    marker->castShadows = false;
+
+    RenderFrameOptions options;
+    options.clearColor = {.09f, .2f, .7f, .4f};
+    options.captureSceneHistory = true;
+    options.exportSceneDepth = true;
+    options.exportSceneVelocity = true;
+    const auto capture = [&](const Texture2D* hostTexture = nullptr, std::size_t failedPasses = 0) {
+        beginFrame();
+        if (hostTexture) context.bindTexture2D(0, hostTexture);
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == failedPasses,
+            "opaque color fixture did not publish a scene");
+        return frame;
+    };
+    const auto projectPixel = [&](glm::ivec2 extent, glm::vec3 world) {
+        const auto view = camera.getView(static_cast<float>(extent.x) / extent.y);
+        const auto clip = view.viewProjection() * glm::vec4(world, 1.f);
+        return glm::ivec2((glm::vec2(clip) / clip.w * .5f + .5f) * glm::vec2(extent));
+    };
+    const auto pixelIndex = [](glm::ivec2 extent, glm::ivec2 pixel) { return pixel.y * extent.x + pixel.x; };
+    const auto close = [](const glm::vec4& actual, const glm::vec4& expected) { return glm::length(actual - expected) < .0002f; };
+    const glm::vec4 expectedBlend(glm::mix(glm::mix(baseColor, farColor, .5f), nearColor, .25f), 1.f);
+    const auto regular = capture();
+    const auto reference = readPixels(*regular.color);
+    const auto center = pixelIndex(regular.sceneExtent, regular.sceneExtent / 2);
+    require(!regular.opaqueColor && close(reference[center], expectedBlend), "default sorted blend did not match the over equation");
+
+    options.exportOpaqueColor = true;
+    if (rejectCopy) {
+        rejectCopy();
+        const auto fallback = capture();
+        require(!fallback.opaqueColor && close(readPixels(*fallback.color)[center], expectedBlend),
+            "a failed copy hid the scene or prevented sorted transparency");
+    }
+    const auto split = capture();
+    require(split.opaqueColor && split.opaqueColor != split.color && split.sceneDepth && split.currentSceneHistory &&
+        split.opaqueColor->width() == 81 && split.opaqueColor->height() == 47 && split.opaqueColor->desc().samples == 1,
+        "the opaque snapshot has the wrong grid, storage or frame lifetime");
+    const auto splitImage = readPixels(*split.color);
+    require(reference.size() == splitImage.size() && std::equal(reference.begin(), reference.end(), splitImage.begin(), close),
+        "splitting the forward pass changed sorted transparency");
+    const auto opaque = readPixels(*split.opaqueColor);
+    require(close(opaque[center], glm::vec4(baseColor, 1.f)) && close(opaque.front(), options.clearColor),
+        "opaque snapshot contains a transparent layer or skipped the HDR background");
+    require(std::abs(readPixels(*split.currentSceneHistory)[center].a - 3.f) < .0003f,
+        "transparent layers changed opaque depth in scene history");
+
+    options.debugLightMarkers = true;
+    nearLayer->getTransform().setLocalPosition({.04f, 0, 1.f});
+    const auto moved = capture();
+    const auto markerIndex = pixelIndex(moved.sceneExtent, projectPixel(moved.sceneExtent, markerPosition));
+    require(moved.opaqueColor && readPixels(*moved.color)[markerIndex].r > 2.f &&
+        close(readPixels(*moved.opaqueColor)[markerIndex], options.clearColor), "debug light leaked into the opaque snapshot");
+    require(moved.sceneVelocity && moved.sceneVelocityValidity && readPixels(*moved.sceneVelocityValidity)[center].r > .99f &&
+        glm::length(glm::vec2(readPixels(*moved.sceneVelocity)[center])) < .0001f, "moving transparency changed opaque velocity");
+
+    options.debugLightMarkers = false;
+    options.sceneSamples = 4;
+    const auto multisample = capture();
+    if (multisample.sceneSamples > 1) {
+        require(!multisample.opaqueColor && close(readPixels(*multisample.color)[center], expectedBlend),
+            "requesting opaque color changed normal MSAA or published an unresolved snapshot");
+    }
+    options.sceneSamples = 1;
+    options.renderScale = .67f;
+    renderer.resize(103, 61);
+    const auto resized = capture();
+    require(resized.opaqueColor && glm::ivec2(resized.opaqueColor->width(), resized.opaqueColor->height()) == resized.sceneExtent &&
+        resized.sceneExtent != resized.displayExtent && close(readPixels(*resized.opaqueColor).front(), options.clearColor),
+        "opaque snapshot did not resize to the actual scene grid");
+
+    // 黑色 AO 在强度 1 时应抹去环境光，直射和自发光仍各自保留。
+    auto& material = base->getMeshes().front()->ensureMaterialInstance().material;
+    material.diffuseColor = glm::vec3(.6f);
+    material.ambientColor = glm::vec3(.5f);
+    const glm::vec4 zero(0.f);
+    TextureDesc ao;
+    ao.width = ao.height = 1;
+    ao.format = TextureFormat::RGBA32_Float;
+    const TextureUpload2D upload{&zero, sizeof(zero)};
+    material.setAoMap(context.createTexture2D(ao, &upload));
+    require(material.hasAoMap(), "material AO input could not be uploaded");
+    auto* direction = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, {0, 0, -1}, {1, 1, 1}, 0.f));
+    const auto litProbe = [&](float occlusion, float intensity) {
+        material.occlusionStrength = occlusion;
+        direction->setIntensity(intensity);
+        const auto frame = capture();
+        require(frame.opaqueColor != nullptr, "lighting probe could not read opaque HDR");
+        return readPixels(*frame.opaqueColor)[pixelIndex(frame.sceneExtent, frame.sceneExtent / 2)];
+    };
+    const auto both = litProbe(0.f, 2.f);
+    const auto ambient = litProbe(0.f, 0.f);
+    const auto direct = litProbe(1.f, 2.f);
+    const auto emission = litProbe(1.f, 0.f);
+    require(close(emission, glm::vec4(baseColor, 1.f)) && close(both - ambient, direct - emission) &&
+        (direct - emission).r > .25f && (ambient - emission).r > .01f, "material AO changed direct light or emission");
+    std::cout << backend << " opaque HDR center=" << opaque[center].r << '/' << opaque[center].g << '/' << opaque[center].b
+              << ", sorted HDR=" << splitImage[center].r << '/' << splitImage[center].g << '/' << splitImage[center].b
+              << ", view depth=3, actual MSAA=" << multisample.sceneSamples
+              << ", direct red=" << (direct - emission).r << ", ambient red=" << (ambient - emission).r << '\n';
+
+    shader_test::IncludeSources sources(backend);
+    sources.write("slot_zero.vert", R"glsl(#version 420 core
+layout(location = 0) in vec3 position;
+uniform mat4 model;
+uniform mat4 view;
+uniform mat4 projection;
+void main() { gl_Position = projection * view * model * vec4(position, 1.0); }
+)glsl");
+    sources.write("slot_zero.frag", R"glsl(#version 420 core
+layout(location = 0) out vec4 color;
+layout(location = 1) out vec4 bloomMask;
+uniform sampler2D externalColor;
+uniform float opacity;
+void main() {
+    // 材质系统不接管这个采样器，宿主的纹理槽 0 应跨复制阶段保留。
+    color = vec4(texelFetch(externalColor, ivec2(0), 0).rgb, opacity);
+    bloomMask = vec4(0.0, 0.0, 0.0, opacity);
+}
+)glsl");
+    const ShaderHandle custom("tests/opaque-color/slot-zero");
+    assets.getShaderLibrary().registerPass(custom.name, ShaderPassType::Forward,
+        {(sources.root / "slot_zero.vert").generic_string(), (sources.root / "slot_zero.frag").generic_string(), ""});
+    const auto shader = assets.getShaderLibrary().getPassStrict(custom, ShaderPassType::Forward);
+    require(shader != nullptr, "custom transparent shader could not be compiled");
+    shader->use();
+    shader->setInt("externalColor", 0);
+    nearLayer->getMeshes().front()->materialAsset->shader = custom;
+    const glm::vec4 hostColor(.375f, .5f, 1.25f, 1.f);
+    const TextureUpload2D hostUpload{&hostColor, sizeof(hostColor)};
+    const auto hostTexture = context.createTexture2D(ao, &hostUpload);
+    require(hostTexture != nullptr, "custom transparent host texture could not be uploaded");
+    const auto customCenter = pixelIndex(resized.sceneExtent, resized.sceneExtent / 2);
+    const auto expectedCustom = glm::vec4(glm::mix(glm::mix(baseColor, farColor, .5f), glm::vec3(hostColor), .25f), 1.f);
+    options.exportOpaqueColor = false;
+    const auto customDefault = readPixels(*capture(hostTexture.get()).color);
+    require(close(customDefault[customCenter], expectedCustom), "custom transparent baseline did not sample the host texture");
+    options.exportOpaqueColor = true;
+    if (failCopyDraw) {
+        failCopyDraw();
+        const auto fallback = capture(hostTexture.get(), 1);
+        const auto failedCopyImage = readPixels(*fallback.color);
+        require(!fallback.opaqueColor && std::equal(customDefault.begin(), customDefault.end(), failedCopyImage.begin(), close),
+            "failed opaque copy draw changed the custom transparent sampler");
+    }
+    const auto customSplit = capture(hostTexture.get());
+    const auto customSplitImage = readPixels(*customSplit.color);
+    require(customSplit.opaqueColor && std::equal(customDefault.begin(), customDefault.end(), customSplitImage.begin(), close),
+        "opaque color capture changed a custom transparent sampler on host texture slot 0");
+    const auto customResult = customSplitImage[customCenter];
+    std::cout << backend << " custom transparent host slot 0 HDR=" << customResult.r << '/' << customResult.g << '/' << customResult.b << '\n';
+}
+
+} // 命名空间 surface_test 结束

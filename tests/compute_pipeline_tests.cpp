@@ -8,6 +8,7 @@
 #include "forward_plus_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
+#include "opaque_color_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
 #include <glad.h>
@@ -76,6 +77,40 @@ private:
     bool rejectIndexTransition_ = false;
     bool rejectExtraShadowTile_ = false;
     unsigned failedExtraShadowTiles_ = 0;
+};
+
+class OpaqueCopyFailureContext final : public OpenGLRenderContext {
+public:
+    void rejectNextCopy() { reject_ = true; }
+    void failNextCopyDraw() { failDraw_ = true; }
+
+    bool beginRendering(FrameBufferInfo& framebuffer) override {
+        const auto* color = framebuffer.colorAttachments.size() == 1 ? framebuffer.colorAttachments.front().texture : nullptr;
+        const bool copy = color && color->desc().debugName == "scene/opaque-color:color0";
+        if (reject_ && copy) {
+            reject_ = false;
+            return false;
+        }
+        const bool started = OpenGLRenderContext::beginRendering(framebuffer);
+        if (started && copy && failDraw_) {
+            failDraw_ = false;
+            throwOnDraw_ = true;
+        }
+        return started;
+    }
+
+    void draw(const Geometry& geometry, std::uint32_t first, std::uint32_t count, PrimitiveTopology topology) override {
+        if (throwOnDraw_) {
+            throwOnDraw_ = false;
+            throw std::runtime_error("Injected opaque copy draw failure");
+        }
+        OpenGLRenderContext::draw(geometry, first, count, topology);
+    }
+
+private:
+    bool reject_ = false;
+    bool failDraw_ = false;
+    bool throwOnDraw_ = false;
 };
 
 class FailingUpscaler final : public ExternalUpscaler {
@@ -305,7 +340,7 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     const bool fixedLights = testMode == "--verify-forward-plus-raster";
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
-        testMode == "--verify-ibl-cache" || fixedLights;
+        testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || fixedLights;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -335,6 +370,12 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (testMode == "--verify-opaque-color") {
+            OpaqueCopyFailureContext copyContext;
+            const auto noop = [] {};
+            surface_test::verifyOpaqueColor(copyContext, "OpenGL", noop, noop,
+                [&](const Texture2D& texture) { return readTexturePixels(copyContext, texture); },
+                [&] { copyContext.rejectNextCopy(); }, [&] { copyContext.failNextCopyDraw(); });
         } else if (testMode == "--verify-ibl-cache") {
             const auto noop = [] {};
             shader_test::verifyIblCache(context, "OpenGL", noop, noop,

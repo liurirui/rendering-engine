@@ -442,6 +442,15 @@ void OpenGLRenderContext::endRendering() {
     if (passStates_.empty()) return;
     const auto& state = passStates_.back();
     restoreFragmentStorageBindings(state.fragmentStorage);
+    if (!state.textures2D.empty()) {
+        GLint activeUnit = GL_TEXTURE0;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+        for (const auto& binding : state.textures2D) {
+            glActiveTexture(GL_TEXTURE0 + binding.slot);
+            glBindTexture(GL_TEXTURE_2D, binding.previousName);
+        }
+        glActiveTexture(activeUnit);
+    }
     if (!state.discardAttachments.empty()) {
         glInvalidateSubFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLsizei>(state.discardAttachments.size()),
             state.discardAttachments.data(), state.area.x, state.area.y, state.area.width, state.area.height);

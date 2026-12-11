@@ -154,9 +154,11 @@ void verifyForwardPlus(RenderContext& context, const char* backend, bool expectC
         }
         return color;
     };
-    const auto capture = [&](LocalLightingMode mode, std::uint32_t capacity, const std::function<void()>& inject = {}) {
+    const auto capture = [&](LocalLightingMode mode, std::uint32_t capacity, const std::function<void()>& inject = {},
+        bool exportOpaqueColor = false) {
         RenderFrameOptions options;
         options.localLighting = {mode, capacity};
+        options.exportOpaqueColor = exportOpaqueColor;
         beginFrame();
         if (inject) inject();
         const auto frame = renderer.renderFrame(scene, camera, options);
@@ -202,6 +204,12 @@ void verifyForwardPlus(RenderContext& context, const char* backend, bool expectC
     const auto fullMetrics = renderer.readLastClusterLightMetrics();
     require(fullMetrics && fullMetrics->requestedIndices == fullMetrics->writtenIndices && !fullMetrics->overflowIndices,
         "complete Forward+ grid was not published after submission");
+    const auto [splitFrame, splitPixels] = capture(LocalLightingMode::Automatic, 32768, {}, true);
+    require(splitFrame.opaqueColor && splitFrame.localLights.clusteredDraws == 2 && !splitFrame.localLights.fixedDraws &&
+        splitFrame.localLights.fallback == LocalLightingFallback::None &&
+        std::equal(automaticPixels.begin(), automaticPixels.end(), splitPixels.begin(), [](const auto& combined, const auto& split) {
+            return glm::length(combined - split) < .0001f;
+        }), "opaque color capture changed Forward+ across the split passes");
     const auto extra = [&](int x, int y) {
         const auto index = pixelIndex(x, y);
         return automaticPixels[index] - fixedPixels[index];

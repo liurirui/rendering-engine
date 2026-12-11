@@ -309,6 +309,31 @@ void OpenGLRenderContext::bindTexture(std::uint32_t slot, const Texture2D* textu
     glBindTexture(target, textureName(texture, TextureUsage::Sampled));
 }
 
+bool OpenGLRenderContext::bindPassTexture2D(std::uint32_t slot, const Texture2D& texture) {
+    if (passStates_.empty() || texture.desc().kind != TextureKind::TwoD) return false;
+    const auto name = textureName(&texture, TextureUsage::Sampled);
+    GLint unitCount = 0;
+    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &unitCount);
+    if (!name || unitCount <= 0 || slot >= static_cast<std::uint32_t>(unitCount)) return false;
+
+    GLint activeUnit = GL_TEXTURE0;
+    GLint previousName = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+    const auto unit = GL_TEXTURE0 + slot;
+    glActiveTexture(unit);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousName);
+    glActiveTexture(activeUnit);
+
+    auto& bindings = passStates_.back().textures2D;
+    if (std::none_of(bindings.begin(), bindings.end(), [slot](const auto& binding) { return binding.slot == slot; })) {
+        bindings.push_back({slot, static_cast<unsigned int>(previousName)});
+    }
+    glActiveTexture(unit);
+    glBindTexture(GL_TEXTURE_2D, name);
+    glActiveTexture(activeUnit);
+    return true;
+}
+
 bool OpenGLRenderContext::generateMipmaps(const Texture2D& texture) {
     const auto name = textureName(&texture, TextureUsage::Sampled);
     if (!name || textureMipCount(texture.desc()) <= 1) return false;

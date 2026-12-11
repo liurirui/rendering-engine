@@ -88,6 +88,11 @@ struct VulkanRenderContext::State {
     VulkanGraphicsDescriptorCacheStats graphicsDescriptorStats;
     DepthStencilState depth;
     std::array<const Texture*, 32> sampled{};
+    struct PassTextureBinding {
+        std::uint32_t slot;
+        const Texture* previous;
+    };
+    std::vector<PassTextureBinding> passTextures2D;
     std::vector<StorageBufferBinding> fragmentStorage;
     std::unique_ptr<Texture2D> fallback;
     std::unique_ptr<Texture2D> cubeFallback;

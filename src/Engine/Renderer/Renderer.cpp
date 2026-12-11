@@ -396,6 +396,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (options.exportSceneDepth && sceneOutput.singleSampleDepth.isValid()) {
         depthExport = frameGraph_.exportTexture("frame scene depth", {sceneOutput.singleSampleDepth});
     }
+    RenderGraphExportHandle opaqueExport;
+    if (sceneOutput.opaqueColor.isValid()) {
+        opaqueExport = frameGraph_.exportTexture("frame opaque HDR", {sceneOutput.opaqueColor});
+    }
 
     // 计时覆盖帧图的 GPU 命令。窗口呈现、工作台和 CPU 端建图在区间之外。
     FrameTimingScope timing(targetsReady && options.dynamicResolution.enabled ? gpuTimer_.get() : nullptr,
@@ -416,6 +420,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.localLights = meshRenderer_->localLightStats();
     lastClusterLights_ = sceneOutput.clusterLights;
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
+    frame.opaqueColor = frameGraph_.exportedTexture(opaqueExport);
     frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
     frame.sceneVelocityValidity = frameGraph_.exportedTexture(validityExport);
     frame.foregroundMotion = frameGraph_.exportedTexture(foregroundMotionExport);

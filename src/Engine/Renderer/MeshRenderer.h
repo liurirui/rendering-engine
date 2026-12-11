@@ -29,6 +29,7 @@ struct ScenePassOutput {
     RenderGraphResourceHandle singleSampleDepth;
     std::shared_ptr<const RenderQueue> surfaceQueue;
     std::shared_ptr<const ClusterLightGrid> clusterLights;
+    RenderGraphResourceHandle opaqueColor;
 };
 
 class MeshRenderer {
@@ -67,6 +68,8 @@ private:
         const std::vector<ShadowAtlasTile>& tiles, int columns, glm::ivec2 tileExtent, bool preserveOtherTiles = false);
     RenderGraphPassResult renderShadowView(RenderContext& context, FrameBufferInfo& framebuffer, const RenderQueue& queue,
         const glm::mat4& clipFromWorld);
+    RenderGraphResourceHandle addOpaqueColorSnapshot(RenderGraph& graph, RenderGraphResourceHandle source,
+        RenderGraphPassHandle opaquePass, const RenderTarget& sourceTarget);
 
     // 着色器
     RenderContext& renderContext_;
@@ -88,6 +91,8 @@ private:
     LocalShadowStats localShadowStats_;
     LocalLightStats localLightStats_;
     FrameBufferInfo lightDebugFramebuffer_;
+    FrameBufferInfo transparentFramebuffer_;
+    std::unique_ptr<Geometry> opaqueCopyQuad_;
     std::shared_ptr<Shader> lightDebugShader;
     std::unique_ptr<Geometry> lightDebugGeometry_;
     void addLightDebugPass(const RenderFrameInput& input, const CameraView& view, RenderGraph& graph,
@@ -103,7 +108,6 @@ private:
 
     // 渲染管线状态
     GraphicsPipeline graphicsPipeline, graphicsPipeline_DepthMap;
-    DepthStencilState depthStencilState;
 
     // 立方体
     float cubeVertices[288] = {

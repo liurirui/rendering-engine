@@ -113,6 +113,8 @@ struct RenderedFrame {
     // 本帧局部光图集的瓦片请求、预算和实际写出状态。
     LocalShadowStats localShadows;
     LocalLightStats localLights;
+    // 场景尺寸的线性 HDR，包含背景和不透明／遮罩表面。借用期限与 color 相同。
+    const Texture2D* opaqueColor = nullptr;
 };
 
 class Renderer {

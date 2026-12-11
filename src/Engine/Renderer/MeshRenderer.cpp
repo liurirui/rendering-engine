@@ -11,6 +11,7 @@
 #include "Renderer/MaterialSystem.h"
 #include "Assets/MeshResource.h"
 #include "Renderer/IBLSystem.h"
+#include "Renderer/FullscreenQuad.h"
 #include "Renderer/Lighting/ClusteredLights.h"
 #include "Renderer/Lighting/LocalLights.h"
 #include "Renderer/RenderTarget.h"
@@ -25,6 +26,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <stdexcept>
 
 NAMESPACE_START
 
@@ -241,8 +243,6 @@ static RenderTargetDesc sceneTargetDescription(int width, int height) {
 
 MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetManager)
     : renderContext_(renderContext), assetManager_(assetManager) {
-    depthStencilState.depthTest = true;
-    depthStencilState.depthWrite = true;
     depthMapShader = assetManager_.getShaderLibrary().getPassStrict(
         ShaderHandle(ShaderLibrary::DepthOnlyShaderName()), ShaderPassType::Shadow);
     defaultLitShader = assetManager_.getShaderLibrary().getPass(
@@ -322,8 +322,9 @@ std::size_t MeshRenderer::sceneAttachmentBytes() const {
 bool MeshRenderer::resize(int width, int height) {
     if (width <= 0 || height <= 0) return false;
     if (hasValidTarget() && sceneTarget_->width() == width && sceneTarget_->height() == height) return true;
-    // 替换附件之前，先释放引用它们的调试视图。
+    // 替换附件之前，先释放借用这些附件的帧缓冲视图。
     lightDebugFramebuffer_ = {};
+    transparentFramebuffer_ = {};
     if (!sceneTarget_) {
         sceneTarget_ = std::make_unique<RenderTarget>(renderContext_, sceneTargetDescription(width, height));
         if (!sceneTarget_->isValid()) return false;
@@ -536,6 +537,54 @@ void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
     }
 }
 
+RenderGraphResourceHandle MeshRenderer::addOpaqueColorSnapshot(RenderGraph& graph, RenderGraphResourceHandle source,
+    RenderGraphPassHandle opaquePass, const RenderTarget& sourceTarget) {
+    constexpr auto name = "scene/opaque-color";
+    const auto shader = assetManager_.getShaderLibrary().getPassStrict(
+        ShaderHandle(ShaderLibrary::OpaqueColorCopyShaderName()), ShaderPassType::Forward);
+    if (!shader) return {};
+    if (!opaqueCopyQuad_) opaqueCopyQuad_ = createFullscreenQuad(renderContext_);
+    if (!opaqueCopyQuad_) return {};
+
+    RenderTargetDesc desc;
+    desc.debugName = name;
+    desc.width = sourceTarget.width();
+    desc.height = sourceTarget.height();
+    RenderTargetColorDesc color;
+    color.format = sourceTarget.desc().colors.front().format;
+    color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    desc.colors.push_back(color);
+    const auto snapshot = graph.createTransientFramebuffer(name, desc);
+    const auto destination = snapshot.colors.front();
+
+    // 锁定不透明阶段写入的版本。后续透明和调试阶段只能在快照读取后覆盖主颜色。
+    auto input = RenderGraphResourceAccess::sampleIfWritten(source);
+    input.producer = opaquePass;
+    graph.addPass(name, {input, {destination, TextureAccess::ColorAttachment}},
+        [this, &graph, source, framebuffer = snapshot.framebuffer, shader, name](RenderContext* context,
+            const RenderGraphPassInputs& inputs) {
+            const auto* sceneColor = inputs.sampledTexture(source);
+            auto* target = graph.framebufferTarget(framebuffer);
+            if (!sceneColor || !target || !context->beginRendering(target->framebuffer()))
+                return RenderGraphPassResult::Skipped;
+            const bool drawn = runRenderCommand(name, [&] {
+                context->setDepthStencilState({false, false});
+                GraphicsPipeline pipeline;
+                pipeline.shader = shader.get();
+                pipeline.rasterizationState.cullMode = CullMode::None;
+                context->bindPipeline(pipeline);
+                shader->setInt("opaqueSource", 0);
+                if (!context->bindPassTexture2D(0, *sceneColor)) {
+                    throw std::runtime_error("Opaque color snapshot could not bind its source texture.");
+                }
+                context->draw(*opaqueCopyQuad_, 0, 6);
+            });
+            const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
+            return context->checkErrors(name) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+        });
+    return destination;
+}
+
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
     RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView) {
     localShadowStats_ = {};
@@ -617,30 +666,26 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
     const auto depth = rg.importTexture("scene.depth", *drawTarget.depthTexture());
 
-    const auto& framebuffer = drawTarget.framebuffer();
-    std::vector<RenderGraphResourceAccess> sceneResources = {
-        RenderGraphResourceAccess::colorAttachment(sceneTarget, framebuffer.colorAttachments[0]),
-        RenderGraphResourceAccess::colorAttachment(bloomMask, framebuffer.colorAttachments[1]),
-        RenderGraphResourceAccess::depthAttachment(depth, framebuffer.depthStencilAttachment, DepthAttachmentUse::Write)
-    };
-    if (shadowTarget.isValid()) sceneResources.push_back(RenderGraphResourceAccess::sampleIfWritten(shadowTarget));
-    if (shadowAtlas.isValid()) sceneResources.push_back(RenderGraphResourceAccess::sampleIfWritten(shadowAtlas));
+    using Access = RenderGraphResourceAccess;
+    std::vector<Access> lightingResources;
+    if (shadowTarget.isValid()) lightingResources.push_back(Access::sampleIfWritten(shadowTarget));
+    if (shadowAtlas.isValid()) lightingResources.push_back(Access::sampleIfWritten(shadowAtlas));
     if (local.handle.isValid()) {
-        sceneResources.push_back(local.tilesToRender ? RenderGraphResourceAccess::sampleIfWritten(local.handle) :
-            RenderGraphResourceAccess::sampleIfAvailable(local.handle));
+        lightingResources.push_back(local.tilesToRender ? Access::sampleIfWritten(local.handle) :
+            Access::sampleIfAvailable(local.handle));
     }
     if (grid) {
-        using Access = RenderGraphResourceAccess;
-        sceneResources.push_back(Access::readFragmentStorageIfAvailable(grid->parameters.handle, grid->parameters.range(), true));
-        sceneResources.push_back(Access::readFragmentStorageIfAvailable(grid->lights.handle, grid->lights.range(), true));
-        sceneResources.push_back(Access::readFragmentStorageIfAvailable(grid->spans.handle, grid->spans.range()));
-        sceneResources.push_back(Access::readFragmentStorageIfAvailable(grid->indices.handle, grid->indices.range()));
+        lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->parameters.handle, grid->parameters.range(), true));
+        lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->lights.handle, grid->lights.range(), true));
+        lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->spans.handle, grid->spans.range()));
+        lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->indices.handle, grid->indices.range()));
     }
-    const auto scenePass = rg.addPass("scenePass", std::move(sceneResources),
-        [this, &drawTarget, view, renderQueue, mainLight, lightSpaceMatrix,
-            shadowTarget, shadowAtlas, cascades, local, localLights = std::move(localLights), localShadows = std::move(localShadows),
-            grid, clusteredShaders = std::move(clusteredShaders), materialMipBias](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
-        if (!renderContext->beginRendering(drawTarget.framebuffer())) return RenderGraphPassResult::Skipped;
+    enum class ForwardQueue { Opaque, Transparent, Both };
+    auto drawForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
+        localLights = std::move(localLights), localShadows = std::move(localShadows), grid,
+        clusteredShaders = std::move(clusteredShaders), materialMipBias](RenderContext* renderContext,
+            const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue) {
+        if (!renderContext->beginRendering(target)) return RenderGraphPassResult::Skipped;
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget);
         const auto* cascadeAtlas = inputs.sampledTexture(shadowAtlas);
         const auto* cascadePlan = cascades ? &*cascades : nullptr;
@@ -656,40 +701,64 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             else localLightStats_.fallback = LocalLightingFallback::BindingUnavailable;
         }
 
-        depthStencilState.depthTest = true;
-        depthStencilState.depthWrite = true;
-        renderContext->setDepthStencilState(depthStencilState);
-        renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
-            graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->opaqueItems, shadowDepth, cascadeAtlas,
-            cascadePlan, localLights, localShadows, localAtlas, materialMipBias, activeClusters, localLightStats_);
-
-        // 透明队列保持深度测试但关闭深度写入，并按相机距离从远到近绘制。
-        if (!renderQueue->transparentItems.empty()) {
-            depthStencilState.depthWrite = false;
-            renderContext->setDepthStencilState(depthStencilState);
+        const auto drawItems = [&](const std::vector<RenderItem>& items, bool writeDepth) {
+            renderContext->setDepthStencilState({true, writeDepth});
             renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
-                graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->transparentItems, shadowDepth, cascadeAtlas,
+                graphicsPipeline, defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
                 cascadePlan, localLights, localShadows, localAtlas, materialMipBias, activeClusters, localLightStats_);
-            depthStencilState.depthWrite = true;
-            renderContext->setDepthStencilState(depthStencilState);
+        };
+        if (queue != ForwardQueue::Transparent) drawItems(renderQueue->opaqueItems, true);
+        // 透明队列沿用从远到近的顺序，只测试不透明深度。
+        if (queue != ForwardQueue::Opaque && !renderQueue->transparentItems.empty()) {
+            drawItems(renderQueue->transparentItems, false);
+            renderContext->setDepthStencilState({true, true});
         }
-        if (localLightStats_.clusteredDraws) {
-            localLightStats_.applied = LocalLightingMode::Clustered;
-            if (!localLightStats_.fixedDraws) {
-                localLightStats_.clippedPointLights = 0;
-                localLightStats_.clippedSpotLights = 0;
-            }
+        if (localLightStats_.clusteredDraws) localLightStats_.applied = LocalLightingMode::Clustered;
+        if (localLightStats_.fixedDraws || !localLightStats_.clusteredDraws) {
+            localLightStats_.clippedPointLights = localLights.pointCount - localLights.fixedPointCount();
+            localLightStats_.clippedSpotLights = localLights.data.size() - localLights.pointCount - localLights.fixedSpotCount();
+        } else {
+            localLightStats_.clippedPointLights = 0;
+            localLightStats_.clippedSpotLights = 0;
         }
 
         renderContext->endRendering();
         return renderContext->checkErrors("scene pass") ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
-        });
+    };
+    const auto forward = std::make_shared<decltype(drawForward)>(std::move(drawForward));
+    const auto addForwardPass = [&](const char* name, FrameBufferInfo& target, ForwardQueue queue) {
+        auto resources = lightingResources;
+        resources.push_back(Access::colorAttachment(sceneTarget, target.colorAttachments[0]));
+        resources.push_back(Access::colorAttachment(bloomMask, target.colorAttachments[1]));
+        resources.push_back(Access::depthAttachment(depth, target.depthStencilAttachment,
+            queue == ForwardQueue::Transparent ? DepthAttachmentUse::TestOnly : DepthAttachmentUse::Write));
+        return rg.addPass(name, std::move(resources),
+            [forward, &target, queue](RenderContext* context, const RenderGraphPassInputs& inputs) {
+                return (*forward)(context, inputs, target, queue);
+            });
+    };
+    const bool captureOpaque = options.exportOpaqueColor && !multisampled;
+    const bool splitTransparency = captureOpaque && !renderQueue->transparentItems.empty();
+    auto& framebuffer = drawTarget.framebuffer();
+    const auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", framebuffer,
+        splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
+    const auto opaqueColor = captureOpaque ? addOpaqueColorSnapshot(rg, sceneTarget, scenePass, drawTarget)
+        : RenderGraphResourceHandle{};
+    if (splitTransparency) {
+        if (transparentFramebuffer_.colorAttachments.empty()) {
+            transparentFramebuffer_.colorAttachments = framebuffer.colorAttachments;
+            for (auto& attachment : transparentFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
+            transparentFramebuffer_.depthStencilAttachment = framebuffer.depthStencilAttachment;
+            transparentFramebuffer_.depthStencilAttachment.action = AttachmentAction::Load;
+        }
+        addForwardPass("sceneTransparent", transparentFramebuffer_, ForwardQueue::Transparent);
+    }
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty())) {
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
     }
     if (!multisampled) {
         const bool exportSurface = options.needsSceneVelocity() || options.usesShutterBlur() || options.exportNormalRoughness;
-        return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, grid};
+        return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, grid, opaqueColor};
     }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
@@ -703,7 +772,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             return context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())
                 ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
-    return {resolvedHdr, sceneTarget, resolvedBloom, {}, nullptr, grid};
+    return {resolvedHdr, sceneTarget, resolvedBloom, {}, nullptr, grid, {}};
 }
 
 void MeshRenderer::handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output) {

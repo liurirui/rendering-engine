@@ -20,6 +20,7 @@
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
 #include "ibl_cache_fixture.h"
+#include "opaque_color_fixture.h"
 #include "pbr_grid_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "shader_include_fixture.h"
@@ -5315,6 +5316,13 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-opaque-color") {
+            surface_test::verifyOpaqueColor(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan opaque color produced validation errors");
+            return;
+        }
         const bool capturePbrGrid = argc == 3 && std::string_view(argv[1]) == "--capture-pbr-grid";
         if (capturePbrGrid || testMode == "--verify-pbr-grid") {
             std::filesystem::path path;

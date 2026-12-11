@@ -231,6 +231,8 @@ struct RenderFrameOptions {
     DynamicResolutionOptions dynamicResolution;
     LocalShadowOptions localShadows;
     LocalLightingOptions localLighting;
+    // 在实际以 1× 绘制时，请求透明和调试绘制前的场景线性 HDR 快照。
+    bool exportOpaqueColor = false;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

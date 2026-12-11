@@ -961,6 +961,20 @@ void VulkanRenderContext::bindTexture(std::uint32_t slot, const Texture2D* textu
     s.sampled[slot] = image;
 }
 
+bool VulkanRenderContext::bindPassTexture2D(std::uint32_t slot, const Texture2D& texture) {
+    auto& s = *state_;
+    const auto* image = dynamic_cast<const State::Texture*>(&texture);
+    if (!s.rendering || slot >= s.sampled.size() || !image || &image->owner != &s ||
+        image->desc().kind != TextureKind::TwoD || !image->sampledView) return false;
+
+    auto& bindings = s.passTextures2D;
+    if (std::none_of(bindings.begin(), bindings.end(), [slot](const auto& binding) { return binding.slot == slot; })) {
+        bindings.push_back({slot, s.sampled[slot]});
+    }
+    s.sampled[slot] = image;
+    return true;
+}
+
 bool VulkanRenderContext::prepareFramebuffer(FrameBufferInfo& framebuffer) {
     auto& s = *state_;
     if (framebuffer.resource) {
@@ -1085,6 +1099,8 @@ void VulkanRenderContext::endRendering() {
     if (!s.rendering) return;
     vkCmdEndRendering(s.frame);
     s.rendering = false;
+    for (const auto& binding : s.passTextures2D) s.sampled[binding.slot] = binding.previous;
+    s.passTextures2D.clear();
     s.fragmentStorage.clear();
     const auto readAfterWrite = [&](const Texture2D* texture, const TextureSubresource& view) {
         if (!texture || !hasUsage(texture->desc().usage, TextureUsage::Sampled)) return;
