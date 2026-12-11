@@ -89,6 +89,11 @@ if(BUILD_VULKAN)
         set_tests_properties(fsr_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
             ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 90 SKIP_RETURN_CODE 77)
     endif()
+    if(RENDER_ENGINE_XESS_SDK_ROOT)
+        add_test(NAME xess_vulkan COMMAND backend_render_parity --verify-xess)
+        set_tests_properties(xess_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 90 SKIP_RETURN_CODE 77)
+    endif()
     add_test(NAME frame_gpu_timing COMMAND backend_render_parity --verify-gpu-timing)
     set_tests_properties(frame_gpu_timing PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
     add_test(NAME dynamic_resolution COMMAND backend_render_parity --verify-dynamic-resolution)
@@ -97,8 +102,8 @@ if(BUILD_VULKAN)
         add_test(NAME vulkan_viewer_smoke COMMAND example --backend=vulkan --vulkan-smoke)
         add_test(NAME vulkan_viewer_scaled_smoke COMMAND example --backend=vulkan --vulkan-smoke --render-scale=0.67)
         add_test(NAME vulkan_viewer_taau_smoke COMMAND example --backend=vulkan --vulkan-smoke --render-scale=0.67 --taau)
-        add_test(NAME vulkan_viewer_xess_fallback_smoke COMMAND example --backend=vulkan --vulkan-smoke --render-scale=0.67 --upscaler=xess)
-        set_tests_properties(vulkan_viewer_smoke vulkan_viewer_scaled_smoke vulkan_viewer_taau_smoke vulkan_viewer_xess_fallback_smoke
+        add_test(NAME vulkan_viewer_xess_smoke COMMAND example --backend=vulkan --vulkan-smoke --render-scale=0.67 --upscaler=xess)
+        set_tests_properties(vulkan_viewer_smoke vulkan_viewer_scaled_smoke vulkan_viewer_taau_smoke vulkan_viewer_xess_smoke
             PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
         if(RENDER_ENGINE_FSR_SDK_ROOT)
             add_test(NAME vulkan_viewer_fsr_smoke COMMAND example --backend=vulkan --vulkan-smoke --render-scale=0.67 --upscaler=fsr)

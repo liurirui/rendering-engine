@@ -166,9 +166,11 @@ TAAU 以两轴中较大的实际场景/显示比值计算 `log2` 偏移，下限
 
 场景相机的连续性决定抖动相位与帧间隔。`resetHistory` 取决于前一帧可否复用反馈。反馈阶段失败仍能发布正常 HDR 和相机记录，随后一帧用当前重建重新建立反馈。原始场景捕获继续供历史诊断读取。
 
-Renderer 记录请求方式、该方式的可用性、实际生效方式和最终降级原因。Windows x64 Vulkan 可选加载 FidelityFX 3.1.4。RHI 在设备创建前查询运行库和物理设备能力，在图形与计算共用的队列上录制 SDK 命令。RenderGraph 先将场景颜色、深度和速度置于可采样状态，将输出置于可写状态。适配器在该帧命令缓冲中派发并保留声明的退出状态。后处理依次选择已写出的场景 HDR、原生 TAA 或 SDK 结果，以优先级最高的纹理继续制图和显示。
+Renderer 记录请求方式、该方式的可用性、实际生效方式和最终降级原因。Windows x64 Vulkan 可选加载 FidelityFX 3.1.4 和 XeSS-SR 2.0.2。RHI 通过厂商入口协商 Vulkan 扩展和特性，在图形与计算共用的队列上录制 SDK 命令。RenderGraph 先将场景颜色、深度和速度置于可采样状态，将输出置于可写状态。适配器在该帧命令缓冲中派发并保留声明的退出状态。后处理依次选择已写出的场景 HDR、原生 TAA 或 SDK 结果，以优先级最高的纹理继续制图和显示。
 
-Renderer 每个视图槽位持有独立 SDK 历史和 HDR 输出。场景尺寸变档、切镜和未成功提交触发历史重置；显示尺寸变更重建 SDK 上下文。SDK 私有资源经帧 fence 延迟销毁。FSR 使用场景像素中的反向稳定运动、以毫秒计的连续帧间隔和单位预曝光。显示曝光仍在色调映射阶段使用。SDK 缺失、设备不支持或调用失败时使用该帧的原生 TAA 候选。当前 SDK 输入未接入透明响应遮罩。OpenGL 的外部模式以及 Vulkan 中尚未接入的 DLSS、XeSS 继续使用原生 TAA。
+XeSS 输出与场景颜色保持相同的线性 HDR 格式。帧图将它视作覆盖写入，允许首帧从未定义内容开始。RHI 对该访问在 GENERAL 布局中同步计算读写，以允许 SDK 在阶段内部读取自己的写入。
+
+Renderer 每个视图槽位持有独立 SDK 历史和 HDR 输出。场景尺寸变档、切镜和未成功提交触发历史重置；显示尺寸变更重建 SDK 上下文。外部方式的 Halton 抖动相位数按较大的放大倍率平方增长。SDK 私有资源经帧 fence 延迟销毁。FSR 和 XeSS 使用场景像素中的反向稳定运动与单位预曝光。FSR 接收以毫秒计的连续帧间隔。XeSS 按 SDK 查询得到的尺寸区间复用质量档，越出区间时重新匹配。显示曝光仍在色调映射阶段使用。SDK 缺失、Vulkan 要求未满足或调用失败时使用该帧的原生 TAA 候选。当前 SDK 输入未接入透明响应遮罩。OpenGL 的外部模式以及 Vulkan 中尚未接入的 DLSS 继续使用原生 TAA。
 
 - FSR 接入须明确输入输出尺寸、运动比例、抖动、深度约定及可选响应遮罩，按所选版本配置 Vulkan 资源状态。 [AMD FSR 3.1.4 集成手册](https://gpuopen.com/manuals/fidelityfx_sdk/techniques/super-resolution-upscaler/)
 - DLSS 接入须按所选 SDK 探测实际适配器，配置输入输出、资源有效期、运动比例与 Vulkan 设备。 [NVIDIA Streamline DLSS 指南](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS.md)

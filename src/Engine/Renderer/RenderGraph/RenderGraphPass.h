@@ -81,7 +81,7 @@ struct RenderGraphResourceAccess {
         using Access = realtimerenderingengine::TextureAccess;
         if (usage == Access::StorageReadWrite) return RenderGraphAccess::ReadWrite;
         if (usage == Access::ColorAttachment || usage == Access::DepthAttachment || usage == Access::ResolveDestination ||
-            usage == Access::StorageWrite) return RenderGraphAccess::Write;
+            realtimerenderingengine::writesStorage(usage)) return RenderGraphAccess::Write;
         return RenderGraphAccess::Read;
     }
 };

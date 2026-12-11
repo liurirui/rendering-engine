@@ -9,6 +9,24 @@
 
 NAMESPACE_START
 
+UpscalerAvailability VulkanRenderContext::externalUpscalerAvailability(ExternalUpscalerKind kind) const {
+    switch (kind) {
+    case ExternalUpscalerKind::Fsr: return state_->fsrAvailability;
+    case ExternalUpscalerKind::Xess: return state_->xessAvailability;
+    case ExternalUpscalerKind::Dlss: return UpscalerAvailability::SdkUnavailable;
+    }
+    return UpscalerAvailability::SdkUnavailable;
+}
+
+std::unique_ptr<ExternalUpscaler> VulkanRenderContext::createExternalUpscaler(ExternalUpscalerKind kind) {
+    switch (kind) {
+    case ExternalUpscalerKind::Fsr: return createFsrUpscaler();
+    case ExternalUpscalerKind::Xess: return createXessUpscaler();
+    case ExternalUpscalerKind::Dlss: return {};
+    }
+    return {};
+}
+
 namespace {
 struct TimestampProperties {
     std::uint32_t bits = 0;
@@ -110,7 +128,8 @@ ImageSync syncFor(VkImageLayout layout) {
 
 ImageSync storageImageSync(TextureAccess access) {
     VkAccessFlags2 mask = VK_ACCESS_2_NONE;
-    if (access == TextureAccess::StorageRead || access == TextureAccess::StorageReadWrite) mask |= VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    if (access == TextureAccess::StorageRead || access == TextureAccess::StorageReadWrite || access == TextureAccess::StorageOverwrite)
+        mask |= VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
     if (writesStorage(access)) mask |= VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
     return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, mask};
 }
@@ -826,6 +845,7 @@ bool VulkanRenderContext::transitionTexture(const Texture2D& source, TextureAcce
     case TextureAccess::StorageRead:
     case TextureAccess::StorageWrite:
     case TextureAccess::StorageReadWrite:
+    case TextureAccess::StorageOverwrite:
         if (texture->storageAccesses.empty()) return false;
         next = VK_IMAGE_LAYOUT_GENERAL;
         break;

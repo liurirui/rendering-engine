@@ -234,15 +234,9 @@ void VulkanRenderContext::State::enableFsrFeatures(VkPhysicalDeviceFeatures& ena
 #endif
 }
 
-UpscalerAvailability VulkanRenderContext::externalUpscalerAvailability(ExternalUpscalerKind kind) const {
-    return kind == ExternalUpscalerKind::Fsr ? state_->fsrAvailability : UpscalerAvailability::SdkUnavailable;
-}
-
-std::unique_ptr<ExternalUpscaler> VulkanRenderContext::createExternalUpscaler(ExternalUpscalerKind kind) {
+std::unique_ptr<ExternalUpscaler> VulkanRenderContext::createFsrUpscaler() {
 #if defined(RENDER_ENGINE_WITH_FSR)
-    if (kind == ExternalUpscalerKind::Fsr && externalUpscalerAvailability(kind) == UpscalerAvailability::Available) {
-        return std::make_unique<FsrUpscaler>(*state_);
-    }
+    if (state_->fsrAvailability == UpscalerAvailability::Available) return std::make_unique<FsrUpscaler>(*state_);
 #endif
     return {};
 }

@@ -39,6 +39,16 @@ static const std::array<glm::vec2, 8> haltonJitterPixels = [] {
     return offsets;
 }();
 
+static float radicalInverse(std::size_t index, std::size_t base) {
+    float offset = 0.f;
+    float place = 1.f;
+    for (; index != 0; index /= base) {
+        place /= float(base);
+        offset += place * float(index % base);
+    }
+    return offset - .5f;
+}
+
 Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
     : renderContext_(renderContext), assetManager_(assetManager), renderTargetPool_(renderContext), frameGraph_(&renderTargetPool_) {
     meshRenderer_.reset(new MeshRenderer(renderContext_, assetManager_));
@@ -113,12 +123,15 @@ RenderGraphResourceHandle Renderer::ViewHistory::addExternalUpscale(RenderGraph&
     }
     if (!input.hdr.isValid() || !input.depth.isValid() || !input.motion.isValid()) return {};
 
+    const auto scene = graph.textureDescription(input.hdr);
+    if (!scene) return {};
+    const auto outputFormat = externalUpscaler->outputFormat(scene->format);
     if (!externalOutput || externalOutput->width() != input.displayExtent.x ||
-        externalOutput->height() != input.displayExtent.y) {
+        externalOutput->height() != input.displayExtent.y || externalOutput->desc().format != outputFormat) {
         TextureDesc desc;
         desc.width = input.displayExtent.x;
         desc.height = input.displayExtent.y;
-        desc.format = TextureFormat::RGBA16_Float;
+        desc.format = outputFormat;
         desc.usage = TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::ColorAttachment;
         desc.sampler.addressMode = SamplerAddressMode::ClampToEdge;
         desc.debugName = "external upscale output";
@@ -127,8 +140,9 @@ RenderGraphResourceHandle Renderer::ViewHistory::addExternalUpscale(RenderGraph&
     if (!externalOutput) return {};
 
     const auto output = graph.importTexture("external upscale output", *externalOutput);
+    const auto outputAccess = externalUpscaler->outputAccess();
     graph.addPass("temporal.external", {{input.hdr, TextureAccess::ShaderSample}, {input.depth, TextureAccess::ShaderSample},
-        {input.motion, TextureAccess::ShaderSample}, {output, TextureAccess::StorageWrite}},
+        {input.motion, TextureAccess::ShaderSample}, {output, outputAccess}},
         [this, input, output, verticalFovRadians, reset](RenderContext*, const RenderGraphPassInputs& inputs) {
             const auto* color = inputs.sampledTexture(input.hdr);
             const auto* depth = inputs.sampledTexture(input.depth);
@@ -243,8 +257,17 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         return std::isfinite(offset) ? std::clamp(offset, -.5f, .5f) : 0.f;
     };
     const std::size_t jitterIndex = continuousScene ? history->nextJitterSample : 0;
+    std::size_t jitterPhaseCount = haltonJitterPixels.size();
     if (options.needsHaltonJitter()) {
-        frame.jitterPixels = history ? haltonJitterPixels[jitterIndex] : glm::vec2(0.f);
+        if (useExternalUpscale) {
+            // 输出相对场景的每轴倍率越大，时域放大器越需要多帧覆盖输出像素。
+            const double ratio = (std::max)(double(displayExtent_.x) / extent.x, double(displayExtent_.y) / extent.y);
+            jitterPhaseCount = static_cast<std::size_t>(std::ceil(8.0 * ratio * ratio));
+            const auto sample = jitterIndex + 1;
+            frame.jitterPixels = {radicalInverse(sample, 2), radicalInverse(sample, 3)};
+        } else if (history) {
+            frame.jitterPixels = haltonJitterPixels[jitterIndex];
+        }
     } else {
         frame.jitterPixels = {subpixel(options.jitterPixels.x), subpixel(options.jitterPixels.y)};
     }
@@ -415,7 +438,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         history->worldKey = input.historyKey;
         history->sceneInput = sceneInput;
         history->status = ViewHistoryStatus::Continuous;
-        history->nextJitterSample = options.needsHaltonJitter() ? (jitterIndex + 1) % haltonJitterPixels.size() : 0;
+        history->nextJitterSample = options.needsHaltonJitter() ? (jitterIndex + 1) % jitterPhaseCount : 0;
         lastMotionView_ = options.viewId;
     }
     return frame;

@@ -386,7 +386,8 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
             const auto& slots = pipeline.layout().storageImages;
             const auto slot = std::find_if(slots.begin(), slots.end(), [&](const auto& item) { return item.binding == binding.binding; });
             if (image->layouts[index] != VK_IMAGE_LAYOUT_GENERAL ||
-                (image->storageAccesses[index] != slot->access && image->storageAccesses[index] != TextureAccess::StorageReadWrite)) return false;
+                (image->storageAccesses[index] != slot->access && image->storageAccesses[index] != TextureAccess::StorageReadWrite &&
+                !(image->storageAccesses[index] == TextureAccess::StorageOverwrite && writesStorage(slot->access)))) return false;
             const auto view = image->view(binding.subresource.mipLevel, binding.subresource.layer);
             imageInfos.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
         }

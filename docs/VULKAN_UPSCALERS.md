@@ -23,3 +23,19 @@ Vulkan 设备须提供共用的图形与计算队列、Compute 子组运算、�
 从仓库根目录运行 `.\build\vulkan-fsr\tests\Release\backend_render_parity.exe --verify-fsr build/fsr-capture` 可逐帧导出显示结果和场景速度图。各帧覆盖原生网格、0.67 与 0.5 比例、平移和显式历史重置。速度图以红绿表示带符号的场景网格位移，以蓝色表示速度大小，分别按 8 px/帧的范围编码。
 
 当前只接入超分。FSR 使用单采样场景颜色、设备深度、稳定运动和相机抖动；色调映射与界面留在放大之后。透明体纳入场景颜色，专用响应遮罩尚未连接。相同场景和显示尺寸使用原生 TAA。
+
+## XeSS-SR 2.0.2
+
+使用 Intel XeSS SDK `v3.0.2` 所带的 XeSS-SR 2.0.2 Windows x64 DLL。引擎通过 DLL 查询 Vulkan 最低版本、实例及设备扩展和设备特性。必需项包括可写图像无格式写入及可变描述符类型。运行库还会根据设备请求可用的整数 8 位和整数点积特性。分发 `libxess.dll` 时保留 Intel Simplified Software License 和原有版权声明。 [SDK v3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) · [许可](https://github.com/intel/xess/blob/v3.0.2/LICENSE.txt) · [Vulkan 开发指南](https://github.com/intel/xess/blob/v3.0.2/doc/xess_sr_developer_guide_english.md)
+
+```powershell
+$xessSdk = (Resolve-Path '<XeSS-SDK-3.0.2>').Path
+cmake -S . -B build/vulkan-xess -G 'Visual Studio 16 2019' -A x64 -DBUILD_VULKAN=ON "-DRENDER_ENGINE_XESS_SDK_ROOT=$xessSdk"
+cmake --build build/vulkan-xess --config Release
+Copy-Item "$xessSdk/bin/libxess.dll" build/vulkan-xess/src/Example/Release/
+Copy-Item "$xessSdk/bin/libxess.dll" build/vulkan-xess/tests/Release/
+ctest --test-dir build/vulkan-xess -C Release -R 'xess_vulkan|external_upscaler_fallback' --output-on-failure
+.\build\vulkan-xess\src\Example\Release\example.exe --backend=vulkan --vk-validation --upscaler=xess --render-scale=0.67 --taa-demo
+```
+
+XeSS-SR 根据当前显示尺寸和实际场景尺寸选择 SDK 可接受的最高质量档。动态分辨率先复用当前档位允许的尺寸区间，越界时重新匹配。没有匹配档位的帧沿用原生 TAA。XeSS 的输出采用与输入一致的线性 HDR 格式。可用性报告会区分运行库缺失、设备不支持和 Vulkan 要求无法满足。诊断入口 `backend_render_parity.exe --verify-xess build/xess-capture` 使用同样的场景和导出方式。

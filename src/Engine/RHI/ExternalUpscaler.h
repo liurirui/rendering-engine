@@ -6,7 +6,9 @@
 NAMESPACE_START
 
 enum class ExternalUpscalerKind { Fsr, Dlss, Xess };
-enum class UpscalerAvailability { Available, BackendUnsupported, SdkUnavailable, RuntimeUnavailable, DeviceUnsupported };
+enum class UpscalerAvailability {
+    Available, BackendUnsupported, SdkUnavailable, RuntimeUnavailable, DeviceUnsupported, DeviceRequirementsUnavailable
+};
 enum class ExternalUpscaleResult { Success, InputsUnavailable, InitializationFailed, DispatchFailed };
 
 // 单采样场景输入按纹理行存储，输出由调用者持有。每个实例只积累一个视图的历史。
@@ -28,7 +30,10 @@ struct ExternalUpscaleDispatch {
 class ExternalUpscaler {
 public:
     virtual ~ExternalUpscaler() = default;
-    // 在图形作用域外录制。输入为 ShaderSample，输出为 StorageWrite，返回时恢复该状态。
+    // 供帧图分配和声明输出。SDK 可以要求与输入格式一致或在本阶段读取自己的写入。
+    virtual TextureFormat outputFormat(TextureFormat) const { return TextureFormat::RGBA16_Float; }
+    virtual TextureAccess outputAccess() const { return TextureAccess::StorageWrite; }
+    // 在图形作用域外录制。输入为 ShaderSample，输出状态由 outputAccess 指定，返回时恢复该状态。
     virtual ExternalUpscaleResult dispatch(const ExternalUpscaleDispatch& input) = 0;
 };
 

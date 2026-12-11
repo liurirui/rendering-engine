@@ -116,6 +116,7 @@ bool supportsAccess(const TextureDesc& desc, const RenderGraphResourceAccess& us
     case TextureAccess::StorageRead:
     case TextureAccess::StorageWrite:
     case TextureAccess::StorageReadWrite:
+    case TextureAccess::StorageOverwrite:
         return use.access == RenderGraphResourceAccess::textureAccessMode(use.textureAccess) && !use.storeAction && validStorageImageDesc(desc);
     default:
         return false;

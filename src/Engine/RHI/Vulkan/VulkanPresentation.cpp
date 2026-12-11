@@ -56,6 +56,7 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
     auto& s = *state_;
     if (s.instance) throw std::logic_error("Vulkan context already initialized.");
     auto extensions = instanceExtensions;
+    s.loadXess(extensions);
     const char* layer = "VK_LAYER_KHRONOS_validation";
     VkDebugUtilsMessengerCreateInfoEXT debug{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
     debug.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
@@ -130,24 +131,46 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
     queue.queueFamilyIndex = s.queueFamily;
     queue.queueCount = 1;
     queue.pQueuePriorities = &priority;
-    const char* swapchainExtension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    const std::vector<const char*> baseExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkPhysicalDeviceVulkan13Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     features.dynamicRendering = VK_TRUE;
     features.synchronization2 = VK_TRUE;
-    VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-    device.pNext = &features;
-    device.queueCreateInfoCount = 1;
-    device.pQueueCreateInfos = &queue;
-    device.enabledExtensionCount = 1;
-    device.ppEnabledExtensionNames = &swapchainExtension;
     VkPhysicalDeviceFeatures available{};
     vkGetPhysicalDeviceFeatures(s.physical, &available);
-    VkPhysicalDeviceFeatures enabled{};
-    enabled.independentBlend = available.independentBlend;
+    VkPhysicalDeviceFeatures2 enabled{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &features};
+    enabled.features.independentBlend = available.independentBlend;
     VkPhysicalDeviceVulkan12Features vulkan12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    s.enableFsrFeatures(enabled, vulkan12, features, (selectedQueueFlags & VK_QUEUE_COMPUTE_BIT) != 0);
-    device.pEnabledFeatures = &enabled;
-    requireVulkan(vkCreateDevice(s.physical, &device, nullptr, &s.device), "Create Vulkan device");
+    const bool computeQueue = (selectedQueueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
+    s.enableFsrFeatures(enabled.features, vulkan12, features, computeQueue);
+
+    auto createDevice = [&](const void* featureChain, const std::vector<const char*>& deviceExtensions) {
+        VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+        device.pNext = featureChain;
+        device.queueCreateInfoCount = 1;
+        device.pQueueCreateInfos = &queue;
+        device.enabledExtensionCount = static_cast<std::uint32_t>(deviceExtensions.size());
+        device.ppEnabledExtensionNames = deviceExtensions.data();
+        return vkCreateDevice(s.physical, &device, nullptr, &s.device);
+    };
+    auto deviceExtensions = baseExtensions;
+    const auto baseFeatures = features;
+    const auto baseVulkan12 = vulkan12;
+    const auto baseEnabled = enabled;
+    void* featureChain = &enabled;
+    const bool useXess = s.enableXessRequirements(deviceExtensions, featureChain, computeQueue);
+    VkResult createResult = useXess ? createDevice(featureChain, deviceExtensions) : VK_ERROR_FEATURE_NOT_PRESENT;
+    if (!useXess || createResult == VK_ERROR_FEATURE_NOT_PRESENT || createResult == VK_ERROR_EXTENSION_NOT_PRESENT) {
+        if (useXess) {
+            Logger::Warn("Vulkan device rejected XeSS feature requirements. Continuing without XeSS.");
+            s.xessAvailability = UpscalerAvailability::DeviceRequirementsUnavailable;
+        }
+        // SDK 可能已原地修改结构或串上自己的节点。退回本地的基础设备功能。
+        enabled = baseEnabled;
+        vulkan12 = baseVulkan12;
+        features = baseFeatures;
+        createResult = createDevice(&enabled, baseExtensions);
+    }
+    requireVulkan(createResult, "Create Vulkan device");
     vkGetDeviceQueue(s.device, s.queueFamily, 0, &s.queue);
 
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};

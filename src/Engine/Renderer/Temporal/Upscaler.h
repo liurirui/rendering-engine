@@ -12,6 +12,7 @@ inline const char* upscalerAvailabilityText(UpscalerAvailability availability) {
     case UpscalerAvailability::SdkUnavailable: return "SDK adapter unavailable in this build";
     case UpscalerAvailability::RuntimeUnavailable: return "compatible SDK runtime unavailable";
     case UpscalerAvailability::DeviceUnsupported: return "device does not support this SDK";
+    case UpscalerAvailability::DeviceRequirementsUnavailable: return "SDK Vulkan requirements unavailable";
     }
     return "unknown";
 }

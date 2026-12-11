@@ -99,15 +99,18 @@ enum class TextureAccess {
     ResolveDestination,
     StorageRead,
     StorageWrite,
-    StorageReadWrite
+    StorageReadWrite,
+    // 阶段覆盖声明范围，也可读取本阶段已经写入的内容。阶段开始时内容可未定义。
+    StorageOverwrite
 };
 
 inline bool isStorageAccess(TextureAccess access) {
-    return access == TextureAccess::StorageRead || access == TextureAccess::StorageWrite || access == TextureAccess::StorageReadWrite;
+    return access == TextureAccess::StorageRead || access == TextureAccess::StorageWrite ||
+        access == TextureAccess::StorageReadWrite || access == TextureAccess::StorageOverwrite;
 }
 
 inline bool writesStorage(TextureAccess access) {
-    return access == TextureAccess::StorageWrite || access == TextureAccess::StorageReadWrite;
+    return access == TextureAccess::StorageWrite || access == TextureAccess::StorageReadWrite || access == TextureAccess::StorageOverwrite;
 }
 
 inline bool storageImageFormat(TextureFormat format) {

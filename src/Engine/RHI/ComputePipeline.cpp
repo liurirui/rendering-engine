@@ -21,6 +21,7 @@ bool validComputeSlots(const ComputeCapabilities& capabilities, const ComputePip
     for (auto slot = desc.storageImages.begin(); slot != desc.storageImages.end(); ++slot) {
         const auto sameBinding = [slot](const auto& other) { return other.binding == slot->binding; };
         if (slot->binding >= capabilities.maxStorageImageBindings || !storageImageFormat(slot->format) || !isStorageAccess(slot->access) ||
+            slot->access == TextureAccess::StorageOverwrite ||
             std::any_of(desc.storageImages.begin(), slot, sameBinding) ||
             std::any_of(desc.storageBuffers.begin(), desc.storageBuffers.end(), sameBinding)) return false;
     }
