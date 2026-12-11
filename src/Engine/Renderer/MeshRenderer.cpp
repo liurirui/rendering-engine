@@ -957,10 +957,14 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         sceneDepthHierarchy_.reset();
     }
     RenderGraphResourceHandle trace, reflectedOpaque;
+    std::shared_ptr<const ScreenSpaceReflectionMeasurement> reflectionMeasurement;
     if (wantsReflectionTrace && opaqueColor.isValid() && hierarchy.isValid()) {
         if (!screenSpaceReflection_) screenSpaceReflection_ = std::make_unique<ScreenSpaceReflection>();
         trace = screenSpaceReflection_->addTrace(rg, renderContext_, shaders, opaqueColor, hierarchy,
             surface.normalRoughness, view, options.screenSpaceReflection);
+        if (options.screenSpaceReflection.measureTrace)
+            reflectionMeasurement = screenSpaceReflection_->addMeasurement(rg, renderContext_, shaders, trace, hierarchy,
+                surface.normalRoughness, view, options.screenSpaceReflection);
         if (wantsReflectionComposite && trace.isValid()) {
             const auto terms = addSceneReflectionTermsPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, iblSystem_.get());
             reflectedOpaque = screenSpaceReflection_->addComposite(rg, shaders, opaqueColor, trace, terms);
@@ -1006,7 +1010,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (!multisampled) {
         const bool exportSurface = options.needsSceneVelocity() || options.usesShutterBlur();
         return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, grid, opaqueColor,
-            surface.normalRoughness, ao.full, ao.half, ao.algorithm, hierarchy, trace, reflectedOpaque};
+            surface.normalRoughness, ao.full, ao.half, ao.algorithm, hierarchy, trace, reflectedOpaque, reflectionMeasurement};
     }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());

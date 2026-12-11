@@ -205,11 +205,20 @@ struct ScreenSpaceReflectionOptions {
     float thickness = .12f; // 命中容差，以正向视深的世界单位计量。
     float roughnessLimit = .8f;
     bool enabled = false; // 用命中结果替换不透明 PBR 的环境镜面份额。
+    bool measureTrace = false; // 为本次场景提交统计命中与未命中的不透明纹素。
 
     bool requestsTrace() const {
-        return (enabled || exportTrace) && std::isfinite(maxDistance) && maxDistance > 0.f && std::isfinite(thickness) && thickness > 0.f &&
+        return (enabled || exportTrace || measureTrace) && std::isfinite(maxDistance) && maxDistance > 0.f && std::isfinite(thickness) && thickness > 0.f &&
             std::isfinite(roughnessLimit) && roughnessLimit > 0.f;
     }
+};
+
+struct ScreenSpaceReflectionMetrics {
+    // 仅统计有深度、朝向相机且低于粗糙度上限的不透明场景纹素。
+    std::uint32_t hitPixels = 0;  // 追踪置信度大于零。
+    std::uint32_t missedPixels = 0; // 合成启用时，这些位置保留环境探针。
+
+    std::uint32_t eligiblePixels() const { return hitPixels + missedPixels; }
 };
 
 struct RenderFrameOptions {

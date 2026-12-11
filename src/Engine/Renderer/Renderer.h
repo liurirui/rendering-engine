@@ -25,6 +25,7 @@ class Scene;
 class Texture2D;
 struct ClusterLightGrid;
 struct RenderStats;
+struct ScreenSpaceReflectionMeasurement;
 
 // 描述稳定相机历史在本帧的可用性，供宿主诊断重投影的起始帧。
 enum class ViewHistoryStatus {
@@ -157,6 +158,8 @@ public:
     const RenderTargetPool::Stats& getRenderTargetPoolStats() const { return renderTargetPool_.stats(); }
     // 仅读回最近一次有效场景的统计，须先提交该帧。调用可能等待 GPU 完成。
     std::optional<ClusterLightMetrics> readLastClusterLightMetrics();
+    // 本次场景已请求测量且提交成功后才返回数值。调用可能等待 GPU 完成。
+    std::optional<ScreenSpaceReflectionMetrics> readLastScreenSpaceReflectionMetrics();
 
 private:
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera,
@@ -174,6 +177,7 @@ private:
     RenderGraph frameGraph_;
     RenderGraph::Stats lastRenderGraphStats_;
     std::weak_ptr<const ClusterLightGrid> lastClusterLights_;
+    std::weak_ptr<const ScreenSpaceReflectionMeasurement> lastReflectionMeasurement_;
     glm::ivec2 requestedDisplayExtent_{0};
     glm::ivec2 displayExtent_{0};
     float appliedRenderScale_ = 1.f;

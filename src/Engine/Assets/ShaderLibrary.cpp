@@ -105,6 +105,7 @@ const char* ShaderLibrary::SceneDepthReduceShaderName() { return "engine/scene/h
 const char* ShaderLibrary::SceneColorReduceShaderName() { return "engine/scene/opaque-mips-reduce"; }
 const char* ShaderLibrary::ScreenSpaceReflectionShaderName() { return "engine/scene/ssr-trace"; }
 const char* ShaderLibrary::ScreenSpaceReflectionCompositeShaderName() { return "engine/scene/ssr-composite"; }
+const char* ShaderLibrary::ScreenSpaceReflectionReduceShaderName() { return "engine/scene/ssr-reduce"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
 const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighting/cluster-count"; }
@@ -230,6 +231,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/screen_space_reflection.frag", ""});
     registerPass(ScreenSpaceReflectionCompositeShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/screen_space_reflection_composite.frag", ""});
+    registerComputePass(ScreenSpaceReflectionReduceShaderName(), {"resources/shaders/screen_space_reflection_reduce.comp",
+        {{0, BufferAccess::StorageWrite}}, {{1, TextureFormat::RGBA32_Float, TextureAccess::StorageRead}}});
 }
 
 void ShaderLibrary::registerTechnique(const ShaderTechniqueDesc& technique) {
@@ -360,6 +363,19 @@ std::shared_ptr<Shader> ShaderLibrary::getWeightedTransparencyVariant(const Shad
     const auto& weighted = programs_.at(buildProgramKey(variant.name, pass, variant.defines));
     if (!weighted.source.supportsWeightedTransparency || base.compiledSources != weighted.compiledSources) return nullptr;
     return clustered ? getClusteredLightingVariant(variant) : shader;
+}
+
+std::shared_ptr<Shader> ShaderLibrary::getScreenSpaceReflectionCountVariant(std::uint32_t tileSize) {
+    constexpr auto pass = ShaderPassType::Forward;
+    const ShaderHandle trace(ScreenSpaceReflectionShaderName());
+    if (!getPassStrict(trace, pass)) return nullptr;
+    const ShaderHandle count(trace.name, {"ENGINE_SSR_COUNT_TILE " + std::to_string(tileSize)});
+    const auto shader = getPassStrict(count, pass);
+    if (!shader) return nullptr;
+
+    const auto& traceProgram = programs_.at(buildProgramKey(trace.name, pass, trace.defines));
+    const auto& countProgram = programs_.at(buildProgramKey(count.name, pass, count.defines));
+    return traceProgram.compiledSources == countProgram.compiledSources ? shader : nullptr;
 }
 
 std::uint64_t ShaderLibrary::standardShadowRevision(const Shader& program) const {

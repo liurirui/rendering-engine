@@ -8,9 +8,12 @@
 #include <Engine/Base/Light.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Scene/Scene.h>
+#include <RHI/Shader.h>
 #include <algorithm>
+#include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <string>
 
 namespace surface_test {
@@ -18,13 +21,29 @@ namespace surface_test {
 template<class BeginFrame, class EndFrame, class ReadPixels>
 void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context, const char* backend, bool supportsTrace,
     BeginFrame beginFrame, EndFrame endFrame, ReadPixels readPixels, const std::function<void()>& failComposite = {},
-    const std::function<void()>& rejectTerms = {}, const std::function<void()>& failApply = {}) {
+    const std::function<void()>& rejectTerms = {}, const std::function<void()>& failApply = {},
+    const std::function<void()>& failMeasurement = {}) {
     using namespace realtimerenderingengine;
     using compute_test::require;
     const glm::ivec2 extent(121, 79);
     Camera camera({0.f, 0.f, 3.f});
     const auto view = camera.getView(float(extent.x) / extent.y);
     AssetManager assets(context, ".");
+    auto& shaders = assets.getShaderLibrary();
+    shader_test::IncludeSources reflectionSources(backend);
+    const auto copySource = [&](const char* file) {
+        const auto original = std::filesystem::path("resources/shaders") / file;
+        std::ifstream input(original, std::ios::binary);
+        require(input.good(), "could not open the original SSR shader source");
+        const std::string source{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        reflectionSources.write(file, source);
+        return source;
+    };
+    const ShaderHandle traceProgram(ShaderLibrary::ScreenSpaceReflectionShaderName());
+    const auto surfaceSource = copySource("screen_space_reflection_surface.glsl");
+    copySource("screen_space_reflection.frag");
+    shaders.registerPass(traceProgram.name, ShaderPassType::Forward, {"resources/shaders/fullscreen.vert",
+        (reflectionSources.root / "screen_space_reflection.frag").generic_string(), ""});
     Renderer renderer(context, assets);
     renderer.resize(extent.x, extent.y);
     Scene scene("SSR ray intervals and opaque radiance");
@@ -82,6 +101,8 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
     const auto render = [&] {
         beginFrame();
         const auto frame = renderer.renderFrame(scene, camera, options);
+        if (options.screenSpaceReflection.measureTrace && context.recordingSubmission())
+            require(!renderer.readLastScreenSpaceReflectionMetrics(), "SSR returned counts before submission");
         endFrame();
         return frame;
     };
@@ -91,7 +112,8 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
         return frame;
     };
     const auto baseline = capture();
-    require(!baseline.screenSpaceReflectionTrace, "default rendering published unrequested SSR diagnostics");
+    require(!baseline.screenSpaceReflectionTrace && !renderer.readLastScreenSpaceReflectionMetrics(),
+        "default rendering published unrequested SSR diagnostics");
     const auto baseColor = readPixels(*baseline.color);
     const auto verifyUnchangedHdr = [&](const RenderedFrame& frame) {
         const auto resultColors = readPixels(*frame.color);
@@ -103,8 +125,10 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
     const auto polished = capture();
     if (!supportsTrace) {
         options.screenSpaceReflection.enabled = true;
+        options.screenSpaceReflection.measureTrace = true;
         const auto unsupported = capture();
-        require(!unsupported.screenSpaceReflectionTrace && !unsupported.screenSpaceReflectionApplied && unsupported.sceneDepth,
+        require(!unsupported.screenSpaceReflectionTrace && !unsupported.screenSpaceReflectionApplied && unsupported.sceneDepth &&
+            !renderer.readLastScreenSpaceReflectionMetrics(),
             "unavailable SSR lost its base scene depth");
         verifyUnchangedHdr(unsupported);
         std::cout << backend << " SSR trace capability fallback preserved scene depth\n";
@@ -120,6 +144,38 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
     std::cout << backend << " SSR mirror center trace=" << hit.r << '/' << hit.g << '/' << hit.b << '/' << hit.a << '\n';
     require(hit.b > 2.f && hit.a > .5f, "SSR did not return the visible blue emitter on the mirror");
     verifyUnchangedHdr(polished);
+
+    // 只保留镜面作为发射追踪的表面。发光板虽过粗，仍可被镜面射线命中。
+    lamp.second->material.roughness = 1.f;
+    const auto receiverFirst = view.viewProjection() * glm::vec4(receiver - glm::vec3(.22f, .30f, 0.f), 1.f);
+    const auto receiverLast = view.viewProjection() * glm::vec4(receiver + glm::vec3(.22f, .30f, 0.f), 1.f);
+    const auto pixelBound = [&](const glm::vec4& corner) {
+        return glm::ivec2(glm::ceil((glm::vec2(corner) / corner.w * .5f + .5f) * glm::vec2(extent) - .5f));
+    };
+    const auto covered = pixelBound(receiverLast) - pixelBound(receiverFirst);
+    const auto expectedEligible = static_cast<std::uint32_t>(covered.x * covered.y);
+    options.screenSpaceReflection.measureTrace = true;
+    const auto measuredFrame = capture();
+    const auto measuredTrace = readTrace(measuredFrame);
+    const auto measuredHdr = readPixels(*measuredFrame.color);
+    const auto countHits = [](const auto& pixels) {
+        return static_cast<std::uint32_t>(std::count_if(pixels.begin(), pixels.end(), [](const auto& pixel) { return pixel.a > 0.f; }));
+    };
+    const auto measured = renderer.readLastScreenSpaceReflectionMetrics();
+    if (measured) std::cout << backend << " SSR visible hit/miss/eligible=" << measured->hitPixels << '/' << measured->missedPixels << '/'
+        << measured->eligiblePixels() << ", raw hits=" << countHits(measuredTrace) << ", projected coverage=" << expectedEligible << '\n';
+    require(measured && measured->eligiblePixels() == expectedEligible && measured->hitPixels == countHits(measuredTrace) &&
+        measured->hitPixels > 0 && measured->missedPixels > 0, "SSR measurement did not match projected coverage and trace hits");
+    options.screenSpaceReflection.exportTrace = false;
+    const auto statsOnly = capture();
+    const auto statsOnlyCounts = renderer.readLastScreenSpaceReflectionMetrics();
+    require(!statsOnly.screenSpaceReflectionTrace && !statsOnly.screenSpaceReflectionApplied && statsOnlyCounts &&
+        readPixels(*statsOnly.color) == measuredHdr &&
+        statsOnlyCounts->hitPixels == measured->hitPixels && statsOnlyCounts->missedPixels == measured->missedPixels,
+        "SSR measurement depended on trace export or applied composition");
+    lamp.second->material.roughness = .12f;
+    options.screenSpaceReflection.measureTrace = false;
+    options.screenSpaceReflection.exportTrace = true;
 
     mirror.second->material.roughness = .65f;
     const auto rough = readTrace(capture())[offset];
@@ -174,11 +230,68 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
         std::cout << backend << " unavailable SSR terms preserved AO, trace and original HDR\n";
         options.screenSpaceAo.enabled = false;
     }
+    options.screenSpaceReflection.measureTrace = true;
     const auto composed = capture();
+    options.screenSpaceReflection.measureTrace = false;
     require(composed.screenSpaceReflectionApplied && composed.opaqueColor && composed.sceneDepth, "SSR composition did not publish");
-    const auto raw = readTrace(composed)[offset];
-    const auto composedPixel = readPixels(*composed.color)[offset];
+    const auto composedTrace = readTrace(composed);
+    const auto composedCounts = renderer.readLastScreenSpaceReflectionMetrics();
+    require(composedCounts && composedCounts->hitPixels == countHits(composedTrace) && composedCounts->hitPixels > 0,
+        "SSR composition did not publish measurements of the applied trace");
+    const auto raw = composedTrace[offset];
+    const auto composedHdr = readPixels(*composed.color);
+    const auto composedPixel = composedHdr[offset];
     const auto opaquePixel = readPixels(*composed.opaqueColor)[offset];
+    if (failMeasurement) {
+        options.screenSpaceReflection.measureTrace = true;
+        failMeasurement();
+        const auto withoutCounts = capture(1);
+        require(!renderer.readLastScreenSpaceReflectionMetrics() && withoutCounts.screenSpaceReflectionApplied &&
+            readTrace(withoutCounts) == composedTrace && readPixels(*withoutCounts.color)[offset] == composedPixel,
+            "failed SSR measurement affected reflection composition or reused old counts");
+        options.screenSpaceReflection.measureTrace = false;
+        std::cout << backend << " failed SSR measurement preserved the trace and applied composition\n";
+    }
+
+    const auto traceShader = shaders.getPassStrict(traceProgram, ShaderPassType::Forward);
+    const ShaderHandle countProgram(traceProgram.name, {"ENGINE_SSR_COUNT_TILE 16"});
+    const auto countShader = shaders.getPassStrict(countProgram, ShaderPassType::Forward);
+    require(traceShader && countShader, "SSR reload fixture did not start with both diagnostic variants");
+    const auto traceRevision = traceShader->programRevision();
+    const auto countRevision = countShader->programRevision();
+    std::string strictSurface = surfaceSource;
+    const std::string threshold = "roughness >= roughnessLimit";
+    const auto thresholdPosition = strictSurface.find(threshold);
+    require(thresholdPosition != std::string::npos, "SSR reload fixture could not locate the roughness threshold");
+    // 用更低的粗糙度门限排除原镜面，只让追踪变体拒绝新的共享源码。
+    strictSurface.replace(thresholdPosition, threshold.size(), "roughness >= min(roughnessLimit, .05)");
+    reflectionSources.write("screen_space_reflection_surface.glsl", strictSurface +
+        "\n#ifndef ENGINE_SSR_COUNT_TILE\n#error Intentional SSR trace variant failure\n#endif\n");
+    shaders.requestReload();
+    options.screenSpaceReflection.measureTrace = true;
+    const auto mixedRevision = capture();
+    const auto staleCounts = renderer.readLastScreenSpaceReflectionMetrics();
+    std::cout << backend << " SSR mismatched reload retained trace hits=" << countHits(readTrace(mixedRevision))
+              << ", measurement available=" << bool(staleCounts) << '\n';
+    require(traceShader->programRevision() == traceRevision && countShader->programRevision() != countRevision &&
+        mixedRevision.screenSpaceReflectionApplied && readPixels(*mixedRevision.color) == composedHdr &&
+        readTrace(mixedRevision) == composedTrace && !staleCounts, "SSR measurement mixed two source revisions after a failed reload");
+
+    reflectionSources.write("screen_space_reflection_surface.glsl", strictSurface);
+    shaders.requestReload();
+    const auto matchedRevision = capture();
+    const auto strictCounts = renderer.readLastScreenSpaceReflectionMetrics();
+    require(traceShader->programRevision() != traceRevision && countHits(readTrace(matchedRevision)) == 0 && strictCounts &&
+        strictCounts->eligiblePixels() == 0, "SSR measurement did not recover when both variants accepted the new source");
+    reflectionSources.write("screen_space_reflection_surface.glsl", surfaceSource);
+    shaders.requestReload();
+    const auto restored = capture();
+    const auto restoredCounts = renderer.readLastScreenSpaceReflectionMetrics();
+    require(restoredCounts && restoredCounts->eligiblePixels() == composedCounts->eligiblePixels() &&
+        restoredCounts->hitPixels == composedCounts->hitPixels && readTrace(restored) == composedTrace,
+        "SSR measurement did not recover the original trace and counts");
+    options.screenSpaceReflection.measureTrace = false;
+
     // 平坦已知的探针辐亮度给出 BRDF 响应。纯金属的基准环境贡献只有镜面项。
     const auto response = probeContribution / probeRadiance;
     const auto expected = glm::vec3(probeHdr[offset]) + raw.a * (glm::vec3(raw) * response - probeContribution);
@@ -229,10 +342,24 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
     std::cout << backend << " SSR after camera turn blue=" << turned.b << ", confidence=" << turned.a << '\n';
     camera.setOrientation(-90.f, 0.f);
     lamp.first->getTransform().setLocalPosition(emitter + glm::vec3(5.f, 0.f, 0.f));
+    options.screenSpaceReflection.measureTrace = true;
     const auto offscreen = capture();
     const auto miss = readTrace(offscreen)[offset];
     const auto missColor = readPixels(*offscreen.color)[offset];
     require(miss == glm::vec4(0.f) && missColor == probeHdr[offset], "offscreen emitter did not fall back exactly to the probe");
+    const auto offscreenCounts = renderer.readLastScreenSpaceReflectionMetrics();
+    require(offscreen.screenSpaceReflectionApplied && offscreenCounts && offscreenCounts->hitPixels == 0 &&
+        offscreenCounts->missedPixels == expectedEligible, "SSR offscreen sample did not report full probe fallback");
+    std::cout << backend << " SSR offscreen hit/miss/eligible=" << offscreenCounts->hitPixels << '/'
+              << offscreenCounts->missedPixels << '/' << offscreenCounts->eligiblePixels() << '\n';
+    mirrorMaterial.roughness = 1.f;
+    capture();
+    const auto empty = renderer.readLastScreenSpaceReflectionMetrics();
+    require(empty && empty->eligiblePixels() == 0, "SSR measurement counted ineligible pixels or reported stale counts");
+    mirrorMaterial.roughness = .12f;
+    options.screenSpaceReflection.measureTrace = false;
+    capture();
+    require(!renderer.readLastScreenSpaceReflectionMetrics(), "SSR measurement leaked into a frame that did not request it");
 
     lamp.first->getTransform().setLocalPosition(emitter);
     environment.write("reflection-incompatible.frag", R"SHADER(#version 420 core
@@ -323,8 +450,10 @@ void main() {
 
     options.sceneSamples = 4;
     options.screenSpaceReflection.enabled = true;
+    options.screenSpaceReflection.measureTrace = true;
     const auto multisampled = capture();
-    if (multisampled.sceneSamples > 1) require(!multisampled.screenSpaceReflectionTrace && !multisampled.screenSpaceReflectionApplied,
+    if (multisampled.sceneSamples > 1) require(!multisampled.screenSpaceReflectionTrace && !multisampled.screenSpaceReflectionApplied &&
+        !renderer.readLastScreenSpaceReflectionMetrics(),
         "multisampled frame unexpectedly traced without scene depth");
     std::cout << backend << " SSR sharp / rough blue=" << hit.b << '/' << rough.b << ", rough confidence=" << rough.a
               << ", offscreen confidence=" << miss.a << ", MSAA=" << multisampled.sceneSamples << '\n';

@@ -394,6 +394,10 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     const RenderedFrame& frame, bool presented, bool cameraIsLooking,
     RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction) {
     if (!initialized_) return;
+    if (frameOptions.screenSpaceReflection.measureTrace) {
+        reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
+        frameOptions.screenSpaceReflection.measureTrace = false;
+    }
     const auto* displayedView = presented ? &frame.view : nullptr;
     const auto sceneSamples = frame.color ? frame.sceneSamples : 0;
     const auto sampleFallback = frame.sceneSampleFallback;
@@ -580,6 +584,16 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             auto& reflections = frameOptions.screenSpaceReflection;
             ImGui::Checkbox("Enable SSR", &reflections.enabled);
             ImGui::Checkbox("Export SSR Trace", &reflections.exportTrace);
+            if (ImGui::Button("Measure SSR Hits")) reflections.measureTrace = true;
+            if (reflectionSample_) {
+                const auto& counts = reflectionSample_->counts;
+                if (!counts) ImGui::TextUnformatted("SSR measurement unavailable");
+                else if (const auto eligible = counts->eligiblePixels(); eligible > 0) {
+                    ImGui::Text("Sample hit rate: %.1f%% (%u / %u)",
+                        100.0 * counts->hitPixels / eligible, counts->hitPixels, eligible);
+                    ImGui::Text(reflectionSample_->composited ? "Sample probe fallback: %u" : "Sample trace misses: %u", counts->missedPixels);
+                } else ImGui::TextUnformatted("Sample has no eligible opaque pixels");
+            }
             if (reflections.enabled || reflections.exportTrace) {
                 ImGui::SliderFloat("Max Distance (world units)", &reflections.maxDistance, .1f, 80.f, "%.2f", ImGuiSliderFlags_Logarithmic);
                 ImGui::SliderFloat("Hit Thickness (world units)", &reflections.thickness, .001f, 2.f, "%.3f", ImGuiSliderFlags_Logarithmic);

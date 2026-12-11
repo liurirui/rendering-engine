@@ -90,6 +90,7 @@ public:
     static const char* SceneColorReduceShaderName();
     static const char* ScreenSpaceReflectionShaderName();
     static const char* ScreenSpaceReflectionCompositeShaderName();
+    static const char* ScreenSpaceReflectionReduceShaderName();
     static const char* ToneMapShaderName();
     static const char* LuminanceClearShaderName();
     static const char* ClusterLightCountShaderName();
@@ -133,6 +134,8 @@ public:
     // 自定义材质技术继续使用原始前向程序。内建材质变体必须匹配当前固定光照程序的源码和存储布局。
     std::shared_ptr<Shader> getClusteredLightingVariant(const ShaderHandle& handle);
     std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered);
+    // 计数变体必须与当前追踪程序使用同一版展开源码。
+    std::shared_ptr<Shader> getScreenSpaceReflectionCountVariant(std::uint32_t tileSize);
     std::shared_ptr<Shader> getRigidVelocityVariant(const ShaderHandle& forward);
     std::shared_ptr<Shader> getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested, bool* carriesPreviousDepth = nullptr);
 

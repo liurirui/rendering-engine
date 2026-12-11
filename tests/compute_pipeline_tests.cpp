@@ -477,7 +477,8 @@ int main(int argc, char** argv) {
                     [&](const Texture2D& texture) { return readTexturePixels(reflectionContext, texture); },
                     [&] { reflectionContext.failNextDraw("scene/ssr-composite:color0"); },
                     [&] { reflectionContext.rejectNextTarget("scene/ssr-terms:color0"); },
-                    [&] { reflectionContext.failNextDraw("scene/hdr:color0", 1); });
+                    [&] { reflectionContext.failNextDraw("scene/hdr:color0", 1); },
+                    [&] { reflectionContext.failNextDraw("scene/ssr-count-tiles"); });
                 if (!reflectionRaster) {
                     require(reflectionContext.nearestTextures() >= 2, "SSR did not allocate both nearest-only hierarchies");
                     std::cout << "OpenGL SSR used both RGBA32F hierarchies with nearest-only filtering\n";

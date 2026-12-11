@@ -234,6 +234,17 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 if (!lastFrameCleared) Logger::Warn("Vulkan Viewer presented a clear frame while display output was unavailable.");
             }
             lastFrameCleared = cleared;
+            if (options.screenSpaceReflection.measureTrace) {
+                const auto counts = renderer.readLastScreenSpaceReflectionMetrics();
+                if (!counts) Logger::Info("Vulkan Viewer SSR measurement unavailable for this frame.");
+                else if (!counts->eligiblePixels()) Logger::Info("Vulkan Viewer SSR sample has no eligible opaque pixels.");
+                else Logger::Info("Vulkan Viewer SSR hit rate=" +
+                    std::to_string(100.0 * counts->hitPixels / counts->eligiblePixels()) + "% (" +
+                    std::to_string(counts->hitPixels) + "/" + std::to_string(counts->eligiblePixels()) + ")" +
+                    (frame.screenSpaceReflectionApplied ? ", probe fallback=" : ", trace misses=") +
+                    std::to_string(counts->missedPixels) + ".");
+                options.screenSpaceReflection.measureTrace = false;
+            }
             if (smoke) {
                 const bool expectClear = frames == 1 || frames == 4;
                 const bool temporal = options.requestsTemporalReconstruction();

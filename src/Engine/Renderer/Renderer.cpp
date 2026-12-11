@@ -5,6 +5,7 @@
 #include "MeshRenderer.h"
 #include "PostProcessRenderer.h"
 #include "Surface/SceneVelocityPass.h"
+#include "Surface/ScreenSpaceReflection.h"
 #include "RenderGraph/RenderGraph.h"
 #include <Assets/AssetManager.h>
 #include <Base/Logger.h>
@@ -167,6 +168,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
     RenderFrameOptions options, bool sceneInput) {
     lastClusterLights_.reset();
+    lastReflectionMeasurement_.reset();
     const bool targetsReady = updateResolution(options);
     const bool useTemporal = options.requestsTemporalReconstruction();
     const bool singleSampleForTaa = useTemporal && (options.sceneSamples == 2 || options.sceneSamples == 4);
@@ -431,6 +433,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.localShadows = meshRenderer_->localShadowStats();
     frame.localLights = meshRenderer_->localLightStats();
     lastClusterLights_ = sceneOutput.clusterLights;
+    lastReflectionMeasurement_ = sceneOutput.reflectionMeasurement;
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
     frame.sceneDepthHierarchy = frameGraph_.exportedTexture(depthHierarchyExport);
     frame.screenSpaceReflectionTrace = frameGraph_.exportedTexture(traceExport);
@@ -566,6 +569,11 @@ std::optional<ClusterLightMetrics> Renderer::readLastClusterLightMetrics() {
     ClusterLightMetrics metrics;
     if (!renderContext_.readBuffer(*grid->metrics.native, grid->metrics.range(), &metrics)) return {};
     return metrics;
+}
+
+std::optional<ScreenSpaceReflectionMetrics> Renderer::readLastScreenSpaceReflectionMetrics() {
+    const auto measurement = lastReflectionMeasurement_.lock();
+    return measurement ? readScreenSpaceReflectionMeasurement(renderContext_, *measurement) : std::nullopt;
 }
 
 UpscalerAvailability Renderer::upscalerAvailability(UpscalerMode mode) const {

@@ -23,6 +23,7 @@ class IBLSystem;
 class RenderTarget;
 class SceneTextureHierarchy;
 class ScreenSpaceReflection;
+struct ScreenSpaceReflectionMeasurement;
 
 struct ScenePassOutput {
     RenderGraphResourceHandle hdr;
@@ -39,6 +40,7 @@ struct ScenePassOutput {
     RenderGraphResourceHandle depthHierarchy;
     RenderGraphResourceHandle reflectionTrace;
     RenderGraphResourceHandle reflectedOpaqueColor;
+    std::shared_ptr<const ScreenSpaceReflectionMeasurement> reflectionMeasurement;
 };
 
 class MeshRenderer {
