@@ -56,6 +56,21 @@ void verifyHostBindings(OpenGLRenderContext& context, const ComputePipeline& pip
     glad_glGetError = realGetError;
     require(!dispatched && bindingsRestored(), "failed compute bindings did not preserve the host SSBO state");
 
+    const char* source = "#version 430 core\nlayout(local_size_x = 1) in;\nvoid main() {}\n";
+    const auto pending = glCreateShaderProgramv(GL_COMPUTE_SHADER, 1, &source);
+    GLint linked = GL_FALSE;
+    if (pending) glGetProgramiv(pending, GL_LINK_STATUS, &linked);
+    if (!linked && pending) glDeleteProgram(pending);
+    require(linked != GL_FALSE, "host program fixture could not be linked");
+    glUseProgram(pending);
+    glDeleteProgram(pending);
+    const bool dispatchedWithPendingProgram = context.dispatch(pipeline, bindings, {3, 1, 1});
+    GLint current = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &current);
+    glUseProgram(0);
+    require(!dispatchedWithPendingProgram && static_cast<GLuint>(current) == pending && bindingsRestored(),
+        "compute dispatch changed a host program pending deletion");
+
     require(context.dispatch(pipeline, bindings, {3, 1, 1}) && bindingsRestored(),
         "successful dispatch did not preserve the host SSBO state");
 }
@@ -68,6 +83,35 @@ void verifyStorageBuffer(OpenGLRenderContext& context, const ComputeCapabilities
     require(reportsUnavailable, "missing compute entry point did not disable compute capability");
 
     const auto noop = [] {};
+    struct IndirectHostState {
+        GLuint vao = 0;
+        GLuint buffer = 0;
+        IndirectHostState() { glGenVertexArrays(1, &vao); glGenBuffers(1, &buffer); }
+        ~IndirectHostState() { glDeleteVertexArrays(1, &vao); glDeleteBuffers(1, &buffer); }
+    } host;
+    require(host.vao && host.buffer, "indirect draw host bindings could not be allocated");
+    compute_test::verifyComputeIndirectDraw(context, capabilities, "OpenGL", [&] {
+            glBindVertexArray(host.vao);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, host.buffer);
+        }, [&] {
+            GLint vao = 0, buffer = 0;
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+            glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &buffer);
+            require(static_cast<GLuint>(vao) == host.vao && static_cast<GLuint>(buffer) == host.buffer,
+                "indirect draw did not preserve the host array and command buffer bindings");
+            glBindVertexArray(0);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+        },
+        [&](const Texture2D& texture, int x, int y) {
+            std::vector<glm::vec4> pixels(texture.width() * texture.height());
+            context.bindTexture2D(0, &texture);
+            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
+            require(context.checkErrors("OpenGL indirect draw readback"), "indirect draw output could not be read");
+            return pixels[y * texture.width() + x];
+        });
+    GLint currentProgram = -1;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &currentProgram);
+    require(currentProgram == 0, "destroyed graphics program remained bound before compute dispatch");
     compute_test::verifyComputeFilePipeline(context, "OpenGL", noop, noop);
     compute_test::verifyStorageSequence(context, capabilities, "OpenGL", noop, noop,
         [&](const auto& pipeline, const auto& bindings, BufferRange range) {

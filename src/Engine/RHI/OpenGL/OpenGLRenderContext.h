@@ -39,6 +39,8 @@ public:
         PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
     void drawIndexed(const Geometry& geometry, std::uint32_t firstIndex, std::uint32_t indexCount,
         PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
+    bool drawIndirect(const Geometry& geometry, const Buffer& commands, std::size_t offset,
+        PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
 
     virtual void setDepthStencilState(const DepthStencilState& depthStencilState) override;
 
@@ -47,6 +49,7 @@ public:
 private:
     class Texture;
     unsigned int textureName(const Texture2D* texture, TextureUsage requiredUsage) const;
+    unsigned int bufferName(const Buffer& buffer) const;
 
     struct PassState {
         RenderArea area;

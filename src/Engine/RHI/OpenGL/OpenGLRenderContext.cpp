@@ -675,6 +675,23 @@ void OpenGLRenderContext::drawIndexed(const Geometry& resource, std::uint32_t fi
     glBindVertexArray(0);
 }
 
+bool OpenGLRenderContext::drawIndirect(const Geometry& resource, const Buffer& commands, std::size_t offset,
+    PrimitiveTopology topology) {
+    const auto* geometry = dynamic_cast<const OpenGLGeometry*>(&resource);
+    const auto name = bufferName(commands);
+    if (!geometry || &geometry->context != this || !name || !glDrawArraysIndirect || passStates_.empty() ||
+        !validIndirectDrawBuffer(commands, offset)) return false;
+    GLint previousArray = 0, previousCommands = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousArray);
+    glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &previousCommands);
+    glBindVertexArray(geometry->vao);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, name);
+    glDrawArraysIndirect(glTopology(topology), reinterpret_cast<const void*>(offset));
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, static_cast<GLuint>(previousCommands));
+    glBindVertexArray(static_cast<GLuint>(previousArray));
+    return checkErrors("OpenGL indirect draw");
+}
+
 void OpenGLRenderContext::setDepthStencilState(const DepthStencilState& depthStencilState) {
 
     depthStencilState.depthTest ?glEnable(GL_DEPTH_TEST) : glDisable(GL_DEPTH_TEST);

@@ -60,13 +60,15 @@ public:
         PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
     void drawIndexed(const Geometry& geometry, std::uint32_t first, std::uint32_t count,
         PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
+    bool drawIndirect(const Geometry& geometry, const Buffer& commands, std::size_t offset,
+        PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
 
 private:
     struct State;
     class TimestampTimer;
     std::unique_ptr<State> state_;
     void submitDraw(const Geometry& geometry, std::uint32_t first, std::uint32_t count,
-        PrimitiveTopology topology, bool indexed);
+        PrimitiveTopology topology, bool indexed, VkBuffer indirect = VK_NULL_HANDLE, VkDeviceSize offset = 0);
 };
 
 NAMESPACE_END

@@ -850,7 +850,7 @@ RenderGraphResourceHandle RenderGraph::findOrImportTexture(const char* name, con
 }
 
 RenderGraphResourceHandle RenderGraph::importBuffer(const char* name, const Buffer& buffer) {
-    if (!buffer.desc().byteSize || buffer.desc().usage != BufferUsage::Storage) return {};
+    if (!buffer.desc().byteSize || !validBufferUsage(buffer.desc().usage)) return {};
     for (std::size_t index = 0; index < resources_.size(); ++index) {
         const auto& existing = resources_[index].buffer;
         if (existing && existing->native == &buffer) return {static_cast<std::uint32_t>(index), frame_};

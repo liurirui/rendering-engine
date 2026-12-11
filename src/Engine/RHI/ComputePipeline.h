@@ -10,9 +10,21 @@
 
 NAMESPACE_START
 
-enum class BufferUsage { Storage };
+enum class BufferUsage : std::uint32_t { Storage = 1u, Indirect = 2u };
 enum class BufferHostAccess { None, Readback };
-enum class BufferAccess { Undefined, StorageRead, StorageWrite, StorageReadWrite, HostRead };
+enum class BufferAccess { Undefined, StorageRead, StorageWrite, StorageReadWrite, HostRead, IndirectRead };
+
+constexpr BufferUsage operator|(BufferUsage left, BufferUsage right) {
+    return static_cast<BufferUsage>(static_cast<std::uint32_t>(left) | static_cast<std::uint32_t>(right));
+}
+
+constexpr bool hasUsage(BufferUsage usage, BufferUsage required) {
+    return (static_cast<std::uint32_t>(usage) & static_cast<std::uint32_t>(required)) == static_cast<std::uint32_t>(required);
+}
+
+constexpr bool validBufferUsage(BufferUsage usage) {
+    return usage == BufferUsage::Storage || usage == BufferUsage::Indirect || usage == (BufferUsage::Storage | BufferUsage::Indirect);
+}
 
 struct BufferDesc {
     std::size_t byteSize = 0;
@@ -114,5 +126,6 @@ bool validComputeLocalSize(const ComputeWorkGroupLimits& limits, const std::arra
 bool validComputeDispatch(const ComputeCapabilities& capabilities, const ComputePipelineLayout& layout,
     const std::vector<ComputeBufferBinding>& buffers, const std::array<std::uint32_t, 3>& groupCount);
 bool validBufferTransition(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next);
+bool validIndirectDrawBuffer(const Buffer& buffer, std::size_t offset);
 
 NAMESPACE_END

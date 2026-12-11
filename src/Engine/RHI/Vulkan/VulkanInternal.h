@@ -21,7 +21,7 @@ struct VulkanRenderContext::State {
     struct Mesh;
     struct Program;
     struct Attachments;
-    struct StorageBuffer;
+    struct BufferResource;
     struct Compute;
 
     VkInstance instance = VK_NULL_HANDLE;
@@ -131,9 +131,9 @@ struct VulkanRenderContext::State::Mesh final : Geometry {
     VulkanBuffer indices;
 };
 
-struct VulkanRenderContext::State::StorageBuffer final : Buffer {
-    StorageBuffer(State& context, const BufferDesc& desc) : Buffer(desc), owner(context) {}
-    ~StorageBuffer() override { if (native.buffer) owner.destroyBuffer(native); }
+struct VulkanRenderContext::State::BufferResource final : Buffer {
+    BufferResource(State& context, const BufferDesc& desc) : Buffer(desc), owner(context) {}
+    ~BufferResource() override { if (native.buffer) owner.destroyBuffer(native); }
 
     State& owner;
     VulkanBuffer native;

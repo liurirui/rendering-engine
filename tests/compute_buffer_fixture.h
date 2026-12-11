@@ -4,6 +4,7 @@
 #include <Engine/Renderer/RenderGraph/RenderGraph.h>
 #include <Engine/Renderer/RenderTarget.h>
 #include <RHI/Shader.h>
+#include <glm/geometric.hpp>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -31,6 +32,83 @@ void main() {
     outputData.values[index] = 3u * inputData.values[index] + 7u;
 }
 )glsl", {{0, BufferAccess::StorageRead}, {3, BufferAccess::StorageWrite}}};
+}
+
+template<class BeginFrame, class SubmitFrame, class ReadPixel>
+void verifyComputeIndirectDraw(RenderContext& context, const ComputeCapabilities& capabilities, const char* backend,
+    BeginFrame beginFrame, SubmitFrame submitFrame, ReadPixel readPixel) {
+    const ComputePipelineDesc commandSource{"tests/indirect-command", R"glsl(#version 430 core
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) writeonly buffer DrawCommand { uvec4 args; } commandData;
+void main() { commandData.args = uvec4(3u, 1u, 0u, 0u); }
+)glsl", {{0, BufferAccess::StorageWrite}}};
+    const auto compute = context.createComputePipeline(commandSource);
+    auto shader = context.createShader("tests/indirect-triangle");
+    require(compute && shader && shader->compileAndReplace(R"glsl(#version 330 core
+layout(location = 0) in vec2 position;
+void main() { gl_Position = vec4(position, 0.0, 1.0); }
+)glsl", R"glsl(#version 330 core
+layout(location = 0) out vec4 color;
+void main() { color = vec4(0.25, 0.5, 0.75, 1.0); }
+)glsl"), "indirect draw programs are unavailable");
+
+    // 只有 GPU 生成命令后才会绘制覆盖目标的单个大三角形。
+    constexpr float vertices[] = {-1.f, -1.f, 3.f, -1.f, -1.f, 3.f};
+    GeometryDesc geometryDesc;
+    geometryDesc.layout = {2 * sizeof(float), {{0, 2, 0}}};
+    geometryDesc.vertexCount = 3;
+    const auto triangle = context.createGeometry(geometryDesc, vertices);
+    const auto offset = std::lcm(std::size_t{sizeof(std::uint32_t)}, static_cast<std::size_t>(capabilities.storageBufferOffsetAlignment));
+    const BufferRange commandRange{offset, sizeof(DrawIndirectCommand)};
+    const auto byteSize = offset + 2 * commandRange.byteSize;
+    const std::vector<std::uint32_t> zeroCommands(byteSize / sizeof(std::uint32_t));
+    const auto commands = context.createBuffer({byteSize, BufferUsage::Storage | BufferUsage::Indirect,
+        BufferHostAccess::None, "tests/indirect-buffer"}, zeroCommands.data());
+    const auto storageOnly = context.createBuffer({byteSize, BufferUsage::Storage, BufferHostAccess::None, "tests/not-indirect"});
+    RenderTargetDesc targetDesc;
+    targetDesc.debugName = "tests/indirect-target";
+    targetDesc.width = 17;
+    targetDesc.height = 13;
+    targetDesc.colors.emplace_back();
+    RenderTarget target(context, targetDesc);
+    require(triangle && commands && storageOnly && target.isValid(), "indirect draw fixture is unavailable");
+
+    RenderGraph graph;
+    const auto arguments = graph.importBuffer("draw arguments", *commands);
+    const auto color = graph.importTexture("draw output", *target.colorTexture());
+    const auto exported = graph.exportTexture("indirect color", {color});
+    graph.addPass("generate indirect command", {{arguments, BufferAccess::StorageWrite, commandRange}},
+        [&](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+            const std::vector<ComputeBufferBinding> bindings{{0, inputs.buffer(arguments, commandRange), commandRange}};
+            return rhi->dispatch(*compute, bindings, {1, 1, 1}) ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+        });
+    graph.addPass("consume indirect command", {{arguments, BufferAccess::IndirectRead, commandRange},
+        RenderGraphResourceAccess::colorAttachment(color, target.framebuffer().colorAttachments.front())},
+        [&](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+            const auto* commandBuffer = inputs.buffer(arguments, commandRange);
+            if (!commandBuffer || !rhi->beginRendering(target.framebuffer())) return RenderGraphPassResult::Failed;
+            GraphicsPipeline pipeline;
+            pipeline.shader = shader.get();
+            pipeline.rasterizationState.cullMode = CullMode::None;
+            rhi->setDepthStencilState({false, false});
+            rhi->bindPipeline(pipeline);
+            const bool rejected = !rhi->drawIndirect(*triangle, *storageOnly, offset) &&
+                !rhi->drawIndirect(*triangle, *commandBuffer, offset + 1) &&
+                !rhi->drawIndirect(*triangle, *commandBuffer, byteSize - sizeof(std::uint32_t));
+            const bool drawn = rhi->drawIndirect(*triangle, *commandBuffer, offset);
+            rhi->endRendering();
+            return rejected && drawn ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+        });
+    beginFrame();
+    require(!context.drawIndirect(*triangle, *commands, offset), "indirect draw outside a graphics pass was accepted");
+    require(graph.executeForOutputs(&context) && graph.exportedTexture(exported) == target.colorTexture() &&
+        !graph.stats().failedPassCount && !graph.stats().skippedPassCount, "indirect graph did not publish its result");
+    submitFrame();
+    const glm::vec4 pixel = readPixel(*target.colorTexture(), 8, 6);
+    require(glm::length(pixel - glm::vec4(.25f, .5f, .75f, 1.f)) < .00001f,
+        "GPU-generated draw command did not produce the expected color");
+    std::cout << backend << " indirect draw: offset=" << offset << ", rgba="
+        << pixel.r << '/' << pixel.g << '/' << pixel.b << '/' << pixel.a << '\n';
 }
 
 template<class BeginFrame, class SubmitFrame>

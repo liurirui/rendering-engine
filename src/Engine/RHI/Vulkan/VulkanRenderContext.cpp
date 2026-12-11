@@ -222,13 +222,17 @@ std::optional<ComputeCapabilities> VulkanRenderContext::computeCapabilities() co
 
 std::unique_ptr<Buffer> VulkanRenderContext::createBuffer(const BufferDesc& desc, const void* initialData) {
     auto& s = *state_;
-    if (!s.compute || s.rendering || !desc.byteSize || desc.usage != BufferUsage::Storage) return {};
+    const bool storage = hasUsage(desc.usage, BufferUsage::Storage);
+    if (!s.device || s.rendering || !desc.byteSize || !validBufferUsage(desc.usage) || (storage && !s.compute)) return {};
+    VkBufferUsageFlags usage = 0;
+    if (storage) usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    if (hasUsage(desc.usage, BufferUsage::Indirect)) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     try {
-        auto buffer = std::make_unique<State::StorageBuffer>(s, desc);
-        buffer->native = s.createBuffer(desc.byteSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, initialData);
+        auto buffer = std::make_unique<State::BufferResource>(s, desc);
+        buffer->native = s.createBuffer(desc.byteSize, usage, initialData);
         return buffer;
     } catch (const std::exception& error) {
-        Logger::Error("Vulkan storage buffer creation failed. name=" + desc.debugName + ", reason=" + error.what());
+        Logger::Error("Vulkan buffer creation failed. name=" + desc.debugName + ", reason=" + error.what());
         return {};
     }
 }
@@ -243,6 +247,7 @@ BufferScope bufferScope(BufferAccess access) {
     switch (access) {
     case BufferAccess::Undefined: return {VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE};
     case BufferAccess::HostRead: return {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
+    case BufferAccess::IndirectRead: return {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT};
     case BufferAccess::StorageRead: return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
     case BufferAccess::StorageWrite: return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
     case BufferAccess::StorageReadWrite:
@@ -254,22 +259,25 @@ BufferScope bufferScope(BufferAccess access) {
 
 bool VulkanRenderContext::transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) {
     auto& s = *state_;
-    const auto* storage = dynamic_cast<const State::StorageBuffer*>(&buffer);
-    if (!storage || &storage->owner != &s || !s.recording || s.rendering ||
+    const auto* native = dynamic_cast<const State::BufferResource*>(&buffer);
+    if (!native || &native->owner != &s || !s.recording || s.rendering ||
         !validBufferTransition(buffer, range, previous, next)) return false;
     if (previous == BufferAccess::Undefined || (previous == next && !writesStorage(previous))) return true;
 
     auto source = bufferScope(previous);
     const auto destination = bufferScope(next);
-    // 最近一次访问即使是计算读取，HostRead 也要让更早的计算写入对 CPU 可见。
-    if (next == BufferAccess::HostRead && isStorageAccess(previous)) source.access |= VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    // 切换消费者时，同时让更早的计算写入对新访问可见。
+    if (hasUsage(buffer.desc().usage, BufferUsage::Storage) && (!isStorageAccess(previous) || !isStorageAccess(next))) {
+        source.stage |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        source.access |= VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    }
     VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
     barrier.srcStageMask = source.stage;
     barrier.srcAccessMask = source.access;
     barrier.dstStageMask = destination.stage;
     barrier.dstAccessMask = destination.access;
     barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.buffer = storage->native.buffer;
+    barrier.buffer = native->native.buffer;
     barrier.offset = range.offset;
     barrier.size = range.byteSize;
     VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
@@ -281,16 +289,16 @@ bool VulkanRenderContext::transitionBuffer(const Buffer& buffer, BufferRange ran
 
 bool VulkanRenderContext::readBuffer(const Buffer& buffer, BufferRange range, void* destination) {
     auto& s = *state_;
-    const auto* storage = dynamic_cast<const State::StorageBuffer*>(&buffer);
-    if (!storage || &storage->owner != &s || s.recording || !destination || !buffer.contains(range) ||
+    const auto* native = dynamic_cast<const State::BufferResource*>(&buffer);
+    if (!native || &native->owner != &s || s.recording || !destination || !buffer.contains(range) ||
         buffer.desc().hostAccess != BufferHostAccess::Readback) return false;
     try {
         if (s.submitted) requireVulkan(vkWaitForFences(s.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "Wait for Vulkan buffer readback");
         // 将分配从起点映射，调用方的字节偏移无需满足 Vulkan 的映射对齐限制。
         void* mapped = nullptr;
-        requireVulkan(vkMapMemory(s.device, storage->native.memory, 0, VK_WHOLE_SIZE, 0, &mapped), "Map Vulkan readback buffer");
+        requireVulkan(vkMapMemory(s.device, native->native.memory, 0, VK_WHOLE_SIZE, 0, &mapped), "Map Vulkan readback buffer");
         std::memcpy(destination, static_cast<const unsigned char*>(mapped) + range.offset, range.byteSize);
-        vkUnmapMemory(s.device, storage->native.memory);
+        vkUnmapMemory(s.device, native->native.memory);
         return true;
     } catch (const std::exception& error) {
         Logger::Error("Vulkan buffer readback failed. name=" + buffer.desc().debugName + ", reason=" + error.what());

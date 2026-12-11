@@ -323,7 +323,7 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
     std::vector<VkDescriptorBufferInfo> bufferInfos;
     bufferInfos.reserve(buffers.size());
     for (const auto& binding : buffers) {
-        const auto* buffer = dynamic_cast<const State::StorageBuffer*>(binding.buffer);
+        const auto* buffer = dynamic_cast<const State::BufferResource*>(binding.buffer);
         if (!buffer || &buffer->owner != &s) return false;
         bufferInfos.push_back({buffer->native.buffer, binding.range.offset, binding.range.byteSize});
     }
@@ -717,8 +717,22 @@ void VulkanRenderContext::drawIndexed(const Geometry& geometry, std::uint32_t fi
     submitDraw(geometry, first, count, topology, true);
 }
 
+bool VulkanRenderContext::drawIndirect(const Geometry& geometry, const Buffer& commands, std::size_t offset,
+    PrimitiveTopology topology) {
+    auto& s = *state_;
+    const auto* buffer = dynamic_cast<const State::BufferResource*>(&commands);
+    if (!s.rendering || !buffer || &buffer->owner != &s || !validIndirectDrawBuffer(commands, offset)) return false;
+    try {
+        submitDraw(geometry, 0, 0, topology, false, buffer->native.buffer, offset);
+        return true;
+    } catch (const std::exception& error) {
+        Logger::Error(std::string("Vulkan indirect draw failed. reason=") + error.what());
+        return false;
+    }
+}
+
 void VulkanRenderContext::submitDraw(const Geometry& resource, std::uint32_t first, std::uint32_t count,
-    PrimitiveTopology topology, bool indexed) {
+    PrimitiveTopology topology, bool indexed, VkBuffer indirect, VkDeviceSize offset) {
     auto& s = *state_;
     const auto* mesh = dynamic_cast<const State::Mesh*>(&resource);
     auto* program = dynamic_cast<State::Program*>(s.pipeline.shader);
@@ -741,7 +755,10 @@ void VulkanRenderContext::submitDraw(const Geometry& resource, std::uint32_t fir
         vkCmdBindIndexBuffer(s.frame, mesh->indices.buffer, 0, type);
         vkCmdDrawIndexed(s.frame, count, 1, first, 0, 0);
     }
-    else {
+    else if (indirect) {
+        static_assert(sizeof(DrawIndirectCommand) == sizeof(VkDrawIndirectCommand));
+        vkCmdDrawIndirect(s.frame, indirect, offset, 1, sizeof(VkDrawIndirectCommand));
+    } else {
         vkCmdDraw(s.frame, count, 1, first, 0);
     }
 }

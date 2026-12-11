@@ -56,6 +56,8 @@ OpenGL 与 Vulkan Compute 当前支持 SSBO。RHI 托管缓冲区与独立计算
 
 调度与缓冲屏障在图形阶段之外执行。RenderGraph 可根据区段的实际前后访问准备缓冲区屏障，独立调用 RHI 时由调用方声明。OpenGL 按消费者选择 shader storage 或 buffer update 屏障。Vulkan 以声明的字节范围和访问范围录制同步屏障，使用可见且一致的宿主内存实现当前 SSBO 分配。`Readback` 允许提交后等待帧 fence 并拷贝到调用方内存。可写图像访问计划随后接入。 [OpenGL 4.3 核心规范](https://registry.khronos.org/OpenGL/specs/gl/glspec43.core.pdf) · [Vulkan 同步示例](https://docs.vulkan.org/guide/latest/synchronization_examples.html)
 
+同一缓冲区可声明 `Storage | Indirect`。图形阶段开始前将命令区段转换为 `IndirectRead`，Vulkan 以 DRAW_INDIRECT 和 INDIRECT_COMMAND_READ 同步，OpenGL 以 `GL_COMMAND_BARRIER_BIT` 同步。`drawIndirect` 在图形阶段从四字节对齐的偏移读取一条 `DrawIndirectCommand`。生成方负责有效的顶点范围与实例数，`firstInstance` 固定为零以兼容两个后端。 [OpenGL command 屏障](https://wikis.khronos.org/opengl/GLAPI/glMemoryBarrier) · [Vulkan 管线同步与访问范围](https://docs.vulkan.org/spec/latest/chapters/synchronization.html)
+
 `ShaderLibrary` 用 `ComputeShaderPassDesc` 登记计算源码与资源绑定，通过 `getComputePass` 按名称与宏集合取出 RHI 管线。计算阶段共用库的根目录、宏注入和文件热重载。成功重载后新查询获得新管线，已借出的不可变快照由调用方持有到本次使用完成。文件读取或编译失败时保留最近一次成功的变体，修复文件或触发手动刷新后可重新编译。计算与图形阶段各自调用对应的 RHI 创建接口。
 
 `RenderContext::createFrameGpuTimer()` 在时间戳可用时返回渲染线程持有的可选计时器。每个计时器最多保留四个待取的区间，调用方在渲染阶段外标记起止，可丢弃某次区间。`poll()` 按提交顺序取出已完成的毫秒时长和调用方标签。槽位用尽时跳过一次计时，GPU 尚未完成时留待稍后取样。

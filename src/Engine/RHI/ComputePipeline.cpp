@@ -1,4 +1,5 @@
 #include "ComputePipeline.h"
+#include "Geometry.h"
 #include <algorithm>
 
 NAMESPACE_START
@@ -29,7 +30,7 @@ bool validComputeDispatch(const ComputeCapabilities& capabilities, const Compute
         if (!groupCount[axis] || groupCount[axis] > capabilities.workGroups.maxGroupCount[axis]) return false;
     }
     for (auto buffer = buffers.begin(); buffer != buffers.end(); ++buffer) {
-        if (!buffer->buffer || buffer->buffer->desc().usage != BufferUsage::Storage || !buffer->buffer->contains(buffer->range) ||
+        if (!buffer->buffer || !hasUsage(buffer->buffer->desc().usage, BufferUsage::Storage) || !buffer->buffer->contains(buffer->range) ||
             buffer->range.byteSize > capabilities.maxStorageBufferRange ||
             buffer->range.offset % capabilities.storageBufferOffsetAlignment != 0) return false;
         const auto layoutSlot = std::find_if(layout.storageBuffers.begin(), layout.storageBuffers.end(), [buffer](const auto& slot) {
@@ -42,12 +43,20 @@ bool validComputeDispatch(const ComputeCapabilities& capabilities, const Compute
 }
 
 bool validBufferTransition(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) {
-    if (!buffer.contains(range) || buffer.desc().usage != BufferUsage::Storage) return false;
-    const bool hostRead = buffer.desc().hostAccess == BufferHostAccess::Readback;
-    const auto allowed = [hostRead](BufferAccess access) {
-        return isStorageAccess(access) || (hostRead && access == BufferAccess::HostRead);
+    const auto& desc = buffer.desc();
+    if (!buffer.contains(range) || !validBufferUsage(desc.usage)) return false;
+    const auto allowed = [&desc](BufferAccess access) {
+        return (hasUsage(desc.usage, BufferUsage::Storage) && isStorageAccess(access)) ||
+            (hasUsage(desc.usage, BufferUsage::Indirect) && access == BufferAccess::IndirectRead) ||
+            (desc.hostAccess == BufferHostAccess::Readback && access == BufferAccess::HostRead);
     };
     return (previous == BufferAccess::Undefined || allowed(previous)) && allowed(next);
+}
+
+bool validIndirectDrawBuffer(const Buffer& buffer, std::size_t offset) {
+    static_assert(sizeof(DrawIndirectCommand) == 4 * sizeof(std::uint32_t));
+    return hasUsage(buffer.desc().usage, BufferUsage::Indirect) && offset % sizeof(std::uint32_t) == 0 &&
+        buffer.contains({offset, sizeof(DrawIndirectCommand)});
 }
 
 NAMESPACE_END

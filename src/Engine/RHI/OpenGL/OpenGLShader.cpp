@@ -22,12 +22,19 @@ std::string shaderSourcePreview(const char* source) {
     return preview.str();
 }
 
+void releaseProgram(GLuint program, GLuint replacement = 0) {
+    if (!program) return;
+    GLint current = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &current);
+    // 先切换仍在使用的程序，避免后续命令保存一个将于解绑时删除的句柄。
+    if (static_cast<GLuint>(current) == program) glUseProgram(replacement);
+    glDeleteProgram(program);
+}
+
 class OpenGLShader final : public Shader {
 public:
     explicit OpenGLShader(const std::string& debugName) : debugName_(debugName) {}
-    ~OpenGLShader() override {
-        if (program_) glDeleteProgram(program_);
-    }
+    ~OpenGLShader() override { releaseProgram(program_); }
 
     bool compileAndReplace(const char* vertex, const char* fragment, const char* geometry) override;
     bool isValid() const override { return program_ != 0; }
@@ -125,15 +132,15 @@ bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, c
     };
     const auto candidate = compileProgram(debugName_, stages);
     if (!candidate) return false;
-    if (program_) glDeleteProgram(program_);
+    releaseProgram(program_, candidate);
     program_ = candidate;
     return true;
 }
 
-class OpenGLStorageBuffer final : public Buffer {
+class OpenGLBuffer final : public Buffer {
 public:
-    OpenGLStorageBuffer(const OpenGLRenderContext& owner, const BufferDesc& desc) : Buffer(desc), owner(owner) {}
-    ~OpenGLStorageBuffer() override { if (name) glDeleteBuffers(1, &name); }
+    OpenGLBuffer(const OpenGLRenderContext& owner, const BufferDesc& desc) : Buffer(desc), owner(owner) {}
+    ~OpenGLBuffer() override { if (name) glDeleteBuffers(1, &name); }
 
     const OpenGLRenderContext& owner;
     GLuint name = 0;
@@ -143,7 +150,7 @@ class OpenGLComputePipeline final : public ComputePipeline {
 public:
     OpenGLComputePipeline(const OpenGLRenderContext& owner, const ComputeCapabilities& capabilities, ComputePipelineLayout layout, GLuint name)
         : ComputePipeline(std::move(layout)), owner(owner), capabilities(capabilities), name(name) {}
-    ~OpenGLComputePipeline() override { glDeleteProgram(name); }
+    ~OpenGLComputePipeline() override { releaseProgram(name); }
 
     const OpenGLRenderContext& owner;
     ComputeCapabilities capabilities;
@@ -196,8 +203,11 @@ std::unique_ptr<Shader> OpenGLRenderContext::createShader(const std::string& deb
 
 std::unique_ptr<Buffer> OpenGLRenderContext::createBuffer(const BufferDesc& desc, const void* initialData) {
     if (!desc.byteSize || desc.byteSize > static_cast<std::size_t>((std::numeric_limits<GLsizeiptr>::max)()) ||
-        desc.usage != BufferUsage::Storage || !passStates_.empty() || !computeCapabilities()) return {};
-    auto buffer = std::make_unique<OpenGLStorageBuffer>(*this, desc);
+        !validBufferUsage(desc.usage) || !passStates_.empty() ||
+        (hasUsage(desc.usage, BufferUsage::Storage) && !computeCapabilities()) ||
+        (hasUsage(desc.usage, BufferUsage::Indirect) && !glDrawArraysIndirect) ||
+        (desc.hostAccess == BufferHostAccess::Readback && !glGetBufferSubData)) return {};
+    auto buffer = std::make_unique<OpenGLBuffer>(*this, desc);
     glGenBuffers(1, &buffer->name);
     if (!buffer->name) return {};
     GLint previousBuffer = 0;
@@ -206,8 +216,13 @@ std::unique_ptr<Buffer> OpenGLRenderContext::createBuffer(const BufferDesc& desc
     glBufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(desc.byteSize), initialData,
         desc.hostAccess == BufferHostAccess::Readback ? GL_DYNAMIC_READ : GL_DYNAMIC_COPY);
     glBindBuffer(GL_COPY_WRITE_BUFFER, static_cast<GLuint>(previousBuffer));
-    if (!checkErrors("OpenGL storage buffer creation")) return {};
+    if (!checkErrors("OpenGL buffer creation")) return {};
     return buffer;
+}
+
+unsigned int OpenGLRenderContext::bufferName(const Buffer& buffer) const {
+    const auto* native = dynamic_cast<const OpenGLBuffer*>(&buffer);
+    return native && &native->owner == this ? native->name : 0;
 }
 
 std::unique_ptr<ComputePipeline> OpenGLRenderContext::createComputePipeline(const ComputePipelineDesc& desc) {
@@ -232,12 +247,15 @@ std::unique_ptr<ComputePipeline> OpenGLRenderContext::createComputePipeline(cons
 }
 
 bool OpenGLRenderContext::transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) {
-    const auto* storage = dynamic_cast<const OpenGLStorageBuffer*>(&buffer);
-    if (!storage || &storage->owner != this || !passStates_.empty() || !validBufferTransition(buffer, range, previous, next)) return false;
-    if (!isStorageAccess(previous) || (next != BufferAccess::HostRead && !writesStorage(previous) && !writesStorage(next))) return true;
+    if (!bufferName(buffer) || !passStates_.empty() || !validBufferTransition(buffer, range, previous, next)) return false;
+    if (!hasUsage(buffer.desc().usage, BufferUsage::Storage) || previous == BufferAccess::Undefined ||
+        (previous == next && !writesStorage(previous))) return true;
     // GL 屏障按后续访问类型选择，实际同步范围由驱动管理。
-    glMemoryBarrier(next == BufferAccess::HostRead ? GL_BUFFER_UPDATE_BARRIER_BIT : GL_SHADER_STORAGE_BARRIER_BIT);
-    return checkErrors("OpenGL storage buffer barrier");
+    GLbitfield bits = GL_SHADER_STORAGE_BARRIER_BIT;
+    if (next == BufferAccess::IndirectRead) bits = GL_COMMAND_BARRIER_BIT;
+    else if (next == BufferAccess::HostRead) bits = GL_BUFFER_UPDATE_BARRIER_BIT;
+    glMemoryBarrier(bits);
+    return checkErrors("OpenGL buffer barrier");
 }
 
 bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
@@ -254,14 +272,20 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
     std::vector<StorageBindingState> states;
     states.reserve(buffers.size());
     for (const auto& binding : buffers) {
-        const auto* storage = dynamic_cast<const OpenGLStorageBuffer*>(binding.buffer);
-        if (!storage || &storage->owner != this) return false;
-        states.push_back({storage->name});
+        const auto name = bufferName(*binding.buffer);
+        if (!name) return false;
+        states.push_back({name});
     }
 
     GLint previousProgram = 0, previousBuffer = 0;
     glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
     glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previousBuffer);
+    if (previousProgram) {
+        GLint deletePending = GL_FALSE;
+        glGetProgramiv(static_cast<GLuint>(previousProgram), GL_DELETE_STATUS, &deletePending);
+        // 宿主可能已请求删除外部程序。解绑会使它失效，此时无法恢复原绑定。
+        if (deletePending == GL_TRUE) return false;
+    }
     for (std::size_t i = 0; i < buffers.size(); ++i) {
         const auto slot = buffers[i].binding;
         auto& state = states[i];
@@ -299,12 +323,12 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
 }
 
 bool OpenGLRenderContext::readBuffer(const Buffer& buffer, BufferRange range, void* destination) {
-    const auto* storage = dynamic_cast<const OpenGLStorageBuffer*>(&buffer);
-    if (!storage || &storage->owner != this || !passStates_.empty() || !destination || !buffer.contains(range) ||
+    const auto name = bufferName(buffer);
+    if (!name || !passStates_.empty() || !destination || !buffer.contains(range) ||
         buffer.desc().hostAccess != BufferHostAccess::Readback) return false;
     GLint previousBuffer = 0;
     glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previousBuffer);
-    glBindBuffer(GL_COPY_READ_BUFFER, storage->name);
+    glBindBuffer(GL_COPY_READ_BUFFER, name);
     glGetBufferSubData(GL_COPY_READ_BUFFER, static_cast<GLintptr>(range.offset),
         static_cast<GLsizeiptr>(range.byteSize), destination);
     glBindBuffer(GL_COPY_READ_BUFFER, static_cast<GLuint>(previousBuffer));
