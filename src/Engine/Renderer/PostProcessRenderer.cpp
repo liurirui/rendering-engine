@@ -216,7 +216,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
     std::vector<RenderGraphResourceAccess> resources{{scene.hdr, TextureAccess::ShaderSample}};
     if (reconstructedScene.isValid()) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(reconstructedScene));
     if (bloomOutput.isValid()) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(bloomOutput));
-    if (settings.lensEffect == PostProcessEffect::MotionBlur) {
+    if (settings.lensEffect == PostProcessEffect::Afterimage) {
         const bool hasMatchingTargets = motionTargetA_ &&
             motionTargetA_->width() == width && motionTargetA_->height() == height;
         if (!hasMatchingTargets && !allocateMotionTargets(width, height)) return outputs;
@@ -277,7 +277,7 @@ PostProcessRenderer::EffectPass PostProcessRenderer::effectPass(PostProcessEffec
     EffectPass pass;
     switch (effect) {
     case PostProcessEffect::RadialBlur: pass.name = "post.radial"; pass.shader = getShader(RadialBlurShader, "radial-blur"); break;
-    case PostProcessEffect::MotionBlur: pass.name = "post.motion"; pass.shader = getShader(MotionBlurShader, "motion-blur"); break;
+    case PostProcessEffect::Afterimage: pass.name = "post.motion"; pass.shader = getShader(afterimageShader_, "motion-blur"); break;
     case PostProcessEffect::Cartoon: pass.name = "post.cartoon"; pass.shader = getShader(CartoonShader, "cartoon"); break;
     case PostProcessEffect::Ripple: pass.name = "post.ripple"; pass.shader = getShader(RippleShader, "ripple"); break;
     default: break;

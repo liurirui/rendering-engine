@@ -14,7 +14,8 @@ enum class PostProcessEffect {
     None,
     Bloom,
     RadialBlur,
-    MotionBlur,
+    Afterimage,
+    MotionBlur = Afterimage, // 兼容旧调用及已有预设数值。
     Cartoon,
     Ripple
 };

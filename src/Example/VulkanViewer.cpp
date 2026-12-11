@@ -115,7 +115,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         RenderFrameOptions options = initialOptions;
         options.clearColor = glm::vec4(.45f, .55f, .60f, 1.0f);
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
-            PostProcessEffect::MotionBlur, PostProcessEffect::MotionBlur, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
+            PostProcessEffect::Afterimage, PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
         const unsigned int smokeFrames = sizeof(effects) / sizeof(effects[0]);
         unsigned int frames = 0;
         unsigned int targetExtents = 0;

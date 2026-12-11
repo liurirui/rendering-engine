@@ -42,12 +42,12 @@ private:
     std::shared_ptr<Shader> sceneHighlightsShader_;
     std::shared_ptr<Shader> UpSampleShader;
     std::shared_ptr<Shader> RadialBlurShader;
-    std::shared_ptr<Shader> MotionBlurShader;
+    std::shared_ptr<Shader> afterimageShader_;
     std::shared_ptr<Shader> BloomShader;
     std::shared_ptr<Shader> CartoonShader;
     std::shared_ptr<Shader> RippleShader;
 
-    // Motion Blur 的 A/B 目标是跨帧历史，必须保持持久所有权；其余后处理目标均为
+    // Afterimage 的 A/B 目标保存跨帧历史，必须保持持久所有权；其余后处理目标均为
     // 当前 Graph 的 transient 资源。
     std::unique_ptr<RenderTarget> motionTargetA_;
     std::unique_ptr<RenderTarget> motionTargetB_;

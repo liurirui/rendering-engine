@@ -721,7 +721,7 @@ void verifySceneHighlights(Renderer& renderer, Scene& scene, const FrameCallback
     require(glm::length(capture(0, 0) - glm::vec3(1)) < .003f, "mask mode bloomed a non-emissive clear color");
     options.bloom.source = BloomSource::SceneHighlights;
     options.bloom.highlights = {1.0f, .5f};
-    options.effect = PostProcessEffect::MotionBlur;
+    options.effect = PostProcessEffect::Afterimage;
     // 输入亮度等于阈值时，二次软过渡项的贡献为半宽的 1/4，与显示曝光无关。
     require(glm::length(capture(0, 0) - glm::vec3(1.125f)) < .003f, "incorrect soft-knee midpoint");
     options.display.exposure = 4.0f;
@@ -748,7 +748,7 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
     RenderFrameInput input;
     input.historyKey = 1;
     RenderFrameOptions options;
-    options.effect = PostProcessEffect::MotionBlur;
+    options.effect = PostProcessEffect::Afterimage;
     options.bloom.enabled = false;
     std::optional<Camera> camera(std::in_place);
     const auto id = camera->getView(1.f).cameraId;
@@ -777,7 +777,10 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
         return readPixel(*frame.color, 0, 0).r;
     };
     require(std::abs(captureRed(0.f, Status::FirstFrame)) < .001f, "unexpected initial camera history");
+    // 新旧名称指向同一个历史，黑到红的首个混合帧保留 10% 当前色。
+    options.effect = PostProcessEffect::MotionBlur;
     const float accumulated = captureRed(1.f, Status::Continuous);
+    options.effect = PostProcessEffect::Afterimage;
     require(std::abs(accumulated - .1f) < .001f, "same camera did not reuse history");
     camera.emplace(glm::vec3(3, 2, 1)); // 在相同的存储位置，以完全相同的姿态重新构造。
     const float rebuilt = captureRed(2.f, Status::CameraChanged);
@@ -2254,9 +2257,9 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
         const auto frame = renderer.renderFrame(input, camera, options);
         require(frame.color && frame.displayColor && frame.sceneSamples == options.sceneSamples,
             "Bloom fixture did not produce the requested HDR and display frame");
-        if (options.effect == PostProcessEffect::MotionBlur) {
+        if (options.effect == PostProcessEffect::Afterimage) {
             require(frame.color->desc().debugName.find("post/motion-") == 0,
-                "Bloom fixture fell back instead of running Motion Blur");
+                "Bloom fixture fell back instead of running Afterimage");
         }
         if (options.effect == PostProcessEffect::RadialBlur) {
             // 从池中取得的纹理可能仍保留上一次分配时的调试名称。
@@ -2375,12 +2378,12 @@ void verifyBloomHalo(RenderContext& context, const FrameCallback& beginFrame, co
     require(capture() == normalized, "Radial settings did not clamp or restore invalid components independently");
     options.bloom.enabled = true;
     input.historyKey = 1;
-    options.effect = PostProcessEffect::MotionBlur;
+    options.effect = PostProcessEffect::Afterimage;
     for (int frame = 0; frame < 2; ++frame) {
         const auto afterMotion = capture();
         for (std::size_t i = 0; i < withBloomOnly.size(); ++i) {
             require(std::abs(afterMotion[i] - withBloomOnly[i]) < .003f,
-                "Motion Blur changed a stationary emissive core or its Bloom halo");
+                "Afterimage changed a stationary emissive core or its Bloom halo");
         }
     }
     options.effect = PostProcessEffect::None;

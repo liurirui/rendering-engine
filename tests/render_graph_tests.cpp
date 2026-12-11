@@ -63,6 +63,10 @@ void verifyPostProcessPresets() {
         bool expectedBloom;
         Effect expectedLens;
     };
+    // 旧宿主传入的整数预设仍对应原来的镜头效果。
+    static_assert(static_cast<int>(Effect::MotionBlur) == 3);
+    static_assert(static_cast<int>(Effect::Cartoon) == 4);
+    static_assert(static_cast<int>(Effect::Ripple) == 5);
     const PresetCase cases[] = {
         {Effect::None,      std::nullopt, false, Effect::None},
         {Effect::None,      false,        false, Effect::None},
@@ -72,7 +76,10 @@ void verifyPostProcessPresets() {
         {Effect::Bloom,     true,         true,  Effect::None},
         {Effect::RadialBlur, std::nullopt, true,  Effect::RadialBlur},
         {Effect::RadialBlur, false,        false, Effect::RadialBlur},
-        {Effect::RadialBlur, true,         true,  Effect::RadialBlur}
+        {Effect::RadialBlur, true,         true,  Effect::RadialBlur},
+        {Effect::MotionBlur, std::nullopt, true,  Effect::Afterimage},
+        {Effect::Afterimage, std::nullopt, true,  Effect::Afterimage},
+        {Effect::Afterimage, false,        false, Effect::Afterimage}
     };
     RenderFrameOptions options;
     for (const auto& row : cases) {
@@ -87,7 +94,7 @@ void verifyPostProcessPresets() {
     }
     options.bloom.enabled.reset();
     options.bloom.intensity = 2.0f;
-    for (Effect lens : {Effect::MotionBlur, Effect::Cartoon, Effect::Ripple}) {
+    for (Effect lens : {Effect::Afterimage, Effect::Cartoon, Effect::Ripple}) {
         options.effect = lens;
         const auto stages = resolvePostProcess(options);
         require(stages.lensEffect == lens && stages.bloomIntensity == 2.0f, "legacy lens lost implicit Bloom");

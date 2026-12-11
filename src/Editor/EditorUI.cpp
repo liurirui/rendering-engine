@@ -630,7 +630,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         };
         selectEffect("Origin", PostProcessEffect::None); ImGui::SameLine();
         selectEffect("Radial", PostProcessEffect::RadialBlur); ImGui::SameLine();
-        selectEffect("Motion", PostProcessEffect::MotionBlur); ImGui::SameLine();
+        selectEffect("Afterimage", PostProcessEffect::Afterimage); ImGui::SameLine();
         selectEffect("Cartoon", PostProcessEffect::Cartoon); ImGui::SameLine();
         selectEffect("Ripple", PostProcessEffect::Ripple);
         bool bloomEnabled = resolvePostProcess(frameOptions).bloomEnabled;

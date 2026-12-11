@@ -93,7 +93,7 @@ GPU 查询包围 `renderFrame`，覆盖场景与显示处理。完整窗口输�
 - metallic-roughness PBR、旧式 specular-gloss 材质近似转换。
 - HDR 环境贴图、irradiance map、prefiltered environment map、BRDF LUT。
 - 方向光阴影、最多 4 个有限范围点光源。
-- HDR、Bloom、Radial Blur、Motion Blur、Cartoon、Ripple。
+- HDR、Bloom、Radial Blur、Afterimage 残影、Cartoon、Ripple。旧 C++ 预设 `PostProcessEffect::MotionBlur` 仍可用于选择残影。
 - 动态窗口 resize、实时投影宽高比和 RenderTarget 统一资源管理。
 - ImGui 模型/贴图选择、光源参数和后处理选择。
 

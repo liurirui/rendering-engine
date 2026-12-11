@@ -39,7 +39,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 测试使用隐藏 OpenGL 4.2 Core 窗口，需要支持相应版本的 GPU/驱动；创建 Context 失败会报失败，不伪装为通过。测试资产为仓库自带的最小合成 glTF/OBJ，无新增第三方依赖。
 
-覆盖同目录不同 embedded 图片及像素身份、共享源 Mesh、缺失/损坏图片、颜色空间缓存隔离、等价路径、旧材质语义与因子、全图→空图→单图连续绑定、禁用 IBL sampler 校验、实际生产 Shader 的 GGX 峰值、packed MR 的 G/B 及 AO 的 R/strength、无图颜色/Opaque/Mask/Blend 输出。集成场景包含 Mask 与 Blend 对象，运行 Origin/Bloom/Radial/Motion/Cartoon/Ripple 及 resize。
+覆盖同目录不同 embedded 图片及像素身份、共享源 Mesh、缺失/损坏图片、颜色空间缓存隔离、等价路径、旧材质语义与因子、全图→空图→单图连续绑定、禁用 IBL sampler 校验、实际生产 Shader 的 GGX 峰值、packed MR 的 G/B 及 AO 的 R/strength、无图颜色/Opaque/Mask/Blend 输出。集成场景包含 Mask 与 Blend 对象，运行 Origin/Bloom/Radial/Afterimage/Cartoon/Ripple 及 resize。
 
 补充回归覆盖实例添加/移除法线图、不支持切线基时禁用变体、共享资产不变、getPass 的 Handle 宏与重复宏、sRGB resize 和失败纹理 resize。新增测试在补修前复现 `getPass ignored ShaderHandle defines`，补修后通过；OpenGL debug error 会直接使测试失败。
 

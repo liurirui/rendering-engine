@@ -1548,13 +1548,13 @@ void main() {
             "post processing read the output of a failed scene pass");
         context.failPass.clear();
 
-        options.effect = PostProcessEffect::MotionBlur;
+        options.effect = PostProcessEffect::Afterimage;
         expectCenter(clearColor);
         options.clearColor = glm::vec4(.75f, .5f, .25f, 1.0f);
         expectCenter(glm::mix(options.clearColor, clearColor, .9f));
         options.effect = PostProcessEffect::None;
         expectCenter(options.clearColor);
-        options.effect = PostProcessEffect::MotionBlur;
+        options.effect = PostProcessEffect::Afterimage;
         expectCenter(options.clearColor);
         options.clearColor = clearColor;
         renderer.resize(65, 63);
@@ -1564,21 +1564,21 @@ void main() {
         renderer.resize(67, 65);
         options.effect = PostProcessEffect::Bloom;
         expectCenter(clearColor);
-        require(context.failedTextureCount == failuresBefore, "allocated Motion Blur history while the effect was off");
-        options.effect = PostProcessEffect::MotionBlur;
+        require(context.failedTextureCount == failuresBefore, "allocated Afterimage history while the effect was off");
+        options.effect = PostProcessEffect::Afterimage;
         const auto* fallback = renderer.render(scene, camera, options);
         require(context.failedTextureCount == failuresBefore + 1, "did not inject the second history allocation failure");
         require(fallback && fallback->desc().debugName == "post/bloom:color0",
-            "Motion Blur allocation failure did not preserve Bloom");
+            "Afterimage allocation failure did not preserve Bloom");
         context.failTexture.clear();
         std::this_thread::sleep_for(std::chrono::milliseconds(550));
         options.clearColor = glm::vec4(.125f, .25f, .75f, 1);
         const auto* recovered = renderer.render(scene, camera, options);
         require(recovered && recovered->desc().debugName == "post/motion-a:color0",
-            "Motion Blur did not recover without another resize");
+            "Afterimage did not recover without another resize");
         const auto recoveryColor = options.clearColor;
         require(glm::length(centerPixel(recovered) - recoveryColor) < 1e-4f,
-            "the first recovered Motion Blur frame sampled stale history");
+            "the first recovered Afterimage frame sampled stale history");
         options.clearColor = clearColor;
         expectCenter(glm::mix(clearColor, recoveryColor, .9f));
         renderer.resize(64, 64);
@@ -1588,7 +1588,7 @@ void main() {
         {
             Scene otherScene("separate temporal view");
             require(glm::length(centerPixel(renderer.render(otherScene, camera, options)) - newViewColor) < 1e-4f,
-                "Motion Blur mixed the previous scene into a new scene");
+                "Afterimage mixed the previous scene into a new scene");
         }
         options.clearColor = clearColor;
         expectCenter(clearColor);
@@ -1596,7 +1596,7 @@ void main() {
         {
             Camera otherCamera(glm::vec3(0, 0, 3));
             require(glm::length(centerPixel(renderer.render(scene, otherCamera, options)) - newViewColor) < 1e-4f,
-                "Motion Blur mixed frames across cameras");
+                "Afterimage mixed frames across cameras");
         }
         expectCenter(newViewColor);
         options.clearColor = clearColor;
@@ -1850,7 +1850,7 @@ void main() {
             renderer.getLastRenderGraphStats().passCount == bloomPasses + 1, "radial pass did not recover after reload");
 
         for (const auto effect : {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
-            PostProcessEffect::MotionBlur, PostProcessEffect::Cartoon, PostProcessEffect::Ripple}) {
+            PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple}) {
             options.effect = effect;
             frameColor = renderer.render(scene, camera, options);
             require(frameColor && frameColor->width() == 64 && frameColor->height() == 64, "invalid HDR frame output");

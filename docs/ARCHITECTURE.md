@@ -72,7 +72,7 @@ Viewer
           -> bloom downsample mip chain（第一层读取单采样自发光遮罩，或从场景 HDR 提取高亮）
           -> bloom upsample chain
           -> bloom composite
-          -> radial / motion / cartoon / ripple
+          -> radial / afterimage / cartoon / ripple
       -> Display [可选]：Tone Mapping → FXAA [可选]
       -> RenderGraph::execute()，返回线性 HDR 与可选的线性显示颜色
   -> screen quad 执行目标格式所需的显示编码
@@ -85,7 +85,7 @@ HDR 返回值与 Tone Mapping 使用同一候选顺序，优先选择成功写�
 
 Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显示输出的有序候选。整张图执行完毕后，每组发布优先级最高且本次完整写出的纹理。再次执行先撤下上次结果；清图归还借用的目标，旧导出句柄随帧失效。
 
-`Renderer` 使用 `executeForOutputs`。图先校验整图并排序，再从所有导出候选和标记为 SideEffect 的阶段反向保留所需写入，按 mip 与层区分访问。可选采样和可能在后续覆盖写跳过时提供内容的旧写入都保留。Motion 更新跨帧历史，显式登记为副作用。裁剪的阶段计入 `culledPassCount`，首次使用整组瞬态 framebuffer 时借池，最后一次声明访问结束后归还。任一槽是导出候选时，整组保留至下一次输出执行、清图或析构。供直接调用者使用的 `execute` 继续执行整图。
+`Renderer` 使用 `executeForOutputs`。图先校验整图并排序，再从所有导出候选和标记为 SideEffect 的阶段反向保留所需写入，按 mip 与层区分访问。可选采样和可能在后续覆盖写跳过时提供内容的旧写入都保留。Afterimage 更新跨帧历史，显式登记为副作用。裁剪的阶段计入 `culledPassCount`，首次使用整组瞬态 framebuffer 时借池，最后一次声明访问结束后归还。任一槽是导出候选时，整组保留至下一次输出执行、清图或析构。供直接调用者使用的 `execute` 继续执行整图。
 
 每项成功保留的写入记录其 Pass 句柄，粒度为 mip 与层。读取或加载可指定生产者，图在执行前核对它声明写出的范围；执行时仅在该范围仍属于指定写入时准备输入。局部重写只替换覆盖的子资源，跳过保留旧版本，可能部分写入的失败使该范围失效。MSAA resolve 的自发光遮罩指定场景 Pass，颜色则允许使用本帧后续灯光标记写入的结果。需要提前声明消费者时，可用 `reservePass` 留出位置，取得生产者句柄后用 `definePass` 填写访问和回调。每个预留位置必须恰好定义一次。
 
@@ -157,7 +157,7 @@ MSAA 开启时，Scene Pass 写入多采样 HDR、Bloom mask 和深度。Light D
 
 OpenGL RHI 在顶层 Pass 开始时报告并清除遗留错误。多采样 Pass 临时禁用宿主的 sample mask、sample coverage、alpha-to-coverage、alpha-to-one 和 sample shading，结束后恢复其开关，保留宿主设定的覆盖值和最小逐采样着色比例。Vulkan RHI 每帧记录验证错误计数基线，只用相对该基线新增的错误判断当前输出。Context 的累计诊断仍用于日志和测试。
 
-具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。同一相机服务多个视口时，宿主可在每次提交的 `RenderFrameOptions::viewId` 中指定视口槽和世代，重用槽位时递增世代。两项默认均为零，保留单视口用法。Renderer 当前保存一套运动模糊历史，切换槽位或世代时从本次 HDR 重新累积，切回也会重新累积。两种输入入口共用渲染队列、Pass 和帧输出。 Scene 适配函数声明在 `Scene/SceneRendering.h`。它复制世界矩阵、局部 Bounds 和环境路径，共享网格与材质，并在输入的 `lightLifetime` 中持有 Scene 的灯光集合。复制输入会延长同一批灯光对象的生命周期；Scene 销毁后仍可提交。提取时记录点光顺序与主方向光，之后对这些灯光的属性编辑仍然可见。手工填入灯光指针的宿主继续负责其生命周期；并发编辑与提交需要由宿主同步。显式提交该结果使用直接提交入口的历史身份规则。每个提取的 `RenderInstance::key` 由节点 ID 与节点内只追加的 Mesh 槽号组成，使用范围为本世界。可见性、改父和其他子网格是否具备资源均不影响键。新节点使用新 ID。直接提交的宿主可提供自己的稳定键，默认留空仍可渲染。
+具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。同一相机服务多个视口时，宿主可在每次提交的 `RenderFrameOptions::viewId` 中指定视口槽和世代，重用槽位时递增世代。两项默认均为零，保留单视口用法。Renderer 当前保存一套 Afterimage 残影历史，切换槽位或世代时从本次 HDR 重新累积，切回也会重新累积。两种输入入口共用渲染队列、Pass 和帧输出。 Scene 适配函数声明在 `Scene/SceneRendering.h`。它复制世界矩阵、局部 Bounds 和环境路径，共享网格与材质，并在输入的 `lightLifetime` 中持有 Scene 的灯光集合。复制输入会延长同一批灯光对象的生命周期；Scene 销毁后仍可提交。提取时记录点光顺序与主方向光，之后对这些灯光的属性编辑仍然可见。手工填入灯光指针的宿主继续负责其生命周期；并发编辑与提交需要由宿主同步。显式提交该结果使用直接提交入口的历史身份规则。每个提取的 `RenderInstance::key` 由节点 ID 与节点内只追加的 Mesh 槽号组成，使用范围为本世界。可见性、改父和其他子网格是否具备资源均不影响键。新节点使用新 ID。直接提交的宿主可提供自己的稳定键，默认留空仍可渲染。
 
 宿主可用 `extractRenderFrameInput(scene, previous)` 传入前一次模拟的快照。同世界内唯一匹配的实例把前次的世界矩阵复制到 `previousWorldMatrix`。新出现的实例、已换世界或前次键重复的实例保留空值。宿主选择何时替换前次快照，因此为多个视口提取不会推进姿态。单参数提取只提供当前矩阵，直接提交也可自行提供前次矩阵。
 
@@ -330,7 +330,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 - 主 HDR color + depth/stencil 合并为 `sceneTarget_`。
 - Bloom 默认用单采样自发光遮罩生成半尺寸第一层，显式选择 `BloomSource::SceneHighlights` 时，第一层改读场景 HDR，在四个源纹素采样位置提取曝光前高亮。MeshRenderer 通过 `ScenePassOutput::hdr` 与 `emissiveMask` 交付两张单采样纹理的图句柄。多采样场景先 resolve 两个附件，后处理声明对所选句柄的读取；图执行时检查生产者是否成功写入。每级宽高减半向下取整、各轴至少 1，首次达到 1×1 或完成 5 级时停止。L 层需要 L 次降采样、L−1 次升采样和一次全尺寸 HDR 合成。只有一层时直接合成该层。旧降采样和重建核沿用目标宽高倒数和边缘钳制。
-- Radial、Motion ping-pong、Cartoon、Ripple 统一管理。
+- Radial、Afterimage ping-pong、Cartoon、Ripple 统一管理。
 - Ripple 默认沿用原 UV 波纹。应用可在 `RenderFrameOptions::pixelRipple` 启用像素模式，提供左下原点中心 UV、起始秒数、波长、速度、最大半径与振幅。Renderer 从本帧时钟计算已到达的半径和按波长取余的相位。shader 在输入纹理的像素坐标中计算径向正弦位移、线性半径衰减和前沿，最后换回 UV 并钳制到边缘。中心一像素内按距离连续减弱方向向量，避免奇点。起始时刻之前或速度为零时波前停在中心，零振幅保留输入 RGBA。
 - 删除十余个裸纹理字段和手写 delete。
 - Bloom viewport 与 texel size 直接读取对应 RenderTarget 实际尺寸。
@@ -476,7 +476,7 @@ Pass C --write--> shadow.depth --read--> scenePass
 - 两后端共用 `RenderFrameOptions::radialBlur`。选用 Radial 时，`centerUV` 是以视口左下为原点的归一化中心，`strength` 是最远采样点向中心移动的距离比例。渲染器将三个分量分别限制在 [0, 1]，非有限分量采用对应默认值（中心 0.5，强度 0.3）。工作台修改当前选项，Bloom 继续独立控制。默认采样核保留原有十个偏移样本。
 - `resolvePostProcess` 是 Renderer 与 Editor 共用的纯函数。旧预设中，未指定 Bloom 开关时只有 None 默认关闭，显式开关优先。仅在开关生效且强度为有限正数时安排 Bloom，随后运行选定的镜头效果。旧 Bloom 预设本身没有镜头阶段。Editor 的 Next HDR 显示解析出的顺序；图执行时依然按成功写出的附件选择各阶段输入。
 - `RadialBlurOptions::pixelFilter` 默认为关闭。启用后，shader 以输入纹理的实际宽、高把中心偏移换算为像素，沿指向中心的线段均匀采样。最大位移为 `min(radius * strength, maxLengthPx)` 乘以两半径间的 smoothstep。半径均非负，外半径小于内半径时按内半径处理；两者相等时使用硬边界。中心、强度和原色权重都在 [0,1] 内，使线段始终在视口内。三个采样档均在原分辨率运行，未识别的档位使用 10 个偏移样本。资源缺失沿用原 Radial 的 HDR 回退路径。
-- Motion Blur 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。当前在相同屏幕坐标下混合本帧和历史的线性 HDR，之后由显示阶段统一进行 Tone Mapping。有效场景尺寸变化时释放旧目标，在启用 Motion Blur 时按需成组分配。分配失败时回退到本帧已有的 HDR，保持效果开启可在至少 500 毫秒后重试。尺寸、场景、相机、效果、实际使用的 Bloom 强度、来源或高亮提取参数变化及渲染失败会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。
+- Afterimage 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。当前在相同屏幕坐标下混合本帧和历史的线性 HDR，之后由显示阶段统一进行 Tone Mapping。有效场景尺寸变化时释放旧目标，在启用 Afterimage 时按需成组分配。分配失败时回退到本帧已有的 HDR，保持效果开启可在至少 500 毫秒后重试。尺寸、场景、相机、效果、实际使用的 Bloom 强度、来源或高亮提取参数变化及渲染失败会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。旧 C++ 枚举 `PostProcessEffect::MotionBlur` 是 `Afterimage` 的兼容别名，预设整数值保持不变。
 - `RenderTargetPool` 按尺寸、颜色与深度格式、采样数、采样器以及 resolve 分配用途匹配资源。清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
 - 当前工作台的 RenderGraph 面板以 MiB 展示池内附件的三个估算值：当前借用量、上次清池以来的同时借用峰值、含空闲缓存的已分配总量。归还只减少当前借用量，清池（例如成功改变渲染尺寸）重置三个值。估算按附件尺寸、格式和采样数计算，范围仅限池内目标；场景常驻附件、跨帧历史及驱动分配开销另计。
 - `RenderGraph::Stats` 和 EditorUI 展示已声明、跳过和失败的 Pass 数量。必需资源不可用、访问声明错误和 RHI 转换失败的日志携带 Pass 名与资源名。
