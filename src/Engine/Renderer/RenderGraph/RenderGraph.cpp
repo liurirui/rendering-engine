@@ -102,6 +102,8 @@ bool supportsBufferAccess(const RenderGraphResource::ImportedBuffer& buffer, con
 bool supportsAccess(const TextureDesc& desc, const RenderGraphResourceAccess& use) {
     if (use.storeAction == AttachmentStoreAction::Discard && use.textureAccess != TextureAccess::ColorAttachment &&
         use.textureAccess != TextureAccess::DepthAttachment) return false;
+    if (use.textureAccess == TextureAccess::StorageOverwriteWithClear &&
+        !hasUsage(desc.usage, TextureUsage::TransferDestination)) return false;
     switch (use.textureAccess) {
     case TextureAccess::ShaderSample:
         return use.access == RenderGraphAccess::Read && hasUsage(desc.usage, TextureUsage::Sampled);
@@ -117,6 +119,7 @@ bool supportsAccess(const TextureDesc& desc, const RenderGraphResourceAccess& us
     case TextureAccess::StorageWrite:
     case TextureAccess::StorageReadWrite:
     case TextureAccess::StorageOverwrite:
+    case TextureAccess::StorageOverwriteWithClear:
         return use.access == RenderGraphResourceAccess::textureAccessMode(use.textureAccess) && !use.storeAction && validStorageImageDesc(desc);
     default:
         return false;

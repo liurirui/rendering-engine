@@ -57,6 +57,7 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
     if (s.instance) throw std::logic_error("Vulkan context already initialized.");
     auto extensions = instanceExtensions;
     s.loadXess(extensions);
+    s.loadDlss(extensions);
     const char* layer = "VK_LAYER_KHRONOS_validation";
     VkDebugUtilsMessengerCreateInfoEXT debug{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
     debug.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
@@ -152,26 +153,61 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
         device.ppEnabledExtensionNames = deviceExtensions.data();
         return vkCreateDevice(s.physical, &device, nullptr, &s.device);
     };
-    auto deviceExtensions = baseExtensions;
     const auto baseFeatures = features;
     const auto baseVulkan12 = vulkan12;
     const auto baseEnabled = enabled;
-    void* featureChain = &enabled;
-    const bool useXess = s.enableXessRequirements(deviceExtensions, featureChain, computeQueue);
-    VkResult createResult = useXess ? createDevice(featureChain, deviceExtensions) : VK_ERROR_FEATURE_NOT_PRESENT;
-    if (!useXess || createResult == VK_ERROR_FEATURE_NOT_PRESENT || createResult == VK_ERROR_EXTENSION_NOT_PRESENT) {
-        if (useXess) {
-            Logger::Warn("Vulkan device rejected XeSS feature requirements. Continuing without XeSS.");
-            s.xessAvailability = UpscalerAvailability::DeviceRequirementsUnavailable;
-        }
-        // SDK 可能已原地修改结构或串上自己的节点。退回本地的基础设备功能。
+    bool useDlss = true;
+    bool useXess = true;
+    const auto tryDevice = [&] {
+        // 每次从基础功能重新开始，也丢弃 SDK 上次追加的设备特性。
         enabled = baseEnabled;
         vulkan12 = baseVulkan12;
         features = baseFeatures;
-        createResult = createDevice(&enabled, baseExtensions);
+        auto deviceExtensions = baseExtensions;
+        if (useDlss) {
+            useDlss = s.enableDlssRequirements(deviceExtensions, vulkan12, computeQueue);
+            if (useDlss) features.pNext = &vulkan12;
+        }
+        void* featureChain = &enabled;
+        if (useXess) {
+            // Intel 允许在原地修改链。查询失败时也要清掉可能已写入的功能。
+            const auto beforeXessEnabled = enabled;
+            const auto beforeXess13 = features;
+            const auto beforeXess12 = vulkan12;
+            useXess = s.enableXessRequirements(deviceExtensions, featureChain, computeQueue);
+            if (!useXess) {
+                enabled = beforeXessEnabled;
+                features = beforeXess13;
+                vulkan12 = beforeXess12;
+                featureChain = &enabled;
+            }
+        }
+        return createDevice(featureChain, deviceExtensions);
+    };
+    const auto requirementsRejected = [](VkResult result) {
+        return result == VK_ERROR_FEATURE_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT;
+    };
+    auto createResult = tryDevice();
+    const bool tryDlssAlone = useDlss && useXess;
+    if (useDlss && requirementsRejected(createResult)) {
+        useDlss = false;
+        s.dlssAvailability = UpscalerAvailability::DeviceRequirementsUnavailable;
+        createResult = tryDevice();
+    }
+    if (useXess && requirementsRejected(createResult)) {
+        useXess = false;
+        s.xessAvailability = UpscalerAvailability::DeviceRequirementsUnavailable;
+        useDlss = tryDlssAlone;
+        createResult = tryDevice();
+        if (useDlss && requirementsRejected(createResult)) {
+            s.dlssAvailability = UpscalerAvailability::DeviceRequirementsUnavailable;
+            useDlss = false;
+            createResult = tryDevice();
+        }
     }
     requireVulkan(createResult, "Create Vulkan device");
     vkGetDeviceQueue(s.device, s.queueFamily, 0, &s.queue);
+    s.initializeDlss();
 
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -288,6 +324,7 @@ VulkanRenderContext::State::~State() {
         vkDeviceWaitIdle(device);
         recording = submitted = false;
         collect();
+        shutdownDlss();
         fallback.reset();
         cubeFallback.reset();
         destroySwapchain();

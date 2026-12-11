@@ -278,6 +278,10 @@ bool OpenGLRenderContext::transitionTexture(const Texture2D& texture, TextureAcc
     if (isStorageAccess(access)) bits = GL_SHADER_IMAGE_ACCESS_BARRIER_BIT;
     else if (access == TextureAccess::ShaderSample) bits = GL_TEXTURE_FETCH_BARRIER_BIT;
     else if (access == TextureAccess::ColorAttachment || access == TextureAccess::ResolveDestination) bits = GL_FRAMEBUFFER_BARRIER_BIT;
+    if (access == TextureAccess::StorageOverwriteWithClear) {
+        if (!hasUsage(texture.desc().usage, TextureUsage::TransferDestination)) return false;
+        bits |= GL_TEXTURE_UPDATE_BARRIER_BIT;
+    }
     if (!bits) return false;
     glMemoryBarrier(bits);
     return checkErrors("OpenGL storage image barrier");

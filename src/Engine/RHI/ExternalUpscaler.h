@@ -33,6 +33,7 @@ public:
     // 供帧图分配和声明输出。SDK 可以要求与输入格式一致或在本阶段读取自己的写入。
     virtual TextureFormat outputFormat(TextureFormat) const { return TextureFormat::RGBA16_Float; }
     virtual TextureAccess outputAccess() const { return TextureAccess::StorageWrite; }
+    virtual TextureUsage outputUsage() const { return TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::ColorAttachment; }
     // 在图形作用域外录制。输入为 ShaderSample，输出状态由 outputAccess 指定，返回时恢复该状态。
     virtual ExternalUpscaleResult dispatch(const ExternalUpscaleDispatch& input) = 0;
 };

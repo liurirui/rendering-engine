@@ -74,9 +74,11 @@ private:
     class TimestampTimer;
     class FsrUpscaler;
     class XessUpscaler;
+    class DlssUpscaler;
     std::unique_ptr<State> state_;
     std::unique_ptr<ExternalUpscaler> createFsrUpscaler();
     std::unique_ptr<ExternalUpscaler> createXessUpscaler();
+    std::unique_ptr<ExternalUpscaler> createDlssUpscaler();
     std::vector<glm::vec4> readColorRegion(const Texture2D& texture, VkOffset2D origin, VkExtent2D extent);
     void submitDraw(const Geometry& geometry, std::uint32_t first, std::uint32_t count,
         PrimitiveTopology topology, bool indexed, VkBuffer indirect = VK_NULL_HANDLE, VkDeviceSize offset = 0);

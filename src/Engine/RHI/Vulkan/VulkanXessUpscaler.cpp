@@ -200,7 +200,7 @@ void VulkanRenderContext::State::loadXess(std::vector<const char*>& extensions) 
 bool VulkanRenderContext::State::enableXessRequirements(std::vector<const char*>& extensions, void*& featureChain, bool computeQueue) {
 #if defined(RENDER_ENGINE_WITH_XESS)
     if (!xess) return false;
-    xessAvailability = UpscalerAvailability::DeviceUnsupported;
+    xessAvailability = UpscalerAvailability::DeviceRequirementsUnavailable;
     if (!computeQueue) return false;
     std::uint32_t count = 0;
     const char* const* required = nullptr;

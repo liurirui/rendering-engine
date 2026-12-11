@@ -53,7 +53,7 @@ cmake --build build/vulkan --config Release
 
 用 `--taau --render-scale=0.67` 或在工作台选择 **TAAU**，可以在显示网格上重建并累积场景，随后在该网格执行 Bloom、无深度镜头效果和显示处理。场景与显示同尺寸或显示历史目标不可用时使用 Native TAA。工作台和 Vulkan 标题报告实际方式与回退原因。
 
-`--upscaler=spatial|taa|taau|fsr|dlss|xess` 可显式选择放大方式，也能覆盖 `--taa-demo` 的默认选择。Windows x64 Vulkan 可选部署 [FSR 3.1.4 和 XeSS-SR 2.0.2](docs/VULKAN_UPSCALERS.md)。厂商方式不可用或失效时使用 Native TAA，随后仍有当前场景颜色可用。窗口标题和工作台分别报告请求、可用性、实际方式和回退原因。
+`--upscaler=spatial|taa|taau|fsr|dlss|xess` 可显式选择放大方式，也能覆盖 `--taa-demo` 的默认选择。Windows x64 Vulkan 可选部署 [FSR、DLSS Super Resolution 和 XeSS-SR](docs/VULKAN_UPSCALERS.md)。厂商方式不可用或失效时使用 Native TAA，随后仍有当前场景颜色可用。窗口标题和工作台分别报告请求、可用性、实际方式和回退原因。
 
 时域模式下用 **Temporal view** 切换诊断，两个后端也可用 `--taa-debug=jitter|velocity|reprojection|rejection|clip|weight` 选择其中一项（例如 `--taa-debug=weight`）。`final` 返回常规显示。抖动输入和重投影图使用当前曝光；速度图中静止有效表面为中灰，每帧向右、向上各移动 8 场景像素时红、绿分别达到 1。裁剪差值逐通道显示 `|差|/(1+|差|)`，权重直接显示为灰度。拒绝图中，蓝色表示没有上一帧反馈，黑色表示背景，黄色表示运动无效，橙色表示中心与最近前景分层，红色表示回查越界，青色表示前深度缺失或不符，绿色表示通过前深度验证，紫色表示所需阶段不可读。
 

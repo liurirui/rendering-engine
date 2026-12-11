@@ -201,7 +201,7 @@ void VulkanRenderContext::State::enableFsrFeatures(VkPhysicalDeviceFeatures& ena
     VkPhysicalDeviceVulkan12Features& vulkan12, VkPhysicalDeviceVulkan13Features& vulkan13, bool computeQueue) {
 #if defined(RENDER_ENGINE_WITH_FSR)
     if (!fsr) return;
-    fsrAvailability = UpscalerAvailability::DeviceUnsupported;
+    fsrAvailability = UpscalerAvailability::DeviceRequirementsUnavailable;
     if (!computeQueue) return;
     VkPhysicalDeviceVulkan12Features available12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceVulkan13Features available13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};

@@ -39,3 +39,19 @@ ctest --test-dir build/vulkan-xess -C Release -R 'xess_vulkan|external_upscaler_
 ```
 
 XeSS-SR 根据当前显示尺寸和实际场景尺寸选择 SDK 可接受的最高质量档。动态分辨率先复用当前档位允许的尺寸区间，越界时重新匹配。没有匹配档位的帧沿用原生 TAA。XeSS 的输出采用与输入一致的线性 HDR 格式。可用性报告会区分运行库缺失、设备不支持和 Vulkan 要求无法满足。诊断入口 `backend_render_parity.exe --verify-xess build/xess-capture` 使用同样的场景和导出方式。
+
+## DLSS Super Resolution 310.9.16
+
+Windows x64 适配器使用 NVIDIA DLSS SDK `v310.9.16` 的 Vulkan NGX 入口。按 SDK 探测 NVIDIA RTX 设备、驱动能力、Super Resolution 和所需 Vulkan 扩展，并为缓冲设备地址启用 Vulkan 1.2 特性。安装 SDK 头文件和匹配 C 运行库的 NGX 链接库。随应用部署的 `nvngx_dlss.dll` 须符合 NVIDIA RTX SDKs LICENSE 的分发条款。 [DLSS SDK v310.9.16](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16) · [许可](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt) · [编程指南](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/DLSS_Programming_Guide_Release.pdf)
+
+```powershell
+$dlssSdk = (Resolve-Path '<DLSS-SDK-310.9.16>').Path
+cmake -S . -B build/vulkan-dlss -G 'Visual Studio 16 2019' -A x64 -DBUILD_VULKAN=ON "-DRENDER_ENGINE_DLSS_SDK_ROOT=$dlssSdk"
+cmake --build build/vulkan-dlss --config Release
+Copy-Item "$dlssSdk/lib/Windows_x86_64/rel/nvngx_dlss.dll" build/vulkan-dlss/src/Example/Release/
+Copy-Item "$dlssSdk/lib/Windows_x86_64/rel/nvngx_dlss.dll" build/vulkan-dlss/tests/Release/
+ctest --test-dir build/vulkan-dlss -C Release -R 'dlss_vulkan|external_upscaler_fallback' --output-on-failure
+.\build\vulkan-dlss\src\Example\Release\example.exe --backend=vulkan --vk-validation --upscaler=dlss --render-scale=0.67 --taa-demo
+```
+
+NGX 使用应用目录的 DLL，并将运行数据写入当前目录下的 `logs/ngx`。每个显示尺寸及质量档使用 SDK 报告的标称输入尺寸创建特性，每帧再提交允许范围内的实际场景子矩形。运行库、驱动功能或尺寸要求无法满足时，同帧使用原生 TAA。诊断入口 `backend_render_parity.exe --verify-dlss build/dlss-capture` 导出同样的对照图；测试跳过代表本次没有运行 DLSS。

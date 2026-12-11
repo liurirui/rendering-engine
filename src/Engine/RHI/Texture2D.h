@@ -26,7 +26,8 @@ enum class TextureUsage : std::uint32_t {
     DepthStencilAttachment = 1u << 2,
     ResolveSource = 1u << 3,
     ResolveDestination = 1u << 4,
-    Storage = 1u << 5
+    Storage = 1u << 5,
+    TransferDestination = 1u << 6
 };
 
 inline TextureUsage operator|(TextureUsage lhs, TextureUsage rhs) {
@@ -101,16 +102,22 @@ enum class TextureAccess {
     StorageWrite,
     StorageReadWrite,
     // 阶段覆盖声明范围，也可读取本阶段已经写入的内容。阶段开始时内容可未定义。
-    StorageOverwrite
+    StorageOverwrite,
+    // 覆盖阶段还会将同一图像作为传输目标清除，布局继续使用 GENERAL。
+    StorageOverwriteWithClear
 };
+
+inline bool overwritesStorage(TextureAccess access) {
+    return access == TextureAccess::StorageOverwrite || access == TextureAccess::StorageOverwriteWithClear;
+}
 
 inline bool isStorageAccess(TextureAccess access) {
     return access == TextureAccess::StorageRead || access == TextureAccess::StorageWrite ||
-        access == TextureAccess::StorageReadWrite || access == TextureAccess::StorageOverwrite;
+        access == TextureAccess::StorageReadWrite || overwritesStorage(access);
 }
 
 inline bool writesStorage(TextureAccess access) {
-    return access == TextureAccess::StorageWrite || access == TextureAccess::StorageReadWrite || access == TextureAccess::StorageOverwrite;
+    return access == TextureAccess::StorageWrite || access == TextureAccess::StorageReadWrite || overwritesStorage(access);
 }
 
 inline bool storageImageFormat(TextureFormat format) {

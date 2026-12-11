@@ -2,6 +2,12 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 接入 Vulkan DLSS Super Resolution
+
+- 可选接入 NVIDIA DLSS SDK 310.9.16，通过 NGX 查询实例、适配器、设备扩展和 Super Resolution。用 SDK 返回的标称尺寸创建特性，逐帧提交实际输入矩形。
+- NGX 可在 GENERAL 中清除输出。帧图声明该纹理的传输目标用途，同步 Vulkan 清除和 Compute 访问，支持后续采样和直接 HDR 读回。
+- RTX 3080 实际派发 DLSS。读回覆盖 0.67 和 0.5，验证切镜、0.10 同帧回退及恢复，另跑 Vulkan Viewer 三种显示尺寸。AMD 与 Intel 适配仍通过同一提交链回归。
+
 ## 接入 Vulkan XeSS 时域放大
 
 - 可选加载 XeSS SDK 3.0.2 中的 XeSS-SR 2.0.2，查询 Vulkan 扩展和设备特性。输出保留场景 HDR 格式，帧图以可读写的覆盖访问准备首帧和后续帧。按 SDK 报告的输入尺寸区间选择或复用质量档，超出支持范围时同帧回到 Native TAA。

@@ -2626,7 +2626,7 @@ void verifySdkUpscale(VulkanRenderContext& context, const FrameCallback& beginFr
         beginFrame();
         const auto frame = renderer.renderFrame(input, camera, options);
         endFrame();
-        require(frame.color && frame.displayColor && frame.sceneDepth && frame.sceneVelocity,
+        require(frame.color && (!options.display.enabled || frame.displayColor) && frame.sceneDepth && frame.sceneVelocity,
             "external upscale fixture did not publish its display and scene buffers");
         std::cout << upscalerModeText(mode) << " frame scene=" << frame.sceneExtent.x << 'x' << frame.sceneExtent.y
             << " display=" << frame.displayExtent.x << 'x' << frame.displayExtent.y << " mode="
@@ -2642,6 +2642,8 @@ void verifySdkUpscale(VulkanRenderContext& context, const FrameCallback& beginFr
             "Vulkan SDK did not publish its own display-resolution color");
         const auto expectedFormat = mode == UpscalerMode::Xess ? TextureFormat::RGBA32_Float : TextureFormat::RGBA16_Float;
         require(frame.color->desc().format == expectedFormat, "SDK output format disagrees with its color contract");
+        if (mode == UpscalerMode::Dlss) require(hasUsage(frame.color->desc().usage, TextureUsage::TransferDestination),
+            "DLSS output cannot be cleared by NGX");
         // 背景和三角形内部颜色取自场景清屏值和固定的线性自发光。
         const auto background = context.readColorPixel(*frame.color, 10, 10);
         const auto interior = context.readColorPixel(*frame.color, 102, 76);
@@ -2649,7 +2651,7 @@ void verifySdkUpscale(VulkanRenderContext& context, const FrameCallback& beginFr
         require(glm::length(glm::vec3(background) - glm::vec3(options.clearColor)) < .035f &&
             glm::length(glm::vec3(interior) - glm::vec3(3.f)) < .15f, "SDK output does not contain the scene's linear HDR colors");
     };
-    const std::string prefix = mode == UpscalerMode::Fsr ? "fsr" : "xess";
+    const std::string prefix = mode == UpscalerMode::Fsr ? "fsr" : (mode == UpscalerMode::Xess ? "xess" : "dlss");
     const auto capture = [&](const char* suffix, const RenderedFrame& frame) {
         captureUpscaleComparison(captureDirectory, (prefix + suffix).c_str(), context, frame);
     };
@@ -2693,13 +2695,13 @@ void verifySdkUpscale(VulkanRenderContext& context, const FrameCallback& beginFr
     const auto scaled = draw();
     verifyOutput(scaled, ViewHistoryStatus::TargetChanged);
     capture("-050", scaled);
-    if (mode == UpscalerMode::Xess) {
-        // 0.10 小于 Intel 最宽质量档的最小输入倍率，设置层仍需发布同帧回退。
+    if (mode == UpscalerMode::Xess || mode == UpscalerMode::Dlss) {
+        // 0.10 小于 SDK 最宽质量档的最小输入倍率，设置层仍需发布同帧回退。
         options.renderScale = .10f;
         const auto rejected = draw();
         require(rejected.appliedUpscaler == UpscalerMode::NativeTaa && rejected.nativeTaaApplied &&
             rejected.upscalerFallback == UpscalerFallback::ExternalInputsUnavailable &&
-            rejected.color->width() == rejected.sceneExtent.x, "unsupported XeSS scale did not fall back in the same frame");
+            rejected.color->width() == rejected.sceneExtent.x, "unsupported SDK scale did not fall back in the same frame");
         capture("-010-fallback", rejected);
         options.renderScale = .67f;
         verifyOutput(draw(), ViewHistoryStatus::TargetChanged);
@@ -2710,6 +2712,8 @@ void verifySdkUpscale(VulkanRenderContext& context, const FrameCallback& beginFr
         native.upscalerFallback == UpscalerFallback::MatchingExtent, "matching extent did not use native TAA");
     captureUpscaleComparison(captureDirectory, "native-100", context, native);
     options.renderScale = .67f;
+    // 直接读回 SDK 写入的 GENERAL 图像，覆盖未经过显示采样的宿主用法。
+    if (mode == UpscalerMode::Dlss) options.display.enabled = false;
     verifyOutput(draw(), ViewHistoryStatus::TargetChanged);
     context.waitIdle();
     require(context.validationErrors() == 0, "Vulkan upscaler reported validation errors");
@@ -4339,10 +4343,16 @@ void main() { outputData.value = 1.0lf; }
             return;
         }
         const std::string_view sdkTest = argc >= 2 ? argv[1] : "";
-        if (sdkTest == "--verify-fsr" || sdkTest == "--verify-xess") {
-            const bool verifyFsr = sdkTest == "--verify-fsr";
-            const auto kind = verifyFsr ? ExternalUpscalerKind::Fsr : ExternalUpscalerKind::Xess;
-            const auto mode = verifyFsr ? UpscalerMode::Fsr : UpscalerMode::Xess;
+        if (sdkTest == "--verify-fsr" || sdkTest == "--verify-xess" || sdkTest == "--verify-dlss") {
+            auto kind = ExternalUpscalerKind::Fsr;
+            auto mode = UpscalerMode::Fsr;
+            if (sdkTest == "--verify-xess") {
+                kind = ExternalUpscalerKind::Xess;
+                mode = UpscalerMode::Xess;
+            } else if (sdkTest == "--verify-dlss") {
+                kind = ExternalUpscalerKind::Dlss;
+                mode = UpscalerMode::Dlss;
+            }
             const auto availability = vulkan.externalUpscalerAvailability(kind);
             if (availability != UpscalerAvailability::Available) {
                 std::cout << upscalerModeText(mode) << " availability=" << upscalerAvailabilityText(availability) << '\n';

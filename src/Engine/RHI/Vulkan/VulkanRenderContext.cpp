@@ -13,7 +13,7 @@ UpscalerAvailability VulkanRenderContext::externalUpscalerAvailability(ExternalU
     switch (kind) {
     case ExternalUpscalerKind::Fsr: return state_->fsrAvailability;
     case ExternalUpscalerKind::Xess: return state_->xessAvailability;
-    case ExternalUpscalerKind::Dlss: return UpscalerAvailability::SdkUnavailable;
+    case ExternalUpscalerKind::Dlss: return state_->dlssAvailability;
     }
     return UpscalerAvailability::SdkUnavailable;
 }
@@ -22,7 +22,7 @@ std::unique_ptr<ExternalUpscaler> VulkanRenderContext::createExternalUpscaler(Ex
     switch (kind) {
     case ExternalUpscalerKind::Fsr: return createFsrUpscaler();
     case ExternalUpscalerKind::Xess: return createXessUpscaler();
-    case ExternalUpscalerKind::Dlss: return {};
+    case ExternalUpscalerKind::Dlss: return createDlssUpscaler();
     }
     return {};
 }
@@ -80,7 +80,8 @@ VkImageUsageFlags imageUsage(const TextureDesc& desc, bool hasUpload) {
     if (hasUsage(desc.usage, TextureUsage::DepthStencilAttachment)) usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     const bool mipmapped = textureMipCount(desc) > 1;
     if (mipmapped || hasUsage(desc.usage, TextureUsage::ResolveSource)) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    if (hasUpload || mipmapped || hasUsage(desc.usage, TextureUsage::ResolveDestination)) usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (hasUpload || mipmapped || hasUsage(desc.usage, TextureUsage::ResolveDestination) ||
+        hasUsage(desc.usage, TextureUsage::TransferDestination)) usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     return usage;
 }
 
@@ -127,11 +128,16 @@ ImageSync syncFor(VkImageLayout layout) {
 }
 
 ImageSync storageImageSync(TextureAccess access) {
+    VkPipelineStageFlags2 stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     VkAccessFlags2 mask = VK_ACCESS_2_NONE;
-    if (access == TextureAccess::StorageRead || access == TextureAccess::StorageReadWrite || access == TextureAccess::StorageOverwrite)
+    if (access == TextureAccess::StorageRead || access == TextureAccess::StorageReadWrite || overwritesStorage(access))
         mask |= VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
     if (writesStorage(access)) mask |= VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, mask};
+    if (access == TextureAccess::StorageOverwriteWithClear) {
+        stage |= VK_PIPELINE_STAGE_2_CLEAR_BIT;
+        mask |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    }
+    return {stage, mask};
 }
 
 bool writeLayout(VkImageLayout layout) {
@@ -709,13 +715,22 @@ std::vector<glm::vec4> VulkanRenderContext::readColorRegion(const Texture2D& sou
     try {
         s.submitUpload([&](VkCommandBuffer command) {
             const auto layout = texture->layouts.front();
-            imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, 0);
+            auto scope = layout == VK_IMAGE_LAYOUT_GENERAL
+                ? storageImageSync(texture->storageAccesses.front()) : syncFor(layout);
+            if (layout == VK_IMAGE_LAYOUT_GENERAL && hasUsage(texture->desc().usage, TextureUsage::TransferDestination)) {
+                scope.stage |= VK_PIPELINE_STAGE_2_CLEAR_BIT;
+                scope.access |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            }
+            const auto transfer = syncFor(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                0, 0, scope, transfer);
             VkBufferImageCopy copy{};
             copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             copy.imageOffset = {origin.x, origin.y, 0};
             copy.imageExtent = {extent.width, extent.height, 1};
             vkCmdCopyImageToBuffer(command, texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1, &copy);
-            imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout, 0, 0);
+            imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout,
+                0, 0, transfer, scope);
             VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
             barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
             barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -846,7 +861,10 @@ bool VulkanRenderContext::transitionTexture(const Texture2D& source, TextureAcce
     case TextureAccess::StorageWrite:
     case TextureAccess::StorageReadWrite:
     case TextureAccess::StorageOverwrite:
+    case TextureAccess::StorageOverwriteWithClear:
         if (texture->storageAccesses.empty()) return false;
+        if (access == TextureAccess::StorageOverwriteWithClear && !hasUsage(source.desc().usage, TextureUsage::TransferDestination))
+            return false;
         next = VK_IMAGE_LAYOUT_GENERAL;
         break;
     default: return false;
@@ -861,7 +879,13 @@ bool VulkanRenderContext::transitionTexture(const Texture2D& source, TextureAcce
                     auto sourceScope = previous == VK_IMAGE_LAYOUT_GENERAL ? storageImageSync(storageAccess) : syncFor(previous);
                     const auto destination = next == VK_IMAGE_LAYOUT_GENERAL ? storageImageSync(access) : syncFor(next);
                     // 即使此前做过计算读取，退出 GENERAL 也要同步早先的图像写入。
-                    if (previous == VK_IMAGE_LAYOUT_GENERAL && previous != next) sourceScope.access |= VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                    if (previous == VK_IMAGE_LAYOUT_GENERAL && previous != next) {
+                        sourceScope.access |= VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                        if (hasUsage(source.desc().usage, TextureUsage::TransferDestination)) {
+                            sourceScope.stage |= VK_PIPELINE_STAGE_2_CLEAR_BIT;
+                            sourceScope.access |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                        }
+                    }
                     imageBarrier(s.frame, texture->image, texture->aspects(), previous, next, mip, layer, sourceScope, destination);
                 }
                 storageAccess = next == VK_IMAGE_LAYOUT_GENERAL ? access : TextureAccess::Undefined;

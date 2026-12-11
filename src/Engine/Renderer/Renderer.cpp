@@ -132,7 +132,7 @@ RenderGraphResourceHandle Renderer::ViewHistory::addExternalUpscale(RenderGraph&
         desc.width = input.displayExtent.x;
         desc.height = input.displayExtent.y;
         desc.format = outputFormat;
-        desc.usage = TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::ColorAttachment;
+        desc.usage = externalUpscaler->outputUsage();
         desc.sampler.addressMode = SamplerAddressMode::ClampToEdge;
         desc.debugName = "external upscale output";
         externalOutput = context.createTexture(desc);
