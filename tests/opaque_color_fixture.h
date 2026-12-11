@@ -221,6 +221,12 @@ void main() {
         "opaque color capture changed a custom transparent sampler on host texture slot 0");
     const auto customResult = customSplitImage[customCenter];
     std::cout << backend << " custom transparent host slot 0 HDR=" << customResult.r << '/' << customResult.g << '/' << customResult.b << '\n';
+    options.exportOpaqueColor = false;
+    options.screenSpaceAo.enabled = true;
+    const auto customAo = capture(hostTexture.get());
+    const auto customAoImage = readPixels(*customAo.color);
+    require(customAo.ambientOcclusion && std::equal(customDefault.begin(), customDefault.end(), customAoImage.begin(), close),
+        "SSAO leaked its sampling binding into custom transparency");
 }
 
 } // 命名空间 surface_test 结束

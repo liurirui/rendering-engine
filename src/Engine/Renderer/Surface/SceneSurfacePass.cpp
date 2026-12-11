@@ -46,7 +46,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
 
 static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
     glm::ivec2 extent, const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias,
-    bool* allStorePreviousDepth = nullptr) {
+    bool retainDepth, bool* allStorePreviousDepth = nullptr) {
     const auto variant = motion ? SurfaceShaderVariant::RigidVelocity : SurfaceShaderVariant::NormalRoughness;
     std::vector<std::shared_ptr<Shader>> programs;
     programs.reserve(queue->opaqueItems.size());
@@ -69,7 +69,9 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
         color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
     }
     desc.depth.enabled = true;
-    desc.depth.storeAction = AttachmentStoreAction::Discard;
+    desc.depth.storeAction = retainDepth ? AttachmentStoreAction::Store : AttachmentStoreAction::Discard;
+    desc.depth.sampler.minFilter = desc.depth.sampler.magFilter = TexelFilter::Nearest;
+    desc.depth.sampler.addressMode = SamplerAddressMode::ClampToEdge;
     const char* label = motion ? "scene rigid velocity" : "scene normal roughness";
     const auto outputs = graph.createTransientFramebuffer(label, desc);
     std::vector<RenderGraphResourceAccess> accesses;
@@ -95,16 +97,16 @@ SceneVelocityOutputs addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& sha
     VelocityMatrices motion{stableView.viewProjection()};
     if (previousView) motion.previous = previousView->viewProjection();
     bool hasPreviousDepth = requestPreviousDepth;
-    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, motion, materialMipBias, &hasPreviousDepth);
+    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, motion, materialMipBias, false, &hasPreviousDepth);
     if (outputs.colors.empty()) return {};
     return {outputs.colors[0], outputs.colors[1], hasPreviousDepth};
 }
 
-RenderGraphExportHandle addSceneNormalRoughnessPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
-    glm::ivec2 extent, const CameraView& rasterView, float materialMipBias) {
-    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, std::nullopt, materialMipBias);
+SceneNormalRoughnessOutput addSceneNormalRoughnessPass(RenderGraph& graph, ShaderLibrary& shaders,
+    std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView, float materialMipBias, bool retainDepth) {
+    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, std::nullopt, materialMipBias, retainDepth);
     if (outputs.colors.empty()) return {};
-    return graph.exportTexture("frame normal roughness", {outputs.colors.front()});
+    return {outputs.colors.front(), retainDepth ? outputs.depth : RenderGraphResourceHandle{}};
 }
 
 NAMESPACE_END

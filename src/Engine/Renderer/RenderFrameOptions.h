@@ -186,6 +186,12 @@ struct LocalLightStats {
     std::size_t clusteredDraws = 0;
 };
 
+struct ScreenSpaceAoOptions {
+    bool enabled = false;
+    float radius = .65f; // 以世界单位计量，与视空间重建使用相同尺度。
+    float strength = 1.5f;
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -233,6 +239,7 @@ struct RenderFrameOptions {
     LocalLightingOptions localLighting;
     // 在实际以 1× 绘制时，请求透明和调试绘制前的场景线性 HDR 快照。
     bool exportOpaqueColor = false;
+    ScreenSpaceAoOptions screenSpaceAo;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

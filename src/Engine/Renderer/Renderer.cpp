@@ -5,7 +5,6 @@
 #include "MeshRenderer.h"
 #include "PostProcessRenderer.h"
 #include "Surface/SceneVelocityPass.h"
-#include "Surface/SceneNormalRoughnessPass.h"
 #include "RenderGraph/RenderGraph.h"
 #include <Assets/AssetManager.h>
 #include <Base/Logger.h>
@@ -348,10 +347,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         }
     }
     RenderGraphExportHandle normalExport;
-    if (options.exportNormalRoughness && sceneOutput.surfaceQueue) {
-        normalExport = addSceneNormalRoughnessPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
-            extent, rasterView, materialMipBias);
-    }
+    if (options.exportNormalRoughness && sceneOutput.normalRoughness.isValid())
+        normalExport = frameGraph_.exportTexture("frame normal roughness", {sceneOutput.normalRoughness});
     UpscaleOutput upscalerOutput;
     if (useTemporal && resolved.resolvedInput.isValid()) {
         upscalerOutput = historyCapture_.addSceneColor(frameGraph_, assetManager_.getShaderLibrary(), resolved.resolvedInput,
@@ -400,6 +397,11 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (sceneOutput.opaqueColor.isValid()) {
         opaqueExport = frameGraph_.exportTexture("frame opaque HDR", {sceneOutput.opaqueColor});
     }
+    RenderGraphExportHandle aoExport, aoHalfExport;
+    if (sceneOutput.ambientOcclusion.isValid()) {
+        aoExport = frameGraph_.exportTexture("frame ambient visibility", {sceneOutput.ambientOcclusion});
+        aoHalfExport = frameGraph_.exportTexture("half scene ambient visibility", {sceneOutput.ambientOcclusionHalf});
+    }
 
     // 计时覆盖帧图的 GPU 命令。窗口呈现、工作台和 CPU 端建图在区间之外。
     FrameTimingScope timing(targetsReady && options.dynamicResolution.enabled ? gpuTimer_.get() : nullptr,
@@ -421,6 +423,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     lastClusterLights_ = sceneOutput.clusterLights;
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
     frame.opaqueColor = frameGraph_.exportedTexture(opaqueExport);
+    if (meshRenderer_->ambientOcclusionApplied()) {
+        frame.ambientOcclusion = frameGraph_.exportedTexture(aoExport);
+        frame.ambientOcclusionHalf = frameGraph_.exportedTexture(aoHalfExport);
+    }
     frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
     frame.sceneVelocityValidity = frameGraph_.exportedTexture(validityExport);
     frame.foregroundMotion = frameGraph_.exportedTexture(foregroundMotionExport);

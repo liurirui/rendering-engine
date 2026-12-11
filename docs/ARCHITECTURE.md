@@ -48,7 +48,7 @@ RHI
 - `MaterialSystem` 把材质映射为 uniform 与 texture slot。
 - `RenderTarget` 负责 attachment 所有权、Framebuffer 描述和 resize。
 - `RenderContext` 以显式注入的方式提供 GPU 资源创建和渲染命令。Base 的 Camera 和 Light 保存 CPU 数据，Scene 的 Transform 与 Mesh 实例保存变换和资源引用。AssetManager 和 ShaderLibrary 通过 RHI 创建资源。
-- `RenderContext::bindPassTexture2D()` 在已开始的阶段临时绑定二维采样纹理，`endRendering()` 恢复该槽位在首次临时绑定前的值。调用方预先准备纹理采样状态。仅不透明颜色复制使用此接口，使后续自定义材质继续采样宿主绑定的纹理。
+- `RenderContext::bindPassTexture2D()` 在已开始的阶段临时绑定二维采样纹理，`endRendering()` 恢复该槽位在首次临时绑定前的值。调用方预先准备纹理采样状态。场景颜色复制和 SSAO 使用此接口，使后续自定义材质继续采样宿主绑定的纹理。
 - 当前 `RenderContext::deviceInfo()` 返回设备诊断信息的值拷贝。OpenGL 调用方应先在当前线程激活目标上下文并加载 GL 入口，查询从该上下文读取设备名、API 主次版本和实现版本字符串。Vulkan 从已选物理设备读取设备名、设备支持的 API 主次版本与驱动描述，实例请求的版本由初始化流程决定。未实现查询的后端以及尚未创建逻辑设备的 Vulkan 上下文返回空值。
 - 同一快照的 `maxTexture2DDimension` 表示二维纹理最大边长（纹素），`maxSimultaneousColorOutputs` 取颜色附件数上限与可同时写入的片元颜色输出数上限的较小值，字段为零表示该后端未报告。这两个设备上限用于诊断。创建具体资源时仍需满足格式、用途、样本数及后端实现约束。
 - 快照的可选字段 `computeWorkGroups` 报告单次 dispatch 每轴的组数上限、每组每轴的局部尺寸上限，以及每组调用总数上限。OpenGL 4.3 起从核心能力查询，较低版本在当前上下文公布 `GL_ARB_compute_shader` 时查询，否则保留空值。Vulkan 报告已选物理设备的属性。实际调度通过 `computeCapabilities()` 检查上下文、队列和资源上限。OpenGL Viewer 优先请求 4.3，失败后用 4.2 尝试创建图形上下文。Vulkan 在第一个可呈现的图形设备上优先选择支持计算的同一队列。
@@ -369,7 +369,11 @@ ShaderLibrary 在交给 RHI 之前展开图形各阶段与 Compute 源码的 `#i
 
 Renderer 约每 500 ms 触发 ShaderLibrary 检查已尝试编译的入口及传递依赖。同一次轮询共享文件时间戳采样，已编译的变体只在其依赖变化时重新编译，手动 `Reload Shaders` 可强制重试。缺失路径也参与检查，首次失败后补齐文件即可恢复。图形着色器在候选编译并链接成功后替换后端程序，保留 Shader 对象地址。Compute 在创建成功后发布新管线快照，已借出的快照继续有效。失败时保留上一版。
 
-PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry、Schlick Fresnel。默认前向着色使用方向光，以及按提交顺序取用的最多 8 个有限范围点光源和 8 个聚光灯。着色器分别计算直接光、环境漫反射、环境镜面和自发光，再合成线性 HDR。环境光来自 irradiance diffuse、prefiltered specular 和 BRDF LUT，环境不可用时使用材质环境色作为漫反射。材质 AO 仍乘到两项环境光。后续屏幕 AO 仅会衰减环境漫反射，SSR 将与环境镜面项合成。glTF combined texture 按 G=roughness、B=metallic 读取，旧式 shininess 会近似转换为 roughness。
+PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry、Schlick Fresnel。默认前向着色使用方向光，以及按提交顺序取用的最多 8 个有限范围点光源和 8 个聚光灯。着色器分别计算直接光、环境漫反射、环境镜面和自发光，再合成线性 HDR。环境光来自 irradiance diffuse、prefiltered specular 和 BRDF LUT，环境不可用时使用材质环境色作为漫反射。材质 AO 仍乘到两项环境光。glTF combined texture 按 G=roughness、B=metallic 读取，旧式 shininess 会近似转换为 roughness。
+
+SSAO 默认关闭。开启后 MeshRenderer 复用不透明法线粗糙度阶段，并保留它在同一抖动网格的设备深度。半分网格向上取整，取每个 2×2 区域最近表面作代表，用逆投影重建视空间位置。横纵两轴各取视深更接近中心的一侧重建几何法线，缺少有效切线时返回无遮挡。八个方位各取三个距离，用几何平面上方的样本和世界半径衰减估计遮蔽，法线贴图产生的偏转不改变面对共面样本的判断。全分辨率双边上采样按深度、着色法线及像素距离取权，缺少相容样本时返回无遮挡。两个可见度附件为 R8，`1` 为无遮挡。成功绑定后仅衰减不透明环境漫反射，材质 AO 保持原来的乘法。透明材质仍使用自己的前向光照、场景深度与原有时域响应。
+
+内置 PBR 的单采样帧可请求 SSAO。当前帧存在不支持该合成的自定义不透明着色、深度或法线不可用、效果阶段失败时继续原照明。`RenderedFrame::ambientOcclusion` 与 `ambientOcclusionHalf` 随成功应用的帧借出，可与同帧法线或设备深度对照，借用期与 HDR 相同。导出法线和 SSAO 复用一次表面绘制。GTAO 和 SSR 仍在规划中。
 
 MeshRenderer 从 Scene 或宿主提交的局部光生成连续记录，包含世界空间数据、光强、衰减、聚光锥和图集瓦片。现行的固定前向数组和阴影规划读取同一快照。超出固定数组的记录保留在该帧的连续序列中，帧诊断报告实际截去的点光、聚光数。零强度点光仍保留旧数组位置，关闭的聚光不占位置。
 
@@ -487,7 +491,8 @@ OpenGL 和 Vulkan 1.3 均已接入同一个 Renderer。Example 通过 `--backend
 - 显示处理已支持手动曝光、Tone Mapping 和可选 FXAA。
 - 场景 MSAA 已支持双后端 1×、2×、4× 档位协商以及 HDR 和 Bloom mask resolve。
 - TAA 为规划能力，需要投影抖动、运动矢量、深度与独立历史，场景交互继续使用稳定投影。
-- 其他规划包括 CSM、glTF skin/alpha/transmission、SSAO、自动曝光和 GPU profiler。
+- 场景照明已支持半分辨率 SSAO 和按深度、法线的双边上采样。
+- 其他规划包括 CSM、glTF skin/alpha/transmission、自动曝光和 GPU profiler。
 
 ## 12. RenderTarget 迁移阶段的历史验证
 

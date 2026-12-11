@@ -115,6 +115,10 @@ struct RenderedFrame {
     LocalLightStats localLights;
     // 场景尺寸的线性 HDR，包含背景和不透明／遮罩表面。借用期限与 color 相同。
     const Texture2D* opaqueColor = nullptr;
+    // 实际用于环境漫反射的单通道可见度，1 表示无遮挡。借用期限与 color 相同。
+    const Texture2D* ambientOcclusion = nullptr;
+    // 上采样前的可见度，宽高分别为场景尺寸除以二向上取整。
+    const Texture2D* ambientOcclusionHalf = nullptr;
 };
 
 class Renderer {

@@ -57,6 +57,8 @@ cmake --build build/vulkan --config Release
 
 用 `--pbr-grid-demo` 打开材质球网格。上排为非金属，下排为金属，粗糙度从左到右为 0.08、0.26、0.44、0.66、0.91。启用 Vulkan 的构建可运行 CTest `pbr_grid_parity`，用固定 HDR 热点测量两端的线性 HDR 峰值及法线偏转。将 Vulkan Release 构建到 `build/vulkan` 后，可从仓库根目录在 PowerShell 中运行 `./build/vulkan/tests/Release/backend_render_parity.exe --capture-pbr-grid build/pbr-grid-evidence` 导出两端的基准与法线偏转预览，输出目录须为空。
 
+用 `--ssao` 为实际单采样的内置 PBR 场景启用屏幕空间环境遮蔽。OpenGL 工作台的 Screen Space AO 面板可开关效果、调节世界半径和强度，并查看实际半分辨率。多采样帧或缺少可用表面输入时，场景使用原有环境光照。可运行 `screen_space_ao_gl` 和启用 Vulkan 后的 `screen_space_ao_vulkan`，验证平墙、墙角和细杆的遮蔽值，以及环境漫反射与直射的合成关系。
+
 两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
 
 使用 `--smaa` 开启 SMAA 1x。OpenGL 工作台的 Display anti-aliasing 可选择 SMAA 1x，SMAA view 可查看合成结果、边缘或混合权重。

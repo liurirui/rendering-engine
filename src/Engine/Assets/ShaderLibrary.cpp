@@ -96,6 +96,7 @@ const char* ShaderLibrary::DepthOnlyShaderName() { return "engine/depth-only"; }
 const char* ShaderLibrary::LightDebugShaderName() { return "engine/light-debug"; }
 const char* ShaderLibrary::ScreenShaderName() { return "engine/screen"; }
 const char* ShaderLibrary::OpaqueColorCopyShaderName() { return "engine/scene/opaque-color-copy"; }
+const char* ShaderLibrary::ScreenSpaceAoShaderName() { return "engine/scene/screen-space-ao"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
 const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighting/cluster-count"; }
@@ -203,6 +204,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/screen_present.frag", ""});
     registerPass(OpaqueColorCopyShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/opaque_color_copy.frag", ""});
+    registerPass(ScreenSpaceAoShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/screen_space_ao.frag", ""});
 }
 
 void ShaderLibrary::registerTechnique(const ShaderTechniqueDesc& technique) {

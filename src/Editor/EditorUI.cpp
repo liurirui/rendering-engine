@@ -558,6 +558,21 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             }
         }
 
+        if (ImGui::CollapsingHeader("Screen Space AO")) {
+            auto& ao = frameOptions.screenSpaceAo;
+            ImGui::Checkbox("Enable SSAO", &ao.enabled);
+            if (ao.enabled) {
+                ImGui::SliderFloat("Radius (world units)", &ao.radius, .01f, 12.f, "%.2f", ImGuiSliderFlags_Logarithmic);
+                ImGui::SliderFloat("Occlusion Strength", &ao.strength, 0.f, 4.f);
+                if (frame.color) {
+                    if (frame.ambientOcclusionHalf)
+                        ImGui::Text("Active at %u x %u", frame.ambientOcclusionHalf->width(), frame.ambientOcclusionHalf->height());
+                    else if (frame.sceneSamples > 1) ImGui::TextUnformatted("SSAO requires single-sample scene depth");
+                    else ImGui::TextUnformatted("SSAO unavailable for this frame");
+                }
+            }
+        }
+
         if (ImGui::CollapsingHeader("Shader System")) {
             const ShaderLibraryStats stats = assetManager.getShaderLibrary().getStats();
             ImGui::Text("Techniques: %llu", static_cast<unsigned long long>(stats.techniqueCount));

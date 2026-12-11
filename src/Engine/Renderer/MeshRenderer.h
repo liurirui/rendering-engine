@@ -30,6 +30,9 @@ struct ScenePassOutput {
     std::shared_ptr<const RenderQueue> surfaceQueue;
     std::shared_ptr<const ClusterLightGrid> clusterLights;
     RenderGraphResourceHandle opaqueColor;
+    RenderGraphResourceHandle normalRoughness;
+    RenderGraphResourceHandle ambientOcclusion;
+    RenderGraphResourceHandle ambientOcclusionHalf;
 };
 
 class MeshRenderer {
@@ -49,6 +52,7 @@ public:
     const RenderStats& getRenderStats() const { return lastRenderStats_; }
     const LocalShadowStats& localShadowStats() const { return localShadowStats_; }
     const LocalLightStats& localLightStats() const { return localLightStats_; }
+    bool ambientOcclusionApplied() const { return ambientOcclusionApplied_; }
 
 private:
     struct LocalShadowAtlasInput {
@@ -92,7 +96,8 @@ private:
     LocalLightStats localLightStats_;
     FrameBufferInfo lightDebugFramebuffer_;
     FrameBufferInfo transparentFramebuffer_;
-    std::unique_ptr<Geometry> opaqueCopyQuad_;
+    std::unique_ptr<Geometry> fullscreenQuad_;
+    bool ambientOcclusionApplied_ = false;
     std::shared_ptr<Shader> lightDebugShader;
     std::unique_ptr<Geometry> lightDebugGeometry_;
     void addLightDebugPass(const RenderFrameInput& input, const CameraView& view, RenderGraph& graph,

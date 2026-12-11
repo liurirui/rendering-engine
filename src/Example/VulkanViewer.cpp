@@ -254,6 +254,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     Logger::Info(std::string("Vulkan Viewer upscaler: ") + upscalerModeText(frame.requestedUpscaler) + " -> " +
                         upscalerModeText(frame.appliedUpscaler) + " (" + upscalerAvailabilityText(frame.requestedUpscalerAvailability) + ")");
                 }
+                if (frames == 0 && options.screenSpaceAo.enabled) {
+                    const auto* half = frame.ambientOcclusionHalf;
+                    Logger::Info(half ? "Vulkan Viewer SSAO active. half=" + std::to_string(half->width()) + "x" +
+                        std::to_string(half->height()) : "Vulkan Viewer SSAO unavailable for the current scene.");
+                }
                 if (frames == 0 && options.localLighting.mode == LocalLightingMode::Clustered) {
                     const auto& lights = frame.localLights;
                     const auto counts = renderer.readLastClusterLightMetrics();
