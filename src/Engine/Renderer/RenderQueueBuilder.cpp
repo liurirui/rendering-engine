@@ -2,10 +2,12 @@
 
 #include "RenderQueue.h"
 #include "RenderFrameInput.h"
+#include "MaterialSystem.h"
 #include <Base/Camera.h>
 #include <Assets/Material.h>
 #include <Assets/MeshResource.h>
 #include <cmath>
+#include <unordered_map>
 
 NAMESPACE_START
 
@@ -50,6 +52,7 @@ bool Frustum::intersects(const Bounds& bounds) const {
 void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output) const {
     output.clear();
     const Frustum frustum(view.viewProjection());
+    std::unordered_map<const Material*, std::shared_ptr<const Material>> materials;
 
     for (const RenderInstance& instance : input.instances) {
         if (!instance.meshResource || !instance.meshResource->isValid()) continue;
@@ -63,9 +66,9 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         if (instance.key) item.previousWorldMatrix = instance.previousWorldMatrix;
         item.castShadows = instance.castShadows;
         item.receiveShadows = instance.receiveShadows;
-        item.material = &resolveMaterial(instance.materialAsset.get(), instance.materialInstance.get());
+        const auto& material = resolveMaterial(instance.materialAsset.get(), instance.materialInstance.get());
         item.supportsNormalMapping = instance.supportsNormalMapping;
-        item.transparent = item.material->isTransparent();
+        item.transparent = material.isTransparent();
 
         if (instance.localBounds.isValid()) {
             item.worldBounds = instance.localBounds.transformed(instance.worldMatrix);
@@ -76,12 +79,17 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
             item.cameraDistance = glm::length(glm::vec3(instance.worldMatrix[3]) - view.position);
         }
 
-        // 相机视野外的物体仍可能向画面内投影。
-        if (item.castShadows && !item.transparent) {
-            output.shadowCasters.push_back(item);
+        const bool visible = frustum.intersects(item.worldBounds);
+        const bool castsOpaqueShadow = item.castShadows && !item.transparent;
+        if (visible || castsOpaqueShadow) {
+            auto& snapshot = materials[&material];
+            if (!snapshot) snapshot = std::make_shared<const Material>(material);
+            item.material = snapshot;
+            item.shader = MaterialSystem::resolveShaderHandle(item.materialAsset.get(), *snapshot, item.supportsNormalMapping);
         }
-
-        if (!frustum.intersects(item.worldBounds)) {
+        // 相机视野外的物体仍可能向画面内投影。
+        if (castsOpaqueShadow) output.shadowCasters.push_back(item);
+        if (!visible) {
             ++output.stats.culledItems;
             continue;
         }

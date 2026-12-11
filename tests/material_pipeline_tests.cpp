@@ -12,6 +12,7 @@
 #include <Engine/Renderer/IBLSystem.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/RenderQueue.h>
+#include <Engine/Renderer/RenderQueueBuilder.h>
 #include <Engine/Renderer/RenderTarget.h>
 #include <Engine/Assets/MeshResource.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
@@ -387,6 +388,62 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     options.bloom.source = BloomSource::SceneHighlights;
     require(readColor(context, renderer.renderFrame(lampScene, camera, options).color) != lampWithoutBloom,
         "scene highlights did not recover after shader reload");
+}
+
+static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometry) {
+    auto asset = std::make_shared<MaterialAsset>();
+    asset->material.emissiveColor.r = .25f;
+    const ShaderHandle originalShader("tests/snapshot-original", {"ORIGINAL_FEATURE"});
+    asset->shader = originalShader;
+    auto instance = std::make_shared<MaterialInstance>(asset);
+    instance->material.emissiveColor.r = .75f;
+    RenderFrameInput input;
+    RenderInstance draw;
+    draw.meshResource = geometry;
+    draw.materialAsset = asset;
+    input.instances.assign(3, draw);
+    input.instances.back().materialInstance = instance;
+
+    RenderQueue first;
+    RenderQueueBuilder builder;
+    builder.build(input, CameraView{}, first);
+    require(first.opaqueItems.size() == 3 && first.shadowCasters.size() == 3, "material snapshot fixture did not build three opaque draws");
+    std::shared_ptr<const Material> shared;
+    std::shared_ptr<const Material> overridden;
+    unsigned sharedCount = 0;
+    for (const auto& item : first.opaqueItems) {
+        require(item.shader.name == originalShader.name && item.shader.defines == originalShader.defines,
+            "view snapshot omitted the resolved technique or its defines");
+        if (item.materialInstance) {
+            overridden = item.material;
+        } else {
+            if (!shared) shared = item.material;
+            require(shared == item.material, "repeated material did not share its view snapshot");
+            ++sharedCount;
+        }
+    }
+    require(shared && overridden && shared != overridden && sharedCount == 2 &&
+        shared->emissiveColor.r == .25f && overridden->emissiveColor.r == .75f,
+        "shared asset or instance override published unexpected parameters");
+
+    asset->material.opacity = .5f;
+    asset->material.emissiveColor.r = .5f;
+    const ShaderHandle nextShader("tests/snapshot-next", {"NEXT_FEATURE"});
+    asset->shader = nextShader;
+    RenderQueue next;
+    builder.build(input, CameraView{}, next);
+    require(shared->opacity == 1.f && shared->emissiveColor.r == .25f &&
+        next.transparentItems.size() == 2 && next.opaqueItems.size() == 1 &&
+        next.transparentItems[0].material == next.transparentItems[1].material &&
+        next.transparentItems[0].material->emissiveColor.r == .5f &&
+        next.opaqueItems[0].material->emissiveColor.r == .75f,
+        "editing a source material changed a queued snapshot or did not update the next view");
+    require(first.opaqueItems.front().shader.name == originalShader.name &&
+        first.shadowCasters.front().shader.defines == originalShader.defines &&
+        next.transparentItems.front().shader.name == nextShader.name &&
+        next.opaqueItems.front().shader.defines == nextShader.defines,
+        "editing a technique changed a queued shader choice or did not update the next view");
+    std::cout << "Material snapshots: two shared draws, distinct override, edits visible on the next view\n";
 }
 
 static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshResource>& geometry) {
@@ -1486,6 +1543,7 @@ static void run() {
     auto green = assets.loadModelAsset("tests/fixtures/green.gltf");
     require(red && green && red->meshes.size() == 1, "shared source mesh import failed");
     verifyExtractedInstanceKeys(red->meshes.front()->resource);
+    verifyMaterialSnapshots(red->meshes.front()->resource);
     Material& r = red->meshes[0]->material->material;
     Material& g = green->meshes[0]->material->material;
     require(r.hasDiffuseMap() && g.hasDiffuseMap(), "embedded base color missing");

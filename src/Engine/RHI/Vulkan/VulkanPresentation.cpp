@@ -453,7 +453,7 @@ bool VulkanRenderContext::beginFrame(int width, int height) {
     info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     requireVulkan(vkBeginCommandBuffer(s.frame, &info), "Begin Vulkan frame commands");
     s.sampled.fill(nullptr);
-    s.uniformOffset = 0;
+    s.uniformAllocator.reset();
     s.frameValidationErrorBaseline = validationBaseline;
     s.frameSubmission = std::move(submission);
     s.recording = true;

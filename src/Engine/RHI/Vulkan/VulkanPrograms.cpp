@@ -675,30 +675,25 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
 
 void VulkanRenderContext::State::Program::bindResources() {
     if (bindings.empty()) return;
-    VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    allocation.descriptorPool = owner.descriptors;
-    allocation.descriptorSetCount = 1;
-    allocation.pSetLayouts = &descriptorLayout;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    requireVulkan(vkAllocateDescriptorSets(owner.device, &allocation, &set), "Allocate Vulkan draw descriptors");
     std::vector<VkDescriptorBufferInfo> buffers(bindings.size());
     std::vector<VkDescriptorImageInfo> images(bindings.size());
     std::vector<VkWriteDescriptorSet> writes;
     writes.reserve(bindings.size());
+    // 只有所有绑定都可发布时才提交分配游标，失败的绘制可以安全重试。
+    auto uniformAllocator = owner.uniformAllocator;
     for (std::uint32_t index = 0; index < bindings.size(); ++index) {
         const auto& binding = bindings[index];
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet = set;
         write.dstBinding = index;
         write.descriptorCount = 1;
         write.descriptorType = binding.type;
         if (binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
-            const auto offset = (owner.uniformOffset + owner.uniformAlignment - 1) & ~(owner.uniformAlignment - 1);
             const auto size = binding.bytes.size();
-            if (offset + size > owner.uniformCapacity) throw std::runtime_error("Vulkan frame uniform storage exhausted.");
-            std::memcpy(owner.mappedUniforms + offset, binding.bytes.data(), size);
-            owner.uniformOffset = offset + size;
-            buffers[index] = {owner.uniforms.buffer, offset, size};
+            const auto offset = uniformAllocator.allocate(size, static_cast<std::size_t>(owner.uniformAlignment),
+                static_cast<std::size_t>(owner.uniformCapacity));
+            if (!offset) throw std::runtime_error("Vulkan frame uniform storage exhausted.");
+            std::memcpy(owner.mappedUniforms + *offset, binding.bytes.data(), size);
+            buffers[index] = {owner.uniforms.buffer, *offset, size};
             write.pBufferInfo = &buffers[index];
         }
         else {
@@ -717,8 +712,16 @@ void VulkanRenderContext::State::Program::bindResources() {
         }
         writes.push_back(write);
     }
+    VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocation.descriptorPool = owner.descriptors;
+    allocation.descriptorSetCount = 1;
+    allocation.pSetLayouts = &descriptorLayout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    requireVulkan(vkAllocateDescriptorSets(owner.device, &allocation, &set), "Allocate Vulkan draw descriptors");
+    for (auto& write : writes) write.dstSet = set;
     vkUpdateDescriptorSets(owner.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
     vkCmdBindDescriptorSets(owner.frame, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
+    owner.uniformAllocator = uniformAllocator;
 }
 
 namespace {

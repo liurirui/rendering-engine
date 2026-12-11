@@ -9,9 +9,13 @@ NAMESPACE_START
 
 ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAsset,
     const MaterialInstance* materialInstance, bool supportsNormalMapping) {
+    return resolveShaderHandle(materialAsset, resolveMaterial(materialAsset, materialInstance), supportsNormalMapping);
+}
+
+ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAsset,
+    const Material& material, bool supportsNormalMapping) {
     ShaderHandle handle = materialAsset && materialAsset->shader.isValid()
         ? materialAsset->shader : ShaderHandle(ShaderLibrary::DefaultLitShaderName());
-    const Material& material = resolveMaterial(materialAsset, materialInstance);
     // 选择着色器变体和绑定 uniform 时使用同一份已解析的材质数据。
     auto& defines = handle.defines;
     defines.erase(std::remove(defines.begin(), defines.end(), "MATERIAL_NORMAL_MAP"), defines.end());

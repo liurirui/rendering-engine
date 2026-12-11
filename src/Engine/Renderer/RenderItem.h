@@ -2,6 +2,7 @@
 
 #include <Base/Bounds.h>
 #include <Base/Constants.h>
+#include <Assets/ShaderLibrary.h>
 #include <glm/glm.hpp>
 #include <memory>
 #include <optional>
@@ -18,8 +19,10 @@ struct RenderItem {
     std::shared_ptr<const MeshResource> meshResource;
     std::shared_ptr<const MaterialAsset> materialAsset;
     std::shared_ptr<const MaterialInstance> materialInstance;
-    // 指向上述共享引用之一持有的材质，或静态默认材质。
-    const Material* material = nullptr;
+    // 同一视图内共享一份有效材质快照，图中的多个阶段读取相同的数据与纹理引用。
+    std::shared_ptr<const Material> material;
+    // 同一视图的排序、前向和表面阶段使用建队列时解析的同一个着色器引用。
+    ShaderHandle shader;
     bool supportsNormalMapping = false;
     glm::mat4 worldMatrix = glm::mat4(1.0f);
     Bounds worldBounds;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "VulkanRenderContext.h"
+#include <RHI/FrameUniformAllocator.h>
 #include <RHI/Shader.h>
 #include <array>
 #include <atomic>
@@ -57,7 +58,7 @@ struct VulkanRenderContext::State {
     VulkanBuffer defaultVertexAttribute;
     unsigned char* mappedUniforms = nullptr;
     VkDeviceSize uniformAlignment = 1;
-    VkDeviceSize uniformOffset = 0;
+    FrameUniformAllocator uniformAllocator;
     VkDeviceSize uniformRange = 0;
     std::uint32_t vertexLocationLimit = 0;
 

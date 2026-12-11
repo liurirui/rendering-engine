@@ -30,7 +30,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
         context.bindPipeline(pipeline);
         shader.setMat4("view", rasterView.view);
         shader.setMat4("projection", rasterView.projection);
-        MaterialSystem::bindResolvedMaterial(context, item.materialAsset.get(), item.materialInstance.get(), shader, 2, materialMipBias);
+        MaterialSystem::bindMaterial(context, *item.material, shader, 2, materialMipBias);
         shader.setBool("hasNormalMap", item.material->hasNormalMap() && item.supportsNormalMapping);
         shader.setMat4("model", item.worldMatrix);
         if (motion) {
@@ -50,9 +50,8 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     std::vector<std::shared_ptr<Shader>> programs;
     programs.reserve(queue->opaqueItems.size());
     for (const auto& item : queue->opaqueItems) {
-        const auto handle = MaterialSystem::resolveShaderHandle(item.materialAsset.get(), item.materialInstance.get(), item.supportsNormalMapping);
         bool storesPreviousDepth = false;
-        auto program = shaders.getSurfaceVariant(handle, variant, &storesPreviousDepth);
+        auto program = shaders.getSurfaceVariant(item.shader, variant, &storesPreviousDepth);
         if (!program) return {};
         if (allStorePreviousDepth && !storesPreviousDepth) *allStorePreviousDepth = false;
         programs.push_back(std::move(program));

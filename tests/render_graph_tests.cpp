@@ -2,6 +2,7 @@
 #include <Renderer/DynamicResolution.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <RHI/Shader.h>
+#include <RHI/FrameUniformAllocator.h>
 #include <Scene/Scene.h>
 #include <iostream>
 #include <limits>
@@ -60,6 +61,17 @@ void verifyDynamicResolutionPolicy() {
     push(30, 100.0);
     require(controller.targetScale() == .67f && !controller.status(true).meanGpuMs,
         "disabled dynamic resolution changed the fixed scale");
+}
+
+void verifyFrameUniformAlignment() {
+    FrameUniformAllocator allocator;
+    require(allocator.allocate(7, 16, 64) == 0 && allocator.allocate(11, 16, 64) == 16,
+        "uniform offsets do not observe the native alignment");
+    require(!allocator.allocate(33, 16, 64) && allocator.allocate(16, 16, 64) == 32 &&
+        allocator.allocate(16, 16, 64) == 48 && !allocator.allocate(1, 16, 64),
+        "failed or exact-capacity uniform allocation corrupted the remaining range");
+    allocator.reset();
+    require(allocator.allocate(5, 16, 64) == 0, "uniform allocator did not start a new frame at zero");
 }
 
 void verifyWorldTransformUpdates() {
@@ -892,6 +904,7 @@ int main() {
     try {
         verifyWorldTransformUpdates();
         verifyDynamicResolutionPolicy();
+        verifyFrameUniformAlignment();
         verifyPostProcessPresets();
         verifyInvalidDeclarations();
         verifyGraphBufferRanges();

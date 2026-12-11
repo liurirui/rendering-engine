@@ -2888,7 +2888,9 @@ void main() { color = vec4(colorFactor, 0.5); }
         "PSO cache fixture did not publish its changed layout");
     shader->setVec3("colorFactor", {.75f, 0.f, 0.f});
     draw(next, *simple);
+    shader->setVec3("colorFactor", {.625f, 0.f, 0.f});
     draw(narrower, *simple);
+    shader->setVec3("colorFactor", {.5f, 0.f, 0.f});
     blends.front().blendState.enabled = true;
     draw(blended, *simple);
     endFrame();
@@ -2900,10 +2902,10 @@ void main() { color = vec4(colorFactor, 0.5); }
         "inert depth write or blend factors altered the readback");
     require(std::abs(context.readColorPixel(*previous.colorTexture(), 4, 4).r - .25f) < .001f &&
         std::abs(context.readColorPixel(*next.colorTexture(), 4, 4).r - .75f) < .001f &&
-        std::abs(context.readColorPixel(*narrower.colorTexture(), 4, 4).r - .75f) < .001f &&
-        std::abs(context.readColorPixel(*blended.colorTexture(), 4, 4).r - .375f) < .001f,
+        std::abs(context.readColorPixel(*narrower.colorTexture(), 4, 4).r - .625f) < .001f &&
+        std::abs(context.readColorPixel(*blended.colorTexture(), 4, 4).r - .25f) < .001f,
         "PSO or descriptor replacement changed old commands or new output");
-    std::cout << "Vulkan PSO cache: ignored inactive state, retained old commands, red 0.25 / 0.75 / 0.375\n";
+    std::cout << "Vulkan PSO cache: retained old commands, per-draw uniform slices red 0.25 / 0.75 / 0.625 / 0.25\n";
     std::cout << "Vulkan PSO cache: reused inactive depth writes and MIN/MAX factors; depth witness 0.625, MIN/MAX 0.125/0.5\n";
 }
 

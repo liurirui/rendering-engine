@@ -340,6 +340,8 @@ ShaderHandle：Technique 名称 + Variant Defines
 
 Vulkan 图形管线缓存属于已编译程序。键使用反射布局与着色阶段，以及实际提交的顶点布局、图元、附件格式、采样数、光栅、深度和混合状态。未使用的顶点属性、无效附件和关闭混合后的因子不增加管线条目。热重载后新程序从空管线缓存和新描述符布局开始，录制或在途命令使用的旧对象随帧栅栏退休。默认光照 technique 声明刚体速度不使用法线贴图变体，前向着色和法线粗糙度仍按实际法线贴图选择程序。
 
+RenderQueueBuilder 按已解析的材质共享视图内的只读快照，并为队列项固定有效的 ShaderHandle。排序、场景和表面阶段使用该引用，场景、阴影和表面阶段读取同一份材质数据与纹理引用。实例覆盖使用独立快照，源材质和 technique 的编辑从下一次建队列生效。Vulkan 在同一帧的缓冲区按设备对齐分配逐物 uniform 区间，全部绑定可发布后才推进游标，帧栅栏完成后重置。
+
 深度测试关闭时归一化深度写入，MIN 和 MAX 混合分别归一化 RGB 与 Alpha 的源和目标因子。两种归一化直接作用于创建管线的参数，缓存键使用相同的状态。[Vulkan 深度规则](https://docs.vulkan.org/refpages/latest/refpages/source/VkPipelineDepthStencilStateCreateInfo.html) · [Vulkan 混合规则](https://docs.vulkan.org/refpages/latest/refpages/source/VkBlendOp.html)
 
 IBL 烘焙、灯光调试和后处理通过严格的 Pass 查询获取指定程序。材质仍可在它的 Forward Pass 不可用时回退到默认光照程序。缺失的后处理程序跳过该阶段，返回最后一个有效颜色目标。

@@ -8,24 +8,12 @@ NAMESPACE_START
 
 namespace {
 
-const std::string& shaderName(const RenderItem& item) {
-    static const std::string empty;
-    return item.materialAsset ? item.materialAsset->shader.name : empty;
-}
-
-const std::vector<std::string>& shaderDefines(const RenderItem& item) {
-    static const std::vector<std::string> empty;
-    return item.materialAsset ? item.materialAsset->shader.defines : empty;
-}
-
 bool opaqueLess(const RenderItem& lhs, const RenderItem& rhs) {
-    const std::string& lhsShader = shaderName(lhs);
-    const std::string& rhsShader = shaderName(rhs);
-    if (lhsShader != rhsShader) {
-        return lhsShader < rhsShader;
+    if (lhs.shader.name != rhs.shader.name) {
+        return lhs.shader.name < rhs.shader.name;
     }
-    if (shaderDefines(lhs) != shaderDefines(rhs)) {
-        return shaderDefines(lhs) < shaderDefines(rhs);
+    if (lhs.shader.defines != rhs.shader.defines) {
+        return lhs.shader.defines < rhs.shader.defines;
     }
 
     // 同一基础 MaterialAsset 的不同实例覆盖不能被当成同一绑定状态排序。
