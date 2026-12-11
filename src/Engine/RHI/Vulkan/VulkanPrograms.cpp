@@ -98,7 +98,265 @@ namespace {
 void requireReflection(spvc_result result, const char* operation) {
     if (result != SPVC_SUCCESS) throw std::runtime_error(operation);
 }
+
+class ShaderReflection {
+public:
+    explicit ShaderReflection(const std::vector<std::uint32_t>& code) {
+        spvc_context handle = nullptr;
+        requireReflection(spvc_context_create(&handle), "Could not create a SPIR-V reflection context.");
+        context_.reset(handle);
+        spvc_parsed_ir parsed = nullptr;
+        requireReflection(spvc_context_parse_spirv(handle, code.data(), code.size(), &parsed), "Could not parse SPIR-V.");
+        requireReflection(spvc_context_create_compiler(handle, SPVC_BACKEND_NONE, parsed, SPVC_CAPTURE_MODE_TAKE_OWNERSHIP,
+            &compiler), "Could not reflect SPIR-V.");
+        requireReflection(spvc_compiler_create_shader_resources(compiler, &resources_), "Could not reflect shader resources.");
+    }
+
+    template<class Action>
+    void forResources(spvc_resource_type kind, Action action) const {
+        const spvc_reflected_resource* list = nullptr;
+        std::size_t count = 0;
+        requireReflection(spvc_resources_get_resource_list_for_type(resources_, kind, &list, &count),
+            "Could not enumerate shader resources.");
+        for (std::size_t index = 0; index < count; ++index) action(list[index]);
+    }
+
+    spvc_compiler compiler = nullptr;
+
+private:
+    std::unique_ptr<spvc_context_s, decltype(&spvc_context_destroy)> context_{nullptr, spvc_context_destroy};
+    spvc_resources resources_ = nullptr;
+};
+
+shaderc::CompileOptions vulkanGlslOptions() {
+    shaderc::CompileOptions options;
+    options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+    options.SetTargetSpirv(shaderc_spirv_version_1_3);
+    return options;
+}
+
+std::vector<std::uint32_t> compileGlsl(const shaderc::Compiler& compiler, const shaderc::CompileOptions& options,
+    const std::string& source, const std::string& debugName, shaderc_shader_kind kind) {
+    const auto compiled = compiler.CompileGlslToSpv(source, kind, debugName.c_str(), options);
+    if (compiled.GetCompilationStatus() != shaderc_compilation_status_success) {
+        throw std::runtime_error(compiled.GetErrorMessage());
+    }
+    return {compiled.cbegin(), compiled.cend()};
+}
+
+VkShaderModule createShaderModule(VkDevice device, const std::vector<std::uint32_t>& code) {
+    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    info.codeSize = code.size() * sizeof(std::uint32_t);
+    info.pCode = code.data();
+    VkShaderModule module = VK_NULL_HANDLE;
+    requireVulkan(vkCreateShaderModule(device, &info, nullptr, &module), "Create Vulkan shader module");
+    return module;
+}
 } // 匿名命名空间结束
+
+struct VulkanRenderContext::State::Compute final : ComputePipeline {
+    Compute(State& context, ComputePipelineLayout layout) : ComputePipeline(std::move(layout)), owner(context) {}
+    ~Compute() override {
+        owner.defer([device = owner.device, pipeline = pipeline, layout = pipelineLayout, descriptors = descriptorLayout] {
+            if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
+            if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
+            if (descriptors) vkDestroyDescriptorSetLayout(device, descriptors, nullptr);
+        });
+    }
+
+    State& owner;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
+};
+
+namespace {
+void validateComputeSpirvFeatures(spvc_compiler compiler) {
+    // 当前设备创建未启用额外的计算着色器特性。SSBO 路径只接收核心计算、矩阵及存储块声明。
+    const SpvCapability* capabilities = nullptr;
+    std::size_t capabilityCount = 0;
+    requireReflection(spvc_compiler_get_declared_capabilities(compiler, &capabilities, &capabilityCount),
+        "Could not read SPIR-V capabilities.");
+    for (std::size_t i = 0; i < capabilityCount; ++i) {
+        const auto capability = capabilities[i];
+        if (capability != SpvCapabilityShader && capability != SpvCapabilityMatrix) {
+            throw std::runtime_error("SPIR-V capability is unavailable for Vulkan compute. OpCapability=" + std::to_string(capability));
+        }
+    }
+
+    const char** extensions = nullptr;
+    std::size_t extensionCount = 0;
+    requireReflection(spvc_compiler_get_declared_extensions(compiler, &extensions, &extensionCount),
+        "Could not read SPIR-V extensions.");
+    for (std::size_t i = 0; i < extensionCount; ++i) {
+        // StorageBuffer 存储类已并入 Vulkan 1.1，可以接受带此扩展声明的模块。
+        if (std::strcmp(extensions[i], "SPV_KHR_storage_buffer_storage_class") != 0) {
+            throw std::runtime_error(std::string("SPIR-V extension is unavailable for Vulkan compute. extension=") + extensions[i]);
+        }
+    }
+}
+
+BufferAccess reflectedBufferAccess(spvc_compiler compiler, spvc_variable_id id) {
+    const SpvDecoration* decorations = nullptr;
+    std::size_t count = 0;
+    requireReflection(spvc_compiler_get_buffer_block_decorations(compiler, id, &decorations, &count),
+        "Could not read storage block access qualifiers.");
+    bool readable = true, writable = true;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (decorations[i] == SpvDecorationNonReadable) readable = false;
+        if (decorations[i] == SpvDecorationNonWritable) writable = false;
+    }
+    if (readable && writable) return BufferAccess::StorageReadWrite;
+    if (readable) return BufferAccess::StorageRead;
+    if (writable) return BufferAccess::StorageWrite;
+    throw std::runtime_error("Vulkan storage buffer is neither readable nor writable.");
+}
+
+ComputePipelineLayout reflectCompute(const std::vector<std::uint32_t>& code, const ComputePipelineDesc& desc,
+    const ComputeCapabilities& capabilities) {
+    const ShaderReflection reflection(code);
+    const auto compiler = reflection.compiler;
+    validateComputeSpirvFeatures(compiler);
+    ComputePipelineLayout layout;
+    spvc_specialization_constant x{}, y{}, z{};
+    spvc_compiler_get_work_group_size_specialization_constants(compiler, &x, &y, &z);
+    if (x.id || y.id || z.id) throw std::runtime_error("Vulkan compute workgroup size must be fixed.");
+    for (unsigned axis = 0; axis < layout.localSize.size(); ++axis) {
+        layout.localSize[axis] = spvc_compiler_get_execution_mode_argument_by_index(compiler, SpvExecutionModeLocalSize, axis);
+    }
+    if (!validComputeLocalSize(capabilities.workGroups, layout.localSize)) {
+        throw std::runtime_error("Vulkan compute workgroup size exceeds the device limit.");
+    }
+
+    constexpr spvc_resource_type unsupported[] = {SPVC_RESOURCE_TYPE_UNIFORM_BUFFER, SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
+        SPVC_RESOURCE_TYPE_SAMPLED_IMAGE, SPVC_RESOURCE_TYPE_ATOMIC_COUNTER, SPVC_RESOURCE_TYPE_SUBPASS_INPUT,
+        SPVC_RESOURCE_TYPE_PUSH_CONSTANT, SPVC_RESOURCE_TYPE_SEPARATE_IMAGE, SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS,
+        SPVC_RESOURCE_TYPE_ACCELERATION_STRUCTURE, SPVC_RESOURCE_TYPE_SHADER_RECORD_BUFFER};
+    for (const auto kind : unsupported) {
+        reflection.forResources(kind, [](const auto&) {
+            throw std::runtime_error("Vulkan compute currently accepts only storage buffers.");
+        });
+    }
+    reflection.forResources(SPVC_RESOURCE_TYPE_STORAGE_BUFFER, [&](const auto& resource) {
+        const auto resourceType = spvc_compiler_get_type_handle(compiler, resource.type_id);
+        if (spvc_compiler_get_decoration(compiler, resource.id, SpvDecorationDescriptorSet) != 0 ||
+            !spvc_compiler_has_decoration(compiler, resource.id, SpvDecorationBinding) ||
+            spvc_type_get_num_array_dimensions(resourceType) != 0) {
+            throw std::runtime_error("Vulkan compute requires single storage buffers in descriptor set 0.");
+        }
+        const auto binding = spvc_compiler_get_decoration(compiler, resource.id, SpvDecorationBinding);
+        const auto slot = std::find_if(desc.storageBuffers.begin(), desc.storageBuffers.end(), [binding](const auto& candidate) {
+            return candidate.binding == binding;
+        });
+        if (slot == desc.storageBuffers.end() || slot->access != reflectedBufferAccess(compiler, resource.id) ||
+            std::any_of(layout.storageBuffers.begin(), layout.storageBuffers.end(), [binding](const auto& item) {
+                return item.slot.binding == binding;
+            })) {
+            throw std::runtime_error("Vulkan compute storage buffer binding or access does not match the program.");
+        }
+        const auto blockType = spvc_compiler_get_type_handle(compiler, resource.base_type_id);
+        std::size_t bytes = 0;
+        // 末尾运行时数组至少要有一个元素，固定长度块沿用反射得到的结构大小。
+        requireReflection(spvc_compiler_get_declared_struct_size_runtime_array(compiler, blockType, 1, &bytes),
+            "Could not reflect the Vulkan storage buffer minimum size.");
+        if (bytes == 0 || bytes > capabilities.maxStorageBufferRange) {
+            throw std::runtime_error("Vulkan storage buffer size exceeds the supported range.");
+        }
+        layout.storageBuffers.push_back({*slot, bytes});
+    });
+    if (layout.storageBuffers.size() != desc.storageBuffers.size()) {
+        throw std::runtime_error("Vulkan compute storage buffer count does not match the program.");
+    }
+    return layout;
+}
+}
+
+std::unique_ptr<ComputePipeline> VulkanRenderContext::createComputePipeline(const ComputePipelineDesc& desc) {
+    auto& s = *state_;
+    if (!s.compute || desc.source.empty() || !validComputeBufferSlots(*s.compute, desc.storageBuffers)) return {};
+    try {
+        const shaderc::Compiler compiler;
+        const auto code = compileGlsl(compiler, vulkanGlslOptions(), desc.source, desc.debugName, shaderc_compute_shader);
+        auto pipeline = std::make_unique<State::Compute>(s, reflectCompute(code, desc, *s.compute));
+        std::vector<VkDescriptorSetLayoutBinding> bindings;
+        for (const auto& buffer : pipeline->layout().storageBuffers) {
+            bindings.push_back({buffer.slot.binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        }
+        VkDescriptorSetLayoutCreateInfo descriptors{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        descriptors.bindingCount = static_cast<std::uint32_t>(bindings.size());
+        descriptors.pBindings = bindings.data();
+        requireVulkan(vkCreateDescriptorSetLayout(s.device, &descriptors, nullptr, &pipeline->descriptorLayout),
+            "Create Vulkan compute descriptor layout");
+        VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layout.setLayoutCount = 1;
+        layout.pSetLayouts = &pipeline->descriptorLayout;
+        requireVulkan(vkCreatePipelineLayout(s.device, &layout, nullptr, &pipeline->pipelineLayout), "Create Vulkan compute layout");
+
+        struct Module {
+            VkDevice device;
+            VkShaderModule handle;
+            ~Module() { vkDestroyShaderModule(device, handle, nullptr); }
+        } module{s.device, createShaderModule(s.device, code)};
+        VkComputePipelineCreateInfo create{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        create.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        create.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        create.stage.module = module.handle;
+        create.stage.pName = "main";
+        create.layout = pipeline->pipelineLayout;
+        requireVulkan(vkCreateComputePipelines(s.device, VK_NULL_HANDLE, 1, &create, nullptr, &pipeline->pipeline),
+            "Create Vulkan compute pipeline");
+        return pipeline;
+    } catch (const std::exception& error) {
+        Logger::Error("Vulkan compute pipeline creation failed. name=" + desc.debugName + ", reason=" + error.what());
+        return {};
+    }
+}
+
+bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+    const std::array<std::uint32_t, 3>& groupCount) {
+    auto& s = *state_;
+    const auto* compute = dynamic_cast<const State::Compute*>(&pipeline);
+    if (!s.compute || !compute || &compute->owner != &s || !s.recording || s.rendering ||
+        !validComputeDispatch(*s.compute, pipeline.layout(), buffers, groupCount)) return false;
+
+    std::vector<VkDescriptorBufferInfo> bufferInfos;
+    bufferInfos.reserve(buffers.size());
+    for (const auto& binding : buffers) {
+        const auto* buffer = dynamic_cast<const State::StorageBuffer*>(binding.buffer);
+        if (!buffer || &buffer->owner != &s) return false;
+        bufferInfos.push_back({buffer->native.buffer, binding.range.offset, binding.range.byteSize});
+    }
+
+    if (!buffers.empty()) {
+        VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        allocation.descriptorPool = s.descriptors;
+        allocation.descriptorSetCount = 1;
+        allocation.pSetLayouts = &compute->descriptorLayout;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        const auto result = vkAllocateDescriptorSets(s.device, &allocation, &set);
+        if (result != VK_SUCCESS) {
+            Logger::Error("Allocate Vulkan compute descriptors failed. VkResult=" + std::to_string(result));
+            return false;
+        }
+        std::vector<VkWriteDescriptorSet> writes;
+        writes.reserve(buffers.size());
+        for (std::size_t i = 0; i < buffers.size(); ++i) {
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstSet = set;
+            write.dstBinding = buffers[i].binding;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            write.pBufferInfo = &bufferInfos[i];
+            writes.push_back(write);
+        }
+        // 描述符集在帧 fence 完成后一起回收，每次派发均有独立的绑定快照。
+        vkUpdateDescriptorSets(s.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+        vkCmdBindDescriptorSets(s.frame, VK_PIPELINE_BIND_POINT_COMPUTE, compute->pipelineLayout, 0, 1, &set, 0, nullptr);
+    }
+    vkCmdBindPipeline(s.frame, VK_PIPELINE_BIND_POINT_COMPUTE, compute->pipeline);
+    vkCmdDispatch(s.frame, groupCount[0], groupCount[1], groupCount[2]);
+    return true;
+}
 
 void VulkanRenderContext::State::Program::reflectMembers(spvc_compiler compiler, spvc_type type,
     const std::string& prefix, std::size_t base, std::size_t binding) {
@@ -143,32 +401,17 @@ void VulkanRenderContext::State::Program::reflectMembers(spvc_compiler compiler,
 }
 
 void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& code, VkShaderStageFlagBits stage) {
-    spvc_context handle = nullptr;
-    requireReflection(spvc_context_create(&handle), "Could not create a SPIR-V reflection context.");
-    std::unique_ptr<spvc_context_s, decltype(&spvc_context_destroy)> context(handle, spvc_context_destroy);
-    spvc_parsed_ir parsed = nullptr;
-    requireReflection(spvc_context_parse_spirv(handle, code.data(), code.size(), &parsed), "Could not parse SPIR-V.");
-    spvc_compiler compiler = nullptr;
-    requireReflection(spvc_context_create_compiler(handle, SPVC_BACKEND_NONE, parsed, SPVC_CAPTURE_MODE_TAKE_OWNERSHIP, &compiler),
-        "Could not reflect SPIR-V.");
-    spvc_resources resources = nullptr;
-    requireReflection(spvc_compiler_create_shader_resources(compiler, &resources), "Could not reflect shader resources.");
-    const auto forResources = [&](spvc_resource_type kind, const std::function<void(const spvc_reflected_resource&)>& act) {
-        const spvc_reflected_resource* list = nullptr;
-        std::size_t count = 0;
-        requireReflection(spvc_resources_get_resource_list_for_type(resources, kind, &list, &count),
-            "Could not enumerate shader resources.");
-        for (std::size_t index = 0; index < count; ++index) act(list[index]);
-    };
+    const ShaderReflection reflection(code);
+    const auto compiler = reflection.compiler;
     const spvc_resource_type unsupported[] = {SPVC_RESOURCE_TYPE_STORAGE_BUFFER, SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
         SPVC_RESOURCE_TYPE_PUSH_CONSTANT, SPVC_RESOURCE_TYPE_SEPARATE_IMAGE, SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS};
     for (auto kind : unsupported) {
-        forResources(kind, [](const spvc_reflected_resource&) {
+        reflection.forResources(kind, [](const spvc_reflected_resource&) {
             throw std::runtime_error("The engine GLSL interface supports uniform blocks and combined samplers.");
         });
     }
     if (stage == VK_SHADER_STAGE_VERTEX_BIT) {
-        forResources(SPVC_RESOURCE_TYPE_STAGE_INPUT, [&](const spvc_reflected_resource& input) {
+        reflection.forResources(SPVC_RESOURCE_TYPE_STAGE_INPUT, [&](const spvc_reflected_resource& input) {
             const auto location = spvc_compiler_get_decoration(compiler, input.id, SpvDecorationLocation);
             vertexInputs.emplace_back(location, spvc_type_get_vector_size(spvc_compiler_get_type_handle(compiler, input.type_id)));
         });
@@ -181,7 +424,7 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
         code[offset] = static_cast<std::uint32_t>(bindings.size());
         if (spvc_compiler_get_binary_offset_for_decoration(compiler, resource.id, SpvDecorationDescriptorSet, &offset)) code[offset] = 0;
     };
-    forResources(SPVC_RESOURCE_TYPE_UNIFORM_BUFFER, [&](const spvc_reflected_resource& resource) {
+    reflection.forResources(SPVC_RESOURCE_TYPE_UNIFORM_BUFFER, [&](const spvc_reflected_resource& resource) {
         remap(resource);
         const auto type = spvc_compiler_get_type_handle(compiler, resource.base_type_id);
         std::size_t bytes = 0;
@@ -194,7 +437,7 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
         bindings.push_back(std::move(binding));
         reflectMembers(compiler, type, "", 0, bindings.size() - 1);
     });
-    forResources(SPVC_RESOURCE_TYPE_SAMPLED_IMAGE, [&](const spvc_reflected_resource& resource) {
+    reflection.forResources(SPVC_RESOURCE_TYPE_SAMPLED_IMAGE, [&](const spvc_reflected_resource& resource) {
         remap(resource);
         const auto type = spvc_compiler_get_type_handle(compiler, resource.type_id);
         const auto dim = spvc_type_get_image_dimension(type);
@@ -219,9 +462,7 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
     }
     try {
         shaderc::Compiler compiler;
-        shaderc::CompileOptions options;
-        options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
-        options.SetTargetSpirv(shaderc_spirv_version_1_3);
+        auto options = vulkanGlslOptions();
         // 将引擎已有的 GLSL 具名参数转换为统一缓冲块和描述符。
         options.SetVulkanRulesRelaxed(true);
         options.SetAutoBindUniforms(true);
@@ -232,26 +473,13 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
         if (end == std::string::npos) throw std::runtime_error("Engine GLSL shaders must declare a language version.");
         vertexText.insert(end + 1, "#define main engineVertexMain\n");
         vertexText += "\n#undef main\nvoid main() { engineVertexMain(); gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; }\n";
-        const auto load = [&](const std::string& source, shaderc_shader_kind kind) {
-            const auto compiled = compiler.CompileGlslToSpv(source, kind, debugName.c_str(), options);
-            if (compiled.GetCompilationStatus() != shaderc_compilation_status_success) {
-                throw std::runtime_error(compiled.GetErrorMessage());
-            }
-            return std::vector<std::uint32_t>(compiled.cbegin(), compiled.cend());
-        };
-        auto vert = load(vertexText, shaderc_vertex_shader);
-        auto frag = load(sourceFragment, shaderc_fragment_shader);
+        auto vert = compileGlsl(compiler, options, vertexText, debugName, shaderc_vertex_shader);
+        auto frag = compileGlsl(compiler, options, sourceFragment, debugName, shaderc_fragment_shader);
         Program replacement(owner, debugName);
         replacement.reflect(vert, VK_SHADER_STAGE_VERTEX_BIT);
         replacement.reflect(frag, VK_SHADER_STAGE_FRAGMENT_BIT);
-        const auto makeModule = [&](const std::vector<std::uint32_t>& code, VkShaderModule* module) {
-            VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            info.codeSize = code.size() * sizeof(std::uint32_t);
-            info.pCode = code.data();
-            requireVulkan(vkCreateShaderModule(owner.device, &info, nullptr, module), "Create Vulkan shader module");
-        };
-        makeModule(vert, &replacement.vertex);
-        makeModule(frag, &replacement.fragment);
+        replacement.vertex = createShaderModule(owner.device, vert);
+        replacement.fragment = createShaderModule(owner.device, frag);
         std::vector<VkDescriptorSetLayoutBinding> descriptions;
         for (std::uint32_t index = 0; index < replacement.bindings.size(); ++index) {
             const auto& binding = replacement.bindings[index];

@@ -12,6 +12,7 @@
 #include <RHI/OpenGL/OpenGLRenderContext.h>
 #include <RHI/Shader.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
+#include "compute_buffer_fixture.h"
 #include "display_test_scene.h"
 #include "../src/Example/ViewerScene.h"
 #define GLFW_INCLUDE_NONE
@@ -4070,7 +4071,7 @@ int main(int argc, char** argv) {
         const auto extensions = glfwGetRequiredInstanceExtensions(&extensionCount);
         require(extensions && extensionCount, "Vulkan surface extensions are unavailable");
         VulkanRenderContext vulkan;
-        require(!vulkan.deviceInfo(), "uninitialized Vulkan context reported a measurement device");
+        require(!vulkan.deviceInfo() && !vulkan.computeCapabilities(), "uninitialized Vulkan context reported device capabilities");
         VkInstance vkInstance = VK_NULL_HANDLE;
         vulkan.initialize(std::vector<const char*>(extensions, extensions + extensionCount),
             [&](VkInstance instance, VkSurfaceKHR* surface) {
@@ -4120,6 +4121,34 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-compute-ssbo") {
+            const auto capabilities = vulkan.computeCapabilities();
+            if (!capabilities) {
+                std::cout << "Selected Vulkan graphics/present queue does not support compute\n";
+                result = 77;
+                return;
+            }
+            auto wrongAccess = compute_test::transformPipeline();
+            wrongAccess.storageBuffers.front().access = BufferAccess::StorageWrite;
+            require(!vulkan.createComputePipeline(wrongAccess), "Vulkan accepted access inconsistent with SPIR-V");
+            // 逻辑设备未启用 shaderFloat64，这个写入必须在 Vulkan 模块创建前被拒绝。
+            const ComputePipelineDesc requiresFloat64{"tests/ssbo-float64", R"glsl(#version 430 core
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) writeonly buffer Output { double value; } outputData;
+void main() { outputData.value = 1.0lf; }
+)glsl", {{0, BufferAccess::StorageWrite}}};
+            const auto validationBefore = vulkan.validationErrors();
+            const auto unsupported = vulkan.createComputePipeline(requiresFloat64);
+            require(!unsupported && vulkan.validationErrors() == validationBefore,
+                "Vulkan compute did not reject Float64 before module creation");
+            compute_test::verifyStorageSequence(vulkan, *capabilities, "Vulkan", beginVulkan, endVulkan,
+                [&](const auto& pipeline, const auto& bindings, BufferRange) {
+                    require(vulkan.dispatch(pipeline, bindings, {3, 1, 1}), "first Vulkan SSBO dispatch failed");
+                });
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan SSBO validation reported errors");
+            return;
+        }
         if (testMode == "--verify-render-scale") {
             verifyRenderScale(gl, noop, noop, readGL);
             verifyRenderScale(vulkan, beginVulkan, endVulkan, readVulkan);

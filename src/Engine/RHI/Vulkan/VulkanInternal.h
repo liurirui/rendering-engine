@@ -21,6 +21,8 @@ struct VulkanRenderContext::State {
     struct Mesh;
     struct Program;
     struct Attachments;
+    struct StorageBuffer;
+    struct Compute;
 
     VkInstance instance = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
@@ -29,6 +31,7 @@ struct VulkanRenderContext::State {
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     std::uint32_t queueFamily = 0;
+    std::optional<ComputeCapabilities> compute;
     VkCommandPool commands = VK_NULL_HANDLE;
     VkCommandBuffer frame = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
@@ -126,6 +129,14 @@ struct VulkanRenderContext::State::Mesh final : Geometry {
     GeometryDesc desc;
     VulkanBuffer vertices;
     VulkanBuffer indices;
+};
+
+struct VulkanRenderContext::State::StorageBuffer final : Buffer {
+    StorageBuffer(State& context, const BufferDesc& desc) : Buffer(desc), owner(context) {}
+    ~StorageBuffer() override { if (native.buffer) owner.destroyBuffer(native); }
+
+    State& owner;
+    VulkanBuffer native;
 };
 
 inline VkFormat attributeFormat(std::uint32_t components) {

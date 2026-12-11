@@ -87,6 +87,7 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
     requireVulkan(vkEnumeratePhysicalDevices(s.instance, &count, nullptr), "Enumerate Vulkan devices");
     std::vector<VkPhysicalDevice> devices(count);
     requireVulkan(vkEnumeratePhysicalDevices(s.instance, &count, devices.data()), "Read Vulkan devices");
+    VkQueueFlags selectedQueueFlags = 0;
     for (auto physical : devices) {
         if (!supportsSwapchain(physical)) continue;
         VkPhysicalDeviceProperties properties{};
@@ -106,14 +107,20 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
             if (!(queueProperties[index].queueFlags & VK_QUEUE_GRAPHICS_BIT)) continue;
             VkBool32 canPresent = VK_FALSE;
             requireVulkan(vkGetPhysicalDeviceSurfaceSupportKHR(physical, index, s.surface, &canPresent), "Check Vulkan presentation support");
-            if (canPresent) {
-                s.physical = physical;
-                s.queueFamily = index;
-                Logger::Info(std::string("Vulkan device selected. name=") + properties.deviceName);
-                break;
-            }
+            if (!canPresent) continue;
+            const auto flags = queueProperties[index].queueFlags;
+            // 保留同一设备上的首个图形队列作为回退，优先用能同时执行计算的队列。
+            if (s.physical && !(flags & VK_QUEUE_COMPUTE_BIT)) continue;
+            s.physical = physical;
+            s.queueFamily = index;
+            selectedQueueFlags = flags;
+            if (flags & VK_QUEUE_COMPUTE_BIT) break;
         }
-        if (s.physical) break;
+        if (s.physical) {
+            Logger::Info(std::string("Vulkan device selected. name=") + properties.deviceName +
+                ", compute=" + ((selectedQueueFlags & VK_QUEUE_COMPUTE_BIT) ? "available" : "unavailable"));
+            break;
+        }
     }
     if (!s.physical) throw std::runtime_error("A Vulkan 1.3 graphics and presentation queue is required.");
 
@@ -154,17 +161,29 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
     VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     requireVulkan(vkCreateSemaphore(s.device, &semaphore, nullptr, &s.acquired), "Create Vulkan acquire semaphore");
 
-    const VkDescriptorPoolSize descriptors[] = {
+    std::vector<VkDescriptorPoolSize> descriptors{
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32768},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8192}
     };
-    VkDescriptorPoolCreateInfo descriptorPool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    descriptorPool.maxSets = 4096;
-    descriptorPool.poolSizeCount = 2;
-    descriptorPool.pPoolSizes = descriptors;
-    requireVulkan(vkCreateDescriptorPool(s.device, &descriptorPool, nullptr, &s.descriptors), "Create Vulkan frame descriptor pool");
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(s.physical, &properties);
+    if (selectedQueueFlags & VK_QUEUE_COMPUTE_BIT) {
+        const auto& limits = properties.limits;
+        ComputeWorkGroupLimits groups;
+        std::copy_n(limits.maxComputeWorkGroupCount, groups.maxGroupCount.size(), groups.maxGroupCount.begin());
+        std::copy_n(limits.maxComputeWorkGroupSize, groups.maxGroupSize.size(), groups.maxGroupSize.begin());
+        groups.maxInvocationsPerGroup = limits.maxComputeWorkGroupInvocations;
+        // 绑定编号按单集合预算设定上限，元素数量还受单阶段预算限制。
+        s.compute = ComputeCapabilities{groups, limits.maxDescriptorSetStorageBuffers,
+            (std::min)({limits.maxDescriptorSetStorageBuffers, limits.maxPerStageDescriptorStorageBuffers, limits.maxPerStageResources}),
+            limits.maxStorageBufferRange, limits.minStorageBufferOffsetAlignment};
+        descriptors.push_back({VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8192});
+    }
+    VkDescriptorPoolCreateInfo descriptorPool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    descriptorPool.maxSets = 4096;
+    descriptorPool.poolSizeCount = static_cast<std::uint32_t>(descriptors.size());
+    descriptorPool.pPoolSizes = descriptors.data();
+    requireVulkan(vkCreateDescriptorPool(s.device, &descriptorPool, nullptr, &s.descriptors), "Create Vulkan frame descriptor pool");
     s.uniformAlignment = properties.limits.minUniformBufferOffsetAlignment;
     s.uniformRange = properties.limits.maxUniformBufferRange;
     s.uniforms = s.createBuffer(State::uniformCapacity, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, nullptr);

@@ -234,7 +234,7 @@ std::unique_ptr<ComputePipeline> OpenGLRenderContext::createComputePipeline(cons
 bool OpenGLRenderContext::transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) {
     const auto* storage = dynamic_cast<const OpenGLStorageBuffer*>(&buffer);
     if (!storage || &storage->owner != this || !passStates_.empty() || !validBufferTransition(buffer, range, previous, next)) return false;
-    if (!isStorageAccess(previous) || (!writesStorage(previous) && !writesStorage(next))) return true;
+    if (!isStorageAccess(previous) || (next != BufferAccess::HostRead && !writesStorage(previous) && !writesStorage(next))) return true;
     // GL 屏障按后续访问类型选择，实际同步范围由驱动管理。
     glMemoryBarrier(next == BufferAccess::HostRead ? GL_BUFFER_UPDATE_BARRIER_BIT : GL_SHADER_STORAGE_BARRIER_BIT);
     return checkErrors("OpenGL storage buffer barrier");

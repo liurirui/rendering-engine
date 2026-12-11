@@ -216,6 +216,88 @@ void VulkanRenderContext::State::destroyBuffer(VulkanBuffer buffer) {
     });
 }
 
+std::optional<ComputeCapabilities> VulkanRenderContext::computeCapabilities() const {
+    return state_->compute;
+}
+
+std::unique_ptr<Buffer> VulkanRenderContext::createBuffer(const BufferDesc& desc, const void* initialData) {
+    auto& s = *state_;
+    if (!s.compute || s.rendering || !desc.byteSize || desc.usage != BufferUsage::Storage) return {};
+    try {
+        auto buffer = std::make_unique<State::StorageBuffer>(s, desc);
+        buffer->native = s.createBuffer(desc.byteSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, initialData);
+        return buffer;
+    } catch (const std::exception& error) {
+        Logger::Error("Vulkan storage buffer creation failed. name=" + desc.debugName + ", reason=" + error.what());
+        return {};
+    }
+}
+
+namespace {
+struct BufferScope {
+    VkPipelineStageFlags2 stage;
+    VkAccessFlags2 access;
+};
+
+BufferScope bufferScope(BufferAccess access) {
+    switch (access) {
+    case BufferAccess::Undefined: return {VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE};
+    case BufferAccess::HostRead: return {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
+    case BufferAccess::StorageRead: return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
+    case BufferAccess::StorageWrite: return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
+    case BufferAccess::StorageReadWrite:
+        return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
+    }
+    return {VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE};
+}
+}
+
+bool VulkanRenderContext::transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) {
+    auto& s = *state_;
+    const auto* storage = dynamic_cast<const State::StorageBuffer*>(&buffer);
+    if (!storage || &storage->owner != &s || !s.recording || s.rendering ||
+        !validBufferTransition(buffer, range, previous, next)) return false;
+    if (previous == BufferAccess::Undefined || (previous == next && !writesStorage(previous))) return true;
+
+    auto source = bufferScope(previous);
+    const auto destination = bufferScope(next);
+    // 最近一次访问即使是计算读取，HostRead 也要让更早的计算写入对 CPU 可见。
+    if (next == BufferAccess::HostRead && isStorageAccess(previous)) source.access |= VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    barrier.srcStageMask = source.stage;
+    barrier.srcAccessMask = source.access;
+    barrier.dstStageMask = destination.stage;
+    barrier.dstAccessMask = destination.access;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = storage->native.buffer;
+    barrier.offset = range.offset;
+    barrier.size = range.byteSize;
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.bufferMemoryBarrierCount = 1;
+    dependency.pBufferMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(s.frame, &dependency);
+    return true;
+}
+
+bool VulkanRenderContext::readBuffer(const Buffer& buffer, BufferRange range, void* destination) {
+    auto& s = *state_;
+    const auto* storage = dynamic_cast<const State::StorageBuffer*>(&buffer);
+    if (!storage || &storage->owner != &s || s.recording || !destination || !buffer.contains(range) ||
+        buffer.desc().hostAccess != BufferHostAccess::Readback) return false;
+    try {
+        if (s.submitted) requireVulkan(vkWaitForFences(s.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "Wait for Vulkan buffer readback");
+        // 将分配从起点映射，调用方的字节偏移无需满足 Vulkan 的映射对齐限制。
+        void* mapped = nullptr;
+        requireVulkan(vkMapMemory(s.device, storage->native.memory, 0, VK_WHOLE_SIZE, 0, &mapped), "Map Vulkan readback buffer");
+        std::memcpy(destination, static_cast<const unsigned char*>(mapped) + range.offset, range.byteSize);
+        vkUnmapMemory(s.device, storage->native.memory);
+        return true;
+    } catch (const std::exception& error) {
+        Logger::Error("Vulkan buffer readback failed. name=" + buffer.desc().debugName + ", reason=" + error.what());
+        return false;
+    }
+}
+
 void VulkanRenderContext::State::submitUpload(const std::function<void(VkCommandBuffer)>& encode) {
     VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     allocation.commandPool = commands;
