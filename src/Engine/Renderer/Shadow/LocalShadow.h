@@ -11,15 +11,12 @@
 
 NAMESPACE_START
 
-class PointLight;
-class SpotLight;
 class MeshResource;
 class Texture2D;
 class RenderQueue;
+struct LocalLights;
 struct FrameSubmission;
 
-inline constexpr std::size_t maxForwardPointLights = 8;
-inline constexpr std::size_t maxForwardSpotLights = 8;
 inline constexpr std::uint32_t maxLocalShadowTiles = 16;
 
 struct ShadowAtlasTile {
@@ -29,29 +26,14 @@ struct ShadowAtlasTile {
     float perspectiveDepthScale = 0.f;
 };
 
-struct ForwardSpotLight {
-    const SpotLight* light = nullptr;
-    // 负值表示只有光照，正值或零对应已分配的图集瓦片。
-    int shadowTile = -1;
-};
-
-struct ForwardPointLight {
-    const PointLight* light = nullptr;
-    // 按 +X、-X、+Y、-Y、+Z、-Z 连续分配，负值表示只有光照。
-    int firstShadowTile = -1;
-};
-
 struct LocalShadowPlan {
-    std::vector<ForwardPointLight> points;
-    std::vector<ForwardSpotLight> spots;
     std::vector<ShadowAtlasTile> tiles;
     int tileResolution = 0;
     int tilesPerRow = 0;
     LocalShadowStats stats;
 };
 
-LocalShadowPlan planLocalShadows(const std::vector<const SpotLight*>& spots,
-    const std::vector<const PointLight*>& points, const LocalShadowOptions& options, std::uint32_t maxTextureDimension);
+LocalShadowPlan planLocalShadows(LocalLights& lights, const LocalShadowOptions& options, std::uint32_t maxTextureDimension);
 
 struct LocalShadowCasterContent {
     std::weak_ptr<const MeshResource> mesh;

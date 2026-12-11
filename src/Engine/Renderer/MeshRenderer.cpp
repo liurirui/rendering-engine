@@ -11,6 +11,7 @@
 #include "Renderer/MaterialSystem.h"
 #include "Assets/MeshResource.h"
 #include "Renderer/IBLSystem.h"
+#include "Renderer/Lighting/LocalLights.h"
 #include "Renderer/RenderTarget.h"
 #include "Renderer/RenderCommand.h"
 #include "Renderer/RenderQueueBuilder.h"
@@ -39,9 +40,8 @@ static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderIte
 }
 
 static void setupLitShaderCommon(RenderContext& context, Shader& shader, const CameraView& view,
-    const DirectionLight* mainLight, const std::vector<ForwardPointLight>& pointLights, bool hasLocalAtlas,
-    const glm::mat4& lightSpaceMatrix, const IBLSystem* iblSystem) {
-    // 相机、主方向光、点光源、阴影和基于图像的光照（IBL）由本渲染阶段内的绘制共享。
+    const DirectionLight* mainLight, const glm::mat4& lightSpaceMatrix, const IBLSystem* iblSystem) {
+    // 相机、主方向光和基于图像的光照（IBL）由本渲染阶段内的绘制共享。
     shader.use();
     ShaderFrameParameters frame;
     frame.projection = view.projection;
@@ -64,28 +64,13 @@ static void setupLitShaderCommon(RenderContext& context, Shader& shader, const C
     shader.setBool("receiveShadows", true);
     shader.setInt("shadowMap", 1);
     IBLSystem::bindToShader(context, shader, iblSystem);
-
-    for (std::size_t index = 0; index < pointLights.size(); ++index) {
-        const auto& entry = pointLights[index];
-        const auto* light = entry.light;
-        const std::string prefix = "point[" + std::to_string(index) + "].";
-        shader.setVec3((prefix + "position").c_str(), light->getPosition());
-        shader.setVec3((prefix + "color").c_str(), light->getColor());
-        shader.setFloat((prefix + "intensity").c_str(), light->getIntensity());
-        shader.setFloat((prefix + "constant").c_str(), light->getConstantAttenuation());
-        shader.setFloat((prefix + "linear").c_str(), light->getLinearAttenuation());
-        shader.setFloat((prefix + "quadratic").c_str(), light->getQuadraticAttenuation());
-        shader.setFloat((prefix + "range").c_str(), light->getRange());
-        shader.setInt((prefix + "firstShadowTile").c_str(), hasLocalAtlas ? entry.firstShadowTile : -1);
-    }
-    shader.setInt("pointLightCount", static_cast<int>(pointLights.size()));
 }
 
 static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager& assetManager,
     const CameraView& view, const DirectionLight* mainLight, const glm::mat4& lightSpaceMatrix,
     GraphicsPipeline basePipeline, const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
     const std::vector<RenderItem>& items, const Texture2D* shadowDepth, const Texture2D* cascadeAtlas,
-    const DirectionalShadowCascades* cascades, const LocalShadowPlan& localShadows,
+    const DirectionalShadowCascades* cascades, const LocalLights& localLights, const LocalShadowPlan& localShadows,
     const Texture2D* localAtlas, float materialMipBias) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
     Shader* boundShader = nullptr;
@@ -101,8 +86,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
         if (boundShader != shader) {
             basePipeline.shader = shader;
             renderContext->bindPipeline(basePipeline);
-            setupLitShaderCommon(*renderContext, *shader, view, mainLight, localShadows.points, localAtlas != nullptr,
-                lightSpaceMatrix, iblSystem);
+            setupLitShaderCommon(*renderContext, *shader, view, mainLight, lightSpaceMatrix, iblSystem);
             renderContext->bindTexture2D(1, shadowDepth);
             const auto filtering = mainLight ? directionalShadowFiltering(mainLight->shadowSettings) : DirectionalShadowFiltering{};
             shader->setInt("directionalShadowFilterRadius", filtering.radius);
@@ -144,22 +128,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
                 shader->setInt("localShadowAtlas", localAtlasSlot);
             }
             shader->setInt("localShadowColumns", localAtlas ? localShadows.tilesPerRow : 0);
-            shader->setInt("spotLightCount", static_cast<int>(localShadows.spots.size()));
-            for (std::size_t index = 0; index < localShadows.spots.size(); ++index) {
-                const auto& entry = localShadows.spots[index];
-                const auto& spot = *entry.light;
-                const auto prefix = "spot[" + std::to_string(index) + "].";
-                shader->setVec3((prefix + "position").c_str(), spot.getPosition());
-                shader->setVec3((prefix + "direction").c_str(), spot.getDirection());
-                shader->setVec3((prefix + "color").c_str(), spot.getColor());
-                shader->setVec3((prefix + "attenuation").c_str(), {spot.getConstantAttenuation(),
-                    spot.getLinearAttenuation(), spot.getQuadraticAttenuation()});
-                shader->setFloat((prefix + "intensity").c_str(), spot.getIntensity());
-                shader->setFloat((prefix + "range").c_str(), spot.getRange());
-                shader->setFloat((prefix + "innerCos").c_str(), std::cos(glm::radians(spot.innerHalfAngle())));
-                shader->setFloat((prefix + "outerCos").c_str(), std::cos(glm::radians(spot.outerHalfAngle())));
-                shader->setInt((prefix + "shadowTile").c_str(), localAtlas ? entry.shadowTile : -1);
-            }
+            bindFixedLocalLights(*shader, localLights, localAtlas != nullptr);
             if (localAtlas) {
                 for (const auto& tile : localShadows.tiles) {
                     const auto element = "[" + std::to_string(tile.index) + "]";
@@ -562,13 +531,14 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (!cascades) shadowCascadeAtlas_.reset();
     const auto shadowAtlas = cascades ? addCascadeShadowPass(*cascades, mainLight->shadowSettings.width,
         mainLight->shadowSettings.height, renderQueue, rg) : RenderGraphResourceHandle{};
-    const bool wantsLocalAtlas = std::any_of(input.spotLights.begin(), input.spotLights.end(), [](const SpotLight* light) {
-        return light && light->castShadows;
-    }) || std::any_of(input.pointLights.begin(), input.pointLights.end(), [](const PointLight* light) {
-        return light && light->castShadows;
+    auto localLights = collectLocalLights(input);
+    const LocalLightStats lightsStats{localLights.pointCount - localLights.fixedPointCount(),
+        localLights.data.size() - localLights.pointCount - localLights.fixedSpotCount()};
+    const bool wantsLocalAtlas = std::any_of(localLights.data.begin(), localLights.data.end(), [](const LocalLightData& light) {
+        return light.castShadows != 0;
     });
     const auto device = wantsLocalAtlas ? renderContext_.deviceInfo() : std::nullopt;
-    auto localShadows = planLocalShadows(input.spotLights, input.pointLights, options.localShadows,
+    auto localShadows = planLocalShadows(localLights, options.localShadows,
         device ? device->maxTexture2DDimension : 2048u);
     const auto local = addLocalShadowPass(localShadows, renderQueue, rg);
     localShadowStats_.requestedTiles = localShadows.stats.requestedTiles;
@@ -594,7 +564,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     }
     const auto scenePass = rg.addPass("scenePass", std::move(sceneResources),
         [this, &drawTarget, view, renderQueue, mainLight, lightSpaceMatrix,
-            shadowTarget, shadowAtlas, cascades, local, localShadows = std::move(localShadows),
+            shadowTarget, shadowAtlas, cascades, local, localLights = std::move(localLights), localShadows = std::move(localShadows),
             materialMipBias](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
         if (!renderContext->beginRendering(drawTarget.framebuffer())) return RenderGraphPassResult::Skipped;
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget);
@@ -612,7 +582,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         renderContext->setDepthStencilState(depthStencilState);
         renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
             graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->opaqueItems, shadowDepth, cascadeAtlas,
-            cascadePlan, localShadows, localAtlas, materialMipBias);
+            cascadePlan, localLights, localShadows, localAtlas, materialMipBias);
 
         // 透明队列保持深度测试但关闭深度写入，并按相机距离从远到近绘制。
         if (!renderQueue->transparentItems.empty()) {
@@ -620,7 +590,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             renderContext->setDepthStencilState(depthStencilState);
             renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
                 graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->transparentItems, shadowDepth, cascadeAtlas,
-                cascadePlan, localShadows, localAtlas, materialMipBias);
+                cascadePlan, localLights, localShadows, localAtlas, materialMipBias);
             depthStencilState.depthWrite = true;
             renderContext->setDepthStencilState(depthStencilState);
         }
@@ -633,7 +603,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     }
     if (!multisampled) {
         const bool exportSurface = options.needsSceneVelocity() || options.usesShutterBlur() || options.exportNormalRoughness;
-        return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr};
+        return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, lightsStats};
     }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
@@ -647,7 +617,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             return context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())
                 ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
-    return {resolvedHdr, sceneTarget, resolvedBloom, {}, nullptr};
+    return {resolvedHdr, sceneTarget, resolvedBloom, {}, nullptr, lightsStats};
 }
 
 void MeshRenderer::handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output) {

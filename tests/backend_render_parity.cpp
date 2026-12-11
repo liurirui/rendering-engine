@@ -539,6 +539,94 @@ std::array<float, 6> verifyPointShadows(RenderContext& context, const FrameCallb
     return faces;
 }
 
+void verifyLocalLightUnits(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel, const char* backend) {
+    constexpr int size = 65;
+    AssetManager assets(context, ".");
+    Scene scene("Local light units");
+    const auto demo = addViewerPointShadowDemo(scene, assets);
+    require(demo.caster && demo.light, "local light unit fixture unavailable");
+    auto& point = *demo.light;
+    point.castShadows = false;
+    point.setRange(4.f);
+    Camera camera(demo.cameraPosition);
+    Renderer renderer(context, assets);
+    renderer.resize(size, size);
+    const auto capture = [&](const RenderFrameInput* input = nullptr) {
+        beginFrame();
+        const auto frame = input ? renderer.renderFrame(*input, camera) : renderer.renderFrame(scene, camera);
+        endFrame();
+        require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == 0, "local light unit frame failed");
+        return std::pair{readPixel(*frame.color, size / 2, size / 2).r, frame.localLights};
+    };
+    const auto place = [&](float distance) { point.setPosition(viewerShadowDemoOrigin + glm::vec3(0, 0, distance)); };
+    place(1.f);
+    point.setIntensity(0.f);
+    const float ambient = capture().first;
+
+    point.setIntensityCandela(4.f);
+    require(point.attenuationModel() == LocalLightAttenuationModel::InverseSquare, "candela mode did not enable inverse-square falloff");
+    const float oneMeter = capture().first - ambient;
+    place(2.f);
+    const float distant = capture().first - ambient;
+    place(3.5f);
+    const float nearEdge = capture().first - ambient;
+    place(4.f);
+    const float atLimit = capture().first - ambient;
+    place(5.f);
+    const float beyond = capture().first - ambient;
+
+    const auto fadeSquared = [](float distance) {
+        const float fraction = distance / 4.f;
+        const float fade = 1.f - fraction * fraction * fraction * fraction;
+        return fade * fade;
+    };
+    // 奇数尺寸的中心像素沿灯和相机的共同轴，BRDF 相同，因此可以用解析光强比检验衰减。
+    require(oneMeter > .5f && std::abs(distant / oneMeter - fadeSquared(2.f) / (4.f * fadeSquared(1.f))) < .015f &&
+        std::abs(nearEdge / oneMeter - fadeSquared(3.5f) / (3.5f * 3.5f * fadeSquared(1.f))) < .006f &&
+        std::abs(atLimit) < .002f && std::abs(beyond) < .002f, "inverse-square falloff or range fade differed from the CPU reference");
+    place(2.f);
+    point.turnOff();
+    require(std::abs(capture().first - ambient) < .002f, "turning off a candela light retained illumination");
+    point.turnOn();
+    require(std::abs(capture().first - ambient - distant) < .01f, "turning on a candela light did not restore its intensity");
+    point.setAttenuation(2.f, .5f, .5f);
+    const float legacy = capture().first - ambient;
+    // d=2 时旧分母为 2+.5×2+.5×4=5，坎德拉分母为 4。
+    require(point.attenuationModel() == LocalLightAttenuationModel::Legacy && std::abs(legacy / distant - .8f) < .02f,
+        "legacy polynomial coefficients did not retain their attenuation");
+    point.setRange(std::numeric_limits<float>::infinity());
+    const float legacyUnlimited = capture().first - ambient;
+    require(std::abs(legacyUnlimited * fadeSquared(2.f) - legacy) < .01f,
+        "the legacy point light lost its unbounded range compatibility");
+    point.setRange(4.f);
+
+    auto input = extractRenderFrameInput(scene);
+    SpotLight spot(point.getPosition(), {0, 0, -1}, glm::vec3(1.f), 0.f);
+    spot.castShadows = false;
+    spot.setRange(4.f);
+    spot.setIntensityCandela(4.f);
+    input.pointLights.clear();
+    input.spotLights = {&spot};
+    const float spotCenter = capture(&input).first - ambient;
+    require(std::abs(spotCenter - distant) < .01f, "the candela spot on its axis differed from the equivalent point light");
+
+    PointLight dark(point.getPosition(), glm::vec3(1.f), 0.f);
+    SpotLight away(point.getPosition(), {0, 0, 1}, glm::vec3(1.f), 4.f);
+    away.castShadows = false;
+    input.pointLights.assign(8, &dark);
+    input.pointLights.insert(input.pointLights.begin(), nullptr);
+    input.pointLights.push_back(&point);
+    input.spotLights.assign(8, &away);
+    input.spotLights.push_back(&spot);
+    const auto [limited, stats] = capture(&input);
+    require(stats.clippedPointLights == 1 && stats.clippedSpotLights == 1 && std::abs(limited - ambient) < .002f,
+        "the fixed forward arrays did not report or preserve their original cutoff");
+    std::cout << backend << " local light linear red above ambient: 1m/2m/3.5m " << oneMeter << '/' << distant << '/' << nearEdge
+              << ", 4m/5m " << atLimit << '/' << beyond << ", legacy 2m " << legacy << ", spot 2m " << spotCenter
+              << ", clipped point/spot " << stats.clippedPointLights << '/' << stats.clippedSpotLights << '\n';
+}
+
 void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel, const char* backend, ShadowTestOpenGLContext* faultContext = nullptr) {
     context.windowsWidth = context.windowsHeight = extent;
@@ -5250,6 +5338,13 @@ int main(int argc, char** argv) {
                 require(std::abs(glFaces[face] - vkFaces[face]) < .025f, "point shadow face differed between backends");
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "point shadow atlas reported Vulkan errors");
+            return;
+        }
+        if (testMode == "--verify-local-light-units") {
+            verifyLocalLightUnits(gl, noop, noop, readGL, "OpenGL");
+            verifyLocalLightUnits(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "local light units reported Vulkan errors");
             return;
         }
         if (testMode == "--verify-local-shadow-cache") {

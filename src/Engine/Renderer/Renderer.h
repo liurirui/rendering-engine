@@ -111,6 +111,7 @@ struct RenderedFrame {
     DynamicResolutionStatus dynamicResolution;
     // 本帧局部光图集的瓦片请求、预算和实际写出状态。
     LocalShadowStats localShadows;
+    LocalLightStats localLights;
 };
 
 class Renderer {

@@ -27,6 +27,7 @@ struct ScenePassOutput {
     RenderGraphResourceHandle emissiveMask; // 与 hdr 一样是单采样纹理，多重采样解析后也遵守此约定。
     RenderGraphResourceHandle singleSampleDepth;
     std::shared_ptr<const RenderQueue> surfaceQueue;
+    LocalLightStats localLights;
 };
 
 class MeshRenderer {

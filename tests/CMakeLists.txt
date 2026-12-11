@@ -80,6 +80,9 @@ if(BUILD_VULKAN)
     add_test(NAME point_shadow_parity COMMAND backend_render_parity --verify-point-shadows)
     set_tests_properties(point_shadow_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
+    add_test(NAME local_light_units_parity COMMAND backend_render_parity --verify-local-light-units)
+    set_tests_properties(local_light_units_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
     add_test(NAME local_shadow_cache_parity COMMAND backend_render_parity --verify-local-shadow-cache)
     set_tests_properties(local_shadow_cache_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)

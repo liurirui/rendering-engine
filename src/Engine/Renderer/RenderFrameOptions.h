@@ -5,6 +5,7 @@
 #include <glm/vec4.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -153,6 +154,12 @@ struct LocalShadowStats {
     std::uint32_t budgetRejectedTiles = 0;
     glm::ivec2 atlasExtent{0};
     std::uint32_t reusedTiles = 0;
+};
+
+struct LocalLightStats {
+    // 固定前向数组容纳不下的灯数。旧点光数组保留零强度点光的输入位置。
+    std::size_t clippedPointLights = 0;
+    std::size_t clippedSpotLights = 0;
 };
 
 struct RenderFrameOptions {

@@ -99,6 +99,13 @@ void PointLight::setAttenuation(float constant, float linear, float quadratic) {
     this->constant = constant;
     this->linear = linear;
     this->quadratic = quadratic;
+    attenuationModel_ = LocalLightAttenuationModel::Legacy;
+}
+
+void PointLight::setIntensityCandela(float candela) {
+    attenuationModel_ = LocalLightAttenuationModel::InverseSquare;
+    intensityOrigin = std::isfinite(candela) ? (std::max)(0.f, candela) : 0.f;
+    setIntensity(intensityOrigin);
 }
 
 SpotLight::SpotLight(const glm::vec3& position, const glm::vec3& direction, const glm::vec3& color, float intensity)

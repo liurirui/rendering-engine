@@ -1,7 +1,7 @@
 #include "LocalShadow.h"
 
 #include <Assets/Material.h>
-#include <Base/Light.h>
+#include <Renderer/Lighting/LocalLights.h>
 #include <Renderer/RenderQueue.h>
 #include <Renderer/RenderQueueBuilder.h>
 #include <RHI/RenderContext.h>
@@ -16,13 +16,6 @@ NAMESPACE_START
 
 namespace {
 
-bool validLocalLight(const PointLight* light) {
-    if (!light || !std::isfinite(light->getIntensity()) || light->getIntensity() <= 0.f ||
-        !std::isfinite(light->getRange()) || light->getRange() <= 0.f) return false;
-    const auto& position = light->getPosition();
-    return !glm::any(glm::isnan(position)) && !glm::any(glm::isinf(position));
-}
-
 ShadowAtlasTile perspectiveShadowView(std::uint32_t index, const glm::dvec3& position,
     const glm::dvec3& direction, const glm::dvec3& up, double fieldOfView, double range) {
     const double nearDistance = (std::min)(.05, range * .01);
@@ -32,11 +25,11 @@ ShadowAtlasTile perspectiveShadowView(std::uint32_t index, const glm::dvec3& pos
     return {index, clip, depthScale};
 }
 
-ShadowAtlasTile spotShadowView(std::uint32_t index, const SpotLight& light) {
-    const glm::dvec3 direction(light.getDirection());
+ShadowAtlasTile spotShadowView(std::uint32_t index, const LocalLightData& light) {
+    const glm::dvec3 direction(light.directionOuterCos);
     const auto up = std::abs(direction.y) < .99 ? glm::dvec3(0, 1, 0) : glm::dvec3(0, 0, 1);
-    return perspectiveShadowView(index, light.getPosition(), direction, up,
-        glm::radians(double(light.outerHalfAngle()) * 2.0), light.getRange());
+    return perspectiveShadowView(index, glm::dvec3(light.positionRange), direction, up,
+        glm::radians(double(light.outerHalfAngleDegrees) * 2.0), light.positionRange.w);
 }
 
 struct PointFace {
@@ -53,8 +46,7 @@ const std::array<PointFace, 6> pointFaces{{
 
 } // 匿名命名空间结束
 
-LocalShadowPlan planLocalShadows(const std::vector<const SpotLight*>& spots,
-    const std::vector<const PointLight*>& points, const LocalShadowOptions& options, std::uint32_t maxTextureDimension) {
+LocalShadowPlan planLocalShadows(LocalLights& lights, const LocalShadowOptions& options, std::uint32_t maxTextureDimension) {
     LocalShadowPlan plan;
     const auto budget = (std::min)(options.tileBudget, maxLocalShadowTiles);
     if (budget) {
@@ -63,25 +55,21 @@ LocalShadowPlan planLocalShadows(const std::vector<const SpotLight*>& spots,
         plan.tileResolution = static_cast<int>((std::min)(options.tileResolution, largestDimension / plan.tilesPerRow));
     }
     const bool atlasPossible = plan.tileResolution >= 8;
-    for (const auto* light : spots) {
-        if (plan.spots.size() == maxForwardSpotLights) break;
-        if (!validLocalLight(light)) continue;
-        auto& spot = plan.spots.emplace_back(ForwardSpotLight{light});
-        if (!light->castShadows) continue;
+    for (std::size_t index = 0; index < lights.fixedSpotCount(); ++index) {
+        auto& spot = lights.data[lights.pointCount + index];
+        if (!spot.castShadows) continue;
         ++plan.stats.requestedTiles;
         if (plan.tiles.size() == budget) {
             ++plan.stats.budgetRejectedTiles;
             continue;
         }
         if (!atlasPossible) continue;
-        spot.shadowTile = static_cast<int>(plan.tiles.size());
-        plan.tiles.push_back(spotShadowView(static_cast<std::uint32_t>(spot.shadowTile), *light));
+        spot.firstShadowTile = static_cast<int>(plan.tiles.size());
+        plan.tiles.push_back(spotShadowView(static_cast<std::uint32_t>(spot.firstShadowTile), spot));
     }
-    for (const auto* light : points) {
-        if (plan.points.size() == maxForwardPointLights) break;
-        if (!light) continue;
-        auto& point = plan.points.emplace_back(ForwardPointLight{light});
-        if (!light->castShadows || !validLocalLight(light)) continue;
+    for (std::size_t index = 0; index < lights.fixedPointCount(); ++index) {
+        auto& point = lights.data[index];
+        if (!point.castShadows) continue;
         const auto faceCount = static_cast<std::uint32_t>(pointFaces.size());
         plan.stats.requestedTiles += faceCount;
         if (budget - plan.tiles.size() < faceCount) {
@@ -94,7 +82,7 @@ LocalShadowPlan planLocalShadows(const std::vector<const SpotLight*>& spots,
         const double fieldOfView = 2.0 * std::atan(double(plan.tileResolution) / (plan.tileResolution - 3));
         for (const auto& face : pointFaces) {
             plan.tiles.push_back(perspectiveShadowView(static_cast<std::uint32_t>(plan.tiles.size()),
-                light->getPosition(), face.direction, face.up, fieldOfView, light->getRange()));
+                glm::dvec3(point.positionRange), face.direction, face.up, fieldOfView, point.positionRange.w));
         }
     }
     if (!plan.tiles.empty()) plan.stats.atlasExtent = glm::ivec2(plan.tilesPerRow * plan.tileResolution);

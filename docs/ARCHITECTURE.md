@@ -366,6 +366,10 @@ Renderer 约每 500 ms 触发 ShaderLibrary 检查已尝试编译的入口及传
 
 PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry、Schlick Fresnel。默认前向着色使用方向光，以及按提交顺序取用的最多 8 个有限范围点光源和 8 个聚光灯。间接光来自 irradiance diffuse、prefiltered specular 和 BRDF LUT。glTF combined texture 按 G=roughness、B=metallic 读取，旧式 shininess 会近似转换为 roughness。
 
+MeshRenderer 从 Scene 或宿主提交的局部光生成连续记录，包含世界空间数据、光强、衰减、聚光锥和图集瓦片。现行的固定前向数组和阴影规划读取同一快照。超出固定数组的记录保留在该帧的连续序列中，帧诊断报告实际截去的点光、聚光数。零强度点光仍保留旧数组位置，关闭的聚光不占位置。
+
+点光和聚光默认使用旧的无量纲强度及衰减系数。`setIntensityCandela()` 按一世界单位等于一米解释光强，聚光使用锥轴方向的光强，两者均需有限作用距离。Renderer 把平方反比表示为衰减系数 `(0,0,1)`，与旧系数共用 `max(C+L*d+Q*d²,0.001)` 分母和平方的四次距离淡出。调用 `setAttenuation()` 恢复旧模式，后续强度沿用该模式的单位。旧点光仍允许不投影的无限作用距离。连续记录满足 std430 布局，现阶段仍通过原有具名均匀变量绑定。
+
 ## 7. IBL 原理
 
 帧输入提供可选 HDR 路径，Viewer 将默认环境设置在 Scene 中。Renderer 通过 AssetManager 解析路径，相同路径复用已有烘焙结果。候选的各个阶段完成后才启用。空路径或失败时，渲染继续并显式清空 IBL 采样槽。缺失或无效的 HDR 等待路径变化。若烘焙程序首次加载失败，Shader 恢复后同一路径也可以重新烘焙。

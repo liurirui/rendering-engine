@@ -12,6 +12,7 @@ enum class LightType {
 };
 
 enum class DirectionalShadowFilter { Hard, PCF3x3, PCF5x5 };
+enum class LocalLightAttenuationModel { Legacy, InverseSquare };
 
 struct DirectionalShadowSettings {
     int width = 800;
@@ -95,7 +96,11 @@ public:
     float getQuadraticAttenuation() const;
     float getRange() const;
     void setRange(float value);
+    // 旧接口使用无量纲强度和常数、一次、二次项。调用时选择旧衰减模式。
     void setAttenuation(float constant, float linear, float quadratic);
+    // 一世界单位按一米计算，聚光灯使用锥轴方向光强。平方反比模式需要有限作用距离。
+    void setIntensityCandela(float candela);
+    LocalLightAttenuationModel attenuationModel() const { return attenuationModel_; }
 
     // 点光启用时需要六个阴影瓦片。聚光灯默认启用，只需要一个瓦片。
     bool castShadows = false;
@@ -109,6 +114,7 @@ private:
     float linear = 0.09f;        // 距离衰减的一次项
     float quadratic = 0.032f;    // 距离衰减的二次项
     float range = 8.0f;          // 点光源的有效作用半径
+    LocalLightAttenuationModel attenuationModel_ = LocalLightAttenuationModel::Legacy;
 };
 
 class SpotLight final : public PointLight {
