@@ -1,9 +1,14 @@
 #include <Renderer/FrameColorCandidates.h>
 #include <Renderer/DynamicResolution.h>
+#include <Renderer/RenderQueue.h>
+#include <Renderer/Shadow/DirectionalShadow.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <RHI/Shader.h>
 #include <RHI/FrameUniformAllocator.h>
 #include <Scene/Scene.h>
+#include <Base/Camera.h>
+#include <Base/Light.h>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -14,6 +19,43 @@ using Result = RenderGraphPassResult;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void verifyDirectionalShadowFit() {
+    Camera camera;
+    DirectionalShadowSettings settings;
+    settings.width = 512;
+    settings.height = 256;
+    settings.maxDistance = 16.f;
+    const glm::vec3 direction(0, 0, -1);
+    const glm::vec4 receiver(0, 0, -5, 1);
+    RenderQueue queue;
+    const auto fit = [&] { return directionalShadowMatrix(camera.getView(4.f / 3.f), direction, settings, queue); };
+    const auto initial = fit();
+    require(initial.has_value(), "could not fit a directional shadow view");
+    // 从光空间投影的 X 比例反求每个纹素的世界宽度，然后分别平移四分之一和四分之三纹素。
+    const float texel = 2.f / (settings.width * (*initial)[0][0]);
+    camera.setPosition({texel * .25f, 0, 0});
+    const auto insideCell = fit();
+    require(insideCell && std::abs(((*insideCell - *initial) * receiver).x) < 1e-6f,
+        "subtexel movement shifted the directional projection grid");
+    camera.setPosition({texel * .75f, 0, 0});
+    const auto nextCell = fit();
+    require(nextCell && std::abs(((*initial - *nextCell) * receiver).x - 2.f / settings.width) < 1e-6f,
+        "crossing a grid cell did not advance one shadow texel");
+    camera.setPosition({0, 0, 0});
+
+    // 投影体位于相机后方，但沿光线能遮挡接收面。
+    queue.shadowCasters.emplace_back().worldBounds = {{-1, -1, 9}, {1, 1, 11}};
+    const auto extended = fit();
+    const glm::vec4 blocker(0, 0, 11, 1);
+    require(extended && (*initial * blocker).z < -1.f && std::abs((*extended * blocker).z) <= 1.f,
+        "directional depth fit lost a caster behind the camera");
+    queue.shadowCasters.emplace_back().worldBounds = {{999, -1, 99}, {1001, 1, 101}};
+    require(fit() == extended, "an unrelated caster expanded directional depth");
+    settings.maxDistance = std::numeric_limits<float>::quiet_NaN();
+    require(!fit(), "directional fit accepted a non-finite view range");
+    std::cout << "Directional shadow grid: 0.25 texel held, 0.75 advanced one texel; offscreen depth included\n";
 }
 
 void verifyDynamicResolutionPolicy() {
@@ -904,6 +946,7 @@ int main() {
     try {
         verifyWorldTransformUpdates();
         verifyDynamicResolutionPolicy();
+        verifyDirectionalShadowFit();
         verifyFrameUniformAlignment();
         verifyPostProcessPresets();
         verifyInvalidDeclarations();

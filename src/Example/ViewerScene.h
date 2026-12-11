@@ -8,13 +8,26 @@
 namespace realtimerenderingengine {
 
 class AssetManager;
+class DirectionLight;
 class Mesh;
 class PointLight;
 class Scene;
+class SceneNode;
+
+enum class ViewerSceneKind { Default, Temporal, Shadow };
 
 // 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);
 bool addViewerBloomSample(Scene& scene, AssetManager& assets);
+
+struct ViewerShadowDemo {
+    SceneNode* caster = nullptr;
+    DirectionLight* light = nullptr;
+    glm::vec3 cameraPosition{};
+};
+// 几何和相机使用同一世界偏移，便于用近原点场景作对照。
+ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets,
+    const glm::vec3& origin = glm::vec3(900.f, 50.f, -700.f));
 
 class ViewerTemporalDemo {
 public:

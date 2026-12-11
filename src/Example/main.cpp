@@ -42,13 +42,14 @@ using namespace realtimerenderingengine;
 using std::to_string;
 
 #ifdef RENDER_ENGINE_VULKAN
-int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions, bool temporalDemo);
+int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
+    ViewerSceneKind sceneKind);
 #endif
 
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 static void processInput(GLFWwindow* window, bool inputAvailable);
-static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, bool temporalDemo);
+static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind);
 
 // 初始窗口尺寸
 const unsigned int SRC_WIDTH = 800;
@@ -137,7 +138,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 
     bool validation = false;
     bool smoke = false;
-    bool temporalDemo = false;
+    ViewerSceneKind sceneKind = ViewerSceneKind::Default;
     RenderFrameOptions frameOptions;
     std::optional<UpscalerMode> explicitUpscaler;
     frameOptions.display.enabled = true;
@@ -164,9 +165,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             else explicitUpscaler = static_cast<UpscalerMode>(match - std::begin(names));
         }
         else if (argument == "--taa-demo") {
-            temporalDemo = true;
+            sceneKind = ViewerSceneKind::Temporal;
             frameOptions.nativeTaa = true;
         }
+        else if (argument == "--shadow-demo") sceneKind = ViewerSceneKind::Shadow;
         else if (argument.compare(0, 12, "--taa-debug=") == 0) {
             const std::string view = argument.substr(12);
             const char* names[] = {"final", "jitter", "velocity", "reprojection", "rejection", "clip", "weight"};
@@ -228,11 +230,11 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     }
     int result = 1;
     if (backend == "opengl") {
-        result = runOpenGLViewer(rootPath, frameOptions, temporalDemo);
+        result = runOpenGLViewer(rootPath, frameOptions, sceneKind);
     }
     else if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
-        result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions, temporalDemo);
+        result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions, sceneKind);
 #else
         Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
@@ -246,7 +248,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     return result;
 }
 
-static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, bool temporalDemo) {
+static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind) {
     // 选择当前平台的 OpenGL 上下文和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
     // OpenGL ES 2.0 对应 GLSL 100
@@ -343,12 +345,22 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     ViewerTemporalDemo demo;
     std::array<ViewerLightEmitter, 4> pointLights{};
     std::array<ViewerLightEmitter, 3> accentLights{};
+    const bool temporalDemo = sceneKind == ViewerSceneKind::Temporal;
     if (temporalDemo) {
         glfwSetInputMode(window, GLFW_STICKY_KEYS, GLFW_TRUE);
         if (!demo.initialize(scene, assetManager)) {
             Logger::Error("Temporal demo geometry unavailable.");
             return 1;
         }
+    } else if (sceneKind == ViewerSceneKind::Shadow) {
+        const auto shadowDemo = addViewerShadowDemo(scene, assetManager);
+        if (!shadowDemo.caster) {
+            Logger::Error("Directional shadow demo geometry unavailable.");
+            return 1;
+        }
+        camera.setPosition(shadowDemo.cameraPosition);
+        camera.setOrientation(-90.f, 0.f);
+        glfwSetWindowTitle(window, "Render Engine | OpenGL | Directional shadows");
     } else {
         textureAction.label = "Change Floor Texture";
         scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");

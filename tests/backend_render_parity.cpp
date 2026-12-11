@@ -57,6 +57,65 @@ struct Sample {
     bool picked = false;
 };
 
+std::array<float, 2> verifyDirectionalShadows(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel, const char* label) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    Scene nearOrigin("Directional shadow at origin"), distant("Directional shadow far from origin");
+    const auto nearbyDemo = addViewerShadowDemo(nearOrigin, assets, glm::vec3(0));
+    const auto distantDemo = addViewerShadowDemo(distant, assets);
+    require(nearbyDemo.caster && distantDemo.caster, "directional shadow Viewer fixtures could not be created");
+    Renderer renderer(context, assets);
+    renderer.resize(extent, extent);
+    RenderFrameOptions options;
+    const auto capture = [&](Scene& scene, const ViewerShadowDemo& demo, bool direct = false) {
+        const Camera camera(demo.cameraPosition);
+        beginFrame();
+        const auto frame = direct ? renderer.renderFrame(extractRenderFrameInput(scene), camera, options)
+            : renderer.renderFrame(scene, camera, options);
+        endFrame();
+        const auto& stats = renderer.getRenderStats();
+        require(frame.color && stats.visibleItems == 1 && stats.culledItems == 1,
+            "the receiver must be the only visible mesh in the directional shadow fixture");
+        return std::array<float, 2>{readPixel(*frame.color, extent / 2, extent / 2).r,
+            readPixel(*frame.color, extent * 3 / 4, extent / 2).r};
+    };
+    const auto closePixels = [](const auto& a, const auto& b) {
+        return std::abs(a[0] - b[0]) < .025f && std::abs(a[1] - b[1]) < .025f;
+    };
+    const auto nearPixels = capture(nearOrigin, nearbyDemo);
+    const auto fitted = capture(distant, distantDemo);
+    require(renderer.getRenderStats().shadowItems == 1 && closePixels(nearPixels, fitted) && fitted[1] - fitted[0] > .2f,
+        "far directional shadow missed the receiver or no longer matches the near-origin reference");
+
+    auto& caster = *distantDemo.caster->getMeshes().front();
+    caster.castShadows = false;
+    const auto unshadowed = capture(distant, distantDemo);
+    caster.castShadows = true;
+    require(unshadowed[0] - fitted[0] > .2f && std::abs(unshadowed[1] - fitted[1]) < .025f,
+        "the offscreen caster did not cause the shadow contrast");
+    distantDemo.light->shadowSettings.fitCamera = false;
+    require(closePixels(capture(distant, distantDemo), unshadowed), "the fixed reference unexpectedly shaded the distant receiver");
+    distantDemo.light->shadowSettings.fitCamera = true;
+
+    distantDemo.caster->getTransform().setLocalScale({-1, 1, 1});
+    options.jitterPixels = {.5f, -.5f};
+    require(closePixels(capture(distant, distantDemo, true), fitted), "direct input, negative scale or jitter lost the directional shadow");
+    options.jitterPixels = {};
+    distantDemo.caster->getTransform().setLocalScale({1, 1, 1});
+    distantDemo.caster->getTransform().setLocalRotation({0, 180, 0});
+    require(closePixels(capture(distant, distantDemo), unshadowed), "the one-sided back face changed the shadow map");
+    auto& material = caster.ensureMaterialInstance().material;
+    material.doubleSided = true;
+    require(closePixels(capture(distant, distantDemo), fitted), "the double-sided back face stopped casting shadows");
+    material.alphaMode = MaterialAlphaMode::Mask;
+    material.opacity = 0.f;
+    require(closePixels(capture(distant, distantDemo), unshadowed), "the alpha mask did not discard the offscreen caster");
+    std::cout << label << " directional shadow: near " << nearPixels[0] << ", far " << fitted[0] << ", lit " << unshadowed[0]
+              << ", translated offscreen caster, legacy fixed reference, negative scale, double sided and mask verified\n";
+    return fitted;
+}
+
 std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     context.windowsWidth = context.windowsHeight = extent;
@@ -4540,6 +4599,14 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-directional-shadow") {
+            const auto glShadow = verifyDirectionalShadows(gl, noop, noop, readGL, "OpenGL");
+            const auto vkShadow = verifyDirectionalShadows(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
+            vulkan.waitIdle();
+            require(std::abs(glShadow[0] - vkShadow[0]) < .025f && std::abs(glShadow[1] - vkShadow[1]) < .025f &&
+                vulkan.validationErrors() == 0, "directional shadow result or validation diverged between backends");
+            return;
+        }
         if (testMode == "--verify-pipeline-cache") {
             verifyVulkanPipelineCache(vulkan, beginVulkan, endVulkan);
             verifyVulkanDescriptorCache(vulkan, beginVulkan, endVulkan);

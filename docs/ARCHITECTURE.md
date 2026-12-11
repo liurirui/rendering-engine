@@ -69,7 +69,7 @@ OpenGL 与 Vulkan Compute 支持 SSBO 和单采样二维 storage image。RHI 托
 - OpenGL 在结束时间戳可用时读取这对结果。起始查询与结束查询同类型且先提交，此时已完成。支持查询缓冲区的上下文暂时解除宿主绑定，使结果写入 CPU 内存，在取样后恢复绑定。 [OpenGL 核心规范](https://registry.khronos.org/OpenGL/specs/gl/glspec46.core.pdf#page=71)
 - Vulkan 根据提交凭据、现有帧 fence 和非阻塞查询读取已完成的区间。复用查询槽时先确认该批次完成，以免读到重置命令前的旧值。池按现有 fence 退休流程回收。 [Vulkan 查询结果规范](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueryPoolResults.html)
 - `Camera` 提供姿态、投影和拾取视图。`CameraView::cameraId` 标识产生该视图的相机，在进程内有效。构造（包括复制和移动构造）生成新身份，赋值保留目标相机身份。Renderer 用它判定运动模糊历史是否属于当前相机，同一地址上重建相机会从当前帧重新累积。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。Viewer 按右键按下时的 ImGui 状态决定本次手势是否交给相机。切换到 GLFW 捕获模式后立即读取虚拟游标位置作为基准，随后每帧在事件轮询结束后更新。右键释放回调在恢复普通游标前结算末段位移，窗口失焦时取消捕获。
-- 方向光在 Scene 内保存方向与阴影配置。Renderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。相机和灯光由 pass 直接使用 CPU 数据。
+- 方向光在 Scene 内保存方向与阴影配置。Renderer 将未抖动的相机视图交给 MeshRenderer，默认以相机近端至 `maxDistance` 的视锥切片拟合单个正交投影。包围球固定投影宽高，灯空间中心按各轴阴影纹素对齐。MeshRenderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。设置 `fitCamera = false` 时用原有 `extent`、`nearPlane` 和 `farPlane` 的固定投影。
 
 ## 3. 每帧渲染流程
 
@@ -234,7 +234,7 @@ RenderFrameInput
   -> Shadow Pass / Forward PBR Pass
 ```
 
-不透明队列按 Shader、Material、MeshResource 和距离排序，减少状态切换；透明队列按相机距离从远到近绘制，并在透明阶段关闭深度写入。阴影 caster 暂时不按相机视锥裁剪，因为相机视野外物体仍可能向画面内投影，后续应改成按方向光阴影视锥裁剪。
+不透明队列按 Shader、Material、MeshResource 和距离排序，减少状态切换；透明队列按相机距离从远到近绘制，并在透明阶段关闭深度写入。相机视野外的阴影投影体仍进入阴影队列。默认拟合用灯空间 XY 区间与接收范围相交的投影体扩展深度，未提供有效包围盒时保留额外近端深度余量。
 
 ## 4. 模型、场景与资源流程
 
@@ -438,7 +438,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
 3. Technique 当前由 C++ 注册文件路径，JSON/YAML 资产描述仍在规划中。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
-5. 方向光阴影没有相机视锥拟合、CSM 和完善调试工具。`LightType::Spot` 目前保留枚举值，`Scene::AddLight` 对它返回空指针。
+5. 方向光阴影已使用相机单区拟合。CSM 与级联诊断仍在规划中。`LightType::Spot` 目前保留枚举值，`Scene::AddLight` 对它返回空指针。
 6. glTF alpha mode 和 double-sided 已接入；transmission、skin animation、多 UV 与纹理 UV 变换尚未实现。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
 8. 尚无 draw call、显存、GPU timestamp 等完整渲染统计。

@@ -63,7 +63,8 @@ Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, 
 }
 } // 匿名命名空间结束
 
-int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions, bool temporalDemo) {
+int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
+    ViewerSceneKind sceneKind) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -81,9 +82,17 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         AssetManager assets(context, rootPath);
         Scene scene("Vulkan viewer");
         ViewerTemporalDemo demo;
+        const bool temporalDemo = sceneKind == ViewerSceneKind::Temporal;
+        Camera camera(temporalDemo ? glm::vec3(0, 0, 3.f) : glm::vec3(0, 1.75f, 2.f),
+            glm::vec3(0, 1, 0), -90.0f, temporalDemo ? 0.f : -26.f);
         if (temporalDemo) {
             glfwSetInputMode(window.get(), GLFW_STICKY_KEYS, GLFW_TRUE);
             if (!demo.initialize(scene, assets)) throw std::runtime_error("Temporal demo geometry unavailable.");
+        } else if (sceneKind == ViewerSceneKind::Shadow) {
+            const auto shadowDemo = addViewerShadowDemo(scene, assets);
+            if (!shadowDemo.caster) throw std::runtime_error("Directional shadow demo geometry unavailable.");
+            camera.setPosition(shadowDemo.cameraPosition);
+            camera.setOrientation(-90.f, 0.f);
         } else {
             const auto* floor = createViewerFloor(scene, assets);
             if (!floor || !floor->resolvedMaterial().hasDiffuseMap()) throw std::runtime_error("Vulkan scene texture failed to load.");
@@ -109,8 +118,6 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
 
         glfwGetFramebufferSize(window.get(), &context.windowsWidth, &context.windowsHeight);
         Renderer renderer(context, assets);
-        Camera camera(temporalDemo ? glm::vec3(0, 0, 3.f) : glm::vec3(0, 1.75f, 2.f),
-            glm::vec3(0, 1, 0), -90.0f, temporalDemo ? 0.f : -26.f);
         ViewerTemporalInput temporalInput;
         std::string shownDemoLabel;
         RenderFrameOptions options = initialOptions;
@@ -162,7 +169,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             const auto frame = renderer.renderFrame(scene, camera, options);
             const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback,
                 frame.requestedUpscaler, frame.appliedUpscaler, frame.requestedUpscalerAvailability, frame.upscalerFallback);
-            const auto label = temporalDemo ? demo.playbackLabel() : std::string{};
+            const auto label = temporalDemo ? demo.playbackLabel()
+                : sceneKind == ViewerSceneKind::Shadow ? "Directional shadows" : "";
             if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel ||
                 frame.sceneExtent != shownSceneExtent || frame.displayExtent != shownDisplayExtent)) {
                 displayedSampleStatus = sampleStatus;
@@ -188,7 +196,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 if (frame.requestedUpscalerAvailability != UpscalerAvailability::Available)
                     title += std::string(" | ") + upscalerAvailabilityText(frame.requestedUpscalerAvailability);
                 if (frame.upscalerFallback != UpscalerFallback::None) title += std::string(" | ") + upscalerFallbackText(frame.upscalerFallback);
-                if (temporalDemo) title += " | " + label;
+                if (!label.empty()) title += " | " + label;
                 glfwSetWindowTitle(window.get(), title.c_str());
             }
             const auto presentation = presentFrame(context, frame.displayColor,

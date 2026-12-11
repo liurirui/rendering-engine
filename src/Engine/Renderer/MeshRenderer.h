@@ -30,8 +30,9 @@ class MeshRenderer {
 public:
     MeshRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~MeshRenderer();
+    // 当场景投影带抖动时，以 stableView 拟合阴影。省略时复用 view。
     ScenePassOutput render(const RenderFrameInput& input, const CameraView& view, RenderGraph& rg,
-        const RenderFrameOptions& options, float materialMipBias);
+        const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView = nullptr);
     void handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output);
     bool resize(int width, int height);
     bool hasValidTarget() const;
@@ -42,7 +43,8 @@ public:
     const RenderStats& getRenderStats() const { return lastRenderStats_; }
 
 private:
-    RenderGraphResourceHandle addShadowPass(const DirectionLight* light, const std::shared_ptr<RenderQueue>& queue,
+    RenderGraphResourceHandle addShadowPass(const DirectionLight* light, const CameraView& stableView,
+        const std::shared_ptr<RenderQueue>& queue,
         RenderGraph& graph, glm::mat4& lightSpaceMatrix);
 
     // 着色器

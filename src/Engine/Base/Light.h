@@ -14,9 +14,13 @@ enum class LightType {
 struct DirectionalShadowSettings {
     int width = 800;
     int height = 600;
+    // 固定投影兼容模式使用这三个字段，单位与世界坐标一致。
     float extent = 38.0f;
     float nearPlane = 12.0f;
     float farPlane = 75.0f;
+    // 默认拟合相机的可见切片。maxDistance 是从相机沿前向量测量的最远拟合距离。
+    bool fitCamera = true;
+    float maxDistance = 40.0f;
 };
 
 class Light {

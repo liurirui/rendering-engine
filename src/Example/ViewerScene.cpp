@@ -99,6 +99,26 @@ void addDemoQuad(MeshAsset& mesh, float left, float bottom, float right, float t
 }
 }
 
+ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin) {
+    auto receiver = demoSurface("Shadow receiver", 0.f);
+    auto caster = demoSurface("Offscreen caster", 0.f);
+    receiver.material->material.diffuseColor = glm::vec3(.75f);
+    caster.material->material.diffuseColor = glm::vec3(.2f, .3f, .45f);
+    caster.material->material.doubleSided = false;
+    addDemoQuad(receiver, -3.f, -3.f, 3.f, 3.f, 0.f);
+    addDemoQuad(caster, -.45f, -.65f, .45f, .65f, 0.f);
+    auto* receiverNode = attachViewerMesh(scene, assets, receiver, "viewer:shadow-receiver", false);
+    auto* casterNode = attachViewerMesh(scene, assets, caster, "viewer:shadow-caster", true);
+    if (!receiverNode || !casterNode) return {};
+    receiverNode->getTransform().setLocalPosition(origin);
+    casterNode->getTransform().setLocalPosition(origin + glm::vec3(-2.4f, 0.f, 2.f));
+    // 光线在到达接收面前沿 +X 移动 2.4 个单位，阴影落在画面中央。
+    auto* light = static_cast<DirectionLight*>(
+        scene.AddLight(LightType::Direction, glm::vec3(1.2f, 0.f, -1.f), glm::vec3(1.f), 4.f));
+    light->shadowSettings.maxDistance = 16.f;
+    return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
+}
+
 bool ViewerTemporalDemo::initialize(Scene& scene, AssetManager& assets) {
     auto board = demoSurface("Checker backing", .125f);
     auto squares = demoSurface("Checker light squares", .75f);

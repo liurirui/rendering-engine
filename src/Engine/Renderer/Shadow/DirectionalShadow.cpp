@@ -1,0 +1,127 @@
+#include "DirectionalShadow.h"
+
+#include <Renderer/RenderQueue.h>
+#include <Base/Camera.h>
+#include <Base/Light.h>
+#include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+
+NAMESPACE_START
+
+namespace {
+
+bool finite(const glm::dvec3& point) {
+    return !glm::any(glm::isnan(point)) && !glm::any(glm::isinf(point));
+}
+
+using FrustumCorners = std::array<glm::dvec3, 8>;
+
+std::optional<FrustumCorners> viewSpaceCorners(const glm::dmat4& projection, double nearDistance, double farDistance) {
+    const auto inverse = glm::inverse(projection);
+    FrustumCorners corners;
+    std::size_t index = 0;
+    for (const double distance : {nearDistance, farDistance}) {
+        const auto clipDepth = projection * glm::dvec4(0, 0, -distance, 1);
+        for (const double y : {-1.0, 1.0}) {
+            for (const double x : {-1.0, 1.0}) {
+                const auto point = inverse * glm::dvec4(x, y, clipDepth.z / clipDepth.w, 1);
+                const auto cartesian = glm::dvec3(point) / point.w;
+                if (!finite(cartesian)) return std::nullopt;
+                corners[index++] = cartesian;
+            }
+        }
+    }
+    return corners;
+}
+
+struct ShadowAxis {
+    double minimum;
+    double maximum;
+};
+
+ShadowAxis snappedAxis(double center, double radius, int pixels) {
+    if (pixels <= 2) return {center - radius, center + radius};
+    // 多留一纹素，使中心取整后仍覆盖包围球。
+    const auto extent = radius * pixels / (pixels - 2);
+    const auto texel = 2.0 * extent / pixels;
+    const auto snappedCenter = std::round(center / texel) * texel;
+    return {snappedCenter - extent, snappedCenter + extent};
+}
+
+} // 匿名命名空间结束
+
+std::optional<glm::mat4> directionalShadowMatrix(const CameraView& view, const glm::vec3& direction,
+    const DirectionalShadowSettings& settings, const RenderQueue& queue) {
+    const auto directionLength = glm::length(glm::dvec3(direction));
+    if (settings.width <= 0 || settings.height <= 0 || !std::isfinite(directionLength) || directionLength < 1e-6)
+        return std::nullopt;
+    const auto lightDirection = glm::dvec3(direction) / directionLength;
+    const auto lightUp = std::abs(lightDirection.y) < .99 ? glm::dvec3(0, 1, 0) : glm::dvec3(0, 0, 1);
+    if (!settings.fitCamera) {
+        if (!std::isfinite(settings.extent) || settings.extent <= 0.f ||
+            !std::isfinite(settings.nearPlane) || !std::isfinite(settings.farPlane) || settings.nearPlane >= settings.farPlane)
+            return std::nullopt;
+        const auto projection = glm::orthoRH_NO(-settings.extent, settings.extent, -settings.extent, settings.extent,
+            settings.nearPlane, settings.farPlane);
+        return projection * glm::lookAt(glm::vec3(-40.0 * lightDirection), glm::vec3(0), glm::vec3(lightUp));
+    }
+    if (!std::isfinite(settings.maxDistance) || settings.maxDistance <= Camera::nearPlane) return std::nullopt;
+    const auto farDistance = (std::min)(settings.maxDistance, Camera::farPlane);
+    const auto corners = viewSpaceCorners(glm::dmat4(view.projection), Camera::nearPlane, farDistance);
+    if (!corners) return std::nullopt;
+
+    glm::dvec3 center(0.0);
+    for (const auto& corner : *corners) center += corner;
+    center /= corners->size();
+    // 在相机空间求包围球半径。相机平移和旋转不会改变投影宽高。
+    double radius = 0.0;
+    for (const auto& corner : *corners) radius = (std::max)(radius, glm::length(corner - center));
+    if (!std::isfinite(radius) || radius <= 1e-6) return std::nullopt;
+
+    const auto lightView = glm::lookAt(glm::dvec3(0), lightDirection, lightUp);
+    const auto cameraToLight = lightView * glm::inverse(glm::dmat4(view.view));
+    const auto lightCenter = glm::dvec3(cameraToLight * glm::dvec4(center, 1));
+    if (!finite(lightCenter)) return std::nullopt;
+    const auto x = snappedAxis(lightCenter.x, radius, settings.width);
+    const auto y = snappedAxis(lightCenter.y, radius, settings.height);
+    double back = (std::numeric_limits<double>::max)();
+    double front = (std::numeric_limits<double>::lowest)();
+    for (const auto& corner : *corners) {
+        const double z = (cameraToLight * glm::dvec4(corner, 1)).z;
+        if (!std::isfinite(z)) return std::nullopt;
+        back = (std::min)(back, z);
+        front = (std::max)(front, z);
+    }
+
+    // 光线沿灯空间的 -Z 前进。相交的投影体只需扩展受光区域朝向灯的一端。
+    bool hasUnknownCaster = false;
+    const auto depth = glm::abs(glm::dvec3(lightView[0].z, lightView[1].z, lightView[2].z));
+    const auto right = glm::abs(glm::dvec3(lightView[0].x, lightView[1].x, lightView[2].x));
+    const auto up = glm::abs(glm::dvec3(lightView[0].y, lightView[1].y, lightView[2].y));
+    for (const auto& caster : queue.shadowCasters) {
+        const auto& bounds = caster.worldBounds;
+        if (!bounds.isValid() || !finite(bounds.min) || !finite(bounds.max)) {
+            hasUnknownCaster = true;
+            continue;
+        }
+        const glm::dvec3 minimum(bounds.min), maximum(bounds.max);
+        const auto midpoint = glm::dvec3(lightView * glm::dvec4((minimum + maximum) * 0.5, 1));
+        const auto half = (maximum - minimum) * 0.5;
+        const double halfX = glm::dot(right, half), halfY = glm::dot(up, half);
+        if (midpoint.x + halfX < x.minimum || midpoint.x - halfX > x.maximum ||
+            midpoint.y + halfY < y.minimum || midpoint.y - halfY > y.maximum) continue;
+        front = (std::max)(front, midpoint.z + glm::dot(depth, half));
+    }
+
+    // 没有包围数据的宿主投影体仍提交，额外保留一个阴影距离的前向裁剪余量。
+    if (hasUnknownCaster) front += farDistance;
+    const double depthPadding = (std::max)(.01, (front - back) * .001);
+    const auto projection = glm::orthoRH_NO(x.minimum, x.maximum, y.minimum, y.maximum,
+        -front - depthPadding, -back + depthPadding);
+    return glm::mat4(projection * lightView);
+}
+
+NAMESPACE_END

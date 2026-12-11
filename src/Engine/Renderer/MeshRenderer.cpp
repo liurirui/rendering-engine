@@ -1,4 +1,5 @@
 #include "MeshRenderer.h"
+#include "Shadow/DirectionalShadow.h"
 #include <RHI/Shader.h>
 #include "Base/Camera.h"
 #include "Base/Light.h"
@@ -249,7 +250,7 @@ bool MeshRenderer::resize(int width, int height) {
     return true;
 }
 
-RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* light,
+RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* light, const CameraView& stableView,
     const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph, glm::mat4& lightSpaceMatrix) {
     if (!light) return {};
     if (!depthMapShader) {
@@ -260,13 +261,8 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
     if (!depthMapShader) return {};
 
     const auto& settings = light->shadowSettings;
-    const float directionLength = glm::length(light->getDirection());
-    if (settings.width <= 0 || settings.height <= 0 ||
-        !std::isfinite(settings.extent) || settings.extent <= 0.0f ||
-        !std::isfinite(settings.nearPlane) || !std::isfinite(settings.farPlane) ||
-        settings.nearPlane >= settings.farPlane || !std::isfinite(directionLength) || directionLength < 1e-6f) {
-        return {};
-    }
+    const auto fittedMatrix = directionalShadowMatrix(stableView, light->getDirection(), settings, *queue);
+    if (!fittedMatrix) return {};
 
     if (!shadowTarget_) {
         RenderTargetDesc desc;
@@ -285,11 +281,7 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
         return {};
     }
 
-    const auto direction = light->getDirection() / directionLength;
-    const glm::vec3 up = std::abs(direction.y) < 0.99f ? glm::vec3(0, 1, 0) : glm::vec3(0, 0, 1);
-    const auto projection = glm::ortho(-settings.extent, settings.extent, -settings.extent, settings.extent,
-        settings.nearPlane, settings.farPlane);
-    lightSpaceMatrix = projection * glm::lookAt(-40.0f * direction, glm::vec3(0), up);
+    lightSpaceMatrix = *fittedMatrix;
 
     const auto shadowTarget = graph.importTexture("shadow.depth", *shadowTarget_->depthTexture());
     graph.addPass("shadowPass", {RenderGraphResourceAccess::depthAttachment(shadowTarget,
@@ -355,7 +347,7 @@ void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
 }
 
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
-    RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias) {
+    RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView) {
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
     updateEnvironment(input.environmentHdrPath);
@@ -378,7 +370,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     lastRenderStats_ = renderQueue->stats;
     const auto* mainLight = input.directionalLight;
     glm::mat4 lightSpaceMatrix(1.0f);
-    const auto shadowTarget = addShadowPass(mainLight, renderQueue, rg, lightSpaceMatrix);
+    const auto shadowTarget = addShadowPass(mainLight, stableView ? *stableView : view, renderQueue, rg, lightSpaceMatrix);
     auto& drawTarget = selectSceneTarget(options.sceneSamples);
     const bool multisampled = &drawTarget != sceneTarget_.get();
     drawTarget.framebuffer().colorAttachments.front().clearColor = options.clearColor;
