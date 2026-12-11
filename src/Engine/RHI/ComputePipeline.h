@@ -86,6 +86,7 @@ struct ComputeStorageImageSlot {
     // 与 GLSL 的格式及读写限定保持一致。OpenGL 链接反射只核对图像类型和绑定。
     TextureFormat format = TextureFormat::RGBA32_Float;
     TextureAccess access = TextureAccess::StorageReadWrite;
+    TextureKind kind = TextureKind::TwoD;
 };
 
 struct ComputePipelineDesc {

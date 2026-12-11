@@ -42,7 +42,7 @@ inline bool hasUsage(TextureUsage usage, TextureUsage flag) {
 enum class TexelFilter { Nearest, Linear };
 enum class MipmapMode { None, Nearest, Linear };
 enum class SamplerAddressMode { Repeat, MirroredRepeat, ClampToEdge, ClampToBorder };
-enum class TextureKind { TwoD, Cube };
+enum class TextureKind { TwoD, Cube, ThreeD };
 
 struct SamplerInfo {
     TexelFilter minFilter = TexelFilter::Linear;
@@ -70,6 +70,8 @@ struct TextureDesc {
     SamplerInfo sampler;
     std::string debugName;
     std::uint32_t samples = 1;
+    // 三维纹理在各 mip 中包含 Z 体素。二维与立方图保持 1，立方图的面仍是数组层。
+    std::uint32_t depth = 1;
 };
 
 struct TextureUpload2D {
@@ -81,6 +83,7 @@ struct TextureUpload2D {
 
 struct TextureSubresource {
     std::uint32_t mipLevel = 0;
+    // 三维视图只能用数组层 0，Z 切片由 image3D 坐标寻址。
     std::uint32_t layer = 0;
 };
 
@@ -126,18 +129,42 @@ inline bool storageImageFormat(TextureFormat format) {
 }
 
 inline bool validStorageImageDesc(const TextureDesc& desc) {
-    return hasUsage(desc.usage, TextureUsage::Storage) && desc.kind == TextureKind::TwoD && desc.samples == 1 &&
+    return hasUsage(desc.usage, TextureUsage::Storage) &&
+        (desc.kind == TextureKind::TwoD || desc.kind == TextureKind::ThreeD) && desc.samples == 1 &&
         storageImageFormat(desc.format);
+}
+
+// 帧图与直接 RHI 转换共用用途约束。呈现状态由交换链验证。
+inline bool textureSupportsAccess(const TextureDesc& desc, TextureAccess access) {
+    switch (access) {
+    case TextureAccess::ShaderSample: return hasUsage(desc.usage, TextureUsage::Sampled);
+    case TextureAccess::ColorAttachment: return hasUsage(desc.usage, TextureUsage::ColorAttachment);
+    case TextureAccess::DepthAttachment: return hasUsage(desc.usage, TextureUsage::DepthStencilAttachment);
+    case TextureAccess::ResolveSource: return hasUsage(desc.usage, TextureUsage::ResolveSource);
+    case TextureAccess::ResolveDestination: return hasUsage(desc.usage, TextureUsage::ResolveDestination);
+    case TextureAccess::StorageRead:
+    case TextureAccess::StorageWrite:
+    case TextureAccess::StorageReadWrite:
+    case TextureAccess::StorageOverwrite: return validStorageImageDesc(desc);
+    case TextureAccess::StorageOverwriteWithClear:
+        return validStorageImageDesc(desc) && hasUsage(desc.usage, TextureUsage::TransferDestination);
+    default: return false;
+    }
 }
 
 inline std::uint32_t mipExtent(std::uint32_t extent, std::uint32_t level) {
     return level >= 32 || (extent >> level) == 0 ? 1u : extent >> level;
 }
 
+inline std::uint32_t largestTextureExtent(const TextureDesc& desc) {
+    const auto plane = desc.width > desc.height ? desc.width : desc.height;
+    return desc.depth > plane ? desc.depth : plane;
+}
+
 inline std::uint32_t textureMipCount(const TextureDesc& desc) {
     if (desc.mipLevels) return desc.mipLevels;
     if (desc.sampler.mipmapMode == MipmapMode::None) return 1;
-    auto extent = desc.width > desc.height ? desc.width : desc.height;
+    auto extent = largestTextureExtent(desc);
     std::uint32_t count = 1;
     while (extent >>= 1) ++count;
     return count;
@@ -166,6 +193,13 @@ inline bool validTextureSamples(const TextureDesc& desc, bool hasUpload) {
     const bool dst = hasUsage(desc.usage, TextureUsage::ResolveDestination);
     const bool color = hasUsage(desc.usage, TextureUsage::ColorAttachment);
     if (!validAttachmentSamples(desc.samples) || ((src || dst) && !isLinearColorFormat(desc.format))) return false;
+    if (desc.kind == TextureKind::ThreeD) {
+        // GPU 填充体素。二维上传、帧缓冲切片和多采样由各自接口处理。
+        return desc.depth > 0 && desc.samples == 1 && !hasUpload && !src && !dst && !color &&
+            (hasUsage(desc.usage, TextureUsage::Sampled) || hasUsage(desc.usage, TextureUsage::Storage)) &&
+            isLinearColorFormat(desc.format) && !hasUsage(desc.usage, TextureUsage::DepthStencilAttachment);
+    }
+    if (desc.depth != 1) return false;
     if (desc.samples == 1 && !dst) return !src;
     if (desc.kind != TextureKind::TwoD || textureMipCount(desc) != 1 || hasUpload) return false;
     if (desc.samples == 1) return color && !src;
@@ -182,6 +216,7 @@ public:
     const TextureDesc& desc() const { return desc_; }
     std::uint32_t width() const { return desc_.width; }
     std::uint32_t height() const { return desc_.height; }
+    std::uint32_t depth() const { return desc_.depth; }
 
 protected:
     explicit Texture2D(const TextureDesc& desc) : desc_(desc) {}

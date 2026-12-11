@@ -5,6 +5,7 @@
 #include "analytic_fog_fixture.h"
 #include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
+#include "compute_volume_fixture.h"
 #include "depth_hierarchy_fixture.h"
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
@@ -596,6 +597,14 @@ int main(int argc, char** argv) {
                 result = 77;
             }
             glad_glDispatchCompute = dispatch;
+        } else if (testMode == "--verify-storage-volume") {
+            if (context.supportsStorageImageFormat(TextureFormat::RGBA32_Float, TextureKind::ThreeD)) {
+                const auto noop = [] {};
+                compute_test::verifyStorageVolume(context, "OpenGL", noop, noop);
+            } else {
+                std::cout << "OpenGL RGBA32F 3D storage images are unavailable\n";
+                result = 77;
+            }
         } else if (testMode == "--verify-storage-image") {
             if (context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) verifyImageUnits(context);
             else {

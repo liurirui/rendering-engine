@@ -21,6 +21,7 @@ bool validComputeSlots(const ComputeCapabilities& capabilities, const ComputePip
     for (auto slot = desc.storageImages.begin(); slot != desc.storageImages.end(); ++slot) {
         const auto sameBinding = [slot](const auto& other) { return other.binding == slot->binding; };
         if (slot->binding >= capabilities.maxStorageImageBindings || !storageImageFormat(slot->format) || !isStorageAccess(slot->access) ||
+            (slot->kind != TextureKind::TwoD && slot->kind != TextureKind::ThreeD) ||
             overwritesStorage(slot->access) ||
             std::any_of(desc.storageImages.begin(), slot, sameBinding) ||
             std::any_of(desc.storageBuffers.begin(), desc.storageBuffers.end(), sameBinding)) return false;
@@ -57,7 +58,8 @@ bool validComputeDispatch(const ComputeCapabilities& capabilities, const Compute
         const auto& desc = image->texture->desc();
         const auto sameBinding = [image](const auto& other) { return other.binding == image->binding; };
         const auto slot = std::find_if(layout.storageImages.begin(), layout.storageImages.end(), sameBinding);
-        if (slot == layout.storageImages.end() || !validStorageImageDesc(desc) || desc.format != slot->format || image->subresource.layer != 0 ||
+        if (slot == layout.storageImages.end() || !validStorageImageDesc(desc) || desc.format != slot->format || desc.kind != slot->kind ||
+            image->subresource.layer != 0 ||
             image->subresource.mipLevel >= textureMipCount(desc) || std::any_of(images.begin(), image, sameBinding)) return false;
     }
     return true;

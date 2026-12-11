@@ -269,6 +269,14 @@ bool VulkanRenderContext::supportsStorageImageFormat(TextureFormat format) const
     return (supported.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
 }
 
+bool VulkanRenderContext::supportsStorageImageFormat(TextureFormat format, TextureKind kind) const {
+    if (!supportsStorageImageFormat(format)) return false;
+    if (kind == TextureKind::TwoD) return true;
+    VkImageFormatProperties supported{};
+    return kind == TextureKind::ThreeD && vkGetPhysicalDeviceImageFormatProperties(state_->physical, vulkanFormat(format),
+        VK_IMAGE_TYPE_3D, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_STORAGE_BIT, 0, &supported) == VK_SUCCESS;
+}
+
 std::unique_ptr<Buffer> VulkanRenderContext::createBuffer(const BufferDesc& desc, const void* initialData) {
     auto& s = *state_;
     const bool storage = hasUsage(desc.usage, BufferUsage::Storage);
@@ -427,9 +435,11 @@ VkImageView VulkanRenderContext::State::Texture::view(std::uint32_t mip, std::ui
     const auto key = subresourceIndex(mip, layer);
     const auto found = views.find(key);
     if (found != views.end()) return found->second;
-    const auto attachment = createView(owner.device, image, format, VK_IMAGE_VIEW_TYPE_2D, aspects(), mip, 1, layer, 1);
-    views.emplace(key, attachment);
-    return attachment;
+    // 三维存储视图以整个 mip 作为一个子资源，数组层始终为 0。
+    const auto viewType = desc().kind == TextureKind::ThreeD ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
+    const auto nativeView = createView(owner.device, image, format, viewType, aspects(), mip, 1, layer, 1);
+    views.emplace(key, nativeView);
+    return nativeView;
 }
 
 std::optional<RenderDeviceInfo> VulkanRenderContext::deviceInfo() const {
@@ -483,12 +493,13 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
     try {
         const auto levelCount = textureMipCount(desc);
         const bool cube = desc.kind == TextureKind::Cube;
-        const auto maxExtent = (std::max)(desc.width, desc.height);
+        const bool volume = desc.kind == TextureKind::ThreeD;
+        const auto maxExtent = largestTextureExtent(desc);
         if (!validTextureSamples(desc, upload != nullptr)) {
-            throw std::runtime_error("Invalid Vulkan multisample or resolve descriptor.");
+            throw std::runtime_error("Invalid Vulkan texture usage, upload or sample count.");
         }
         const bool storage = hasUsage(desc.usage, TextureUsage::Storage);
-        if (storage && (!validStorageImageDesc(desc) || !supportsStorageImageFormat(desc.format))) return {};
+        if (storage && (!validStorageImageDesc(desc) || !supportsStorageImageFormat(desc.format, desc.kind))) return {};
         if (!desc.width || !desc.height || levelCount > 32 || maxExtent >> (levelCount - 1) == 0 ||
             (cube && (desc.width != desc.height || upload))) {
             throw std::runtime_error("Invalid Vulkan texture extent, mip count or cube upload.");
@@ -496,9 +507,9 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
         texture->format = vulkanFormat(desc.format);
         VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         info.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
-        info.imageType = VK_IMAGE_TYPE_2D;
+        info.imageType = volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
         info.format = texture->format;
-        info.extent = {desc.width, desc.height, 1};
+        info.extent = {desc.width, desc.height, desc.depth};
         info.mipLevels = levelCount;
         info.arrayLayers = layers(desc);
         info.samples = vulkanSamples(desc.samples);
@@ -506,7 +517,7 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
         VkImageFormatProperties supported{};
         requireVulkan(vkGetPhysicalDeviceImageFormatProperties(s.physical, info.format, info.imageType,
             info.tiling, info.usage, info.flags, &supported), "Check Vulkan texture format");
-        if (desc.width > supported.maxExtent.width || desc.height > supported.maxExtent.height ||
+        if (desc.width > supported.maxExtent.width || desc.height > supported.maxExtent.height || desc.depth > supported.maxExtent.depth ||
             levelCount > supported.maxMipLevels || info.arrayLayers > supported.maxArrayLayers ||
             !(supported.sampleCounts & info.samples)) {
             throw std::runtime_error("Vulkan texture extent or sample count exceeds the device limits.");
@@ -525,8 +536,8 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
 
         if (hasUsage(desc.usage, TextureUsage::Sampled)) {
             const auto sampleAspect = texture->aspects() & ~VK_IMAGE_ASPECT_STENCIL_BIT;
-            texture->sampledView = createView(s.device, texture->image, texture->format,
-                cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D, sampleAspect, 0, levelCount, 0, info.arrayLayers);
+            const auto viewType = cube ? VK_IMAGE_VIEW_TYPE_CUBE : volume ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
+            texture->sampledView = createView(s.device, texture->image, texture->format, viewType, sampleAspect, 0, levelCount, 0, info.arrayLayers);
             VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
             sampler.magFilter = filter(desc.sampler.magFilter);
             sampler.minFilter = filter(desc.sampler.minFilter);
@@ -811,7 +822,8 @@ std::vector<glm::vec4> VulkanRenderContext::readColorRegion(const Texture2D& sou
 bool VulkanRenderContext::generateMipmaps(const Texture2D& source) {
     auto* texture = dynamic_cast<State::Texture*>(const_cast<Texture2D*>(&source));
     auto& s = *state_;
-    if (!texture || &texture->owner != &s || texture->aspects() != VK_IMAGE_ASPECT_COLOR_BIT || s.rendering) return false;
+    if (!texture || &texture->owner != &s || texture->desc().kind == TextureKind::ThreeD ||
+        texture->aspects() != VK_IMAGE_ASPECT_COLOR_BIT || s.rendering) return false;
     const auto levels = textureMipCount(texture->desc());
     if (levels < 2) return true;
     VkFormatProperties properties{};
@@ -875,6 +887,9 @@ bool VulkanRenderContext::transitionTexture(const Texture2D& source, TextureAcce
     const auto layerCount = layers(source.desc());
     if (!texture || &texture->owner != &s || !s.recording || s.rendering ||
         range.firstMip >= levelCount || range.firstLayer >= layerCount) return false;
+    if (access == TextureAccess::Present) {
+        if (s.imageIndex >= s.images.size() || s.images[s.imageIndex].get() != texture) return false;
+    } else if (!textureSupportsAccess(source.desc(), access)) return false;
     const auto mips = range.mipCount ? range.mipCount : levelCount - range.firstMip;
     const auto faces = range.layerCount ? range.layerCount : layerCount - range.firstLayer;
     if (mips > levelCount - range.firstMip || faces > layerCount - range.firstLayer) return false;
@@ -884,22 +899,14 @@ bool VulkanRenderContext::transitionTexture(const Texture2D& source, TextureAcce
     case TextureAccess::ColorAttachment: next = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; break;
     case TextureAccess::DepthAttachment: next = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; break;
     case TextureAccess::Present: next = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; break;
-    case TextureAccess::ResolveSource:
-        if (!hasUsage(source.desc().usage, TextureUsage::ResolveSource)) return false;
-        next = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        break;
-    case TextureAccess::ResolveDestination:
-        if (!hasUsage(source.desc().usage, TextureUsage::ResolveDestination)) return false;
-        next = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        break;
+    case TextureAccess::ResolveSource: next = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; break;
+    case TextureAccess::ResolveDestination: next = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; break;
     case TextureAccess::StorageRead:
     case TextureAccess::StorageWrite:
     case TextureAccess::StorageReadWrite:
     case TextureAccess::StorageOverwrite:
     case TextureAccess::StorageOverwriteWithClear:
         if (texture->storageAccesses.empty()) return false;
-        if (access == TextureAccess::StorageOverwriteWithClear && !hasUsage(source.desc().usage, TextureUsage::TransferDestination))
-            return false;
         next = VK_IMAGE_LAYOUT_GENERAL;
         break;
     default: return false;

@@ -234,6 +234,9 @@ public:
     virtual std::optional<ComputeCapabilities> computeCapabilities() const { return std::nullopt; }
     virtual std::uint32_t maxFragmentStorageBuffers() const { return 0; }
     virtual bool supportsStorageImageFormat(TextureFormat) const { return false; }
+    virtual bool supportsStorageImageFormat(TextureFormat format, TextureKind kind) const {
+        return kind == TextureKind::TwoD && supportsStorageImageFormat(format);
+    }
 
     // initialData 非空时指向 byteSize 字节，函数返回后即可释放。资源生命周期不得超过当前上下文。
     virtual std::unique_ptr<Buffer> createBuffer(const BufferDesc&, const void* = nullptr) { return {}; }

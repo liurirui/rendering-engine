@@ -340,20 +340,22 @@ ComputePipelineLayout reflectCompute(const std::vector<std::uint32_t>& code, con
     });
     reflection.forResources(SPVC_RESOURCE_TYPE_STORAGE_IMAGE, [&](const auto& resource) {
         const auto resourceType = spvc_compiler_get_type_handle(compiler, resource.type_id);
+        const auto dimension = spvc_type_get_image_dimension(resourceType);
         if (spvc_compiler_get_decoration(compiler, resource.id, SpvDecorationDescriptorSet) != 0 ||
             !spvc_compiler_has_decoration(compiler, resource.id, SpvDecorationBinding) ||
-            spvc_type_get_num_array_dimensions(resourceType) || spvc_type_get_image_dimension(resourceType) != SpvDim2D ||
+            spvc_type_get_num_array_dimensions(resourceType) || (dimension != SpvDim2D && dimension != SpvDim3D) ||
             spvc_type_get_image_arrayed(resourceType) || spvc_type_get_image_multisampled(resourceType)) {
-            throw std::runtime_error("Vulkan compute requires a single 2D storage image in descriptor set 0.");
+            throw std::runtime_error("Vulkan compute requires a non-arrayed 2D or 3D storage image in descriptor set 0.");
         }
+        const auto kind = dimension == SpvDim3D ? TextureKind::ThreeD : TextureKind::TwoD;
         const auto binding = spvc_compiler_get_decoration(compiler, resource.id, SpvDecorationBinding);
         const auto matches = [binding](const auto& item) { return item.binding == binding; };
         const auto slot = std::find_if(desc.storageImages.begin(), desc.storageImages.end(), matches);
         const auto format = reflectedImageFormat(spvc_type_get_image_storage_format(resourceType));
-        if (slot == desc.storageImages.end() || !format || slot->format != *format ||
+        if (slot == desc.storageImages.end() || !format || slot->format != *format || slot->kind != kind ||
             slot->access != reflectedImageAccess(compiler, resource.id) ||
             std::any_of(layout.storageImages.begin(), layout.storageImages.end(), matches)) {
-            throw std::runtime_error("Vulkan compute storage image binding, format or access does not match the program.");
+            throw std::runtime_error("Vulkan compute storage image binding, dimension, format or access does not match the program.");
         }
         layout.storageImages.push_back(*slot);
     });
@@ -368,7 +370,7 @@ std::unique_ptr<ComputePipeline> VulkanRenderContext::createComputePipeline(cons
     auto& s = *state_;
     if (!s.compute || desc.source.empty() || !validComputeSlots(*s.compute, desc) ||
         std::any_of(desc.storageImages.begin(), desc.storageImages.end(), [&](const auto& image) {
-            return !supportsStorageImageFormat(image.format);
+            return !supportsStorageImageFormat(image.format, image.kind);
         })) return {};
     try {
         const shaderc::Compiler compiler;

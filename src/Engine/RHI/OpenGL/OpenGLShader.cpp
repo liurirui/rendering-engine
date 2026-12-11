@@ -613,14 +613,16 @@ std::optional<ComputePipelineLayout> reflectComputeLayout(GLuint program, const 
         constexpr GLenum properties[] = {GL_TYPE, GL_LOCATION, GL_ARRAY_SIZE};
         GLint values[3]{};
         glGetProgramResourceiv(program, GL_UNIFORM, index, 3, properties, 3, nullptr, values);
-        if (values[0] != GL_IMAGE_2D || values[1] < 0 || values[2] != 1) return std::nullopt;
+        if ((values[0] != GL_IMAGE_2D && values[0] != GL_IMAGE_3D) || values[1] < 0 || values[2] != 1) return std::nullopt;
+        const auto kind = values[0] == GL_IMAGE_3D ? TextureKind::ThreeD : TextureKind::TwoD;
         GLint binding = -1;
         glGetUniformiv(program, values[1], &binding);
         const auto matches = [binding](const auto& item) {
             return binding >= 0 && item.binding == static_cast<std::uint32_t>(binding);
         };
         const auto slot = std::find_if(desc.storageImages.begin(), desc.storageImages.end(), matches);
-        if (slot == desc.storageImages.end() || std::any_of(layout.storageImages.begin(), layout.storageImages.end(), matches)) return std::nullopt;
+        if (slot == desc.storageImages.end() || slot->kind != kind ||
+            std::any_of(layout.storageImages.begin(), layout.storageImages.end(), matches)) return std::nullopt;
         layout.storageImages.push_back(*slot);
     }
     return layout;
@@ -688,7 +690,7 @@ std::unique_ptr<ComputePipeline> OpenGLRenderContext::createComputePipeline(cons
     const auto capabilities = computeCapabilities();
     if (!capabilities || desc.source.empty() || !validComputeSlots(*capabilities, desc) ||
         std::any_of(desc.storageImages.begin(), desc.storageImages.end(), [&](const auto& image) {
-            return !supportsStorageImageFormat(image.format);
+            return !supportsStorageImageFormat(image.format, image.kind);
         })) return {};
     const ShaderStageSource stages[] = {{GL_COMPUTE_SHADER, "COMPUTE", desc.source.c_str()}};
     const auto program = compileProgram(desc.debugName, stages);
@@ -806,6 +808,7 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
         GLuint name;
         GLenum format;
         GLenum access;
+        GLboolean layered;
         OpenGLImageUnit previous;
     };
     std::vector<StorageImageState> imageStates;
@@ -815,7 +818,8 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
         if (!name) return false;
         const auto& slots = pipeline.layout().storageImages;
         const auto slot = std::find_if(slots.begin(), slots.end(), [&](const auto& candidate) { return candidate.binding == image.binding; });
-        imageStates.push_back({name, imageNativeFormat(slot->format), imageAccess(slot->access), {}});
+        const GLboolean layered = slot->kind == TextureKind::ThreeD ? GL_TRUE : GL_FALSE;
+        imageStates.push_back({name, imageNativeFormat(slot->format), imageAccess(slot->access), layered, {}});
     }
 
     GLint previousProgram = 0, previousBuffer = 0;
@@ -845,7 +849,8 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
     }
     for (std::size_t i = 0; i < images.size(); ++i) {
         const auto& state = imageStates[i];
-        glBindImageTexture(images[i].binding, state.name, static_cast<GLint>(images[i].subresource.mipLevel), GL_FALSE, 0,
+        // image3D 选中整个 mip，着色器以 Z 坐标访问各切片。
+        glBindImageTexture(images[i].binding, state.name, static_cast<GLint>(images[i].subresource.mipLevel), state.layered, 0,
             state.access, state.format);
     }
     const bool bound = checkErrors("OpenGL compute bindings");

@@ -109,6 +109,7 @@ public:
 };
 
 GLenum attachmentTarget(const TextureDesc& desc, const TextureSubresource& view) {
+    if (desc.kind == TextureKind::ThreeD) return 0;
     if (view.mipLevel >= textureMipCount(desc)) return 0;
     if (desc.kind == TextureKind::Cube) {
         return view.layer < 6 ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + view.layer : 0;

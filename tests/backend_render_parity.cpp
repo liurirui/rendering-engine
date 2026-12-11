@@ -18,6 +18,7 @@
 #include "analytic_fog_fixture.h"
 #include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
+#include "compute_volume_fixture.h"
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
 #include "ibl_cache_fixture.h"
@@ -5497,6 +5498,17 @@ int main(int argc, char** argv) {
             compute_test::verifyLuminanceMeter(vulkan, "Vulkan", true, beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan luminance measurement validation reported errors");
+            return;
+        }
+        if (testMode == "--verify-storage-volume") {
+            if (!vulkan.supportsStorageImageFormat(TextureFormat::RGBA32_Float, TextureKind::ThreeD)) {
+                std::cout << "Vulkan RGBA32F 3D storage images are unavailable\n";
+                result = 77;
+                return;
+            }
+            compute_test::verifyStorageVolume(vulkan, "Vulkan", beginVulkan, endVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan 3D storage image validation reported errors");
             return;
         }
         if (testMode == "--verify-storage-image") {

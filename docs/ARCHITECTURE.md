@@ -53,11 +53,15 @@ RHI
 - 同一快照的 `maxTexture2DDimension` 表示二维纹理最大边长（纹素），`maxSimultaneousColorOutputs` 取颜色附件数上限与可同时写入的片元颜色输出数上限的较小值，字段为零表示该后端未报告。这两个设备上限用于诊断。创建具体资源时仍需满足格式、用途、样本数及后端实现约束。
 - 快照的可选字段 `computeWorkGroups` 报告单次 dispatch 每轴的组数上限、每组每轴的局部尺寸上限，以及每组调用总数上限。OpenGL 4.3 起从核心能力查询，较低版本在当前上下文公布 `GL_ARB_compute_shader` 时查询，否则保留空值。Vulkan 报告已选物理设备的属性。实际调度通过 `computeCapabilities()` 检查上下文、队列和资源上限。OpenGL Viewer 优先请求 4.3，失败后用 4.2 尝试创建图形上下文。Vulkan 在第一个可呈现的图形设备上优先选择支持计算的同一队列。
 
-OpenGL 与 Vulkan Compute 支持 SSBO 和单采样二维 storage image。RHI 托管资源与独立计算管线。每次调度提供管线声明的全部资源，按字节范围和偏移对齐核对缓冲区，按格式和 mip 核对存储图像，并检查各轴工作组数及资源所属上下文。OpenGL 反射核对资源类型及绑定，读写权限和图像格式由调用方与 GLSL 一致地声明。Vulkan 用 shaderc 编译 Compute 阶段，从 SPIR-V 核对图像格式与读写修饰，保留集合 0 内的绑定编号，在创建模块前核对能力和扩展声明。计算管线使用独立的布局和绑定点。每次派发使用单独的描述符集，在帧 fence 完成后随描述符池回收。
+OpenGL 与 Vulkan Compute 支持 SSBO 和单采样二维、三维 storage image。RHI 托管资源与独立计算管线。每次调度提供管线声明的全部资源，按字节范围和偏移对齐核对缓冲区，按维度、格式和 mip 核对存储图像，并检查各轴工作组数及资源所属上下文。OpenGL 反射核对资源类型及绑定，读写权限和图像格式由调用方与 GLSL 一致地声明。Vulkan 用 shaderc 编译 Compute 阶段，从 SPIR-V 核对图像维度、格式与读写修饰，保留集合 0 内的绑定编号，在创建模块前核对能力和扩展声明。计算管线使用独立的布局和绑定点。每次派发使用单独的描述符集，在帧 fence 完成后随描述符池回收。
 
 调度与资源屏障在图形阶段之外执行。RenderGraph 可根据区段的实际前后访问准备缓冲区屏障，独立调用 RHI 时由调用方声明。OpenGL 按消费者选择 shader storage 或 buffer update 屏障。Vulkan 以声明的字节范围和访问范围录制同步屏障，使用可见且一致的宿主内存实现当前 SSBO 分配。`Readback` 允许提交后等待帧 fence 并拷贝到调用方内存。 [OpenGL 4.3 核心规范](https://registry.khronos.org/OpenGL/specs/gl/glspec43.core.pdf) · [Vulkan 同步示例](https://docs.vulkan.org/guide/latest/synchronization_examples.html)
 
 可写图像使用 `TextureUsage::Storage`，当前格式范围为后端探测通过的 RGBA8 UNorm、RGBA16F、RGBA32F。OpenGL 在具有核心 image 查询能力的路径上分别检查 load 和 store，并按消费者选择 image access 或 texture fetch 屏障。Vulkan 在 GENERAL 中按 mip 保存存储访问类型，两次访问之间有写入时，即使布局相同也记录屏障。纯 Storage 图像经上传并生成 mip 后转入 GENERAL。可采样输出在片元采样前切换为可采样布局。 [OpenGL 内部格式查询](https://registry.khronos.org/OpenGL/specs/gl/glspec43.core.pdf#page=520) · [Vulkan 存储图像](https://docs.vulkan.org/guide/latest/storage_image_and_texel_buffers.html)
+
+`TextureKind::ThreeD` 通过 `TextureDesc::depth` 指定 Z 体素数，mip 逐轴缩小。Z 坐标属于 mip 内部，帧图与 RHI 将整个 mip 作为数组层 0 的一个子资源。`ComputeStorageImageSlot::kind` 区分 `image2D` 与 `image3D`。OpenGL 在 3D 目标探测格式并绑定该 mip 的完整层集，Vulkan 创建一个数组层的 `VK_IMAGE_TYPE_3D`，为各存储 mip 建立 `VK_IMAGE_VIEW_TYPE_3D`。当前由 GPU 填充体素，显式写入所需各 mip，3D 纹理旁路二维上传、自动生成 mip 和帧缓冲附件入口。图形 `sampler3D` 接入为下一步。 [OpenGL 整 mip 绑定](https://registry.khronos.org/OpenGL/specs/gl/glspec46.core.pdf#page=312) · [Vulkan 图像创建](https://docs.vulkan.org/refpages/latest/refpages/source/VkImageCreateInfo.html) · [Vulkan 图像视图](https://docs.vulkan.org/refpages/latest/refpages/source/VkImageViewCreateInfo.html)
+
+帧图和直接 RHI 状态转换共用纹理用途检查，例如纯 Storage 资源在采样或颜色附件请求时会被拒绝。用途不匹配时保留原生状态，调用方可继续按原用途访问。Vulkan 的 Present 状态限于当前获取的交换链图像。 [Vulkan 图像屏障](https://docs.vulkan.org/refpages/latest/refpages/source/VkImageMemoryBarrier2.html)
 
 同一缓冲区可声明 `Storage | Indirect`。图形阶段开始前将命令区段转换为 `IndirectRead`，Vulkan 以 DRAW_INDIRECT 和 INDIRECT_COMMAND_READ 同步，OpenGL 以 `GL_COMMAND_BARRIER_BIT` 同步。`drawIndirect` 在图形阶段从四字节对齐的偏移读取一条 `DrawIndirectCommand`。生成方负责有效的顶点范围与实例数，`firstInstance` 固定为零以兼容两个后端。 [OpenGL command 屏障](https://wikis.khronos.org/opengl/GLAPI/glMemoryBarrier) · [Vulkan 管线同步与访问范围](https://docs.vulkan.org/spec/latest/chapters/synchronization.html)
 

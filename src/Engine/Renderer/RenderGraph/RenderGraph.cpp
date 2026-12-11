@@ -103,28 +103,11 @@ bool supportsBufferAccess(const RenderGraphResource::ImportedBuffer& buffer, con
 bool supportsAccess(const TextureDesc& desc, const RenderGraphResourceAccess& use) {
     if (use.storeAction == AttachmentStoreAction::Discard && use.textureAccess != TextureAccess::ColorAttachment &&
         use.textureAccess != TextureAccess::DepthAttachment) return false;
-    if (use.textureAccess == TextureAccess::StorageOverwriteWithClear &&
-        !hasUsage(desc.usage, TextureUsage::TransferDestination)) return false;
-    switch (use.textureAccess) {
-    case TextureAccess::ShaderSample:
-        return use.access == RenderGraphAccess::Read && hasUsage(desc.usage, TextureUsage::Sampled);
-    case TextureAccess::ColorAttachment:
-        return use.access != RenderGraphAccess::Read && hasUsage(desc.usage, TextureUsage::ColorAttachment);
-    case TextureAccess::DepthAttachment:
-        return hasUsage(desc.usage, TextureUsage::DepthStencilAttachment);
-    case TextureAccess::ResolveSource:
-        return use.access == RenderGraphAccess::Read && hasUsage(desc.usage, TextureUsage::ResolveSource);
-    case TextureAccess::ResolveDestination:
-        return use.access == RenderGraphAccess::Write && hasUsage(desc.usage, TextureUsage::ResolveDestination);
-    case TextureAccess::StorageRead:
-    case TextureAccess::StorageWrite:
-    case TextureAccess::StorageReadWrite:
-    case TextureAccess::StorageOverwrite:
-    case TextureAccess::StorageOverwriteWithClear:
-        return use.access == RenderGraphResourceAccess::textureAccessMode(use.textureAccess) && !use.storeAction && validStorageImageDesc(desc);
-    default:
-        return false;
-    }
+    if (!textureSupportsAccess(desc, use.textureAccess)) return false;
+    if (use.textureAccess == TextureAccess::DepthAttachment) return true; // 深度可仅测试或写入。
+    if (use.textureAccess == TextureAccess::ColorAttachment) return use.access != RenderGraphAccess::Read;
+    return use.access == RenderGraphResourceAccess::textureAccessMode(use.textureAccess) &&
+        (!isStorageAccess(use.textureAccess) || !use.storeAction);
 }
 }
 

@@ -18,6 +18,7 @@ public:
     std::optional<ComputeCapabilities> computeCapabilities() const override;
     std::uint32_t maxFragmentStorageBuffers() const override;
     bool supportsStorageImageFormat(TextureFormat format) const override;
+    bool supportsStorageImageFormat(TextureFormat format, TextureKind kind) const override;
     std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc, const void* initialData = nullptr) override;
     std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDesc& desc) override;
     bool transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) override;

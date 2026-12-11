@@ -67,11 +67,27 @@ GLint addressMode(SamplerAddressMode mode) {
     return GL_REPEAT;
 }
 
+GLenum textureTarget(TextureKind kind) {
+    switch (kind) {
+    case TextureKind::Cube: return GL_TEXTURE_CUBE_MAP;
+    case TextureKind::ThreeD: return GL_TEXTURE_3D;
+    default: return GL_TEXTURE_2D;
+    }
+}
+
+GLenum textureBinding(GLenum target) {
+    switch (target) {
+    case GL_TEXTURE_CUBE_MAP: return GL_TEXTURE_BINDING_CUBE_MAP;
+    case GL_TEXTURE_3D: return GL_TEXTURE_BINDING_3D;
+    default: return GL_TEXTURE_BINDING_2D;
+    }
+}
+
 // 即使宿主已绑定像素解包缓冲区，上传仍从客户端内存读取。
 class TextureUploadState {
 public:
     explicit TextureUploadState(GLenum target) : target_(target) {
-        glGetIntegerv(target_ == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_BINDING_CUBE_MAP : GL_TEXTURE_BINDING_2D, &texture_);
+        glGetIntegerv(textureBinding(target_), &texture_);
         glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer_);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         for (auto& setting : settings_) {
@@ -148,17 +164,18 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
     const auto& desc = desc_;
     const auto fail = [&](const std::string& reason) {
         Logger::Error("OpenGL texture storage failed. texture=" + desc.debugName +
-            ", size=" + std::to_string(desc.width) + "x" + std::to_string(desc.height) + ", reason=" + reason);
+            ", size=" + std::to_string(desc.width) + "x" + std::to_string(desc.height) + "x" + std::to_string(desc.depth) + ", reason=" + reason);
         return false;
     };
 
-    if (!validTextureSamples(desc, upload != nullptr)) return fail("invalid multisample or resolve descriptor");
+    if (!validTextureSamples(desc, upload != nullptr)) return fail("invalid texture usage, upload or sample count");
     GLint maxSize = 0;
     const bool cube = desc.kind == TextureKind::Cube;
+    const bool volume = desc.kind == TextureKind::ThreeD;
+    if (volume && !glTexImage3D) return fail("missing 3D texture allocation entry point");
     glGetIntegerv(desc.samples > 1 ? GL_MAX_RENDERBUFFER_SIZE :
-        (cube ? GL_MAX_CUBE_MAP_TEXTURE_SIZE : GL_MAX_TEXTURE_SIZE), &maxSize);
-    if (!desc.width || !desc.height || maxSize <= 0 ||
-        desc.width > static_cast<std::uint32_t>(maxSize) || desc.height > static_cast<std::uint32_t>(maxSize)) {
+        (cube ? GL_MAX_CUBE_MAP_TEXTURE_SIZE : volume ? GL_MAX_3D_TEXTURE_SIZE : GL_MAX_TEXTURE_SIZE), &maxSize);
+    if (!desc.width || !desc.height || maxSize <= 0 || largestTextureExtent(desc) > static_cast<std::uint32_t>(maxSize)) {
         return fail("invalid dimensions or exceeds the storage limit");
     }
 
@@ -189,8 +206,7 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
             fail("renderbuffer storage did not provide the requested sample count"));
     }
     const auto levelCount = textureMipCount(desc);
-    if (levelCount > 32 ||
-        ((desc.width > desc.height ? desc.width : desc.height) >> (levelCount - 1)) == 0) {
+    if (levelCount > 32 || (largestTextureExtent(desc) >> (levelCount - 1)) == 0) {
         return fail("invalid mip level count");
     }
     if (cube && (desc.width != desc.height || upload)) {
@@ -223,7 +239,7 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
     const auto operation = "texture storage for " + desc.debugName;
     reportPendingOpenGLErrors(operation);
     {
-        const auto target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+        const auto target = textureTarget(desc.kind);
         TextureUploadState savedState(target);
         if (!name_) glGenTextures(1, &name_);
         if (!name_) {
@@ -234,6 +250,11 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
         for (std::uint32_t mip = 0; mip < levelCount; ++mip) {
             const auto width = mipExtent(desc.width, mip);
             const auto height = mipExtent(desc.height, mip);
+            if (volume) {
+                glTexImage3D(target, mip, format.storage, width, height, mipExtent(desc.depth, mip), 0,
+                    format.components, format.type, nullptr);
+                continue;
+            }
             for (std::uint32_t layer = 0; layer < (cube ? 6u : 1u); ++layer) {
                 const auto imageTarget = cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + layer : GL_TEXTURE_2D;
                 glTexImage2D(imageTarget, mip, format.storage, width, height, 0, format.components,
@@ -247,7 +268,7 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
         glTexParameteri(target, GL_TEXTURE_MAG_FILTER, sampler.magFilter == TexelFilter::Linear ? GL_LINEAR : GL_NEAREST);
         glTexParameteri(target, GL_TEXTURE_WRAP_S, addressMode(sampler.addressMode));
         glTexParameteri(target, GL_TEXTURE_WRAP_T, addressMode(sampler.addressMode));
-        if (cube) glTexParameteri(target, GL_TEXTURE_WRAP_R, addressMode(sampler.addressMode));
+        if (cube || volume) glTexParameteri(target, GL_TEXTURE_WRAP_R, addressMode(sampler.addressMode));
         if (sampler.addressMode == SamplerAddressMode::ClampToBorder) {
             glTexParameterfv(target, GL_TEXTURE_BORDER_COLOR, &sampler.borderColor.x);
         }
@@ -257,7 +278,8 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
 }
 
 std::unique_ptr<Texture2D> OpenGLRenderContext::createTexture(const TextureDesc& desc, const TextureUpload2D* initialData) {
-    if (hasUsage(desc.usage, TextureUsage::Storage) && (!validStorageImageDesc(desc) || !supportsStorageImageFormat(desc.format))) return {};
+    if (hasUsage(desc.usage, TextureUsage::Storage) &&
+        (!validStorageImageDesc(desc) || !supportsStorageImageFormat(desc.format, desc.kind))) return {};
     std::unique_ptr<Texture> texture(new Texture(*this, desc));
     if (!texture->initialize(initialData)) return nullptr;
     return texture;
@@ -267,20 +289,29 @@ unsigned int OpenGLRenderContext::imageNativeFormat(TextureFormat format) {
     return storageImageFormat(format) ? static_cast<unsigned int>(formatInfo(format).storage) : 0;
 }
 
-bool OpenGLRenderContext::supportsStorageImageFormat(TextureFormat format) const {
-    const auto native = imageNativeFormat(format);
+static bool supportsStorageImageTarget(GLenum target, GLenum native, const std::optional<ComputeCapabilities>& capabilities) {
     if (!native) return false;
-    const auto capabilities = computeCapabilities();
     if (!capabilities || !capabilities->maxStorageImagesPerStage) return false;
     GLint load = GL_NONE, store = GL_NONE;
-    glGetInternalformativ(GL_TEXTURE_2D, native, GL_SHADER_IMAGE_LOAD, 1, &load);
-    glGetInternalformativ(GL_TEXTURE_2D, native, GL_SHADER_IMAGE_STORE, 1, &store);
+    glGetInternalformativ(target, native, GL_SHADER_IMAGE_LOAD, 1, &load);
+    glGetInternalformativ(target, native, GL_SHADER_IMAGE_STORE, 1, &store);
     const auto supported = [](GLint value) { return value == GL_FULL_SUPPORT || value == GL_CAVEAT_SUPPORT; };
     return supported(load) && supported(store);
 }
 
+bool OpenGLRenderContext::supportsStorageImageFormat(TextureFormat format) const {
+    return supportsStorageImageTarget(GL_TEXTURE_2D, imageNativeFormat(format), computeCapabilities());
+}
+
+bool OpenGLRenderContext::supportsStorageImageFormat(TextureFormat format, TextureKind kind) const {
+    if (kind == TextureKind::TwoD) return supportsStorageImageFormat(format);
+    return kind == TextureKind::ThreeD && glTexImage3D &&
+        supportsStorageImageTarget(GL_TEXTURE_3D, imageNativeFormat(format), computeCapabilities());
+}
+
 bool OpenGLRenderContext::transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange& range) {
-    if (!hasUsage(texture.desc().usage, TextureUsage::Storage)) return !isStorageAccess(access);
+    if (!textureSupportsAccess(texture.desc(), access)) return false;
+    if (!hasUsage(texture.desc().usage, TextureUsage::Storage)) return true;
     const auto mips = textureMipCount(texture.desc());
     if (!passStates_.empty() || !glMemoryBarrier || !textureName(&texture, TextureUsage::Storage) ||
         range.firstMip >= mips || range.mipCount > mips - range.firstMip || range.firstLayer != 0 || range.layerCount > 1) {
@@ -291,10 +322,7 @@ bool OpenGLRenderContext::transitionTexture(const Texture2D& texture, TextureAcc
     if (isStorageAccess(access)) bits = GL_SHADER_IMAGE_ACCESS_BARRIER_BIT;
     else if (access == TextureAccess::ShaderSample) bits = GL_TEXTURE_FETCH_BARRIER_BIT;
     else if (access == TextureAccess::ColorAttachment || access == TextureAccess::ResolveDestination) bits = GL_FRAMEBUFFER_BARRIER_BIT;
-    if (access == TextureAccess::StorageOverwriteWithClear) {
-        if (!hasUsage(texture.desc().usage, TextureUsage::TransferDestination)) return false;
-        bits |= GL_TEXTURE_UPDATE_BARRIER_BIT;
-    }
+    if (access == TextureAccess::StorageOverwriteWithClear) bits |= GL_TEXTURE_UPDATE_BARRIER_BIT;
     if (!bits) return false;
     glMemoryBarrier(bits);
     return checkErrors("OpenGL storage image barrier");
@@ -312,7 +340,7 @@ unsigned int OpenGLRenderContext::textureName(const Texture2D* texture, TextureU
 
 void OpenGLRenderContext::bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) {
     glActiveTexture(GL_TEXTURE0 + slot);
-    const auto target = kind == TextureKind::Cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+    const auto target = textureTarget(kind);
     if (texture && texture->desc().kind != kind) {
         Logger::Error("Texture dimension does not match the shader sampler. texture=" + texture->desc().debugName);
         glBindTexture(target, 0);
@@ -361,7 +389,7 @@ void OpenGLRenderContext::restorePassTexture2D(std::uint32_t slot) noexcept {
 
 bool OpenGLRenderContext::generateMipmaps(const Texture2D& texture) {
     const auto name = textureName(&texture, TextureUsage::Sampled);
-    if (!name || textureMipCount(texture.desc()) <= 1) return false;
+    if (!name || texture.desc().kind == TextureKind::ThreeD || textureMipCount(texture.desc()) <= 1) return false;
     const bool cube = texture.desc().kind == TextureKind::Cube;
     const GLenum target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
     GLint previous = 0;
