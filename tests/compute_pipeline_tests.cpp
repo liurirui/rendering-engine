@@ -6,6 +6,7 @@
 #include "compute_image_fixture.h"
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
+#include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
@@ -303,7 +304,8 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     const bool fixedLights = testMode == "--verify-forward-plus-raster";
-    const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" || fixedLights;
+    const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
+        testMode == "--verify-ibl-cache" || fixedLights;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -333,6 +335,10 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (testMode == "--verify-ibl-cache") {
+            const auto noop = [] {};
+            shader_test::verifyIblCache(context, "OpenGL", noop, noop,
+                [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
         } else if (fixedLights || testMode == "--verify-forward-plus") {
             if (fixedLights || (context.computeCapabilities() && context.maxFragmentStorageBuffers() >= 4)) {
                 ClusterFailureContext clusterContext;

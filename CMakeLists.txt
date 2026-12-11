@@ -46,6 +46,7 @@ endif()
 
 option(BUILD_TESTING "Build and register regression tests" ON)
 if(BUILD_TESTING)
+    target_compile_definitions(stb_image PRIVATE ENGINE_STB_ALLOCATION_TESTING)
     enable_testing()
     add_subdirectory(tests)
 endif()

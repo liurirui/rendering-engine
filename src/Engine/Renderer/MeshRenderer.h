@@ -94,10 +94,8 @@ private:
         RenderTarget& colorTarget, RenderGraphResourceHandle sceneResource, RenderGraphResourceHandle sceneDepth);
 
     void updateEnvironment(const std::string& hdrPath);
-    std::string environmentPath_;
+    std::string lastEnvironmentFailure_;
     std::unique_ptr<IBLSystem> iblSystem_;
-    bool environmentNeedsShaders_ = false;
-    size_t environmentShaderReloads_ = 0;
     RenderStats lastRenderStats_;
     bool hasLoggedRenderStats_ = false;
 

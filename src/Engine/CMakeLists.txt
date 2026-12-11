@@ -60,6 +60,8 @@ set(Assets_SOURCES
     "${CURRENT_DIR}/Assets/AssetManager.cpp"
     "${CURRENT_DIR}/Assets/AssetManager.h"
     "${CURRENT_DIR}/Assets/AssetTypes.h"
+    "${CURRENT_DIR}/Assets/IBLCache.cpp"
+    "${CURRENT_DIR}/Assets/IBLCache.h"
     "${CURRENT_DIR}/Assets/Material.h"
     "${CURRENT_DIR}/Assets/MeshResource.cpp"
     "${CURRENT_DIR}/Assets/MeshResource.h"

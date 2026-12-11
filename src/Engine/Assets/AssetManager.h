@@ -1,7 +1,10 @@
 ﻿#pragma once
 
 #include <Base/Constants.h>
+#include "IBLCache.h"
 #include "ShaderLibrary.h"
+#include <filesystem>
+#include <list>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -34,6 +37,9 @@ public:
 
     std::shared_ptr<Texture2D> loadTexture2D(const std::string& path, bool useSrgb = false);
     std::unique_ptr<Texture2D> loadEnvironmentTexture(const std::string& path);
+    EnvironmentHdrSource readEnvironmentSource(const std::string& path);
+    std::unique_ptr<Texture2D> loadEnvironmentTexture(const EnvironmentHdrSource& source, const SamplerInfo& sampler);
+    IBLCache& iblCache() { return iblCache_; }
     std::shared_ptr<Texture2D> loadEmbeddedTexture2D(const std::string& key, const unsigned char* encodedData, int dataSize, bool useSrgb = false);
     std::shared_ptr<ModelAsset> loadModelAsset(const std::string& path);
     std::shared_ptr<MeshResource> loadMeshResource(const std::string& key, const MeshAsset& meshAsset);
@@ -54,6 +60,13 @@ private:
     RenderContext& renderContext_;
     std::string rootPath_;
     ShaderLibrary shaderLibrary_;
+    struct EnvironmentSourceEntry {
+        EnvironmentHdrSource source;
+        std::filesystem::file_time_type modified;
+        std::uintmax_t byteCount = 0;
+    };
+    std::list<EnvironmentSourceEntry> environmentSources_;
+    IBLCache iblCache_;
     // 缓存键包含按 Windows 路径规则规范化的绝对路径及颜色空间。大小写或符号链接产生的别名仍分别处理。
     TextureCache textureCache_;
     std::unordered_map<std::string, std::shared_ptr<ModelAsset>> modelCache_;

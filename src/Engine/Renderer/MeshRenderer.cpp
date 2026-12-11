@@ -522,29 +522,17 @@ RenderGraphPassResult MeshRenderer::renderShadowAtlas(RenderContext& context, Fr
 }
 
 void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
-    const auto resolvedPath = hdrPath.empty() ? std::string{} : assetManager_.resolvePath(hdrPath);
-    auto& shaders = assetManager_.getShaderLibrary();
-    const auto reloads = shaders.getStats().successfulReloads;
-    if (resolvedPath == environmentPath_ && (!environmentNeedsShaders_ || reloads == environmentShaderReloads_)) {
+    if (hdrPath.empty()) {
+        iblSystem_.reset();
+        lastEnvironmentFailure_.clear();
         return;
     }
-
-    environmentPath_ = resolvedPath;
-    environmentShaderReloads_ = reloads;
-    environmentNeedsShaders_ = false;
-    if (resolvedPath.empty()) {
-        iblSystem_.reset();
-        return;
-    }
-
-    std::unique_ptr<IBLSystem> candidate(new IBLSystem(renderContext_));
-    if (candidate->initialize(resolvedPath, assetManager_)) {
-        iblSystem_ = std::move(candidate);
-    }
-    else {
-        environmentNeedsShaders_ = candidate->needsShaders();
-        iblSystem_.reset();
-        Logger::Warn("Scene environment lighting disabled. hdr=" + resolvedPath);
+    if (!iblSystem_) iblSystem_ = std::make_unique<IBLSystem>(renderContext_);
+    if (iblSystem_->initialize(hdrPath, assetManager_)) {
+        lastEnvironmentFailure_.clear();
+    } else if (lastEnvironmentFailure_ != hdrPath) {
+        lastEnvironmentFailure_ = hdrPath;
+        Logger::Warn("Scene environment lighting disabled. hdr=" + assetManager_.resolvePath(hdrPath));
     }
 }
 

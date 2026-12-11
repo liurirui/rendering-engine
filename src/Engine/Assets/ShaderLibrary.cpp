@@ -151,6 +151,15 @@ void ShaderLibrary::registerBuiltinTechniques() {
         "resources/shaders/light_debug.vert", "resources/shaders/light_debug.frag", "" };
     registerTechnique(lightDebug);
 
+    const auto registerIbl = [&](const char* name, const char* vertex, const char* fragment) {
+        registerPass(std::string(IBLShaderName()) + "/" + name, ShaderPassType::Forward, {vertex, fragment, ""});
+    };
+    constexpr auto cubeVertex = "resources/shaders/ibl_cubemap.vert";
+    registerIbl("equirectangular", cubeVertex, "resources/shaders/ibl_equirectangular.frag");
+    registerIbl("irradiance", cubeVertex, "resources/shaders/ibl_irradiance.frag");
+    registerIbl("prefilter", cubeVertex, "resources/shaders/ibl_prefilter.frag");
+    registerIbl("brdf-lut", "resources/shaders/ibl_brdf.vert", "resources/shaders/ibl_brdf.frag");
+
     registerPass(SceneHistoryShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/scene_history.frag", ""});
     registerPass(HistoryReprojectionShaderName(), ShaderPassType::Forward,

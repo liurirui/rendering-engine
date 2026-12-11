@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <utility>
 #include <cstdlib>
+#include <fstream>
 #include <limits>
+#include <string_view>
+#include <StbImageDecode.h>
 #include <stb_image.h>
 
 NAMESPACE_START
@@ -87,14 +90,64 @@ std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, 
 }
 
 std::unique_ptr<Texture2D> AssetManager::loadEnvironmentTexture(const std::string& path) {
-    const auto source = resolvePath(path);
-    int width = 0, height = 0, channels = 0;
-    std::unique_ptr<float, decltype(&stbi_image_free)> pixels(
-        stbi_loadf(source.c_str(), &width, &height, &channels, STBI_rgb_alpha), stbi_image_free);
+    const auto source = readEnvironmentSource(path);
+    if (!source.bytes) {
+        Logger::Error("HDR texture could not be read. path=" + source.path);
+        return {};
+    }
+    SamplerInfo sampler;
+    sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    return loadEnvironmentTexture(source, sampler);
+}
+
+EnvironmentHdrSource AssetManager::readEnvironmentSource(const std::string& path) {
+    if (path.empty()) return {};
+    const auto resolved = resolvePath(path);
+    const std::filesystem::path file(resolved);
+    std::error_code error;
+    const auto modified = std::filesystem::last_write_time(file, error);
+    if (error) return {resolved, {}};
+    const auto byteCount = std::filesystem::file_size(file, error);
+    if (error || !byteCount || byteCount > static_cast<std::uintmax_t>((std::numeric_limits<int>::max)())) return {resolved, {}};
+    const auto found = std::find_if(environmentSources_.begin(), environmentSources_.end(), [&](const EnvironmentSourceEntry& entry) {
+        return entry.source.path == resolved;
+    });
+    // 路径、修改时间和长度只用于避免逐帧读取文件；烘焙键由实际读取的内容决定。
+    if (found != environmentSources_.end() && found->modified == modified && found->byteCount == byteCount) {
+        environmentSources_.splice(environmentSources_.begin(), environmentSources_, found);
+        return found->source;
+    }
+    if (found != environmentSources_.end()) environmentSources_.erase(found);
+    std::ifstream input(file, std::ios::binary);
+    if (!input) return {resolved, {}};
+    auto bytes = std::make_shared<EnvironmentHdrBytes>(static_cast<std::size_t>(byteCount));
+    if (!input.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(byteCount))) return {resolved, {}};
+    environmentSources_.push_front({{resolved, std::move(bytes)}, modified, byteCount});
+    constexpr std::size_t maxRecentSources = 4;
+    if (environmentSources_.size() > maxRecentSources) environmentSources_.pop_back();
+    return environmentSources_.front().source;
+}
+
+std::unique_ptr<Texture2D> AssetManager::loadEnvironmentTexture(const EnvironmentHdrSource& source, const SamplerInfo& sampler) {
+    if (source.decodeRejected || !source.bytes || source.bytes->empty() ||
+        source.bytes->size() > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return {};
+    const auto snapshot = std::find_if(environmentSources_.begin(), environmentSources_.end(), [&](const EnvironmentSourceEntry& entry) {
+        return entry.source.bytes == source.bytes;
+    });
+    if (snapshot != environmentSources_.end() && snapshot->source.decodeRejected) return {};
+    const auto decoded = decodeStbRgbaFloat(source.bytes->data(), static_cast<int>(source.bytes->size()));
+    const auto width = decoded.width, height = decoded.height;
+    std::unique_ptr<float, decltype(&stbi_image_free)> pixels(decoded.pixels, stbi_image_free);
     constexpr std::size_t pixelBytes = 4 * sizeof(float);
     if (!pixels || width <= 0 || height <= 0 ||
         static_cast<std::size_t>(width) > (std::numeric_limits<std::size_t>::max)() / pixelBytes / height) {
-        Logger::Error("HDR texture could not be decoded. path=" + source);
+        const char* message = pixels ? "invalid decoded dimensions" : stbi_failure_reason();
+        const std::string_view reason(message ? message : "");
+        // 兼容路径可能覆盖分配错误文本。只对已明确诊断且没有分配失败的快照保留失败状态。
+        const bool rejectedContent = !decoded.allocationFailed && !reason.empty() && reason != "outofmem" && reason != "Out of memory";
+        if (rejectedContent && snapshot != environmentSources_.end()) snapshot->source.decodeRejected = true;
+        Logger::Error("HDR texture could not be decoded. path=" + source.path + ", reason=" +
+            (reason.empty() ? "unknown" : std::string(reason)) + (decoded.allocationFailed ? ", allocation failed" : ""));
         return nullptr;
     }
 
@@ -107,11 +160,11 @@ std::unique_ptr<Texture2D> AssetManager::loadEnvironmentTexture(const std::strin
     }
 
     TextureDesc desc;
-    desc.debugName = source;
+    desc.debugName = source.path;
     desc.width = static_cast<std::uint32_t>(width);
     desc.height = static_cast<std::uint32_t>(height);
     desc.format = TextureFormat::RGBA32_Float;
-    desc.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    desc.sampler = sampler;
     TextureUpload2D upload;
     upload.pixels = pixels.get();
     upload.rowPitchBytes = static_cast<std::size_t>(width) * pixelBytes;

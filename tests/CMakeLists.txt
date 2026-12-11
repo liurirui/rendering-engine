@@ -40,6 +40,8 @@ set_tests_properties(cluster_light_list_gl PROPERTIES WORKING_DIRECTORY "${CMAKE
 add_test(NAME forward_plus_gl COMMAND compute_pipeline_tests --verify-forward-plus)
 add_test(NAME forward_plus_gl42 COMMAND compute_pipeline_tests --verify-forward-plus-raster)
 set_tests_properties(forward_plus_gl forward_plus_gl42 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
+add_test(NAME ibl_cache_gl COMMAND compute_pipeline_tests --verify-ibl-cache)
+set_tests_properties(ibl_cache_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME compute_storage_image_gl COMMAND compute_pipeline_tests --verify-storage-image)
 set_tests_properties(compute_storage_image_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" SKIP_RETURN_CODE 77)
 add_test(NAME shader_includes_gl COMMAND compute_pipeline_tests --verify-shader-includes)
@@ -99,6 +101,9 @@ if(BUILD_VULKAN)
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)
     add_test(NAME forward_plus_vulkan COMMAND backend_render_parity --verify-forward-plus)
     set_tests_properties(forward_plus_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)
+    add_test(NAME ibl_cache_vulkan COMMAND backend_render_parity --verify-ibl-cache)
+    set_tests_properties(ibl_cache_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)
     add_test(NAME compute_storage_image_vulkan COMMAND backend_render_parity --verify-storage-image)
     set_tests_properties(compute_storage_image_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

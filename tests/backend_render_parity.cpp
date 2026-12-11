@@ -19,6 +19,7 @@
 #include "compute_image_fixture.h"
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
+#include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
@@ -5313,6 +5314,12 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-ibl-cache") {
+            shader_test::verifyIblCache(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "IBL cache reported Vulkan validation errors");
+            return;
+        }
         if (testMode == "--verify-directional-shadow") {
             const auto glShadow = verifyDirectionalShadows(gl, noop, noop, readGL, "OpenGL");
             const auto vkShadow = verifyDirectionalShadows(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
