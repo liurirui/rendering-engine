@@ -160,7 +160,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         if (argument.compare(0, 10, "--backend=") == 0) backend = argument.substr(10);
         else if (argument == "--vk-validation") validation = true;
         else if (argument == "--vulkan-smoke") smoke = true;
-        else if (argument == "--fxaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::FXAA;
+        else if (argument == "--fxaa" || argument == "--fxaa-low") {
+            frameOptions.display.antiAliasing = DisplayAntiAliasing::FXAA;
+            frameOptions.display.fxaaQuality = argument == "--fxaa-low" ? FxaaQuality::Low : FxaaQuality::High;
+        }
         else if (argument == "--jitter-sequence") frameOptions.useHaltonJitter = true;
         else if (argument == "--taa") frameOptions.nativeTaa = true;
         else if (argument == "--taa-demo") {

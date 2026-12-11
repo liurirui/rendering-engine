@@ -39,7 +39,7 @@ cmake --build build/vulkan --config Release
 
 每次启动固定选择一个后端。默认是 OpenGL，使用 `--vk-validation` 可开启 Vulkan 验证层。Vulkan Viewer 呈现共享渲染流程的输出，ImGui 编辑面板由 OpenGL Viewer 提供。
 
-两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 独立开启显示阶段抗锯齿，用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
+两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
 
 两端 Viewer 均可加 `--jitter-sequence` 观察投影抖动。固定镜头、保持默认 1×，在高对比轮廓上观察八帧重复的覆盖变化。各位置相对稳定网格的水平和垂直位移绝对值均小于半个渲染像素，此开关单独展示当前采样，尚无时域混合。
 

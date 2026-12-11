@@ -448,9 +448,12 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::Checkbox("Light Markers", &frameOptions.debugLightMarkers);
         ImGui::ColorEdit3("Scene Clear Color", &frameOptions.clearColor.x);
         ImGui::SliderFloat("Exposure", &frameOptions.display.exposure, 0.1f, 5.0f, "%.2f");
-        int antiAliasing = frameOptions.display.antiAliasing == DisplayAntiAliasing::FXAA ? 1 : 0;
-        if (ImGui::Combo("Display anti-aliasing", &antiAliasing, "None\0FXAA\0")) {
-            frameOptions.display.antiAliasing = antiAliasing == 1 ? DisplayAntiAliasing::FXAA : DisplayAntiAliasing::None;
+        int antiAliasing = 0;
+        if (frameOptions.display.antiAliasing == DisplayAntiAliasing::FXAA)
+            antiAliasing = frameOptions.display.fxaaQuality == FxaaQuality::Low ? 1 : 2;
+        if (ImGui::Combo("Display anti-aliasing", &antiAliasing, "None\0FXAA Low\0FXAA High\0")) {
+            frameOptions.display.antiAliasing = antiAliasing == 0 ? DisplayAntiAliasing::None : DisplayAntiAliasing::FXAA;
+            frameOptions.display.fxaaQuality = antiAliasing == 1 ? FxaaQuality::Low : FxaaQuality::High;
         }
         // 下拉框修改下一帧的请求，本帧仍显示与本帧请求对应的结果。
         ImGui::Checkbox("Native TAA (1x scene)", &frameOptions.nativeTaa);

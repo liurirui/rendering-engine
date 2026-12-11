@@ -22,6 +22,7 @@ enum class PostProcessEffect {
 };
 
 enum class DisplayAntiAliasing { None, FXAA };
+enum class FxaaQuality { High, Low };
 enum class TemporalDebugView { Off, Jitter, Velocity, Reprojection, Rejection, ClipDifference, Weight };
 
 enum class SceneSampleFallback { None, InvalidRequest, UnsupportedAttachments, TargetCreationFailed, PreviousResolveFailed, NativeTaa };
@@ -42,6 +43,7 @@ struct DisplayOptions {
     bool enabled = false;
     float exposure = 1.35f;
     DisplayAntiAliasing antiAliasing = DisplayAntiAliasing::None;
+    FxaaQuality fxaaQuality = FxaaQuality::High; // 默认沿用原有八步搜索和混合强度。
     float effectiveExposure() const { return std::isfinite(exposure) ? (std::max)(.001f, exposure) : DisplayOptions{}.exposure; }
 };
 

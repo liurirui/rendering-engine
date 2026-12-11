@@ -29,6 +29,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -170,10 +171,10 @@ std::array<glm::vec4, 3> captureDirect(RenderContext& context, const FrameCallba
     return pixels;
 }
 
-using FxaaSamples = std::array<std::array<glm::vec4, 6>, 2>;
+using FxaaSamples = std::vector<std::array<glm::vec4, 6>>;
 
 FxaaSamples captureFxaa(RenderContext& context, const FrameCallback& beginFrame,
-    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    const FrameCallback& endFrame, const ReadPixel& readPixel, bool includeLowQuality = false) {
     context.windowsWidth = context.windowsHeight = extent;
     AssetManager assets(context, ".");
     const auto input = display_tests::createEdgeScene(assets);
@@ -184,9 +185,10 @@ FxaaSamples captureFxaa(RenderContext& context, const FrameCallback& beginFrame,
     options.display.enabled = true;
     options.clearColor = glm::vec4(.025f, .025f, .025f, 1.0f);
     const glm::ivec2 coordinates[] = {{2, 2}, {14, 24}, {22, 32}, {23, 32}, {46, 32}, {47, 32}};
-    FxaaSamples samples;
+    FxaaSamples samples(includeLowQuality ? 3u : 2u);
     for (std::size_t mode = 0; mode < samples.size(); ++mode) {
         options.display.antiAliasing = mode == 0 ? DisplayAntiAliasing::None : DisplayAntiAliasing::FXAA;
+        if (mode == 2) options.display.fxaaQuality = FxaaQuality::Low;
         beginFrame();
         const auto frame = renderer.renderFrame(input, camera, options);
         require(frame.displayColor != nullptr, "backend did not produce a display frame");
@@ -199,7 +201,29 @@ FxaaSamples captureFxaa(RenderContext& context, const FrameCallback& beginFrame,
         "FXAA changed the sampled flat colors");
     require(glm::length(samples[0][2] - samples[1][2]) > .02f ||
         glm::length(samples[0][3] - samples[1][3]) > .02f, "FXAA did not smooth the sampled diagonal edge");
+    if (includeLowQuality) {
+        require(samples[0][0] == samples[2][0] && samples[0][1] == samples[2][1],
+            "FXAA Low changed the sampled flat colors");
+        float edgeChange = 0.f;
+        float qualityDifference = 0.f;
+        // 最后四个探针分别位于三角形斜边和细杆边缘。
+        for (std::size_t i = 2; i < samples[0].size(); ++i) {
+            edgeChange = (std::max)(edgeChange, glm::length(glm::vec3(samples[0][i] - samples[2][i])));
+            qualityDifference = (std::max)(qualityDifference, glm::length(glm::vec3(samples[1][i] - samples[2][i])));
+        }
+        std::cout << "FXAA Low maximum edge change=" << edgeChange << ", difference to High=" << qualityDifference << '\n';
+        require(edgeChange > .02f && qualityDifference > .02f, "FXAA quality did not change the sampled edge response");
+    }
     return samples;
+}
+
+void requireFxaaParity(const FxaaSamples& gl, const FxaaSamples& vulkan) {
+    require(gl.size() == vulkan.size(), "FXAA fixtures used different modes");
+    for (std::size_t mode = 0; mode < gl.size(); ++mode) {
+        for (std::size_t i = 0; i < gl[mode].size(); ++i) {
+            require(glm::length(gl[mode][i] - vulkan[mode][i]) < .025f, "FXAA fixture differed between OpenGL and Vulkan");
+        }
+    }
 }
 
 struct SceneAttachmentSupport {
@@ -3004,7 +3028,16 @@ int main(int argc, char** argv) {
             return vulkan.readColorPixel(texture, x, y);
         };
         const auto noop = [] {};
-        if (argc == 2 && std::string_view(argv[1]) == "--verify-shutter") {
+        const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-fxaa") {
+            const auto glSamples = captureFxaa(gl, noop, noop, readGL, true);
+            const auto vkSamples = captureFxaa(vulkan, beginVulkan, endVulkan, readVulkan, true);
+            requireFxaaParity(glSamples, vkSamples);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan FXAA validation reported errors");
+            return;
+        }
+        if (testMode == "--verify-shutter") {
             verifyShutterBlur(gl, noop, noop, readGL);
             verifyShutterBlur(vulkan, beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
@@ -3041,12 +3074,7 @@ int main(int argc, char** argv) {
         }
         const auto openGLFxaa = captureFxaa(gl, noop, noop, readGL);
         const auto vulkanFxaa = captureFxaa(vulkan, beginVulkan, endVulkan, readVulkan);
-        for (std::size_t mode = 0; mode < openGLFxaa.size(); ++mode) {
-            for (std::size_t i = 0; i < openGLFxaa[mode].size(); ++i) {
-                require(glm::length(openGLFxaa[mode][i] - vulkanFxaa[mode][i]) < .025f,
-                    "FXAA fixture differed between OpenGL and Vulkan");
-            }
-        }
+        requireFxaaParity(openGLFxaa, vulkanFxaa);
         verifyCameraHistory(gl, noop, noop, readGL);
         verifyCameraHistory(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyTransientAttachments(gl, noop, noop, readGL);

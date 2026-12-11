@@ -27,8 +27,9 @@ FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColo
     FrameColorCandidates outputs{toneMap};
     if (options.antiAliasing == DisplayAntiAliasing::FXAA) {
         const auto fxaa = addPass(graph, {toneMap}, width, height, "display/fxaa", ShaderLibrary::FxaaShaderName(),
-            [](Shader& shader, const Texture2D& input, const RenderGraphPassInputs&) {
+            [quality = options.fxaaQuality](Shader& shader, const Texture2D& input, const RenderGraphPassInputs&) {
                 shader.setVec2("pixelSize", 1.0f / input.width(), 1.0f / input.height());
+                shader.setInt("fxaaLowQuality", quality == FxaaQuality::Low ? 1 : 0);
             });
         if (fxaa.isValid()) outputs.push_back(fxaa);
     }
