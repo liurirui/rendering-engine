@@ -14,6 +14,87 @@
 NAMESPACE_START
 
 namespace {
+class ScopedQueryBufferUnbinding {
+public:
+    explicit ScopedQueryBufferUnbinding(bool supported) {
+        // 查询输出写入 CPU 内存。绑定缓冲区时，OpenGL 会把结果指针解释为偏移。
+        if (supported) glGetIntegerv(GL_QUERY_BUFFER_BINDING, &previous_);
+        if (previous_) glBindBuffer(GL_QUERY_BUFFER, 0);
+    }
+    ~ScopedQueryBufferUnbinding() {
+        if (previous_) glBindBuffer(GL_QUERY_BUFFER, static_cast<GLuint>(previous_));
+    }
+private:
+    GLint previous_ = 0;
+};
+
+class OpenGLFrameGpuTimer final : public FrameGpuTimer {
+public:
+    OpenGLFrameGpuTimer(GLint counterBits, bool queryBuffers) : counterBits_(counterBits), queryBuffers_(queryBuffers) {
+        glGenQueries(static_cast<GLsizei>(queries_.size()), queries_.data());
+    }
+    ~OpenGLFrameGpuTimer() override { glDeleteQueries(static_cast<GLsizei>(queries_.size()), queries_.data()); }
+    bool isValid() const { return std::find(queries_.begin(), queries_.end(), 0) == queries_.end(); }
+
+    bool begin(std::uint64_t tag) override {
+        if (active_ || pendingCount_ == pending_.size()) return false;
+        const auto slot = writeSlot();
+        pending_[slot].tag = tag;
+        glQueryCounter(queries_[2 * slot], GL_TIMESTAMP);
+        active_ = true;
+        return true;
+    }
+
+    void end(bool keepSample) override {
+        if (!active_) return;
+        const auto slot = writeSlot();
+        glQueryCounter(queries_[2 * slot + 1], GL_TIMESTAMP);
+        pending_[slot].keep = keepSample;
+        ++pendingCount_;
+        active_ = false;
+    }
+
+    std::optional<FrameGpuTime> poll() override {
+        if (pendingCount_ == 0) return std::nullopt;
+        const ScopedQueryBufferUnbinding clientMemory(queryBuffers_);
+        while (pendingCount_) {
+            const auto endQuery = queries_[2 * readSlot_ + 1];
+            GLint available = GL_FALSE;
+            glGetQueryObjectiv(endQuery, GL_QUERY_RESULT_AVAILABLE, &available);
+            if (!available) return std::nullopt;
+            const auto entry = pending_[readSlot_];
+            const auto startQuery = queries_[2 * readSlot_];
+            readSlot_ = (readSlot_ + 1) % pending_.size();
+            --pendingCount_;
+            if (!entry.keep) continue;
+
+            // 同类查询按提交顺序完成，结束时间戳就绪时开始时间戳也已就绪。
+            GLuint64 start = 0, end = 0;
+            glGetQueryObjectui64v(startQuery, GL_QUERY_RESULT, &start);
+            glGetQueryObjectui64v(endQuery, GL_QUERY_RESULT, &end);
+            auto ticks = end - start;
+            if (counterBits_ < 64) ticks &= (GLuint64{1} << counterBits_) - 1;
+            return FrameGpuTime{entry.tag, ticks / 1.0e6};
+        }
+        return std::nullopt;
+    }
+
+private:
+    struct PendingMeasurement {
+        std::uint64_t tag;
+        bool keep;
+    };
+    std::size_t writeSlot() const { return (readSlot_ + pendingCount_) % pending_.size(); }
+    static constexpr std::size_t capacity = 4;
+    GLint counterBits_;
+    bool queryBuffers_;
+    std::array<GLuint, capacity * 2> queries_{};
+    std::array<PendingMeasurement, capacity> pending_{};
+    std::size_t readSlot_ = 0;
+    std::size_t pendingCount_ = 0;
+    bool active_ = false;
+};
+
 class OpenGLFramebuffer final : public FramebufferResource {
 public:
     explicit OpenGLFramebuffer(const OpenGLRenderContext& owner) : context(owner) {}
@@ -56,19 +137,19 @@ void setEnabled(GLenum capability, bool enabled) {
     else glDisable(capability);
 }
 
-bool hasComputeShaderExtension() {
+bool hasOpenGLExtension(const char* name) {
     GLint count = 0;
     glGetIntegerv(GL_NUM_EXTENSIONS, &count);
     for (GLint i = 0; i < count; ++i) {
         const auto* extension = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, i));
-        if (extension && std::strcmp(extension, "GL_ARB_compute_shader") == 0) return true;
+        if (extension && std::strcmp(extension, name) == 0) return true;
     }
     return false;
 }
 
 std::optional<ComputeWorkGroupLimits> queryComputeWorkGroupLimits(GLint major, GLint minor) {
     const bool coreCompute = major > 4 || (major == 4 && minor >= 3);
-    if (!coreCompute && !hasComputeShaderExtension()) return std::nullopt;
+    if (!coreCompute && !hasOpenGLExtension("GL_ARB_compute_shader")) return std::nullopt;
 
     ComputeWorkGroupLimits limits;
     for (GLuint axis = 0; axis < limits.maxGroupCount.size(); ++axis) {
@@ -84,6 +165,21 @@ std::optional<ComputeWorkGroupLimits> queryComputeWorkGroupLimits(GLint major, G
     return limits;
 }
 } // 匿名命名空间结束
+
+std::unique_ptr<FrameGpuTimer> OpenGLRenderContext::createFrameGpuTimer() {
+    if (!glQueryCounter || !glGetQueryObjectui64v) return {};
+    GLint bits = 0;
+    glGetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &bits);
+    if (bits <= 0) return {};
+    GLint major = 0, minor = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &major);
+    glGetIntegerv(GL_MINOR_VERSION, &minor);
+    const bool queryBuffers = major > 4 || (major == 4 && minor >= 4) ||
+        hasOpenGLExtension("GL_ARB_query_buffer_object") || hasOpenGLExtension("GL_AMD_query_buffer_object");
+    auto timer = std::make_unique<OpenGLFrameGpuTimer>(bits, queryBuffers);
+    if (!timer->isValid()) return {};
+    return timer;
+}
 
 std::optional<RenderDeviceInfo> OpenGLRenderContext::deviceInfo() const {
     if (!GLAD_GL_VERSION_3_0) return std::nullopt;

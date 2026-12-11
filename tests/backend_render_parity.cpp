@@ -2571,6 +2571,80 @@ void verifyExternalUpscalerFallback(RenderContext& context, UpscalerAvailability
     }
 }
 
+void verifyFrameGpuTiming(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const FrameCallback& finishImmediateCommands) {
+    auto timer = context.createFrameGpuTimer();
+    require(timer != nullptr && !timer->poll(), "GPU timer unavailable or returned an unwritten query");
+    RenderTargetDesc desc;
+    desc.debugName = "GPU timer fixture";
+    desc.width = 128;
+    desc.height = 64;
+    desc.colors.emplace_back();
+    RenderTarget target(context, desc);
+    require(target.isValid(), "GPU timing fixture could not create its target");
+
+    const auto record = [&](std::uint64_t tag, bool keep) {
+        require(timer->begin(tag), "GPU timer did not acquire a free slot");
+        require(!timer->begin(tag + 100), "GPU timer overwrote an active interval");
+        require(context.beginRendering(target.framebuffer()), "GPU timing fixture could not begin rendering");
+        context.endRendering();
+        timer->end(keep);
+    };
+    const bool deferred = context.backend() == RenderBackend::Vulkan;
+    const auto verify = [&](std::uint64_t tag) {
+        const auto sample = timer->poll();
+        require(sample && sample->tag == tag && std::isfinite(sample->milliseconds) && sample->milliseconds >= 0.0,
+            "missing, reordered or invalid GPU timestamp result");
+        std::cout << (deferred ? "Vulkan" : "OpenGL") << " GPU timing tag=" << tag << " ms=" << sample->milliseconds << '\n';
+        return sample->milliseconds;
+    };
+
+    beginFrame();
+    for (std::uint64_t tag : {41, 42, 43, 44}) record(tag, tag != 42);
+    require(!timer->begin(45), "GPU timer did not skip while every slot was pending");
+    if (deferred) require(!timer->poll(), "GPU timer read an unsubmitted Vulkan sample");
+    endFrame();
+    finishImmediateCommands();
+
+    beginFrame();
+    double totalMilliseconds = 0.0;
+    for (std::uint64_t tag : {41, 43, 44}) totalMilliseconds += verify(tag);
+    require(totalMilliseconds > 0.0 && !timer->poll(), "GPU timer repeated a sample or returned an empty interval sequence");
+    record(51, true);
+    if (deferred) require(!timer->poll(), "reused Vulkan query returned stale timestamps before submission");
+    endFrame();
+    finishImmediateCommands();
+
+    beginFrame();
+    verify(51);
+    require(!timer->poll(), "reused timestamp slot returned a duplicate result");
+    endFrame();
+}
+
+void verifyOpenGLFrameGpuTiming(OpenGLRenderContext& context, const FrameCallback& noop) {
+    const bool hasQueryBuffer = GLAD_GL_VERSION_4_4 || glfwExtensionSupported("GL_ARB_query_buffer_object") ||
+        glfwExtensionSupported("GL_AMD_query_buffer_object");
+    GLuint hostBuffer = 0;
+    GLint previousBuffer = 0;
+    if (hasQueryBuffer) {
+        glGetIntegerv(GL_QUERY_BUFFER_BINDING, &previousBuffer);
+        glGenBuffers(1, &hostBuffer);
+        glBindBuffer(GL_QUERY_BUFFER, hostBuffer);
+        glBufferData(GL_QUERY_BUFFER, 64, nullptr, GL_STREAM_READ);
+        require(hostBuffer != 0 && glGetError() == GL_NO_ERROR, "could not prepare host query buffer");
+    }
+    verifyFrameGpuTiming(context, noop, noop, [] { glFinish(); });
+    if (hasQueryBuffer) {
+        GLint preserved = 0;
+        glGetIntegerv(GL_QUERY_BUFFER_BINDING, &preserved);
+        glBindBuffer(GL_QUERY_BUFFER, static_cast<GLuint>(previousBuffer));
+        glDeleteBuffers(1, &hostBuffer);
+        require(static_cast<GLuint>(preserved) == hostBuffer && glGetError() == GL_NO_ERROR,
+            "GPU timing changed the host query buffer or generated a GL error");
+        std::cout << "OpenGL GPU timing preserved the host query buffer\n";
+    }
+}
+
 void verifyAaCombinations(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     AssetManager assets(context, ".");
@@ -4018,6 +4092,14 @@ int main(int argc, char** argv) {
             verifyExternalUpscalerFallback(vulkan, UpscalerAvailability::SdkUnavailable, beginVulkan, endVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan upscaler fallback reported errors");
+            return;
+        }
+        if (testMode == "--verify-gpu-timing") {
+            // 测试用 glFinish 收齐读回证据；引擎计时器的 poll 不使用同步等待。
+            verifyOpenGLFrameGpuTiming(gl, noop);
+            verifyFrameGpuTiming(vulkan, beginVulkan, endVulkan, noop);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan asynchronous GPU timing reported errors");
             return;
         }
         if (testMode == "--verify-aa-combinations") {

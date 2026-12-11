@@ -10,6 +10,27 @@
 NAMESPACE_START
 
 namespace {
+struct TimestampProperties {
+    std::uint32_t bits = 0;
+    double nanoseconds = 0.0;
+};
+
+TimestampProperties queryTimestampProperties(VkPhysicalDevice physical, std::uint32_t queueFamily) {
+    std::uint32_t count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(count);
+    vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(physical, &properties);
+    return {families[queueFamily].timestampValidBits, properties.limits.timestampPeriod};
+}
+
+double elapsedMilliseconds(std::uint64_t start, std::uint64_t end, TimestampProperties clock) {
+    auto ticks = end - start;
+    if (clock.bits < 64) ticks &= (std::uint64_t{1} << clock.bits) - 1;
+    return ticks * clock.nanoseconds / 1.0e6;
+}
+
 std::uint32_t layers(const TextureDesc& desc) { return desc.kind == TextureKind::Cube ? 6u : 1u; }
 
 std::size_t texelBytes(TextureFormat format) {
@@ -390,19 +411,110 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
     }
 }
 
+class VulkanRenderContext::TimestampTimer final : public FrameGpuTimer {
+public:
+    TimestampTimer(State& owner, TimestampProperties properties) : owner_(owner), properties_(properties) {
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = static_cast<std::uint32_t>(2 * pending_.size());
+        if (vkCreateQueryPool(owner_.device, &info, nullptr, &queries_) != VK_SUCCESS) queries_ = VK_NULL_HANDLE;
+    }
+    ~TimestampTimer() override {
+        if (queries_) owner_.defer([device = owner_.device, queries = queries_] {
+            vkDestroyQueryPool(device, queries, nullptr);
+        });
+    }
+    bool isValid() const { return queries_ != VK_NULL_HANDLE; }
+
+    bool begin(std::uint64_t tag) override {
+        if (!owner_.recording || owner_.rendering || pendingCount_ == pending_.size()) return false;
+        const auto slot = writeSlot();
+        if (active_ && pending_[slot].submission == owner_.frameSubmission) return false;
+        pending_[slot] = {tag, false, owner_.frameSubmission};
+        const auto query = static_cast<std::uint32_t>(2 * slot);
+        vkCmdResetQueryPool(owner_.frame, queries_, query, 2);
+        vkCmdWriteTimestamp2(owner_.frame, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, queries_, query);
+        active_ = true;
+        return true;
+    }
+
+    void end(bool keepSample) override {
+        if (!active_ || !owner_.recording || owner_.rendering) return;
+        const auto slot = writeSlot();
+        if (pending_[slot].submission != owner_.frameSubmission) return;
+        const auto query = static_cast<std::uint32_t>(2 * slot + 1);
+        vkCmdWriteTimestamp2(owner_.frame, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, queries_, query);
+        pending_[slot].keep = keepSample;
+        ++pendingCount_;
+        active_ = false;
+    }
+
+    std::optional<FrameGpuTime> poll() override {
+        while (pendingCount_) {
+            const auto& entry = pending_[readSlot_];
+            const bool currentBatch = entry.submission == owner_.frameSubmission;
+            if (!entry.submission->submitted) {
+                if (currentBatch) return std::nullopt;
+                pop();
+                continue;
+            }
+            // 同一查询槽可能仍显示上次结果。确认本次提交已越过重置和写入后才查询。
+            // 新批次开始时已等待旧批次，此处只对最近一批查询 fence 状态。
+            if (currentBatch && vkGetFenceStatus(owner_.device, owner_.fence) != VK_SUCCESS) return std::nullopt;
+            if (!entry.keep) {
+                pop();
+                continue;
+            }
+            std::uint64_t ticks[2]{};
+            const auto result = vkGetQueryPoolResults(owner_.device, queries_, static_cast<std::uint32_t>(2 * readSlot_),
+                2, sizeof(ticks), ticks, sizeof(ticks[0]), VK_QUERY_RESULT_64_BIT);
+            if (result == VK_NOT_READY) return std::nullopt;
+            const auto tag = entry.tag;
+            pop();
+            if (result == VK_SUCCESS) return FrameGpuTime{tag, elapsedMilliseconds(ticks[0], ticks[1], properties_)};
+        }
+        return std::nullopt;
+    }
+
+private:
+    struct PendingMeasurement {
+        std::uint64_t tag;
+        bool keep;
+        std::shared_ptr<const FrameSubmission> submission;
+    };
+    std::size_t writeSlot() const { return (readSlot_ + pendingCount_) % pending_.size(); }
+    void pop() {
+        pending_[readSlot_] = {};
+        readSlot_ = (readSlot_ + 1) % pending_.size();
+        --pendingCount_;
+    }
+    State& owner_;
+    TimestampProperties properties_;
+    VkQueryPool queries_ = VK_NULL_HANDLE;
+    std::array<PendingMeasurement, 4> pending_{};
+    std::size_t readSlot_ = 0;
+    std::size_t pendingCount_ = 0;
+    bool active_ = false;
+};
+
+std::unique_ptr<FrameGpuTimer> VulkanRenderContext::createFrameGpuTimer() {
+    auto& s = *state_;
+    if (!s.device) return {};
+    const auto properties = queryTimestampProperties(s.physical, s.queueFamily);
+    if (!properties.bits) return {};
+    auto timer = std::make_unique<TimestampTimer>(s, properties);
+    if (!timer->isValid()) return {};
+    return timer;
+}
+
 bool VulkanRenderContext::beginGpuTiming() {
     auto& s = *state_;
     if (!s.recording || s.rendering || s.timingActive || s.timingFinished) return false;
     if (!s.timingQueries) {
-        std::uint32_t count = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(s.physical, &count, nullptr);
-        std::vector<VkQueueFamilyProperties> families(count);
-        vkGetPhysicalDeviceQueueFamilyProperties(s.physical, &count, families.data());
-        s.timestampBits = families[s.queueFamily].timestampValidBits;
+        const auto properties = queryTimestampProperties(s.physical, s.queueFamily);
+        s.timestampBits = properties.bits;
         if (!s.timestampBits) return false;
-        VkPhysicalDeviceProperties properties{};
-        vkGetPhysicalDeviceProperties(s.physical, &properties);
-        s.timestampNanoseconds = properties.limits.timestampPeriod;
+        s.timestampNanoseconds = properties.nanoseconds;
         VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         info.queryType = VK_QUERY_TYPE_TIMESTAMP;
         info.queryCount = 2;
@@ -428,9 +540,7 @@ bool VulkanRenderContext::readGpuMilliseconds(double& milliseconds) const {
     std::uint64_t ticks[2]{};
     requireVulkan(vkGetQueryPoolResults(s.device, s.timingQueries, 0, 2, sizeof(ticks), ticks, sizeof(ticks[0]),
         VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "Read Vulkan timestamp queries");
-    auto elapsed = ticks[1] - ticks[0];
-    if (s.timestampBits < 64) elapsed &= (std::uint64_t{1} << s.timestampBits) - 1;
-    milliseconds = elapsed * s.timestampNanoseconds / 1.0e6;
+    milliseconds = elapsedMilliseconds(ticks[0], ticks[1], {s.timestampBits, s.timestampNanoseconds});
     return true;
 }
 

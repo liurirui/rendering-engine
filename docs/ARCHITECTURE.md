@@ -51,6 +51,11 @@ RHI
 - 当前 `RenderContext::deviceInfo()` 返回设备诊断信息的值拷贝。OpenGL 调用方应先在当前线程激活目标上下文并加载 GL 入口，查询从该上下文读取设备名、API 主次版本和实现版本字符串。Vulkan 从已选物理设备读取设备名、设备支持的 API 主次版本与驱动描述，实例请求的版本由初始化流程决定。未实现查询的后端以及尚未创建逻辑设备的 Vulkan 上下文返回空值。
 - 同一快照的 `maxTexture2DDimension` 表示二维纹理最大边长（纹素），`maxSimultaneousColorOutputs` 取颜色附件数上限与可同时写入的片元颜色输出数上限的较小值，字段为零表示该后端未报告。这两个设备上限用于诊断。创建具体资源时仍需满足格式、用途、样本数及后端实现约束。
 - 快照的可选字段 `computeWorkGroups` 报告单次 dispatch 每轴的组数上限、每组每轴的局部尺寸上限，以及每组调用总数上限。OpenGL 4.3 起从核心能力查询，较低版本在当前上下文公布 `GL_ARB_compute_shader` 时查询，否则保留空值。Vulkan 报告已选物理设备的属性；这些属性独立于已选图形队列的能力。RHI 计算管线和 dispatch 接口仍属规划。
+
+`RenderContext::createFrameGpuTimer()` 在时间戳可用时返回渲染线程持有的可选计时器。每个计时器最多保留四个待取的区间，调用方在渲染阶段外标记起止，可丢弃某次区间。`poll()` 按提交顺序取出已完成的毫秒时长和调用方标签。槽位用尽时跳过一次计时，GPU 尚未完成时留待稍后取样。
+
+- OpenGL 在结束时间戳可用时读取这对结果。起始查询与结束查询同类型且先提交，此时已完成。支持查询缓冲区的上下文暂时解除宿主绑定，使结果写入 CPU 内存，在取样后恢复绑定。 [OpenGL 核心规范](https://registry.khronos.org/OpenGL/specs/gl/glspec46.core.pdf#page=71)
+- Vulkan 根据提交凭据、现有帧 fence 和非阻塞查询读取已完成的区间。复用查询槽时先确认该批次完成，以免读到重置命令前的旧值。池按现有 fence 退休流程回收。 [Vulkan 查询结果规范](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueryPoolResults.html)
 - `Camera` 提供姿态、投影和拾取视图。`CameraView::cameraId` 标识产生该视图的相机，在进程内有效。构造（包括复制和移动构造）生成新身份，赋值保留目标相机身份。Renderer 用它判定运动模糊历史是否属于当前相机，同一地址上重建相机会从当前帧重新累积。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。Viewer 按右键按下时的 ImGui 状态决定本次手势是否交给相机。切换到 GLFW 捕获模式后立即读取虚拟游标位置作为基准，随后每帧在事件轮询结束后更新。右键释放回调在恢复普通游标前结算末段位移，窗口失焦时取消捕获。
 - 方向光在 Scene 内保存方向与阴影配置。Renderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。相机和灯光由 pass 直接使用 CPU 数据。
 

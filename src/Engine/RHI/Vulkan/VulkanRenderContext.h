@@ -9,6 +9,7 @@ NAMESPACE_START
 class VulkanRenderContext final : public RenderContext {
 public:
     RenderBackend backend() const override { return RenderBackend::Vulkan; }
+    std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override;
     VulkanRenderContext();
     ~VulkanRenderContext() override;
     std::optional<RenderDeviceInfo> deviceInfo() const override;
@@ -55,6 +56,7 @@ public:
 
 private:
     struct State;
+    class TimestampTimer;
     std::unique_ptr<State> state_;
     void submitDraw(const Geometry& geometry, std::uint32_t first, std::uint32_t count,
         PrimitiveTopology topology, bool indexed);

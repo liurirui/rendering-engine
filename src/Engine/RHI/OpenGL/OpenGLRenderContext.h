@@ -8,6 +8,7 @@ class OpenGLRenderContext : public RenderContext
 {
 public:
     RenderBackend backend() const override { return RenderBackend::OpenGL; }
+    std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override;
     std::optional<RenderDeviceInfo> deviceInfo() const override;
 
     std::unique_ptr<Shader> createShader(const std::string& debugName) override;

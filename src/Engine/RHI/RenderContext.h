@@ -213,11 +213,28 @@ struct FrameSubmission {
 
 enum class RenderBackend { Unknown, OpenGL, Vulkan };
 
+struct FrameGpuTime {
+    std::uint64_t tag = 0;
+    double milliseconds = 0.0;
+};
+
+// 只在渲染线程使用，生命周期不得超过 RenderContext。开始和结束均在渲染阶段之外调用。
+class FrameGpuTimer {
+public:
+    virtual ~FrameGpuTimer() = default;
+    // 只有开始成功后才调用 end。没有可用槽位时跳过测量。
+    virtual bool begin(std::uint64_t tag) = 0;
+    virtual void end(bool keepSample) = 0;
+    // 仅取出已完成的样本，不等待 GPU。标签由调用方提供。
+    virtual std::optional<FrameGpuTime> poll() = 0;
+};
+
 class RenderContext
 {
 
 public:
     virtual RenderBackend backend() const { return RenderBackend::Unknown; }
+    virtual std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() { return {}; }
 
     // 诊断快照。后端设备尚未就绪时可能无数据。
     virtual std::optional<RenderDeviceInfo> deviceInfo() const { return std::nullopt; }
