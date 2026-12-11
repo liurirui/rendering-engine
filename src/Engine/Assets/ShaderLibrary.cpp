@@ -100,6 +100,8 @@ const char* ShaderLibrary::ScreenSpaceAoShaderName() { return "engine/scene/scre
 const char* ShaderLibrary::GtaoShaderName() { return "engine/scene/gtao"; }
 const char* ShaderLibrary::SceneDepthHierarchyShaderName() { return "engine/scene/hi-z-base"; }
 const char* ShaderLibrary::SceneDepthReduceShaderName() { return "engine/scene/hi-z-reduce"; }
+const char* ShaderLibrary::SceneColorReduceShaderName() { return "engine/scene/opaque-mips-reduce"; }
+const char* ShaderLibrary::ScreenSpaceReflectionShaderName() { return "engine/scene/ssr-trace"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
 const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighting/cluster-count"; }
@@ -215,6 +217,10 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/scene_depth_hierarchy.frag", ""});
     registerComputePass(SceneDepthReduceShaderName(), {"resources/shaders/scene_depth_reduce.comp", {},
         {{0, TextureFormat::RGBA32_Float, TextureAccess::StorageRead}, {1, TextureFormat::RGBA32_Float, TextureAccess::StorageWrite}}});
+    registerComputePass(SceneColorReduceShaderName(), {"resources/shaders/scene_color_reduce.comp", {},
+        {{0, TextureFormat::RGBA32_Float, TextureAccess::StorageRead}, {1, TextureFormat::RGBA32_Float, TextureAccess::StorageWrite}}});
+    registerPass(ScreenSpaceReflectionShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/screen_space_reflection.frag", ""});
 }
 
 void ShaderLibrary::registerTechnique(const ShaderTechniqueDesc& technique) {

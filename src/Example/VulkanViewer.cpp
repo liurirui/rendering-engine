@@ -229,8 +229,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 const bool temporal = options.requestsTemporalReconstruction();
                 const bool backgroundOnly = options.effect == PostProcessEffect::None ||
                     (temporal && options.effect == PostProcessEffect::Afterimage);
-                const bool hasExpectedHdr = frame.color && (backgroundOnly ||
-                    frame.color->desc().debugName.find("post") == 0);
+                const bool hasExpectedHdr = frame.color && (backgroundOnly || frame.hdrResourceName.rfind("post.", 0) == 0);
                 const bool hasExpectedDisplay = frames == 1 ? !frame.displayColor :
                     frame.displayColor && frame.displayColor->width() == backbuffer.width() &&
                     frame.displayColor->height() == backbuffer.height();
@@ -248,7 +247,10 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     (!temporal || frame.sceneSamples == 1);
                 if (!hasExpectedHdr || !hasExpectedDisplay || !expectedReconstruction || cleared != expectClear ||
                     frame.sceneExtent != expectedScene || frame.displayExtent != expectedDisplay) {
-                    throw std::runtime_error("Vulkan smoke frame has invalid HDR, display size, or fallback status.");
+                    throw std::runtime_error("Vulkan smoke frame " + std::to_string(frames) +
+                        " has invalid HDR, display size, or fallback status. HDR resource=" + frame.hdrResourceName + ", allocation=" +
+                        (frame.color ? frame.color->desc().debugName : "none") + ", HDR check=" + std::to_string(hasExpectedHdr) +
+                        ", display check=" + std::to_string(hasExpectedDisplay) + ", clear=" + std::to_string(cleared));
                 }
                 if (temporal && frames == 0) {
                     Logger::Info(std::string("Vulkan Viewer upscaler: ") + upscalerModeText(frame.requestedUpscaler) + " -> " +
@@ -264,6 +266,14 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     const auto* hierarchy = frame.sceneDepthHierarchy;
                     Logger::Info(hierarchy ? "Vulkan Viewer Hi-Z active. levels=" + std::to_string(textureMipCount(hierarchy->desc()))
                         : "Vulkan Viewer Hi-Z unavailable for the current scene.");
+                }
+                if (frames == 0 && options.screenSpaceReflection.exportTrace) {
+                    const auto* trace = frame.screenSpaceReflectionTrace;
+                    Logger::Info(trace ? "Vulkan Viewer SSR trace active. extent=" + std::to_string(trace->width()) + "x" +
+                        std::to_string(trace->height()) : "Vulkan Viewer SSR trace unavailable for the current scene.");
+                }
+                if (frames == 1 && options.screenSpaceReflection.exportTrace) {
+                    Logger::Info("Vulkan Viewer HDR resource=" + frame.hdrResourceName + ", allocation=" + frame.color->desc().debugName);
                 }
                 if (frames == 0 && options.localLighting.mode == LocalLightingMode::Clustered) {
                     const auto& lights = frame.localLights;

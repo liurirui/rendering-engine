@@ -642,7 +642,7 @@ std::vector<RenderGraph::LeaseChanges> RenderGraph::framebufferLifetimes(const s
 }
 
 bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly) {
-    for (auto& output : exports_) output.published = nullptr;
+    for (auto& output : exports_) output.published = {};
     if (outputsOnly) releaseTransientResources();
     stats_ = {};
     stats_.passCount = passes_.size();
@@ -689,7 +689,7 @@ bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly) {
     for (auto& output : exports_) {
         for (auto it = output.candidates.rbegin(); it != output.candidates.rend(); ++it) {
             if (wasWritten(*it)) {
-                output.published = getTexture(*it);
+                output.published = *it;
                 break;
             }
         }
@@ -819,7 +819,13 @@ RenderGraphExportHandle RenderGraph::exportTexture(const char* name, std::vector
 }
 
 const Texture2D* RenderGraph::exportedTexture(RenderGraphExportHandle handle) const {
-    return handle.frame == frame_ && handle.index < exports_.size() ? exports_[handle.index].published : nullptr;
+    return handle.frame == frame_ && handle.index < exports_.size() ? getTexture(exports_[handle.index].published) : nullptr;
+}
+
+std::string_view RenderGraph::exportedTextureName(RenderGraphExportHandle handle) const {
+    if (handle.frame != frame_ || handle.index >= exports_.size()) return {};
+    const auto selected = exports_[handle.index].published;
+    return isValidHandle(selected) ? std::string_view(resources_[selected.index].name) : std::string_view{};
 }
 
 bool RenderGraph::wasWritten(RenderGraphResourceHandle handle, const TextureSubresourceRange& range) const {

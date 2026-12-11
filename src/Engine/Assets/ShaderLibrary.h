@@ -81,6 +81,8 @@ public:
     static const char* GtaoShaderName();
     static const char* SceneDepthHierarchyShaderName();
     static const char* SceneDepthReduceShaderName();
+    static const char* SceneColorReduceShaderName();
+    static const char* ScreenSpaceReflectionShaderName();
     static const char* ToneMapShaderName();
     static const char* LuminanceClearShaderName();
     static const char* ClusterLightCountShaderName();

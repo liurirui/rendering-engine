@@ -11,6 +11,7 @@
 #include "luminance_meter_fixture.h"
 #include "opaque_color_fixture.h"
 #include "screen_space_ao_fixture.h"
+#include "screen_space_reflection_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
 #include <glad.h>
@@ -130,6 +131,25 @@ public:
 
 private:
     bool fail_ = false;
+};
+
+class NearestStorageTextureContext final : public OpenGLRenderContext {
+public:
+    std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc, const TextureUpload2D* initialData) override {
+        if (desc.format == TextureFormat::RGBA32_Float && hasUsage(desc.usage, TextureUsage::Storage)) {
+            // 模拟可存储且可最近点采样、缺少线性过滤能力的浮点格式。
+            const auto& sampler = desc.sampler;
+            if (sampler.minFilter == TexelFilter::Linear || sampler.magFilter == TexelFilter::Linear ||
+                sampler.mipmapMode == MipmapMode::Linear) return {};
+            ++nearestTextures_;
+        }
+        return OpenGLRenderContext::createTexture(desc, initialData);
+    }
+
+    unsigned nearestTextures() const { return nearestTextures_; }
+
+private:
+    unsigned nearestTextures_ = 0;
 };
 
 class FailingUpscaler final : public ExternalUpscaler {
@@ -359,10 +379,11 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     const bool fixedLights = testMode == "--verify-forward-plus-raster";
     const bool hierarchyRaster = testMode == "--verify-hi-z-raster";
+    const bool reflectionRaster = testMode == "--verify-ssr-trace-raster";
     const bool gtao = testMode == "--verify-gtao";
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
         testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" ||
-        fixedLights || hierarchyRaster || gtao;
+        fixedLights || hierarchyRaster || reflectionRaster || gtao;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -392,6 +413,17 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (reflectionRaster || testMode == "--verify-ssr-trace") {
+            if (reflectionRaster || context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
+                NearestStorageTextureContext reflectionContext;
+                const auto noop = [] {};
+                surface_test::verifyScreenSpaceReflection(reflectionContext, "OpenGL", !reflectionRaster, noop, noop,
+                    [&](const Texture2D& texture) { return readTexturePixels(reflectionContext, texture); });
+                if (!reflectionRaster) {
+                    require(reflectionContext.nearestTextures() >= 2, "SSR did not allocate both nearest-only hierarchies");
+                    std::cout << "OpenGL SSR used both RGBA32F hierarchies with nearest-only filtering\n";
+                }
+            } else result = 77;
         } else if (hierarchyRaster || testMode == "--verify-hi-z") {
             if (hierarchyRaster || context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
                 DepthHierarchyFailureContext hierarchyContext;

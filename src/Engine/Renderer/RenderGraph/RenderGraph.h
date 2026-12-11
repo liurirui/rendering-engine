@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -77,6 +78,8 @@ public:
     // 候选从低到高排列。每次执行结束时发布优先级最高且整张已写出的纹理。
     RenderGraphExportHandle exportTexture(const char* name, std::vector<RenderGraphResourceHandle> candidates);
     const realtimerenderingengine::Texture2D* exportedTexture(RenderGraphExportHandle handle) const;
+    // 所选资源的帧图名称，视图借用至图重置或销毁。
+    std::string_view exportedTextureName(RenderGraphExportHandle handle) const;
 
     // 两步登记允许消费者先占据自己的顺序位置，获得生产者句柄后再填写访问和回调。
     RenderGraphPassHandle reservePass();
@@ -133,7 +136,7 @@ private:
     struct TextureExport {
         std::string name;
         std::vector<RenderGraphResourceHandle> candidates;
-        const realtimerenderingengine::Texture2D* published = nullptr;
+        RenderGraphResourceHandle published;
     };
     std::vector<TextureExport> exports_;
     struct TransientFramebuffer {

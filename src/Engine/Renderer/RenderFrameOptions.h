@@ -199,6 +199,18 @@ struct ScreenSpaceAoOptions {
     ScreenSpaceAoAlgorithm algorithm = ScreenSpaceAoAlgorithm::Ssao;
 };
 
+struct ScreenSpaceReflectionOptions {
+    bool exportTrace = false;
+    float maxDistance = 12.f; // 射线长度，以世界单位计量。
+    float thickness = .12f; // 命中容差，以正向视深的世界单位计量。
+    float roughnessLimit = .8f;
+
+    bool requestsTrace() const {
+        return exportTrace && std::isfinite(maxDistance) && maxDistance > 0.f && std::isfinite(thickness) && thickness > 0.f &&
+            std::isfinite(roughnessLimit) && roughnessLimit > 0.f;
+    }
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -249,6 +261,7 @@ struct RenderFrameOptions {
     ScreenSpaceAoOptions screenSpaceAo;
     // 请求当前单采样不透明深度的最近、最远视深层级。需要支持 storage image 的计算后端。
     bool exportDepthHierarchy = false;
+    ScreenSpaceReflectionOptions screenSpaceReflection;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

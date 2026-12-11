@@ -11,13 +11,16 @@ NAMESPACE_START
 
 class ShaderLibrary;
 
-class SceneDepthHierarchy {
+class SceneTextureHierarchy {
 public:
+    enum class Kind { ViewDepth, LinearColor };
+    explicit SceneTextureHierarchy(Kind kind) : kind_(kind) {}
     RenderGraphResourceHandle addPasses(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
-        RenderGraphResourceHandle deviceDepth, const glm::mat4& projection);
+        RenderGraphResourceHandle source, const glm::mat4& projection);
 
 private:
     bool prepare(RenderContext& context, std::uint32_t width, std::uint32_t height);
+    Kind kind_;
     std::unique_ptr<Texture2D> texture_;
     FrameBufferInfo baseFramebuffer_;
     std::unique_ptr<Geometry> quad_;

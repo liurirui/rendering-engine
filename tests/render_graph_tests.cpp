@@ -841,23 +841,25 @@ void verifyTextureExports() {
     const auto empty = graph.exportTexture("disabled", {});
     auto effectResult = Result::Skipped;
     graph.addPass("scene", {{scene, TextureAccess::ColorAttachment}}, [&](RenderContext*) {
-        require(!graph.exportedTexture(hdr), "published a frame while its graph was executing");
+        require(!graph.exportedTexture(hdr) && graph.exportedTextureName(hdr).empty(), "published a frame while its graph was executing");
         return Result::Success;
     });
     graph.addPass("effect", {{lens, TextureAccess::ColorAttachment}}, [&](RenderContext*) { return effectResult; });
     require(!graph.exportedTexture(hdr) && graph.execute(&context) && graph.exportedTexture(hdr) == &base &&
+        graph.exportedTextureName(hdr) == "scene" &&
         !graph.exportedTexture(effectOnly) && !graph.exportedTexture(empty), "published imported or absent output");
     effectResult = Result::Success;
-    require(graph.execute(&context) && graph.exportedTexture(hdr) == &effect &&
+    require(graph.execute(&context) && graph.exportedTexture(hdr) == &effect && graph.exportedTextureName(hdr) == "lens" &&
         graph.exportedTexture(effectOnly) == &effect, "did not publish the highest-priority written output");
     effectResult = Result::Failed;
-    require(graph.execute(&context) && graph.exportedTexture(hdr) == &base &&
-        !graph.exportedTexture(effectOnly), "failed producer leaked its previous output");
+    require(graph.execute(&context) && graph.exportedTexture(hdr) == &base && graph.exportedTextureName(hdr) == "scene" &&
+        !graph.exportedTexture(effectOnly) && graph.exportedTextureName(effectOnly).empty(), "failed producer leaked its previous output");
     graph.clear();
     const auto next = graph.importTexture("next", base);
     const auto nextExport = graph.exportTexture("next", {next});
     graph.addPass("write next", {{next, TextureAccess::ColorAttachment}}, [](RenderContext*) { return Result::Success; });
-    require(graph.execute(&context) && graph.exportedTexture(nextExport) == &base && !graph.exportedTexture(hdr),
+    require(graph.execute(&context) && graph.exportedTexture(nextExport) == &base && graph.exportedTextureName(nextExport) == "next" &&
+        !graph.exportedTexture(hdr) && graph.exportedTextureName(hdr).empty(),
         "old export resolved after clear and slot reuse");
     graph.exportTexture("stale candidate", {scene});
     const int previousTransitions = context.transitions;

@@ -688,7 +688,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 return shader && supportsScreenSpaceAo(shader->programLayout());
             });
     SceneNormalRoughnessOutput surface;
-    if (!multisampled && (wantsAo || options.exportNormalRoughness)) {
+    const bool wantsReflectionTrace = !multisampled && options.screenSpaceReflection.requestsTrace();
+    if (!multisampled && (wantsAo || options.exportNormalRoughness || wantsReflectionTrace)) {
         surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, wantsAo);
     }
     ScreenSpaceAoOutput ao;
@@ -780,7 +781,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 return (*forward)(context, inputs, target, queue);
             });
     };
-    const bool captureOpaque = options.exportOpaqueColor && !multisampled;
+    const bool captureOpaque = !multisampled && (options.exportOpaqueColor || (wantsReflectionTrace && surface.normalRoughness.isValid()));
     const bool splitTransparency = (captureOpaque || ao.full.isValid()) && !renderQueue->transparentItems.empty();
     auto& framebuffer = drawTarget.framebuffer();
     const auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", framebuffer,

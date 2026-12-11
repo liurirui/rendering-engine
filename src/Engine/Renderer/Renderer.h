@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 
 NAMESPACE_START
 
@@ -18,7 +19,8 @@ class AssetManager;
 class DisplayRenderer;
 class FrameGpuTimer;
 class MeshRenderer;
-class SceneDepthHierarchy;
+class SceneTextureHierarchy;
+class ScreenSpaceReflection;
 class PostProcessRenderer;
 class RenderContext;
 class Scene;
@@ -124,6 +126,10 @@ struct RenderedFrame {
     std::optional<ScreenSpaceAoAlgorithm> appliedScreenSpaceAo;
     // RG 为不透明最近、最远的正向视深（世界单位），空区域为零。借用期限与 color 相同。
     const Texture2D* sceneDepthHierarchy = nullptr;
+    // RGBA 的 RGB 为命中位置的线性辐亮度，A 为置信度。无命中时全零，借用期限与 color 相同。
+    const Texture2D* screenSpaceReflectionTrace = nullptr;
+    // 实际发布的 HDR 图资源名称，用于辨识当前帧的输出阶段。
+    std::string hdrResourceName;
 };
 
 class Renderer {
@@ -156,7 +162,8 @@ private:
     RenderContext& renderContext_;
     AssetManager& assetManager_;
     std::unique_ptr<MeshRenderer> meshRenderer_;
-    std::unique_ptr<SceneDepthHierarchy> sceneDepthHierarchy_;
+    std::unique_ptr<SceneTextureHierarchy> sceneDepthHierarchy_;
+    std::unique_ptr<ScreenSpaceReflection> screenSpaceReflection_;
     std::unique_ptr<PostProcessRenderer> postProcessRenderer_;
     std::unique_ptr<DisplayRenderer> displayRenderer_;
     SceneHistoryCapture historyCapture_;

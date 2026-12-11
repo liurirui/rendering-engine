@@ -51,6 +51,9 @@ set_tests_properties(screen_space_gtao_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_
 add_test(NAME depth_hierarchy_gl COMMAND compute_pipeline_tests --verify-hi-z)
 add_test(NAME depth_hierarchy_gl42 COMMAND compute_pipeline_tests --verify-hi-z-raster)
 set_tests_properties(depth_hierarchy_gl depth_hierarchy_gl42 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
+add_test(NAME screen_space_reflection_gl COMMAND compute_pipeline_tests --verify-ssr-trace)
+add_test(NAME screen_space_reflection_gl42 COMMAND compute_pipeline_tests --verify-ssr-trace-raster)
+set_tests_properties(screen_space_reflection_gl screen_space_reflection_gl42 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME compute_storage_image_gl COMMAND compute_pipeline_tests --verify-storage-image)
 set_tests_properties(compute_storage_image_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" SKIP_RETURN_CODE 77)
 add_test(NAME shader_includes_gl COMMAND compute_pipeline_tests --verify-shader-includes)
@@ -128,6 +131,9 @@ if(BUILD_VULKAN)
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
     add_test(NAME depth_hierarchy_vulkan COMMAND backend_render_parity --verify-hi-z)
     set_tests_properties(depth_hierarchy_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
+    add_test(NAME screen_space_reflection_vulkan COMMAND backend_render_parity --verify-ssr-trace)
+    set_tests_properties(screen_space_reflection_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
     add_test(NAME compute_storage_image_vulkan COMMAND backend_render_parity --verify-storage-image)
     set_tests_properties(compute_storage_image_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

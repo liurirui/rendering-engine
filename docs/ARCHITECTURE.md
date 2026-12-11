@@ -143,6 +143,10 @@ SMAA 1x 同样读取 Tone Mapping 后的线性显示颜色。第一阶段按感�
 
 Hi-Z 默认关闭。每次依据当前计算管线反射的 X/Y 局部尺寸安排派发，Z 维必须为 1。实际多采样、OpenGL 4.2、缺少 storage image 能力或层级构建失败时，层级附件为空，原场景颜色与可用深度照常发布。层级资源由 Renderer 持有并随实际请求尺寸重建，关闭请求后释放。
 
+`RenderFrameOptions::screenSpaceReflection.exportTrace` 请求屏幕空间反射追踪附件。Renderer 让帧图复用不透明 HDR 快照、法线粗糙度和 Hi-Z。HDR 金字塔与 Hi-Z 共用每 mip 的存储图像调度，底级每个 RGB 纹素的权重为 1，归约时使用所覆盖的底级纹素数做线性颜色加权平均。追踪阶段在屏幕直线内插值倒数视深，按 Hi-Z 单元边界跳步，降到最细级后按厚度与二分细化命中。按接收面粗糙度选择 HDR mip，距离、边缘、厚度和光滑度决定置信度。`RenderedFrame::screenSpaceReflectionTrace` 的 RGB 为线性辐亮度，A 为置信度。屏外和未命中纹素全零。该附件供宿主调试，探针替换合成仍在规划中。[McGuire 与 Mara，屏幕空间射线遍历](https://jcgt.org/published/0003/04/04/paper.pdf)
+
+`RenderedFrame::hdrResourceName` 记录帧图为 HDR 导出实际选中的资源名。临时目标池可以把同一个分配交给不同阶段复用，使用帧图资源名可稳定识别当前输出。
+
 宿主可设置 `RenderFrameOptions::exportOpaqueColor`，在实际以 1× 绘制时借用 `RenderedFrame::opaqueColor`。快照按实际场景尺寸逐纹素复制线性 HDR RGBA，包含清屏背景、不透明与遮罩表面。像素与同帧设备深度处于同一光栅网格，包括本帧抖动。借用期限与 `color` 相同。帧图从不透明阶段的输出版本复制颜色，之后透明阶段载入同一主场景颜色、泛光遮罩和深度，按原顺序混合且只测试深度。灯光调试标记和后处理在快照之后执行。选项默认关闭。复制失败或场景实际使用多采样时，该字段为空，主场景照常发布。采样前按场景附件的规则准备 `TextureAccess::ShaderSample`。
 
 宿主可用 `RenderFrameOptions::jitterPixels` 为本次栅格化指定位移，单位是实际渲染目标像素，正 X 向右、正 Y 向上。每轴限制在半个像素以内，非有限分量按零处理。Renderer 按各轴尺寸换算为 NDC，给场景的投影和视锥应用偏移；光源阴影投影独立。`RenderedFrame::jitterPixels` 记录生效值，返回的 `view` 继续提供稳定投影与拾取射线。默认偏移为零。
@@ -377,7 +381,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 SSAO 默认关闭。开启后 MeshRenderer 复用不透明法线粗糙度阶段，并保留它在同一抖动网格的设备深度。半分网格向上取整，取每个 2×2 区域最近表面作代表，用逆投影重建视空间位置。横纵两轴各取视深更接近中心的一侧重建几何法线，缺少有效切线时返回无遮挡。八个方位各取三个距离，用几何平面上方的样本和世界半径衰减估计遮蔽，法线贴图产生的偏转不改变面对共面样本的判断。全分辨率双边上采样按深度、着色法线及像素距离取权，缺少相容样本时返回无遮挡。两个可见度附件为 R8，`1` 为无遮挡。成功绑定后仅衰减不透明环境漫反射，材质 AO 保持原来的乘法。透明材质仍使用自己的前向光照、场景深度与原有时域响应。
 
-内置 PBR 的单采样帧可请求 SSAO 或 GTAO。GTAO 复用几何法线和半分辨率网格，以视线为轴在四个切片的正反两侧各取四个深度样本。先排除接收几何平面附近的共面样本，再把取整后的样本方向投影到积分切片。最近的遮挡方向限制各侧可见角度，世界半径处平滑回到无遮挡角。将几何法线投影到切片，求可见角度内的余弦加权积分，再以相同离散切片的无遮挡积分归一化。该模式复用 SSAO 的双边重建和环境漫反射合成，当前使用场景深度与固定空间采样。GTAO 时间累积属于可选后续项，SSR 仍在规划中。[Jimenez 等，第 4.1 节的地平线积分](https://www.activision.com/cdn/research/Practical_Real_Time_Strategies_for_Accurate_Indirect_Occlusion_NEW%20VERSION_COLOR.pdf#page=4)
+内置 PBR 的单采样帧可请求 SSAO 或 GTAO。GTAO 复用几何法线和半分辨率网格，以视线为轴在四个切片的正反两侧各取四个深度样本。先排除接收几何平面附近的共面样本，再把取整后的样本方向投影到积分切片。最近的遮挡方向限制各侧可见角度，世界半径处平滑回到无遮挡角。将几何法线投影到切片，求可见角度内的余弦加权积分，再以相同离散切片的无遮挡积分归一化。该模式复用 SSAO 的双边重建和环境漫反射合成，当前使用场景深度与固定空间采样。GTAO 时间累积属于可选后续项。[Jimenez 等，第 4.1 节的地平线积分](https://www.activision.com/cdn/research/Practical_Real_Time_Strategies_for_Accurate_Indirect_Occlusion_NEW%20VERSION_COLOR.pdf#page=4)
 
 GTAO 程序不可用时尝试 SSAO。当前帧存在不支持该合成的自定义不透明着色、深度或法线不可用、效果阶段失败时继续原照明。`RenderedFrame::ambientOcclusion`、`ambientOcclusionHalf` 和 `appliedScreenSpaceAo` 随成功应用的帧返回，后者给出实际算法。可见度纹理可与同帧法线或设备深度对照，借用期与 HDR 相同。导出法线和 AO 复用一次表面绘制。
 
