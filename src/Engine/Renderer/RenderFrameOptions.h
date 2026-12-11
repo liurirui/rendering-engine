@@ -2,6 +2,7 @@
 
 #include <Base/Constants.h>
 #include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 #include <algorithm>
 #include <cmath>
@@ -156,10 +157,33 @@ struct LocalShadowStats {
     std::uint32_t reusedTiles = 0;
 };
 
+enum class LocalLightingMode { Automatic, Fixed, Clustered };
+enum class LocalLightingFallback { None, EmptyLights, Unsupported, ShaderUnavailable, GridUnavailable, BindingUnavailable };
+
+struct LocalLightingOptions {
+    // 自动档仅在旧数组会裁灯时尝试分簇。分簇容量以索引数计，零表示仍统计候选但不保留索引。
+    LocalLightingMode mode = LocalLightingMode::Automatic;
+    std::uint32_t indexCapacity = 262144;
+};
+
+struct ClusterLightMetrics {
+    std::uint32_t requestedIndices = 0;
+    std::uint32_t writtenIndices = 0;
+    std::uint32_t overflowIndices = 0;
+    std::uint32_t maxLightsInCluster = 0;
+};
+
 struct LocalLightStats {
-    // 固定前向数组容纳不下的灯数。旧点光数组保留零强度点光的输入位置。
+    // 存在固定数组绘制时，记录数组容纳不下的灯数。旧点光数组保留零强度点光的输入位置。
     std::size_t clippedPointLights = 0;
     std::size_t clippedSpotLights = 0;
+    LocalLightingMode requested = LocalLightingMode::Automatic;
+    LocalLightingMode applied = LocalLightingMode::Fixed;
+    LocalLightingFallback fallback = LocalLightingFallback::None;
+    glm::uvec3 clusterDimensions{0};
+    std::uint32_t indexCapacity = 0;
+    std::size_t fixedDraws = 0;
+    std::size_t clusteredDraws = 0;
 };
 
 struct RenderFrameOptions {
@@ -206,6 +230,7 @@ struct RenderFrameOptions {
     // 动态模式以 renderScale 为上限。默认采用固定倍率。
     DynamicResolutionOptions dynamicResolution;
     LocalShadowOptions localShadows;
+    LocalLightingOptions localLighting;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

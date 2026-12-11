@@ -94,7 +94,8 @@ bool visitResourceParts(const RenderGraphResource& resource, const RenderGraphRe
 }
 
 bool supportsBufferAccess(const RenderGraphResource::ImportedBuffer& buffer, const RenderGraphResourceAccess& use) {
-    return use.buffer && !use.optional && !use.storeAction && use.textureAccess == TextureAccess::Undefined &&
+    return use.buffer && (!use.optional || use.buffer->access == BufferAccess::FragmentStorageRead) &&
+        !use.storeAction && use.textureAccess == TextureAccess::Undefined &&
         use.access == RenderGraphResourceAccess::bufferAccessMode(use.buffer->access) &&
         validBufferTransition(*buffer.native, use.buffer->range, BufferAccess::Undefined, use.buffer->access);
 }
@@ -749,6 +750,10 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
                 return context->transitionBuffer(*buffer.native, bufferRangeAt(buffer, index), buffer.accesses[index], requested.access);
             });
             if (!transitioned) {
+                if (context && use->optional) {
+                    Logger::Warn("RenderGraph optional buffer transition failed. pass=" + pass->name() + ", resource=" + resource.name);
+                    continue;
+                }
                 Logger::Error("RenderGraph buffer transition failed. pass=" + pass->name() + ", resource=" + resource.name);
                 transitionsSucceeded = false;
                 break;
@@ -790,6 +795,7 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
         const bool changesContents = use.access != RenderGraphAccess::Read || discard;
         auto& resource = resources_[use.handle.index];
         if (!changesContents && !resource.buffer) continue;
+        if (use.buffer && use.optional && !inputs.buffer(use.handle, use.buffer->range)) continue;
         visitResourceParts(resource, use, [&](std::size_t index) {
             if (resource.buffer) resource.buffer->accesses[index] = use.buffer->access;
             if (changesContents) {

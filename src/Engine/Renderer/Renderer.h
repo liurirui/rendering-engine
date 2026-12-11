@@ -22,6 +22,7 @@ class PostProcessRenderer;
 class RenderContext;
 class Scene;
 class Texture2D;
+struct ClusterLightGrid;
 struct RenderStats;
 
 // 描述稳定相机历史在本帧的可用性，供宿主诊断重投影的起始帧。
@@ -133,6 +134,8 @@ public:
     UpscalerAvailability upscalerAvailability(UpscalerMode mode) const;
     const RenderGraph::Stats& getLastRenderGraphStats() const { return lastRenderGraphStats_; }
     const RenderTargetPool::Stats& getRenderTargetPoolStats() const { return renderTargetPool_.stats(); }
+    // 仅读回最近一次有效场景的统计，须先提交该帧。调用可能等待 GPU 完成。
+    std::optional<ClusterLightMetrics> readLastClusterLightMetrics();
 
 private:
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera,
@@ -149,6 +152,7 @@ private:
     RenderTargetPool renderTargetPool_;
     RenderGraph frameGraph_;
     RenderGraph::Stats lastRenderGraphStats_;
+    std::weak_ptr<const ClusterLightGrid> lastClusterLights_;
     glm::ivec2 requestedDisplayExtent_{0};
     glm::ivec2 displayExtent_{0};
     float appliedRenderScale_ = 1.f;

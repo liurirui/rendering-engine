@@ -18,11 +18,13 @@ struct ExpandedSource {
     std::string text;
     std::vector<std::filesystem::path> files;
     FileTimes dependencies;
+    // 当调用方需要核对 include 的二进制布局时，保留参与本次展开的源文件内容。
+    std::string capturedInclude;
     bool loaded = false;
     bool usesIncludes = false;
 };
 
-ExpandedSource expandIncludes(const std::filesystem::path& entry);
+ExpandedSource expandIncludes(const std::filesystem::path& entry, const std::filesystem::path& captureInclude = {});
 bool dependenciesChanged(const FileTimes& previous, FileTimes& current);
 
 } // 命名空间 shader_source 结束

@@ -61,6 +61,7 @@ private:
     bool showAuxiliaryWindow_ = false;
     bool openModelDialog_ = false;
     bool openTextureDialog_ = false;
+    std::optional<ClusterLightMetrics> clusterLightSample_;
     std::uint64_t selectionSceneId_ = 0;
     std::uint64_t selectedNodeId_ = 0;
     std::optional<std::size_t> selectedMeshIndex_;

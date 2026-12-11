@@ -53,6 +53,8 @@ cmake --build build/vulkan --config Release
 
 点光和聚光默认保留旧衰减。宿主调用 `setIntensityCandela()` 可使用坎德拉和平方反比衰减，场景一单位按一米计算。光照在 `setRange()` 指定的半径内平滑淡出。`RenderedFrame::localLights` 分别报告固定前向数组截去的点光与聚光数量。
 
+局部光在自动模式下预计超出固定的 8 点光和 8 聚光容量时，Vulkan 与 OpenGL 4.3 及以上会为内建 PBR 材质尝试 Forward+。用 `--clustered-lights` 可为少灯演示请求分簇，例如与 `--point-shadow-demo` 组合。OpenGL 4.2 和自定义材质使用固定数组。OpenGL 工作台的 Local Lighting 提供模式、容量和统计读回；宿主可在提交后调用 `Renderer::readLastClusterLightMetrics()` 读取索引请求数、实际写入数、溢出和单簇峰值。该调用可能等待 GPU 完成。
+
 两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
 
 使用 `--smaa` 开启 SMAA 1x。OpenGL 工作台的 Display anti-aliasing 可选择 SMAA 1x，SMAA view 可查看合成结果、边缘或混合权重。
@@ -121,7 +123,7 @@ GPU 查询包围 `renderFrame`，覆盖场景与显示处理。完整窗口输�
 - `ModelAsset / MeshAsset / MaterialAsset` 资源拆分及节点层级变换保留。
 - metallic-roughness PBR、旧式 specular-gloss 材质近似转换。
 - HDR 环境贴图、irradiance map、prefiltered environment map、BRDF LUT。
-- 方向光阴影、最多 8 个有限范围点光源和 8 个聚光灯。聚光灯可共享透视阴影图集。
+- 方向光阴影、分簇局部照明和固定数组回退。点光和聚光灯可共享局部阴影图集。
 - HDR、Bloom、Radial Blur、Afterimage 残影、Cartoon、Ripple。旧 C++ 预设 `PostProcessEffect::MotionBlur` 仍可用于选择残影。
 - 工作台的 Shutter Blur 用曝光秒数与单侧最大像素半径控制运动轨迹。使用单采样并关闭抖动和原生 TAA 后，移动相机或场景对象即可观察效果。开启原生 TAA 时，Afterimage 和快门均旁路；FXAA 与 SMAA 可作为原生 TAA 的后续显示滤波选项。
 - 动态窗口 resize、实时投影宽高比和 RenderTarget 统一资源管理。

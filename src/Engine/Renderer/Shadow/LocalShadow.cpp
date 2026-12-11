@@ -46,7 +46,9 @@ const std::array<PointFace, 6> pointFaces{{
 
 } // 匿名命名空间结束
 
-LocalShadowPlan planLocalShadows(LocalLights& lights, const LocalShadowOptions& options, std::uint32_t maxTextureDimension) {
+LocalShadowPlan planLocalShadows(LocalLights& lights, const LocalShadowOptions& options, std::uint32_t maxTextureDimension,
+    bool includeClusteredLights) {
+    for (auto& light : lights.data) light.firstShadowTile = -1;
     LocalShadowPlan plan;
     const auto budget = (std::min)(options.tileBudget, maxLocalShadowTiles);
     if (budget) {
@@ -55,28 +57,26 @@ LocalShadowPlan planLocalShadows(LocalLights& lights, const LocalShadowOptions& 
         plan.tileResolution = static_cast<int>((std::min)(options.tileResolution, largestDimension / plan.tilesPerRow));
     }
     const bool atlasPossible = plan.tileResolution >= 8;
-    for (std::size_t index = 0; index < lights.fixedSpotCount(); ++index) {
-        auto& spot = lights.data[lights.pointCount + index];
-        if (!spot.castShadows) continue;
+    const auto addSpot = [&](LocalLightData& spot) {
+        if (!spot.castShadows) return;
         ++plan.stats.requestedTiles;
         if (plan.tiles.size() == budget) {
             ++plan.stats.budgetRejectedTiles;
-            continue;
+            return;
         }
-        if (!atlasPossible) continue;
+        if (!atlasPossible) return;
         spot.firstShadowTile = static_cast<int>(plan.tiles.size());
         plan.tiles.push_back(spotShadowView(static_cast<std::uint32_t>(spot.firstShadowTile), spot));
-    }
-    for (std::size_t index = 0; index < lights.fixedPointCount(); ++index) {
-        auto& point = lights.data[index];
-        if (!point.castShadows) continue;
+    };
+    const auto addPoint = [&](LocalLightData& point) {
+        if (!point.castShadows) return;
         const auto faceCount = static_cast<std::uint32_t>(pointFaces.size());
         plan.stats.requestedTiles += faceCount;
         if (budget - plan.tiles.size() < faceCount) {
             plan.stats.budgetRejectedTiles += faceCount;
-            continue;
+            return;
         }
-        if (!atlasPossible) continue;
+        if (!atlasPossible) return;
         point.firstShadowTile = static_cast<int>(plan.tiles.size());
         // PCF 需要一个边缘纹素，再留半个纹素给取整和投影误差。
         const double fieldOfView = 2.0 * std::atan(double(plan.tileResolution) / (plan.tileResolution - 3));
@@ -84,6 +84,16 @@ LocalShadowPlan planLocalShadows(LocalLights& lights, const LocalShadowOptions& 
             plan.tiles.push_back(perspectiveShadowView(static_cast<std::uint32_t>(plan.tiles.size()),
                 glm::dvec3(point.positionRange), face.direction, face.up, fieldOfView, point.positionRange.w));
         }
+    };
+    // 先按旧顺序分给固定数组的灯，降级帧与自定义材质可继续使用相同阴影瓦片。
+    const auto firstSpot = lights.data.begin() + lights.pointCount;
+    const auto fixedSpotEnd = firstSpot + lights.fixedSpotCount();
+    const auto fixedPointEnd = lights.data.begin() + lights.fixedPointCount();
+    std::for_each(firstSpot, fixedSpotEnd, addSpot);
+    std::for_each(lights.data.begin(), fixedPointEnd, addPoint);
+    if (includeClusteredLights) {
+        std::for_each(fixedSpotEnd, lights.data.end(), addSpot);
+        std::for_each(fixedPointEnd, firstSpot, addPoint);
     }
     if (!plan.tiles.empty()) plan.stats.atlasExtent = glm::ivec2(plan.tilesPerRow * plan.tileResolution);
     return plan;

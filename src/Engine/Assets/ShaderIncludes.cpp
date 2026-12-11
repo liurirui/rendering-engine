@@ -162,6 +162,8 @@ struct File {
 
 class IncludeExpansion {
 public:
+    explicit IncludeExpansion(const std::filesystem::path& captureInclude) : captureInclude_(captureInclude.lexically_normal()) {}
+
     ExpandedSource run(const std::filesystem::path& entry) {
         const auto path = entry.lexically_normal();
         const auto& root = load(path);
@@ -220,6 +222,7 @@ private:
     }
 
     void append(const std::filesystem::path& path, const File& file) {
+        if (path == captureInclude_) result_.capturedInclude = file.source;
         // 只检查当前路径栈。相同文件仍可经另一条边展开，由 GLSL 的宏或 include guard 决定其内容是否生效。
         stack_.push_back(&file);
         std::size_t cursor = 0;
@@ -269,13 +272,14 @@ private:
 
     std::map<std::filesystem::path, File> files_;
     std::vector<const File*> stack_;
+    std::filesystem::path captureInclude_;
     ExpandedSource result_;
 };
 
 } // 匿名命名空间结束
 
-ExpandedSource expandIncludes(const std::filesystem::path& entry) {
-    return IncludeExpansion().run(entry);
+ExpandedSource expandIncludes(const std::filesystem::path& entry, const std::filesystem::path& captureInclude) {
+    return IncludeExpansion(captureInclude).run(entry);
 }
 
 bool dependenciesChanged(const FileTimes& previous, FileTimes& current) {

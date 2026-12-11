@@ -248,6 +248,16 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     Logger::Info(std::string("Vulkan Viewer upscaler: ") + upscalerModeText(frame.requestedUpscaler) + " -> " +
                         upscalerModeText(frame.appliedUpscaler) + " (" + upscalerAvailabilityText(frame.requestedUpscalerAvailability) + ")");
                 }
+                if (frames == 0 && options.localLighting.mode == LocalLightingMode::Clustered) {
+                    const auto& lights = frame.localLights;
+                    const auto counts = renderer.readLastClusterLightMetrics();
+                    Logger::Info(std::string("Vulkan Viewer local lights: ") +
+                        (lights.applied == LocalLightingMode::Clustered ? "clustered" : "fixed") +
+                        ", draws=" + std::to_string(lights.clusteredDraws) + ", capacity=" + std::to_string(lights.indexCapacity) +
+                        (counts ? ", requested=" + std::to_string(counts->requestedIndices) +
+                            ", overflow=" + std::to_string(counts->overflowIndices) : ", counts unavailable") +
+                        ", shadow tiles=" + std::to_string(frame.localShadows.renderedTiles + frame.localShadows.reusedTiles));
+                }
             }
             ++frames;
             if (smoke && frames == 2) glfwSetWindowSize(window.get(), 640, 360);

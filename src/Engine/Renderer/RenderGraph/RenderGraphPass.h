@@ -75,6 +75,15 @@ struct RenderGraphResourceAccess {
         return use;
     }
 
+    // 只有整个缓冲区间由本帧写入或由明确允许的导入提供时，才借给片元阶段。
+    static RenderGraphResourceAccess readFragmentStorageIfAvailable(RenderGraphResourceHandle handle,
+        realtimerenderingengine::BufferRange range, bool allowInitializedImport = false) {
+        RenderGraphResourceAccess use(handle, realtimerenderingengine::BufferAccess::FragmentStorageRead, range);
+        use.optional = true;
+        use.allowInitializedImport = allowInitializedImport;
+        return use;
+    }
+
     RenderGraphResourceAccess(RenderGraphResourceHandle handle, realtimerenderingengine::TextureAccess usage,
         const realtimerenderingengine::TextureSubresourceRange& range = {})
         : RenderGraphResourceAccess(handle,

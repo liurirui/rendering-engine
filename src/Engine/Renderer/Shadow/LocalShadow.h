@@ -33,7 +33,8 @@ struct LocalShadowPlan {
     LocalShadowStats stats;
 };
 
-LocalShadowPlan planLocalShadows(LocalLights& lights, const LocalShadowOptions& options, std::uint32_t maxTextureDimension);
+LocalShadowPlan planLocalShadows(LocalLights& lights, const LocalShadowOptions& options, std::uint32_t maxTextureDimension,
+    bool includeClusteredLights = false);
 
 struct LocalShadowCasterContent {
     std::weak_ptr<const MeshResource> mesh;

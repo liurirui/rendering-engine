@@ -2,6 +2,7 @@
 
 #include <Base/Logger.h>
 #include <RHI/Shader.h>
+#include <RHI/ShaderLayout.h>
 #include <RHI/ShaderSource.h>
 #include <RHI/RenderContext.h>
 #include <algorithm>
@@ -62,7 +63,7 @@ void normalizeDefines(std::vector<std::string>& defines) {
     defines.erase(std::unique(defines.begin(), defines.end()), defines.end());
 }
 
-std::uint64_t shadowSourceHash(std::string_view source) {
+std::uint64_t sourceHash(std::string_view source) {
     // FNV-1a 以 LF 为行尾，兼容 Git 在 Windows 检出时转换为 CRLF。
     std::uint64_t hash = 14695981039346656037ull;
     for (std::size_t index = 0; index < source.size(); ++index) {
@@ -77,7 +78,15 @@ bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragm
     // 先核对网格、投影、模型矩阵、双面和遮罩的缓存键，再更新对应源码指纹。
     constexpr std::uint64_t vertexHash = 0x7d41c88e3a3d71d4ull;
     constexpr std::uint64_t fragmentHash = 0x2c68ab045188961dull;
-    return shadowSourceHash(vertex) == vertexHash && shadowSourceHash(fragment) == fragmentHash;
+    return sourceHash(vertex) == vertexHash && sourceHash(fragment) == fragmentHash;
+}
+
+constexpr auto clusterLayoutPath = "resources/shaders/lighting/cluster_data.glsl";
+
+bool matchesClusterStorageContract(std::string_view source) {
+    // 这份声明单独维护。修改成员偏移、步长或绑定时，须同步验证 C++ 缓冲布局，再更新指纹。
+    constexpr std::uint64_t layoutHash = 0x37b3a7795d3386c4ull;
+    return sourceHash(source) == layoutHash;
 }
 
 } // 匿名命名空间结束
@@ -277,6 +286,29 @@ std::shared_ptr<Shader> ShaderLibrary::getPassStrict(const ShaderHandle& handle,
     return handle.isValid() ? findPass(handle, pass, defines) : nullptr;
 }
 
+std::shared_ptr<Shader> ShaderLibrary::getClusteredLightingVariant(const ShaderHandle& handle) {
+    constexpr auto pass = ShaderPassType::Forward;
+    if (handle.name != DefaultLitShaderName() || !getPassStrict(handle, pass)) return nullptr;
+    auto variant = handle;
+    variant.defines.emplace_back("ENGINE_CLUSTERED_LIGHTS");
+    auto shader = getPassStrict(variant, pass);
+    if (!shader) return nullptr;
+
+    const auto& base = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
+    const auto& clustered = programs_.at(buildProgramKey(variant.name, pass, variant.defines));
+    const auto* layout = shader->programLayout();
+    if (base.compiledSources != clustered.compiledSources || !layout) return nullptr;
+    const auto& storage = layout->fragmentStorageBuffers;
+    if (storage.size() != 4) return nullptr;
+    constexpr std::string_view blocks[]{"ClusterParameters", "ClusterLights", "ClusterSpans", "ClusterIndices"};
+    for (std::uint32_t slot = 0; slot < storage.size(); ++slot) {
+        if (std::none_of(storage.begin(), storage.end(), [&](const auto& block) {
+            return block.binding == slot && block.name == blocks[slot];
+        })) return nullptr;
+    }
+    return shader;
+}
+
 std::uint64_t ShaderLibrary::standardShadowRevision(const Shader& program) const {
     static const auto key = buildProgramKey(DepthOnlyShaderName(), ShaderPassType::Shadow, {});
     const auto record = programs_.find(key);
@@ -366,7 +398,10 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     const std::string fragmentPath = resolvePath(record.source.fragmentPath);
     const std::string geometryPath = resolvePath(record.source.geometryPath);
     auto vertex = shader_source::expandIncludes(vertexPath);
-    auto fragment = shader_source::expandIncludes(fragmentPath);
+    const bool clusterFragment = record.techniqueName == DefaultLitShaderName() &&
+        std::find(record.defines.begin(), record.defines.end(), "ENGINE_CLUSTERED_LIGHTS") != record.defines.end();
+    const auto clusterLayout = clusterFragment ? std::filesystem::path(resolvePath(clusterLayoutPath)) : std::filesystem::path{};
+    auto fragment = shader_source::expandIncludes(fragmentPath, clusterLayout);
     auto geometry = geometryPath.empty() ? shader_source::ExpandedSource{} : shader_source::expandIncludes(geometryPath);
     // 缺失文件也参与本次依赖快照。它们恢复时可自动重试，并继续保留上次成功的程序。
     record.dependencies = std::move(vertex.dependencies);
@@ -378,6 +413,11 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         if (isReload) {
             ++stats_.failedReloads;
         }
+        return false;
+    }
+    if (clusterFragment && !matchesClusterStorageContract(fragment.capturedInclude)) {
+        if (isReload) ++stats_.failedReloads;
+        Logger::Warn("Clustered fragment shader rejected incompatible storage layout. name=" + record.key);
         return false;
     }
 
@@ -429,10 +469,17 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
     record.attemptedPath = path;
     record.dirty = false;
 
-    auto source = shader_source::expandIncludes(path);
+    const bool clusterBuild = name == ClusterLightCountShaderName() || name == ClusterLightPrefixShaderName() ||
+        name == ClusterLightFillShaderName();
+    const auto clusterLayout = clusterBuild ? std::filesystem::path(resolvePath(clusterLayoutPath)) : std::filesystem::path{};
+    auto source = shader_source::expandIncludes(path, clusterLayout);
     record.dependencies = std::move(source.dependencies);
     if (!source.loaded) {
         Logger::Error("Compute shader source load failed. name=" + name + ", path=" + path);
+        return;
+    }
+    if (clusterBuild && !matchesClusterStorageContract(source.capturedInclude)) {
+        Logger::Warn("Cluster compute shader rejected incompatible storage layout. name=" + name);
         return;
     }
     auto candidate = renderContext_.createComputePipeline({name, injectDefines(source.text, defines), desc.storageBuffers, desc.storageImages});

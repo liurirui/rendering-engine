@@ -51,6 +51,7 @@ void verifyClusterLightLists(RenderContext& context, const char* backend, BeginF
     const auto lights = collectLocalLights(input);
     constexpr auto clusterSource = "resources/shaders/lighting/cluster_lists.comp";
     constexpr auto commonSource = "resources/shaders/lighting/cluster_common.glsl";
+    constexpr auto dataSource = "resources/shaders/lighting/cluster_data.glsl";
     const auto readSource = [](const char* path) {
         std::ifstream file(path, std::ios::binary);
         require(static_cast<bool>(file), "cluster shader source could not be opened");
@@ -61,6 +62,7 @@ void verifyClusterLightLists(RenderContext& context, const char* backend, BeginF
     const auto originalCommon = readSource(commonSource);
     files.write(clusterSource, originalShader);
     files.write(commonSource, originalCommon);
+    files.write(dataSource, readSource(dataSource));
     ShaderLibrary library(context);
     library.setRootPath(files.root.generic_string());
 

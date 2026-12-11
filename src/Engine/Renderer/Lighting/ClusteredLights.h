@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Base/Constants.h>
+#include <Renderer/RenderFrameOptions.h>
 #include <Renderer/RenderGraph/RenderGraphPass.h>
 #include <RHI/ComputePipeline.h>
 #include <glm/glm.hpp>
@@ -12,19 +13,13 @@ NAMESPACE_START
 
 class RenderContext;
 class ShaderLibrary;
+struct FrameSubmission;
 struct CameraView;
 struct LocalLights;
 
 struct ClusterLightSpan {
     std::uint32_t offset = 0;
     std::uint32_t count = 0;
-};
-
-struct ClusterLightMetrics {
-    std::uint32_t requestedIndices = 0;
-    std::uint32_t writtenIndices = 0;
-    std::uint32_t overflowIndices = 0;
-    std::uint32_t maxLightsInCluster = 0;
 };
 
 struct ClusterLightBuffer {
@@ -44,12 +39,14 @@ struct ClusterLightGrid {
 
     glm::uvec3 dimensions{0};
     std::uint32_t indexCapacity = 0;
+    ClusterLightBuffer parameters;
     ClusterLightBuffer lights;
     ClusterLightBuffer spans;
     // 只有前 writtenIndices 个元素有效，任何消费者都通过簇的 span 读取。
     ClusterLightBuffer indices;
     ClusterLightBuffer metrics;
     bool metricsReady = false; // 图中的 HostRead 转换成功后，提交该批次即可读回。
+    std::shared_ptr<const FrameSubmission> metricsSubmission;
 };
 
 // 按当前帧实际视口与透视投影构建覆盖 nearDepth 到 farDepth 的整段视空间光表。

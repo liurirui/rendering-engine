@@ -173,6 +173,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--shadow-demo") sceneKind = ViewerSceneKind::Shadow;
         else if (argument == "--spot-shadow-demo") sceneKind = ViewerSceneKind::SpotShadow;
         else if (argument == "--point-shadow-demo") sceneKind = ViewerSceneKind::PointShadow;
+        else if (argument == "--clustered-lights") frameOptions.localLighting.mode = LocalLightingMode::Clustered;
         else if (argument == "--shadow-cascades=3") shadowOptions.cascadeCount = 3;
         else if (argument == "--shadow-cascades=4") shadowOptions.cascadeCount = 4;
         else if (argument == "--shadow-cascade-debug") shadowOptions.visualizeCascades = true;

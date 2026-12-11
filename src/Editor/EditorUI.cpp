@@ -526,6 +526,38 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             ImGui::Text("Visible Triangles: %llu", static_cast<unsigned long long>(stats.visibleTriangles));
         }
 
+        if (ImGui::CollapsingHeader("Local Lighting")) {
+            constexpr const char* modes[]{"Automatic", "Fixed", "Clustered"};
+            auto requested = static_cast<int>(frameOptions.localLighting.mode);
+            if (ImGui::Combo("Local Lights", &requested, modes, IM_ARRAYSIZE(modes))) {
+                frameOptions.localLighting.mode = static_cast<LocalLightingMode>(requested);
+                clusterLightSample_.reset();
+            }
+            if (ImGui::InputScalar("Cluster Index Capacity", ImGuiDataType_U32, &frameOptions.localLighting.indexCapacity))
+                clusterLightSample_.reset();
+            if (frame.color) {
+                const auto& lights = frame.localLights;
+                ImGui::Text("Applied: %s", modes[static_cast<int>(lights.applied)]);
+                ImGui::Text("Clustered / fixed draws: %zu / %zu", lights.clusteredDraws, lights.fixedDraws);
+                ImGui::Text("Clipped points / spots: %zu / %zu", lights.clippedPointLights, lights.clippedSpotLights);
+                constexpr const char* fallback[]{"", "No local lights", "Device capability unavailable", "Cluster shader unavailable",
+                    "Cluster grid unavailable", "Cluster buffer binding unavailable"};
+                if (lights.fallback != LocalLightingFallback::None)
+                    ImGui::TextUnformatted(fallback[static_cast<int>(lights.fallback)]);
+                if (lights.clusterDimensions.x) {
+                    ImGui::Text("Grid: %u x %u x %u | Capacity: %u", lights.clusterDimensions.x, lights.clusterDimensions.y,
+                        lights.clusterDimensions.z, lights.indexCapacity);
+                    if (ImGui::Button("Read Cluster Counts")) clusterLightSample_ = renderer.readLastClusterLightMetrics();
+                    if (clusterLightSample_) {
+                        const auto& metrics = *clusterLightSample_;
+                        ImGui::Text("Sampled requested / written / overflow: %u / %u / %u", metrics.requestedIndices,
+                            metrics.writtenIndices, metrics.overflowIndices);
+                        ImGui::Text("Sampled peak lights per cluster: %u", metrics.maxLightsInCluster);
+                    }
+                } else clusterLightSample_.reset();
+            }
+        }
+
         if (ImGui::CollapsingHeader("Shader System")) {
             const ShaderLibraryStats stats = assetManager.getShaderLibrary().getStats();
             ImGui::Text("Techniques: %llu", static_cast<unsigned long long>(stats.techniqueCount));

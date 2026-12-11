@@ -13,6 +13,7 @@ NAMESPACE_START
 
 class AssetManager;
 struct CameraView;
+struct ClusterLightGrid;
 struct DirectionalShadowCascades;
 class DirectionLight;
 class Shader;
@@ -27,7 +28,7 @@ struct ScenePassOutput {
     RenderGraphResourceHandle emissiveMask; // 与 hdr 一样是单采样纹理，多重采样解析后也遵守此约定。
     RenderGraphResourceHandle singleSampleDepth;
     std::shared_ptr<const RenderQueue> surfaceQueue;
-    LocalLightStats localLights;
+    std::shared_ptr<const ClusterLightGrid> clusterLights;
 };
 
 class MeshRenderer {
@@ -46,6 +47,7 @@ public:
     std::size_t sceneAttachmentBytes() const;
     const RenderStats& getRenderStats() const { return lastRenderStats_; }
     const LocalShadowStats& localShadowStats() const { return localShadowStats_; }
+    const LocalLightStats& localLightStats() const { return localLightStats_; }
 
 private:
     struct LocalShadowAtlasInput {
@@ -84,6 +86,7 @@ private:
     std::unique_ptr<RenderTarget> localShadowAtlas_;
     LocalShadowCache localShadowCache_;
     LocalShadowStats localShadowStats_;
+    LocalLightStats localLightStats_;
     FrameBufferInfo lightDebugFramebuffer_;
     std::shared_ptr<Shader> lightDebugShader;
     std::unique_ptr<Geometry> lightDebugGeometry_;

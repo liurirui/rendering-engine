@@ -25,6 +25,8 @@ struct alignas(16) ClusterParameters {
 };
 
 static_assert(sizeof(ClusterParameters) == 128 && sizeof(ClusterLightSpan) == 8 && sizeof(ClusterLightMetrics) == 16);
+static_assert(offsetof(ClusterParameters, projectionScaleOffset) == 64 && offsetof(ClusterParameters, depthRange) == 80 &&
+    offsetof(ClusterParameters, viewportTileLightCount) == 96 && offsetof(ClusterParameters, dimensionsCapacity) == 112);
 
 ClusterLightBuffer allocateBuffer(RenderContext& context, const char* name, std::size_t bytes,
     const void* contents = nullptr, BufferHostAccess hostAccess = BufferHostAccess::None) {
@@ -36,11 +38,6 @@ void importBuffer(RenderGraph& graph, ClusterLightBuffer& buffer, bool initializ
     buffer.handle = initialized ? graph.importBuffer(name.c_str(), *buffer.native, buffer.range(), BufferAccess::Undefined) :
         graph.importBuffer(name.c_str(), *buffer.native);
 }
-
-struct ClusterLightBuildBuffers {
-    ClusterLightBuffer parameters;
-    ClusterLightBuffer counts;
-};
 
 } // 匿名命名空间结束
 
@@ -87,20 +84,20 @@ std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, 
         {nearDepth, farDepth, static_cast<float>(std::log(double(farDepth) / nearDepth)), std::log(nearDepth)},
         {extent.x, extent.y, ClusterLightGrid::tileSize, static_cast<std::uint32_t>(localLights.data.size())},
         glm::uvec4(grid->dimensions, indexCapacity)};
-    const auto build = std::make_shared<ClusterLightBuildBuffers>();
-    build->parameters = allocateBuffer(context, "lighting/cluster-parameters", sizeof(parameters), &parameters);
-    build->counts = allocateBuffer(context, "lighting/cluster-counts", static_cast<std::size_t>(clusterCount) * sizeof(std::uint32_t));
+    grid->parameters = allocateBuffer(context, "lighting/cluster-parameters", sizeof(parameters), &parameters);
+    const auto counts = std::make_shared<ClusterLightBuffer>(
+        allocateBuffer(context, "lighting/cluster-counts", static_cast<std::size_t>(clusterCount) * sizeof(std::uint32_t)));
     grid->lights = allocateBuffer(context, "lighting/local-lights", localLights.data.size() * sizeof(LocalLightData), localLights.data.data());
     const auto listAccess = readBackLists ? BufferHostAccess::Readback : BufferHostAccess::None;
     grid->spans = allocateBuffer(context, "lighting/cluster-spans", static_cast<std::size_t>(clusterCount) * sizeof(ClusterLightSpan), nullptr, listAccess);
     grid->indices = allocateBuffer(context, "lighting/cluster-indices", static_cast<std::size_t>(indexCount) * sizeof(std::uint32_t), nullptr, listAccess);
     grid->metrics = allocateBuffer(context, "lighting/cluster-metrics", sizeof(ClusterLightMetrics), nullptr, BufferHostAccess::Readback);
-    if (!build->parameters.native || !build->counts.native || !grid->lights.native || !grid->spans.native ||
+    if (!grid->parameters.native || !counts->native || !grid->lights.native || !grid->spans.native ||
         !grid->indices.native || !grid->metrics.native) return {};
 
-    importBuffer(graph, build->parameters, true);
+    importBuffer(graph, grid->parameters, true);
     importBuffer(graph, grid->lights, true);
-    importBuffer(graph, build->counts);
+    importBuffer(graph, *counts);
     importBuffer(graph, grid->spans);
     importBuffer(graph, grid->indices);
     importBuffer(graph, grid->metrics);
@@ -108,23 +105,23 @@ std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, 
     const auto groups = static_cast<std::uint32_t>((clusterCount + workGroupWidth - 1) / workGroupWidth);
     using Access = BufferAccess;
     using Result = RenderGraphPassResult;
-    graph.addPass("cluster light count", {build->parameters.access(Access::StorageRead), grid->lights.access(Access::StorageRead),
-        build->counts.access(Access::StorageWrite)}, [grid, build, count, groups](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
-        const std::vector<ComputeBufferBinding> bindings{build->parameters.binding(0, inputs), grid->lights.binding(1, inputs),
-            build->counts.binding(2, inputs)};
+    graph.addPass("cluster light count", {grid->parameters.access(Access::StorageRead), grid->lights.access(Access::StorageRead),
+        counts->access(Access::StorageWrite)}, [grid, counts, count, groups](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+        const std::vector<ComputeBufferBinding> bindings{grid->parameters.binding(0, inputs), grid->lights.binding(1, inputs),
+            counts->binding(2, inputs)};
         return rhi->dispatch(*count, bindings, {groups, 1, 1}) ? Result::Success : Result::Failed;
     });
-    graph.addPass("cluster light prefix", {build->parameters.access(Access::StorageRead), build->counts.access(Access::StorageRead),
+    graph.addPass("cluster light prefix", {grid->parameters.access(Access::StorageRead), counts->access(Access::StorageRead),
         grid->spans.access(Access::StorageWrite), grid->metrics.access(Access::StorageWrite)},
-        [grid, build, prefix](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
-            const std::vector<ComputeBufferBinding> bindings{build->parameters.binding(0, inputs), build->counts.binding(1, inputs),
+        [grid, counts, prefix](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+            const std::vector<ComputeBufferBinding> bindings{grid->parameters.binding(0, inputs), counts->binding(1, inputs),
                 grid->spans.binding(2, inputs), grid->metrics.binding(3, inputs)};
             return rhi->dispatch(*prefix, bindings, {1, 1, 1}) ? Result::Success : Result::Failed;
         });
-    const auto fillPass = graph.addPass("cluster light fill", {build->parameters.access(Access::StorageRead), grid->lights.access(Access::StorageRead),
+    const auto fillPass = graph.addPass("cluster light fill", {grid->parameters.access(Access::StorageRead), grid->lights.access(Access::StorageRead),
         grid->spans.access(Access::StorageRead), grid->indices.access(Access::StorageWrite)},
-        [grid, build, fill, groups](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
-            const std::vector<ComputeBufferBinding> bindings{build->parameters.binding(0, inputs), grid->lights.binding(1, inputs),
+        [grid, fill, groups](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+            const std::vector<ComputeBufferBinding> bindings{grid->parameters.binding(0, inputs), grid->lights.binding(1, inputs),
                 grid->spans.binding(2, inputs), grid->indices.binding(3, inputs)};
             return rhi->dispatch(*fill, bindings, {groups, 1, 1}) ? Result::Success : Result::Failed;
         });
@@ -135,7 +132,8 @@ std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, 
     if (readBackLists) {
         readback.push_back(grid->spans.access(Access::HostRead));
     }
-    graph.addPass("cluster light metrics", std::move(readback), [grid](RenderContext*) {
+    graph.addPass("cluster light metrics", std::move(readback), [grid](RenderContext* rhi) {
+        grid->metricsSubmission = rhi->recordingSubmission();
         grid->metricsReady = true;
         return Result::Success;
     }, RenderGraphPassPurpose::SideEffect);

@@ -18,6 +18,7 @@
 #include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
 #include "display_test_scene.h"
+#include "forward_plus_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
@@ -554,8 +555,10 @@ void verifyLocalLightUnits(RenderContext& context, const FrameCallback& beginFra
     Renderer renderer(context, assets);
     renderer.resize(size, size);
     const auto capture = [&](const RenderFrameInput* input = nullptr) {
+        RenderFrameOptions options;
+        options.localLighting.mode = LocalLightingMode::Fixed;
         beginFrame();
-        const auto frame = input ? renderer.renderFrame(*input, camera) : renderer.renderFrame(scene, camera);
+        const auto frame = input ? renderer.renderFrame(*input, camera, options) : renderer.renderFrame(scene, camera, options);
         endFrame();
         require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == 0, "local light unit frame failed");
         return std::pair{readPixel(*frame.color, size / 2, size / 2).r, frame.localLights};
@@ -5426,6 +5429,17 @@ int main(int argc, char** argv) {
             compute_test::verifyClusterLightLists(vulkan, "Vulkan", beginVulkan, endVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan cluster lists reported validation errors");
+            return;
+        }
+        if (testMode == "--verify-forward-plus") {
+            if (!vulkan.computeCapabilities() || vulkan.maxFragmentStorageBuffers() < 4) {
+                result = 77;
+                return;
+            }
+            compute_test::verifyForwardPlus(vulkan, "Vulkan", true, beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan Forward+ reported validation errors");
             return;
         }
         if (testMode == "--verify-compute-ssbo") {

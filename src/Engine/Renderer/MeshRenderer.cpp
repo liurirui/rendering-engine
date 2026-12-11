@@ -11,6 +11,7 @@
 #include "Renderer/MaterialSystem.h"
 #include "Assets/MeshResource.h"
 #include "Renderer/IBLSystem.h"
+#include "Renderer/Lighting/ClusteredLights.h"
 #include "Renderer/Lighting/LocalLights.h"
 #include "Renderer/RenderTarget.h"
 #include "Renderer/RenderCommand.h"
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 
 NAMESPACE_START
 
@@ -37,6 +39,45 @@ static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderIte
     if (std::shared_ptr<Shader> shader = assetManager.getShaderLibrary().get(item.shader))
         return shader.get();
     return fallbackShader.get();
+}
+
+using ClusteredMaterialShaders = std::map<std::vector<std::string>, std::shared_ptr<Shader>>;
+
+static bool supportsClusteredLighting(RenderContext& context) {
+    if (context.backend() == RenderBackend::OpenGL) {
+        const auto device = context.deviceInfo();
+        if (!device || device->apiMajor < 4 || (device->apiMajor == 4 && device->apiMinor < 3)) return false;
+    }
+    return context.computeCapabilities() && context.maxFragmentStorageBuffers() >= 4;
+}
+
+static ClusteredMaterialShaders prepareClusteredMaterialShaders(ShaderLibrary& shaders, const RenderQueue& queue) {
+    ClusteredMaterialShaders variants;
+    const auto prepare = [&](const std::vector<RenderItem>& items) {
+        for (const auto& item : items) {
+            if (item.shader.name != ShaderLibrary::DefaultLitShaderName()) continue;
+            const auto [position, inserted] = variants.try_emplace(item.shader.defines);
+            if (inserted) position->second = shaders.getClusteredLightingVariant(item.shader);
+        }
+    };
+    prepare(queue.opaqueItems);
+    prepare(queue.transparentItems);
+    return variants;
+}
+
+static bool bindClusteredLights(RenderContext& context, const ClusterLightGrid& grid, const RenderGraphPassInputs& inputs,
+    const ClusteredMaterialShaders& shaders) {
+    const std::vector<StorageBufferBinding> bindings{grid.parameters.binding(0, inputs), grid.lights.binding(1, inputs),
+        grid.spans.binding(2, inputs), grid.indices.binding(3, inputs)};
+    if (std::any_of(bindings.begin(), bindings.end(), [](const auto& binding) { return !binding.buffer; })) return false;
+    for (const auto& entry : shaders) {
+        if (!entry.second) continue;
+        const auto& blocks = entry.second->programLayout()->fragmentStorageBuffers;
+        for (const auto& block : blocks) {
+            if (block.minimumByteSize > bindings[block.binding].range.byteSize) return false;
+        }
+    }
+    return context.bindFragmentStorageBuffers(bindings);
 }
 
 static void setupLitShaderCommon(RenderContext& context, Shader& shader, const CameraView& view,
@@ -71,7 +112,8 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
     GraphicsPipeline basePipeline, const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
     const std::vector<RenderItem>& items, const Texture2D* shadowDepth, const Texture2D* cascadeAtlas,
     const DirectionalShadowCascades* cascades, const LocalLights& localLights, const LocalShadowPlan& localShadows,
-    const Texture2D* localAtlas, float materialMipBias) {
+    const Texture2D* localAtlas, float materialMipBias,
+    const ClusteredMaterialShaders* clusteredShaders, LocalLightStats& lightStats) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
     Shader* boundShader = nullptr;
     bool shadowReady = false;
@@ -81,8 +123,15 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
             continue;
         }
 
-        Shader* shader = resolveMaterialShader(assetManager, item, fallbackShader);
+        Shader* clustered = nullptr;
+        if (clusteredShaders && item.shader.name == ShaderLibrary::DefaultLitShaderName()) {
+            const auto found = clusteredShaders->find(item.shader.defines);
+            if (found != clusteredShaders->end()) clustered = found->second.get();
+        }
+        Shader* shader = clustered ? clustered : resolveMaterialShader(assetManager, item, fallbackShader);
         if (!shader) continue;
+        if (clustered) ++lightStats.clusteredDraws;
+        else ++lightStats.fixedDraws;
         if (boundShader != shader) {
             basePipeline.shader = shader;
             renderContext->bindPipeline(basePipeline);
@@ -128,7 +177,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
                 shader->setInt("localShadowAtlas", localAtlasSlot);
             }
             shader->setInt("localShadowColumns", localAtlas ? localShadows.tilesPerRow : 0);
-            bindFixedLocalLights(*shader, localLights, localAtlas != nullptr);
+            if (!clustered) bindFixedLocalLights(*shader, localLights, localAtlas != nullptr);
             if (localAtlas) {
                 for (const auto& tile : localShadows.tiles) {
                     const auto element = "[" + std::to_string(tile.index) + "]";
@@ -502,6 +551,8 @@ void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
     RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView) {
     localShadowStats_ = {};
+    localLightStats_ = {};
+    localLightStats_.requested = options.localLighting.mode;
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
     updateEnvironment(input.environmentHdrPath);
@@ -532,14 +583,42 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto shadowAtlas = cascades ? addCascadeShadowPass(*cascades, mainLight->shadowSettings.width,
         mainLight->shadowSettings.height, renderQueue, rg) : RenderGraphResourceHandle{};
     auto localLights = collectLocalLights(input);
-    const LocalLightStats lightsStats{localLights.pointCount - localLights.fixedPointCount(),
-        localLights.data.size() - localLights.pointCount - localLights.fixedSpotCount()};
+    localLightStats_.clippedPointLights = localLights.pointCount - localLights.fixedPointCount();
+    localLightStats_.clippedSpotLights = localLights.data.size() - localLights.pointCount - localLights.fixedSpotCount();
+    const bool clipsFixedLights = localLightStats_.clippedPointLights || localLightStats_.clippedSpotLights;
+    const bool wantsClusters = options.localLighting.mode == LocalLightingMode::Clustered ||
+        (options.localLighting.mode == LocalLightingMode::Automatic && clipsFixedLights);
+    ClusteredMaterialShaders clusteredShaders;
+    bool canBuildClusters = false;
+    if (wantsClusters) {
+        if (localLights.data.empty()) localLightStats_.fallback = LocalLightingFallback::EmptyLights;
+        else if (!supportsClusteredLighting(renderContext_)) localLightStats_.fallback = LocalLightingFallback::Unsupported;
+        else {
+            clusteredShaders = prepareClusteredMaterialShaders(assetManager_.getShaderLibrary(), *renderQueue);
+            canBuildClusters = std::any_of(clusteredShaders.begin(), clusteredShaders.end(), [](const auto& entry) {
+                return entry.second != nullptr;
+            });
+            if (!canBuildClusters) localLightStats_.fallback = LocalLightingFallback::ShaderUnavailable;
+        }
+    }
     const bool wantsLocalAtlas = std::any_of(localLights.data.begin(), localLights.data.end(), [](const LocalLightData& light) {
         return light.castShadows != 0;
     });
     const auto device = wantsLocalAtlas ? renderContext_.deviceInfo() : std::nullopt;
-    auto localShadows = planLocalShadows(localLights, options.localShadows,
-        device ? device->maxTexture2DDimension : 2048u);
+    const auto maxShadowExtent = device ? device->maxTexture2DDimension : 2048u;
+    auto localShadows = planLocalShadows(localLights, options.localShadows, maxShadowExtent, canBuildClusters);
+    std::shared_ptr<ClusterLightGrid> grid;
+    if (canBuildClusters) {
+        grid = addClusterLightPasses(renderContext_, assetManager_.getShaderLibrary(), rg, localLights, view, targetExtent(),
+            Camera::nearPlane, Camera::farPlane, options.localLighting.indexCapacity);
+        if (grid) {
+            localLightStats_.clusterDimensions = grid->dimensions;
+            localLightStats_.indexCapacity = grid->indexCapacity;
+        } else {
+            localLightStats_.fallback = LocalLightingFallback::GridUnavailable;
+            localShadows = planLocalShadows(localLights, options.localShadows, maxShadowExtent);
+        }
+    }
     const auto local = addLocalShadowPass(localShadows, renderQueue, rg);
     localShadowStats_.requestedTiles = localShadows.stats.requestedTiles;
     localShadowStats_.budgetRejectedTiles = localShadows.stats.budgetRejectedTiles;
@@ -562,10 +641,17 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         sceneResources.push_back(local.tilesToRender ? RenderGraphResourceAccess::sampleIfWritten(local.handle) :
             RenderGraphResourceAccess::sampleIfAvailable(local.handle));
     }
+    if (grid) {
+        using Access = RenderGraphResourceAccess;
+        sceneResources.push_back(Access::readFragmentStorageIfAvailable(grid->parameters.handle, grid->parameters.range(), true));
+        sceneResources.push_back(Access::readFragmentStorageIfAvailable(grid->lights.handle, grid->lights.range(), true));
+        sceneResources.push_back(Access::readFragmentStorageIfAvailable(grid->spans.handle, grid->spans.range()));
+        sceneResources.push_back(Access::readFragmentStorageIfAvailable(grid->indices.handle, grid->indices.range()));
+    }
     const auto scenePass = rg.addPass("scenePass", std::move(sceneResources),
         [this, &drawTarget, view, renderQueue, mainLight, lightSpaceMatrix,
             shadowTarget, shadowAtlas, cascades, local, localLights = std::move(localLights), localShadows = std::move(localShadows),
-            materialMipBias](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
+            grid, clusteredShaders = std::move(clusteredShaders), materialMipBias](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
         if (!renderContext->beginRendering(drawTarget.framebuffer())) return RenderGraphPassResult::Skipped;
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget);
         const auto* cascadeAtlas = inputs.sampledTexture(shadowAtlas);
@@ -576,13 +662,18 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             localShadowStats_.renderedTiles = local.tilesToRender;
             localShadowStats_.reusedTiles = static_cast<std::uint32_t>(localShadows.tiles.size()) - local.tilesToRender;
         }
+        const ClusteredMaterialShaders* activeClusters = nullptr;
+        if (grid) {
+            if (bindClusteredLights(*renderContext, *grid, inputs, clusteredShaders)) activeClusters = &clusteredShaders;
+            else localLightStats_.fallback = LocalLightingFallback::BindingUnavailable;
+        }
 
         depthStencilState.depthTest = true;
         depthStencilState.depthWrite = true;
         renderContext->setDepthStencilState(depthStencilState);
         renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
             graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->opaqueItems, shadowDepth, cascadeAtlas,
-            cascadePlan, localLights, localShadows, localAtlas, materialMipBias);
+            cascadePlan, localLights, localShadows, localAtlas, materialMipBias, activeClusters, localLightStats_);
 
         // 透明队列保持深度测试但关闭深度写入，并按相机距离从远到近绘制。
         if (!renderQueue->transparentItems.empty()) {
@@ -590,9 +681,16 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             renderContext->setDepthStencilState(depthStencilState);
             renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
                 graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->transparentItems, shadowDepth, cascadeAtlas,
-                cascadePlan, localLights, localShadows, localAtlas, materialMipBias);
+                cascadePlan, localLights, localShadows, localAtlas, materialMipBias, activeClusters, localLightStats_);
             depthStencilState.depthWrite = true;
             renderContext->setDepthStencilState(depthStencilState);
+        }
+        if (localLightStats_.clusteredDraws) {
+            localLightStats_.applied = LocalLightingMode::Clustered;
+            if (!localLightStats_.fixedDraws) {
+                localLightStats_.clippedPointLights = 0;
+                localLightStats_.clippedSpotLights = 0;
+            }
         }
 
         renderContext->endRendering();
@@ -603,7 +701,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     }
     if (!multisampled) {
         const bool exportSurface = options.needsSceneVelocity() || options.usesShutterBlur() || options.exportNormalRoughness;
-        return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, lightsStats};
+        return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, grid};
     }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
@@ -617,7 +715,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             return context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())
                 ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
-    return {resolvedHdr, sceneTarget, resolvedBloom, {}, nullptr, lightsStats};
+    return {resolvedHdr, sceneTarget, resolvedBloom, {}, nullptr, grid};
 }
 
 void MeshRenderer::handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output) {

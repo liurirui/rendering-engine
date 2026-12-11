@@ -5,6 +5,7 @@
 #include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
 #include "display_test_scene.h"
+#include "forward_plus_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
@@ -21,19 +22,39 @@ using namespace realtimerenderingengine;
 
 using compute_test::require;
 
-glm::vec4 readTexturePixel(OpenGLRenderContext& context, const Texture2D& texture, int x, int y) {
+std::vector<glm::vec4> readTexturePixels(OpenGLRenderContext& context, const Texture2D& texture) {
     std::vector<glm::vec4> pixels(texture.width() * texture.height());
     context.bindTexture2D(0, &texture);
     // glGetTexImage 属于纹理更新类访问，需要先同步此前的 imageStore。
     if (hasUsage(texture.desc().usage, TextureUsage::Storage)) glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
     require(context.checkErrors("OpenGL compute fixture readback"), "compute fixture color output could not be read");
-    return pixels[y * texture.width() + x];
+    return pixels;
 }
 
-class ClusterFillFailureContext final : public OpenGLRenderContext {
+glm::vec4 readTexturePixel(OpenGLRenderContext& context, const Texture2D& texture, int x, int y) {
+    return readTexturePixels(context, texture)[y * texture.width() + x];
+}
+
+class ClusterFailureContext final : public OpenGLRenderContext {
 public:
     void rejectNextFill() { dispatchesUntilFailure_ = 3; }
+    void rejectNextIndexTransition() { rejectIndexTransition_ = true; }
+    unsigned rejectExtraShadowTile(bool reject) {
+        rejectExtraShadowTile_ = reject;
+        return failedExtraShadowTiles_;
+    }
+
+    bool beginRendering(FrameBufferInfo& framebuffer) override {
+        const auto* depth = framebuffer.depthStencilAttachment.texture;
+        // 第二块瓦片位于图集首行，保留整张图集清除和第一块瓦片的绘制。
+        if (rejectExtraShadowTile_ && depth && depth->desc().debugName == "shadow/local-atlas:depth" &&
+            framebuffer.area.x == framebuffer.area.width && framebuffer.area.x > 0 && framebuffer.area.y == 0) {
+            ++failedExtraShadowTiles_;
+            return false;
+        }
+        return OpenGLRenderContext::beginRendering(framebuffer);
+    }
 
     bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& bindings,
         const std::array<std::uint32_t, 3>& groups) override {
@@ -41,8 +62,19 @@ public:
         return OpenGLRenderContext::dispatch(pipeline, bindings, groups);
     }
 
+    bool transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) override {
+        if (rejectIndexTransition_ && next == BufferAccess::FragmentStorageRead && buffer.desc().debugName == "lighting/cluster-indices") {
+            rejectIndexTransition_ = false;
+            return false;
+        }
+        return OpenGLRenderContext::transitionBuffer(buffer, range, previous, next);
+    }
+
 private:
     unsigned dispatchesUntilFailure_ = 0;
+    bool rejectIndexTransition_ = false;
+    bool rejectExtraShadowTile_ = false;
+    unsigned failedExtraShadowTiles_ = 0;
 };
 
 class FailingUpscaler final : public ExternalUpscaler {
@@ -270,7 +302,8 @@ int main(int argc, char** argv) {
     const bool rasterOnly = testMode == "--verify-luminance-raster";
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout";
+    const bool fixedLights = testMode == "--verify-forward-plus-raster";
+    const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" || fixedLights;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -300,10 +333,19 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (fixedLights || testMode == "--verify-forward-plus") {
+            if (fixedLights || (context.computeCapabilities() && context.maxFragmentStorageBuffers() >= 4)) {
+                ClusterFailureContext clusterContext;
+                const auto noop = [] {};
+                compute_test::verifyForwardPlus(clusterContext, "OpenGL", !fixedLights, noop, noop,
+                    [&](const Texture2D& texture) { return readTexturePixels(clusterContext, texture); },
+                    [&] { clusterContext.rejectNextFill(); }, [&] { clusterContext.rejectNextIndexTransition(); },
+                    [&](bool reject) { return clusterContext.rejectExtraShadowTile(reject); });
+            } else result = 77;
         } else if (testMode == "--verify-cluster-list") {
             if (context.computeCapabilities()) {
                 const auto noop = [] {};
-                ClusterFillFailureContext clusterContext;
+                ClusterFailureContext clusterContext;
                 compute_test::verifyClusterLightLists(clusterContext, "OpenGL", noop, noop,
                     [&] { clusterContext.rejectNextFill(); });
             } else {

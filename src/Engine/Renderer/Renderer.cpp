@@ -1,6 +1,7 @@
 #include "Renderer.h"
 
 #include "Display/DisplayRenderer.h"
+#include "Lighting/ClusteredLights.h"
 #include "MeshRenderer.h"
 #include "PostProcessRenderer.h"
 #include "Surface/SceneVelocityPass.h"
@@ -166,6 +167,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
 
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
     RenderFrameOptions options, bool sceneInput) {
+    lastClusterLights_.reset();
     const bool targetsReady = updateResolution(options);
     const bool useTemporal = options.requestsTemporalReconstruction();
     const bool singleSampleForTaa = useTemporal && (options.sceneSamples == 2 || options.sceneSamples == 4);
@@ -411,7 +413,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     }
     frame.displayColor = frameGraph_.exportedTexture(displayExport);
     frame.localShadows = meshRenderer_->localShadowStats();
-    frame.localLights = sceneOutput.localLights;
+    frame.localLights = meshRenderer_->localLightStats();
+    lastClusterLights_ = sceneOutput.clusterLights;
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
     frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
     frame.sceneVelocityValidity = frameGraph_.exportedTexture(validityExport);
@@ -528,6 +531,14 @@ bool Renderer::synchronizeTargets(float scale) {
 
 const RenderStats& Renderer::getRenderStats() const {
     return meshRenderer_->getRenderStats();
+}
+
+std::optional<ClusterLightMetrics> Renderer::readLastClusterLightMetrics() {
+    const auto grid = lastClusterLights_.lock();
+    if (!grid || !grid->metricsReady || (grid->metricsSubmission && !grid->metricsSubmission->submitted)) return {};
+    ClusterLightMetrics metrics;
+    if (!renderContext_.readBuffer(*grid->metrics.native, grid->metrics.range(), &metrics)) return {};
+    return metrics;
 }
 
 UpscalerAvailability Renderer::upscalerAvailability(UpscalerMode mode) const {
