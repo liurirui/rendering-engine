@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Engine/Assets/ShaderLibrary.h>
+#include <Engine/Renderer/RenderGraph/RenderGraph.h>
 #include <Engine/Renderer/RenderTarget.h>
 #include <RHI/Shader.h>
 #include <algorithm>
@@ -171,15 +172,28 @@ void verifyStorageSequence(RenderContext& context, const ComputeCapabilities& ca
     context.endRendering();
     require(!dispatchedInsideGraphics, "dispatch inside a graphics pass was accepted");
 
-    firstDispatch(*pipeline, forward, dataRange);
-    require(context.transitionBuffer(*output, dataRange, BufferAccess::StorageWrite, BufferAccess::StorageRead) &&
-        context.transitionBuffer(*input, dataRange, BufferAccess::StorageRead, BufferAccess::StorageWrite),
-        "compute-to-compute buffer barriers failed");
-    const std::vector<ComputeBufferBinding> backward{{0, output.get(), dataRange}, {3, input.get(), dataRange}};
-    require(context.dispatch(*pipeline, backward, {3, 1, 1}) &&
-        context.transitionBuffer(*input, dataRange, BufferAccess::StorageWrite, BufferAccess::HostRead) &&
-        context.transitionBuffer(*output, dataRange, BufferAccess::StorageRead, BufferAccess::HostRead),
-        "second dispatch or host read barriers failed");
+    RenderGraph graph;
+    const auto inputHandle = graph.importBuffer("SSBO input", *input, dataRange, BufferAccess::Undefined);
+    const auto outputHandle = graph.importBuffer("SSBO output", *output);
+    require(inputHandle.isValid() && outputHandle.isValid(), "could not import the compute fixture buffers");
+    graph.addPass("first sequence transform", {{inputHandle, BufferAccess::StorageRead, dataRange},
+        {outputHandle, BufferAccess::StorageWrite, dataRange}}, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        const std::vector<ComputeBufferBinding> bindings{{0, inputs.buffer(inputHandle, dataRange), dataRange},
+            {3, inputs.buffer(outputHandle, dataRange), dataRange}};
+        firstDispatch(*pipeline, bindings, dataRange);
+        return RenderGraphPassResult::Success;
+    });
+    graph.addPass("second sequence transform", {{outputHandle, BufferAccess::StorageRead, dataRange},
+        {inputHandle, BufferAccess::StorageWrite, dataRange}}, [&](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+        const std::vector<ComputeBufferBinding> bindings{{0, inputs.buffer(outputHandle, dataRange), dataRange},
+            {3, inputs.buffer(inputHandle, dataRange), dataRange}};
+        return rhi->dispatch(*pipeline, bindings, {3, 1, 1}) ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+    });
+    graph.addPass("sequence readback", {{inputHandle, BufferAccess::HostRead, dataRange},
+        {outputHandle, BufferAccess::HostRead, dataRange}}, [](RenderContext*) { return RenderGraphPassResult::Success; },
+        RenderGraphPassPurpose::SideEffect);
+    require(graph.executeForOutputs(&context) && graph.stats().failedPassCount == 0 && graph.stats().skippedPassCount == 0 &&
+        graph.stats().culledPassCount == 0, "the compute buffer graph did not reach the readback pass");
     if (context.backend() == RenderBackend::Vulkan) {
         std::uint32_t unsubmitted = 0;
         require(!context.readBuffer(*input, {offset, sizeof(unsubmitted)}, &unsubmitted), "unsubmitted Vulkan readback was accepted");

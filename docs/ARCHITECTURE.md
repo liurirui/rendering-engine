@@ -54,7 +54,7 @@ RHI
 
 OpenGL 与 Vulkan Compute 当前支持 SSBO。RHI 托管缓冲区与独立计算管线。每次调度显式提供所有存储缓冲区，检查字节范围、起始偏移对齐、各轴工作组数量及资源所属上下文。OpenGL 反射核对资源类型及绑定，读写权限沿用宿主与 GLSL 一致的声明。Vulkan 用 shaderc 编译 Compute 阶段，在 SPIR-V 中核对读写修饰、保留集合 0 内的绑定编号，并在创建模块前核对能力和扩展声明。当前 SSBO 路径使用核心计算与矩阵能力。计算管线使用独立的布局和绑定点。每次派发使用单独的描述符集，在帧 fence 完成后随描述符池回收。
 
-调度与缓冲屏障在图形阶段之外执行。调用方声明同一范围的前后访问。OpenGL 按消费者选择 shader storage 或 buffer update 屏障。Vulkan 以声明的字节范围和访问范围录制同步屏障，使用可见且一致的宿主内存实现当前 SSBO 分配。`Readback` 允许提交后等待帧 fence 并拷贝到调用方内存。规划后续让 RenderGraph 跟踪缓冲区范围和图像访问。 [OpenGL 4.3 核心规范](https://registry.khronos.org/OpenGL/specs/gl/glspec43.core.pdf) · [Vulkan 同步示例](https://docs.vulkan.org/guide/latest/synchronization_examples.html)
+调度与缓冲屏障在图形阶段之外执行。RenderGraph 可根据区段的实际前后访问准备缓冲区屏障，独立调用 RHI 时由调用方声明。OpenGL 按消费者选择 shader storage 或 buffer update 屏障。Vulkan 以声明的字节范围和访问范围录制同步屏障，使用可见且一致的宿主内存实现当前 SSBO 分配。`Readback` 允许提交后等待帧 fence 并拷贝到调用方内存。可写图像访问计划随后接入。 [OpenGL 4.3 核心规范](https://registry.khronos.org/OpenGL/specs/gl/glspec43.core.pdf) · [Vulkan 同步示例](https://docs.vulkan.org/guide/latest/synchronization_examples.html)
 
 `ShaderLibrary` 用 `ComputeShaderPassDesc` 登记计算源码与资源绑定，通过 `getComputePass` 按名称与宏集合取出 RHI 管线。计算阶段共用库的根目录、宏注入和文件热重载。成功重载后新查询获得新管线，已借出的不可变快照由调用方持有到本次使用完成。文件读取或编译失败时保留最近一次成功的变体，修复文件或触发手动刷新后可重新编译。计算与图形阶段各自调用对应的 RHI 创建接口。
 
@@ -204,7 +204,7 @@ OpenGL RHI 在顶层 Pass 开始时报告并清除遗留错误。多采样 Pass 
 
 宿主可用 `extractRenderFrameInput(scene, previous)` 传入前一次模拟的快照。同世界内唯一匹配的实例把前次的世界矩阵复制到 `previousWorldMatrix`。新出现的实例、已换世界或前次键重复的实例保留空值。宿主选择何时替换前次快照，因此为多个视口提取不会推进姿态。单参数提取只提供当前矩阵，直接提交也可自行提供前次矩阵。
 
-当前 `RenderGraph` 在录制前校验纹理句柄、用途和 mip／层范围。当读取显式依赖后登记的生产者时，图按重叠的 mip／层建立读写依赖，先执行就绪且登记最早的 Pass。环会在借池或录制前报错。没有前向引用时沿用登记顺序。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。全图执行保留各临时目标到清图；按输出执行时，同一配置的目标可在互不重叠的使用区间内复用。跨资源内存别名和 buffer 子资源图仍属后续工作。各 Pass 消费 `RenderQueueBuilder` 从帧输入构建的 `RenderItem`。
+当前 `RenderGraph` 在录制前校验资源句柄、用途和访问范围。当读取显式依赖后登记的生产者时，图按重叠的纹理 mip／层或缓冲区字节建立读写依赖，先执行就绪且登记最早的 Pass。环会在借池或录制前报错。没有前向引用时沿用登记顺序。Vulkan 执行图声明的同步与布局转换，OpenGL 在同一上下文顺序提交。全图执行保留各临时目标到清图。按输出执行时，同一配置的目标可在互不重叠的使用区间内复用。跨资源内存别名仍属后续工作。各场景 Pass 消费 `RenderQueueBuilder` 从帧输入构建的 `RenderItem`。
 
 调序时每个子资源的读者归属到它消费的版本。原地改写排在该版本的读者之后；两个改写同时要求覆盖同一个旧版本时报告冲突。未指定生产者的加载或只读后丢弃先消费登记在它前面的写入。图先收齐所有资源的版本依赖，再安排同一物理位置的覆盖顺序；没有依赖的写入链按链首登记顺序共用纹理。
 
@@ -496,7 +496,9 @@ example
 
 ## 17. RenderGraph 的资源和执行契约
 
-每个 Pass 声明纹理的 `Read`、`Write` 或 `ReadWrite` 访问。阴影、场景及灯光标记的声明读取 framebuffer 附件的实际 mip、层和加载动作。Clear 写入该子资源；Load 保留原内容，颜色或可写深度需要读写，仅用于测试的深度只读。深度清屏本身即写入，即使后续绘制关闭深度写入。
+每个 Pass 声明资源的 `Read`、`Write` 或 `ReadWrite` 访问。阴影、场景及灯光标记的声明读取 framebuffer 附件的实际 mip、层和加载动作。Clear 写入该子资源。Load 保留原内容，颜色或可写深度需要读写，仅用于测试的深度只读。深度清屏本身即写入，即使后续绘制关闭深度写入。
+
+缓冲区由调用方持有，用 `importBuffer` 在每张图中登记。重复导入同一缓冲区共用句柄，初始有效内容取范围的并集，重叠范围的前序访问必须一致。阶段声明的非零字节范围和导入范围共同决定分段，图沿用子资源的版本排序和裁剪。阶段只借用其声明允许的范围。成功写入更新区段来源，失败写入使重叠区段失效并保留同步所需的访问记录，跳过阶段保留旧内容与访问记录。`HostRead` 为提交后同步读回准备屏障。图按最终执行顺序校验，拒绝在该声明之后覆盖重叠字节。
 
 图自建的瞬态 framebuffer 按附件描述登记加载依赖。写入带 Load 的颜色或深度时，图要求该附件在本次执行中已有内容，例如先由 resolve 写入。池里上次使用留下的像素不能满足这个依赖。Clear 本身会写入，声明只读访问一个待清除的深度附件会使图校验失败。
 

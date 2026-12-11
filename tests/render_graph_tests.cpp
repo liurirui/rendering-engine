@@ -179,6 +179,15 @@ private:
 
 class TestContext final : public RenderContext {
 public:
+    struct BufferTransition {
+        BufferRange range;
+        BufferAccess previous;
+        BufferAccess next;
+    };
+    bool transitionBuffer(const Buffer&, BufferRange range, BufferAccess previous, BufferAccess next) override {
+        bufferTransitions.push_back({range, previous, next});
+        return true;
+    }
     bool transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange&) override {
         ++transitions;
         if (&texture == rejectNextSample && access == TextureAccess::ShaderSample) {
@@ -202,7 +211,133 @@ public:
     void drawIndexed(const Geometry&, std::uint32_t, std::uint32_t, PrimitiveTopology) override {}
     int transitions = 0;
     const Texture2D* rejectNextSample = nullptr;
+    std::vector<BufferTransition> bufferTransitions;
 };
+
+class TestBuffer final : public Buffer {
+public:
+    TestBuffer() : Buffer({64, BufferUsage::Storage, BufferHostAccess::Readback, "test buffer"}) {}
+};
+
+void verifyGraphBufferRanges() {
+    TestBuffer buffer;
+    TestContext context;
+    RenderGraph graph;
+    const auto handle = graph.importBuffer("partitioned storage", buffer, {0, 16}, BufferAccess::StorageWrite);
+    require(graph.importBuffer("same storage", buffer, {16, 16}, BufferAccess::StorageRead, false) == handle &&
+        !graph.importBuffer("conflict", buffer, {8, 8}, BufferAccess::HostRead).isValid() && !graph.getTexture(handle),
+        "buffer imports did not preserve identity, reject conflicting scopes, or distinguish textures");
+
+    std::string trace;
+    const auto reader = graph.reservePass();
+    const auto writer = graph.addPass("write adjacent ranges", {{handle, BufferAccess::StorageWrite, {8, 16}},
+        {handle, BufferAccess::StorageWrite, {24, 8}}}, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        require(inputs.buffer(handle, {9, 4}) == &buffer && !inputs.buffer(handle, {20, 8}),
+            "buffer access outside a single declared range was exposed");
+        trace += 'W';
+        return Result::Success;
+    });
+    RenderGraphResourceAccess consumed(handle, BufferAccess::StorageRead, {8, 24});
+    consumed.producer = writer;
+    require(graph.definePass(reader, "read produced range", {consumed}, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        require(inputs.buffer(handle, {8, 24}) == &buffer, "produced buffer range was unavailable");
+        trace += 'R';
+        return Result::Success;
+    }, RenderGraphPassPurpose::SideEffect), "buffer consumer could not be recorded");
+    graph.addPass("write unused tail", {{handle, BufferAccess::StorageWrite, {48, 16}}}, [](RenderContext*) {
+        return Result::Success;
+    });
+    graph.addPass("read undefined interval", {{handle, BufferAccess::StorageRead, {32, 16}}}, [&](RenderContext*) {
+        trace += '?';
+        return Result::Success;
+    }, RenderGraphPassPurpose::SideEffect);
+
+    const auto inputReport = graph.inspectRequiredInputs();
+    require(inputReport.validOrder && inputReport.missing.size() == 1 && inputReport.missing[0].firstMissingBytes &&
+        inputReport.missing[0].firstMissingBytes->offset == 32 && inputReport.missing[0].firstMissingBytes->byteSize == 16,
+        "undefined bytes were not reported precisely");
+    require(graph.executeForOutputs(&context) && trace == "WR" && graph.stats().culledPassCount == 1 &&
+        graph.stats().skippedPassCount == 1 && graph.stats().failedPassCount == 0, "buffer dependencies, culling or coverage were wrong");
+    const auto& transitions = context.bufferTransitions;
+    // 初始范围与阶段声明在 8/16/24/32 处分段，写入前仍保留各段导入的访问状态。
+    require(transitions.size() == 6 && transitions[0].range.offset == 8 && transitions[0].range.byteSize == 8 &&
+        transitions[0].previous == BufferAccess::StorageWrite && transitions[0].next == BufferAccess::StorageWrite &&
+        transitions[1].range.offset == 16 && transitions[1].previous == BufferAccess::StorageRead &&
+        transitions[3].range.offset == 8 && transitions[3].previous == BufferAccess::StorageWrite &&
+        transitions[3].next == BufferAccess::StorageRead, "buffer barriers did not follow the exact overlapping intervals");
+}
+
+void verifyGraphBufferFailures() {
+    TestBuffer buffer;
+    TestContext context;
+    RenderGraph graph;
+    auto handle = graph.importBuffer("external", buffer, {0, 64}, BufferAccess::StorageRead);
+    std::string trace;
+    const auto pass = [&](const char* name, BufferAccess access, BufferRange range, Result result, char mark) {
+        graph.addPass(name, {{handle, access, range}}, [&, result, mark](RenderContext*) {
+            trace += mark;
+            return result;
+        }, RenderGraphPassPurpose::SideEffect);
+    };
+    pass("partial write failed", BufferAccess::StorageWrite, {16, 16}, Result::Failed, 'F');
+    pass("unmodified bytes", BufferAccess::StorageRead, {0, 16}, Result::Success, 'R');
+    pass("tainted bytes", BufferAccess::StorageRead, {16, 16}, Result::Success, '?');
+    pass("skipped write", BufferAccess::StorageWrite, {32, 16}, Result::Skipped, 'S');
+    pass("still readable", BufferAccess::HostRead, {32, 16}, Result::Success, 'H');
+    pass("recover write", BufferAccess::StorageWrite, {16, 16}, Result::Success, 'W');
+    require(graph.execute(&context) && trace == "FRSHW" && graph.stats().failedPassCount == 1 &&
+        graph.stats().skippedPassCount == 2 && context.bufferTransitions.size() == 5 &&
+        context.bufferTransitions[3].previous == BufferAccess::StorageRead &&
+        context.bufferTransitions[4].previous == BufferAccess::StorageWrite, "failed and skipped writes lost content or hazard state");
+
+    const auto invalid = [&](BufferRange range) {
+        graph.clear();
+        handle = graph.importBuffer("external", buffer);
+        graph.addPass("invalid buffer uses", {{handle, BufferAccess::StorageWrite, {0, 16}},
+            {handle, BufferAccess::StorageRead, range}}, [](RenderContext*) { return Result::Success; });
+        require(!graph.execute(&context) && context.bufferTransitions.size() == 5, "invalid buffer graph recorded during validation");
+    };
+    invalid({8, 16});
+    invalid({60, 8});
+    invalid({0, 0});
+}
+
+void verifyGraphBufferHostReadOrder() {
+    TestBuffer buffer;
+    TestContext context;
+    RenderGraph graph;
+    auto handle = graph.importBuffer("readback", buffer);
+    const auto success = [](RenderContext*) { return Result::Success; };
+    graph.addPass("write readback data", {{handle, BufferAccess::StorageWrite, {8, 24}}}, success);
+    graph.addPass("prepare host read", {{handle, BufferAccess::HostRead, {12, 12}}}, success, RenderGraphPassPurpose::SideEffect);
+    graph.addPass("partially overwrite readback", {{handle, BufferAccess::StorageWrite, {20, 12}}}, success,
+        RenderGraphPassPurpose::SideEffect);
+    const bool validOrder = graph.inspectRequiredInputs().validOrder;
+    const bool executed = graph.executeForOutputs(&context);
+    require(!validOrder && !executed && context.bufferTransitions.empty(),
+        "partial overwrite after host-read preparation was recorded");
+
+    graph.clear();
+    handle = graph.importBuffer("readback", buffer);
+    const auto readback = graph.reservePass();
+    std::string trace;
+    const auto writer = graph.addPass("produce bytes", {{handle, BufferAccess::StorageWrite, {8, 16}}}, [&](RenderContext*) {
+        trace += 'W';
+        return Result::Success;
+    });
+    RenderGraphResourceAccess host(handle, BufferAccess::HostRead, {12, 12});
+    host.producer = writer;
+    require(graph.definePass(readback, "prepare host read after producer", {host}, [&](RenderContext*) {
+        trace += 'H';
+        return Result::Success;
+    }, RenderGraphPassPurpose::SideEffect), "could not define the sorted HostRead pass");
+    graph.addPass("write neighboring range", {{handle, BufferAccess::StorageWrite, {24, 8}}}, [&](RenderContext*) {
+        trace += 'N';
+        return Result::Success;
+    }, RenderGraphPassPurpose::SideEffect);
+    require(graph.inspectRequiredInputs().validOrder && graph.executeForOutputs(&context) && trace == "WHN",
+        "sorted HostRead or a later non-overlapping write was rejected");
+}
 
 void verifyInvalidDeclarations() {
     TestContext context;
@@ -759,6 +894,9 @@ int main() {
         verifyDynamicResolutionPolicy();
         verifyPostProcessPresets();
         verifyInvalidDeclarations();
+        verifyGraphBufferRanges();
+        verifyGraphBufferFailures();
+        verifyGraphBufferHostReadOrder();
         verifySubresourcesAndFailure();
         verifyAttachmentLoads();
         verifyTextureExports();

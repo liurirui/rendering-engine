@@ -3,6 +3,7 @@
 #include "RenderGraphPass.h"
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <vector>
 
@@ -37,6 +38,7 @@ public:
         std::string pass;
         std::string resource;
         realtimerenderingengine::TextureSubresource firstMissing;
+        std::optional<realtimerenderingengine::BufferRange> firstMissingBytes;
     };
     struct InputReport {
         bool validOrder = false;
@@ -56,6 +58,11 @@ public:
     // 重复声明同一外部纹理时，合并各次声明覆盖的 mip 层级和数组层范围。
     RenderGraphResourceHandle importInitializedTexture(const char* name, const realtimerenderingengine::Texture2D& texture,
         const realtimerenderingengine::TextureSubresourceRange& range = {});
+    // 调用方持有缓冲区。无初始范围声明的字节既无可读内容，也无前序访问。
+    RenderGraphResourceHandle importBuffer(const char* name, const realtimerenderingengine::Buffer& buffer);
+    // 可以分别声明各段的前序访问与内容有效性。重叠声明必须使用相同的前序访问。
+    RenderGraphResourceHandle importBuffer(const char* name, const realtimerenderingengine::Buffer& buffer,
+        realtimerenderingengine::BufferRange range, realtimerenderingengine::BufferAccess previous, bool initialized = true);
     // 句柄对应第 0 个颜色附件，向资源池借用的是整个渲染目标。
     RenderGraphResourceHandle createTransientRenderTarget(const char* name, const RenderGraphTextureDesc& desc);
     // 各纹理的内容相互独立，属于同一帧缓冲的视图共用一次资源池借用。
@@ -76,6 +83,7 @@ public:
         Execute&& execute, RenderGraphPassPurpose purpose = RenderGraphPassPurpose::TextureOutput) {
         if (slot.frame != frame_ || slot.index >= passes_.size() || passes_[slot.index]) return false;
         inheritTransientAttachmentActions(resources);
+        recordBufferBoundaries(resources);
         passes_[slot.index] = std::make_unique<RenderGraphExecutePass<std::decay_t<Execute>>>(
             name, std::move(resources), std::forward<Execute>(execute), purpose);
         return true;
@@ -85,6 +93,7 @@ public:
     RenderGraphPassHandle addPass(const char* name, std::vector<RenderGraphResourceAccess> resources, Execute&& execute,
         RenderGraphPassPurpose purpose = RenderGraphPassPurpose::TextureOutput) {
         inheritTransientAttachmentActions(resources);
+        recordBufferBoundaries(resources);
         passes_.push_back(std::make_unique<RenderGraphExecutePass<std::decay_t<Execute>>>(
             name, std::move(resources), std::forward<Execute>(execute), purpose));
         return {passes_.size() - 1, frame_};
@@ -94,6 +103,7 @@ private:
     RenderGraphResourceHandle findOrImportTexture(const char* name, const realtimerenderingengine::Texture2D& texture);
     bool validate() const;
     bool compileOrder(std::vector<std::size_t>& order) const;
+    bool validateBufferReadbackOrder(const std::vector<std::size_t>& order) const;
     bool executePasses(realtimerenderingengine::RenderContext* context, bool outputsOnly);
     void cullUnusedPasses(std::vector<std::size_t>& order) const;
     struct LeaseChanges {
@@ -110,6 +120,7 @@ private:
     };
     std::optional<AttachmentActions> transientAttachmentActions(const RenderGraphResourceAccess& use) const;
     void inheritTransientAttachmentActions(std::vector<RenderGraphResourceAccess>& resources) const;
+    void recordBufferBoundaries(const std::vector<RenderGraphResourceAccess>& resources);
     void acquireFramebuffer(std::size_t index);
     void releaseFramebuffer(std::size_t index);
     void releaseTransientResources();

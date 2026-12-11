@@ -16,6 +16,11 @@ enum class RenderGraphAccess {
 enum class DepthAttachmentUse { TestOnly, Write };
 
 struct RenderGraphResourceAccess {
+    struct BufferUse {
+        realtimerenderingengine::BufferAccess access;
+        realtimerenderingengine::BufferRange range;
+    };
+
     RenderGraphResourceHandle handle;
     RenderGraphAccess access;
     realtimerenderingengine::TextureAccess textureAccess;
@@ -25,6 +30,18 @@ struct RenderGraphResourceAccess {
     std::optional<realtimerenderingengine::AttachmentStoreAction> storeAction;
     // 指定后，读取范围内的每个子资源都须仍由这个 Pass 的成功写入提供。
     std::optional<RenderGraphPassHandle> producer;
+    std::optional<BufferUse> buffer;
+
+    static RenderGraphAccess bufferAccessMode(realtimerenderingengine::BufferAccess access) {
+        if (access == realtimerenderingengine::BufferAccess::StorageWrite) return RenderGraphAccess::Write;
+        if (access == realtimerenderingengine::BufferAccess::StorageReadWrite) return RenderGraphAccess::ReadWrite;
+        return RenderGraphAccess::Read;
+    }
+
+    RenderGraphResourceAccess(RenderGraphResourceHandle handle, realtimerenderingengine::BufferAccess access,
+        realtimerenderingengine::BufferRange range)
+        : handle(handle), access(bufferAccessMode(access)), textureAccess(realtimerenderingengine::TextureAccess::Undefined),
+          buffer(BufferUse{access, range}) {}
 
     static RenderGraphResourceAccess colorAttachment(RenderGraphResourceHandle handle,
         const realtimerenderingengine::ColorAttachment& color) {
@@ -74,6 +91,9 @@ class RenderGraphPassInputs {
 public:
     // 准备好整个采样视图后，仅在本次回调期间借用。
     const realtimerenderingengine::Texture2D* sampledTexture(RenderGraphResourceHandle handle) const;
+    // 仅在本次回调借用，且请求的字节范围必须包含于本阶段的一项声明。
+    const realtimerenderingengine::Buffer* buffer(RenderGraphResourceHandle handle,
+        realtimerenderingengine::BufferRange range) const;
 
 private:
     friend class RenderGraph;
@@ -82,6 +102,12 @@ private:
         const realtimerenderingengine::Texture2D* texture;
     };
     std::vector<Sample> samples_;
+    struct BufferedRange {
+        RenderGraphResourceHandle handle;
+        const realtimerenderingengine::Buffer* buffer;
+        realtimerenderingengine::BufferRange range;
+    };
+    std::vector<BufferedRange> buffers_;
 };
 
 enum class RenderGraphPassPurpose { TextureOutput, SideEffect };

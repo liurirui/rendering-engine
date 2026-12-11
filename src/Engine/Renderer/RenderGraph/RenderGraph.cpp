@@ -55,6 +55,50 @@ bool overlaps(const TextureSubresourceRange& lhs, const TextureSubresourceRange&
         rhs.firstLayer < lhs.firstLayer + lhs.layerCount;
 }
 
+bool overlaps(BufferRange lhs, BufferRange rhs) {
+    return lhs.offset < rhs.offset + rhs.byteSize && rhs.offset < lhs.offset + lhs.byteSize;
+}
+
+void recordBufferRange(RenderGraphResource::ImportedBuffer& buffer, BufferRange range) {
+    for (const auto offset : {range.offset, range.offset + range.byteSize}) {
+        auto& boundaries = buffer.boundaries;
+        const auto position = std::lower_bound(boundaries.begin(), boundaries.end(), offset);
+        if (position == boundaries.end() || *position != offset) boundaries.insert(position, offset);
+    }
+}
+
+BufferRange bufferRangeAt(const RenderGraphResource::ImportedBuffer& buffer, std::size_t index) {
+    return {buffer.boundaries[index], buffer.boundaries[index + 1] - buffer.boundaries[index]};
+}
+
+template<typename Visit>
+bool visitBufferRanges(const RenderGraphResource::ImportedBuffer& buffer, BufferRange range, Visit visit) {
+    if (!buffer.native->contains(range)) return false;
+    const auto& boundaries = buffer.boundaries;
+    auto index = static_cast<std::size_t>(std::upper_bound(boundaries.begin(), boundaries.end(), range.offset) - boundaries.begin() - 1);
+    for (; boundaries[index] < range.offset + range.byteSize; ++index) {
+        if (!visit(index)) return false;
+    }
+    return true;
+}
+
+std::size_t resourcePartCount(const RenderGraphResource& resource) {
+    if (resource.buffer) return resource.buffer->boundaries.size() - 1;
+    return static_cast<std::size_t>(layerCount(resource.textureDesc)) * textureMipCount(resource.textureDesc);
+}
+
+template<typename Visit>
+bool visitResourceParts(const RenderGraphResource& resource, const RenderGraphResourceAccess& use, Visit visit) {
+    if (use.buffer) return resource.buffer && visitBufferRanges(*resource.buffer, use.buffer->range, visit);
+    return !resource.buffer && visitSubresources(resource.textureDesc, use.range, visit);
+}
+
+bool supportsBufferAccess(const RenderGraphResource::ImportedBuffer& buffer, const RenderGraphResourceAccess& use) {
+    return use.buffer && !use.optional && !use.storeAction && use.textureAccess == TextureAccess::Undefined &&
+        use.access == RenderGraphResourceAccess::bufferAccessMode(use.buffer->access) &&
+        validBufferTransition(*buffer.native, use.buffer->range, BufferAccess::Undefined, use.buffer->access);
+}
+
 bool supportsAccess(const TextureDesc& desc, const RenderGraphResourceAccess& use) {
     if (use.storeAction == AttachmentStoreAction::Discard && use.textureAccess != TextureAccess::ColorAttachment &&
         use.textureAccess != TextureAccess::DepthAttachment) return false;
@@ -78,6 +122,14 @@ bool supportsAccess(const TextureDesc& desc, const RenderGraphResourceAccess& us
 const Texture2D* RenderGraphPassInputs::sampledTexture(RenderGraphResourceHandle handle) const {
     for (const auto& sample : samples_) {
         if (sample.handle == handle) return sample.texture;
+    }
+    return nullptr;
+}
+
+const Buffer* RenderGraphPassInputs::buffer(RenderGraphResourceHandle handle, BufferRange range) const {
+    for (const auto& declared : buffers_) {
+        if (declared.handle == handle && declared.buffer->contains(range) && range.offset >= declared.range.offset &&
+            range.offset + range.byteSize <= declared.range.offset + declared.range.byteSize) return declared.buffer;
     }
     return nullptr;
 }
@@ -116,18 +168,26 @@ void RenderGraph::inheritTransientAttachmentActions(std::vector<RenderGraphResou
     }
 }
 
+void RenderGraph::recordBufferBoundaries(const std::vector<RenderGraphResourceAccess>& resources) {
+    for (const auto& use : resources) {
+        if (!use.buffer || !isValidHandle(use.handle)) continue;
+        auto& buffer = resources_[use.handle.index].buffer;
+        if (buffer && buffer->native->contains(use.buffer->range)) recordBufferRange(*buffer, use.buffer->range);
+    }
+}
+
 bool RenderGraph::declaresProducer(const RenderGraphResourceAccess& read, std::size_t consumer) const {
     const auto writer = *read.producer;
     if (writer.frame != frame_ || writer.index >= passes_.size() || writer.index == consumer ||
         read.access == RenderGraphAccess::Write) return false;
-    const auto& desc = resources_[read.handle.index].textureDesc;
-    std::vector<bool> written(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc));
+    const auto& resource = resources_[read.handle.index];
+    std::vector<bool> written(resourcePartCount(resource));
     for (const auto& use : passes_[writer.index]->resources()) {
         if (use.handle != read.handle || use.access == RenderGraphAccess::Read ||
             use.storeAction == AttachmentStoreAction::Discard) continue;
-        visitSubresources(desc, use.range, [&](std::size_t index) { written[index] = true; return true; });
+        visitResourceParts(resource, use, [&](std::size_t index) { written[index] = true; return true; });
     }
-    return visitSubresources(desc, read.range, [&](std::size_t index) { return written[index]; });
+    return visitResourceParts(resource, read, [&](std::size_t index) { return written[index]; });
 }
 
 bool RenderGraph::validate() const {
@@ -139,7 +199,7 @@ bool RenderGraph::validate() const {
     }
     for (const auto& output : exports_) {
         for (const auto candidate : output.candidates) {
-            if (!isValidHandle(candidate)) {
+            if (!isValidHandle(candidate) || resources_[candidate.index].buffer) {
                 Logger::Error("RenderGraph invalid export candidate. output=" + output.name);
                 return false;
             }
@@ -156,15 +216,17 @@ bool RenderGraph::validate() const {
             }
             const auto& resource = resources_[use.handle.index];
             auto range = use.range;
-            if (!resolveRange(resource.textureDesc, range) || !supportsAccess(resource.textureDesc, use) ||
-                (use.optional && use.textureAccess != TextureAccess::ShaderSample)) {
-                Logger::Error("RenderGraph invalid texture range or access. pass=" + pass->name() +
+            const bool valid = resource.buffer ? supportsBufferAccess(*resource.buffer, use) :
+                (!use.buffer && resolveRange(resource.textureDesc, range) && supportsAccess(resource.textureDesc, use) &&
+                    (!use.optional || use.textureAccess == TextureAccess::ShaderSample));
+            if (!valid) {
+                Logger::Error("RenderGraph invalid resource range or access. pass=" + pass->name() +
                     ", resource=" + resource.name);
                 return false;
             }
             const auto attachment = transientAttachmentActions(use);
             if (use.producer && !declaresProducer(use, passIndex)) {
-                Logger::Error("RenderGraph invalid texture producer. pass=" + pass->name() + ", resource=" + resource.name);
+                Logger::Error("RenderGraph invalid resource producer. pass=" + pass->name() + ", resource=" + resource.name);
                 return false;
             }
             if (attachment && (use.storeAction != attachment->store ||
@@ -184,9 +246,15 @@ bool RenderGraph::validate() const {
             for (std::size_t previous = 0; previous < index; ++previous) {
                 const auto& other = uses[previous];
                 if (other.handle != use.handle) continue;
-                auto otherRange = other.range;
-                resolveRange(resource.textureDesc, otherRange);
-                if (overlaps(range, otherRange)) {
+                bool overlap = false;
+                if (resource.buffer) {
+                    overlap = overlaps(use.buffer->range, other.buffer->range);
+                } else {
+                    auto otherRange = other.range;
+                    resolveRange(resource.textureDesc, otherRange);
+                    overlap = overlaps(range, otherRange);
+                }
+                if (overlap) {
                     Logger::Error("RenderGraph overlapping declarations. pass=" + pass->name() +
                         ", resource=" + resource.name);
                     return false;
@@ -364,9 +432,9 @@ bool RenderGraph::compileOrder(std::vector<std::size_t>& order) const {
     for (std::size_t pass = 0; pass < passes_.size(); ++pass) {
         for (const auto& use : passes_[pass]->resources()) {
             auto& subresources = uses[use.handle.index];
-            const auto& desc = resources_[use.handle.index].textureDesc;
-            if (subresources.empty()) subresources.resize(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc));
-            visitSubresources(desc, use.range, [&](std::size_t index) {
+            const auto& resource = resources_[use.handle.index];
+            if (subresources.empty()) subresources.resize(resourcePartCount(resource));
+            visitResourceParts(resource, use, [&](std::size_t index) {
                 subresources[index].push_back({pass, &use});
                 return true;
             });
@@ -410,15 +478,24 @@ bool RenderGraph::compileOrder(std::vector<std::size_t>& order) const {
 RenderGraph::InputReport RenderGraph::inspectRequiredInputs() const {
     InputReport report;
     std::vector<std::size_t> order;
-    if (!validate() || !compileOrder(order)) return report;
+    if (!validate() || !compileOrder(order) || !validateBufferReadbackOrder(order)) return report;
     report.validOrder = true;
     std::vector<std::vector<bool>> possible;
     possible.reserve(resources_.size());
     for (const auto& resource : resources_) {
-        auto& initialized = possible.emplace_back(static_cast<std::size_t>(layerCount(resource.textureDesc)) *
-            textureMipCount(resource.textureDesc));
-        for (std::size_t i = 0; i < resource.initialContents.size(); ++i)
-            initialized[i] = resource.initialContents[i].origin == Origin::Imported;
+        auto& initialized = possible.emplace_back(resourcePartCount(resource));
+        if (resource.buffer) {
+            for (const auto& initial : resource.buffer->initialRanges) {
+                if (!initial.initialized) continue;
+                visitBufferRanges(*resource.buffer, initial.range, [&](std::size_t index) {
+                    initialized[index] = true;
+                    return true;
+                });
+            }
+        } else {
+            for (std::size_t i = 0; i < resource.initialContents.size(); ++i)
+                initialized[i] = resource.initialContents[i].origin == Origin::Imported;
+        }
     }
     std::vector<bool> canRun(passes_.size());
     for (const auto passIndex : order) {
@@ -427,9 +504,10 @@ RenderGraph::InputReport RenderGraph::inspectRequiredInputs() const {
         for (const auto& use : pass.resources()) {
             if (use.optional || use.access == RenderGraphAccess::Write) continue;
             const auto& resource = resources_[use.handle.index];
-            visitSubresources(resource.textureDesc, use.range, [&](std::size_t index) {
+            visitResourceParts(resource, use, [&](std::size_t index) {
                 if (possible[use.handle.index][index] && (!use.producer || canRun[use.producer->index])) return true;
-                report.missing.push_back({pass.name(), resource.name, subresourceAt(resource.textureDesc, index)});
+                if (resource.buffer) report.missing.push_back({pass.name(), resource.name, {}, bufferRangeAt(*resource.buffer, index)});
+                else report.missing.push_back({pass.name(), resource.name, subresourceAt(resource.textureDesc, index)});
                 return false;
             });
         }
@@ -438,13 +516,38 @@ RenderGraph::InputReport RenderGraph::inspectRequiredInputs() const {
         for (const auto& use : pass.resources()) {
             // 阶段可以跳过，丢弃或写入均不会排除此前内容仍存在的可能。
             if (use.access == RenderGraphAccess::Read || use.storeAction == AttachmentStoreAction::Discard) continue;
-            visitSubresources(resources_[use.handle.index].textureDesc, use.range, [&](std::size_t index) {
+            visitResourceParts(resources_[use.handle.index], use, [&](std::size_t index) {
                 possible[use.handle.index][index] = true;
                 return true;
             });
         }
     }
     return report;
+}
+
+bool RenderGraph::validateBufferReadbackOrder(const std::vector<std::size_t>& order) const {
+    if (std::none_of(resources_.begin(), resources_.end(), [](const auto& resource) { return resource.buffer.has_value(); })) return true;
+    std::vector<std::vector<bool>> readbackRanges(resources_.size());
+    for (const auto passIndex : order) {
+        const auto& pass = *passes_[passIndex];
+        for (const auto& use : pass.resources()) {
+            if (!use.buffer) continue;
+            const auto& resource = resources_[use.handle.index];
+            auto& prepared = readbackRanges[use.handle.index];
+            if (use.buffer->access == BufferAccess::HostRead) {
+                if (prepared.empty()) prepared.resize(resourcePartCount(resource));
+                visitResourceParts(resource, use, [&](std::size_t index) { prepared[index] = true; return true; });
+            } else if (use.access != RenderGraphAccess::Read && !prepared.empty()) {
+                // CPU 只能在提交后看到本批次最终内容，其间不能覆盖已声明读回的字节。
+                const bool unaffected = visitResourceParts(resource, use, [&](std::size_t index) { return !prepared[index]; });
+                if (!unaffected) {
+                    Logger::Error("RenderGraph buffer write follows HostRead. pass=" + pass.name() + ", resource=" + resource.name);
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 bool RenderGraph::execute(RenderContext* context) {
@@ -462,8 +565,7 @@ void RenderGraph::cullUnusedPasses(std::vector<std::size_t>& order) const {
     std::vector<std::vector<std::size_t>> neededFrom;
     neededFrom.reserve(resources_.size());
     for (const auto& resource : resources_)
-        neededFrom.emplace_back(static_cast<std::size_t>(layerCount(resource.textureDesc)) * textureMipCount(resource.textureDesc),
-            order.size());
+        neededFrom.emplace_back(resourcePartCount(resource), order.size());
     for (const auto& output : exports_) {
         for (const auto candidate : output.candidates)
             std::fill(neededFrom[candidate.index].begin(), neededFrom[candidate.index].end(), 0);
@@ -475,7 +577,7 @@ void RenderGraph::cullUnusedPasses(std::vector<std::size_t>& order) const {
             [&](const RenderGraphResourceAccess& use) {
                 if (use.access == RenderGraphAccess::Read && use.storeAction != AttachmentStoreAction::Discard) return false;
                 const auto index = use.handle.index;
-                return !visitSubresources(resources_[index].textureDesc, use.range,
+                return !visitResourceParts(resources_[index], use,
                     [&](std::size_t subresource) { return neededFrom[index][subresource] > i; });
             });
         if (!used) continue;
@@ -485,7 +587,7 @@ void RenderGraph::cullUnusedPasses(std::vector<std::size_t>& order) const {
             const auto& resource = resources_[index];
             if (use.access == RenderGraphAccess::Write) continue;
             const auto from = use.producer ? position[use.producer->index] : std::size_t{0};
-            visitSubresources(resource.textureDesc, use.range, [&](std::size_t subresource) {
+            visitResourceParts(resource, use, [&](std::size_t subresource) {
                 auto& start = neededFrom[index][subresource];
                 start = (std::min)(start, from);
                 return true;
@@ -535,20 +637,28 @@ bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly) {
     std::vector<std::size_t> order;
     if (!validate() || !compileOrder(order)) return false;
 
+    if (outputsOnly) cullUnusedPasses(order);
+    if (!validateBufferReadbackOrder(order)) return false;
     std::vector<LeaseChanges> changes;
-    if (outputsOnly) {
-        cullUnusedPasses(order);
-        changes = framebufferLifetimes(order);
-    } else {
+    if (outputsOnly) changes = framebufferLifetimes(order);
+    else {
         for (std::size_t i = 0; i < transientFramebuffers_.size(); ++i) acquireFramebuffer(i);
     }
     stats_.culledPassCount = passes_.size() - order.size();
     for (auto& resource : resources_) {
-        const auto& desc = resource.textureDesc;
-        if (resource.initialContents.empty())
-            resource.contents.assign(static_cast<std::size_t>(layerCount(desc)) * textureMipCount(desc), Contents{});
-        else
-            resource.contents = resource.initialContents;
+        if (resource.initialContents.empty()) resource.contents.assign(resourcePartCount(resource), Contents{});
+        else resource.contents = resource.initialContents;
+        if (resource.buffer) {
+            auto& buffer = *resource.buffer;
+            buffer.accesses.assign(resourcePartCount(resource), BufferAccess::Undefined);
+            for (const auto& initial : buffer.initialRanges) {
+                visitBufferRanges(buffer, initial.range, [&](std::size_t index) {
+                    buffer.accesses[index] = initial.previous;
+                    if (initial.initialized) resource.contents[index] = {Origin::Imported};
+                    return true;
+                });
+            }
+        }
     }
 
     std::vector<const RenderGraphResourceAccess*> ready;
@@ -576,25 +686,30 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
     ready.clear();
     ready.reserve(pass->resources().size());
     inputs.samples_.clear();
+    inputs.buffers_.clear();
     bool requiredInputsReady = true;
     for (const auto& use : pass->resources()) {
         const auto& resource = resources_[use.handle.index];
         std::size_t missing = 0;
-        const bool readable = use.access == RenderGraphAccess::Write || visitSubresources(resource.textureDesc,
-            use.range, [&](std::size_t index) {
+        const bool readable = use.access == RenderGraphAccess::Write || visitResourceParts(resource,
+            use, [&](std::size_t index) {
                 missing = index;
                 const auto& content = resource.contents[index];
                 if (use.producer) return content.origin == Origin::Pass && content.writer == use.producer->index;
                 return use.optional ? content.origin == Origin::Pass : content.origin != Origin::Undefined;
             });
-        if (!resource.texture || !readable) {
+        if ((!resource.texture && !resource.buffer) || !readable) {
             if (use.optional) continue;
             std::string detail = ", reason=texture unavailable";
-            if (resource.texture) {
+            if (resource.buffer) {
+                const auto part = bufferRangeAt(*resource.buffer, missing);
+                detail = ", byteOffset=" + std::to_string(part.offset) + ", byteSize=" + std::to_string(part.byteSize);
+            } else if (resource.texture) {
                 const auto part = subresourceAt(resource.textureDesc, missing);
-                detail = ", mip=" + std::to_string(part.mipLevel) + ", layer=" + std::to_string(part.layer) +
-                    (use.producer ? ", required producer=" + passes_[use.producer->index]->name() : ", reason=undefined contents");
+                detail = ", mip=" + std::to_string(part.mipLevel) + ", layer=" + std::to_string(part.layer);
             }
+            if (resource.texture || resource.buffer)
+                detail += use.producer ? ", required producer=" + passes_[use.producer->index]->name() : ", reason=undefined contents";
             Logger::Warn("RenderGraph resource unavailable. pass=" + pass->name() + ", resource=" + resource.name + detail);
             requiredInputsReady = false;
             break;
@@ -608,6 +723,20 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
     bool transitionsSucceeded = true;
     for (const auto* use : ready) {
         const auto& resource = resources_[use->handle.index];
+        if (resource.buffer) {
+            const auto& buffer = *resource.buffer;
+            const auto& requested = *use->buffer;
+            const auto transitioned = context && visitBufferRanges(buffer, requested.range, [&](std::size_t index) {
+                return context->transitionBuffer(*buffer.native, bufferRangeAt(buffer, index), buffer.accesses[index], requested.access);
+            });
+            if (!transitioned) {
+                Logger::Error("RenderGraph buffer transition failed. pass=" + pass->name() + ", resource=" + resource.name);
+                transitionsSucceeded = false;
+                break;
+            }
+            inputs.buffers_.push_back({use->handle, buffer.native, requested.range});
+            continue;
+        }
         if (!context || !context->transitionTexture(*resource.texture, use->textureAccess, use->range)) {
             if (context && use->optional) {
                 Logger::Warn("RenderGraph optional sample transition failed. pass=" + pass->name() +
@@ -635,11 +764,15 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
     if (result == RenderGraphPassResult::Failed) ++stats_.failedPassCount;
     for (const auto& use : pass->resources()) {
         const bool discard = use.storeAction == AttachmentStoreAction::Discard;
-        if (use.access == RenderGraphAccess::Read && !discard) continue;
+        const bool changesContents = use.access != RenderGraphAccess::Read || discard;
         auto& resource = resources_[use.handle.index];
-        visitSubresources(resource.textureDesc, use.range, [&](std::size_t index) {
-            resource.contents[index] = result == RenderGraphPassResult::Success && !discard
-                ? Contents{Origin::Pass, passIndex} : Contents{};
+        if (!changesContents && !resource.buffer) continue;
+        visitResourceParts(resource, use, [&](std::size_t index) {
+            if (resource.buffer) resource.buffer->accesses[index] = use.buffer->access;
+            if (changesContents) {
+                resource.contents[index] = result == RenderGraphPassResult::Success && !discard
+                    ? Contents{Origin::Pass, passIndex} : Contents{};
+            }
             return true;
         });
     }
@@ -663,7 +796,7 @@ const Texture2D* RenderGraph::exportedTexture(RenderGraphExportHandle handle) co
 bool RenderGraph::wasWritten(RenderGraphResourceHandle handle, const TextureSubresourceRange& range) const {
     if (!isValidHandle(handle)) return false;
     const auto& resource = resources_[handle.index];
-    return !resource.contents.empty() && visitSubresources(resource.textureDesc, range,
+    return !resource.buffer && !resource.contents.empty() && visitSubresources(resource.textureDesc, range,
         [&](std::size_t index) { return resource.contents[index].origin == Origin::Pass; });
 }
 
@@ -714,6 +847,39 @@ RenderGraphResourceHandle RenderGraph::findOrImportTexture(const char* name, con
     resource.textureDesc = texture.desc();
     resources_.push_back(std::move(resource));
     return {static_cast<std::uint32_t>(resources_.size() - 1), frame_};
+}
+
+RenderGraphResourceHandle RenderGraph::importBuffer(const char* name, const Buffer& buffer) {
+    if (!buffer.desc().byteSize || buffer.desc().usage != BufferUsage::Storage) return {};
+    for (std::size_t index = 0; index < resources_.size(); ++index) {
+        const auto& existing = resources_[index].buffer;
+        if (existing && existing->native == &buffer) return {static_cast<std::uint32_t>(index), frame_};
+    }
+    RenderGraphResource resource;
+    resource.name = name ? name : "external buffer";
+    resource.buffer.emplace();
+    resource.buffer->native = &buffer;
+    resource.buffer->boundaries = {0, buffer.desc().byteSize};
+    resources_.push_back(std::move(resource));
+    return {static_cast<std::uint32_t>(resources_.size() - 1), frame_};
+}
+
+RenderGraphResourceHandle RenderGraph::importBuffer(const char* name, const Buffer& buffer, BufferRange range,
+    BufferAccess previous, bool initialized) {
+    if (!buffer.contains(range) || (previous != BufferAccess::Undefined &&
+        !validBufferTransition(buffer, range, BufferAccess::Undefined, previous))) return {};
+    const auto handle = importBuffer(name, buffer);
+    if (!handle.isValid()) return {};
+    auto& data = *resources_[handle.index].buffer;
+    for (const auto& initial : data.initialRanges) {
+        if (initial.previous != previous && overlaps(initial.range, range)) {
+            Logger::Error("RenderGraph conflicting initial buffer access. resource=" + resources_[handle.index].name);
+            return {};
+        }
+    }
+    recordBufferRange(data, range);
+    data.initialRanges.push_back({range, previous, initialized});
+    return handle;
 }
 
 RenderGraphResourceHandle RenderGraph::createTransientRenderTarget(const char* name, const RenderGraphTextureDesc& desc) {
