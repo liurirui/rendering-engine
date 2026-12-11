@@ -54,6 +54,12 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
     shader.setFloat("materialMipBias", mipBias);
     shader.setFloat("normalScale", material.normalScale);
     shader.setFloat("occlusionStrength", material.occlusionStrength);
+    const auto nonNegative = [](float value) { return std::isfinite(value) ? std::max(value, 0.0f) : 0.0f; };
+    shader.setFloat("transmission", material.hasTransmission() ? std::min(material.transmission, 1.0f) : 0.0f);
+    shader.setFloat("transmissionIor", std::clamp(nonNegative(material.refractiveIndex), 1.0f, 3.0f));
+    shader.setFloat("transmissionThickness", nonNegative(material.transmissionThickness));
+    shader.setVec3("transmissionAbsorption", nonNegative(material.transmissionAbsorption.r),
+        nonNegative(material.transmissionAbsorption.g), nonNegative(material.transmissionAbsorption.b));
     shader.setBool("doubleSided", material.doubleSided);
     const bool usesMetallicRoughness = material.workflow == MaterialWorkflow::MetallicRoughness;
     const bool usesSpecularGlossiness = material.workflow == MaterialWorkflow::SpecularGlossiness;

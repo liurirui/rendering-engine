@@ -12,6 +12,7 @@
 #include "opaque_color_fixture.h"
 #include "screen_space_ao_fixture.h"
 #include "screen_space_reflection_fixture.h"
+#include "scene_transmission_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
 #include <glad.h>
@@ -387,9 +388,10 @@ int main(int argc, char** argv) {
     const bool hierarchyRaster = testMode == "--verify-hi-z-raster";
     const bool reflectionRaster = testMode == "--verify-ssr-trace-raster";
     const bool gtao = testMode == "--verify-gtao";
+    const bool transmission = testMode == "--verify-transmission";
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
         testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" ||
-        fixedLights || hierarchyRaster || reflectionRaster || gtao;
+        fixedLights || hierarchyRaster || reflectionRaster || gtao || transmission;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -419,6 +421,12 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (transmission) {
+            FullscreenFailureContext glassContext;
+            const auto noop = [] {};
+            surface_test::verifySceneTransmission(glassContext, "OpenGL 4.2", noop, noop,
+                [&](const Texture2D& texture) { return readTexturePixels(glassContext, texture); },
+                [&] { glassContext.rejectNextTarget("scene/transmission-input:color0"); });
         } else if (reflectionRaster || testMode == "--verify-ssr-trace") {
             if (reflectionRaster || context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
                 NearestStorageTextureContext reflectionContext;

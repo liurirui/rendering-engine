@@ -108,6 +108,10 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if (!grid) throw std::runtime_error("PBR sphere grid unavailable.");
             camera.setPosition(grid.cameraPosition);
             camera.setOrientation(-90.f, 0.f);
+        } else if (sceneKind == ViewerSceneKind::Glass) {
+            if (!addViewerGlassDemo(scene, assets)) throw std::runtime_error("Glass demo geometry unavailable.");
+            camera.setPosition(viewerGlassCameraPosition);
+            camera.setOrientation(-90.f, 0.f);
         } else {
             const auto* floor = createViewerFloor(scene, assets);
             if (!floor || !floor->resolvedMaterial().hasDiffuseMap()) throw std::runtime_error("Vulkan scene texture failed to load.");
@@ -187,7 +191,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             const auto label = temporalDemo ? demo.playbackLabel() : sceneKind == ViewerSceneKind::Shadow ? "Directional shadows"
                 : sceneKind == ViewerSceneKind::SpotShadow ? "Spot shadows"
                 : sceneKind == ViewerSceneKind::PointShadow ? "Point shadows"
-                : sceneKind == ViewerSceneKind::PbrGrid ? "PBR material spheres" : "";
+                : sceneKind == ViewerSceneKind::PbrGrid ? "PBR material spheres"
+                : sceneKind == ViewerSceneKind::Glass ? "Glass transmission" : "";
             if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel ||
                 frame.sceneExtent != shownSceneExtent || frame.displayExtent != shownDisplayExtent)) {
                 displayedSampleStatus = sampleStatus;
@@ -266,6 +271,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     const auto* hierarchy = frame.sceneDepthHierarchy;
                     Logger::Info(hierarchy ? "Vulkan Viewer Hi-Z active. levels=" + std::to_string(textureMipCount(hierarchy->desc()))
                         : "Vulkan Viewer Hi-Z unavailable for the current scene.");
+                }
+                if (frames == 0 && sceneKind == ViewerSceneKind::Glass && frame.sceneSamples == 1) {
+                    if (frame.transparentTransmissionDraws != 2)
+                        throw std::runtime_error("Glass demo did not draw both transmitting panes.");
+                    Logger::Info("Vulkan Viewer glass transmission. draws=" + std::to_string(frame.transparentTransmissionDraws));
                 }
                 if (frames == 0 && options.screenSpaceReflection.exportTrace) {
                     const auto* trace = frame.screenSpaceReflectionTrace;

@@ -128,6 +128,8 @@ struct RenderedFrame {
     const Texture2D* screenSpaceReflectionTrace = nullptr;
     // 成功合成了屏幕空间反射。单个未命中纹素仍保留探针镜面光。
     bool screenSpaceReflectionApplied = false;
+    // 本帧实际绑定不透明背景的透射绘制数。其余透明绘制沿用普通混合。
+    std::uint32_t transparentTransmissionDraws = 0;
     // 实际发布的 HDR 图资源名称，用于辨识当前帧的输出阶段。
     std::string hdrResourceName;
 };

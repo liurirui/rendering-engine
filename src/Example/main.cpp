@@ -174,6 +174,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--spot-shadow-demo") sceneKind = ViewerSceneKind::SpotShadow;
         else if (argument == "--point-shadow-demo") sceneKind = ViewerSceneKind::PointShadow;
         else if (argument == "--pbr-grid-demo") sceneKind = ViewerSceneKind::PbrGrid;
+        else if (argument == "--glass-demo") sceneKind = ViewerSceneKind::Glass;
         else if (argument == "--clustered-lights") frameOptions.localLighting.mode = LocalLightingMode::Clustered;
         else if (argument == "--ssao" || argument == "--gtao") {
             frameOptions.screenSpaceAo.enabled = true;
@@ -409,6 +410,14 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         camera.setOrientation(-90.f, 0.f);
         frameOptions.clearColor = {.023f, .026f, .031f, 1.f};
         glfwSetWindowTitle(window, "Render Engine | OpenGL | PBR material spheres");
+    } else if (sceneKind == ViewerSceneKind::Glass) {
+        if (!addViewerGlassDemo(scene, assetManager)) {
+            Logger::Error("Glass demo geometry unavailable.");
+            return 1;
+        }
+        camera.setPosition(viewerGlassCameraPosition);
+        camera.setOrientation(-90.f, 0.f);
+        glfwSetWindowTitle(window, "Render Engine | OpenGL | Glass transmission");
     } else {
         textureAction.label = "Change Floor Texture";
         scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");

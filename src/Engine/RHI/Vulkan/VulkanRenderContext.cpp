@@ -975,6 +975,15 @@ bool VulkanRenderContext::bindPassTexture2D(std::uint32_t slot, const Texture2D&
     return true;
 }
 
+void VulkanRenderContext::restorePassTexture2D(std::uint32_t slot) noexcept {
+    auto& s = *state_;
+    auto& bindings = s.passTextures2D;
+    const auto found = std::find_if(bindings.begin(), bindings.end(), [slot](const auto& binding) { return binding.slot == slot; });
+    if (found == bindings.end()) return;
+    s.sampled[slot] = found->previous;
+    bindings.erase(found);
+}
+
 bool VulkanRenderContext::prepareFramebuffer(FrameBufferInfo& framebuffer) {
     auto& s = *state_;
     if (framebuffer.resource) {

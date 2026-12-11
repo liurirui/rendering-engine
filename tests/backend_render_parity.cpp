@@ -24,6 +24,7 @@
 #include "opaque_color_fixture.h"
 #include "screen_space_ao_fixture.h"
 #include "screen_space_reflection_fixture.h"
+#include "scene_transmission_fixture.h"
 #include "pbr_grid_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "shader_include_fixture.h"
@@ -5319,6 +5320,13 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-transmission") {
+            surface_test::verifySceneTransmission(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan transmission produced validation errors");
+            return;
+        }
         if (testMode == "--verify-ssr-trace") {
             surface_test::verifyScreenSpaceReflection(vulkan, "Vulkan", true, beginVulkan, endVulkan,
                 [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });

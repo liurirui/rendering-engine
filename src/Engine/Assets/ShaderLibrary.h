@@ -82,6 +82,7 @@ public:
     static const char* ScreenSpaceAoShaderName();
     static const char* GtaoShaderName();
     static const char* SceneDepthHierarchyShaderName();
+    static const char* SceneTransmissionInputShaderName();
     static const char* SceneDepthReduceShaderName();
     static const char* SceneColorReduceShaderName();
     static const char* ScreenSpaceReflectionShaderName();

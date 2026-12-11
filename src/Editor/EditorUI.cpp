@@ -703,6 +703,16 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                     materialChanged |= ImGui::SliderFloat("Alpha Cutoff", &editableMaterial.alphaCutoff, 0.0f, 1.0f);
                 materialChanged |= ImGui::Checkbox("Double Sided", &editableMaterial.doubleSided);
                 materialChanged |= ImGui::SliderFloat("Opacity", &editableMaterial.opacity, 0.0f, 1.0f);
+                if (editableMaterial.alphaMode == MaterialAlphaMode::Auto || editableMaterial.alphaMode == MaterialAlphaMode::Blend) {
+                    materialChanged |= ImGui::SliderFloat("Transmission", &editableMaterial.transmission, 0.f, 1.f);
+                    if (editableMaterial.transmission > 0.f) {
+                        materialChanged |= ImGui::SliderFloat("Index of Refraction", &editableMaterial.refractiveIndex, 1.f, 3.f);
+                        materialChanged |= ImGui::DragFloat("Glass Thickness (world units)", &editableMaterial.transmissionThickness,
+                            .01f, 0.f, 1000.f, "%.3f");
+                        materialChanged |= ImGui::DragFloat3("Absorption (per world unit)", &editableMaterial.transmissionAbsorption.x,
+                            .01f, 0.f, 1000.f, "%.3f");
+                    }
+                }
 
                 if (materialChanged) {
                     selectedMesh->ensureMaterialInstance().material = editableMaterial;

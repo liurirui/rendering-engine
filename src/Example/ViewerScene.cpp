@@ -206,6 +206,41 @@ ViewerPbrGrid addViewerPbrGrid(Scene& scene, AssetManager& assets) {
     return grid;
 }
 
+bool addViewerGlassDemo(Scene& scene, AssetManager& assets) {
+    const glm::vec3 stripeColors[]{glm::vec3(.16f, .48f, 1.35f), glm::vec3(1.4f, .85f, .24f)};
+    for (int color = 0; color < 2; ++color) {
+        const auto name = color == 0 ? "Blue stripes" : "Amber stripes";
+        auto stripes = demoSurface(name, 0.f);
+        stripes.material->material.emissiveColor = stripeColors[color];
+        for (int stripe = color; stripe < 16; stripe += 2) {
+            const float x = -3.2f + stripe * .4f;
+            addDemoQuad(stripes, x, -2.1f, x + .4f, 2.1f, -1.4f);
+        }
+        if (!attachViewerMesh(scene, assets, stripes, color == 0 ? "viewer:blue-stripes" : "viewer:amber-stripes", false)) return false;
+    }
+    const auto addPane = [&](const char* name, const char* key, glm::vec3 position, float yaw, glm::vec3 absorption) {
+        auto pane = demoSurface(name, .025f);
+        auto& material = pane.material->material;
+        material.workflow = MaterialWorkflow::MetallicRoughness;
+        material.opacity = .82f;
+        material.transmission = 1.f;
+        material.refractiveIndex = 1.52f;
+        material.transmissionThickness = .72f;
+        material.transmissionAbsorption = absorption;
+        addDemoQuad(pane, -1.25f, -.88f, 1.25f, .88f, 0.f);
+        auto* node = attachViewerMesh(scene, assets, pane, key, false);
+        if (!node) return false;
+        node->getTransform().setLocalPosition(position);
+        node->getTransform().setLocalRotation({0.f, yaw, 0.f});
+        return true;
+    };
+    // 两块玻璃沿相反方向倾斜并穿过彼此，条纹用于观察折射位移。
+    if (!addPane("Near teal glass", "viewer:near-glass", {-.34f, 0.f, .1f}, 28.f, {.85f, .12f, .06f}) ||
+        !addPane("Far amber glass", "viewer:far-glass", {.34f, 0.f, -.15f}, -28.f, {.07f, .35f, .85f})) return false;
+    scene.AddLight(LightType::Point, {-.4f, 1.1f, 2.8f}, glm::vec3(1.f), 5.f);
+    return true;
+}
+
 bool ViewerTemporalDemo::initialize(Scene& scene, AssetManager& assets) {
     auto board = demoSurface("Checker backing", .125f);
     auto squares = demoSurface("Checker light squares", .75f);

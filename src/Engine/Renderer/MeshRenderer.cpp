@@ -19,6 +19,7 @@
 #include "Renderer/RenderQueueBuilder.h"
 #include "Renderer/Surface/ScreenSpaceAo.h"
 #include "Renderer/Surface/ScreenSpaceReflection.h"
+#include "Renderer/Surface/SceneTransmission.h"
 #include "RenderFrameInput.h"
 #include "RenderFrameOptions.h"
 #include <glm/glm.hpp>
@@ -45,11 +46,31 @@ static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderIte
     return fallbackShader.get();
 }
 
-static bool supportsScreenSpaceAo(const ShaderProgramLayout* layout) {
-    return layout && std::any_of(layout->samplers.begin(), layout->samplers.end(), [](const auto& sampler) {
-        return sampler.name == "engineScreenSpaceAo";
-    });
+constexpr char screenSpaceInputUniform[] = "engineScreenSpaceInput";
+constexpr char screenSpaceAoUniform[] = "engineScreenSpaceAo";
+constexpr int screenSpaceInputSlot = 0;
+
+static const char* screenSpaceInput(const ShaderProgramLayout* layout) {
+    if (!layout) return nullptr;
+    for (const auto& sampler : layout->samplers) {
+        if (sampler.name == screenSpaceInputUniform) return screenSpaceInputUniform;
+        if (sampler.name == screenSpaceAoUniform) return screenSpaceAoUniform;
+    }
+    return nullptr;
 }
+
+class ScopedTransmissionTexture {
+public:
+    ScopedTransmissionTexture(RenderContext& context, const Texture2D* input)
+        : context_(context), bound_(input && context.bindPassTexture2D(screenSpaceInputSlot, *input)) {}
+    ~ScopedTransmissionTexture() {
+        if (bound_) context_.restorePassTexture2D(screenSpaceInputSlot);
+    }
+    bool bound() const { return bound_; }
+private:
+    RenderContext& context_;
+    bool bound_;
+};
 
 using ClusteredMaterialShaders = std::map<std::vector<std::string>, std::shared_ptr<Shader>>;
 
@@ -117,16 +138,18 @@ static void setupLitShaderCommon(RenderContext& context, Shader& shader, const C
     IBLSystem::bindToShader(context, shader, iblSystem);
 }
 
-static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager& assetManager,
+static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, AssetManager& assetManager,
     const CameraView& view, const DirectionLight* mainLight, const glm::mat4& lightSpaceMatrix,
     GraphicsPipeline basePipeline, const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
     const std::vector<RenderItem>& items, const Texture2D* shadowDepth, const Texture2D* cascadeAtlas,
     const DirectionalShadowCascades* cascades, const LocalLights& localLights, const LocalShadowPlan& localShadows,
-    const Texture2D* localAtlas, float materialMipBias, bool screenSpaceAo,
+    const Texture2D* localAtlas, float materialMipBias, bool screenSpaceAo, const Texture2D* transmissionInput,
     const ClusteredMaterialShaders* clusteredShaders, LocalLightStats& lightStats) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
     Shader* boundShader = nullptr;
+    const char* screenInputUniform = nullptr;
     bool shadowReady = false;
+    std::uint32_t transmissionDraws = 0;
     MaterialSystem::PassBindings materialBindings(materialMipBias);
     for (const RenderItem& item : items) {
         if (!item.meshResource || !item.material) {
@@ -147,10 +170,10 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
             renderContext->bindPipeline(basePipeline);
             setupLitShaderCommon(*renderContext, *shader, view, mainLight, lightSpaceMatrix, iblSystem);
             const auto* layout = shader->programLayout();
-            if (supportsScreenSpaceAo(layout)) {
+            screenInputUniform = screenSpaceInput(layout);
+            if (screenInputUniform) {
                 shader->setBool("hasEngineScreenSpaceAo", screenSpaceAo);
-                // 关闭时指向已有的材质二维采样槽，Vulkan 仍会准备静态声明的描述符。
-                shader->setInt("engineScreenSpaceAo", screenSpaceAo ? 0 : 2);
+                shader->setInt(screenInputUniform, screenSpaceAo ? screenSpaceInputSlot : 2);
             }
             renderContext->bindTexture2D(1, shadowDepth);
             const auto filtering = mainLight ? directionalShadowFiltering(mainLight->shadowSettings) : DirectionalShadowFiltering{};
@@ -224,8 +247,18 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
         object.receiveShadows = item.receiveShadows && shadowReady;
         shader->setBool("receiveLocalShadows", item.receiveShadows && localAtlas);
         shader->bindObjectParameters(object);
+        const bool supportsTransmission = screenInputUniform == screenSpaceInputUniform &&
+            item.shader.name == ShaderLibrary::DefaultLitShaderName();
+        ScopedTransmissionTexture transmission(*renderContext, supportsTransmission && material.hasTransmission() ? transmissionInput : nullptr);
+        if (supportsTransmission) {
+            // 透明材质按排序交替绘制。每次绘制结束即归还临时采样槽。
+            shader->setBool("hasEngineTransmissionInput", transmission.bound());
+            shader->setInt(screenInputUniform, screenSpaceAo || transmission.bound() ? screenSpaceInputSlot : 2);
+        }
         drawMesh(*renderContext, *item.meshResource);
+        if (transmission.bound()) ++transmissionDraws;
     }
+    return transmissionDraws;
 }
 static RenderTargetDesc sceneTargetDescription(int width, int height) {
     SamplerInfo depthSampler;
@@ -635,6 +668,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     localLightStats_ = {};
     ambientOcclusionApplied_ = false;
     screenSpaceReflectionApplied_ = false;
+    transparentTransmissionDraws_ = 0;
     localLightStats_.requested = options.localLighting.mode;
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
@@ -718,7 +752,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             [&](const RenderItem& item) {
                 if (item.shader.name != ShaderLibrary::DefaultLitShaderName()) return false;
                 const auto shader = shaders.getPassStrict(item.shader, ShaderPassType::Forward);
-                return shader && supportsScreenSpaceAo(shader->programLayout());
+                return shader && screenSpaceInput(shader->programLayout());
             });
     SceneNormalRoughnessOutput surface;
     const bool wantsReflectionTrace = !multisampled && options.screenSpaceReflection.requestsTrace() &&
@@ -755,7 +789,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     auto drawForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
         localLights = std::move(localLights), localShadows = std::move(localShadows), grid,
         clusteredShaders = std::move(clusteredShaders), materialMipBias, ao](RenderContext* renderContext,
-            const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue) {
+            const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission) {
         if (!renderContext->beginRendering(target)) return RenderGraphPassResult::Skipped;
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget);
         const auto* cascadeAtlas = inputs.sampledTexture(shadowAtlas);
@@ -772,24 +806,24 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             else localLightStats_.fallback = LocalLightingFallback::BindingUnavailable;
         }
 
-        const auto drawItems = [&](const std::vector<RenderItem>& items, bool writeDepth, bool useAo) {
+        const auto drawItems = [&](const std::vector<RenderItem>& items, bool writeDepth, bool useAo, const Texture2D* background) {
             renderContext->setDepthStencilState({true, writeDepth});
-            renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
+            transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
                 graphicsPipeline, defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
-                cascadePlan, localLights, localShadows, localAtlas, materialMipBias, useAo, activeClusters, localLightStats_);
+                cascadePlan, localLights, localShadows, localAtlas, materialMipBias, useAo, background, activeClusters, localLightStats_);
         };
         if (queue != ForwardQueue::Transparent) {
             const auto* occlusion = inputs.sampledTexture(ao.full);
             if (occlusion) {
                 runRenderCommand("Apply screen-space AO", [&] {
-                    ambientOcclusionApplied_ = renderContext->bindPassTexture2D(0, *occlusion);
+                    ambientOcclusionApplied_ = renderContext->bindPassTexture2D(screenSpaceInputSlot, *occlusion);
                 });
             }
-            drawItems(renderQueue->opaqueItems, true, ambientOcclusionApplied_);
+            drawItems(renderQueue->opaqueItems, true, ambientOcclusionApplied_, nullptr);
         }
         // 透明队列沿用从远到近的顺序，只测试不透明深度。
         if (queue != ForwardQueue::Opaque && !renderQueue->transparentItems.empty()) {
-            drawItems(renderQueue->transparentItems, false, false);
+            drawItems(renderQueue->transparentItems, false, false, inputs.sampledTexture(transmission));
             renderContext->setDepthStencilState({true, true});
         }
         if (localLightStats_.clusteredDraws) localLightStats_.applied = LocalLightingMode::Clustered;
@@ -805,20 +839,26 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         return renderContext->checkErrors("scene pass") ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
     };
     const auto forward = std::make_shared<decltype(drawForward)>(std::move(drawForward));
-    const auto addForwardPass = [&](const char* name, FrameBufferInfo& target, ForwardQueue queue) {
+    const auto addForwardPass = [&](const char* name, FrameBufferInfo& target, ForwardQueue queue,
+        RenderGraphResourceHandle transmission = {}) {
         auto resources = lightingResources;
         resources.push_back(Access::colorAttachment(sceneTarget, target.colorAttachments[0]));
         resources.push_back(Access::colorAttachment(bloomMask, target.colorAttachments[1]));
         resources.push_back(Access::depthAttachment(depth, target.depthStencilAttachment,
             queue == ForwardQueue::Transparent ? DepthAttachmentUse::TestOnly : DepthAttachmentUse::Write));
         if (ao.full.isValid() && queue != ForwardQueue::Transparent) resources.push_back(Access::sampleIfWritten(ao.full));
+        if (transmission.isValid()) resources.push_back(Access::sampleIfWritten(transmission));
         return rg.addPass(name, std::move(resources),
-            [forward, &target, queue](RenderContext* context, const RenderGraphPassInputs& inputs) {
-                return (*forward)(context, inputs, target, queue);
+            [forward, &target, queue, transmission](RenderContext* context, const RenderGraphPassInputs& inputs) {
+                return (*forward)(context, inputs, target, queue, transmission);
             });
     };
     const bool captureOpaque = !multisampled && (options.exportOpaqueColor || (wantsReflectionTrace && surface.normalRoughness.isValid()));
-    const bool splitTransparency = (captureOpaque || ao.full.isValid()) && !renderQueue->transparentItems.empty();
+    const bool wantsTransmission = !multisampled && std::any_of(renderQueue->transparentItems.begin(),
+        renderQueue->transparentItems.end(), [](const RenderItem& item) {
+            return item.material && item.material->hasTransmission() && item.shader.name == ShaderLibrary::DefaultLitShaderName();
+        });
+    const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission) && !renderQueue->transparentItems.empty();
     auto& framebuffer = drawTarget.framebuffer();
     const auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", framebuffer,
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
@@ -848,13 +888,18 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         screenSpaceReflection_.reset();
     }
     if (splitTransparency) {
+        RenderGraphResourceHandle transmission;
+        if (wantsTransmission) {
+            if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
+            if (fullscreenQuad_) transmission = addTransmissionInput(rg, shaders, *fullscreenQuad_, sceneTarget, depth, view);
+        }
         if (transparentFramebuffer_.colorAttachments.empty()) {
             transparentFramebuffer_.colorAttachments = framebuffer.colorAttachments;
             for (auto& attachment : transparentFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
             transparentFramebuffer_.depthStencilAttachment = framebuffer.depthStencilAttachment;
             transparentFramebuffer_.depthStencilAttachment.action = AttachmentAction::Load;
         }
-        addForwardPass("sceneTransparent", transparentFramebuffer_, ForwardQueue::Transparent);
+        addForwardPass("sceneTransparent", transparentFramebuffer_, ForwardQueue::Transparent, transmission);
     }
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty())) {
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);

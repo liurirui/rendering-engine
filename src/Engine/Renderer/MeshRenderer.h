@@ -60,6 +60,7 @@ public:
     const LocalLightStats& localLightStats() const { return localLightStats_; }
     bool ambientOcclusionApplied() const { return ambientOcclusionApplied_; }
     bool screenSpaceReflectionApplied() const { return screenSpaceReflectionApplied_; }
+    std::uint32_t transparentTransmissionDraws() const { return transparentTransmissionDraws_; }
 
 private:
     struct LocalShadowAtlasInput {
@@ -109,6 +110,7 @@ private:
     std::unique_ptr<Geometry> fullscreenQuad_;
     bool ambientOcclusionApplied_ = false;
     bool screenSpaceReflectionApplied_ = false;
+    std::uint32_t transparentTransmissionDraws_ = 0;
     std::unique_ptr<SceneTextureHierarchy> sceneDepthHierarchy_;
     std::unique_ptr<ScreenSpaceReflection> screenSpaceReflection_;
     std::shared_ptr<Shader> lightDebugShader;

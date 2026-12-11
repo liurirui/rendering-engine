@@ -334,6 +334,19 @@ bool OpenGLRenderContext::bindPassTexture2D(std::uint32_t slot, const Texture2D&
     return true;
 }
 
+void OpenGLRenderContext::restorePassTexture2D(std::uint32_t slot) noexcept {
+    if (passStates_.empty()) return;
+    auto& bindings = passStates_.back().textures2D;
+    const auto found = std::find_if(bindings.begin(), bindings.end(), [slot](const auto& binding) { return binding.slot == slot; });
+    if (found == bindings.end()) return;
+    GLint activeUnit = GL_TEXTURE0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+    glActiveTexture(GL_TEXTURE0 + slot);
+    glBindTexture(GL_TEXTURE_2D, found->previousName);
+    glActiveTexture(activeUnit);
+    bindings.erase(found);
+}
+
 bool OpenGLRenderContext::generateMipmaps(const Texture2D& texture) {
     const auto name = textureName(&texture, TextureUsage::Sampled);
     if (!name || textureMipCount(texture.desc()) <= 1) return false;

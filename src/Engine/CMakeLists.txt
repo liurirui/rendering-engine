@@ -34,6 +34,8 @@ list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Surface/SceneSurfacePass.cpp"
     "${CURRENT_DIR}/Renderer/Surface/SceneTextureHierarchy.cpp"
     "${CURRENT_DIR}/Renderer/Surface/SceneTextureHierarchy.h"
+    "${CURRENT_DIR}/Renderer/Surface/SceneTransmission.cpp"
+    "${CURRENT_DIR}/Renderer/Surface/SceneTransmission.h"
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceAo.cpp"
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceAo.h"
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceReflection.cpp"

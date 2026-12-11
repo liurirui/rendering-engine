@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <RHI/Texture2D.h>
@@ -46,8 +47,16 @@ public:
     float normalScale = 1.0f;
     float occlusionStrength = 1.0f;
     bool doubleSided = false;
+    float transmission = 0.0f; // 透过实体材质的光照比例，与覆盖率 opacity 独立。
+    float transmissionThickness = 0.0f; // 沿表面法线的厚度，使用世界单位。
+    glm::vec3 transmissionAbsorption{0.0f}; // 线性 RGB 吸收系数，单位为世界距离的倒数。
+
+    bool hasTransmission() const {
+        return (alphaMode == MaterialAlphaMode::Auto || alphaMode == MaterialAlphaMode::Blend) &&
+            std::isfinite(transmission) && transmission > 0.0f;
+    }
     bool isTransparent() const { return alphaMode == MaterialAlphaMode::Blend ||
-        (alphaMode == MaterialAlphaMode::Auto && opacity < 0.999f); }
+        (alphaMode == MaterialAlphaMode::Auto && (opacity < 0.999f || hasTransmission())); }
 
     MaterialWorkflow workflow = MaterialWorkflow::EngineDefault;
 
