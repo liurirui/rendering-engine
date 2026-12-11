@@ -714,7 +714,8 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
                 missing = index;
                 const auto& content = resource.contents[index];
                 if (use.producer) return content.origin == Origin::Pass && content.writer == use.producer->index;
-                return use.optional ? content.origin == Origin::Pass : content.origin != Origin::Undefined;
+                if (use.optional && !use.allowInitializedImport) return content.origin == Origin::Pass;
+                return content.origin != Origin::Undefined;
             });
         if ((!resource.texture && !resource.buffer) || !readable) {
             if (use.optional) continue;

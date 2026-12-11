@@ -148,9 +148,11 @@ struct LocalShadowOptions {
 
 struct LocalShadowStats {
     std::uint32_t requestedTiles = 0;
+    // 本帧供前向阶段使用的瓦片，分为重绘和沿用上次提交的深度内容。
     std::uint32_t renderedTiles = 0;
     std::uint32_t budgetRejectedTiles = 0;
     glm::ivec2 atlasExtent{0};
+    std::uint32_t reusedTiles = 0;
 };
 
 struct RenderFrameOptions {

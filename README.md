@@ -49,6 +49,8 @@ cmake --build build/vulkan --config Release
 
 用 `--point-shadow-demo` 查看点光的屏外遮挡。普通点光默认只照明，设置 `PointLight::castShadows` 后可在图集中占用六个瓦片。预算不足六个可用瓦片时该点光继续照明。
 
+连续渲染时，`RenderedFrame::localShadows` 的 `renderedTiles` 与 `reusedTiles` 分别报告当前前向阶段可用的重绘和复用瓦片，`budgetRejectedTiles` 报告预算拒绝的请求。
+
 两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
 
 使用 `--smaa` 开启 SMAA 1x。OpenGL 工作台的 Display anti-aliasing 可选择 SMAA 1x，SMAA view 可查看合成结果、边缘或混合权重。

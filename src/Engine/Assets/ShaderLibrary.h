@@ -107,6 +107,8 @@ public:
 
     std::shared_ptr<Shader> getPassStrict(const ShaderHandle& handle, ShaderPassType pass,
         const std::vector<std::string>& defines = {});
+    // 仅返回内建深度阶段由本库发布且遵守标准深度输入约定的当前程序代际。
+    std::uint64_t standardShadowRevision(const Shader& program) const;
     // 返回本次编译的管线快照。成功热重载后，后续查询获得新快照，已借出的管线仍可使用。
     std::shared_ptr<const ComputePipeline> getComputePass(const ShaderHandle& handle);
     std::shared_ptr<Shader> getRigidVelocityVariant(const ShaderHandle& forward);
@@ -131,6 +133,7 @@ private:
         shader_source::FileTimes dependencies;
         // 最近一次成功编译的展开源码摘要，防止热重载失败时配对到另一版变体。
         std::array<std::size_t, 3> compiledSources{};
+        std::uint64_t standardShadowRevision = 0;
     };
 
     struct ComputeProgramRecord {

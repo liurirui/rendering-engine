@@ -26,6 +26,7 @@ struct RenderGraphResourceAccess {
     realtimerenderingengine::TextureAccess textureAccess;
     realtimerenderingengine::TextureSubresourceRange range;
     bool optional = false;
+    bool allowInitializedImport = false;
     // 省略时继承图自建附件的保存动作，外部附件默认保留。
     std::optional<realtimerenderingengine::AttachmentStoreAction> storeAction;
     // 指定后，读取范围内的每个子资源都须仍由这个 Pass 的成功写入提供。
@@ -64,6 +65,13 @@ struct RenderGraphResourceAccess {
     static RenderGraphResourceAccess sampleIfWritten(RenderGraphResourceHandle handle) {
         RenderGraphResourceAccess use(handle, realtimerenderingengine::TextureAccess::ShaderSample);
         use.optional = true;
+        return use;
+    }
+
+    // 也允许采样宿主声明内容已初始化的导入纹理。未定义内容或转换失败时仍可继续执行。
+    static RenderGraphResourceAccess sampleIfAvailable(RenderGraphResourceHandle handle) {
+        auto use = sampleIfWritten(handle);
+        use.allowInitializedImport = true;
         return use;
     }
 

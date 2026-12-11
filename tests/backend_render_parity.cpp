@@ -53,6 +53,19 @@ void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+class ShadowTestOpenGLContext final : public OpenGLRenderContext {
+public:
+    int failLocalShadowTile = 0;
+
+    bool beginRendering(FrameBufferInfo& framebuffer) override {
+        // 只拒绝局部图集的指定瓦片，已录制的其他瓦片和前向阶段仍走实际后端。
+        const auto* depth = framebuffer.depthStencilAttachment.texture;
+        if (failLocalShadowTile > 0 && framebuffer.area.width > 0 && depth &&
+            depth->desc().debugName == "shadow/local-atlas:depth" && --failLocalShadowTile == 0) return false;
+        return OpenGLRenderContext::beginRendering(framebuffer);
+    }
+};
+
 struct Sample {
     glm::vec4 color{0.0f};
     glm::vec4 displayColor{0.0f};
@@ -408,7 +421,8 @@ std::array<glm::vec3, 3> verifySpotShadows(RenderContext& context, const FrameCa
         beginFrame();
         const auto frame = renderer.renderFrame(scene, camera, options);
         endFrame();
-        require(frame.color && frame.localShadows.renderedTiles == 1, "near spot bias frame lost its atlas");
+        require(frame.color && frame.localShadows.renderedTiles + frame.localShadows.reusedTiles == 1,
+            "near spot bias frame lost its atlas");
         std::array<float, 9> pixels{};
         for (int x = -4; x <= 4; ++x) pixels[x + 4] = readPixel(*frame.color, extent / 2 + x, extent / 2).r;
         return pixels;
@@ -504,7 +518,7 @@ std::array<float, 6> verifyPointShadows(RenderContext& context, const FrameCallb
         Camera camera(glm::vec3(worldTransform * glm::vec4(demo.cameraPosition, 1.f)),
             glm::mat3(rotation) * viewerCamera.worldUp(), glm::degrees(std::atan2(forward.z, forward.x)), 0.f);
         const auto [sample, stats] = capture(camera, 7, &input);
-        if (stats.renderedTiles != 7 || stats.budgetRejectedTiles != 0 || std::abs(sample - shadowed) >= .04f)
+        if (stats.renderedTiles + stats.reusedTiles != 7 || stats.budgetRejectedTiles != 0 || std::abs(sample - shadowed) >= .04f)
             throw std::runtime_error("a point face or its offset after a spot tile lost the caster: " + std::to_string(face));
         faces[face] = sample;
     }
@@ -523,6 +537,200 @@ std::array<float, 6> verifyPointShadows(RenderContext& context, const FrameCallb
     for (const float sample : faces) std::cout << ' ' << sample;
     std::cout << ", seam max " << seamMax << '\n';
     return faces;
+}
+
+void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel, const char* backend, ShadowTestOpenGLContext* faultContext = nullptr) {
+    context.windowsWidth = context.windowsHeight = extent;
+    shader_test::IncludeSources files(backend);
+    AssetManager assets(context, ".");
+    // 保留正常内建阶段注册。热重载使用临时副本，避免篡改并行测试或 Viewer 的资源。
+    std::filesystem::create_directory(files.root / "resources");
+    std::filesystem::copy(assets.resolvePath("resources/shaders"), files.root / "resources/shaders",
+        std::filesystem::copy_options::recursive);
+    auto& library = assets.getShaderLibrary();
+    library.setRootPath(files.root.generic_string());
+    Scene scene("Local shadow cache");
+    const auto demo = addViewerPointShadowDemo(scene, assets);
+    require(demo.caster && demo.light, "could not create the point shadow cache fixture");
+    const auto lightPosition = demo.light->getPosition();
+    auto* spot = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, lightPosition, glm::vec3(1.f), 8.f));
+    spot->setDirection(viewerShadowDemoOrigin - lightPosition);
+    spot->setRange(demo.light->getRange());
+    auto& transform = demo.caster->getTransform();
+    auto& caster = *demo.caster->getMeshes().front();
+    const auto casterPosition = transform.localPosition();
+    Camera camera(demo.cameraPosition);
+    Renderer renderer(context, assets);
+    renderer.resize(extent, extent);
+    RenderFrameOptions options;
+    options.localShadows.tileResolution = 128;
+    options.localShadows.tileBudget = 7;
+    const auto capture = [&](const char* step, unsigned int failures = 0, const FrameCallback& beforeRender = {}) {
+        beginFrame();
+        if (beforeRender) beforeRender();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == failures, "local shadow cache frame failed");
+        const auto red = readPixel(*frame.color, extent / 2, extent / 2).r;
+        const auto stats = frame.localShadows;
+        std::cout << backend << " local cache " << step << ": drawn/reused " << stats.renderedTiles << '/' << stats.reusedTiles
+                  << ", rejected " << stats.budgetRejectedTiles << ", center red " << red << '\n';
+        return std::pair{red, stats};
+    };
+
+    const auto [first, cold] = capture("cold");
+    const auto [again, warm] = capture("warm");
+    require(cold.renderedTiles == 7 && cold.reusedTiles == 0 && warm.renderedTiles == 0 && warm.reusedTiles == 7 &&
+        first < .15f && std::abs(first - again) < .015f, "a static scene did not reuse its complete local atlas");
+    camera.setPosition(demo.cameraPosition + glm::vec3(.025f, 0, 0));
+    const auto [panned, cameraOnly] = capture("camera-only");
+    require(cameraOnly.renderedTiles == 0 && cameraOnly.reusedTiles == 7 && std::abs(panned - first) < .015f,
+        "camera motion invalidated the local shadow maps");
+    spot->setDirection(spot->getDirection() + glm::vec3(0, .06f, 0));
+    const auto [spotMoved, spotOnly] = capture("spot-only");
+    require(spotOnly.renderedTiles == 1 && spotOnly.reusedTiles == 6 && std::abs(spotMoved - first) < .015f,
+        "a spot orientation update disturbed the point tiles");
+
+    transform.setLocalPosition(casterPosition + glm::vec3(0, 3.f, 0));
+    const auto [lit, casterMoved] = capture("caster moved");
+    require(casterMoved.renderedTiles > 0 && casterMoved.reusedTiles > 0 &&
+        casterMoved.renderedTiles + casterMoved.reusedTiles == 7 && lit - first > .3f,
+        "a moved caster invalidated unrelated tiles or left stale depth behind");
+    transform.setLocalPosition(casterPosition);
+    transform.setLocalScale({-1.f, 1.f, 1.f});
+    const auto [mirrored, negativeScale] = capture("caster mirrored");
+    require(negativeScale.reusedTiles > 0 && mirrored < .15f, "a mirrored caster lost its local shadow");
+
+    auto& mask = caster.ensureMaterialInstance().material;
+    mask.alphaMode = MaterialAlphaMode::Mask;
+    mask.doubleSided = true;
+    mask.opacity = .25f;
+    const auto [masked, maskEdited] = capture("mask discards");
+    require(maskEdited.renderedTiles > 0 && maskEdited.reusedTiles > 0 && masked - mirrored > .3f,
+        "editing the masked material did not remove cached caster depth");
+    mask.alphaCutoff = .1f;
+    const auto [opaqueMask, maskRestored] = capture("mask casts");
+    require(maskRestored.renderedTiles > 0 && maskRestored.reusedTiles > 0 && opaqueMask < .15f,
+        "the new cutoff did not replace cached depth");
+
+    options.localShadows.tileBudget = 6;
+    const auto [onlySpot, limited] = capture("budget reduced");
+    require(limited.renderedTiles == 0 && limited.reusedTiles == 1 && limited.budgetRejectedTiles == 6 &&
+        onlySpot - opaqueMask > .2f, "the budget exposed old point depth or invalidated the preserved spot tile");
+    options.localShadows.tileBudget = 7;
+    require(capture("budget restored").first < .15f, "restored budget did not restore point shadowing");
+
+    if (faultContext) {
+        demo.light->setPosition(lightPosition + glm::vec3(0, .1f, 0));
+        faultContext->failLocalShadowTile = 2;
+        const auto [fallback, failed] = capture("second tile failed", 1);
+        require(faultContext->failLocalShadowTile == 0 && failed.renderedTiles == 0 && failed.reusedTiles == 0 &&
+            failed.atlasExtent == glm::ivec2(0) && fallback - first > .3f, "partial atlas failure published stale depth");
+        const auto [restored, retry] = capture("retry after failure");
+        require(retry.renderedTiles == 7 && retry.reusedTiles == 0 && restored < .15f,
+            "a failed atlas update did not force a complete retry");
+    }
+
+    options.localShadows.tileResolution = 96;
+    if (context.backend() == RenderBackend::Vulkan) {
+        beginFrame();
+        const auto firstRecording = renderer.renderFrame(scene, camera, options);
+        const auto secondRecording = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(firstRecording.color && secondRecording.color && firstRecording.localShadows.renderedTiles == 7 &&
+            secondRecording.localShadows.renderedTiles == 7 && secondRecording.localShadows.reusedTiles == 0,
+            "an unsubmitted Vulkan recording was reused as completed atlas content");
+        std::cout << backend << " local cache unsubmitted double recording: 7 drawn in each render\n";
+    } else {
+        require(capture("atlas resized").second.renderedTiles == 7, "a new atlas allocation was treated as initialized");
+    }
+    const auto [resizedColor, resizedWarm] = capture("resized warm");
+    require(resizedWarm.atlasExtent == glm::ivec2(288) && resizedWarm.reusedTiles == 7 && resizedColor < .15f,
+        "the resized submitted atlas was not reused");
+
+    TextureDesc textureDesc;
+    textureDesc.width = textureDesc.height = 1;
+    textureDesc.format = TextureFormat::RGBA8_UNorm;
+    textureDesc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
+    const std::shared_ptr<Texture2D> writableMask(context.createTexture2D(textureDesc));
+    require(writableMask != nullptr, "could not allocate a writable shadow mask");
+    mask.diffuseMap = writableMask;
+    FrameBufferInfo maskBuffer;
+    maskBuffer.colorAttachments.emplace_back().texture = mask.diffuseMap.get();
+    const auto writeMask = [&](float alpha) {
+        maskBuffer.colorAttachments.front().clearColor = {1, 1, 1, alpha};
+        require(context.beginRendering(maskBuffer), "could not write a shadow mask");
+        context.endRendering();
+    };
+    const auto [transparentMask, writableFirst] = capture("writable mask transparent", 0, [&] { writeMask(0.f); });
+    const auto [solidMask, writableChanged] = capture("writable mask solid", 0, [&] { writeMask(1.f); });
+    require(writableFirst.renderedTiles > 0 && writableFirst.reusedTiles > 0 && writableChanged.renderedTiles > 0 &&
+        writableChanged.reusedTiles > 0 && transparentMask - solidMask > .3f && solidMask < .15f,
+        "a writable mask with the same texture identity recycled stale atlas depth");
+    mask.diffuseMap.reset();
+    capture("standard shader warm-up");
+    const auto [beforeReplace, certified] = capture("standard shader fully reused");
+    require(certified.reusedTiles == 7 && beforeReplace < .15f, "depth replacement fixture did not start with a warm cache");
+
+    const auto shader = library.getPassStrict(ShaderHandle(ShaderLibrary::DepthOnlyShaderName()), ShaderPassType::Shadow);
+    require(shader && library.standardShadowRevision(*shader) == shader->programRevision() && shader->programRevision() != 0,
+        "could not locate the cached standard depth program");
+    const auto oldRevision = shader->programRevision();
+    const auto libraryReloads = library.getStats().successfulReloads;
+    // 宿主直接发布的程序改用材质颜色裁剪，颜色未进入内建深度输入的缓存键。
+    constexpr auto vertex = R"(#version 330 core
+layout(location = 0) in vec3 position;
+uniform mat4 lightSpaceMatrix;
+uniform mat4 model;
+void main() { gl_Position = lightSpaceMatrix * model * vec4(position, 1.0); }
+)";
+    constexpr auto fragment = R"(#version 330 core
+uniform vec3 diffuseColor;
+void main() { if (diffuseColor.r < 0.5) discard; }
+)";
+    require(shader->compileAndReplace(vertex, fragment) && shader->programRevision() > oldRevision &&
+        library.getStats().successfulReloads == libraryReloads && library.standardShadowRevision(*shader) == 0,
+        "direct depth replacement did not change its program revision independently of the library");
+    const auto [replaced, directProgram] = capture("direct shader discards");
+    mask.diffuseColor.r = .8f;
+    const auto [recolored, customInputs] = capture("direct shader casts after color edit");
+    require(directProgram.renderedTiles == 7 && directProgram.reusedTiles == 0 && customInputs.renderedTiles == 7 &&
+        customInputs.reusedTiles == 0 && replaced - recolored > .3f && recolored < .15f,
+        "a directly replaced shader or its custom depth inputs reused stale cached depth");
+
+    const auto customRevision = shader->programRevision();
+    library.updateHotReload(true);
+    require(shader->programRevision() > customRevision && library.standardShadowRevision(*shader) == shader->programRevision(),
+        "publishing the standard shader did not restore its depth input contract");
+    const auto [restoredColor, reloaded] = capture("standard shader republished");
+    const auto [reusedColor, reloadedWarm] = capture("republished shader reused");
+    require(reloaded.renderedTiles == 7 && reloadedWarm.reusedTiles == 7 && restoredColor < .15f &&
+        std::abs(reusedColor - restoredColor) < .015f, "standard shader publication did not rebuild then reuse its atlas");
+
+    constexpr auto fragmentPath = "resources/shaders/depth_only.frag";
+    const auto standardFragment = shader_source::expandIncludes(files.root / fragmentPath);
+    require(standardFragment.loaded, "the shadow fragment source was not available in the test asset root");
+    mask.diffuseColor.r = .2f;
+    const auto standardRevision = shader->programRevision();
+    files.write(fragmentPath, fragment);
+    library.updateHotReload(true);
+    require(shader->programRevision() > standardRevision && library.standardShadowRevision(*shader) == 0,
+        "a file reload with different depth inputs retained standard cache eligibility");
+    const auto [fileTransparent, changedFile] = capture("file shader discards");
+    mask.diffuseColor.r = .8f;
+    const auto [fileSolid, editedAfterReload] = capture("file shader casts after color edit");
+    require(changedFile.renderedTiles == 7 && editedAfterReload.renderedTiles == 7 && editedAfterReload.reusedTiles == 0 &&
+        fileTransparent - fileSolid > .3f && fileSolid < .15f, "file reload cached depth from untracked material inputs");
+
+    files.write(fragmentPath, standardFragment.text);
+    library.updateHotReload(true);
+    require(library.standardShadowRevision(*shader) == shader->programRevision(),
+        "restored source did not regain standard cache eligibility");
+    const auto rebuiltFile = capture("restored file rebuilt");
+    const auto reusedFile = capture("restored file reused");
+    require(rebuiltFile.second.renderedTiles == 7 && reusedFile.second.reusedTiles == 7,
+        "restoring the standard source did not recover atlas caching");
 }
 
 std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& beginFrame,
@@ -4965,7 +5173,7 @@ int main(int argc, char** argv) {
                 vkInstance = instance;
                 return glfwCreateWindowSurface(instance, vkWindow.get(), nullptr, surface);
             }, true);
-        OpenGLRenderContext gl;
+        ShadowTestOpenGLContext gl;
         const auto glInfo = gl.deviceInfo();
         require(glInfo && glInfo->apiMajor == glfwGetWindowAttrib(glWindow.get(), GLFW_CONTEXT_VERSION_MAJOR) &&
             glInfo->apiMinor == glfwGetWindowAttrib(glWindow.get(), GLFW_CONTEXT_VERSION_MINOR),
@@ -5042,6 +5250,13 @@ int main(int argc, char** argv) {
                 require(std::abs(glFaces[face] - vkFaces[face]) < .025f, "point shadow face differed between backends");
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "point shadow atlas reported Vulkan errors");
+            return;
+        }
+        if (testMode == "--verify-local-shadow-cache") {
+            verifyLocalShadowCache(gl, noop, noop, readGL, "OpenGL", &gl);
+            verifyLocalShadowCache(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "local shadow cache reported Vulkan errors");
             return;
         }
         const bool captureDirectional = argc == 3 && std::string_view(argv[1]) == "--capture-directional-shadows";

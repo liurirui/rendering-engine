@@ -27,8 +27,6 @@ struct ScenePassOutput {
     RenderGraphResourceHandle emissiveMask; // 与 hdr 一样是单采样纹理，多重采样解析后也遵守此约定。
     RenderGraphResourceHandle singleSampleDepth;
     std::shared_ptr<const RenderQueue> surfaceQueue;
-    RenderGraphResourceHandle localShadowAtlas;
-    LocalShadowStats localShadows;
 };
 
 class MeshRenderer {
@@ -46,18 +44,24 @@ public:
     SceneSampleFallback sceneSampleFallback() const { return sampleFallback_; }
     std::size_t sceneAttachmentBytes() const;
     const RenderStats& getRenderStats() const { return lastRenderStats_; }
+    const LocalShadowStats& localShadowStats() const { return localShadowStats_; }
 
 private:
+    struct LocalShadowAtlasInput {
+        RenderGraphResourceHandle handle;
+        std::uint32_t tilesToRender = 0;
+    };
+
     RenderGraphResourceHandle addShadowPass(const DirectionLight* light, const CameraView& stableView,
         const std::shared_ptr<RenderQueue>& queue,
         RenderGraph& graph, glm::mat4& lightSpaceMatrix);
     RenderGraphResourceHandle addCascadeShadowPass(const DirectionalShadowCascades& cascades,
         int tileWidth, int tileHeight, const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph);
-    RenderGraphResourceHandle addLocalShadowPass(const LocalShadowPlan& plan, const std::shared_ptr<RenderQueue>& queue,
+    LocalShadowAtlasInput addLocalShadowPass(const LocalShadowPlan& plan, const std::shared_ptr<RenderQueue>& queue,
         RenderGraph& graph);
     bool prepareShadowAtlas(std::unique_ptr<RenderTarget>& atlas, const char* name, int width, int height);
     RenderGraphPassResult renderShadowAtlas(RenderContext& context, FrameBufferInfo& framebuffer, const RenderQueue& queue,
-        const std::vector<ShadowAtlasTile>& tiles, int columns, glm::ivec2 tileExtent);
+        const std::vector<ShadowAtlasTile>& tiles, int columns, glm::ivec2 tileExtent, bool preserveOtherTiles = false);
     RenderGraphPassResult renderShadowView(RenderContext& context, FrameBufferInfo& framebuffer, const RenderQueue& queue,
         const glm::mat4& clipFromWorld);
 
@@ -77,6 +81,8 @@ private:
     std::unique_ptr<RenderTarget> shadowTarget_;
     std::unique_ptr<RenderTarget> shadowCascadeAtlas_;
     std::unique_ptr<RenderTarget> localShadowAtlas_;
+    LocalShadowCache localShadowCache_;
+    LocalShadowStats localShadowStats_;
     FrameBufferInfo lightDebugFramebuffer_;
     std::shared_ptr<Shader> lightDebugShader;
     std::unique_ptr<Geometry> lightDebugGeometry_;

@@ -687,6 +687,7 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
         std::swap(cacheDescriptorSets, replacement.cacheDescriptorSets);
         descriptorSets.clear();
         descriptorFrame.reset();
+        markProgramPublished();
         Logger::Info("Vulkan shader program ready. name=" + debugName);
         return true;
     }

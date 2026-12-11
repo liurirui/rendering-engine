@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <functional>
 #include <sstream>
+#include <string_view>
 
 NAMESPACE_START
 
@@ -59,6 +60,24 @@ std::string injectDefines(const std::string& source, const std::vector<std::stri
 void normalizeDefines(std::vector<std::string>& defines) {
     std::sort(defines.begin(), defines.end());
     defines.erase(std::unique(defines.begin(), defines.end()), defines.end());
+}
+
+std::uint64_t shadowSourceHash(std::string_view source) {
+    // FNV-1a 以 LF 为行尾，兼容 Git 在 Windows 检出时转换为 CRLF。
+    std::uint64_t hash = 14695981039346656037ull;
+    for (std::size_t index = 0; index < source.size(); ++index) {
+        if (source[index] == '\r' && index + 1 < source.size() && source[index + 1] == '\n') continue;
+        hash = (hash ^ static_cast<unsigned char>(source[index])) * 1099511628211ull;
+    }
+    return hash;
+}
+
+bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragment) {
+    // 仅认可已核验深度输入的 depth_only.vert 与 depth_only.frag 版本。修改这些文件后，
+    // 先核对网格、投影、模型矩阵、双面和遮罩的缓存键，再更新对应源码指纹。
+    constexpr std::uint64_t vertexHash = 0x7d41c88e3a3d71d4ull;
+    constexpr std::uint64_t fragmentHash = 0x2c68ab045188961dull;
+    return shadowSourceHash(vertex) == vertexHash && shadowSourceHash(fragment) == fragmentHash;
 }
 
 } // 匿名命名空间结束
@@ -230,6 +249,15 @@ std::shared_ptr<Shader> ShaderLibrary::getPassStrict(const ShaderHandle& handle,
     return handle.isValid() ? findPass(handle, pass, defines) : nullptr;
 }
 
+std::uint64_t ShaderLibrary::standardShadowRevision(const Shader& program) const {
+    static const auto key = buildProgramKey(DepthOnlyShaderName(), ShaderPassType::Shadow, {});
+    const auto record = programs_.find(key);
+    const auto revision = program.programRevision();
+    if (record == programs_.end() || record->second.shader.get() != &program ||
+        record->second.standardShadowRevision != revision) return 0;
+    return revision;
+}
+
 std::shared_ptr<Shader> ShaderLibrary::getRigidVelocityVariant(const ShaderHandle& forward) {
     return getSurfaceVariant(forward, SurfaceShaderVariant::RigidVelocity);
 }
@@ -349,6 +377,9 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     }
 
     record.compiledSources = sources;
+    const bool standardShadow = record.pass == ShaderPassType::Shadow && record.techniqueName == DepthOnlyShaderName() &&
+        geometryPath.empty() && matchesStandardShadowSource(vertexSource, fragmentSource);
+    record.standardShadowRevision = standardShadow ? record.shader->programRevision() : 0;
     if (!hadProgram) {
         ++stats_.programCount;
         if (!record.defines.empty()) ++stats_.variantCount;

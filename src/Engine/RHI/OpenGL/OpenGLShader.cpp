@@ -395,6 +395,7 @@ bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, c
     layout_ = std::move(layout);
     parameters_ = std::move(parameters);
     if (wasBound) owner_.activeParameterShader_ = parameters_.blocks.empty() ? nullptr : this;
+    markProgramPublished();
     return true;
 }
 

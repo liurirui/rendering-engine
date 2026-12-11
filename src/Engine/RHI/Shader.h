@@ -2,6 +2,7 @@
 
 #include <Base/Constants.h>
 #include <glm/glm.hpp>
+#include <cstdint>
 
 NAMESPACE_START
 
@@ -28,6 +29,8 @@ public:
     // 编译成功后替换可执行程序，失败时保留之前的程序。
     virtual bool compileAndReplace(const char* vertex, const char* fragment, const char* geometry = nullptr) = 0;
     virtual bool isValid() const = 0;
+    // 在同一个 Shader 对象上，成功发布新的可执行程序后递增。零表示没有发布记录。
+    std::uint64_t programRevision() const { return programRevision_; }
     // 返回当前已链接程序的反射视图。成功替换或销毁程序后需重新获取。
     virtual const ShaderProgramLayout* programLayout() const { return nullptr; }
 
@@ -54,6 +57,10 @@ public:
 
 protected:
     Shader() = default;
+    void markProgramPublished() { ++programRevision_; }
+
+private:
+    std::uint64_t programRevision_ = 0;
 };
 
 NAMESPACE_END

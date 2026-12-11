@@ -410,8 +410,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         return {};
     }
     frame.displayColor = frameGraph_.exportedTexture(displayExport);
-    frame.localShadows = sceneOutput.localShadows;
-    if (!frameGraph_.wasWritten(sceneOutput.localShadowAtlas)) frame.localShadows.renderedTiles = 0;
+    frame.localShadows = meshRenderer_->localShadowStats();
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
     frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
     frame.sceneVelocityValidity = frameGraph_.exportedTexture(validityExport);

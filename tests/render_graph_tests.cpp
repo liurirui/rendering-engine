@@ -914,11 +914,26 @@ void verifyOptionalSampleRequiresWrite() {
     TestContext context;
     RenderGraph graph;
     TestTexture texture(TextureUsage::Sampled | TextureUsage::ColorAttachment);
+    TestTexture emptyTexture(TextureUsage::Sampled);
     const auto input = graph.importTexture("initialized import", texture, true);
+    const auto empty = graph.importTexture("undefined import", emptyTexture);
     const auto optionalSample = RenderGraphResourceAccess::sampleIfWritten(input);
     graph.addPass("optional before write", {optionalSample}, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
         require(!inputs.sampledTexture(input) && !graph.wasWritten(input) && context.transitions == 0,
             "an initialized import was prepared as an optional current-frame sample before it was written");
+        return Result::Success;
+    });
+    const std::vector<RenderGraphResourceAccess> available{RenderGraphResourceAccess::sampleIfAvailable(input),
+        RenderGraphResourceAccess::sampleIfAvailable(empty)};
+    context.rejectNextSample = &texture;
+    graph.addPass("optional cached sample rejected", available, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        require(!inputs.sampledTexture(input) && !inputs.sampledTexture(empty),
+            "an optional import ignored a failed transition or sampled undefined data");
+        return Result::Success;
+    });
+    graph.addPass("optional cached sample retried", available, [&](RenderContext*, const RenderGraphPassInputs& inputs) {
+        require(inputs.sampledTexture(input) == &texture && !inputs.sampledTexture(empty) && !graph.wasWritten(input),
+            "an initialized optional import was unavailable without a current-frame write");
         return Result::Success;
     });
     graph.addPass("required read of initialized import", {{input, TextureAccess::ShaderSample}},
@@ -934,7 +949,7 @@ void verifyOptionalSampleRequiresWrite() {
             "optional sample did not become available after a successful write");
         return Result::Success;
     });
-    require(graph.execute(&context) && context.transitions == 3 && graph.stats().skippedPassCount == 0 &&
+    require(graph.execute(&context) && context.transitions == 5 && graph.stats().skippedPassCount == 0 &&
         graph.stats().failedPassCount == 0, "optional sample affected required graph execution");
 }
 

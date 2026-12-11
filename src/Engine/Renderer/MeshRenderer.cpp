@@ -426,10 +426,11 @@ bool MeshRenderer::prepareShadowAtlas(std::unique_ptr<RenderTarget>& atlas, cons
     return atlas->resize(width, height);
 }
 
-RenderGraphResourceHandle MeshRenderer::addLocalShadowPass(const LocalShadowPlan& plan,
+MeshRenderer::LocalShadowAtlasInput MeshRenderer::addLocalShadowPass(const LocalShadowPlan& plan,
     const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph) {
     if (plan.tiles.empty()) {
         localShadowAtlas_.reset();
+        localShadowCache_.clear();
         return {};
     }
     if (!depthMapShader) {
@@ -438,23 +439,53 @@ RenderGraphResourceHandle MeshRenderer::addLocalShadowPass(const LocalShadowPlan
         graphicsPipeline_DepthMap.shader = depthMapShader.get();
     }
     if (!depthMapShader || !prepareShadowAtlas(localShadowAtlas_, "shadow/local-atlas", plan.stats.atlasExtent.x,
-        plan.stats.atlasExtent.y)) return {};
+        plan.stats.atlasExtent.y)) {
+        localShadowCache_.clear();
+        return {};
+    }
+    const auto programRevision = assetManager_.getShaderLibrary().standardShadowRevision(*depthMapShader);
+    const bool preserve = localShadowCache_.canPreserve(plan.tileResolution, plan.tilesPerRow, programRevision);
+    if (!preserve) localShadowCache_.clear();
+    std::vector<LocalShadowTileContent> refreshed;
+    std::vector<ShadowAtlasTile> dirtyViews;
+    for (const auto& tile : plan.tiles) {
+        if (programRevision) {
+            auto content = describeLocalShadowTile(tile, *queue);
+            if (preserve && localShadowCache_.matches(content)) continue;
+            refreshed.push_back(std::move(content));
+        }
+        dirtyViews.push_back(tile);
+    }
     auto& framebuffer = localShadowAtlas_->framebuffer();
-    const auto atlas = graph.importTexture("shadow.local-atlas", *localShadowAtlas_->depthTexture());
-    graph.addPass("localShadows", {RenderGraphResourceAccess::depthAttachment(atlas,
-        framebuffer.depthStencilAttachment, DepthAttachmentUse::Write)},
-        [this, queue, &framebuffer, tiles = plan.tiles, columns = plan.tilesPerRow, resolution = plan.tileResolution](RenderContext* context) {
-            return renderShadowAtlas(*context, framebuffer, *queue, tiles, columns, glm::ivec2(resolution));
+    const auto atlas = graph.importTexture("shadow.local-atlas", *localShadowAtlas_->depthTexture(), preserve);
+    if (dirtyViews.empty()) return {atlas, 0};
+
+    // 局部清除只覆盖待更新瓦片，其余区域延续已初始化的内容。
+    auto attachment = framebuffer.depthStencilAttachment;
+    if (preserve) attachment.action = AttachmentAction::Load;
+    const auto count = static_cast<std::uint32_t>(dirtyViews.size());
+    graph.addPass("localShadows", {RenderGraphResourceAccess::depthAttachment(atlas, attachment, DepthAttachmentUse::Write)},
+        [this, queue, &framebuffer, preserve, programRevision, tiles = std::move(dirtyViews), refreshed = std::move(refreshed),
+            columns = plan.tilesPerRow, resolution = plan.tileResolution](RenderContext* context) mutable {
+            const auto result = renderShadowAtlas(*context, framebuffer, *queue, tiles, columns, glm::ivec2(resolution), preserve);
+            if (result != RenderGraphPassResult::Success) {
+                localShadowCache_.clear();
+            } else if (programRevision) {
+                localShadowCache_.publish(std::move(refreshed), resolution, columns, programRevision, context->recordingSubmission());
+            }
+            return result;
         });
-    return atlas;
+    return {atlas, count};
 }
 
 RenderGraphPassResult MeshRenderer::renderShadowAtlas(RenderContext& context, FrameBufferInfo& framebuffer,
-    const RenderQueue& queue, const std::vector<ShadowAtlasTile>& tiles, int columns, glm::ivec2 tileExtent) {
-    // 图阶段先清理所有瓦片，再逐区域绘制。只有全部成功才发布整张图集。
-    if (!context.beginRendering(framebuffer)) return RenderGraphPassResult::Skipped;
-    const bool cleared = runRenderCommand("clear shadow atlas", [&] { context.endRendering(); });
-    if (!context.checkErrors("clear shadow atlas") || !cleared) return RenderGraphPassResult::Failed;
+    const RenderQueue& queue, const std::vector<ShadowAtlasTile>& tiles, int columns, glm::ivec2 tileExtent,
+    bool preserveOtherTiles) {
+    if (!preserveOtherTiles) {
+        if (!context.beginRendering(framebuffer)) return RenderGraphPassResult::Skipped;
+        const bool cleared = runRenderCommand("clear shadow atlas", [&] { context.endRendering(); });
+        if (!context.checkErrors("clear shadow atlas") || !cleared) return RenderGraphPassResult::Failed;
+    }
     struct RestoreFramebuffer {
         FrameBufferInfo& target;
         ~RestoreFramebuffer() {
@@ -462,7 +493,7 @@ RenderGraphPassResult MeshRenderer::renderShadowAtlas(RenderContext& context, Fr
             target.depthStencilAttachment.action = AttachmentAction::Clear;
         }
     } restore{framebuffer};
-    framebuffer.depthStencilAttachment.action = AttachmentAction::Load;
+    framebuffer.depthStencilAttachment.action = preserveOtherTiles ? AttachmentAction::Clear : AttachmentAction::Load;
     for (const auto& tile : tiles) {
         const auto index = static_cast<int>(tile.index);
         framebuffer.area = {index % columns * tileExtent.x, index / columns * tileExtent.y, tileExtent.x, tileExtent.y};
@@ -501,6 +532,7 @@ void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
 
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
     RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView) {
+    localShadowStats_ = {};
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
     updateEnvironment(input.environmentHdrPath);
@@ -538,10 +570,9 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto device = wantsLocalAtlas ? renderContext_.deviceInfo() : std::nullopt;
     auto localShadows = planLocalShadows(input.spotLights, input.pointLights, options.localShadows,
         device ? device->maxTexture2DDimension : 2048u);
-    const auto localAtlasHandle = addLocalShadowPass(localShadows, renderQueue, rg);
-    auto localStats = localShadows.stats;
-    if (localAtlasHandle.isValid()) localStats.renderedTiles = static_cast<std::uint32_t>(localShadows.tiles.size());
-    else localStats.atlasExtent = glm::ivec2(0);
+    const auto local = addLocalShadowPass(localShadows, renderQueue, rg);
+    localShadowStats_.requestedTiles = localShadows.stats.requestedTiles;
+    localShadowStats_.budgetRejectedTiles = localShadows.stats.budgetRejectedTiles;
     auto& drawTarget = selectSceneTarget(options.sceneSamples);
     const bool multisampled = &drawTarget != sceneTarget_.get();
     drawTarget.framebuffer().colorAttachments.front().clearColor = options.clearColor;
@@ -557,16 +588,24 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     };
     if (shadowTarget.isValid()) sceneResources.push_back(RenderGraphResourceAccess::sampleIfWritten(shadowTarget));
     if (shadowAtlas.isValid()) sceneResources.push_back(RenderGraphResourceAccess::sampleIfWritten(shadowAtlas));
-    if (localAtlasHandle.isValid()) sceneResources.push_back(RenderGraphResourceAccess::sampleIfWritten(localAtlasHandle));
+    if (local.handle.isValid()) {
+        sceneResources.push_back(local.tilesToRender ? RenderGraphResourceAccess::sampleIfWritten(local.handle) :
+            RenderGraphResourceAccess::sampleIfAvailable(local.handle));
+    }
     const auto scenePass = rg.addPass("scenePass", std::move(sceneResources),
         [this, &drawTarget, view, renderQueue, mainLight, lightSpaceMatrix,
-            shadowTarget, shadowAtlas, cascades, localAtlasHandle, localShadows = std::move(localShadows),
+            shadowTarget, shadowAtlas, cascades, local, localShadows = std::move(localShadows),
             materialMipBias](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
         if (!renderContext->beginRendering(drawTarget.framebuffer())) return RenderGraphPassResult::Skipped;
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget);
         const auto* cascadeAtlas = inputs.sampledTexture(shadowAtlas);
         const auto* cascadePlan = cascades ? &*cascades : nullptr;
-        const auto* localAtlas = inputs.sampledTexture(localAtlasHandle);
+        const auto* localAtlas = inputs.sampledTexture(local.handle);
+        if (localAtlas) {
+            localShadowStats_.atlasExtent = localShadows.stats.atlasExtent;
+            localShadowStats_.renderedTiles = local.tilesToRender;
+            localShadowStats_.reusedTiles = static_cast<std::uint32_t>(localShadows.tiles.size()) - local.tilesToRender;
+        }
 
         depthStencilState.depthTest = true;
         depthStencilState.depthWrite = true;
@@ -594,7 +633,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     }
     if (!multisampled) {
         const bool exportSurface = options.needsSceneVelocity() || options.usesShutterBlur() || options.exportNormalRoughness;
-        return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, localAtlasHandle, localStats};
+        return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr};
     }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
@@ -608,7 +647,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             return context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())
                 ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
-    return {resolvedHdr, sceneTarget, resolvedBloom, {}, nullptr, localAtlasHandle, localStats};
+    return {resolvedHdr, sceneTarget, resolvedBloom, {}, nullptr};
 }
 
 void MeshRenderer::handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output) {
