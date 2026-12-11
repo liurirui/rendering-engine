@@ -2539,6 +2539,38 @@ void verifyTemporalUpscale(RenderContext& context, const FrameCallback& beginFra
     verifyUpscaleMipBias(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
 }
 
+void verifyExternalUpscalerFallback(RenderContext& context, UpscalerAvailability expectedAvailability,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    const Camera camera({0, 0, 3});
+    RenderFrameOptions options;
+    options.renderScale = .67f;
+    options.display.enabled = true;
+    options.sceneSamples = 4;
+    bool first = true;
+    for (const auto mode : {UpscalerMode::Fsr, UpscalerMode::Dlss, UpscalerMode::Xess}) {
+        options.upscaler = mode;
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(renderer.upscalerAvailability(mode) == expectedAvailability && frame.requestedUpscaler == mode &&
+            frame.requestedUpscalerAvailability == expectedAvailability && frame.appliedUpscaler == UpscalerMode::NativeTaa &&
+            frame.nativeTaaApplied && frame.sceneSamples == 1 && frame.color && frame.color->width() == 65 &&
+            frame.currentSceneHistory && frame.temporalFeedback && frame.temporalFeedback->width() == 65 &&
+            frame.displayColor && frame.displayColor->width() == 97,
+            "external mode did not execute the native TAA fallback with distinct request and status");
+        require(first || frame.viewHistoryStatus == ViewHistoryStatus::Continuous,
+            "switching vendor requests reset the still-active native TAA history");
+        std::cout << upscalerModeText(mode) << " -> " << upscalerModeText(frame.appliedUpscaler)
+            << ": " << upscalerAvailabilityText(frame.requestedUpscalerAvailability) << '\n';
+        first = false;
+    }
+}
+
 void verifyAaCombinations(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     AssetManager assets(context, ".");
@@ -3979,6 +4011,13 @@ int main(int argc, char** argv) {
             verifyTemporalUpscale(vulkan, beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan TAAU validation reported errors");
+            return;
+        }
+        if (testMode == "--verify-upscaler-fallback") {
+            verifyExternalUpscalerFallback(gl, UpscalerAvailability::BackendUnsupported, noop, noop);
+            verifyExternalUpscalerFallback(vulkan, UpscalerAvailability::SdkUnavailable, beginVulkan, endVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan upscaler fallback reported errors");
             return;
         }
         if (testMode == "--verify-aa-combinations") {

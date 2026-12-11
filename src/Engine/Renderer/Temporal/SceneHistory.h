@@ -2,6 +2,7 @@
 
 #include <Renderer/RenderGraph/RenderGraph.h>
 #include <Renderer/RenderTarget.h>
+#include "Upscaler.h"
 #include <array>
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
@@ -10,11 +11,6 @@
 NAMESPACE_START
 class ShaderLibrary;
 class RenderQueue;
-
-struct TemporalUvBounds {
-    glm::vec2 minUV{1.f};
-    glm::vec2 maxUV{0.f};
-};
 
 TemporalUvBounds transparentHistoryBounds(const RenderQueue& queue, const glm::mat4& stableViewProjection, glm::ivec2 extent);
 
@@ -57,16 +53,15 @@ public:
         RenderGraphResourceHandle depth, RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity,
         glm::ivec2 extent, const glm::mat4& projection);
     RenderGraphResourceHandle addPass(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
-        SceneHistoryTargets& history, RenderGraphResourceHandle color, RenderGraphResourceHandle depth,
-        glm::ivec2 extent, glm::vec2 jitterUV, const glm::mat4& projection);
+        SceneHistoryTargets& history, const UpscaleFrameInput& frame, glm::ivec2 extent, const glm::mat4& projection);
     ReprojectionExports addReprojection(RenderGraph& graph, ShaderLibrary& shaders, const Texture2D& previous, RenderGraphResourceHandle current,
         RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterUV, bool hasPreviousDepth,
         bool clipColors, bool useForegroundMotion);
-    RenderGraphResourceHandle addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
-        RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterUV, bool sharpen);
+    UpscaleOutput addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
+        const UpscaleFrameInput& frame, glm::ivec2 extent, bool sharpen);
     TemporalResolveExports addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, SceneHistoryTargets& targets,
         RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
-        const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterUV, std::optional<TemporalReactiveInputs> reactive);
+        const RenderTarget* previous, glm::ivec2 extent, const UpscaleFrameInput& frame, std::optional<TemporalReactiveInputs> reactive);
 private:
     enum class Filter { DepthTest, ColorClip };
     RenderGraphResourceHandle addFilter(RenderGraph& graph, ShaderLibrary& shaders, Filter filter, RenderGraphResourceHandle history,

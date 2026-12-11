@@ -1,4 +1,5 @@
 #include "PostProcessRenderer.h"
+#include "Temporal/Upscaler.h"
 #include "FullscreenQuad.h"
 #include "MeshRenderer.h"
 #include <Assets/AssetManager.h>
@@ -191,9 +192,10 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
 }
 
 FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePassOutput& scene,
-    const RenderFrameOptions& options, RenderGraphResourceHandle reconstructedScene, glm::ivec2 reconstructedExtent, glm::vec2 jitterUV,
+    const RenderFrameOptions& options, const UpscaleOutput& reconstruction, glm::vec2 jitterUV,
     const std::optional<ShutterBlurInputs>& shutter) {
     FrameColorCandidates outputs{scene.hdr};
+    const auto reconstructedScene = reconstruction.hdr;
     if (reconstructedScene.isValid()) outputs.push_back(reconstructedScene);
     const bool hadMotionHistory = motionHistoryValid_;
     motionHistoryValid_ = false;
@@ -202,7 +204,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
 
     const glm::ivec2 sceneExtent(sceneColor->width(), sceneColor->height());
     // 泛光和无深度镜头效果保留已重建的 HDR 网格。用场景像素配置的参数仍以场景尺寸换算。
-    const auto outputExtent = reconstructedScene.isValid() ? reconstructedExtent : sceneExtent;
+    const auto outputExtent = reconstructedScene.isValid() ? reconstruction.extent : sceneExtent;
     const int width = outputExtent.x;
     const int height = outputExtent.y;
     SamplerInfo sampler;

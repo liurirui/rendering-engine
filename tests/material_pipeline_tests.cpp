@@ -983,6 +983,54 @@ static void verifyUpscaleHistoryRecovery(FaultInjectingContext& context) {
     require(untracked.color && untracked.displayColor && untracked.appliedUpscaler == UpscalerMode::Spatial &&
         untracked.upscalerFallback == UpscalerFallback::UntrackedWorld,
         "matching grids hid the final untracked-world fallback");
+
+    input.historyKey = 1;
+    options.renderScale = .67f;
+    options.upscaler = UpscalerMode::Dlss;
+    context.failPass = "temporal/scene-color:color0";
+    const auto sdkFallback = renderer.renderFrame(input, camera, options);
+    context.failPass.clear();
+    require(sdkFallback.color && sdkFallback.displayColor && sdkFallback.requestedUpscaler == UpscalerMode::Dlss &&
+        sdkFallback.requestedUpscalerAvailability == UpscalerAvailability::BackendUnsupported &&
+        sdkFallback.appliedUpscaler == UpscalerMode::Spatial && sdkFallback.upscalerFallback == UpscalerFallback::ReconstructionUnavailable,
+        "external request lost its support status or the final spatial fallback reason");
+    renderer.resize(width, height);
+}
+
+static void verifyUpscaleFeedbackRecovery(FaultInjectingContext& context) {
+    const int width = context.windowsWidth, height = context.windowsHeight;
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    auto& instance = input.instances.front();
+    instance.key = InstanceKey{1, 0};
+    instance.previousWorldMatrix = instance.worldMatrix;
+    const Camera camera({0, 0, 3});
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.renderScale = .67f;
+    options.upscaler = UpscalerMode::Taau;
+    require(renderer.renderFrame(input, camera, options).temporalFeedback, "feedback recovery fixture did not seed");
+
+    context.failPass = "temporal/resolve:color0";
+    options.time = .02f;
+    const auto failed = renderer.renderFrame(input, camera, options);
+    context.failPass.clear();
+    require(failed.color && failed.displayColor && failed.currentSceneHistory && !failed.temporalFeedback &&
+        failed.viewHistoryStatus == ViewHistoryStatus::Continuous && failed.appliedUpscaler == UpscalerMode::Spatial,
+        "feedback failure interrupted the current HDR or stable view");
+    const auto failedJitter = failed.jitterPixels;
+
+    options.time = .04f;
+    const auto restored = renderer.renderFrame(input, camera, options);
+    require(restored.appliedUpscaler == UpscalerMode::Taau && restored.previousStableView && restored.previousSampling &&
+        restored.previousSampling->jitterPixels == failedJitter && restored.viewHistoryStatus == ViewHistoryStatus::Continuous &&
+        restored.currentSceneHistory && restored.temporalResolvedHistory && restored.temporalFeedback,
+        "continuous scene did not restart missing temporal feedback");
+    require(readColor(context, restored.currentSceneHistory) == readColor(context, restored.temporalResolvedHistory),
+        "feedback recovery did not start from the current reconstruction");
     renderer.resize(width, height);
 }
 
@@ -1599,6 +1647,7 @@ void main() {
         verifyUnsubmittedHistory(context);
         verifyScaledTargetRecovery(context);
         verifyUpscaleHistoryRecovery(context);
+        verifyUpscaleFeedbackRecovery(context);
         verifyInitialSceneTargetRetry(context);
 
         {

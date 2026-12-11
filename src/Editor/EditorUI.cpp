@@ -472,12 +472,18 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
         // 下拉框修改下一帧的请求，本帧仍显示与本帧请求对应的结果。
         int upscaler = static_cast<int>(frameOptions.requestedUpscaler());
-        if (ImGui::Combo("Upscaler", &upscaler, "Spatial\0Native TAA\0TAAU\0")) {
+        if (ImGui::Combo("Upscaler", &upscaler, "Spatial\0Native TAA\0TAAU\0FSR\0DLSS\0XeSS\0")) {
             frameOptions.nativeTaa = false;
             frameOptions.upscaler = static_cast<UpscalerMode>(upscaler);
         }
         if (presented) {
-            ImGui::Text("Frame upscaler: %s", upscalerModeText(frame.appliedUpscaler));
+            if (frame.requestedUpscaler == frame.appliedUpscaler) {
+                ImGui::Text("Frame upscaler: %s", upscalerModeText(frame.appliedUpscaler));
+            } else {
+                ImGui::Text("Frame upscaler: %s -> %s", upscalerModeText(frame.requestedUpscaler), upscalerModeText(frame.appliedUpscaler));
+            }
+            if (frame.requestedUpscalerAvailability != UpscalerAvailability::Available)
+                ImGui::TextDisabled("%s", upscalerAvailabilityText(frame.requestedUpscalerAvailability));
             if (frame.upscalerFallback != UpscalerFallback::None)
                 ImGui::TextDisabled("%s", upscalerFallbackText(frame.upscalerFallback));
         }

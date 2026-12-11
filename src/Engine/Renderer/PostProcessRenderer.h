@@ -13,6 +13,7 @@ class RenderTarget;
 class AssetManager;
 class ShaderLibrary;
 struct ScenePassOutput;
+struct UpscaleOutput;
 
 struct ShutterBlurInputs {
     RenderGraphResourceHandle velocity;
@@ -27,7 +28,7 @@ public:
     PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~PostProcessRenderer();
     FrameColorCandidates render(RenderGraph& graph, const ScenePassOutput& scene, const RenderFrameOptions& options,
-        RenderGraphResourceHandle reconstructedScene, glm::ivec2 reconstructedExtent, glm::vec2 jitterUV,
+        const UpscaleOutput& reconstruction, glm::vec2 jitterUV,
         const std::optional<ShutterBlurInputs>& shutter);
     void releaseMotionTargets();
     void invalidateMotionHistory() { motionHistoryValid_ = false; }

@@ -26,6 +26,7 @@
 #include <iterator>
 #include <cmath>
 #include <memory>
+#include <optional>
 
 #include<Engine/Base/Constants.h>
 
@@ -138,6 +139,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     bool smoke = false;
     bool temporalDemo = false;
     RenderFrameOptions frameOptions;
+    std::optional<UpscalerMode> explicitUpscaler;
     frameOptions.display.enabled = true;
     frameOptions.bloom.enabled = false;
     std::string backend = "opengl";
@@ -152,8 +154,15 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         }
         else if (argument == "--smaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::SMAA;
         else if (argument == "--jitter-sequence") frameOptions.useHaltonJitter = true;
-        else if (argument == "--taa") frameOptions.nativeTaa = true;
-        else if (argument == "--taau") frameOptions.upscaler = UpscalerMode::Taau;
+        else if (argument == "--taa") explicitUpscaler = UpscalerMode::NativeTaa;
+        else if (argument == "--taau") explicitUpscaler = UpscalerMode::Taau;
+        else if (argument.compare(0, 11, "--upscaler=") == 0) {
+            const auto value = argument.substr(11);
+            const char* names[] = {"spatial", "taa", "taau", "fsr", "dlss", "xess"};
+            const auto match = std::find(std::begin(names), std::end(names), value);
+            if (match == std::end(names)) Logger::Warn("Unknown upscaler: " + value);
+            else explicitUpscaler = static_cast<UpscalerMode>(match - std::begin(names));
+        }
         else if (argument == "--taa-demo") {
             temporalDemo = true;
             frameOptions.nativeTaa = true;
@@ -195,6 +204,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
                 Logger::Warn("Expected a positive exposure in " + argument);
             }
         }
+    }
+    if (explicitUpscaler) {
+        frameOptions.upscaler = *explicitUpscaler;
+        frameOptions.nativeTaa = false;
     }
     int result = 1;
     if (backend == "opengl") {

@@ -121,7 +121,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         unsigned int frames = 0;
         unsigned int targetExtents = 0;
         unsigned int clearFrames = 0;
-        std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, UpscalerMode, UpscalerFallback> displayedSampleStatus{};
+        std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, UpscalerMode, UpscalerMode, UpscalerAvailability,
+            UpscalerFallback> displayedSampleStatus{};
         glm::ivec2 shownSceneExtent{0}, shownDisplayExtent{0};
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
@@ -160,7 +161,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if (temporalDemo) options.resetMotionHistory = temporalInput.update(window.get(), demo, scene, camera, true);
             const auto frame = renderer.renderFrame(scene, camera, options);
             const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback,
-                frame.appliedUpscaler, frame.upscalerFallback);
+                frame.requestedUpscaler, frame.appliedUpscaler, frame.requestedUpscalerAvailability, frame.upscalerFallback);
             const auto label = temporalDemo ? demo.playbackLabel() : std::string{};
             if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel ||
                 frame.sceneExtent != shownSceneExtent || frame.displayExtent != shownDisplayExtent)) {
@@ -176,7 +177,14 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 }
                 if (frame.sceneSampleFallback != SceneSampleFallback::None)
                     title += std::string(" | ") + sceneSampleFallbackText(frame.sceneSampleFallback);
-                if (options.requestsTemporalReconstruction()) title += std::string(" | ") + upscalerModeText(frame.appliedUpscaler);
+                if (options.requestsTemporalReconstruction()) {
+                    title += " | ";
+                    if (frame.requestedUpscaler != frame.appliedUpscaler)
+                        title += std::string(upscalerModeText(frame.requestedUpscaler)) + " -> ";
+                    title += upscalerModeText(frame.appliedUpscaler);
+                }
+                if (frame.requestedUpscalerAvailability != UpscalerAvailability::Available)
+                    title += std::string(" | ") + upscalerAvailabilityText(frame.requestedUpscalerAvailability);
                 if (frame.upscalerFallback != UpscalerFallback::None) title += std::string(" | ") + upscalerFallbackText(frame.upscalerFallback);
                 if (temporalDemo) title += " | " + label;
                 glfwSetWindowTitle(window.get(), title.c_str());
@@ -203,12 +211,22 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 const glm::ivec2 expectedScene{
                     (std::max)(1, int(std::round(displayWidth * double(options.renderScale)))),
                     (std::max)(1, int(std::round(displayHeight * double(options.renderScale))))};
-                const auto expectedUpscaler = options.requestedUpscaler() == UpscalerMode::Taau && expectedScene == expectedDisplay
-                    ? UpscalerMode::NativeTaa : options.requestedUpscaler();
-                const bool expectedReconstruction = frame.appliedUpscaler == expectedUpscaler && (!temporal || frame.sceneSamples == 1);
+                const auto requestedUpscaler = options.requestedUpscaler();
+                const auto expectedAvailability = isExternalUpscaler(requestedUpscaler)
+                    ? UpscalerAvailability::SdkUnavailable : UpscalerAvailability::Available;
+                const bool usesNativeFallback = expectedAvailability != UpscalerAvailability::Available ||
+                    (requestedUpscaler == UpscalerMode::Taau && expectedScene == expectedDisplay);
+                const auto expectedUpscaler = usesNativeFallback ? UpscalerMode::NativeTaa : requestedUpscaler;
+                const bool expectedReconstruction = frame.requestedUpscaler == requestedUpscaler &&
+                    frame.requestedUpscalerAvailability == expectedAvailability && frame.appliedUpscaler == expectedUpscaler &&
+                    (!temporal || frame.sceneSamples == 1);
                 if (!hasExpectedHdr || !hasExpectedDisplay || !expectedReconstruction || cleared != expectClear ||
                     frame.sceneExtent != expectedScene || frame.displayExtent != expectedDisplay) {
                     throw std::runtime_error("Vulkan smoke frame has invalid HDR, display size, or fallback status.");
+                }
+                if (temporal && frames == 0) {
+                    Logger::Info(std::string("Vulkan Viewer upscaler: ") + upscalerModeText(frame.requestedUpscaler) + " -> " +
+                        upscalerModeText(frame.appliedUpscaler) + " (" + upscalerAvailabilityText(frame.requestedUpscalerAvailability) + ")");
                 }
             }
             ++frames;

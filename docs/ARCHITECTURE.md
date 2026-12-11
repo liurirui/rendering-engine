@@ -143,6 +143,16 @@ SMAA 1x 同样读取 Tone Mapping 后的线性显示颜色。第一阶段按感�
 
 TAAU 以两轴中较大的实际场景/显示比值计算 `log2` 偏移，下限为 −1.5 个 mip 层。`MaterialSystem` 把这项视图参数传给材质，内置前向、速度和法线阶段共享遮罩取样。光源阴影和环境、阴影纹理沿用各自的采样规则。反馈之后，提交 HDR 的阶段用四邻域作低强度锐化，逐通道限制在中心和四邻域的范围。写回历史的颜色和当前帧透明度沿用原值。
 
+`UpscaleFrameInput` 用帧图句柄传递 UI 合成前的场景 HDR、设备深度、稳定速度和有效位，并携带场景与显示尺寸、归一化光栅抖动、连续帧间隔（秒）、显示曝光、历史重置和透明区域。场景 HDR 预曝光为 1，速度是当前减前帧的 UV 位移，适配器可用场景宽高换算像素后再转换原点、方向和单位。`UpscaleOutput` 提供线性 HDR 候选及实际输出尺寸，后处理只选择已成功写入的图资源。同帧候选无效时继续使用当前 HDR 并完成显示处理。
+
+场景相机的连续性决定抖动相位与帧间隔。`resetHistory` 取决于前一帧可否复用反馈。反馈阶段失败仍能发布正常 HDR 和相机记录，随后一帧用当前重建重新建立反馈。原始场景捕获继续供历史诊断读取。
+
+Renderer 记录请求方式、该方式的可用性、实际生效方式和最终降级原因。当前 OpenGL 对 FSR、DLSS 和 XeSS 报告后端不支持，Vulkan 报告当前构建缺少适配器，各自进入相同的 Native TAA 回退。切换请求但最终重建方式保持相同的帧继续使用一致的历史。厂商适配、运行时设备探测和外部资源状态由后续工作交付；当前交付记录的状态是引擎后端和构建能力。
+
+- FSR 接入须明确输入输出尺寸、运动比例、抖动、深度约定及可选响应遮罩，按所选版本配置 Vulkan 资源状态。 [AMD FSR 3.1.4 集成手册](https://gpuopen.com/manuals/fidelityfx_sdk/techniques/super-resolution-upscaler/)
+- DLSS 接入须按所选 SDK 探测实际适配器，配置输入输出、资源有效期、运动比例与 Vulkan 设备。 [NVIDIA Streamline DLSS 指南](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS.md)
+- XeSS 接入须按所选版本检查 Vulkan 所需的设备功能，配置低分速度与深度，或提供适配后的高分速度。 [Intel XeSS-SR 指南](https://github.com/intel/xess/blob/main/doc/xess_sr_developer_guide_english.md)
+
 时域重建同时比较当前线性亮度与裁剪前、裁剪后的重投影亮度，按较大的相对变化降低反馈。可见透明网格（含以透明面片绘制的粒子）没有独立速度。Renderer 把这些世界包围盒投影到稳定 UV，合并成矩形并向外扩一个渲染像素。在当前矩形内或重投影落入前次成功反馈矩形的像素，历史权重最多为 1/8。分离物体间的空隙也可能降低权重；缺少有效边界或包围盒穿过眼平面时保守覆盖整个视口。
 
 连续视口的 `previousSampling` 与 `previousStableView` 来自同一成功 HDR 帧，包含实际抖动（像素）、渲染尺寸（纹素）及有效显示曝光。切镜、更改重建模式、尺寸不兼容或上一帧 HDR 失败时，该采样快照为空。

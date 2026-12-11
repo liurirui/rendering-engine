@@ -8,6 +8,7 @@ NAMESPACE_START
 
 class VulkanRenderContext final : public RenderContext {
 public:
+    RenderBackend backend() const override { return RenderBackend::Vulkan; }
     VulkanRenderContext();
     ~VulkanRenderContext() override;
     std::optional<RenderDeviceInfo> deviceInfo() const override;

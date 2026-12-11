@@ -25,15 +25,22 @@ enum class DisplayAntiAliasing { None, FXAA, SMAA };
 enum class SmaaView { Final, Edges, Weights };
 enum class FxaaQuality { High, Low };
 enum class TemporalDebugView { Off, Jitter, Velocity, Reprojection, Rejection, ClipDifference, Weight };
-enum class UpscalerMode { Spatial, NativeTaa, Taau };
+enum class UpscalerMode { Spatial, NativeTaa, Taau, Fsr, Dlss, Xess };
 
 inline const char* upscalerModeText(UpscalerMode mode) {
     switch (mode) {
     case UpscalerMode::Spatial: return "Spatial";
     case UpscalerMode::NativeTaa: return "Native TAA";
     case UpscalerMode::Taau: return "TAAU";
+    case UpscalerMode::Fsr: return "FSR";
+    case UpscalerMode::Dlss: return "DLSS";
+    case UpscalerMode::Xess: return "XeSS";
     }
     return "Unknown";
+}
+
+inline bool isExternalUpscaler(UpscalerMode mode) {
+    return mode == UpscalerMode::Fsr || mode == UpscalerMode::Dlss || mode == UpscalerMode::Xess;
 }
 
 enum class SceneSampleFallback { None, InvalidRequest, UnsupportedAttachments, TargetCreationFailed, PreviousResolveFailed, NativeTaa };

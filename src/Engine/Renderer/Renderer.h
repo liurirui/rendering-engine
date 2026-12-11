@@ -94,6 +94,8 @@ struct RenderedFrame {
     glm::ivec2 sceneExtent{0};
     glm::ivec2 displayExtent{0};
     UpscalerMode appliedUpscaler = UpscalerMode::Spatial;
+    UpscalerMode requestedUpscaler = UpscalerMode::Spatial;
+    UpscalerAvailability requestedUpscalerAvailability = UpscalerAvailability::Available;
     // 记录最终实际方式的原因。时域输出失败时优先报告该失败。
     UpscalerFallback upscalerFallback = UpscalerFallback::None;
 };
@@ -114,6 +116,7 @@ public:
     void releaseViewHistory(RenderViewId viewId);
 
     const RenderStats& getRenderStats() const;
+    UpscalerAvailability upscalerAvailability(UpscalerMode mode) const;
     const RenderGraph::Stats& getLastRenderGraphStats() const { return lastRenderGraphStats_; }
     const RenderTargetPool::Stats& getRenderTargetPoolStats() const { return renderTargetPool_.stats(); }
 

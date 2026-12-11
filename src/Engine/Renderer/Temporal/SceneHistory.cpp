@@ -72,8 +72,7 @@ RenderTarget* SceneHistoryTargets::acquireWriteTarget(RenderContext& context, gl
 }
 
 RenderGraphResourceHandle SceneHistoryCapture::addPass(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
-    SceneHistoryTargets& history, RenderGraphResourceHandle color, RenderGraphResourceHandle depth,
-    glm::ivec2 extent, glm::vec2 jitterUV, const glm::mat4& projection) {
+    SceneHistoryTargets& history, const UpscaleFrameInput& frame, glm::ivec2 extent, const glm::mat4& projection) {
     auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::SceneHistoryShaderName()), ShaderPassType::Forward);
     if (!shader) return {};
     if (!quad_) quad_ = createFullscreenQuad(context);
@@ -81,9 +80,9 @@ RenderGraphResourceHandle SceneHistoryCapture::addPass(RenderGraph& graph, Rende
     auto* writeTarget = history.acquireWriteTarget(context, extent, false);
     if (!writeTarget) return {};
     const auto output = graph.importTexture("temporal scene history", *writeTarget->colorTexture());
-    graph.addPass("temporal scene history", {{color, TextureAccess::ShaderSample}, {depth, TextureAccess::ShaderSample},
-        {output, TextureAccess::ColorAttachment}}, [shader, color, depth, target = writeTarget, geometry = quad_.get(),
-            jitterUV, inverseProjection = glm::inverse(projection)]
+    graph.addPass("temporal scene history", {{frame.hdr, TextureAccess::ShaderSample}, {frame.depth, TextureAccess::ShaderSample},
+        {output, TextureAccess::ColorAttachment}}, [shader, color = frame.hdr, depth = frame.depth, target = writeTarget,
+            geometry = quad_.get(), jitterUV = frame.jitterUV, inverseProjection = glm::inverse(projection)]
             (RenderContext* context, const RenderGraphPassInputs& inputs) {
         return drawHistoryPass(*context, *target, *shader, *geometry, "scene history capture", [&] {
             shader->setVec2("jitterUV", jitterUV.x, jitterUV.y);
@@ -209,8 +208,9 @@ RenderGraphResourceHandle SceneHistoryCapture::addFilter(RenderGraph& graph, Sha
 
 TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
     SceneHistoryTargets& targets, RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
-    const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterUV, std::optional<TemporalReactiveInputs> reactive) {
-    if (previous && (!clipped.isValid() || !velocity.isValid())) return {};
+    const RenderTarget* previous, glm::ivec2 extent, const UpscaleFrameInput& frame, std::optional<TemporalReactiveInputs> reactive) {
+    if (frame.resetHistory) previous = nullptr;
+    else if (!previous || !clipped.isValid() || !velocity.isValid()) return {};
     ShaderHandle handle(ShaderLibrary::TemporalResolveShaderName());
     if (previous) handle.defines.emplace_back("ENGINE_USE_HISTORY");
     if (previous && reactive) handle.defines.emplace_back("ENGINE_REACTIVE_HISTORY");
@@ -229,7 +229,7 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
         if (reactive) accesses.emplace_back(reactive->unfiltered, TextureAccess::ShaderSample);
     }
     graph.addPass("temporal feedback", std::move(accesses), [this, target, shader, current, clipped, velocity, priorState, reactive,
-        jitterUV](RenderContext* ctx, const RenderGraphPassInputs& inputs) {
+        jitterUV = frame.jitterUV](RenderContext* ctx, const RenderGraphPassInputs& inputs) {
         return drawHistoryPass(*ctx, *target, *shader, *quad_, "temporal feedback", [&] {
             shader->setInt("currentHistory", 0);
             ctx->bindTexture2D(0, inputs.sampledTexture(current));
@@ -255,14 +255,14 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
     return {graph.exportTexture("resolved temporal history", {color}), graph.exportTexture("temporal feedback state", {state}), color, state};
 }
 
-RenderGraphResourceHandle SceneHistoryCapture::addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
-    RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterUV, bool sharpen) {
+UpscaleOutput SceneHistoryCapture::addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
+    const UpscaleFrameInput& frame, glm::ivec2 extent, bool sharpen) {
     auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::TemporalSceneColorShaderName()), ShaderPassType::Forward);
     if (!shader) return {};
     const auto output = createHistoryOutput(graph, "temporal/scene-color", extent);
-    graph.addPass("temporal scene color", {{resolved, TextureAccess::ShaderSample}, {scene, TextureAccess::ShaderSample},
+    graph.addPass("temporal scene color", {{resolved, TextureAccess::ShaderSample}, {frame.hdr, TextureAccess::ShaderSample},
         {output.colors.front(), TextureAccess::ColorAttachment}}, [this, &graph, framebuffer = output.framebuffer, shader,
-        resolved, scene, jitterUV, sharpen](RenderContext* ctx, const RenderGraphPassInputs& inputs) {
+        resolved, scene = frame.hdr, jitterUV = frame.jitterUV, sharpen](RenderContext* ctx, const RenderGraphPassInputs& inputs) {
             auto* target = graph.framebufferTarget(framebuffer);
             if (!target) return RenderGraphPassResult::Skipped;
             return drawHistoryPass(*ctx, *target, *shader, *quad_, "temporal scene color", [&] {
@@ -274,7 +274,7 @@ RenderGraphResourceHandle SceneHistoryCapture::addSceneColor(RenderGraph& graph,
                 ctx->bindTexture2D(1, inputs.sampledTexture(scene));
             });
         });
-    return output.colors.front();
+    return {output.colors.front(), extent};
 }
 
 NAMESPACE_END

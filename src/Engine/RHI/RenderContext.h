@@ -211,10 +211,14 @@ struct FrameSubmission {
     bool submitted = false;
 };
 
+enum class RenderBackend { Unknown, OpenGL, Vulkan };
+
 class RenderContext
 {
 
 public:
+    virtual RenderBackend backend() const { return RenderBackend::Unknown; }
+
     // 诊断快照。后端设备尚未就绪时可能无数据。
     virtual std::optional<RenderDeviceInfo> deviceInfo() const { return std::nullopt; }
 
