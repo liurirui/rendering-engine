@@ -52,24 +52,25 @@ struct TemporalResolveExports {
 
 class SceneHistoryCapture {
 public:
+    // jitterUV 由实际场景网格归一化，extent 是各阶段写入的网格尺寸。
     RenderGraphResourceHandle addForegroundMotion(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
         RenderGraphResourceHandle depth, RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity,
         glm::ivec2 extent, const glm::mat4& projection);
     RenderGraphResourceHandle addPass(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
         SceneHistoryTargets& history, RenderGraphResourceHandle color, RenderGraphResourceHandle depth,
-        glm::ivec2 extent, glm::vec2 jitterPixels, const glm::mat4& projection);
+        glm::ivec2 extent, glm::vec2 jitterUV, const glm::mat4& projection);
     ReprojectionExports addReprojection(RenderGraph& graph, ShaderLibrary& shaders, const Texture2D& previous, RenderGraphResourceHandle current,
-        RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterPixels, bool hasPreviousDepth,
+        RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterUV, bool hasPreviousDepth,
         bool clipColors, bool useForegroundMotion);
     RenderGraphResourceHandle addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
-        RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterPixels);
+        RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterUV);
     TemporalResolveExports addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, SceneHistoryTargets& targets,
         RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
-        const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterPixels, std::optional<TemporalReactiveInputs> reactive);
+        const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterUV, std::optional<TemporalReactiveInputs> reactive);
 private:
     enum class Filter { DepthTest, ColorClip };
     RenderGraphResourceHandle addFilter(RenderGraph& graph, ShaderLibrary& shaders, Filter filter, RenderGraphResourceHandle history,
-        RenderGraphResourceHandle reference, glm::ivec2 extent, glm::vec2 jitterPixels, bool useForegroundMotion = false);
+        RenderGraphResourceHandle reference, glm::ivec2 extent, glm::vec2 jitterUV, bool useForegroundMotion = false);
     std::unique_ptr<Geometry> quad_;
 };
 

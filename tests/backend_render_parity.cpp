@@ -1746,7 +1746,7 @@ void verifyNativeEdgeMotion(RenderContext& context, AssetManager& assets, Render
 }
 
 void verifyTemporalReactivity(RenderContext& context, AssetManager& assets, Renderer& renderer, Camera& camera,
-    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel, float scale = 1.f) {
     Scene scene("Temporal reactivity");
     require(addViewerBloomSample(scene, assets), "missing reactive base");
     auto* base = scene.getRootChildren().front().get();
@@ -1755,13 +1755,14 @@ void verifyTemporalReactivity(RenderContext& context, AssetManager& assets, Rend
     base->getTransform().setLocalScale({6.f, 3.f, 1.f});
     base->getTransform().setLocalPosition({-2.7f, -1.f, 0.f});
     RenderFrameOptions options;
-    options.nativeTaa = true;
+    options.renderScale = scale;
+    options.upscaler = scale < 1.f ? UpscalerMode::Taau : UpscalerMode::NativeTaa;
     options.viewId = {48, 1};
     const auto draw = [&] {
         beginFrame();
         const auto frame = renderer.renderFrame(scene, camera, options);
         endFrame();
-        require(frame.nativeTaaApplied && frame.temporalFeedback, "missing reactive output");
+        require(frame.appliedUpscaler == options.upscaler && frame.temporalFeedback, "missing reactive output");
         return frame;
     };
     const auto weight = [&](const RenderedFrame& frame, int x) {
@@ -1797,13 +1798,16 @@ void verifyTemporalReactivity(RenderContext& context, AssetManager& assets, Rend
     const float unitsPerPixel = 6.f * std::tan(glm::radians(22.5f)) / 61.f;
     base->getTransform().setLocalPosition({-2.7f + 8.f * unitsPerPixel, -1.f, 0.f});
     const auto moved = draw();
+    const auto sceneProbe = glm::ivec2((glm::vec2(69.5f, 42.5f) / glm::vec2(moved.displayExtent)) *
+        glm::vec2(moved.sceneExtent) + moved.jitterPixels);
     require(moved.depthValidatedSceneHistory && moved.foregroundMotion &&
-        std::abs(readPixel(*moved.foregroundMotion, 69,42).r * 97.f - 8.f) < .02f &&
+        std::abs(readPixel(*moved.foregroundMotion, sceneProbe.x, sceneProbe.y).r * 97.f - 8.f) < .02f &&
         readPixel(*moved.depthValidatedSceneHistory, 69,42).a > 0.f, "missing validated eight-pixel reactive motion");
     const float movingInside = weight(moved, 69), movingOutside = weight(moved, 55);
-    require(movingInside == .125f && std::abs(movingOutside - .4375f) < .001f,
+    const float expectedWeight = .875f / (1.f + static_cast<float>(moved.sceneExtent.x) / moved.displayExtent.x);
+    require(movingInside == .125f && std::abs(movingOutside - expectedWeight) < .001f,
         "transparent history bounds did not follow the reprojected sample");
-    std::cout << "Native moving reactive inside/outside=" << movingInside << '/' << movingOutside << '\n';
+    std::cout << upscalerModeText(moved.appliedUpscaler) << " moving reactive inside/outside=" << movingInside << '/' << movingOutside << '\n';
     renderer.releaseViewHistory(options.viewId);
 }
 
@@ -2343,6 +2347,87 @@ void verifyRenderScale(RenderContext& context, const FrameCallback& beginFrame, 
         << ", rejection RGB=" << rejection.r << ',' << rejection.g << ',' << rejection.b << '\n';
     require(rejection == glm::vec3(0, 1, 0), "scaled rejection disagreed with accepted scene-grid history");
     std::cout << "Render scale: 97x61 display, 65x41 scene and depth, TAA debug 97x61\n";
+}
+
+void verifyTemporalUpscale(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    Camera camera({0, 0, 3});
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    auto& instance = input.instances.front();
+    instance.key = InstanceKey{1, 0};
+    const auto wide = glm::scale(glm::translate(glm::mat4(1.f), {2.f, 0.f, 0.f}), {8.f, 8.f, 1.f});
+    // 运动大于首个显示像素中心的 U 值、小于首个场景像素中心的 U 值。
+    constexpr float motionUV = .006f;
+    const auto projection = camera.getView(97.f / 61.f).projection;
+    const float displacement = 2.f * motionUV * 3.f / projection[0][0];
+    instance.worldMatrix = glm::translate(glm::mat4(1.f), {-displacement, 0.f, 0.f}) * wide;
+    RenderFrameOptions options;
+    options.display.enabled = options.exportSceneDepth = true;
+    options.sceneSamples = 4;
+    options.upscaler = UpscalerMode::Taau;
+    options.renderScale = .67f;
+    options.temporalDebug = TemporalDebugView::Rejection;
+
+    const auto draw = [&] {
+        beginFrame();
+        const auto f = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(f.color && f.sceneDepth && f.foregroundMotion && f.displayColor && f.currentSceneHistory &&
+            f.temporalResolvedHistory && f.temporalFeedback && f.sceneSamples == 1, "TAAU frame missed a required stage");
+        const auto size = [](const Texture2D* t) { return glm::ivec2(t->width(), t->height()); };
+        require(size(f.sceneDepth) == f.sceneExtent && size(f.foregroundMotion) == f.sceneExtent &&
+            size(f.color) == f.displayExtent && size(f.displayColor) == f.displayExtent &&
+            size(f.currentSceneHistory) == f.displayExtent && size(f.temporalResolvedHistory) == f.displayExtent &&
+            size(f.temporalFeedback) == f.displayExtent, "TAAU stages used the wrong pixel grid");
+        return f;
+    };
+    const auto readFeedback = [&](const RenderedFrame& frame) {
+        return glm::vec2(sampleFrameTexture(context, assets, *frame.temporalFeedback, {8, 30}, beginFrame, endFrame, readPixel).foreground);
+    };
+    const auto verifySeed = [&](const RenderedFrame& frame, ViewHistoryStatus status) {
+        require(frame.viewHistoryStatus == status && !frame.previousSceneHistory &&
+            readFeedback(frame) == glm::vec2(0, 1) &&
+            readPixel(*frame.currentSceneHistory, 8, 30) == readPixel(*frame.temporalResolvedHistory, 8, 30),
+            "TAAU reset did not start from the current reconstruction");
+    };
+
+    const auto seed = draw();
+    require(seed.appliedUpscaler == UpscalerMode::Taau && !seed.nativeTaaApplied && seed.sceneExtent == glm::ivec2(65, 41),
+        "lower-resolution frame did not apply TAAU");
+    verifySeed(seed, ViewHistoryStatus::FirstFrame);
+    instance.previousWorldMatrix = instance.worldMatrix;
+    instance.worldMatrix = wide;
+    options.bloom.enabled = true;
+    const auto moving = draw();
+    require(moving.previousSceneHistory && moving.depthValidatedSceneHistory &&
+        moving.color->desc().debugName.find("post/bloom:") == 0, "TAAU history or Bloom output was unavailable");
+    const auto inside = readPixel(*moving.depthValidatedSceneHistory, 8, 30);
+    const auto outside = readPixel(*moving.depthValidatedSceneHistory, 0, 30);
+    const auto feedback = readFeedback(moving);
+    require(inside.a > 0.f && outside == glm::vec4(0) && feedback.g == 2.f && feedback.r > .45f &&
+        glm::vec3(readPixel(*moving.displayColor, 0, 30)) == glm::vec3(1, 0, 0) &&
+        glm::vec3(readPixel(*moving.displayColor, 8, 30)) == glm::vec3(0, 1, 0), "TAAU did not reproject or reject on the display grid");
+    std::cout << "TAAU edge: inside depth=" << inside.a << ", outside=" << outside.a << ", weight=" << feedback.r << '\n';
+
+    instance.previousWorldMatrix = instance.worldMatrix;
+    options.renderScale = .671f;
+    require(draw().viewHistoryStatus == ViewHistoryStatus::Continuous, "equivalent TAAU size dropped display history");
+    options.renderScale = .5f;
+    verifySeed(draw(), ViewHistoryStatus::TargetChanged);
+    options.resetMotionHistory = true;
+    verifySeed(draw(), ViewHistoryStatus::ExplicitReset);
+    options.resetMotionHistory = false;
+    options.renderScale = 1.f;
+    const auto native = draw();
+    verifySeed(native, ViewHistoryStatus::TargetChanged);
+    require(native.appliedUpscaler == UpscalerMode::NativeTaa && native.nativeTaaApplied &&
+        native.upscalerFallback == UpscalerFallback::MatchingExtent, "matching grids did not select native TAA");
+
+    verifyTemporalReactivity(context, assets, renderer, camera, beginFrame, endFrame, readPixel, .67f);
 }
 
 void verifyAaCombinations(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
@@ -3778,6 +3863,13 @@ int main(int argc, char** argv) {
             verifyRenderScale(vulkan, beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan render scale validation reported errors");
+            return;
+        }
+        if (testMode == "--verify-taau") {
+            verifyTemporalUpscale(gl, noop, noop, readGL);
+            verifyTemporalUpscale(vulkan, beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan TAAU validation reported errors");
             return;
         }
         if (testMode == "--verify-aa-combinations") {

@@ -43,6 +43,20 @@ ViewHistoryStatus Renderer::ViewHistory::match(RenderViewId requested, std::uint
     return ViewHistoryStatus::Continuous;
 }
 
+bool Renderer::ViewHistory::prepareDisplayHistory(RenderContext& context, glm::ivec2 extent) {
+    if (reconstruction == UpscalerMode::Taau) {
+        return gpu.acquireWriteTarget(context, extent, false) && feedback.acquireWriteTarget(context, extent, true);
+    }
+    // 先为显示网格准备两类写目标，失败时保留已有的场景网格历史。
+    SceneHistoryTargets displayCapture;
+    SceneHistoryTargets displayFeedback;
+    if (!displayCapture.acquireWriteTarget(context, extent, false) || !displayFeedback.acquireWriteTarget(context, extent, true))
+        return false;
+    gpu = std::move(displayCapture);
+    feedback = std::move(displayFeedback);
+    return true;
+}
+
 std::optional<glm::vec3> RenderedFrame::worldPositionFromDepth(glm::ivec2 pixel, float deviceDepth) const {
     if (!sceneDepth || pixel.x < 0 || pixel.y < 0 || pixel.x >= sceneDepth->width() || pixel.y >= sceneDepth->height() ||
         !(deviceDepth >= 0.f && deviceDepth < 1.f)) return std::nullopt;
@@ -59,7 +73,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     RenderFrameOptions options, bool sceneInput) {
     requestedRenderScale_ = options.renderScale;
     synchronizeTargets();
-    const bool singleSampleForTaa = options.nativeTaa && (options.sceneSamples == 2 || options.sceneSamples == 4);
+    const bool useTemporal = options.requestsTemporalReconstruction();
+    const bool singleSampleForTaa = useTemporal && (options.sceneSamples == 2 || options.sceneSamples == 4);
     if (singleSampleForTaa) options.sceneSamples = 1;
     // Renderer 统一调度每帧的阴影、场景与后处理阶段。
     // 每 500 毫秒检查一次外部着色器文件。重编译成功后原子替换程序，失败则保留上一版。
@@ -69,12 +84,15 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     lastMotionView_.reset();
     RenderedFrame frame;
     const auto extent = meshRenderer_->targetExtent();
-    const bool hasTarget = meshRenderer_->hasValidTarget();
-    if (hasTarget) {
-        frame.sceneExtent = extent;
-        frame.displayExtent = displayExtent_;
-        // 整数化场景网格会略微改变其宽高比，投影仍以最终显示网格为准。
-        frame.view = camera.getView(static_cast<float>(displayExtent_.x) / displayExtent_.y);
+    if (!meshRenderer_->hasValidTarget()) return frame;
+    frame.sceneExtent = extent;
+    frame.displayExtent = displayExtent_;
+    // 整数化场景网格会略微改变其宽高比，投影仍以最终显示网格为准。
+    frame.view = camera.getView(static_cast<float>(displayExtent_.x) / displayExtent_.y);
+    auto reconstruction = options.requestedUpscaler();
+    if (reconstruction == UpscalerMode::Taau && extent == displayExtent_) {
+        reconstruction = UpscalerMode::NativeTaa;
+        frame.upscalerFallback = UpscalerFallback::MatchingExtent;
     }
     ViewHistory* history = nullptr;
     const Texture2D* previousCapture = nullptr;
@@ -83,10 +101,19 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         auto [slot, inserted] = viewHistories_.try_emplace(options.viewId.slot);
         history = &slot->second;
         if (inserted) history->viewId = options.viewId;
+        if (reconstruction == UpscalerMode::Taau && !history->prepareDisplayHistory(renderContext_, displayExtent_)) {
+            reconstruction = UpscalerMode::NativeTaa;
+            frame.upscalerFallback = UpscalerFallback::HistoryTargetsUnavailable;
+        }
         frame.viewHistoryStatus = options.resetMotionHistory ? ViewHistoryStatus::ExplicitReset :
             history->match(options.viewId, input.historyKey, sceneInput, frame.view.cameraId);
-        if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous && history->nativeTaa != options.nativeTaa)
+        if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous && history->reconstruction != reconstruction)
             frame.viewHistoryStatus = ViewHistoryStatus::ReconstructionChanged;
+        if (history->reconstruction == UpscalerMode::Taau && reconstruction != UpscalerMode::Taau) {
+            history->gpu = {};
+            history->feedback = {};
+        }
+        history->reconstruction = reconstruction;
         if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous) {
             frame.previousStableView = history->view;
             frame.previousSampling = history->sampling;
@@ -105,7 +132,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         viewHistories_.erase(options.viewId.slot);
         frame.viewHistoryStatus = ViewHistoryStatus::UntrackedWorld;
     }
-    if (!hasTarget) return {};
+    const auto historyExtent = reconstruction == UpscalerMode::Taau ? displayExtent_ : extent;
     const bool hadFeedback = previousFeedback != nullptr;
     if (!continuesMotionView || !frame.previousStableView) postProcessRenderer_->invalidateMotionHistory();
 
@@ -118,11 +145,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     } else {
         frame.jitterPixels = {subpixel(options.jitterPixels.x), subpixel(options.jitterPixels.y)};
     }
+    const glm::vec2 jitterUV = frame.jitterPixels / glm::vec2(extent);
     CameraView rasterView = frame.view;
     if (frame.jitterPixels != glm::vec2(0.f)) {
         glm::mat4 shift(1.f);
-        shift[3].x = 2.f * frame.jitterPixels.x / extent.x;
-        shift[3].y = 2.f * frame.jitterPixels.y / extent.y;
+        shift[3].x = 2.f * jitterUV.x;
+        shift[3].y = 2.f * jitterUV.y;
         rasterView.projection = shift * frame.view.projection;
     }
     const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options);
@@ -131,7 +159,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (history) {
         if ((options.captureSceneHistory || options.needsReprojectedHistory()) && sceneOutput.singleSampleDepth.isValid()) {
             capture = historyCapture_.addPass(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
-                history->gpu, sceneOutput.hdr, sceneOutput.singleSampleDepth, extent, frame.jitterPixels, frame.view.projection);
+                history->gpu, sceneOutput.hdr, sceneOutput.singleSampleDepth, historyExtent, jitterUV, frame.view.projection);
             if (capture.isValid()) captureExport = frameGraph_.exportTexture("captured scene history", {capture});
         } else {
             history->gpu = {};
@@ -143,7 +171,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     RenderGraphResourceHandle feedbackMotion;
     // 首版快门在未抖动的单采样网格工作，让颜色、深度和速度对齐。
     const double elapsed = frame.previousStableView ? double(options.time) - history->timeSeconds : 0.0;
-    const bool useShutter = options.usesShutterBlur() && frame.jitterPixels == glm::vec2(0.f) && !options.nativeTaa &&
+    const bool useShutter = options.usesShutterBlur() && frame.jitterPixels == glm::vec2(0.f) && !useTemporal &&
         std::isfinite(elapsed) && elapsed > 0.0 && options.shutterBlur.enabled();
     if ((options.needsSceneVelocity() || useShutter) && sceneOutput.surfaceQueue) {
         velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
@@ -155,15 +183,15 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
                 const auto foreground = historyCapture_.addForegroundMotion(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
                     sceneOutput.singleSampleDepth, velocity.velocity, velocity.validity, extent, frame.view.projection);
                 if (foreground.isValid()) foregroundMotionExport = frameGraph_.exportTexture("nearest foreground motion", {foreground});
-                if (options.nativeTaa) feedbackMotion = foreground;
+                if (useTemporal) feedbackMotion = foreground;
             }
-            if (!options.nativeTaa && velocity.hasPreviousDepth) feedbackMotion = velocity.velocity;
+            if (!useTemporal && velocity.hasPreviousDepth) feedbackMotion = velocity.velocity;
             // 仅支持速度的程序仍可回查原始捕获，其反馈目标将在执行图之前释放。
             const auto* source = previousFeedback && feedbackMotion.isValid() ? previousFeedback->colorTexture() : previousCapture;
             if (options.needsReprojectedHistory() && source && capture.isValid()) {
-                const bool useForeground = options.nativeTaa && feedbackMotion.isValid();
+                const bool useForeground = useTemporal && feedbackMotion.isValid();
                 reprojection = historyCapture_.addReprojection(frameGraph_, assetManager_.getShaderLibrary(), *source, capture,
-                    useForeground ? feedbackMotion : velocity.velocity, velocity.validity, frame.jitterPixels,
+                    useForeground ? feedbackMotion : velocity.velocity, velocity.validity, jitterUV,
                     options.needsDepthValidatedHistory() && velocity.hasPreviousDepth, options.needsColorClippedHistory(), useForeground);
             }
         }
@@ -172,12 +200,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     std::optional<TemporalReactiveInputs> reactive;
     if (history) {
         if (options.needsTemporalResolve() && capture.isValid() && feedbackMotion.isValid()) {
-            if (options.nativeTaa) {
+            if (useTemporal) {
                 reactive = TemporalReactiveInputs{reprojection.rawInput,
                     transparentHistoryBounds(*sceneOutput.surfaceQueue, frame.view.viewProjection(), extent), history->transparentBounds};
             }
             resolved = historyCapture_.addResolve(frameGraph_, renderContext_, assetManager_.getShaderLibrary(), history->feedback,
-                capture, reprojection.clippedInput, feedbackMotion, previousFeedback, extent, frame.jitterPixels, reactive);
+                capture, reprojection.clippedInput, feedbackMotion, previousFeedback, historyExtent, jitterUV, reactive);
         } else {
             history->feedback = {};
         }
@@ -187,9 +215,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         normalExport = addSceneNormalRoughnessPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue, extent, rasterView);
     }
     RenderGraphResourceHandle reconstructedScene;
-    if (options.nativeTaa && resolved.resolvedInput.isValid()) {
+    if (useTemporal && resolved.resolvedInput.isValid()) {
         reconstructedScene = historyCapture_.addSceneColor(frameGraph_, assetManager_.getShaderLibrary(), resolved.resolvedInput,
-            sceneOutput.hdr, extent, frame.jitterPixels);
+            sceneOutput.hdr, historyExtent, jitterUV);
     }
     std::optional<ShutterBlurInputs> shutter;
     if (useShutter && velocity.velocity.isValid() && velocity.validity.isValid()) {
@@ -199,14 +227,14 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             {transparent.minUV, transparent.maxUV},
             float((std::min)(double(options.shutterBlur.shutterSeconds) / (std::max)(elapsed, 1e-6), 1e6))};
     }
-    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, reconstructedScene, frame.jitterPixels, shutter);
+    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, reconstructedScene, historyExtent, jitterUV, shutter);
     auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         displayExtent_.x, displayExtent_.y, options.display);
-    if (options.nativeTaa && options.display.enabled && options.temporalDebug != TemporalDebugView::Off) {
+    if (useTemporal && options.display.enabled && options.temporalDebug != TemporalDebugView::Off) {
         const TemporalDebugInputs debug{sceneOutput.hdr, capture, feedbackMotion, reprojection.rawInput,
             reprojection.validatedInput, reprojection.clippedInput, resolved.feedbackInput};
         const auto diagnostic = displayRenderer_->addTemporalDebug(frameGraph_, options.temporalDebug, debug,
-            extent, displayExtent_, frame.jitterPixels, options.display.effectiveExposure(), hadFeedback);
+            displayExtent_, jitterUV, options.display.effectiveExposure(), hadFeedback);
         if (diagnostic.isValid()) displayOutputs.push_back(diagnostic);
     }
     const auto hdrExport = frameGraph_.exportTexture("frame HDR", std::move(hdrOutputs));
@@ -233,7 +261,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.sceneNormalRoughness = frameGraph_.exportedTexture(normalExport);
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneSampleFallback = singleSampleForTaa ? SceneSampleFallback::NativeTaa : meshRenderer_->sceneSampleFallback();
-    frame.nativeTaaApplied = reconstructedScene.isValid() && frameGraph_.wasWritten(reconstructedScene);
+    if (reconstructedScene.isValid() && frameGraph_.wasWritten(reconstructedScene)) {
+        frame.appliedUpscaler = reconstruction;
+        frame.nativeTaaApplied = reconstruction == UpscalerMode::NativeTaa;
+    } else if (useTemporal) {
+        frame.upscalerFallback = history ? UpscalerFallback::ReconstructionUnavailable : UpscalerFallback::UntrackedWorld;
+    }
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();
     if (!frame.color) return {};
     if (history) {
@@ -257,7 +290,6 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         history->sampling = {frame.jitterPixels, extent, options.display.effectiveExposure()};
         history->worldKey = input.historyKey;
         history->sceneInput = sceneInput;
-        history->nativeTaa = options.nativeTaa;
         history->status = ViewHistoryStatus::Continuous;
         history->nextJitterSample = options.needsHaltonJitter() ? (jitterIndex + 1) % haltonJitterPixels.size() : 0;
         lastMotionView_ = options.viewId;

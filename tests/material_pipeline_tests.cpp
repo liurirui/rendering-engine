@@ -36,6 +36,7 @@ public:
     std::shared_ptr<FrameSubmission> batch;
     std::shared_ptr<const FrameSubmission> recordingSubmission() const override { return batch; }
     std::string failTexture;
+    std::uint32_t failTextureWidth = 0; // 为零时匹配任意宽度。
     std::string failPass;
     std::string failSampleTransition;
     unsigned int rejectedSampleTransitions = 0;
@@ -87,7 +88,9 @@ public:
 
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* upload = nullptr) override {
-        if ((desc.debugName == failTexture && !failTexture.empty()) || (rejectFloatVelocityValidity &&
+        const bool matchesName = !failTexture.empty() && desc.debugName == failTexture;
+        const bool matchesWidth = failTextureWidth == 0 || desc.width == failTextureWidth;
+        if ((matchesName && matchesWidth) || (rejectFloatVelocityValidity &&
             desc.debugName == "scene/velocity:color1" && desc.format == TextureFormat::RG16_Float)) {
             ++failedTextureCount;
             return nullptr;
@@ -938,6 +941,51 @@ static void verifyScaledTargetRecovery(FaultInjectingContext& context) {
     renderer.resize(width, height);
 }
 
+static void verifyUpscaleHistoryRecovery(FaultInjectingContext& context) {
+    const int width = context.windowsWidth, height = context.windowsHeight;
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    const Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.renderScale = .67f;
+    options.upscaler = UpscalerMode::NativeTaa;
+    require(renderer.renderFrame(input, camera, options).nativeTaaApplied, "native fallback fixture did not seed");
+
+    options.upscaler = UpscalerMode::Taau;
+    const auto failures = context.failedTextureCount;
+    context.failTexture = "temporal/resolve:color1";
+    context.failTextureWidth = 97;
+    const auto fallback = renderer.renderFrame(input, camera, options);
+    require(context.failedTextureCount == failures + 1 && fallback.nativeTaaApplied && fallback.previousSceneHistory &&
+        fallback.appliedUpscaler == UpscalerMode::NativeTaa && fallback.color->width() == 65 && fallback.displayColor->width() == 97 &&
+        fallback.upscalerFallback == UpscalerFallback::HistoryTargetsUnavailable &&
+        fallback.viewHistoryStatus == ViewHistoryStatus::Continuous, "display history allocation failed to retain native history");
+
+    context.failPass = "temporal/scene-color:color0";
+    const auto spatial = renderer.renderFrame(input, camera, options);
+    require(spatial.color && spatial.displayColor && spatial.appliedUpscaler == UpscalerMode::Spatial &&
+        spatial.upscalerFallback == UpscalerFallback::ReconstructionUnavailable,
+        "two-stage upscaler fallback did not explain the final spatial result");
+    context.failPass.clear();
+    context.failTexture.clear();
+    context.failTextureWidth = 0;
+    const auto recovered = renderer.renderFrame(input, camera, options);
+    require(recovered.appliedUpscaler == UpscalerMode::Taau && recovered.color->width() == 97 && !recovered.previousSceneHistory &&
+        recovered.viewHistoryStatus == ViewHistoryStatus::ReconstructionChanged, "display history did not recover cleanly");
+
+    input.historyKey = 0;
+    options.renderScale = 1.f;
+    const auto untracked = renderer.renderFrame(input, camera, options);
+    require(untracked.color && untracked.displayColor && untracked.appliedUpscaler == UpscalerMode::Spatial &&
+        untracked.upscalerFallback == UpscalerFallback::UntrackedWorld,
+        "matching grids hid the final untracked-world fallback");
+    renderer.resize(width, height);
+}
+
 static void verifyInitialSceneTargetRetry(FaultInjectingContext& context) {
     const int width = context.windowsWidth;
     const int height = context.windowsHeight;
@@ -1550,6 +1598,7 @@ void main() {
         verifySharedContextViewHistory(context);
         verifyUnsubmittedHistory(context);
         verifyScaledTargetRecovery(context);
+        verifyUpscaleHistoryRecovery(context);
         verifyInitialSceneTargetRetry(context);
 
         {

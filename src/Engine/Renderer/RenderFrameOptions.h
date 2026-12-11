@@ -25,6 +25,16 @@ enum class DisplayAntiAliasing { None, FXAA, SMAA };
 enum class SmaaView { Final, Edges, Weights };
 enum class FxaaQuality { High, Low };
 enum class TemporalDebugView { Off, Jitter, Velocity, Reprojection, Rejection, ClipDifference, Weight };
+enum class UpscalerMode { Spatial, NativeTaa, Taau };
+
+inline const char* upscalerModeText(UpscalerMode mode) {
+    switch (mode) {
+    case UpscalerMode::Spatial: return "Spatial";
+    case UpscalerMode::NativeTaa: return "Native TAA";
+    case UpscalerMode::Taau: return "TAAU";
+    }
+    return "Unknown";
+}
 
 enum class SceneSampleFallback { None, InvalidRequest, UnsupportedAttachments, TargetCreationFailed, PreviousResolveFailed, NativeTaa };
 
@@ -35,7 +45,7 @@ inline const char* sceneSampleFallbackText(SceneSampleFallback reason) {
     case SceneSampleFallback::UnsupportedAttachments: return "unsupported attachment samples";
     case SceneSampleFallback::TargetCreationFailed: return "target creation failed";
     case SceneSampleFallback::PreviousResolveFailed: return "previous resolve failed";
-    case SceneSampleFallback::NativeTaa: return "native TAA uses 1x";
+    case SceneSampleFallback::NativeTaa: return "temporal reconstruction uses 1x";
     }
     return "unknown";
 }
@@ -156,10 +166,16 @@ struct RenderFrameOptions {
     ShutterBlurOptions shutterBlur;
     // 场景尺寸相对显示尺寸的每轴倍率，范围 (0, 1]。默认与显示同尺寸。
     float renderScale = 1.f;
+    // NativeTaa 保持场景网格历史；Taau 在低分场景下使用显示网格历史。
+    UpscalerMode upscaler = UpscalerMode::Spatial;
+    UpscalerMode requestedUpscaler() const {
+        return upscaler == UpscalerMode::Spatial && nativeTaa ? UpscalerMode::NativeTaa : upscaler;
+    }
+    bool requestsTemporalReconstruction() const { return requestedUpscaler() != UpscalerMode::Spatial; }
     bool usesShutterBlur() const { return effect == PostProcessEffect::ShutterBlur; }
-    bool needsTemporalResolve() const { return exportTemporalResolve || nativeTaa; }
-    bool needsForegroundMotion() const { return exportForegroundMotion || nativeTaa; }
-    bool needsHaltonJitter() const { return useHaltonJitter || nativeTaa; }
+    bool needsTemporalResolve() const { return exportTemporalResolve || requestsTemporalReconstruction(); }
+    bool needsForegroundMotion() const { return exportForegroundMotion || requestsTemporalReconstruction(); }
+    bool needsHaltonJitter() const { return useHaltonJitter || requestsTemporalReconstruction(); }
     bool needsColorClippedHistory() const { return exportColorClippedHistory || needsTemporalResolve(); }
     bool needsDepthValidatedHistory() const { return exportDepthValidatedHistory || needsColorClippedHistory(); }
     bool needsReprojectedHistory() const { return exportReprojectedHistory || needsDepthValidatedHistory(); }

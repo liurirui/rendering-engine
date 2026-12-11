@@ -191,7 +191,7 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
 }
 
 FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePassOutput& scene,
-    const RenderFrameOptions& options, RenderGraphResourceHandle reconstructedScene, glm::vec2 jitterPixels,
+    const RenderFrameOptions& options, RenderGraphResourceHandle reconstructedScene, glm::ivec2 reconstructedExtent, glm::vec2 jitterUV,
     const std::optional<ShutterBlurInputs>& shutter) {
     FrameColorCandidates outputs{scene.hdr};
     if (reconstructedScene.isValid()) outputs.push_back(reconstructedScene);
@@ -200,24 +200,26 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
     const auto* sceneColor = rg.getTexture(scene.hdr);
     if (!sceneColor || !quad_) return outputs;
 
-    const int width = sceneColor->width();
-    const int height = sceneColor->height();
+    const glm::ivec2 sceneExtent(sceneColor->width(), sceneColor->height());
+    // 泛光和无深度镜头效果保留已重建的 HDR 网格。用场景像素配置的参数仍以场景尺寸换算。
+    const auto outputExtent = reconstructedScene.isValid() ? reconstructedExtent : sceneExtent;
+    const int width = outputExtent.x;
+    const int height = outputExtent.y;
     SamplerInfo sampler;
     sampler.addressMode = SamplerAddressMode::ClampToEdge;
     const auto settings = resolvePostProcess(options);
     RenderGraphResourceHandle bloomOutput;
     if (settings.bloomIntensity > 0.0f) {
-        bloomOutput = addBloomPasses(rg, scene, width, height, sampler, settings, reconstructedScene,
-            jitterPixels / glm::vec2(width, height));
+        bloomOutput = addBloomPasses(rg, scene, width, height, sampler, settings, reconstructedScene, jitterUV);
         if (bloomOutput.isValid()) outputs.push_back(bloomOutput);
     }
 
     if (settings.lensEffect == PostProcessEffect::ShutterBlur) {
-        if (shutter) addShutterBlur(rg, outputs, scene, *shutter, options.shutterBlur, width, height, sampler);
+        if (shutter) addShutterBlur(rg, outputs, scene, *shutter, options.shutterBlur, sceneExtent.x, sceneExtent.y, sampler);
         return outputs;
     }
-    // 原生 TAA 优先提供帧历史，避免同时再对 HDR 做全强度残影累加。
-    if (options.nativeTaa && settings.lensEffect == PostProcessEffect::Afterimage) return outputs;
+    // 时域重建优先提供帧历史，避免同时对 HDR 做全强度残影累加。
+    if (options.requestsTemporalReconstruction() && settings.lensEffect == PostProcessEffect::Afterimage) return outputs;
     const EffectPass pass = effectPass(settings.lensEffect);
     if (!pass.shader) return outputs;
 
@@ -241,7 +243,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
             resources.emplace_back(historyInput, TextureAccess::ShaderSample);
         }
         rg.addPass(pass.name, std::move(resources),
-            [this, inputs, bloomOutput, target, historyInput, pass, settings](RenderContext* context,
+            [this, inputs, bloomOutput, target, historyInput, pass, settings, sceneExtent](RenderContext* context,
                 const RenderGraphPassInputs& passInputs) {
                 const auto* input = resolveSampledFrameColor(passInputs, inputs);
                 if (!input) return RenderGraphPassResult::Skipped;
@@ -250,7 +252,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
                 const auto frameHighlights = hasBloom ? settings.sceneHighlights : std::nullopt;
                 const auto* previous = motionBloomIntensity_ == frameBloomIntensity && motionSceneHighlights_ == frameHighlights
                     ? passInputs.sampledTexture(historyInput) : nullptr;
-                const auto result = drawEffect(*context, *target, *pass.shader, settings, *input, previous ? previous : input);
+                const auto result = drawEffect(*context, *target, *pass.shader, settings, *input, sceneExtent, previous ? previous : input);
                 if (result == RenderGraphPassResult::Success) {
                     motionHistoryValid_ = true;
                     motionBloomIntensity_ = frameBloomIntensity;
@@ -266,10 +268,10 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
     outputs.push_back(output.color);
     resources.emplace_back(output.color, TextureAccess::ColorAttachment);
     rg.addPass(pass.name, std::move(resources),
-        [this, &rg, framebuffer = output.framebuffer, inputs, pass, settings](RenderContext* context, const RenderGraphPassInputs& passInputs) {
+        [this, &rg, framebuffer = output.framebuffer, inputs, pass, settings, sceneExtent](RenderContext* context, const RenderGraphPassInputs& passInputs) {
             const auto* input = resolveSampledFrameColor(passInputs, inputs);
             if (!input) return RenderGraphPassResult::Skipped;
-            return drawEffect(*context, *rg.framebufferTarget(framebuffer), *pass.shader, settings, *input);
+            return drawEffect(*context, *rg.framebufferTarget(framebuffer), *pass.shader, settings, *input, sceneExtent);
         });
     return outputs;
 }
@@ -398,7 +400,7 @@ static void bindRippleSettings(Shader& shader, const PixelRippleOptions& ripple,
 }
 
 RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
-    const ResolvedPostProcess& settings, const Texture2D& input, const Texture2D* previous) {
+    const ResolvedPostProcess& settings, const Texture2D& input, glm::ivec2 sceneExtent, const Texture2D* previous) {
     PostProcessRenderer_graphicsPipeline.shader = &shader;
     if (!context.beginRendering(target.framebuffer())) return RenderGraphPassResult::Skipped;
     context.setDepthStencilState(PostProcessRenderer_depthStencilState);
@@ -411,9 +413,11 @@ RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, Re
         context.bindTexture2D(1, previous);
     }
     if (settings.lensEffect == PostProcessEffect::RadialBlur) {
+        shader.setVec2("sceneExtent", glm::vec2(sceneExtent));
         bindRadialSettings(shader, settings.radialBlur);
     }
     if (settings.lensEffect == PostProcessEffect::Ripple) {
+        shader.setVec2("sceneExtent", glm::vec2(sceneExtent));
         bindRippleSettings(shader, settings.pixelRipple, settings.time);
     }
     context.draw(*quad_, 0, 6);

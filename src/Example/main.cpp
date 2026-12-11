@@ -153,6 +153,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--smaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::SMAA;
         else if (argument == "--jitter-sequence") frameOptions.useHaltonJitter = true;
         else if (argument == "--taa") frameOptions.nativeTaa = true;
+        else if (argument == "--taau") frameOptions.upscaler = UpscalerMode::Taau;
         else if (argument == "--taa-demo") {
             temporalDemo = true;
             frameOptions.nativeTaa = true;

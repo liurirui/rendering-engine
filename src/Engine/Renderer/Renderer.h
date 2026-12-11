@@ -28,6 +28,19 @@ enum class ViewHistoryStatus {
     WorldChanged, InputChanged, CameraChanged, TargetChanged, PreviousFrameFailed, ReconstructionChanged, PreviousFrameNotSubmitted
 };
 
+enum class UpscalerFallback { None, MatchingExtent, HistoryTargetsUnavailable, UntrackedWorld, ReconstructionUnavailable };
+
+inline const char* upscalerFallbackText(UpscalerFallback reason) {
+    switch (reason) {
+    case UpscalerFallback::None: return "none";
+    case UpscalerFallback::MatchingExtent: return "scene and display sizes match";
+    case UpscalerFallback::HistoryTargetsUnavailable: return "display history targets unavailable";
+    case UpscalerFallback::UntrackedWorld: return "temporal history requires a world key";
+    case UpscalerFallback::ReconstructionUnavailable: return "temporal output unavailable";
+    }
+    return "unknown";
+}
+
 struct ViewSamplingHistory {
     glm::vec2 jitterPixels{0.f};
     glm::ivec2 extent{0};
@@ -35,7 +48,7 @@ struct ViewSamplingHistory {
 };
 
 struct RenderedFrame {
-    // 借用的线性 HDR 颜色纹理，有效期到下次渲染、调整尺寸或销毁为止。
+    // 借用的线性 HDR 颜色纹理。TAAU 可发布显示尺寸，有效期到下次渲染、调整尺寸或销毁为止。
     const Texture2D* color = nullptr;
     // 渲染颜色纹理时的相机快照，仅在有颜色输出时有效。
     CameraView view;
@@ -80,6 +93,9 @@ struct RenderedFrame {
     // 实际场景和显示网格尺寸，以物理像素计。displayColor 关闭时仍报告显示网格。
     glm::ivec2 sceneExtent{0};
     glm::ivec2 displayExtent{0};
+    UpscalerMode appliedUpscaler = UpscalerMode::Spatial;
+    // 记录最终实际方式的原因。时域输出失败时优先报告该失败。
+    UpscalerFallback upscalerFallback = UpscalerFallback::None;
 };
 
 class Renderer {
@@ -87,7 +103,7 @@ public:
     Renderer(RenderContext& renderContext, AssetManager& assetManager);
     ~Renderer();
 
-    // 借用的线性 HDR 颜色纹理，有效期到下次渲染、调整尺寸或销毁为止。
+    // 返回 RenderedFrame::color，尺寸和借用期限与该字段一致。
     const Texture2D* render(Scene& scene, Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options = {});
@@ -129,7 +145,7 @@ private:
         std::uint64_t worldKey = 0;
         RenderViewId viewId;
         bool sceneInput = false;
-        bool nativeTaa = false;
+        UpscalerMode reconstruction = UpscalerMode::Spatial;
         float timeSeconds = 0.f;
         std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
         ViewHistoryStatus status = ViewHistoryStatus::FirstFrame;
@@ -140,6 +156,7 @@ private:
         TemporalUvBounds transparentBounds;
         std::size_t nextJitterSample = 0;
         ViewHistoryStatus match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const;
+        bool prepareDisplayHistory(RenderContext& context, glm::ivec2 extent);
     };
     std::map<std::uint64_t, ViewHistory> viewHistories_;
     // 残影效果只有一对颜色目标，跨视口切换后须从当前颜色重新累积。

@@ -27,7 +27,8 @@ public:
     PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~PostProcessRenderer();
     FrameColorCandidates render(RenderGraph& graph, const ScenePassOutput& scene, const RenderFrameOptions& options,
-        RenderGraphResourceHandle reconstructedScene, glm::vec2 jitterPixels, const std::optional<ShutterBlurInputs>& shutter);
+        RenderGraphResourceHandle reconstructedScene, glm::ivec2 reconstructedExtent, glm::vec2 jitterUV,
+        const std::optional<ShutterBlurInputs>& shutter);
     void releaseMotionTargets();
     void invalidateMotionHistory() { motionHistoryValid_ = false; }
 
@@ -44,7 +45,8 @@ private:
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
     bool allocateMotionTargets(int width, int height);
     RenderGraphPassResult drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
-        const ResolvedPostProcess& settings, const Texture2D& input, const Texture2D* previous = nullptr);
+        const ResolvedPostProcess& settings, const Texture2D& input, glm::ivec2 sceneExtent,
+        const Texture2D* previous = nullptr);
 
     RenderContext& renderContext_;
     ShaderLibrary& shaders_;

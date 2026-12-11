@@ -136,7 +136,7 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
 }
 
 RenderGraphResourceHandle DisplayRenderer::addTemporalDebug(RenderGraph& graph, TemporalDebugView mode, const TemporalDebugInputs& inputs,
-    glm::ivec2 sceneExtent, glm::ivec2 displayExtent, glm::vec2 jitterPixels, float exposure, bool hasPrevious) {
+    glm::ivec2 displayExtent, glm::vec2 jitterUV, float exposure, bool hasPrevious) {
     if (!quad_ || !inputs.scene.isValid()) return {};
     std::array<RenderGraphResourceHandle, 4> sources{};
     switch (mode) {
@@ -153,7 +153,7 @@ RenderGraphResourceHandle DisplayRenderer::addTemporalDebug(RenderGraph& graph, 
         if (source.isValid() && source != inputs.scene) extra.push_back(RenderGraphResourceAccess::sampleIfWritten(source));
     }
     return addPass(graph, {inputs.scene}, displayExtent.x, displayExtent.y, "display/temporal-debug", ShaderHandle(ShaderLibrary::TemporalDebugShaderName()),
-        [this, sources, mode, hasPrevious, exposure, jitterUV = jitterPixels / glm::vec2(sceneExtent)]
+        [this, sources, mode, hasPrevious, exposure, jitterUV]
         (Shader& shader, const Texture2D& fallback, const RenderGraphPassInputs& prepared) {
             const char* names[] = {"firstInput", "secondInput", "thirdInput", "fourthInput"};
             int available = 0;

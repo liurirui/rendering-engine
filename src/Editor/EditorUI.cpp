@@ -471,8 +471,17 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 frameOptions.display.smaaView = static_cast<SmaaView>(view);
         }
         // 下拉框修改下一帧的请求，本帧仍显示与本帧请求对应的结果。
-        ImGui::Checkbox("Native TAA (1x scene)", &frameOptions.nativeTaa);
-        if (frameOptions.nativeTaa) {
+        int upscaler = static_cast<int>(frameOptions.requestedUpscaler());
+        if (ImGui::Combo("Upscaler", &upscaler, "Spatial\0Native TAA\0TAAU\0")) {
+            frameOptions.nativeTaa = false;
+            frameOptions.upscaler = static_cast<UpscalerMode>(upscaler);
+        }
+        if (presented) {
+            ImGui::Text("Frame upscaler: %s", upscalerModeText(frame.appliedUpscaler));
+            if (frame.upscalerFallback != UpscalerFallback::None)
+                ImGui::TextDisabled("%s", upscalerFallbackText(frame.upscalerFallback));
+        }
+        if (frameOptions.requestsTemporalReconstruction()) {
             int mode = static_cast<int>(frameOptions.temporalDebug);
             if (ImGui::Combo("Temporal view", &mode, "Final\0Jitter only\0Velocity\0Reprojection\0Rejection\0Clip difference\0History weight\0"))
                 frameOptions.temporalDebug = static_cast<TemporalDebugView>(mode);
@@ -652,15 +661,15 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         selectEffect("Cartoon", PostProcessEffect::Cartoon); ImGui::SameLine();
         selectEffect("Ripple", PostProcessEffect::Ripple);
         selectEffect("Shutter Blur", PostProcessEffect::ShutterBlur);
-        const bool afterimageBlocked = frameOptions.nativeTaa && selectedLens == PostProcessEffect::Afterimage;
+        const bool afterimageBlocked = frameOptions.requestsTemporalReconstruction() && selectedLens == PostProcessEffect::Afterimage;
         bool shutterBlocked = false;
-        if (afterimageBlocked) ImGui::TextDisabled("Afterimage is bypassed with Native TAA.");
+        if (afterimageBlocked) ImGui::TextDisabled("Afterimage is bypassed during temporal reconstruction.");
         if (selectedLens == PostProcessEffect::ShutterBlur) {
             auto& shutter = frameOptions.shutterBlur;
             ImGui::SliderFloat("Shutter (s)", &shutter.shutterSeconds, 0.f, 1.f / 15.f, "%.4f");
             ImGui::SliderFloat("Max radius (px)", &shutter.maxRadiusPx, 0.f, 128.f, "%.1f");
             // 请求摘要使用控件刚写入的设置；上方 Frame MSAA 显示上一次渲染结果。
-            const bool requestedGrid = frameOptions.sceneSamples == 1 && !frameOptions.nativeTaa &&
+            const bool requestedGrid = frameOptions.sceneSamples == 1 && !frameOptions.requestsTemporalReconstruction() &&
                 !frameOptions.useHaltonJitter && frameOptions.jitterPixels == glm::vec2(0.f);
             shutterBlocked = !requestedGrid || !shutter.enabled();
             if (!requestedGrid) ImGui::TextDisabled("Request an unjittered 1x scene for Shutter Blur.");
