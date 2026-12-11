@@ -41,6 +41,8 @@ cmake --build build/vulkan --config Release
 
 给任一 Viewer 加 `--shadow-demo` 可查看远离原点的方向光阴影。画面中央的方形阴影来自相机左侧视野外的投影体。启用 Vulkan 的构建可用 CTest `directional_shadow_parity` 对照两个后端及原点附近的同一场景。
 
+与 `--shadow-demo` 一起使用 `--shadow-cascades=3` 或 `--shadow-cascades=4` 可启用级联，再加 `--shadow-cascade-debug` 显示级联颜色和交界混合。启用 Vulkan 的构建可用 CTest `directional_cascade_parity` 对照两端的遮挡、颜色和最远切档距离。
+
 两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
 
 使用 `--smaa` 开启 SMAA 1x。OpenGL 工作台的 Display anti-aliasing 可选择 SMAA 1x，SMAA view 可查看合成结果、边缘或混合权重。

@@ -9,6 +9,7 @@
 #include <Engine/Renderer/RenderTarget.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/RenderQueue.h>
+#include <Engine/Renderer/Shadow/DirectionalShadow.h>
 #include <RHI/OpenGL/OpenGLRenderContext.h>
 #include <RHI/Shader.h>
 #include <RHI/ShaderLayout.h>
@@ -114,6 +115,62 @@ std::array<float, 2> verifyDirectionalShadows(RenderContext& context, const Fram
     std::cout << label << " directional shadow: near " << nearPixels[0] << ", far " << fitted[0] << ", lit " << unshadowed[0]
               << ", translated offscreen caster, legacy fixed reference, negative scale, double sided and mask verified\n";
     return fitted;
+}
+
+void verifyDirectionalCascades(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel, const char* label) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    Scene scene("Directional shadow cascades");
+    const auto demo = addViewerShadowDemo(scene, assets);
+    require(demo.caster != nullptr, "could not create the cascade fixture");
+    auto& settings = demo.light->shadowSettings;
+    settings.width = 191;
+    settings.height = 137;
+    Renderer renderer(context, assets);
+    renderer.resize(extent, extent);
+    RenderFrameOptions options;
+    const auto capture = [&](float distance) {
+        Camera camera(demo.cameraPosition + glm::vec3(0, 0, distance - 5.f));
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == 0,
+            "directional shadow atlas graph could not render");
+        endFrame();
+        return glm::vec3(readPixel(*frame.color, extent / 2, extent / 2));
+    };
+    const std::array<glm::vec3, 4> colors = {
+        glm::vec3(.9f, .15f, .15f), glm::vec3(.15f, .9f, .15f),
+        glm::vec3(.15f, .15f, .9f), glm::vec3(.9f, .75f, .15f)
+    };
+    for (const unsigned int count : {3u, 4u}) {
+        settings.cascadeCount = count;
+        const Camera camera(demo.cameraPosition);
+        const RenderQueue queue;
+        const auto plan = directionalShadowCascades(camera.getView(1.f), demo.light->getDirection(), settings, queue);
+        require(plan && plan->count == count, "could not plan all requested directional cascade views");
+        float startDistance = Camera::nearPlane;
+        for (unsigned int index = 0; index < count; ++index) {
+            const auto& cascade = plan->views[index];
+            const float sampleDistance = .5f * (startDistance + cascade.blendStartDistance);
+            settings.visualizeCascades = true;
+            require(glm::length(capture(sampleDistance) - colors[index]) < .01f,
+                "the shadow diagnostic did not select the expected cascade");
+            settings.visualizeCascades = false;
+            require(capture(sampleDistance).r < .15f, "the expected cascade tile did not occlude its receiver");
+            if (index + 1 < count) {
+                const float seam = .5f * (cascade.blendStartDistance + cascade.endDistance);
+                settings.visualizeCascades = true;
+                const auto expected = .5f * (colors[index] + colors[index + 1]);
+                require(glm::length(capture(seam) - expected) < .01f, "adjacent directional cascades did not blend at the seam");
+                settings.visualizeCascades = false;
+                require(capture(seam).r < .15f, "shadow coverage broke inside the cascade overlap");
+            }
+            startDistance = cascade.endDistance;
+        }
+        require(capture(settings.maxDistance + 1.f).r > .3f, "shadow atlas was sampled beyond the last cascade");
+    }
+    std::cout << label << " directional CSM: 3 and 4 tiles, all debug colors, blended seams and last-distance cutoff verified\n";
 }
 
 std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& beginFrame,
@@ -4605,6 +4662,13 @@ int main(int argc, char** argv) {
             vulkan.waitIdle();
             require(std::abs(glShadow[0] - vkShadow[0]) < .025f && std::abs(glShadow[1] - vkShadow[1]) < .025f &&
                 vulkan.validationErrors() == 0, "directional shadow result or validation diverged between backends");
+            return;
+        }
+        if (testMode == "--verify-directional-cascades") {
+            verifyDirectionalCascades(gl, noop, noop, readGL, "OpenGL");
+            verifyDirectionalCascades(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "directional cascade atlas reported Vulkan errors");
             return;
         }
         if (testMode == "--verify-pipeline-cache") {

@@ -1,6 +1,7 @@
 #include "MeshRenderer.h"
 #include "Shadow/DirectionalShadow.h"
 #include <RHI/Shader.h>
+#include <RHI/ShaderLayout.h>
 #include "Base/Camera.h"
 #include "Base/Light.h"
 #include "RenderGraph/RenderGraph.h"
@@ -11,13 +12,16 @@
 #include "Assets/MeshResource.h"
 #include "Renderer/IBLSystem.h"
 #include "Renderer/RenderTarget.h"
+#include "Renderer/RenderCommand.h"
 #include "Renderer/RenderQueueBuilder.h"
 #include "RenderFrameInput.h"
 #include "RenderFrameOptions.h"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 NAMESPACE_START
 
@@ -84,9 +88,11 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
     const CameraView& view, const DirectionLight* mainLight, const std::vector<const PointLight*>& pointLights,
     const glm::mat4& lightSpaceMatrix,
     GraphicsPipeline basePipeline, const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
-    const std::vector<RenderItem>& items, const Texture2D* shadowDepth, float materialMipBias) {
+    const std::vector<RenderItem>& items, const Texture2D* shadowDepth, const Texture2D* cascadeAtlas,
+    const DirectionalShadowCascades* cascades, float materialMipBias) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
     Shader* boundShader = nullptr;
+    bool shadowReady = false;
     MaterialSystem::PassBindings materialBindings(materialMipBias);
     for (const RenderItem& item : items) {
         if (!item.meshResource || !item.material) {
@@ -100,6 +106,29 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
             renderContext->bindPipeline(basePipeline);
             setupLitShaderCommon(*renderContext, *shader, view, mainLight, pointLights, lightSpaceMatrix, iblSystem);
             renderContext->bindTexture2D(1, shadowDepth);
+            const auto* layout = shader->programLayout();
+            const bool supportsCascades = layout &&
+                std::any_of(layout->samplers.begin(), layout->samplers.end(), [](const auto& sampler) {
+                    return sampler.name == "directionalCascadeAtlas";
+                });
+            const bool usesCascades = supportsCascades && cascadeAtlas && cascades;
+            if (supportsCascades) {
+                constexpr int atlasSlot = 15; // 纹理槽 2–11 供材质使用，12–14 供 IBL 使用。
+                renderContext->bindTexture2D(atlasSlot, usesCascades ? cascadeAtlas : nullptr);
+                shader->setInt("directionalCascadeAtlas", atlasSlot);
+            }
+            if (usesCascades) {
+                for (std::size_t index = 0; index < cascades->count; ++index) {
+                    const auto element = "[" + std::to_string(index) + "]";
+                    const auto& cascade = cascades->views[index];
+                    shader->setMat4(("directionalCascadeClip" + element).c_str(), cascade.clipFromWorld);
+                    shader->setFloat(("directionalCascadeEnd" + element).c_str(), cascade.endDistance);
+                    shader->setFloat(("directionalCascadeBlendStart" + element).c_str(), cascade.blendStartDistance);
+                }
+            }
+            shader->setInt("directionalCascadeCount", usesCascades ? static_cast<int>(cascades->count) : 0);
+            shader->setBool("visualizeDirectionalCascades", usesCascades && mainLight && mainLight->shadowSettings.visualizeCascades);
+            shadowReady = shadowDepth || usesCascades;
             boundShader = shader;
         }
 
@@ -120,7 +149,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
         shader->setBool("hasNormalMap", material.hasNormalMap() && item.supportsNormalMapping);
         ShaderObjectParameters object;
         object.model = item.worldMatrix;
-        object.receiveShadows = item.receiveShadows && shadowDepth;
+        object.receiveShadows = item.receiveShadows && shadowReady;
         shader->bindObjectParameters(object);
         drawMesh(*renderContext, *item.meshResource);
     }
@@ -287,36 +316,87 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
     graph.addPass("shadowPass", {RenderGraphResourceAccess::depthAttachment(shadowTarget,
         shadowTarget_->framebuffer().depthStencilAttachment, DepthAttachmentUse::Write)},
         [this, queue, lightSpaceMatrix](RenderContext* renderContext) {
-        if (!renderContext->beginRendering(shadowTarget_->framebuffer())) return RenderGraphPassResult::Skipped;
-        depthStencilState.depthTest = true;
-        depthStencilState.depthWrite = true;
+            return renderShadowView(*renderContext, shadowTarget_->framebuffer(), *queue, lightSpaceMatrix);
+        });
+    return shadowTarget;
+}
+
+RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, FrameBufferInfo& framebuffer,
+    const RenderQueue& queue, const glm::mat4& clipFromWorld) {
+    if (!context.beginRendering(framebuffer)) return RenderGraphPassResult::Skipped;
+    const bool drawn = runRenderCommand("shadow draw", [&] {
+        context.setDepthStencilState({true, true});
         // 绘制阴影深度图时施加深度偏移，防止接收面产生自身阴影。
         graphicsPipeline_DepthMap.rasterizationState.depthBiasSlope = 2.0f;
         graphicsPipeline_DepthMap.rasterizationState.depthBiasConstant = 4.0f;
-
-        renderContext->setDepthStencilState(depthStencilState);
         graphicsPipeline_DepthMap.rasterizationState.cullMode = CullMode::Back;
         graphicsPipeline_DepthMap.rasterizationState.frontFaceDir = FrontFaceDir::CCW;
-        renderContext->bindPipeline(graphicsPipeline_DepthMap);
-        depthMapShader->setMat4("lightSpaceMatrix", lightSpaceMatrix);
+        context.bindPipeline(graphicsPipeline_DepthMap);
+        depthMapShader->setMat4("lightSpaceMatrix", clipFromWorld);
         MaterialSystem::PassBindings materialBindings;
-        for (const RenderItem& item : queue->shadowCasters) {
-            if (!item.meshResource || !item.material) {
-                continue;
-            }
+        for (const RenderItem& item : queue.shadowCasters) {
+            if (!item.meshResource || !item.material) continue;
             const Material& material = *item.material;
             graphicsPipeline_DepthMap.rasterizationState.cullMode = material.doubleSided ? CullMode::None : CullMode::Back;
-            graphicsPipeline_DepthMap.rasterizationState.frontFaceDir = glm::determinant(glm::mat3(item.worldMatrix)) < 0.0f ? FrontFaceDir::CW : FrontFaceDir::CCW;
-            renderContext->bindPipeline(graphicsPipeline_DepthMap);
-            materialBindings.bind(*renderContext, material, *depthMapShader);
+            graphicsPipeline_DepthMap.rasterizationState.frontFaceDir =
+                glm::determinant(glm::mat3(item.worldMatrix)) < 0.0f ? FrontFaceDir::CW : FrontFaceDir::CCW;
+            context.bindPipeline(graphicsPipeline_DepthMap);
+            materialBindings.bind(context, material, *depthMapShader);
             depthMapShader->setMat4("model", item.worldMatrix);
-            drawMesh(*renderContext, *item.meshResource);
+            drawMesh(context, *item.meshResource);
         }
-        renderContext->endRendering();
+    });
+    const bool ended = runRenderCommand("shadow end", [&] { context.endRendering(); });
+    return context.checkErrors("shadow pass") && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+}
 
-        return renderContext->checkErrors("shadow pass") ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+RenderGraphResourceHandle MeshRenderer::addCascadeShadowPass(const DirectionalShadowCascades& cascades,
+    int tileWidth, int tileHeight, const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph) {
+    if (!depthMapShader || tileWidth > (std::numeric_limits<int>::max)() / 2 ||
+        tileHeight > (std::numeric_limits<int>::max)() / 2) return {};
+    const int width = 2 * tileWidth;
+    const int height = 2 * tileHeight;
+    if (!shadowCascadeAtlas_) {
+        RenderTargetDesc desc;
+        desc.debugName = "shadow/directional-atlas";
+        desc.width = width;
+        desc.height = height;
+        desc.depth.enabled = true;
+        desc.depth.format = TextureFormat::D24_UNorm;
+        desc.depth.useStencil = false;
+        desc.depth.sampler.minFilter = desc.depth.sampler.magFilter = TexelFilter::Nearest;
+        desc.depth.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+        shadowCascadeAtlas_ = std::make_unique<RenderTarget>(renderContext_, desc);
+        if (!shadowCascadeAtlas_->isValid()) return {};
+    } else if (!shadowCascadeAtlas_->resize(width, height)) {
+        return {};
+    }
+    auto& framebuffer = shadowCascadeAtlas_->framebuffer();
+    const auto atlas = graph.importTexture("shadow.directional-atlas", *shadowCascadeAtlas_->depthTexture());
+    graph.addPass("directionalCascadeShadow", {RenderGraphResourceAccess::depthAttachment(atlas,
+        framebuffer.depthStencilAttachment, DepthAttachmentUse::Write)},
+        [this, queue, &framebuffer, cascades, tileWidth, tileHeight](RenderContext* context) {
+            // 一次图阶段发布整张图集。先清理所有瓦片，再逐区域绘制，失败时由场景消费单区阴影。
+            if (!context->beginRendering(framebuffer)) return RenderGraphPassResult::Skipped;
+            const bool cleared = runRenderCommand("clear directional shadow atlas", [&] { context->endRendering(); });
+            if (!context->checkErrors("clear directional shadow atlas") || !cleared) return RenderGraphPassResult::Failed;
+            struct RestoreFramebuffer {
+                FrameBufferInfo& target;
+                ~RestoreFramebuffer() {
+                    target.area = {};
+                    target.depthStencilAttachment.action = AttachmentAction::Clear;
+                }
+            } restore{framebuffer};
+            framebuffer.depthStencilAttachment.action = AttachmentAction::Load;
+            for (std::size_t index = 0; index < cascades.count; ++index) {
+                framebuffer.area = {static_cast<int>(index % 2) * tileWidth, static_cast<int>(index / 2) * tileHeight,
+                    tileWidth, tileHeight};
+                if (renderShadowView(*context, framebuffer, *queue, cascades.views[index].clipFromWorld) != RenderGraphPassResult::Success)
+                    return RenderGraphPassResult::Failed;
+            }
+            return RenderGraphPassResult::Success;
         });
-    return shadowTarget;
+    return atlas;
 }
 
 void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
@@ -370,7 +450,13 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     lastRenderStats_ = renderQueue->stats;
     const auto* mainLight = input.directionalLight;
     glm::mat4 lightSpaceMatrix(1.0f);
-    const auto shadowTarget = addShadowPass(mainLight, stableView ? *stableView : view, renderQueue, rg, lightSpaceMatrix);
+    const auto& shadowView = stableView ? *stableView : view;
+    const auto shadowTarget = addShadowPass(mainLight, shadowView, renderQueue, rg, lightSpaceMatrix);
+    const auto cascades = mainLight ? directionalShadowCascades(shadowView, mainLight->getDirection(),
+        mainLight->shadowSettings, *renderQueue) : std::nullopt;
+    if (!cascades) shadowCascadeAtlas_.reset();
+    const auto shadowAtlas = cascades ? addCascadeShadowPass(*cascades, mainLight->shadowSettings.width,
+        mainLight->shadowSettings.height, renderQueue, rg) : RenderGraphResourceHandle{};
     auto& drawTarget = selectSceneTarget(options.sceneSamples);
     const bool multisampled = &drawTarget != sceneTarget_.get();
     drawTarget.framebuffer().colorAttachments.front().clearColor = options.clearColor;
@@ -385,25 +471,30 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         RenderGraphResourceAccess::depthAttachment(depth, framebuffer.depthStencilAttachment, DepthAttachmentUse::Write)
     };
     if (shadowTarget.isValid()) sceneResources.push_back(RenderGraphResourceAccess::sampleIfWritten(shadowTarget));
+    if (shadowAtlas.isValid()) sceneResources.push_back(RenderGraphResourceAccess::sampleIfWritten(shadowAtlas));
     const auto& pointLights = input.pointLights;
     const auto scenePass = rg.addPass("scenePass", std::move(sceneResources),
         [this, &drawTarget, view, renderQueue, mainLight, pointLights, lightSpaceMatrix,
-            shadowTarget, materialMipBias](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
+            shadowTarget, shadowAtlas, cascades, materialMipBias](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
         if (!renderContext->beginRendering(drawTarget.framebuffer())) return RenderGraphPassResult::Skipped;
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget);
+        const auto* cascadeAtlas = inputs.sampledTexture(shadowAtlas);
+        const auto* cascadePlan = cascades ? &*cascades : nullptr;
 
         depthStencilState.depthTest = true;
         depthStencilState.depthWrite = true;
         renderContext->setDepthStencilState(depthStencilState);
         renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, pointLights, lightSpaceMatrix,
-            graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->opaqueItems, shadowDepth, materialMipBias);
+            graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->opaqueItems, shadowDepth, cascadeAtlas,
+            cascadePlan, materialMipBias);
 
         // 透明队列保持深度测试但关闭深度写入，并按相机距离从远到近绘制。
         if (!renderQueue->transparentItems.empty()) {
             depthStencilState.depthWrite = false;
             renderContext->setDepthStencilState(depthStencilState);
             renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, pointLights, lightSpaceMatrix,
-                graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->transparentItems, shadowDepth, materialMipBias);
+                graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->transparentItems, shadowDepth, cascadeAtlas,
+                cascadePlan, materialMipBias);
             depthStencilState.depthWrite = true;
             renderContext->setDepthStencilState(depthStencilState);
         }

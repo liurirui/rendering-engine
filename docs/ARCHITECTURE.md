@@ -70,6 +70,7 @@ OpenGL 与 Vulkan Compute 支持 SSBO 和单采样二维 storage image。RHI 托
 - Vulkan 根据提交凭据、现有帧 fence 和非阻塞查询读取已完成的区间。复用查询槽时先确认该批次完成，以免读到重置命令前的旧值。池按现有 fence 退休流程回收。 [Vulkan 查询结果规范](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueryPoolResults.html)
 - `Camera` 提供姿态、投影和拾取视图。`CameraView::cameraId` 标识产生该视图的相机，在进程内有效。构造（包括复制和移动构造）生成新身份，赋值保留目标相机身份。Renderer 用它判定运动模糊历史是否属于当前相机，同一地址上重建相机会从当前帧重新累积。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。Viewer 按右键按下时的 ImGui 状态决定本次手势是否交给相机。切换到 GLFW 捕获模式后立即读取虚拟游标位置作为基准，随后每帧在事件轮询结束后更新。右键释放回调在恢复普通游标前结算末段位移，窗口失焦时取消捕获。
 - 方向光在 Scene 内保存方向与阴影配置。Renderer 将未抖动的相机视图交给 MeshRenderer，默认以相机近端至 `maxDistance` 的视锥切片拟合单个正交投影。包围球固定投影宽高，灯空间中心按各轴阴影纹素对齐。MeshRenderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。设置 `fitCamera = false` 时用原有 `extent`、`nearPlane` 和 `farPlane` 的固定投影。
+- 拟合模式支持 `cascadeCount = 3` 或 `4`。通过 `splitLambda` 混合线性和对数分割，相邻层通过 `cascadeBlendFraction` 保留重叠的接收距离。MeshRenderer 在一个图阶段内写完 2×2 深度图集，默认前向技术按视距选层并混合交界样本。渲染级联时仍写出单区图，供旧技术和图集阶段失效时使用。
 
 ## 3. 每帧渲染流程
 
@@ -438,7 +439,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
 3. Technique 当前由 C++ 注册文件路径，JSON/YAML 资产描述仍在规划中。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
-5. 方向光阴影已使用相机单区拟合。CSM 与级联诊断仍在规划中。`LightType::Spot` 目前保留枚举值，`Scene::AddLight` 对它返回空指针。
+5. 方向光阴影已使用相机单区拟合或三至四级 CSM，并支持级联颜色诊断。斜率与各级纹素尺度联动的偏置、可选 PCF 档位尚在规划中。`LightType::Spot` 目前保留枚举值，`Scene::AddLight` 对它返回空指针。
 6. glTF alpha mode 和 double-sided 已接入；transmission、skin animation、多 UV 与纹理 UV 变换尚未实现。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
 8. 尚无 draw call、显存、GPU timestamp 等完整渲染统计。

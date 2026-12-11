@@ -25,9 +25,14 @@ struct ViewerShadowDemo {
     DirectionLight* light = nullptr;
     glm::vec3 cameraPosition{};
 };
+struct ViewerShadowOptions {
+    unsigned int cascadeCount = 1;
+    bool visualizeCascades = false;
+};
+inline const glm::vec3 viewerShadowDemoOrigin(900.f, 50.f, -700.f);
 // 几何和相机使用同一世界偏移，便于用近原点场景作对照。
 ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets,
-    const glm::vec3& origin = glm::vec3(900.f, 50.f, -700.f));
+    const glm::vec3& origin = viewerShadowDemoOrigin, const ViewerShadowOptions& options = {});
 
 class ViewerTemporalDemo {
 public:

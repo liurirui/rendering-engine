@@ -21,6 +21,11 @@ struct DirectionalShadowSettings {
     // 默认拟合相机的可见切片。maxDistance 是从相机沿前向量测量的最远拟合距离。
     bool fitCamera = true;
     float maxDistance = 40.0f;
+    // 拟合模式支持 1、3、4 级。分割系数从均匀过渡到对数，混合比例按每段视距计算。
+    unsigned int cascadeCount = 1;
+    float splitLambda = .5f;
+    float cascadeBlendFraction = .1f;
+    bool visualizeCascades = false;
 };
 
 class Light {

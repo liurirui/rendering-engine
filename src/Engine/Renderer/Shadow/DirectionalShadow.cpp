@@ -51,26 +51,25 @@ ShadowAxis snappedAxis(double center, double radius, int pixels) {
     return {snappedCenter - extent, snappedCenter + extent};
 }
 
-} // 匿名命名空间结束
-
-std::optional<glm::mat4> directionalShadowMatrix(const CameraView& view, const glm::vec3& direction,
-    const DirectionalShadowSettings& settings, const RenderQueue& queue) {
+std::optional<glm::dvec3> normalizedDirection(const glm::vec3& direction, const DirectionalShadowSettings& settings) {
     const auto directionLength = glm::length(glm::dvec3(direction));
     if (settings.width <= 0 || settings.height <= 0 || !std::isfinite(directionLength) || directionLength < 1e-6)
         return std::nullopt;
-    const auto lightDirection = glm::dvec3(direction) / directionLength;
-    const auto lightUp = std::abs(lightDirection.y) < .99 ? glm::dvec3(0, 1, 0) : glm::dvec3(0, 0, 1);
-    if (!settings.fitCamera) {
-        if (!std::isfinite(settings.extent) || settings.extent <= 0.f ||
-            !std::isfinite(settings.nearPlane) || !std::isfinite(settings.farPlane) || settings.nearPlane >= settings.farPlane)
-            return std::nullopt;
-        const auto projection = glm::orthoRH_NO(-settings.extent, settings.extent, -settings.extent, settings.extent,
-            settings.nearPlane, settings.farPlane);
-        return projection * glm::lookAt(glm::vec3(-40.0 * lightDirection), glm::vec3(0), glm::vec3(lightUp));
-    }
+    return glm::dvec3(direction) / directionLength;
+}
+
+glm::dvec3 shadowUp(const glm::dvec3& direction) {
+    return std::abs(direction.y) < .99 ? glm::dvec3(0, 1, 0) : glm::dvec3(0, 0, 1);
+}
+
+std::optional<float> shadowDistance(const DirectionalShadowSettings& settings) {
     if (!std::isfinite(settings.maxDistance) || settings.maxDistance <= Camera::nearPlane) return std::nullopt;
-    const auto farDistance = (std::min)(settings.maxDistance, Camera::farPlane);
-    const auto corners = viewSpaceCorners(glm::dmat4(view.projection), Camera::nearPlane, farDistance);
+    return (std::min)(settings.maxDistance, Camera::farPlane);
+}
+
+std::optional<glm::mat4> fitDirectionalShadowSlice(const CameraView& view, const glm::dmat4& lightView,
+    double nearDistance, double farDistance, const DirectionalShadowSettings& settings, const RenderQueue& queue) {
+    const auto corners = viewSpaceCorners(glm::dmat4(view.projection), nearDistance, farDistance);
     if (!corners) return std::nullopt;
 
     glm::dvec3 center(0.0);
@@ -81,7 +80,6 @@ std::optional<glm::mat4> directionalShadowMatrix(const CameraView& view, const g
     for (const auto& corner : *corners) radius = (std::max)(radius, glm::length(corner - center));
     if (!std::isfinite(radius) || radius <= 1e-6) return std::nullopt;
 
-    const auto lightView = glm::lookAt(glm::dvec3(0), lightDirection, lightUp);
     const auto cameraToLight = lightView * glm::inverse(glm::dmat4(view.view));
     const auto lightCenter = glm::dvec3(cameraToLight * glm::dvec4(center, 1));
     if (!finite(lightCenter)) return std::nullopt;
@@ -122,6 +120,59 @@ std::optional<glm::mat4> directionalShadowMatrix(const CameraView& view, const g
     const auto projection = glm::orthoRH_NO(x.minimum, x.maximum, y.minimum, y.maximum,
         -front - depthPadding, -back + depthPadding);
     return glm::mat4(projection * lightView);
+}
+
+} // 匿名命名空间结束
+
+std::optional<glm::mat4> directionalShadowMatrix(const CameraView& view, const glm::vec3& direction,
+    const DirectionalShadowSettings& settings, const RenderQueue& queue) {
+    const auto lightDirection = normalizedDirection(direction, settings);
+    if (!lightDirection) return std::nullopt;
+    const auto lightUp = shadowUp(*lightDirection);
+    if (!settings.fitCamera) {
+        if (!std::isfinite(settings.extent) || settings.extent <= 0.f ||
+            !std::isfinite(settings.nearPlane) || !std::isfinite(settings.farPlane) || settings.nearPlane >= settings.farPlane)
+            return std::nullopt;
+        const auto projection = glm::orthoRH_NO(-settings.extent, settings.extent, -settings.extent, settings.extent,
+            settings.nearPlane, settings.farPlane);
+        return projection * glm::lookAt(glm::vec3(-40.0 * *lightDirection), glm::vec3(0), glm::vec3(lightUp));
+    }
+    const auto distance = shadowDistance(settings);
+    if (!distance) return std::nullopt;
+    const auto lightView = glm::lookAt(glm::dvec3(0), *lightDirection, lightUp);
+    return fitDirectionalShadowSlice(view, lightView, Camera::nearPlane, *distance, settings, queue);
+}
+
+std::optional<DirectionalShadowCascades> directionalShadowCascades(const CameraView& view,
+    const glm::vec3& direction, const DirectionalShadowSettings& settings, const RenderQueue& queue) {
+    if (!settings.fitCamera || (settings.cascadeCount != 3 && settings.cascadeCount != 4)) return std::nullopt;
+    const auto lightDirection = normalizedDirection(direction, settings);
+    const auto distance = shadowDistance(settings);
+    if (!lightDirection || !distance) return std::nullopt;
+    const auto lightView = glm::lookAt(glm::dvec3(0), *lightDirection, shadowUp(*lightDirection));
+    const float lambda = std::isfinite(settings.splitLambda) ? std::clamp(settings.splitLambda, 0.f, 1.f) : .5f;
+    const float blend = std::isfinite(settings.cascadeBlendFraction) ?
+        std::clamp(settings.cascadeBlendFraction, 0.f, .5f) : .1f;
+    DirectionalShadowCascades result;
+    result.count = settings.cascadeCount;
+    float start = Camera::nearPlane;
+    float fitStart = start;
+    for (std::size_t index = 0; index < result.count; ++index) {
+        const bool last = index + 1 == result.count;
+        const float fraction = static_cast<float>(index + 1) / static_cast<float>(result.count);
+        const float linear = glm::mix(Camera::nearPlane, *distance, fraction);
+        const float logarithmic = Camera::nearPlane * std::pow(*distance / Camera::nearPlane, fraction);
+        // 混合两种分割以保留近处细节，同时限制远段的间隔。
+        const float end = last ? *distance : glm::mix(linear, logarithmic, lambda);
+        if (end <= start) return std::nullopt;
+        const auto fitted = fitDirectionalShadowSlice(view, lightView, fitStart, end, settings, queue);
+        if (!fitted) return std::nullopt;
+        const float blendStart = last ? end : end - (end - start) * blend;
+        result.views[index] = {*fitted, end, blendStart};
+        start = end;
+        fitStart = blendStart;
+    }
+    return result;
 }
 
 NAMESPACE_END

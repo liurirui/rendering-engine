@@ -53,6 +53,29 @@ void verifyDirectionalShadowFit() {
         "directional depth fit lost a caster behind the camera");
     queue.shadowCasters.emplace_back().worldBounds = {{999, -1, 99}, {1001, 1, 101}};
     require(fit() == extended, "an unrelated caster expanded directional depth");
+    for (const unsigned int count : {3u, 4u}) {
+        settings.cascadeCount = count;
+        const auto cascades = directionalShadowCascades(camera.getView(4.f / 3.f), direction, settings, queue);
+        require(cascades && cascades->count == count && cascades->views[count - 1].endDistance == 16.f,
+            "directional cascades did not cover the requested view range");
+        float previous = Camera::nearPlane;
+        for (unsigned int index = 0; index + 1 < count; ++index) {
+            const auto& current = cascades->views[index];
+            const float fraction = float(index + 1) / float(count);
+            // 首版均匀和对数分割各占一半。混合区中点须同时落在相邻两张图内。
+            const float expected = .5f * (glm::mix(Camera::nearPlane, 16.f, fraction) +
+                Camera::nearPlane * std::pow(16.f / Camera::nearPlane, fraction));
+            require(std::abs(expected - current.endDistance) < 1e-5f && current.blendStartDistance > previous &&
+                current.blendStartDistance < current.endDistance, "directional cascade splits or overlap are invalid");
+            const glm::vec4 seam(0, 0, -.5f * (current.blendStartDistance + current.endDistance), 1);
+            const auto clipA = current.clipFromWorld * seam;
+            const auto clipB = cascades->views[index + 1].clipFromWorld * seam;
+            require(glm::all(glm::lessThanEqual(glm::abs(glm::vec3(clipA)), glm::vec3(1))) &&
+                glm::all(glm::lessThanEqual(glm::abs(glm::vec3(clipB)), glm::vec3(1))),
+                "the cascade overlap was not covered by both projections");
+            previous = current.endDistance;
+        }
+    }
     settings.maxDistance = std::numeric_limits<float>::quiet_NaN();
     require(!fit(), "directional fit accepted a non-finite view range");
     std::cout << "Directional shadow grid: 0.25 texel held, 0.75 advanced one texel; offscreen depth included\n";

@@ -67,6 +67,7 @@ public:
     bool rejectFloatVelocityValidity = false;
     bool failResolveTransition = false;
     bool injectSceneError = false;
+    bool rejectDirectionalCascadeTile = false;
     bool disableGpuTimer = false;
     std::optional<double> gpuTimeFixture;
     bool sawMultisampleShading = false;
@@ -136,6 +137,8 @@ public:
 
     bool beginRendering(FrameBufferInfo& fbo) override {
         ++beginCount;
+        if (rejectDirectionalCascadeTile && fbo.area.x > 0 && fbo.depthStencilAttachment.texture &&
+            fbo.depthStencilAttachment.texture->desc().debugName == "shadow/directional-atlas:depth") return false;
         if (!failPass.empty() && !fbo.colorAttachments.empty() &&
             fbo.colorAttachments.front().texture->desc().debugName == failPass) {
             return false;
@@ -1732,6 +1735,34 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
     require(pixel[0] == 0 && pixel[1] == 255, "model retry reused stale decoded pixels");
 }
 
+static void verifyCascadeAtlasFallback(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    Scene scene("Cascade atlas fallback");
+    const auto demo = addViewerShadowDemo(scene, assets);
+    require(demo.caster != nullptr, "could not prepare the directional atlas fallback fixture");
+    Camera camera(demo.cameraPosition);
+    Renderer renderer(context, assets);
+    renderer.resize(64, 64);
+    RenderFrameOptions options;
+    const auto center = [&] {
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        require(frame.color != nullptr, "cascade atlas failure prevented the forward pass");
+        return glm::vec3(readColor(context, frame.color)[32 * 64 + 32]);
+    };
+    const auto single = center();
+    demo.light->shadowSettings.cascadeCount = 3;
+    demo.light->shadowSettings.visualizeCascades = true;
+    const auto cascaded = center();
+    require(cascaded.g > .8f && renderer.getLastRenderGraphStats().failedPassCount == 0, "the directional atlas was not active");
+    context.rejectDirectionalCascadeTile = true;
+    require(glm::length(center() - single) < .01f && renderer.getLastRenderGraphStats().failedPassCount == 1,
+        "a partly written atlas was sampled instead of the same-frame single shadow map");
+    context.rejectDirectionalCascadeTile = false;
+    require(glm::length(center() - cascaded) < .01f && renderer.getLastRenderGraphStats().failedPassCount == 0,
+        "the directional atlas did not recover on the next frame");
+    std::cout << "OpenGL rejected a partial directional atlas, used the single shadow and recovered\n";
+}
+
 static void run() {
     verifyFlyCamera();
     Logger::Initialize("logs/material-regression", false);
@@ -1741,6 +1772,7 @@ static void run() {
     checkOpenGLFailureBoundaries(context);
     verifySceneErrorBoundary(context);
     verifyUniformBindingBoundary(context);
+    verifyCascadeAtlasFallback(context);
     if (glDebugMessageCallback) {
         glEnable(GL_DEBUG_OUTPUT); glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
         glDebugMessageCallback([](GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* message, const void*) {

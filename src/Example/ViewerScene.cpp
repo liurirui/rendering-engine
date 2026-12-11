@@ -99,7 +99,7 @@ void addDemoQuad(MeshAsset& mesh, float left, float bottom, float right, float t
 }
 }
 
-ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin) {
+ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin, const ViewerShadowOptions& options) {
     auto receiver = demoSurface("Shadow receiver", 0.f);
     auto caster = demoSurface("Offscreen caster", 0.f);
     receiver.material->material.diffuseColor = glm::vec3(.75f);
@@ -116,6 +116,8 @@ ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets, const g
     auto* light = static_cast<DirectionLight*>(
         scene.AddLight(LightType::Direction, glm::vec3(1.2f, 0.f, -1.f), glm::vec3(1.f), 4.f));
     light->shadowSettings.maxDistance = 16.f;
+    light->shadowSettings.cascadeCount = options.cascadeCount;
+    light->shadowSettings.visualizeCascades = options.visualizeCascades;
     return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
 }
 

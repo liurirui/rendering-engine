@@ -64,7 +64,7 @@ Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, 
 } // 匿名命名空间结束
 
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
-    ViewerSceneKind sceneKind) {
+    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -89,7 +89,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             glfwSetInputMode(window.get(), GLFW_STICKY_KEYS, GLFW_TRUE);
             if (!demo.initialize(scene, assets)) throw std::runtime_error("Temporal demo geometry unavailable.");
         } else if (sceneKind == ViewerSceneKind::Shadow) {
-            const auto shadowDemo = addViewerShadowDemo(scene, assets);
+            const auto shadowDemo = addViewerShadowDemo(scene, assets, viewerShadowDemoOrigin, shadowOptions);
             if (!shadowDemo.caster) throw std::runtime_error("Directional shadow demo geometry unavailable.");
             camera.setPosition(shadowDemo.cameraPosition);
             camera.setOrientation(-90.f, 0.f);

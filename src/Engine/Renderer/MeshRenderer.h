@@ -6,11 +6,13 @@
 #include <memory>
 #include "Renderer/RenderQueue.h"
 class RenderGraph;
+enum class RenderGraphPassResult;
 
 NAMESPACE_START
 
 class AssetManager;
 struct CameraView;
+struct DirectionalShadowCascades;
 class DirectionLight;
 class Shader;
 class Texture2D;
@@ -46,6 +48,10 @@ private:
     RenderGraphResourceHandle addShadowPass(const DirectionLight* light, const CameraView& stableView,
         const std::shared_ptr<RenderQueue>& queue,
         RenderGraph& graph, glm::mat4& lightSpaceMatrix);
+    RenderGraphResourceHandle addCascadeShadowPass(const DirectionalShadowCascades& cascades,
+        int tileWidth, int tileHeight, const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph);
+    RenderGraphPassResult renderShadowView(RenderContext& context, FrameBufferInfo& framebuffer, const RenderQueue& queue,
+        const glm::mat4& clipFromWorld);
 
     // 着色器
     RenderContext& renderContext_;
@@ -61,6 +67,7 @@ private:
     bool resolveFailed_ = false;
     RenderTarget& selectSceneTarget(std::uint32_t requestedSamples);
     std::unique_ptr<RenderTarget> shadowTarget_;
+    std::unique_ptr<RenderTarget> shadowCascadeAtlas_;
     FrameBufferInfo lightDebugFramebuffer_;
     std::shared_ptr<Shader> lightDebugShader;
     std::unique_ptr<Geometry> lightDebugGeometry_;
