@@ -120,6 +120,8 @@ struct RenderedFrame {
     const Texture2D* ambientOcclusion = nullptr;
     // 上采样前的可见度，宽高分别为场景尺寸除以二向上取整。
     const Texture2D* ambientOcclusionHalf = nullptr;
+    // 仅成功应用时有值。请求的 GTAO 程序不可用时可降级到 SSAO。
+    std::optional<ScreenSpaceAoAlgorithm> appliedScreenSpaceAo;
     // RG 为不透明最近、最远的正向视深（世界单位），空区域为零。借用期限与 color 相同。
     const Texture2D* sceneDepthHierarchy = nullptr;
 };

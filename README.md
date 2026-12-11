@@ -57,7 +57,7 @@ cmake --build build/vulkan --config Release
 
 用 `--pbr-grid-demo` 打开材质球网格。上排为非金属，下排为金属，粗糙度从左到右为 0.08、0.26、0.44、0.66、0.91。启用 Vulkan 的构建可运行 CTest `pbr_grid_parity`，用固定 HDR 热点测量两端的线性 HDR 峰值及法线偏转。将 Vulkan Release 构建到 `build/vulkan` 后，可从仓库根目录在 PowerShell 中运行 `./build/vulkan/tests/Release/backend_render_parity.exe --capture-pbr-grid build/pbr-grid-evidence` 导出两端的基准与法线偏转预览，输出目录须为空。
 
-用 `--ssao` 为实际单采样的内置 PBR 场景启用屏幕空间环境遮蔽。OpenGL 工作台的 Screen Space AO 面板可开关效果、调节世界半径和强度，并查看实际半分辨率。多采样帧或缺少可用表面输入时，场景使用原有环境光照。可运行 `screen_space_ao_gl` 和启用 Vulkan 后的 `screen_space_ao_vulkan`，验证平墙、墙角和细杆的遮蔽值，以及环境漫反射与直射的合成关系。
+用 `--ssao` 或 `--gtao` 为实际单采样的内置 PBR 场景启用屏幕空间环境遮蔽。OpenGL 工作台的 Screen Space AO 面板可开关效果、选择算法、调节世界半径与强度，并查看实际模式及半分辨率。GTAO 程序不可用时使用 SSAO。多采样帧或缺少可用表面输入时，场景使用原有环境光照。使用 `screen_space_ao_gl`、`screen_space_gtao_gl` 或启用 Vulkan 后对应的 `_vulkan` 测试对照平墙、墙角、细杆与环境漫反射合成。
 
 用 `--hi-z` 请求不透明视深层级。Vulkan Viewer 的 smoke 日志记录实际层数。`depth_hierarchy_gl`、`depth_hierarchy_gl42` 和 `depth_hierarchy_vulkan` 分别检验视深范围或能力回退。
 

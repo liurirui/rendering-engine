@@ -33,6 +33,7 @@ struct ScenePassOutput {
     RenderGraphResourceHandle normalRoughness;
     RenderGraphResourceHandle ambientOcclusion;
     RenderGraphResourceHandle ambientOcclusionHalf;
+    ScreenSpaceAoAlgorithm screenSpaceAoAlgorithm = ScreenSpaceAoAlgorithm::Ssao;
 };
 
 class MeshRenderer {

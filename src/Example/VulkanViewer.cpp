@@ -256,8 +256,9 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 }
                 if (frames == 0 && options.screenSpaceAo.enabled) {
                     const auto* half = frame.ambientOcclusionHalf;
-                    Logger::Info(half ? "Vulkan Viewer SSAO active. half=" + std::to_string(half->width()) + "x" +
-                        std::to_string(half->height()) : "Vulkan Viewer SSAO unavailable for the current scene.");
+                    Logger::Info(half && frame.appliedScreenSpaceAo ? std::string("Vulkan Viewer ") +
+                        screenSpaceAoAlgorithmText(*frame.appliedScreenSpaceAo) + " active. half=" + std::to_string(half->width()) + "x" +
+                        std::to_string(half->height()) : "Vulkan Viewer screen-space AO unavailable for the current scene.");
                 }
                 if (frames == 0 && options.exportDepthHierarchy) {
                     const auto* hierarchy = frame.sceneDepthHierarchy;

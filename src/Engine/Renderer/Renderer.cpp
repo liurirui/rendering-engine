@@ -437,6 +437,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (meshRenderer_->ambientOcclusionApplied()) {
         frame.ambientOcclusion = frameGraph_.exportedTexture(aoExport);
         frame.ambientOcclusionHalf = frameGraph_.exportedTexture(aoHalfExport);
+        if (frame.ambientOcclusion) frame.appliedScreenSpaceAo = sceneOutput.screenSpaceAoAlgorithm;
     }
     frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
     frame.sceneVelocityValidity = frameGraph_.exportedTexture(validityExport);

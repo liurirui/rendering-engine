@@ -15,7 +15,8 @@ namespace surface_test {
 
 template<class BeginFrame, class EndFrame, class ReadPixels>
 void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const char* backend,
-    BeginFrame beginFrame, EndFrame endFrame, ReadPixels readPixels, const std::function<void()>& failUpsample = {}) {
+    BeginFrame beginFrame, EndFrame endFrame, ReadPixels readPixels, const std::function<void()>& failUpsample = {},
+    realtimerenderingengine::ScreenSpaceAoAlgorithm algorithm = realtimerenderingengine::ScreenSpaceAoAlgorithm::Ssao) {
     using namespace realtimerenderingengine;
     using compute_test::require;
     const glm::ivec2 extent(101, 69);
@@ -72,7 +73,7 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     };
     RenderFrameOptions options;
     options.exportNormalRoughness = true;
-    options.screenSpaceAo = {false, .65f, 2.5f};
+    options.screenSpaceAo = {false, .65f, 2.5f, algorithm};
     const auto capture = [&](bool enable, float direct, bool inject = false) {
         options.screenSpaceAo.enabled = enable;
         direction->setIntensity(direct);
@@ -84,11 +85,13 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
         std::vector<glm::vec4> visibility;
         if (enable && !inject && frame.sceneSamples == 1 && options.screenSpaceAo.strength > 0.f) {
             require(frame.ambientOcclusion && frame.ambientOcclusionHalf && frame.sceneNormalRoughness &&
+                frame.appliedScreenSpaceAo == options.screenSpaceAo.algorithm &&
                 frame.ambientOcclusionHalf->width() == 51 && frame.ambientOcclusionHalf->height() == 35 &&
                 frame.ambientOcclusion->width() == 101 && frame.ambientOcclusion->height() == 69,
                 "SSAO did not publish the odd-sized half and full scene grids");
             visibility = readPixels(*frame.ambientOcclusion);
-        } else require(!frame.ambientOcclusion && !frame.ambientOcclusionHalf, "SSAO bypass retained an old output");
+        } else require(!frame.ambientOcclusion && !frame.ambientOcclusionHalf && !frame.appliedScreenSpaceAo,
+            "AO bypass retained an old output");
         return Readback{readPixels(*frame.color), std::move(visibility), frame.sceneSamples};
     };
     const auto project = [&](glm::vec3 world) {
@@ -113,7 +116,8 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     const auto contactIndex = index(contact);
     const auto planeIndex = index(project({.38f, 0, 0}));
     const auto rod = project({.52f, 0, 1.2f});
-    std::cout << backend << " SSAO visibility plane=" << occluded.visibility[planeIndex].r << ", corner="
+    const auto* mode = screenSpaceAoAlgorithmText(algorithm);
+    std::cout << backend << ' ' << mode << " visibility plane=" << occluded.visibility[planeIndex].r << ", corner="
               << occluded.visibility[contactIndex].r << ", rod region=";
     for (int x = -3; x <= 3; ++x) std::cout << ' ' << occluded.visibility[index(rod + glm::ivec2(x, 0))].r;
     std::cout << '\n';
@@ -124,6 +128,15 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
         require(occluded.visibility[index(rod + glm::ivec2(x, 0))].r >= .996f, "SSAO leaked across the thin rod depth edge");
     }
     const float contactVisibility = occluded.visibility[contactIndex].r;
+    if (algorithm == ScreenSpaceAoAlgorithm::Gtao) {
+        // 在同一帧输入和同一接触像素对照 SSAO，检查地平线积分确实走独立路径。
+        options.screenSpaceAo.algorithm = ScreenSpaceAoAlgorithm::Ssao;
+        const auto ssao = capture(true, 0.f);
+        options.screenSpaceAo.algorithm = ScreenSpaceAoAlgorithm::Gtao;
+        const auto ssaoContact = ssao.visibility[contactIndex].r;
+        std::cout << backend << " contact SSAO/GTAO visibility=" << ssaoContact << '/' << contactVisibility << '\n';
+        require(std::abs(ssaoContact - contactVisibility) > .005f, "GTAO reused the SSAO contact estimate");
+    }
     const float expectedAmbient = .6f * .5f * contactVisibility + .025f;
     require(std::abs(occluded.hdr[contactIndex].r - expectedAmbient) < .0005f &&
         std::abs(ambient.hdr[contactIndex].r - .325f) < .0005f, "SSAO was not applied only to the environment diffuse term");
@@ -165,7 +178,7 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     options.screenSpaceAo.strength = 2.5f;
     options.sceneSamples = 4;
     const auto msaa = capture(true, 0.f);
-    std::cout << backend << " SSAO contact HDR base / applied / material=" << ambient.hdr[contactIndex].r << '/'
+    std::cout << backend << ' ' << mode << " contact HDR base / applied / material=" << ambient.hdr[contactIndex].r << '/'
               << occluded.hdr[contactIndex].r << '/' << withMaterialAo.hdr[contactIndex].r << ", direct=" << unoccludedDirect.r
               << ", probe specular=" << probeOn.hdr[contactIndex].r << ", MSAA=" << msaa.sceneSamples << '\n';
 
@@ -180,25 +193,66 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     beginFrame();
     const auto mappedFrame = renderer.renderFrame(plane, camera, options);
     endFrame();
-    require(mappedFrame.sceneNormalRoughness && mappedFrame.ambientOcclusion && mappedFrame.ambientOcclusionHalf,
+    require(mappedFrame.sceneNormalRoughness && mappedFrame.ambientOcclusion && mappedFrame.ambientOcclusionHalf &&
+        mappedFrame.appliedScreenSpaceAo == algorithm,
         "normal-mapped plane attachments were not published");
     const auto center = extent / 2;
     const auto packedNormal = readPixels(*mappedFrame.sceneNormalRoughness)[index(center)];
     require(std::abs(packedNormal.r - .75f) < .01f && std::abs(packedNormal.g - .5f) < .01f,
         "the normal map did not change the normal attachment");
-    const auto mappedVisibility = readPixels(*mappedFrame.ambientOcclusion);
-    const auto mappedHalf = readPixels(*mappedFrame.ambientOcclusionHalf);
-    const auto halfWidth = mappedFrame.ambientOcclusionHalf->width();
-    float minFull = 1.f, minHalf = 1.f;
-    for (int y = -2; y <= 2; ++y) {
-        for (int x = -2; x <= 2; ++x) {
-            minFull = (std::min)(minFull, mappedVisibility[index(center + glm::ivec2(x, y))].r);
-            minHalf = (std::min)(minHalf, mappedHalf[(center.y / 2 + y) * halfWidth + center.x / 2 + x].r);
+    const auto minAround = [&](const Texture2D& image, glm::ivec2 sample, int radius) {
+        const auto pixels = readPixels(image);
+        float minimum = 1.f;
+        for (int y = sample.y - radius; y <= sample.y + radius; ++y) {
+            for (int x = sample.x - radius; x <= sample.x + radius; ++x) {
+                minimum = (std::min)(minimum, pixels[y * image.width() + x].r);
+            }
         }
-    }
-    std::cout << backend << " SSAO tilted plane half/full min=" << minHalf << '/' << minFull
+        return minimum;
+    };
+    const auto minFull = minAround(*mappedFrame.ambientOcclusion, center, 2);
+    const auto minHalf = minAround(*mappedFrame.ambientOcclusionHalf, center / 2, 2);
+    std::cout << backend << ' ' << mode << " tilted plane half/full min=" << minHalf << '/' << minFull
               << ", normal oct RG=" << packedNormal.r << '/' << packedNormal.g << '\n';
     require(minHalf >= .996f && minFull >= .996f, "a coplanar normal-mapped wall self-occluded");
+
+    if (algorithm == ScreenSpaceAoAlgorithm::Gtao) {
+        Scene inclined("Isolated inclined plane");
+        const float azimuth = glm::radians(22.5f);
+        const glm::vec2 slope(std::cos(azimuth), std::sin(azimuth));
+        auto inclinedCorners = wallCorners;
+        for (auto& corner : inclinedCorners) corner.z = -glm::dot(glm::vec2(corner), slope);
+        const auto inclinedNormal = glm::normalize(glm::vec3(slope, 1.f));
+        addQuad(inclined, "gtao:inclined-plane", inclinedCorners, inclinedNormal);
+        // 短半径使取整误差落在多个切片相位上，几何上仍只有这一个平面。
+        options.screenSpaceAo.radius = .15f;
+        beginFrame();
+        const auto inclinedFrame = renderer.renderFrame(inclined, camera, options);
+        endFrame();
+        require(inclinedFrame.ambientOcclusion && inclinedFrame.ambientOcclusionHalf && inclinedFrame.sceneNormalRoughness &&
+            inclinedFrame.appliedScreenSpaceAo == algorithm, "inclined GTAO plane attachments were not published");
+        const auto inclinedPacked = readPixels(*inclinedFrame.sceneNormalRoughness)[index(center)];
+        const auto expectedOct = .5f + .5f * slope / (1.f + slope.x + slope.y);
+        require(glm::length(glm::vec2(inclinedPacked) - expectedOct) < .01f, "inclined GTAO fixture did not draw the intended plane");
+        const auto inclinedHalf = minAround(*inclinedFrame.ambientOcclusionHalf, center / 2, 6);
+        const auto inclinedFull = minAround(*inclinedFrame.ambientOcclusion, center, 12);
+        std::cout << backend << " GTAO inclined plane half/full min=" << inclinedHalf << '/' << inclinedFull
+                  << ", normal oct RG=" << inclinedPacked.r << '/' << inclinedPacked.g << '\n';
+        require(inclinedHalf >= .996f && inclinedFull >= .996f, "a coplanar inclined wall self-occluded in GTAO");
+        options.screenSpaceAo.radius = .65f;
+
+        AssetManager fallbackAssets(context, ".");
+        fallbackAssets.getShaderLibrary().registerPass(ShaderLibrary::GtaoShaderName(), ShaderPassType::Forward,
+            {"resources/shaders/fullscreen.vert", (environment.root / "unavailable-gtao.frag").generic_string(), ""});
+        Renderer fallbackRenderer(context, fallbackAssets);
+        fallbackRenderer.resize(extent.x, extent.y);
+        beginFrame();
+        const auto fallback = fallbackRenderer.renderFrame(plane, camera, options);
+        endFrame();
+        require(fallback.color && fallback.ambientOcclusion && fallback.appliedScreenSpaceAo == ScreenSpaceAoAlgorithm::Ssao,
+            "an unavailable GTAO program did not report the applied SSAO fallback");
+        std::cout << backend << " unavailable GTAO used SSAO in the same scene frame\n";
+    }
 }
 
 } // 命名空间 surface_test 结束

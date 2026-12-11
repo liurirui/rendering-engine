@@ -62,17 +62,23 @@ static RenderGraphResourceHandle addAoPass(RenderGraph& graph, const Geometry& q
 
 ScreenSpaceAoOutput addScreenSpaceAoPasses(RenderGraph& graph, ShaderLibrary& shaders, const Geometry& quad,
     SceneNormalRoughnessOutput surface, glm::ivec2 extent, const CameraView& view, const ScreenSpaceAoOptions& options) {
-    const char* shaderName = ShaderLibrary::ScreenSpaceAoShaderName();
-    auto halfShader = shaders.getPassStrict(ShaderHandle(shaderName), ShaderPassType::Forward);
-    auto upsampleShader = shaders.getPassStrict(ShaderHandle(shaderName, {"ENGINE_AO_BILATERAL"}), ShaderPassType::Forward);
-    if (!surface.depth.isValid() || !halfShader || !upsampleShader) return {};
+    if (!surface.depth.isValid()) return {};
+    const char* ssao = ShaderLibrary::ScreenSpaceAoShaderName();
+    auto upsampleShader = shaders.getPassStrict(ShaderHandle(ssao, {"ENGINE_AO_BILATERAL"}), ShaderPassType::Forward);
+    if (!upsampleShader) return {};
+    auto halfShader = options.algorithm == ScreenSpaceAoAlgorithm::Gtao
+        ? shaders.getPassStrict(ShaderHandle(ShaderLibrary::GtaoShaderName()), ShaderPassType::Forward) : nullptr;
+    const auto algorithm = halfShader ? ScreenSpaceAoAlgorithm::Gtao : ScreenSpaceAoAlgorithm::Ssao;
+    if (!halfShader) halfShader = shaders.getPassStrict(ShaderHandle(ssao), ShaderPassType::Forward);
+    if (!halfShader) return {};
 
     const float radius = std::clamp(options.radius, .01f, 12.f);
     const float strength = std::clamp(options.strength, 0.f, 4.f);
     const glm::ivec2 halfExtent = (extent + 1) / 2;
-    const auto half = addAoPass(graph, quad, std::move(halfShader), "scene/ssao-half", surface, halfExtent, view, radius, strength);
+    const auto half = addAoPass(graph, quad, std::move(halfShader), algorithm == ScreenSpaceAoAlgorithm::Gtao ? "scene/gtao-half" : "scene/ssao-half",
+        surface, halfExtent, view, radius, strength);
     const auto full = addAoPass(graph, quad, std::move(upsampleShader), "scene/ssao-bilateral", surface, extent, view, radius, strength, half);
-    return {half, full};
+    return {half, full, algorithm};
 }
 
 NAMESPACE_END

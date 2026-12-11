@@ -560,15 +560,18 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
 
         if (ImGui::CollapsingHeader("Screen Space AO")) {
             auto& ao = frameOptions.screenSpaceAo;
-            ImGui::Checkbox("Enable SSAO", &ao.enabled);
+            ImGui::Checkbox("Enable AO", &ao.enabled);
             if (ao.enabled) {
+                int algorithm = static_cast<int>(ao.algorithm);
+                if (ImGui::Combo("Algorithm", &algorithm, "SSAO\0GTAO\0")) ao.algorithm = static_cast<ScreenSpaceAoAlgorithm>(algorithm);
                 ImGui::SliderFloat("Radius (world units)", &ao.radius, .01f, 12.f, "%.2f", ImGuiSliderFlags_Logarithmic);
                 ImGui::SliderFloat("Occlusion Strength", &ao.strength, 0.f, 4.f);
                 if (frame.color) {
-                    if (frame.ambientOcclusionHalf)
-                        ImGui::Text("Active at %u x %u", frame.ambientOcclusionHalf->width(), frame.ambientOcclusionHalf->height());
-                    else if (frame.sceneSamples > 1) ImGui::TextUnformatted("SSAO requires single-sample scene depth");
-                    else ImGui::TextUnformatted("SSAO unavailable for this frame");
+                    if (frame.ambientOcclusionHalf && frame.appliedScreenSpaceAo)
+                        ImGui::Text("%s active at %u x %u", screenSpaceAoAlgorithmText(*frame.appliedScreenSpaceAo),
+                            frame.ambientOcclusionHalf->width(), frame.ambientOcclusionHalf->height());
+                    else if (frame.sceneSamples > 1) ImGui::TextUnformatted("AO requires single-sample scene depth");
+                    else ImGui::TextUnformatted("AO unavailable for this frame");
                 }
             }
         }

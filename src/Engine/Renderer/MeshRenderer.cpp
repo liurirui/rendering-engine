@@ -802,7 +802,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (!multisampled) {
         const bool exportSurface = options.needsSceneVelocity() || options.usesShutterBlur();
         return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, grid, opaqueColor,
-            surface.normalRoughness, ao.full, ao.half};
+            surface.normalRoughness, ao.full, ao.half, ao.algorithm};
     }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());

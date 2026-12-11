@@ -359,9 +359,10 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     const bool fixedLights = testMode == "--verify-forward-plus-raster";
     const bool hierarchyRaster = testMode == "--verify-hi-z-raster";
+    const bool gtao = testMode == "--verify-gtao";
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
         testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" ||
-        fixedLights || hierarchyRaster;
+        fixedLights || hierarchyRaster || gtao;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -399,12 +400,13 @@ int main(int argc, char** argv) {
                     [&](const Texture2D& texture) { return readTexturePixels(hierarchyContext, texture); },
                     [&] { hierarchyContext.failNextReduction(); });
             } else result = 77;
-        } else if (testMode == "--verify-ssao") {
+        } else if (gtao || testMode == "--verify-ssao") {
             FullscreenFailureContext aoContext;
             const auto noop = [] {};
             surface_test::verifyScreenSpaceAo(aoContext, "OpenGL", noop, noop,
                 [&](const Texture2D& texture) { return readTexturePixels(aoContext, texture); },
-                [&] { aoContext.failNextDraw("scene/ssao-bilateral:color0"); });
+                [&] { aoContext.failNextDraw("scene/ssao-bilateral:color0"); },
+                gtao ? ScreenSpaceAoAlgorithm::Gtao : ScreenSpaceAoAlgorithm::Ssao);
         } else if (testMode == "--verify-opaque-color") {
             FullscreenFailureContext copyContext;
             const auto noop = [] {};

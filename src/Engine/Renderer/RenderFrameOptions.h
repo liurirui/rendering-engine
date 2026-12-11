@@ -186,10 +186,17 @@ struct LocalLightStats {
     std::size_t clusteredDraws = 0;
 };
 
+enum class ScreenSpaceAoAlgorithm { Ssao, Gtao };
+
+inline const char* screenSpaceAoAlgorithmText(ScreenSpaceAoAlgorithm algorithm) {
+    return algorithm == ScreenSpaceAoAlgorithm::Gtao ? "GTAO" : "SSAO";
+}
+
 struct ScreenSpaceAoOptions {
     bool enabled = false;
     float radius = .65f; // 以世界单位计量，与视空间重建使用相同尺度。
     float strength = 1.5f;
+    ScreenSpaceAoAlgorithm algorithm = ScreenSpaceAoAlgorithm::Ssao;
 };
 
 struct RenderFrameOptions {

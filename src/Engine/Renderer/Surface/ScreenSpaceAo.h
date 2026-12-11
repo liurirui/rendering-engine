@@ -10,6 +10,7 @@ class Geometry;
 struct ScreenSpaceAoOutput {
     RenderGraphResourceHandle half;
     RenderGraphResourceHandle full;
+    ScreenSpaceAoAlgorithm algorithm = ScreenSpaceAoAlgorithm::Ssao;
 };
 
 ScreenSpaceAoOutput addScreenSpaceAoPasses(RenderGraph& graph, ShaderLibrary& shaders, const Geometry& quad,

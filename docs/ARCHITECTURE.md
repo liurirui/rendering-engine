@@ -377,7 +377,9 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 
 SSAO 默认关闭。开启后 MeshRenderer 复用不透明法线粗糙度阶段，并保留它在同一抖动网格的设备深度。半分网格向上取整，取每个 2×2 区域最近表面作代表，用逆投影重建视空间位置。横纵两轴各取视深更接近中心的一侧重建几何法线，缺少有效切线时返回无遮挡。八个方位各取三个距离，用几何平面上方的样本和世界半径衰减估计遮蔽，法线贴图产生的偏转不改变面对共面样本的判断。全分辨率双边上采样按深度、着色法线及像素距离取权，缺少相容样本时返回无遮挡。两个可见度附件为 R8，`1` 为无遮挡。成功绑定后仅衰减不透明环境漫反射，材质 AO 保持原来的乘法。透明材质仍使用自己的前向光照、场景深度与原有时域响应。
 
-内置 PBR 的单采样帧可请求 SSAO。当前帧存在不支持该合成的自定义不透明着色、深度或法线不可用、效果阶段失败时继续原照明。`RenderedFrame::ambientOcclusion` 与 `ambientOcclusionHalf` 随成功应用的帧借出，可与同帧法线或设备深度对照，借用期与 HDR 相同。导出法线和 SSAO 复用一次表面绘制。GTAO 和 SSR 仍在规划中。
+内置 PBR 的单采样帧可请求 SSAO 或 GTAO。GTAO 复用几何法线和半分辨率网格，以视线为轴在四个切片的正反两侧各取四个深度样本。先排除接收几何平面附近的共面样本，再把取整后的样本方向投影到积分切片。最近的遮挡方向限制各侧可见角度，世界半径处平滑回到无遮挡角。将几何法线投影到切片，求可见角度内的余弦加权积分，再以相同离散切片的无遮挡积分归一化。该模式复用 SSAO 的双边重建和环境漫反射合成，当前使用场景深度与固定空间采样。GTAO 时间累积属于可选后续项，SSR 仍在规划中。[Jimenez 等，第 4.1 节的地平线积分](https://www.activision.com/cdn/research/Practical_Real_Time_Strategies_for_Accurate_Indirect_Occlusion_NEW%20VERSION_COLOR.pdf#page=4)
+
+GTAO 程序不可用时尝试 SSAO。当前帧存在不支持该合成的自定义不透明着色、深度或法线不可用、效果阶段失败时继续原照明。`RenderedFrame::ambientOcclusion`、`ambientOcclusionHalf` 和 `appliedScreenSpaceAo` 随成功应用的帧返回，后者给出实际算法。可见度纹理可与同帧法线或设备深度对照，借用期与 HDR 相同。导出法线和 AO 复用一次表面绘制。
 
 MeshRenderer 从 Scene 或宿主提交的局部光生成连续记录，包含世界空间数据、光强、衰减、聚光锥和图集瓦片。现行的固定前向数组和阴影规划读取同一快照。超出固定数组的记录保留在该帧的连续序列中，帧诊断报告实际截去的点光、聚光数。零强度点光仍保留旧数组位置，关闭的聚光不占位置。
 
@@ -495,7 +497,7 @@ OpenGL 和 Vulkan 1.3 均已接入同一个 Renderer。Example 通过 `--backend
 - 显示处理已支持手动曝光、Tone Mapping 和可选 FXAA。
 - 场景 MSAA 已支持双后端 1×、2×、4× 档位协商以及 HDR 和 Bloom mask resolve。
 - TAA 为规划能力，需要投影抖动、运动矢量、深度与独立历史，场景交互继续使用稳定投影。
-- 场景照明已支持半分辨率 SSAO 和按深度、法线的双边上采样。
+- 场景照明已支持半分辨率 SSAO、GTAO 和按深度、法线的双边上采样。
 - 其他规划包括 CSM、glTF skin/alpha/transmission、自动曝光和 GPU profiler。
 
 ## 12. RenderTarget 迁移阶段的历史验证

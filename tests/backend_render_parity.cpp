@@ -5325,9 +5325,10 @@ int main(int argc, char** argv) {
             require(vulkan.validationErrors() == 0, "Vulkan Hi-Z produced validation errors");
             return;
         }
-        if (testMode == "--verify-ssao") {
+        if (testMode == "--verify-ssao" || testMode == "--verify-gtao") {
             surface_test::verifyScreenSpaceAo(vulkan, "Vulkan", beginVulkan, endVulkan,
-                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); }, {},
+                testMode == "--verify-gtao" ? ScreenSpaceAoAlgorithm::Gtao : ScreenSpaceAoAlgorithm::Ssao);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan SSAO produced validation errors");
             return;
