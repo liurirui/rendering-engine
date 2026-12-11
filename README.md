@@ -73,6 +73,9 @@ OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当�
 
 运行 `ctest --test-dir build/vulkan -C Release -R spatial_aa_reference -V` 可复现空间抗锯齿画质对照。测试沿用同一相机和曝光，先以每轴 4× 渲染，再在线性 HDR 中做面积平均后进行 Tone Mapping。对比报告包含斜边、细杆和字形探针相对参考的显示亮度 RMSE，以及匀速移动的栅栏在固定探针处的亮度方差。
 
+快门验收可从仓库根目录运行 `build/vulkan/tests/Release/backend_render_parity.exe --capture-shutter build/shutter-evidence`。OpenGL 从同一夹具导出速度和 HDR 预览 PPM，也写入 `measurements.csv`。目标须为空目录。速度图的红、绿分别表示水平、向上位移，蓝色表示速度大小，黑色标记无效像素。CSV 给出探针所在位置、每帧像素位移和由快门时长换算的全轨迹宽度；遮挡会影响可见拖尾。
+
+
 在启用 Vulkan 的构建中，运行 `backend_render_parity.exe --measure-taa` 会用同一组静止细线、移动栅栏和棋盘比较 1× 场景关闭及开启原生 TAA 的成本。每档重放相同 tick，预热 30 帧、测量 120 帧。四行 `TAA GPU` 报告 1280×720 离屏场景至色调映射的 GPU 毫秒数，窗口呈现位于查询之外。
 
 普通 parity 也在 97×61 运行同一回放。预热 8 帧后测量 16 帧：静止细线的 8 个探针与每像素 32×32 子样本的解析覆盖参考比较线性 HDR 均方根误差；移动边沿按物点的屏幕位置双线性采样，报告总体亮度方差。棋盘露出后，另计重建亮度超过同帧当前值 0.05 的帧数。加 `--capture-taa <目录>` 可导出两个后端各 25 张连续 PGM 灰度图（0–23 为平移，24 为切镜首帧）。请使用新的目录或空的 `gl`、`vk` 子目录。图像以灰度 `(Y/(1+Y))^(1/2.2)` 编码供观看，数值指标直接读取线性 HDR。

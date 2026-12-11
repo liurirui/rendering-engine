@@ -1821,8 +1821,85 @@ void writeSequenceFrame(const std::filesystem::path& directory, int tick, const 
     require(static_cast<bool>(image), "could not write temporal sequence frame");
 }
 
+class ShutterCaptureWriter {
+public:
+    explicit ShutterCaptureWriter(const std::filesystem::path& directory) : directory_(directory) {
+        std::filesystem::create_directories(directory_);
+        require(std::filesystem::is_empty(directory_), "shutter capture directory must be empty");
+        measurements_.open(directory_ / "measurements.csv");
+        require(static_cast<bool>(measurements_), "could not create shutter capture measurements");
+        measurements_ << "case,x,y,valid,vx_px_per_frame,vy_px_per_frame,axis_degrees,"
+                         "frame_seconds,shutter_seconds,radius_limit_px,exposure_width_px\n";
+    }
+
+    void write(const char* name, RenderContext& context, const RenderedFrame& frame, glm::ivec2 probe,
+        float frameSeconds, const ShutterBlurOptions& options) {
+        require(frame.sceneVelocity && frame.sceneVelocityValidity && frame.color, "missing shutter capture attachments");
+        const glm::ivec2 size(frame.sceneVelocity->width(), frame.sceneVelocity->height());
+        const auto extentOf = [](const Texture2D& texture) { return glm::ivec2(texture.width(), texture.height()); };
+        require(extentOf(*frame.color) == size && extentOf(*frame.sceneVelocityValidity) == size,
+            "shutter capture attachments have differing sizes");
+        require(probe.x >= 0 && probe.y >= 0 && probe.x < size.x && probe.y < size.y,
+            "shutter capture probe is outside the attachment");
+        const auto count = std::size_t(size.x) * size.y;
+        std::vector<glm::vec2> velocity(count);
+        std::vector<glm::vec4> validity(count), hdr(count);
+        context.bindTexture2D(0, frame.sceneVelocity);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RG, GL_FLOAT, velocity.data());
+        context.bindTexture2D(0, frame.sceneVelocityValidity);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, validity.data());
+        context.bindTexture2D(0, frame.color);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, hdr.data());
+        require(glGetError() == GL_NO_ERROR, "OpenGL shutter attachment capture failed");
+
+        writePpm(std::string(name) + "-velocity.ppm", size, [&](std::size_t i) {
+            if (validity[i].r < .5f) return glm::vec3(0.f);
+            const glm::vec2 pixels = velocity[i] * glm::vec2(size);
+            // RG 表示有符号的 XY 速度，亮度 B 表示速度大小，统一按 32 px/帧显示。
+            return glm::vec3(.5f + .5f * pixels / 32.f, glm::length(pixels) / 32.f);
+        });
+        writePpm(std::string(name) + "-preview.ppm", size, [&](std::size_t i) {
+            // 预览应用固定曝光和显示编码，原速度向量另写入 CSV。
+            const auto linear = glm::vec3(1.f) - glm::exp(-glm::max(glm::vec3(hdr[i]), glm::vec3(0.f)));
+            return glm::pow(linear, glm::vec3(1.f / 2.2f));
+        });
+
+        const auto index = std::size_t(probe.y) * size.x + probe.x;
+        const bool valid = validity[index].r >= .5f;
+        const glm::vec2 pixels = valid ? velocity[index] * glm::vec2(size) : glm::vec2(0.f);
+        const float exposureWidth = valid && frameSeconds > 0.f
+            ? (std::min)(2.f * options.maxRadiusPx, glm::length(pixels) * options.shutterSeconds / frameSeconds) : 0.f;
+        const float angle = valid ? glm::degrees(std::atan2(pixels.y, pixels.x)) : 0.f;
+        measurements_ << name << ',' << probe.x << ',' << probe.y << ',' << valid << ',' << pixels.x << ',' << pixels.y
+                      << ',' << angle << ',' << frameSeconds << ',' << options.shutterSeconds << ','
+                      << options.maxRadiusPx << ',' << exposureWidth << '\n';
+        require(static_cast<bool>(measurements_), "could not write shutter capture measurements");
+    }
+
+private:
+    template<class ColorAt>
+    void writePpm(const std::string& name, glm::ivec2 size, ColorAt colorAt) {
+        std::ofstream output(directory_ / name, std::ios::binary);
+        output << "P6\n" << size.x << ' ' << size.y << "\n255\n";
+        for (int y = size.y - 1; y >= 0; --y) {
+            for (int x = 0; x < size.x; ++x) {
+                const auto color = glm::clamp(colorAt(std::size_t(y) * size.x + x), glm::vec3(0.f), glm::vec3(1.f));
+                const unsigned char pixel[]{static_cast<unsigned char>(std::lround(255.f * color.r)),
+                    static_cast<unsigned char>(std::lround(255.f * color.g)),
+                    static_cast<unsigned char>(std::lround(255.f * color.b))};
+                output.write(reinterpret_cast<const char*>(pixel), sizeof(pixel));
+            }
+        }
+        output.close();
+        require(static_cast<bool>(output), "could not write shutter capture image");
+    }
+
+    std::filesystem::path directory_;
+    std::ofstream measurements_;
+};
+
 void verifyShutterBlur(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
-    const ReadPixel& readPixel) {
+    const ReadPixel& readPixel, ShutterCaptureWriter* frames = nullptr) {
     AssetManager assets(context, ".");
     Renderer renderer(context, assets);
     renderer.resize(97, 61);
@@ -1832,6 +1909,7 @@ void verifyShutterBlur(RenderContext& context, const FrameCallback& beginFrame, 
     Camera camera(glm::vec3(0, 0, 3));
     RenderFrameOptions options;
     options.effect = PostProcessEffect::ShutterBlur;
+    options.exportSceneVelocity = frames != nullptr;
     options.bloom.enabled = false;
     options.shutterBlur.shutterSeconds = 1.f / 60.f;
     options.shutterBlur.samples = 13;
@@ -1864,7 +1942,10 @@ void verifyShutterBlur(RenderContext& context, const FrameCallback& beginFrame, 
         options.time = 0;
         // 相机平移后回到同一位置；3 单位远的墙面在曝光期间总共移动 12 px。
         camera.setPosition({720.f * worldUnitsPerPixel / frequency, 0, 3});
-        require(!isShutter(render()), "cut borrowed shutter motion from another shot");
+        const auto cut = render();
+        require(!isShutter(cut), "cut borrowed shutter motion from another shot");
+        if (frames && frequency == 60.f && cap == 24.f)
+            frames->write("cut", context, cut, {48, row}, 0.f, options.shutterBlur);
         options.resetMotionHistory = false;
         options.time = 1.f / frequency;
         camera.setPosition({0, 0, 3});
@@ -1892,6 +1973,10 @@ void verifyShutterBlur(RenderContext& context, const FrameCallback& beginFrame, 
             std::abs(velocity.foreground.y) < .0001f, "unexpected shutter test velocity");
         require(maxError < .004f, "wrong shutter radius, sample weights, or axis");
         if (radius > 0) require(changed > .25f, "shutter fixture had no visible high frequency detail");
+        if (frames && cap == 24.f) {
+            const auto label = "constant-speed-" + std::to_string(int(frequency)) + "hz";
+            frames->write(label.c_str(), context, moved, {48, row}, 1.f / frequency, options.shutterBlur);
+        }
     };
     for (float frequency : {30.f, 60.f, 120.f}) verify(frequency, 24.f, 6);
     verify(60.f, 2.f, 2);
@@ -1910,7 +1995,7 @@ void verifyShutterBlur(RenderContext& context, const FrameCallback& beginFrame, 
 }
 
 void verifyShutterCoverage(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
-    const ReadPixel& readPixel) {
+    const ReadPixel& readPixel, ShutterCaptureWriter* frames = nullptr) {
     AssetManager assets(context, ".");
     Renderer renderer(context, assets);
     renderer.resize(97, 61);
@@ -1920,6 +2005,7 @@ void verifyShutterCoverage(RenderContext& context, const FrameCallback& beginFra
     require(demo.initialize(scene, assets), "missing foreground shutter fixture");
     RenderFrameOptions options;
     options.effect = PostProcessEffect::ShutterBlur;
+    options.exportSceneVelocity = frames != nullptr;
     options.bloom.enabled = false;
     options.shutterBlur.shutterSeconds = 1.f / 60.f;
     const auto capture = [&](unsigned tick) {
@@ -1943,6 +2029,7 @@ void verifyShutterCoverage(RenderContext& context, const FrameCallback& beginFra
     options.time = 1.f / 60.f;
     options.resetMotionHistory = false;
     const auto swept = capture(60);
+    if (frames) frames->write("moving-panel", context, swept, {38, row}, 1.f / 60.f, options.shutterBlur);
     const float foregroundColor = readPixel(*swept.color, 38, row).r;
     const float sweptOutside = readPixel(*swept.color, 37, row).r;
     const float untranslated = readPixel(*swept.color, 36, row).r;
@@ -1976,7 +2063,7 @@ void verifyShutterCoverage(RenderContext& context, const FrameCallback& beginFra
 }
 
 void verifyShutterRotations(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
-    const ReadPixel& readPixel) {
+    const ReadPixel& readPixel, ShutterCaptureWriter* frames = nullptr) {
     AssetManager assets(context, ".");
     Renderer renderer(context, assets);
     renderer.resize(97, 61);
@@ -1985,6 +2072,7 @@ void verifyShutterRotations(RenderContext& context, const FrameCallback& beginFr
     const float worldUnitsPerPixel = 3.f * std::tan(glm::radians(camera.verticalFov() * .5f)) / 30.5f;
     RenderFrameOptions options;
     options.effect = PostProcessEffect::ShutterBlur;
+    options.exportSceneVelocity = frames != nullptr;
     options.bloom.enabled = false;
     options.shutterBlur.shutterSeconds = 1.f / 60.f;
     options.clearColor = glm::vec4(.025f, .025f, .025f, 1.f);
@@ -2040,6 +2128,7 @@ void verifyShutterRotations(RenderContext& context, const FrameCallback& beginFr
     options.resetMotionHistory = false;
     options.time = 1.f / 60.f;
     const auto spin = render(rotor);
+    if (frames) frames->write("rotating-rotor", context, spin, bladePixel, 1.f / 60.f, options.shutterBlur);
     require(spin.sceneVelocity && readPixel(*spin.color, sweptPixel.x, sweptPixel.y).r > baseline + .25f,
         "rotating blade did not sweep into the adjacent pixel");
     const glm::vec2 worldXY = (glm::vec2(bladePixel) + .5f - glm::vec2(48.5f, 30.5f)) * worldUnitsPerPixel;
@@ -2077,6 +2166,7 @@ void verifyShutterRotations(RenderContext& context, const FrameCallback& beginFr
     for (std::size_t i = 0; i < columns.size(); ++i)
         yawColorChange = (std::max)(yawColorChange, std::abs(readPixel(*yaw.color, columns[i], row).r - referenceColors[i]));
     constexpr int x = 31, y = 24;
+    if (frames) frames->write("camera-yaw", context, yaw, {x, y}, 1.f / 60.f, options.shutterBlur);
     const glm::vec2 ndc = 2.f * (glm::vec2(x, y) + .5f) / glm::vec2(97, 61) - 1.f;
     const glm::vec2 worldAtProbe = (glm::vec2(x, y) + .5f - glm::vec2(48.5f, 30.5f)) * worldUnitsPerPixel;
     const auto priorClip = priorView.viewProjection() * glm::vec4(worldAtProbe, 0.f, 1.f);
@@ -3622,6 +3712,13 @@ int main(int argc, char** argv) {
             requireFxaaParity(glSamples, vkSamples);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan FXAA validation reported errors");
+            return;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--capture-shutter") {
+            ShutterCaptureWriter frames(argv[2]);
+            verifyShutterBlur(gl, noop, noop, readGL, &frames);
+            verifyShutterCoverage(gl, noop, noop, readGL, &frames);
+            verifyShutterRotations(gl, noop, noop, readGL, &frames);
             return;
         }
         if (testMode == "--verify-shutter") {
