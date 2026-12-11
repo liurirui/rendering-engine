@@ -3,6 +3,8 @@
 #include <RHI/Shader.h>
 #include <Base/Logger.h>
 #include <glad.h>
+#include <algorithm>
+#include <limits>
 #include <sstream>
 
 NAMESPACE_START
@@ -48,16 +50,14 @@ public:
     }
 
 private:
-    GLuint compileStage(GLenum type, const char* stage, const char* source) const;
-
     std::string debugName_;
     GLuint program_ = 0;
 };
 
-GLuint OpenGLShader::compileStage(GLenum type, const char* stage, const char* source) const {
+GLuint compileStage(const std::string& debugName, GLenum type, const char* stage, const char* source) {
     const GLuint shader = glCreateShader(type);
     if (!shader) {
-        Logger::Error("Shader allocation failed. name=" + debugName_ + ", stage=" + stage);
+        Logger::Error("Shader allocation failed. name=" + debugName + ", stage=" + stage);
         return 0;
     }
     glShaderSource(shader, 1, &source, nullptr);
@@ -70,34 +70,31 @@ GLuint OpenGLShader::compileStage(GLenum type, const char* stage, const char* so
     GLchar log[4096] = {};
     glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
     glDeleteShader(shader);
-    Logger::Error("Shader compile failed. name=" + debugName_ + ", stage=" + stage +
+    Logger::Error("Shader compile failed. name=" + debugName + ", stage=" + stage +
         "\n" + log + "\nSource preview:\n" + shaderSourcePreview(source));
     return 0;
 }
 
-bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, const char* geometry) {
-    if (!vertex || !fragment) {
-        Logger::Error("Shader source is null. name=" + debugName_);
-        return false;
-    }
+struct ShaderStageSource {
+    GLenum type;
+    const char* name;
+    const char* source;
+};
 
+template<std::size_t Size>
+GLuint compileProgram(const std::string& debugName, const ShaderStageSource (&stages)[Size]) {
     const GLuint candidate = glCreateProgram();
     if (!candidate) {
-        Logger::Error("Shader program allocation failed. name=" + debugName_);
-        return false;
+        Logger::Error("Shader program allocation failed. name=" + debugName);
+        return 0;
     }
 
-    const struct { GLenum type; const char* name; const char* source; } stages[] = {
-        {GL_VERTEX_SHADER, "VERTEX", vertex},
-        {GL_FRAGMENT_SHADER, "FRAGMENT", fragment},
-        {GL_GEOMETRY_SHADER, "GEOMETRY", geometry}
-    };
     for (const auto& stage : stages) {
         if (!stage.source) continue;
-        const GLuint shader = compileStage(stage.type, stage.name, stage.source);
+        const GLuint shader = compileStage(debugName, stage.type, stage.name, stage.source);
         if (!shader) {
             glDeleteProgram(candidate);
-            return false;
+            return 0;
         }
         glAttachShader(candidate, shader);
         glDeleteShader(shader);
@@ -110,18 +107,208 @@ bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, c
         GLchar log[4096] = {};
         glGetProgramInfoLog(candidate, sizeof(log), nullptr, log);
         glDeleteProgram(candidate);
-        Logger::Error("Shader link failed. name=" + debugName_ + "\n" + log);
+        Logger::Error("Shader link failed. name=" + debugName + "\n" + log);
+        return 0;
+    }
+    return candidate;
+}
+
+bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, const char* geometry) {
+    if (!vertex || !fragment) {
+        Logger::Error("Shader source is null. name=" + debugName_);
         return false;
     }
-
+    const ShaderStageSource stages[] = {
+        {GL_VERTEX_SHADER, "VERTEX", vertex},
+        {GL_FRAGMENT_SHADER, "FRAGMENT", fragment},
+        {GL_GEOMETRY_SHADER, "GEOMETRY", geometry}
+    };
+    const auto candidate = compileProgram(debugName_, stages);
+    if (!candidate) return false;
     if (program_) glDeleteProgram(program_);
     program_ = candidate;
     return true;
+}
+
+class OpenGLStorageBuffer final : public Buffer {
+public:
+    OpenGLStorageBuffer(const OpenGLRenderContext& owner, const BufferDesc& desc) : Buffer(desc), owner(owner) {}
+    ~OpenGLStorageBuffer() override { if (name) glDeleteBuffers(1, &name); }
+
+    const OpenGLRenderContext& owner;
+    GLuint name = 0;
+};
+
+class OpenGLComputePipeline final : public ComputePipeline {
+public:
+    OpenGLComputePipeline(const OpenGLRenderContext& owner, const ComputeCapabilities& capabilities, ComputePipelineLayout layout, GLuint name)
+        : ComputePipeline(std::move(layout)), owner(owner), capabilities(capabilities), name(name) {}
+    ~OpenGLComputePipeline() override { glDeleteProgram(name); }
+
+    const OpenGLRenderContext& owner;
+    ComputeCapabilities capabilities;
+    GLuint name;
+};
+
+GLint activeResources(GLuint program, GLenum interfaceType) {
+    GLint count = 0;
+    glGetProgramInterfaceiv(program, interfaceType, GL_ACTIVE_RESOURCES, &count);
+    return count;
+}
+
+std::optional<ComputePipelineLayout> reflectComputeLayout(GLuint program, const ComputePipelineDesc& desc,
+    const ComputeCapabilities& capabilities) {
+    const GLint blockCount = activeResources(program, GL_SHADER_STORAGE_BLOCK);
+    if (blockCount < 0 || static_cast<std::size_t>(blockCount) != desc.storageBuffers.size() ||
+        activeResources(program, GL_UNIFORM_BLOCK) || activeResources(program, GL_ATOMIC_COUNTER_BUFFER) ||
+        activeResources(program, GL_UNIFORM)) return std::nullopt;
+
+    GLint size[3]{};
+    glGetProgramiv(program, GL_COMPUTE_WORK_GROUP_SIZE, size);
+    ComputePipelineLayout layout;
+    for (std::size_t axis = 0; axis < layout.localSize.size(); ++axis) {
+        if (size[axis] <= 0) return std::nullopt;
+        layout.localSize[axis] = static_cast<std::uint32_t>(size[axis]);
+    }
+    if (!validComputeLocalSize(capabilities.workGroups, layout.localSize)) return std::nullopt;
+
+    for (GLint index = 0; index < blockCount; ++index) {
+        constexpr GLenum properties[] = {GL_BUFFER_BINDING, GL_BUFFER_DATA_SIZE};
+        GLint values[2]{};
+        glGetProgramResourceiv(program, GL_SHADER_STORAGE_BLOCK, index, 2, properties, 2, nullptr, values);
+        const auto slot = std::find_if(desc.storageBuffers.begin(), desc.storageBuffers.end(), [&values](const auto& candidate) {
+            return values[0] >= 0 && candidate.binding == static_cast<std::uint32_t>(values[0]);
+        });
+        if (slot == desc.storageBuffers.end() || values[1] < 0 ||
+            static_cast<std::uint64_t>(values[1]) > capabilities.maxStorageBufferRange) return std::nullopt;
+        if (std::any_of(layout.storageBuffers.begin(), layout.storageBuffers.end(), [&slot](const auto& binding) {
+            return binding.slot.binding == slot->binding;
+        })) return std::nullopt;
+        layout.storageBuffers.push_back({*slot, static_cast<std::size_t>(values[1])});
+    }
+    return layout;
 }
 }
 
 std::unique_ptr<Shader> OpenGLRenderContext::createShader(const std::string& debugName) {
     return std::unique_ptr<Shader>(new OpenGLShader(debugName));
+}
+
+std::unique_ptr<Buffer> OpenGLRenderContext::createBuffer(const BufferDesc& desc, const void* initialData) {
+    if (!desc.byteSize || desc.byteSize > static_cast<std::size_t>((std::numeric_limits<GLsizeiptr>::max)()) ||
+        desc.usage != BufferUsage::Storage || !passStates_.empty() || !computeCapabilities()) return {};
+    auto buffer = std::make_unique<OpenGLStorageBuffer>(*this, desc);
+    glGenBuffers(1, &buffer->name);
+    if (!buffer->name) return {};
+    GLint previousBuffer = 0;
+    glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING, &previousBuffer);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, buffer->name);
+    glBufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(desc.byteSize), initialData,
+        desc.hostAccess == BufferHostAccess::Readback ? GL_DYNAMIC_READ : GL_DYNAMIC_COPY);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, static_cast<GLuint>(previousBuffer));
+    if (!checkErrors("OpenGL storage buffer creation")) return {};
+    return buffer;
+}
+
+std::unique_ptr<ComputePipeline> OpenGLRenderContext::createComputePipeline(const ComputePipelineDesc& desc) {
+    const auto capabilities = computeCapabilities();
+    if (!capabilities || desc.source.empty() || !validComputeBufferSlots(*capabilities, desc.storageBuffers)) return {};
+    const ShaderStageSource stages[] = {{GL_COMPUTE_SHADER, "COMPUTE", desc.source.c_str()}};
+    const auto program = compileProgram(desc.debugName, stages);
+    if (!program) return {};
+    struct CandidateProgram {
+        GLuint name;
+        ~CandidateProgram() { if (name) glDeleteProgram(name); }
+    } candidate{program};
+    auto layout = reflectComputeLayout(program, desc, *capabilities);
+    const bool noErrors = checkErrors("OpenGL compute reflection");
+    if (!layout || !noErrors) {
+        Logger::Error("OpenGL compute resources do not match the pipeline layout. name=" + desc.debugName);
+        return {};
+    }
+    auto pipeline = std::make_unique<OpenGLComputePipeline>(*this, *capabilities, std::move(*layout), program);
+    candidate.name = 0;
+    return pipeline;
+}
+
+bool OpenGLRenderContext::transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) {
+    const auto* storage = dynamic_cast<const OpenGLStorageBuffer*>(&buffer);
+    if (!storage || &storage->owner != this || !passStates_.empty() || !validBufferTransition(buffer, range, previous, next)) return false;
+    if (!isStorageAccess(previous) || (!writesStorage(previous) && !writesStorage(next))) return true;
+    // GL 屏障按后续访问类型选择，实际同步范围由驱动管理。
+    glMemoryBarrier(next == BufferAccess::HostRead ? GL_BUFFER_UPDATE_BARRIER_BIT : GL_SHADER_STORAGE_BARRIER_BIT);
+    return checkErrors("OpenGL storage buffer barrier");
+}
+
+bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+    const std::array<std::uint32_t, 3>& groupCount) {
+    const auto* compute = dynamic_cast<const OpenGLComputePipeline*>(&pipeline);
+    if (!compute || &compute->owner != this || !passStates_.empty() ||
+        !validComputeDispatch(compute->capabilities, pipeline.layout(), buffers, groupCount)) return false;
+    struct StorageBindingState {
+        GLuint name;
+        GLint previousName = 0;
+        GLint64 previousOffset = 0;
+        GLint64 previousSize = 0;
+    };
+    std::vector<StorageBindingState> states;
+    states.reserve(buffers.size());
+    for (const auto& binding : buffers) {
+        const auto* storage = dynamic_cast<const OpenGLStorageBuffer*>(binding.buffer);
+        if (!storage || &storage->owner != this) return false;
+        states.push_back({storage->name});
+    }
+
+    GLint previousProgram = 0, previousBuffer = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+    glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previousBuffer);
+    for (std::size_t i = 0; i < buffers.size(); ++i) {
+        const auto slot = buffers[i].binding;
+        auto& state = states[i];
+        glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING, slot, &state.previousName);
+        glGetInteger64i_v(GL_SHADER_STORAGE_BUFFER_START, slot, &state.previousOffset);
+        glGetInteger64i_v(GL_SHADER_STORAGE_BUFFER_SIZE, slot, &state.previousSize);
+    }
+    if (!checkErrors("OpenGL compute binding snapshot")) return false;
+
+    glUseProgram(compute->name);
+    for (std::size_t i = 0; i < buffers.size(); ++i) {
+        const auto& binding = buffers[i];
+        glBindBufferRange(GL_SHADER_STORAGE_BUFFER, binding.binding, states[i].name,
+            static_cast<GLintptr>(binding.range.offset), static_cast<GLsizeiptr>(binding.range.byteSize));
+    }
+    const bool bound = checkErrors("OpenGL compute bindings");
+    if (bound) glDispatchCompute(groupCount[0], groupCount[1], groupCount[2]);
+
+    for (std::size_t i = 0; i < buffers.size(); ++i) {
+        const auto slot = buffers[i].binding;
+        const auto& state = states[i];
+        const auto name = static_cast<GLuint>(state.previousName);
+        // 未绑定或 BindBufferBase 的整缓冲区绑定，查询长度均为零。
+        if (state.previousSize == 0) {
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, slot, name);
+        } else {
+            glBindBufferRange(GL_SHADER_STORAGE_BUFFER, slot, name,
+                static_cast<GLintptr>(state.previousOffset), static_cast<GLsizeiptr>(state.previousSize));
+        }
+    }
+    // 索引绑定也会修改通用绑定，因此最后单独恢复通用绑定。
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, static_cast<GLuint>(previousBuffer));
+    glUseProgram(static_cast<GLuint>(previousProgram));
+    return checkErrors("OpenGL compute dispatch") && bound;
+}
+
+bool OpenGLRenderContext::readBuffer(const Buffer& buffer, BufferRange range, void* destination) {
+    const auto* storage = dynamic_cast<const OpenGLStorageBuffer*>(&buffer);
+    if (!storage || &storage->owner != this || !passStates_.empty() || !destination || !buffer.contains(range) ||
+        buffer.desc().hostAccess != BufferHostAccess::Readback) return false;
+    GLint previousBuffer = 0;
+    glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previousBuffer);
+    glBindBuffer(GL_COPY_READ_BUFFER, storage->name);
+    glGetBufferSubData(GL_COPY_READ_BUFFER, static_cast<GLintptr>(range.offset),
+        static_cast<GLsizeiptr>(range.byteSize), destination);
+    glBindBuffer(GL_COPY_READ_BUFFER, static_cast<GLuint>(previousBuffer));
+    return checkErrors("OpenGL buffer readback");
 }
 
 NAMESPACE_END

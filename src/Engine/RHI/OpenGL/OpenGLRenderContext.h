@@ -10,6 +10,13 @@ public:
     RenderBackend backend() const override { return RenderBackend::OpenGL; }
     std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override;
     std::optional<RenderDeviceInfo> deviceInfo() const override;
+    std::optional<ComputeCapabilities> computeCapabilities() const override;
+    std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc, const void* initialData = nullptr) override;
+    std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDesc& desc) override;
+    bool transitionBuffer(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next) override;
+    bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+        const std::array<std::uint32_t, 3>& groupCount) override;
+    bool readBuffer(const Buffer& buffer, BufferRange range, void* destination) override;
 
     std::unique_ptr<Shader> createShader(const std::string& debugName) override;
 

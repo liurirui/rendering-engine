@@ -262,22 +262,23 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);  // 仅适用于 OpenGL 3.2 及以上版本
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);            // macOS 要求启用前向兼容
 #else
-    // 旧版 OpenGL 3.0 / GLSL 130 配置已停用，仅保留注释供后续跨平台扩展参考。
-    //const char* glsl_version = "#version 130";
-    //glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    //glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
-    
-     // Windows 使用 OpenGL 4.2 核心模式上下文和 GLSL 330 着色器。
-      const char* glsl_version = "#version 330";
-     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
-     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);  // 仅适用于 OpenGL 3.2 及以上版本
-    // glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);            // 仅适用于 OpenGL 3.0 及以上版本
+    // 优先使用具有核心 Compute 的上下文，图形着色器继续使用 GLSL 330。
+    const char* glsl_version = "#version 330";
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 #endif
 
     // 创建窗口和图形上下文
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> windowOwner(
         glfwCreateWindow(SRC_WIDTH, SRC_HEIGHT, "Render Engine", nullptr, nullptr), glfwDestroyWindow);
+#if !defined(IMGUI_IMPL_OPENGL_ES2) && !defined(__APPLE__)
+    if (!windowOwner) {
+        Logger::Warn("OpenGL 4.3 context unavailable. Retrying OpenGL 4.2 for the graphics path.");
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
+        windowOwner.reset(glfwCreateWindow(SRC_WIDTH, SRC_HEIGHT, "Render Engine", nullptr, nullptr));
+    }
+#endif
     GLFWwindow* window = windowOwner.get();
     if (!window) {
         Logger::Error("Failed to create GLFW window.");
@@ -308,6 +309,10 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     }
 
     OpenGLRenderContext openGLRenderContext;
+    if (const auto device = openGLRenderContext.deviceInfo()) {
+        Logger::Info("OpenGL context ready. version=" + std::to_string(device->apiMajor) + "." + std::to_string(device->apiMinor) +
+            ", compute=" + (openGLRenderContext.computeCapabilities() ? "available" : "unavailable"));
+    }
     EditorUI editorUI;
     if (!editorUI.initialize(window, glsl_version)) {
         Logger::Error("Failed to initialize EditorUI.");

@@ -2,6 +2,7 @@
 
 #include<Base/Constants.h>
 #include <RHI/Geometry.h>
+#include <RHI/ComputePipeline.h>
 #include <RHI/Texture2D.h>
 #include <array>
 #include <memory>
@@ -187,12 +188,6 @@ inline bool compatibleColorResolve(const FrameBufferInfo& source, const FrameBuf
     return true;
 }
 
-struct ComputeWorkGroupLimits {
-    std::array<std::uint32_t, 3> maxGroupCount{}; // 单次调度在各轴上的工作组数。
-    std::array<std::uint32_t, 3> maxGroupSize{};  // 每个工作组在各轴上的局部调用数。
-    std::uint32_t maxInvocationsPerGroup = 0;     // 各轴局部尺寸乘积的上限。
-};
-
 struct RenderDeviceInfo {
     std::string deviceName;
     // 当前 OpenGL 上下文的版本，或所选 Vulkan 物理设备声明的版本。
@@ -235,6 +230,18 @@ class RenderContext
 public:
     virtual RenderBackend backend() const { return RenderBackend::Unknown; }
     virtual std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() { return {}; }
+    virtual std::optional<ComputeCapabilities> computeCapabilities() const { return std::nullopt; }
+
+    // initialData 非空时指向 byteSize 字节，函数返回后即可释放。资源生命周期不得超过当前上下文。
+    virtual std::unique_ptr<Buffer> createBuffer(const BufferDesc&, const void* = nullptr) { return {}; }
+    virtual std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDesc&) { return {}; }
+    // 调用方声明同一范围的前后访问。barrier 与 dispatch 均须在图形渲染阶段之外录制。
+    virtual bool transitionBuffer(const Buffer&, BufferRange, BufferAccess, BufferAccess) { return false; }
+    // 每次提供管线声明的所有绑定。带延迟提交的后端要求已开始命令录制。
+    virtual bool dispatch(const ComputePipeline&, const std::vector<ComputeBufferBinding>&,
+        const std::array<std::uint32_t, 3>&) { return false; }
+    // 先录制 HostRead 转换并提交，再同步读回；destination 容量至少为 range.byteSize。
+    virtual bool readBuffer(const Buffer&, BufferRange, void*) { return false; }
 
     // 诊断快照。后端设备尚未就绪时可能无数据。
     virtual std::optional<RenderDeviceInfo> deviceInfo() const { return std::nullopt; }

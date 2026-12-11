@@ -200,6 +200,29 @@ std::optional<RenderDeviceInfo> OpenGLRenderContext::deviceInfo() const {
         queryComputeWorkGroupLimits(major, minor)};
 }
 
+std::optional<ComputeCapabilities> OpenGLRenderContext::computeCapabilities() const {
+    if (!glDispatchCompute || !glMemoryBarrier || !glBindBufferRange || !glBindBufferBase || !glGetIntegeri_v ||
+        !glGetInteger64i_v || !glGetProgramInterfaceiv || !glGetProgramResourceiv || !glGetBufferSubData ||
+        !glGetInteger64v) return std::nullopt;
+    GLint major = 0, minor = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &major);
+    glGetIntegerv(GL_MINOR_VERSION, &minor);
+    const bool core = major > 4 || (major == 4 && minor >= 3);
+    if (!core && !(hasOpenGLExtension("GL_ARB_compute_shader") && hasOpenGLExtension("GL_ARB_shader_storage_buffer_object") &&
+        hasOpenGLExtension("GL_ARB_program_interface_query"))) return std::nullopt;
+    const auto limits = queryComputeWorkGroupLimits(major, minor);
+    if (!limits || !limits->maxInvocationsPerGroup) return std::nullopt;
+    GLint bindings = 0, blocks = 0, alignment = 0;
+    GLint64 bufferRange = 0;
+    glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
+    glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &blocks);
+    glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &alignment);
+    glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &bufferRange);
+    if (bindings <= 0 || blocks <= 0 || alignment <= 0 || bufferRange <= 0) return std::nullopt;
+    return ComputeCapabilities{*limits, static_cast<std::uint32_t>(bindings), static_cast<std::uint32_t>(blocks),
+        static_cast<std::uint64_t>(bufferRange), static_cast<std::uint64_t>(alignment)};
+}
+
 bool OpenGLRenderContext::checkErrors(const char* operation) {
     return checkOpenGLErrors(operation);
 }

@@ -1,0 +1,118 @@
+#pragma once
+
+#include <Base/Constants.h>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+NAMESPACE_START
+
+enum class BufferUsage { Storage };
+enum class BufferHostAccess { None, Readback };
+enum class BufferAccess { Undefined, StorageRead, StorageWrite, StorageReadWrite, HostRead };
+
+struct BufferDesc {
+    std::size_t byteSize = 0;
+    BufferUsage usage = BufferUsage::Storage;
+    BufferHostAccess hostAccess = BufferHostAccess::None;
+    std::string debugName;
+};
+
+// 范围按字节计。绑定和传输时必须给出非零长度。
+struct BufferRange {
+    std::size_t offset = 0;
+    std::size_t byteSize = 0;
+};
+
+class Buffer {
+public:
+    virtual ~Buffer() = default;
+    Buffer(const Buffer&) = delete;
+    Buffer& operator=(const Buffer&) = delete;
+    const BufferDesc& desc() const { return desc_; }
+
+    bool contains(BufferRange range) const {
+        return range.byteSize != 0 && range.offset <= desc_.byteSize && range.byteSize <= desc_.byteSize - range.offset;
+    }
+
+protected:
+    explicit Buffer(BufferDesc desc) : desc_(std::move(desc)) {}
+
+private:
+    BufferDesc desc_;
+};
+
+struct ComputeWorkGroupLimits {
+    std::array<std::uint32_t, 3> maxGroupCount{}; // 单次调度在各轴上的工作组数。
+    std::array<std::uint32_t, 3> maxGroupSize{};  // 每个工作组在各轴上的局部调用数。
+    std::uint32_t maxInvocationsPerGroup = 0;     // 各轴局部尺寸乘积的上限。
+};
+
+struct ComputeCapabilities {
+    ComputeWorkGroupLimits workGroups;
+    std::uint32_t maxStorageBufferBindings = 0;
+    std::uint32_t maxStorageBuffersPerStage = 0;
+    std::uint64_t maxStorageBufferRange = 0;
+    std::uint64_t storageBufferOffsetAlignment = 1;
+};
+
+struct ComputeBufferSlot {
+    std::uint32_t binding = 0;
+    // 与 GLSL 声明相同。OpenGL 链接反射只能核对绑定与资源类型，访问约定由调用方提供。
+    BufferAccess access = BufferAccess::StorageReadWrite;
+};
+
+struct ComputePipelineDesc {
+    std::string debugName;
+    std::string source;
+    std::vector<ComputeBufferSlot> storageBuffers;
+};
+
+struct ComputePipelineLayout {
+    struct StorageBuffer {
+        ComputeBufferSlot slot;
+        std::size_t minimumByteSize = 0; // 由链接程序反射得到的最小绑定范围。
+    };
+    std::array<std::uint32_t, 3> localSize{};
+    std::vector<StorageBuffer> storageBuffers;
+};
+
+class ComputePipeline {
+public:
+    virtual ~ComputePipeline() = default;
+    ComputePipeline(const ComputePipeline&) = delete;
+    ComputePipeline& operator=(const ComputePipeline&) = delete;
+    const ComputePipelineLayout& layout() const { return layout_; }
+
+protected:
+    explicit ComputePipeline(ComputePipelineLayout layout) : layout_(std::move(layout)) {}
+
+private:
+    ComputePipelineLayout layout_;
+};
+
+struct ComputeBufferBinding {
+    std::uint32_t binding = 0;
+    const Buffer* buffer = nullptr;
+    BufferRange range;
+};
+
+inline bool isStorageAccess(BufferAccess access) {
+    return access == BufferAccess::StorageRead || access == BufferAccess::StorageWrite ||
+        access == BufferAccess::StorageReadWrite;
+}
+
+inline bool writesStorage(BufferAccess access) {
+    return access == BufferAccess::StorageWrite || access == BufferAccess::StorageReadWrite;
+}
+
+bool validComputeBufferSlots(const ComputeCapabilities& capabilities, const std::vector<ComputeBufferSlot>& slots);
+bool validComputeLocalSize(const ComputeWorkGroupLimits& limits, const std::array<std::uint32_t, 3>& localSize);
+bool validComputeDispatch(const ComputeCapabilities& capabilities, const ComputePipelineLayout& layout,
+    const std::vector<ComputeBufferBinding>& buffers, const std::array<std::uint32_t, 3>& groupCount);
+bool validBufferTransition(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next);
+
+NAMESPACE_END
