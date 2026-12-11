@@ -477,6 +477,7 @@ Pass C --write--> shadow.depth --read--> scenePass
 - `resolvePostProcess` 是 Renderer 与 Editor 共用的纯函数。旧预设中，未指定 Bloom 开关时只有 None 默认关闭，显式开关优先。仅在开关生效且强度为有限正数时安排 Bloom，随后运行选定的镜头效果。旧 Bloom 预设本身没有镜头阶段。Editor 的 Next HDR 显示解析出的顺序；图执行时依然按成功写出的附件选择各阶段输入。
 - `RadialBlurOptions::pixelFilter` 默认为关闭。启用后，shader 以输入纹理的实际宽、高把中心偏移换算为像素，沿指向中心的线段均匀采样。最大位移为 `min(radius * strength, maxLengthPx)` 乘以两半径间的 smoothstep。半径均非负，外半径小于内半径时按内半径处理；两者相等时使用硬边界。中心、强度和原色权重都在 [0,1] 内，使线段始终在视口内。三个采样档均在原分辨率运行，未识别的档位使用 10 个偏移样本。资源缺失沿用原 Radial 的 HDR 回退路径。
 - Afterimage 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。当前在相同屏幕坐标下混合本帧和历史的线性 HDR，之后由显示阶段统一进行 Tone Mapping。有效场景尺寸变化时释放旧目标，在启用 Afterimage 时按需成组分配。分配失败时回退到本帧已有的 HDR，保持效果开启可在至少 500 毫秒后重试。尺寸、场景、相机、效果、实际使用的 Bloom 强度、来源或高亮提取参数变化及渲染失败会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。旧 C++ 枚举 `PostProcessEffect::MotionBlur` 是 `Afterimage` 的兼容别名，预设整数值保持不变。
+- `ShutterBlur` 是基于本帧颜色的线性 HDR 镜头阶段。Renderer 沿用视口的最近成功提交及稳定 UV 速度，取两次提交的时刻差，把 `shutterSeconds` 折算为当前场景网格上的曝光轨迹。居中快门以轨迹一半为半径，像素滑块限制单侧最大距离，采样数含中心且最多 33 个。镜头阶段只读本帧 HDR 候选、深度和刚体速度，不写反馈。取样以视深差和邻点轨迹覆盖加权，透明包围区域保留原色并排除在邻域取样之外。首帧、切镜、时钟未推进、实际为多采样、启用原生 TAA 或本帧发生抖动时沿用 HDR 输入；缺少附件或镜头阶段失败也沿用 HDR 输入。背景、无速度和不足半像素的轨迹保留原色。单层深度仅能使用当前可见表面。
 - `RenderTargetPool` 按尺寸、颜色与深度格式、采样数、采样器以及 resolve 分配用途匹配资源。清屏值和 debug 名称不参与分配匹配。EditorUI 显示资源数量、Pool 占用和复用次数。
 - 当前工作台的 RenderGraph 面板以 MiB 展示池内附件的三个估算值：当前借用量、上次清池以来的同时借用峰值、含空闲缓存的已分配总量。归还只减少当前借用量，清池（例如成功改变渲染尺寸）重置三个值。估算按附件尺寸、格式和采样数计算，范围仅限池内目标；场景常驻附件、跨帧历史及驱动分配开销另计。
 - `RenderGraph::Stats` 和 EditorUI 展示已声明、跳过和失败的 Pass 数量。必需资源不可用、访问声明错误和 RHI 转换失败的日志携带 Pass 名与资源名。

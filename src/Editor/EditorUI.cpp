@@ -633,6 +633,12 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         selectEffect("Afterimage", PostProcessEffect::Afterimage); ImGui::SameLine();
         selectEffect("Cartoon", PostProcessEffect::Cartoon); ImGui::SameLine();
         selectEffect("Ripple", PostProcessEffect::Ripple);
+        selectEffect("Shutter Blur", PostProcessEffect::ShutterBlur);
+        if (selectedLens == PostProcessEffect::ShutterBlur) {
+            auto& shutter = frameOptions.shutterBlur;
+            ImGui::SliderFloat("Shutter (s)", &shutter.shutterSeconds, 0.f, 1.f / 15.f, "%.4f");
+            ImGui::SliderFloat("Max radius (px)", &shutter.maxRadiusPx, 0.f, 128.f, "%.1f");
+        }
         bool bloomEnabled = resolvePostProcess(frameOptions).bloomEnabled;
         if (ImGui::Checkbox("Bloom", &bloomEnabled)) frameOptions.bloom.enabled = bloomEnabled;
         if (bloomEnabled) {

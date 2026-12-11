@@ -1607,6 +1607,94 @@ void writeSequenceFrame(const std::filesystem::path& directory, int tick, const 
     require(static_cast<bool>(image), "could not write temporal sequence frame");
 }
 
+void verifyShutterBlur(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    Scene scene("Shutter blur");
+    ViewerTemporalDemo demo;
+    require(demo.initialize(scene, assets), "missing shutter test scene");
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.effect = PostProcessEffect::ShutterBlur;
+    options.bloom.enabled = false;
+    options.shutterBlur.shutterSeconds = 1.f / 60.f;
+    options.shutterBlur.samples = 13;
+    const auto render = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color, "missing shutter HDR frame");
+        return frame;
+    };
+    constexpr int row = 45;
+    constexpr std::array probes{51, 53, 55};
+    constexpr int first = probes.front() - 6, last = probes.back() + 6;
+    const auto isShutter = [](const RenderedFrame& frame) {
+        return frame.color->desc().debugName.find("post.shutter") == 0;
+    };
+    const float worldUnitsPerPixel = 3.f * std::tan(glm::radians(22.5f)) / 30.5f;
+    const auto source = render();
+    require(!isShutter(source), "first frame ran shutter without a previous sample");
+    std::array<float, last - first + 1> red{};
+    for (int x = first; x <= last; ++x) red[x - first] = readPixel(*source.color, x, row).r;
+    const auto expected = [&](int x, int radius) {
+        float sum = 0.f;
+        for (int offset = -radius; offset <= radius; ++offset) sum += red[x + offset - first];
+        return sum / float(2 * radius + 1);
+    };
+    const auto verify = [&](float frequency, float cap, int radius) {
+        options.shutterBlur.maxRadiusPx = cap;
+        options.resetMotionHistory = true;
+        options.time = 0;
+        // 相机平移后回到同一位置；3 单位远的墙面在曝光期间总共移动 12 px。
+        camera.setPosition({720.f * worldUnitsPerPixel / frequency, 0, 3});
+        require(!isShutter(render()), "cut borrowed shutter motion from another shot");
+        options.resetMotionHistory = false;
+        options.time = 1.f / frequency;
+        camera.setPosition({0, 0, 3});
+        const auto moved = render();
+        require(isShutter(moved) && moved.sceneVelocity, "shutter did not consume valid scene velocity");
+        float changed = 0.f;
+        float maxError = 0.f;
+        int errorX = probes.front();
+        for (int x : probes) {
+            const auto actual = readPixel(*moved.color, x, row).r;
+            changed = (std::max)(changed, std::abs(actual - red[x - first]));
+            const float error = std::abs(actual - expected(x, radius));
+            if (error > maxError) {
+                maxError = error;
+                errorX = x;
+            }
+        }
+
+        const auto velocity = sampleFrameTexture(context, assets, *moved.sceneVelocity, {48, row}, beginFrame, endFrame, readPixel);
+
+        std::cout << "Shutter " << frequency << " Hz: velocity=" << velocity.foreground.x * 97.f
+                  << " px/frame, radius=" << radius << " px, largest red change=" << changed
+                  << ", max error=" << maxError << " at x=" << errorX << '\n';
+        require(std::abs(velocity.foreground.x * 97.f - 720.f / frequency) < .03f &&
+            std::abs(velocity.foreground.y) < .0001f, "unexpected shutter test velocity");
+        require(maxError < .004f, "wrong shutter radius, sample weights, or axis");
+        if (radius > 0) require(changed > .25f, "shutter fixture had no visible high frequency detail");
+    };
+    for (float frequency : {30.f, 60.f, 120.f}) verify(frequency, 24.f, 6);
+    verify(60.f, 2.f, 2);
+    // 小数端点取整会落在 ±1 px，但该纹素在 0.6 px 半径之外。
+    verify(60.f, .6f, 0);
+    // 相邻成功帧时钟未前进时，没有可用帧间隔。
+    require(!isShutter(render()), "shutter ran without elapsed simulation time");
+    options.time += 1.f / 60.f;
+    const auto stationary = render();
+    for (int x : probes) {
+        require(std::abs(readPixel(*stationary.color, x, row).r - red[x - first]) < .003f, "zero velocity changed a stationary edge");
+    }
+    options.time += 1.f / 60.f;
+    options.jitterPixels = {.25f, 0.f};
+    require(!isShutter(render()), "shutter ran with an unsupported jittered grid");
+}
+
 void verifyTemporalQuality(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel, const std::filesystem::path& captureDirectory) {
     if (!captureDirectory.empty()) {
@@ -2850,7 +2938,7 @@ int main(int argc, char** argv) {
     if (!glfwInit()) return 1;
     Logger::Initialize("logs/backend-parity", false);
     int result = 0;
-    try {
+    const auto run = [&] {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
@@ -2916,6 +3004,13 @@ int main(int argc, char** argv) {
             return vulkan.readColorPixel(texture, x, y);
         };
         const auto noop = [] {};
+        if (argc == 2 && std::string_view(argv[1]) == "--verify-shutter") {
+            verifyShutterBlur(gl, noop, noop, readGL);
+            verifyShutterBlur(vulkan, beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan shutter validation reported errors");
+            return;
+        }
         verifyPresentationEncoding(gl, noop, noop, readGL, [](bool enabled) {
             if (enabled) glEnable(GL_FRAMEBUFFER_SRGB);
             else glDisable(GL_FRAMEBUFFER_SRGB);
@@ -3011,6 +3106,9 @@ int main(int argc, char** argv) {
         vulkan.waitIdle();
         require(vulkan.validationErrors() == expectedDiagnostics, "color resolve produced unexpected validation errors");
         Logger::Info("OpenGL and Vulkan HDR and display pixels, FXAA, winding, culling and picking agree. Direct host submission passed.");
+    };
+    try {
+        run();
     }
     catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

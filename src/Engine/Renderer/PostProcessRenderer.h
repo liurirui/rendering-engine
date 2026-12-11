@@ -13,12 +13,21 @@ class RenderTarget;
 class AssetManager;
 class ShaderLibrary;
 struct ScenePassOutput;
+
+struct ShutterBlurInputs {
+    RenderGraphResourceHandle velocity;
+    RenderGraphResourceHandle validity;
+    glm::vec2 projectionZ;
+    // UV 原点在左下角。空范围以最小值大于最大值表示。
+    glm::vec4 transparentBounds;
+    float shutterOverFrameTime;
+};
 class PostProcessRenderer {
 public:
     PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~PostProcessRenderer();
     FrameColorCandidates render(RenderGraph& graph, const ScenePassOutput& scene, const RenderFrameOptions& options,
-        RenderGraphResourceHandle reconstructedScene = {}, glm::vec2 jitterPixels = {});
+        RenderGraphResourceHandle reconstructedScene, glm::vec2 jitterPixels, const std::optional<ShutterBlurInputs>& shutter);
     void releaseMotionTargets();
     void invalidateMotionHistory() { motionHistoryValid_ = false; }
 
@@ -30,6 +39,8 @@ private:
     EffectPass effectPass(PostProcessEffect effect);
     RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, const ScenePassOutput& scene, int width, int height,
         const SamplerInfo& sampler, const ResolvedPostProcess& settings, RenderGraphResourceHandle reconstructedScene, glm::vec2 jitterUV);
+    void addShutterBlur(RenderGraph& graph, FrameColorCandidates& outputs, const ScenePassOutput& scene,
+        const ShutterBlurInputs& inputs, const ShutterBlurOptions& options, int width, int height, const SamplerInfo& sampler);
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
     bool allocateMotionTargets(int width, int height);
     RenderGraphPassResult drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
@@ -43,6 +54,7 @@ private:
     std::shared_ptr<Shader> UpSampleShader;
     std::shared_ptr<Shader> RadialBlurShader;
     std::shared_ptr<Shader> afterimageShader_;
+    std::shared_ptr<Shader> shutterBlurShader_;
     std::shared_ptr<Shader> BloomShader;
     std::shared_ptr<Shader> CartoonShader;
     std::shared_ptr<Shader> RippleShader;

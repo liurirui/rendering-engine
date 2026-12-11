@@ -5,6 +5,7 @@
 #include <Base/Logger.h>
 #include "RenderGraph/RenderGraph.h"
 #include "RenderTarget.h"
+#include "RenderCommand.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -54,6 +55,7 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
     registerPass("bloom", "resources/shaders/post_bloom.frag");
     registerPass("radial-blur", "resources/shaders/post_radial_blur.frag");
     registerPass("motion-blur", "resources/shaders/post_motion_blur.frag");
+    registerPass("shutter-blur", "resources/shaders/post_shutter_blur.frag");
     registerPass("cartoon", "resources/shaders/post_cartoon.frag");
     registerPass("ripple", "resources/shaders/post_ripple.frag");
 
@@ -189,7 +191,8 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
 }
 
 FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePassOutput& scene,
-    const RenderFrameOptions& options, RenderGraphResourceHandle reconstructedScene, glm::vec2 jitterPixels) {
+    const RenderFrameOptions& options, RenderGraphResourceHandle reconstructedScene, glm::vec2 jitterPixels,
+    const std::optional<ShutterBlurInputs>& shutter) {
     FrameColorCandidates outputs{scene.hdr};
     if (reconstructedScene.isValid()) outputs.push_back(reconstructedScene);
     const bool hadMotionHistory = motionHistoryValid_;
@@ -209,6 +212,10 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
         if (bloomOutput.isValid()) outputs.push_back(bloomOutput);
     }
 
+    if (settings.lensEffect == PostProcessEffect::ShutterBlur) {
+        if (shutter) addShutterBlur(rg, outputs, scene, *shutter, options.shutterBlur, width, height, sampler);
+        return outputs;
+    }
     const EffectPass pass = effectPass(settings.lensEffect);
     if (!pass.shader) return outputs;
 
@@ -263,6 +270,53 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
             return drawEffect(*context, *rg.framebufferTarget(framebuffer), *pass.shader, settings, *input);
         });
     return outputs;
+}
+
+void PostProcessRenderer::addShutterBlur(RenderGraph& graph, FrameColorCandidates& outputs, const ScenePassOutput& scene,
+    const ShutterBlurInputs& inputs, const ShutterBlurOptions& options, int width, int height, const SamplerInfo& sampler) {
+    constexpr auto name = "post.shutter";
+    auto* shader = getShader(shutterBlurShader_, "shutter-blur");
+    if (!shader || !scene.singleSampleDepth.isValid()) return;
+    const auto colorInputs = outputs;
+    const auto output = createTransientColor(graph, name, colorTargetDesc(name, width, height, sampler));
+    outputs.push_back(output.color);
+    std::vector<RenderGraphResourceAccess> resources{
+        {scene.singleSampleDepth, TextureAccess::ShaderSample}, {inputs.velocity, TextureAccess::ShaderSample},
+        {inputs.validity, TextureAccess::ShaderSample}, {output.color, TextureAccess::ColorAttachment}};
+    for (auto color : colorInputs) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(color));
+
+    graph.addPass(name, std::move(resources), [this, &graph, shader, colorInputs, output, inputs,
+        depth = scene.singleSampleDepth, options, name](RenderContext* context, const RenderGraphPassInputs& pass) {
+        const auto* color = resolveSampledFrameColor(pass, colorInputs);
+        const auto* depthTexture = pass.sampledTexture(depth);
+        const auto* velocity = pass.sampledTexture(inputs.velocity);
+        const auto* validity = pass.sampledTexture(inputs.validity);
+        auto* target = graph.framebufferTarget(output.framebuffer);
+        if (!color || !depthTexture || !velocity || !validity || !target ||
+            !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
+
+        const bool drawn = runRenderCommand(name, [&] {
+            PostProcessRenderer_graphicsPipeline.shader = shader;
+            context->setDepthStencilState(PostProcessRenderer_depthStencilState);
+            context->bindPipeline(PostProcessRenderer_graphicsPipeline);
+            shader->use();
+            const std::array textures{color, depthTexture, velocity, validity};
+            const std::array uniforms{"sceneTexture", "sceneDepth", "velocityTexture", "validityTexture"};
+            for (int i = 0; i < int(textures.size()); ++i) {
+                shader->setInt(uniforms[i], i);
+                context->bindTexture2D(i, textures[i]);
+            }
+            shader->setFloat("shutterOverFrameTime", inputs.shutterOverFrameTime);
+            shader->setFloat("maxRadiusPx", glm::min(options.maxRadiusPx, 128.f));
+            shader->setInt("samplePairs", (std::clamp(options.samples, 3, 33) - 1) / 2);
+            shader->setVec2("projectionZ", inputs.projectionZ);
+            shader->setVec2("transparentMinUV", glm::vec2(inputs.transparentBounds));
+            shader->setVec2("transparentMaxUV", inputs.transparentBounds.z, inputs.transparentBounds.w);
+            context->draw(*quad_, 0, 6);
+        });
+        const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
+        return context->checkErrors(name) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+    });
 }
 
 Shader* PostProcessRenderer::getShader(std::shared_ptr<Shader>& cached, const char* variant) {

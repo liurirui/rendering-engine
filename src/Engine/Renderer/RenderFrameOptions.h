@@ -17,7 +17,8 @@ enum class PostProcessEffect {
     Afterimage,
     MotionBlur = Afterimage, // 兼容旧调用及已有预设数值。
     Cartoon,
-    Ripple
+    Ripple,
+    ShutterBlur
 };
 
 enum class DisplayAntiAliasing { None, FXAA };
@@ -90,6 +91,14 @@ struct PixelRippleOptions {
     float startTimeSeconds = 0.0f; // 与 RenderFrameOptions::time 使用同一时钟。
 };
 
+struct ShutterBlurOptions {
+    float shutterSeconds = 1.f / 120.f;
+    // 对称轨迹从中心到任一端点的最大距离，以场景像素计。
+    float maxRadiusPx = 24.f;
+    // 包含中心样本，按对称采样取 3 到 33 之间的奇数。
+    int samples = 17;
+};
+
 // 宿主选择视口槽位，复用槽位时递增 generation，以区分前后两次使用。
 struct RenderViewId {
     std::uint64_t slot = 0;
@@ -103,6 +112,7 @@ struct RenderViewId {
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
+    // 场景提交时刻，以秒计。快门使用同一视口前一次成功提交的时刻计算帧间隔。
     float time = 0.0f;
     bool debugLightMarkers = false;
     // 当前视图发生镜头切换或其他不连续变化时设置。
@@ -135,13 +145,15 @@ struct RenderFrameOptions {
     // 原生分辨率 TAA 在单采样场景上运行，使用视口自己的八帧抖动和递归历史。
     bool nativeTaa = false;
     TemporalDebugView temporalDebug = TemporalDebugView::Off;
+    ShutterBlurOptions shutterBlur;
+    bool usesShutterBlur() const { return effect == PostProcessEffect::ShutterBlur; }
     bool needsTemporalResolve() const { return exportTemporalResolve || nativeTaa; }
     bool needsForegroundMotion() const { return exportForegroundMotion || nativeTaa; }
     bool needsHaltonJitter() const { return useHaltonJitter || nativeTaa; }
     bool needsColorClippedHistory() const { return exportColorClippedHistory || needsTemporalResolve(); }
     bool needsDepthValidatedHistory() const { return exportDepthValidatedHistory || needsColorClippedHistory(); }
     bool needsReprojectedHistory() const { return exportReprojectedHistory || needsDepthValidatedHistory(); }
-    bool needsSceneVelocity() const { return exportSceneVelocity || needsForegroundMotion() || needsReprojectedHistory(); }
+    bool needsSceneVelocity() const { return usesShutterBlur() || exportSceneVelocity || needsForegroundMotion() || needsReprojectedHistory(); }
 };
 
 struct ResolvedPostProcess {

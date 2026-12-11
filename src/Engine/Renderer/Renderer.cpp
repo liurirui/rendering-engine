@@ -133,6 +133,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     ReprojectionExports reprojection;
     SceneVelocityOutputs velocity;
     RenderGraphResourceHandle feedbackMotion;
+    // 首版快门在未抖动的单采样网格工作，让颜色、深度和速度对齐。
+    const double elapsed = frame.previousStableView ? double(options.time) - history->timeSeconds : 0.0;
+    const bool useShutter = options.usesShutterBlur() && frame.jitterPixels == glm::vec2(0.f) && !options.nativeTaa &&
+        std::isfinite(elapsed) && elapsed > 0.0 && std::isfinite(options.shutterBlur.shutterSeconds) &&
+        options.shutterBlur.shutterSeconds > 0.f && std::isfinite(options.shutterBlur.maxRadiusPx) &&
+        options.shutterBlur.maxRadiusPx > 0.f;
     if (options.needsSceneVelocity() && sceneOutput.surfaceQueue) {
         velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
             extent, rasterView, frame.view, frame.previousStableView, options.needsForegroundMotion() || options.needsDepthValidatedHistory());
@@ -179,7 +185,15 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         reconstructedScene = historyCapture_.addSceneColor(frameGraph_, assetManager_.getShaderLibrary(), resolved.resolvedInput,
             sceneOutput.hdr, extent, frame.jitterPixels);
     }
-    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, reconstructedScene, frame.jitterPixels);
+    std::optional<ShutterBlurInputs> shutter;
+    if (useShutter && velocity.velocity.isValid() && velocity.validity.isValid()) {
+        const auto transparent = transparentHistoryBounds(*sceneOutput.surfaceQueue, frame.view.viewProjection(), extent);
+        shutter = ShutterBlurInputs{velocity.velocity, velocity.validity,
+            {frame.view.projection[2][2], frame.view.projection[3][2]},
+            {transparent.minUV, transparent.maxUV},
+            float((std::min)(double(options.shutterBlur.shutterSeconds) / (std::max)(elapsed, 1e-6), 1e6))};
+    }
+    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, reconstructedScene, frame.jitterPixels, shutter);
     auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         extent.x, extent.y, options.display);
     if (options.nativeTaa && options.display.enabled && options.temporalDebug != TemporalDebugView::Off) {
@@ -232,6 +246,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             }
         }
         history->view = frame.view;
+        history->timeSeconds = options.time;
         history->submission = renderContext_.recordingSubmission();
         history->sampling = {frame.jitterPixels, extent, options.display.effectiveExposure()};
         history->worldKey = input.historyKey;

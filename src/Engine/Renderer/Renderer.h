@@ -122,6 +122,7 @@ private:
         RenderViewId viewId;
         bool sceneInput = false;
         bool nativeTaa = false;
+        float timeSeconds = 0.f;
         std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
         ViewHistoryStatus status = ViewHistoryStatus::FirstFrame;
         std::shared_ptr<const FrameSubmission> submission;
