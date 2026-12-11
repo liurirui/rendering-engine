@@ -61,7 +61,7 @@ cmake --build build/vulkan --config Release
 
 用 `--hi-z` 请求不透明视深层级。Vulkan Viewer 的 smoke 日志记录实际层数。`depth_hierarchy_gl`、`depth_hierarchy_gl42` 和 `depth_hierarchy_vulkan` 分别检验视深范围或能力回退。
 
-用 `--ssr-trace` 请求屏幕空间反射追踪附件，供宿主查看命中辐亮度和置信度。Vulkan Viewer 的 smoke 日志记录实际追踪尺寸。`screen_space_reflection_gl`、`screen_space_reflection_gl42` 和 `screen_space_reflection_vulkan` 检验命中或能力回退。
+用 `--ssr` 为单采样内置 PBR 场景开启屏幕空间反射。未命中时保留环境探针。可另加 `--ssr-trace` 导出命中辐亮度和置信度。OpenGL 工作台的 Screen Space Reflections 面板可开关合成、导出追踪附件并调节世界射线长度、命中容差和粗糙度上限。Vulkan Viewer 的 smoke 日志记录实际合成状态和请求的追踪尺寸。`screen_space_reflection_gl`、`screen_space_reflection_gl42` 和 `screen_space_reflection_vulkan` 检验命中、探针替换及能力回退。
 
 两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
 

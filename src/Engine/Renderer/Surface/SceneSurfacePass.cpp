@@ -1,8 +1,10 @@
 #include "SceneVelocityPass.h"
 #include "SceneNormalRoughnessPass.h"
+#include "ScreenSpaceReflection.h"
 
 #include <Assets/Material.h>
 #include <Assets/MeshResource.h>
+#include <Renderer/IBLSystem.h>
 #include <Renderer/RenderCommand.h>
 #include <RHI/Shader.h>
 #include <Renderer/MaterialSystem.h>
@@ -16,8 +18,13 @@ struct VelocityMatrices {
     std::optional<glm::mat4> previous;
 };
 
+struct ReflectionEnvironment {
+    const IBLSystem* ibl;
+};
+
 static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const std::vector<std::shared_ptr<Shader>>& programs,
-    const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias) {
+    const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias,
+    const std::optional<ReflectionEnvironment>& reflections) {
     context.setDepthStencilState(DepthStencilState{});
     GraphicsPipeline pipeline;
     MaterialSystem::PassBindings materialBindings(materialMipBias);
@@ -31,6 +38,10 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
         context.bindPipeline(pipeline);
         shader.setMat4("view", rasterView.view);
         shader.setMat4("projection", rasterView.projection);
+        if (reflections) {
+            shader.setVec3("viewPos", rasterView.position);
+            IBLSystem::bindToShader(context, shader, reflections->ibl);
+        }
         materialBindings.bind(context, *item.material, shader);
         shader.setBool("hasNormalMap", item.material->hasNormalMap() && item.supportsNormalMapping);
         shader.setMat4("model", item.worldMatrix);
@@ -46,8 +57,9 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
 
 static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
     glm::ivec2 extent, const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias,
-    bool retainDepth, bool* allStorePreviousDepth = nullptr) {
-    const auto variant = motion ? SurfaceShaderVariant::RigidVelocity : SurfaceShaderVariant::NormalRoughness;
+    bool retainDepth, const std::optional<ReflectionEnvironment>& reflections, bool* allStorePreviousDepth = nullptr) {
+    const auto variant = motion ? SurfaceShaderVariant::RigidVelocity :
+        reflections ? SurfaceShaderVariant::ReflectionTerms : SurfaceShaderVariant::NormalRoughness;
     std::vector<std::shared_ptr<Shader>> programs;
     programs.reserve(queue->opaqueItems.size());
     for (const auto& item : queue->opaqueItems) {
@@ -59,11 +71,16 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     }
 
     RenderTargetDesc desc;
-    desc.debugName = motion ? "scene/velocity" : "scene/normal-roughness";
+    desc.debugName = motion ? "scene/velocity" : reflections ? "scene/ssr-terms" : "scene/normal-roughness";
     desc.width = extent.x;
     desc.height = extent.y;
-    if (motion) desc.colors.emplace_back().format = TextureFormat::RG16_Float;
-    desc.colors.emplace_back().format = TextureFormat::RGBA8_UNorm;
+    if (reflections) {
+        desc.colors.emplace_back().format = TextureFormat::RGBA32_Float;
+        desc.colors.emplace_back().format = TextureFormat::RGBA32_Float;
+    } else {
+        if (motion) desc.colors.emplace_back().format = TextureFormat::RG16_Float;
+        desc.colors.emplace_back().format = TextureFormat::RGBA8_UNorm;
+    }
     for (auto& color : desc.colors) {
         color.sampler.minFilter = color.sampler.magFilter = TexelFilter::Nearest;
         color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
@@ -72,20 +89,21 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     desc.depth.storeAction = retainDepth ? AttachmentStoreAction::Store : AttachmentStoreAction::Discard;
     desc.depth.sampler.minFilter = desc.depth.sampler.magFilter = TexelFilter::Nearest;
     desc.depth.sampler.addressMode = SamplerAddressMode::ClampToEdge;
-    const char* label = motion ? "scene rigid velocity" : "scene normal roughness";
+    const char* label = motion ? "scene rigid velocity" : reflections ? "scene SSR material terms" : "scene normal roughness";
     const auto outputs = graph.createTransientFramebuffer(label, desc);
     std::vector<RenderGraphResourceAccess> accesses;
     for (const auto color : outputs.colors) accesses.emplace_back(color, TextureAccess::ColorAttachment);
     accesses.emplace_back(outputs.depth, TextureAccess::DepthAttachment);
     graph.addPass(label, std::move(accesses),
-        [&graph, target = outputs.framebuffer, queue, programs = std::move(programs), rasterView, motion, materialMipBias, label](RenderContext* context) {
+        [&graph, target = outputs.framebuffer, queue, programs = std::move(programs), rasterView, motion, materialMipBias,
+            reflections, label](RenderContext* context) {
             auto* framebuffer = graph.framebufferTarget(target);
             if (!framebuffer || !context->beginRendering(framebuffer->framebuffer())) return RenderGraphPassResult::Skipped;
-            const bool drawn = runRenderCommand(motion ? "Scene velocity draw failed" : "Normal roughness draw failed", [&] {
-                drawSurfaces(*context, *queue, programs, rasterView, motion, materialMipBias);
+            const bool drawn = runRenderCommand(label, [&] {
+                drawSurfaces(*context, *queue, programs, rasterView, motion, materialMipBias, reflections);
             });
             // 即使绘制失败也结束已开始的阶段。结束时的附件转换同样可能失败。
-            const bool ended = runRenderCommand(motion ? "Scene velocity end failed" : "Normal roughness end failed", [&] { context->endRendering(); });
+            const bool ended = runRenderCommand(label, [&] { context->endRendering(); });
             return context->checkErrors(label) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
     return outputs;
@@ -97,16 +115,28 @@ SceneVelocityOutputs addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& sha
     VelocityMatrices motion{stableView.viewProjection()};
     if (previousView) motion.previous = previousView->viewProjection();
     bool hasPreviousDepth = requestPreviousDepth;
-    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, motion, materialMipBias, false, &hasPreviousDepth);
+    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, motion, materialMipBias, false,
+        std::nullopt, &hasPreviousDepth);
     if (outputs.colors.empty()) return {};
     return {outputs.colors[0], outputs.colors[1], hasPreviousDepth};
 }
 
 SceneNormalRoughnessOutput addSceneNormalRoughnessPass(RenderGraph& graph, ShaderLibrary& shaders,
-    std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView, float materialMipBias, bool retainDepth) {
-    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, std::nullopt, materialMipBias, retainDepth);
+    std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView, float materialMipBias,
+    bool retainDepth) {
+    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, std::nullopt, materialMipBias, retainDepth,
+        std::nullopt);
     if (outputs.colors.empty()) return {};
     return {outputs.colors.front(), retainDepth ? outputs.depth : RenderGraphResourceHandle{}};
+}
+
+SceneReflectionTerms addSceneReflectionTermsPass(RenderGraph& graph, ShaderLibrary& shaders,
+    std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView, float materialMipBias,
+    const IBLSystem* ibl) {
+    const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, std::nullopt, materialMipBias, false,
+        ReflectionEnvironment{ibl});
+    if (outputs.colors.empty()) return {};
+    return {outputs.colors[0], outputs.colors[1]};
 }
 
 NAMESPACE_END

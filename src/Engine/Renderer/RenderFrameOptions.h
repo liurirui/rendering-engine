@@ -204,9 +204,10 @@ struct ScreenSpaceReflectionOptions {
     float maxDistance = 12.f; // 射线长度，以世界单位计量。
     float thickness = .12f; // 命中容差，以正向视深的世界单位计量。
     float roughnessLimit = .8f;
+    bool enabled = false; // 用命中结果替换不透明 PBR 的环境镜面份额。
 
     bool requestsTrace() const {
-        return exportTrace && std::isfinite(maxDistance) && maxDistance > 0.f && std::isfinite(thickness) && thickness > 0.f &&
+        return (enabled || exportTrace) && std::isfinite(maxDistance) && maxDistance > 0.f && std::isfinite(thickness) && thickness > 0.f &&
             std::isfinite(roughnessLimit) && roughnessLimit > 0.f;
     }
 };

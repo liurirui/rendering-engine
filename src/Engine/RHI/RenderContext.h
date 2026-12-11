@@ -308,6 +308,7 @@ public:
     // 返回前完成交错排列的浮点顶点属性及可选索引的上传。
     virtual std::unique_ptr<Geometry> createGeometry(const GeometryDesc& desc,
         const void* vertices, const void* indices = nullptr) = 0;
+    // 仅在发出绘制命令前抛出异常。设备执行错误由 checkErrors 报告。
     virtual void draw(const Geometry& geometry, std::uint32_t firstVertex, std::uint32_t vertexCount,
         PrimitiveTopology topology = PrimitiveTopology::Triangles) = 0;
     virtual void drawIndexed(const Geometry& geometry, std::uint32_t firstIndex, std::uint32_t indexCount,

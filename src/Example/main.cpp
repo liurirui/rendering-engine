@@ -180,6 +180,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             frameOptions.screenSpaceAo.algorithm = argument == "--gtao" ? ScreenSpaceAoAlgorithm::Gtao : ScreenSpaceAoAlgorithm::Ssao;
         }
         else if (argument == "--hi-z") frameOptions.exportDepthHierarchy = true;
+        else if (argument == "--ssr") frameOptions.screenSpaceReflection.enabled = true;
         else if (argument == "--ssr-trace") frameOptions.screenSpaceReflection.exportTrace = true;
         else if (argument == "--shadow-cascades=3") shadowOptions.cascadeCount = 3;
         else if (argument == "--shadow-cascades=4") shadowOptions.cascadeCount = 4;

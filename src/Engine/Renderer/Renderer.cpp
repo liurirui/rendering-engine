@@ -4,8 +4,6 @@
 #include "Lighting/ClusteredLights.h"
 #include "MeshRenderer.h"
 #include "PostProcessRenderer.h"
-#include "Surface/SceneTextureHierarchy.h"
-#include "Surface/ScreenSpaceReflection.h"
 #include "Surface/SceneVelocityPass.h"
 #include "RenderGraph/RenderGraph.h"
 #include <Assets/AssetManager.h>
@@ -395,31 +393,18 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (options.exportSceneDepth && sceneOutput.singleSampleDepth.isValid()) {
         depthExport = frameGraph_.exportTexture("frame scene depth", {sceneOutput.singleSampleDepth});
     }
-    RenderGraphExportHandle depthHierarchyExport;
-    const bool wantsReflectionTrace = options.screenSpaceReflection.requestsTrace() &&
-        sceneOutput.opaqueColor.isValid() && sceneOutput.normalRoughness.isValid();
-    RenderGraphResourceHandle hierarchy;
-    if ((options.exportDepthHierarchy || wantsReflectionTrace) && sceneOutput.singleSampleDepth.isValid()) {
-        if (!sceneDepthHierarchy_)
-            sceneDepthHierarchy_ = std::make_unique<SceneTextureHierarchy>(SceneTextureHierarchy::Kind::ViewDepth);
-        hierarchy = sceneDepthHierarchy_->addPasses(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
-            sceneOutput.singleSampleDepth, rasterView.projection);
-        if (options.exportDepthHierarchy && hierarchy.isValid()) depthHierarchyExport = frameGraph_.exportTexture("frame scene hi-z", {hierarchy});
-    } else {
-        sceneDepthHierarchy_.reset();
+    RenderGraphExportHandle depthHierarchyExport, traceExport, opaqueExport, reflectedOpaqueExport;
+    if (options.exportDepthHierarchy && sceneOutput.depthHierarchy.isValid()) {
+        depthHierarchyExport = frameGraph_.exportTexture("frame scene hi-z", {sceneOutput.depthHierarchy});
     }
-    RenderGraphExportHandle traceExport;
-    if (wantsReflectionTrace && hierarchy.isValid()) {
-        if (!screenSpaceReflection_) screenSpaceReflection_ = std::make_unique<ScreenSpaceReflection>();
-        const auto trace = screenSpaceReflection_->addTrace(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
-            sceneOutput.opaqueColor, hierarchy, sceneOutput.normalRoughness, rasterView, options.screenSpaceReflection);
-        if (trace.isValid()) traceExport = frameGraph_.exportTexture("frame screen-space reflection trace", {trace});
-    } else {
-        screenSpaceReflection_.reset();
+    if (options.screenSpaceReflection.exportTrace && sceneOutput.reflectionTrace.isValid()) {
+        traceExport = frameGraph_.exportTexture("frame screen-space reflection trace", {sceneOutput.reflectionTrace});
     }
-    RenderGraphExportHandle opaqueExport;
     if (options.exportOpaqueColor && sceneOutput.opaqueColor.isValid()) {
         opaqueExport = frameGraph_.exportTexture("frame opaque HDR", {sceneOutput.opaqueColor});
+        if (sceneOutput.reflectedOpaqueColor.isValid()) {
+            reflectedOpaqueExport = frameGraph_.exportTexture("frame reflected opaque HDR", {sceneOutput.reflectedOpaqueColor});
+        }
     }
     RenderGraphExportHandle aoExport, aoHalfExport;
     if (sceneOutput.ambientOcclusion.isValid()) {
@@ -449,7 +434,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
     frame.sceneDepthHierarchy = frameGraph_.exportedTexture(depthHierarchyExport);
     frame.screenSpaceReflectionTrace = frameGraph_.exportedTexture(traceExport);
-    frame.opaqueColor = frameGraph_.exportedTexture(opaqueExport);
+    frame.screenSpaceReflectionApplied = meshRenderer_->screenSpaceReflectionApplied();
+    frame.opaqueColor = frameGraph_.exportedTexture(frame.screenSpaceReflectionApplied ? reflectedOpaqueExport : opaqueExport);
     if (meshRenderer_->ambientOcclusionApplied()) {
         frame.ambientOcclusion = frameGraph_.exportedTexture(aoExport);
         frame.ambientOcclusionHalf = frameGraph_.exportedTexture(aoHalfExport);

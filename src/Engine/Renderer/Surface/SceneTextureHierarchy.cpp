@@ -12,14 +12,14 @@ NAMESPACE_START
 
 namespace {
 constexpr auto pyramidFormat = TextureFormat::RGBA32_Float;
+}
 
-bool supportsPyramidReduction(RenderContext& context) {
+bool SceneTextureHierarchy::supported(RenderContext& context) {
     if (context.backend() == RenderBackend::OpenGL) {
         const auto device = context.deviceInfo();
         if (!device || device->apiMajor < 4 || (device->apiMajor == 4 && device->apiMinor < 3)) return false;
     }
     return context.computeCapabilities() && context.supportsStorageImageFormat(pyramidFormat);
-}
 }
 
 bool SceneTextureHierarchy::prepare(RenderContext& context, std::uint32_t width, std::uint32_t height) {
@@ -52,7 +52,7 @@ bool SceneTextureHierarchy::prepare(RenderContext& context, std::uint32_t width,
 RenderGraphResourceHandle SceneTextureHierarchy::addPasses(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
     RenderGraphResourceHandle source, const glm::mat4& projection) {
     const auto inputDesc = graph.textureDescription(source);
-    if (!inputDesc || inputDesc->samples != 1 || !supportsPyramidReduction(context)) return {};
+    if (!inputDesc || inputDesc->samples != 1 || !supported(context)) return {};
     const bool useDepth = kind_ == Kind::ViewDepth;
     const auto baseTechnique = useDepth ? ShaderHandle(ShaderLibrary::SceneDepthHierarchyShaderName())
         : ShaderHandle(ShaderLibrary::OpaqueColorCopyShaderName(), {"ENGINE_OPAQUE_MIP_SOURCE"});

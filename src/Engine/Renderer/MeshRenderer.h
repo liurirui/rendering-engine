@@ -21,6 +21,8 @@ class Texture2D;
 struct RenderFrameInput;
 class IBLSystem;
 class RenderTarget;
+class SceneTextureHierarchy;
+class ScreenSpaceReflection;
 
 struct ScenePassOutput {
     RenderGraphResourceHandle hdr;
@@ -34,6 +36,9 @@ struct ScenePassOutput {
     RenderGraphResourceHandle ambientOcclusion;
     RenderGraphResourceHandle ambientOcclusionHalf;
     ScreenSpaceAoAlgorithm screenSpaceAoAlgorithm = ScreenSpaceAoAlgorithm::Ssao;
+    RenderGraphResourceHandle depthHierarchy;
+    RenderGraphResourceHandle reflectionTrace;
+    RenderGraphResourceHandle reflectedOpaqueColor;
 };
 
 class MeshRenderer {
@@ -54,6 +59,7 @@ public:
     const LocalShadowStats& localShadowStats() const { return localShadowStats_; }
     const LocalLightStats& localLightStats() const { return localLightStats_; }
     bool ambientOcclusionApplied() const { return ambientOcclusionApplied_; }
+    bool screenSpaceReflectionApplied() const { return screenSpaceReflectionApplied_; }
 
 private:
     struct LocalShadowAtlasInput {
@@ -75,6 +81,8 @@ private:
         const glm::mat4& clipFromWorld);
     RenderGraphResourceHandle addOpaqueColorSnapshot(RenderGraph& graph, RenderGraphResourceHandle source,
         RenderGraphPassHandle opaquePass, const RenderTarget& sourceTarget);
+    bool addOpaqueReflectionCopy(RenderGraph& graph, RenderGraphResourceHandle source, RenderGraphResourceHandle destination,
+        const ColorAttachment& sceneColor);
 
     // 着色器
     RenderContext& renderContext_;
@@ -97,8 +105,12 @@ private:
     LocalLightStats localLightStats_;
     FrameBufferInfo lightDebugFramebuffer_;
     FrameBufferInfo transparentFramebuffer_;
+    FrameBufferInfo opaqueReflectionFramebuffer_;
     std::unique_ptr<Geometry> fullscreenQuad_;
     bool ambientOcclusionApplied_ = false;
+    bool screenSpaceReflectionApplied_ = false;
+    std::unique_ptr<SceneTextureHierarchy> sceneDepthHierarchy_;
+    std::unique_ptr<ScreenSpaceReflection> screenSpaceReflection_;
     std::shared_ptr<Shader> lightDebugShader;
     std::unique_ptr<Geometry> lightDebugGeometry_;
     void addLightDebugPass(const RenderFrameInput& input, const CameraView& view, RenderGraph& graph,

@@ -102,6 +102,7 @@ const char* ShaderLibrary::SceneDepthHierarchyShaderName() { return "engine/scen
 const char* ShaderLibrary::SceneDepthReduceShaderName() { return "engine/scene/hi-z-reduce"; }
 const char* ShaderLibrary::SceneColorReduceShaderName() { return "engine/scene/opaque-mips-reduce"; }
 const char* ShaderLibrary::ScreenSpaceReflectionShaderName() { return "engine/scene/ssr-trace"; }
+const char* ShaderLibrary::ScreenSpaceReflectionCompositeShaderName() { return "engine/scene/ssr-composite"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
 const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighting/cluster-count"; }
@@ -143,7 +144,7 @@ void ShaderLibrary::registerBuiltinTechniques() {
     ShaderTechniqueDesc defaultLit;
     defaultLit.name = DefaultLitShaderName();
     defaultLit.passes[passKey(ShaderPassType::Forward)] = {
-        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true, {"MATERIAL_NORMAL_MAP"} };
+        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true, {"MATERIAL_NORMAL_MAP"}, true };
     registerTechnique(defaultLit);
 
     ShaderTechniqueDesc depthOnly;
@@ -221,6 +222,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {{0, TextureFormat::RGBA32_Float, TextureAccess::StorageRead}, {1, TextureFormat::RGBA32_Float, TextureAccess::StorageWrite}}});
     registerPass(ScreenSpaceReflectionShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/screen_space_reflection.frag", ""});
+    registerPass(ScreenSpaceReflectionCompositeShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/screen_space_reflection_composite.frag", ""});
 }
 
 void ShaderLibrary::registerTechnique(const ShaderTechniqueDesc& technique) {
@@ -355,7 +358,10 @@ std::shared_ptr<Shader> ShaderLibrary::getRigidVelocityVariant(const ShaderHandl
 std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested, bool* carriesPreviousDepth) {
     if (carriesPreviousDepth) *carriesPreviousDepth = false;
     const bool motion = requested == SurfaceShaderVariant::RigidVelocity;
-    const auto supports = [motion](const ShaderPassDesc& source) {
+    const bool reflection = requested == SurfaceShaderVariant::ReflectionTerms;
+    if (reflection && forward.name != DefaultLitShaderName()) return nullptr;
+    const auto supports = [motion, reflection](const ShaderPassDesc& source) {
+        if (reflection) return source.supportsReflectionTerms;
         return motion ? source.supportsRigidVelocity : source.supportsNormalRoughness;
     };
     const auto pass = ShaderPassType::Forward;
@@ -371,7 +377,7 @@ std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& for
             return std::find(unused.begin(), unused.end(), define) != unused.end();
         }), defines.end());
     }
-    handle.defines.emplace_back(motion ? "ENGINE_RIGID_VELOCITY" : "ENGINE_NORMAL_ROUGHNESS");
+    handle.defines.emplace_back(motion ? "ENGINE_RIGID_VELOCITY" : reflection ? "ENGINE_REFLECTION_TERMS" : "ENGINE_NORMAL_ROUGHNESS");
     auto shader = getPassStrict(handle, pass);
     if (!shader) return nullptr;
     const auto& variant = programs_.at(buildProgramKey(handle.name, pass, handle.defines));

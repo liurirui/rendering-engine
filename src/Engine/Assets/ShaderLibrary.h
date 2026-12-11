@@ -35,7 +35,7 @@ enum class ShaderPassType {
     Debug
 };
 
-enum class SurfaceShaderVariant { RigidVelocity, NormalRoughness };
+enum class SurfaceShaderVariant { RigidVelocity, NormalRoughness, ReflectionTerms };
 
 struct ShaderPassDesc {
     std::string vertexPath;
@@ -48,6 +48,8 @@ struct ShaderPassDesc {
     bool supportsPreviousViewDepth = false;
     // 由 technique 声明在速度变体中没有作用的宏。宿主注册的变体默认保留传入宏。
     std::vector<std::string> unusedVelocityDefines;
+    // ENGINE_REFLECTION_TERMS 的位置 0 和 1 分别输出线性探针镜面光和 BRDF 响应，均含材质 AO。
+    bool supportsReflectionTerms = false;
 };
 
 struct ComputeShaderPassDesc {
@@ -83,6 +85,7 @@ public:
     static const char* SceneDepthReduceShaderName();
     static const char* SceneColorReduceShaderName();
     static const char* ScreenSpaceReflectionShaderName();
+    static const char* ScreenSpaceReflectionCompositeShaderName();
     static const char* ToneMapShaderName();
     static const char* LuminanceClearShaderName();
     static const char* ClusterLightCountShaderName();

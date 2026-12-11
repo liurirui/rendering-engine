@@ -272,6 +272,10 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     Logger::Info(trace ? "Vulkan Viewer SSR trace active. extent=" + std::to_string(trace->width()) + "x" +
                         std::to_string(trace->height()) : "Vulkan Viewer SSR trace unavailable for the current scene.");
                 }
+                if (frames == 0 && options.screenSpaceReflection.enabled) {
+                    Logger::Info(frame.screenSpaceReflectionApplied ? "Vulkan Viewer SSR composition active." :
+                        "Vulkan Viewer SSR composition unavailable. Using probe lighting.");
+                }
                 if (frames == 1 && options.screenSpaceReflection.exportTrace) {
                     Logger::Info("Vulkan Viewer HDR resource=" + frame.hdrResourceName + ", allocation=" + frame.color->desc().debugName);
                 }

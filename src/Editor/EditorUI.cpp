@@ -576,6 +576,24 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             }
         }
 
+        if (ImGui::CollapsingHeader("Screen Space Reflections")) {
+            auto& reflections = frameOptions.screenSpaceReflection;
+            ImGui::Checkbox("Enable SSR", &reflections.enabled);
+            ImGui::Checkbox("Export SSR Trace", &reflections.exportTrace);
+            if (reflections.enabled || reflections.exportTrace) {
+                ImGui::SliderFloat("Max Distance (world units)", &reflections.maxDistance, .1f, 80.f, "%.2f", ImGuiSliderFlags_Logarithmic);
+                ImGui::SliderFloat("Hit Thickness (world units)", &reflections.thickness, .001f, 2.f, "%.3f", ImGuiSliderFlags_Logarithmic);
+                ImGui::SliderFloat("Roughness Limit", &reflections.roughnessLimit, .05f, 1.f);
+                if (frame.color && reflections.enabled) ImGui::TextUnformatted(frame.screenSpaceReflectionApplied ?
+                    "SSR composition active" : "Using probe lighting");
+                if (frame.color && reflections.exportTrace) {
+                    if (const auto* trace = frame.screenSpaceReflectionTrace)
+                        ImGui::Text("Trace: %u x %u", trace->width(), trace->height());
+                    else ImGui::TextUnformatted("Trace unavailable for this frame");
+                }
+            }
+        }
+
         if (ImGui::CollapsingHeader("Shader System")) {
             const ShaderLibraryStats stats = assetManager.getShaderLibrary().getStats();
             ImGui::Text("Techniques: %llu", static_cast<unsigned long long>(stats.techniqueCount));

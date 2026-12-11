@@ -18,6 +18,7 @@
 #include "Renderer/RenderCommand.h"
 #include "Renderer/RenderQueueBuilder.h"
 #include "Renderer/Surface/ScreenSpaceAo.h"
+#include "Renderer/Surface/ScreenSpaceReflection.h"
 #include "RenderFrameInput.h"
 #include "RenderFrameOptions.h"
 #include <glm/glm.hpp>
@@ -337,6 +338,7 @@ bool MeshRenderer::resize(int width, int height) {
     // 替换附件之前，先释放借用这些附件的帧缓冲视图。
     lightDebugFramebuffer_ = {};
     transparentFramebuffer_ = {};
+    opaqueReflectionFramebuffer_ = {};
     if (!sceneTarget_) {
         sceneTarget_ = std::make_unique<RenderTarget>(renderContext_, sceneTargetDescription(width, height));
         if (!sceneTarget_->isValid()) return false;
@@ -549,6 +551,27 @@ void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
     }
 }
 
+static RenderGraphPassResult drawOpaqueColorCopy(RenderContext& context, FrameBufferInfo& target, const Geometry& quad,
+    Shader& shader, const Texture2D& source, const char* name) {
+    if (!context.beginRendering(target)) return RenderGraphPassResult::Skipped;
+    const bool drawn = runRenderCommand(name, [&] {
+        context.setDepthStencilState({false, false});
+        GraphicsPipeline pipeline;
+        pipeline.shader = &shader;
+        pipeline.rasterizationState.cullMode = CullMode::None;
+        context.bindPipeline(pipeline);
+        shader.setInt("opaqueSource", 0);
+        if (!context.bindPassTexture2D(0, source)) throw std::runtime_error("Opaque color copy could not bind its source.");
+        context.draw(quad, 0, 6);
+    });
+    const bool ended = runRenderCommand(name, [&] { context.endRendering(); });
+    if (!context.checkErrors(name) || !ended) return RenderGraphPassResult::Failed;
+    if (drawn) return RenderGraphPassResult::Success;
+    // 载入原附件且尚未提交绘制时，主场景颜色仍完整。
+    if (target.colorAttachments.front().action == AttachmentAction::Load) return RenderGraphPassResult::Skipped;
+    return RenderGraphPassResult::Failed;
+}
+
 RenderGraphResourceHandle MeshRenderer::addOpaqueColorSnapshot(RenderGraph& graph, RenderGraphResourceHandle source,
     RenderGraphPassHandle opaquePass, const RenderTarget& sourceTarget) {
     constexpr auto name = "scene/opaque-color";
@@ -577,24 +600,33 @@ RenderGraphResourceHandle MeshRenderer::addOpaqueColorSnapshot(RenderGraph& grap
             const RenderGraphPassInputs& inputs) {
             const auto* sceneColor = inputs.sampledTexture(source);
             auto* target = graph.framebufferTarget(framebuffer);
-            if (!sceneColor || !target || !context->beginRendering(target->framebuffer()))
-                return RenderGraphPassResult::Skipped;
-            const bool drawn = runRenderCommand(name, [&] {
-                context->setDepthStencilState({false, false});
-                GraphicsPipeline pipeline;
-                pipeline.shader = shader.get();
-                pipeline.rasterizationState.cullMode = CullMode::None;
-                context->bindPipeline(pipeline);
-                shader->setInt("opaqueSource", 0);
-                if (!context->bindPassTexture2D(0, *sceneColor)) {
-                    throw std::runtime_error("Opaque color snapshot could not bind its source texture.");
-                }
-                context->draw(*fullscreenQuad_, 0, 6);
-            });
-            const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
-            return context->checkErrors(name) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+            if (!sceneColor || !target) return RenderGraphPassResult::Skipped;
+            return drawOpaqueColorCopy(*context, target->framebuffer(), *fullscreenQuad_, *shader, *sceneColor, name);
         });
     return destination;
+}
+
+bool MeshRenderer::addOpaqueReflectionCopy(RenderGraph& graph, RenderGraphResourceHandle source,
+    RenderGraphResourceHandle destination, const ColorAttachment& sceneColor) {
+    const auto shader = assetManager_.getShaderLibrary().getPassStrict(
+        ShaderHandle(ShaderLibrary::OpaqueColorCopyShaderName()), ShaderPassType::Forward);
+    if (!shader || !fullscreenQuad_) return false;
+    if (opaqueReflectionFramebuffer_.colorAttachments.empty()) {
+        auto attachment = sceneColor;
+        attachment.action = AttachmentAction::Load;
+        opaqueReflectionFramebuffer_.colorAttachments.push_back(attachment);
+    }
+    constexpr auto name = "scene/ssr-apply";
+    graph.addPass(name, {RenderGraphResourceAccess::sampleIfWritten(source),
+        RenderGraphResourceAccess::colorAttachment(destination, opaqueReflectionFramebuffer_.colorAttachments.front())},
+        [this, source, shader, name](RenderContext* context, const RenderGraphPassInputs& inputs) {
+            const auto* reflected = inputs.sampledTexture(source);
+            if (!reflected) return RenderGraphPassResult::Skipped;
+            const auto result = drawOpaqueColorCopy(*context, opaqueReflectionFramebuffer_, *fullscreenQuad_, *shader, *reflected, name);
+            screenSpaceReflectionApplied_ = result == RenderGraphPassResult::Success;
+            return result;
+        });
+    return true;
 }
 
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
@@ -602,6 +634,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     localShadowStats_ = {};
     localLightStats_ = {};
     ambientOcclusionApplied_ = false;
+    screenSpaceReflectionApplied_ = false;
     localLightStats_.requested = options.localLighting.mode;
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
@@ -688,7 +721,10 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 return shader && supportsScreenSpaceAo(shader->programLayout());
             });
     SceneNormalRoughnessOutput surface;
-    const bool wantsReflectionTrace = !multisampled && options.screenSpaceReflection.requestsTrace();
+    const bool wantsReflectionTrace = !multisampled && options.screenSpaceReflection.requestsTrace() &&
+        SceneTextureHierarchy::supported(renderContext_);
+    const bool wantsReflectionComposite = wantsReflectionTrace && options.screenSpaceReflection.enabled &&
+        !renderQueue->opaqueItems.empty() && !(mainLight && mainLight->shadowSettings.visualizeCascades);
     if (!multisampled && (wantsAo || options.exportNormalRoughness || wantsReflectionTrace)) {
         surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, wantsAo);
     }
@@ -788,6 +824,29 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
     const auto opaqueColor = captureOpaque ? addOpaqueColorSnapshot(rg, sceneTarget, scenePass, drawTarget)
         : RenderGraphResourceHandle{};
+    RenderGraphResourceHandle hierarchy;
+    if (!multisampled && (options.exportDepthHierarchy || (wantsReflectionTrace && opaqueColor.isValid()))) {
+        if (!sceneDepthHierarchy_)
+            sceneDepthHierarchy_ = std::make_unique<SceneTextureHierarchy>(SceneTextureHierarchy::Kind::ViewDepth);
+        hierarchy = sceneDepthHierarchy_->addPasses(rg, renderContext_, shaders, depth, view.projection);
+    } else {
+        sceneDepthHierarchy_.reset();
+    }
+    RenderGraphResourceHandle trace, reflectedOpaque;
+    if (wantsReflectionTrace && opaqueColor.isValid() && hierarchy.isValid()) {
+        if (!screenSpaceReflection_) screenSpaceReflection_ = std::make_unique<ScreenSpaceReflection>();
+        trace = screenSpaceReflection_->addTrace(rg, renderContext_, shaders, opaqueColor, hierarchy,
+            surface.normalRoughness, view, options.screenSpaceReflection);
+        if (wantsReflectionComposite && trace.isValid()) {
+            const auto terms = addSceneReflectionTermsPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, iblSystem_.get());
+            reflectedOpaque = screenSpaceReflection_->addComposite(rg, shaders, opaqueColor, trace, terms);
+            // 帧图只将完整的候选颜色写回主附件。合成失败时透明仍载入原不透明颜色。
+            if (reflectedOpaque.isValid() && !addOpaqueReflectionCopy(rg, reflectedOpaque, sceneTarget, framebuffer.colorAttachments[0]))
+                reflectedOpaque = {};
+        }
+    } else {
+        screenSpaceReflection_.reset();
+    }
     if (splitTransparency) {
         if (transparentFramebuffer_.colorAttachments.empty()) {
             transparentFramebuffer_.colorAttachments = framebuffer.colorAttachments;
@@ -803,7 +862,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (!multisampled) {
         const bool exportSurface = options.needsSceneVelocity() || options.usesShutterBlur();
         return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, grid, opaqueColor,
-            surface.normalRoughness, ao.full, ao.half, ao.algorithm};
+            surface.normalRoughness, ao.full, ao.half, ao.algorithm, hierarchy, trace, reflectedOpaque};
     }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());

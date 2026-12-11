@@ -15,6 +15,7 @@ class SceneTextureHierarchy {
 public:
     enum class Kind { ViewDepth, LinearColor };
     explicit SceneTextureHierarchy(Kind kind) : kind_(kind) {}
+    static bool supported(RenderContext& context);
     RenderGraphResourceHandle addPasses(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
         RenderGraphResourceHandle source, const glm::mat4& projection);
 

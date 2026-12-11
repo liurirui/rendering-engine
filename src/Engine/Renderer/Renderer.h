@@ -19,8 +19,6 @@ class AssetManager;
 class DisplayRenderer;
 class FrameGpuTimer;
 class MeshRenderer;
-class SceneTextureHierarchy;
-class ScreenSpaceReflection;
 class PostProcessRenderer;
 class RenderContext;
 class Scene;
@@ -116,7 +114,7 @@ struct RenderedFrame {
     // 本帧局部光图集的瓦片请求、预算和实际写出状态。
     LocalShadowStats localShadows;
     LocalLightStats localLights;
-    // 场景尺寸的线性 HDR，包含背景和不透明／遮罩表面。借用期限与 color 相同。
+    // 场景尺寸的线性 HDR，包含背景和不透明／遮罩表面及其反射。借用期限与 color 相同。
     const Texture2D* opaqueColor = nullptr;
     // 实际用于环境漫反射的单通道可见度，1 表示无遮挡。借用期限与 color 相同。
     const Texture2D* ambientOcclusion = nullptr;
@@ -128,6 +126,8 @@ struct RenderedFrame {
     const Texture2D* sceneDepthHierarchy = nullptr;
     // RGBA 的 RGB 为命中位置的线性辐亮度，A 为置信度。无命中时全零，借用期限与 color 相同。
     const Texture2D* screenSpaceReflectionTrace = nullptr;
+    // 成功合成了屏幕空间反射。单个未命中纹素仍保留探针镜面光。
+    bool screenSpaceReflectionApplied = false;
     // 实际发布的 HDR 图资源名称，用于辨识当前帧的输出阶段。
     std::string hdrResourceName;
 };
@@ -162,8 +162,6 @@ private:
     RenderContext& renderContext_;
     AssetManager& assetManager_;
     std::unique_ptr<MeshRenderer> meshRenderer_;
-    std::unique_ptr<SceneTextureHierarchy> sceneDepthHierarchy_;
-    std::unique_ptr<ScreenSpaceReflection> screenSpaceReflection_;
     std::unique_ptr<PostProcessRenderer> postProcessRenderer_;
     std::unique_ptr<DisplayRenderer> displayRenderer_;
     SceneHistoryCapture historyCapture_;

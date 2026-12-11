@@ -82,20 +82,25 @@ private:
     unsigned failedExtraShadowTiles_ = 0;
 };
 
-class FullscreenFailureContext final : public OpenGLRenderContext {
+class FullscreenFailureContext : public OpenGLRenderContext {
 public:
-    void rejectNextCopy() { reject_ = true; }
-    void failNextDraw(const char* target) { failedTarget_ = target; }
+    void rejectNextCopy() { rejectNextTarget("scene/opaque-color:color0"); }
+    void rejectNextTarget(const char* target) { rejectedTarget_ = target; }
+    void failNextDraw(const char* target, bool loadColor = false) {
+        failedTarget_ = target;
+        failedLoadOnly_ = loadColor;
+    }
 
     bool beginRendering(FrameBufferInfo& framebuffer) override {
-        const auto* color = framebuffer.colorAttachments.size() == 1 ? framebuffer.colorAttachments.front().texture : nullptr;
-        const bool copy = color && color->desc().debugName == "scene/opaque-color:color0";
-        if (reject_ && copy) {
-            reject_ = false;
+        const auto* color = framebuffer.colorAttachments.empty() ? nullptr : framebuffer.colorAttachments.front().texture;
+        if (color && rejectedTarget_ && color->desc().debugName == rejectedTarget_) {
+            rejectedTarget_ = nullptr;
             return false;
         }
         const bool started = OpenGLRenderContext::beginRendering(framebuffer);
-        if (started && color && failedTarget_ && color->desc().debugName == failedTarget_) {
+        if (started && color && failedTarget_ && color->desc().debugName == failedTarget_ &&
+            (!failedLoadOnly_ || (framebuffer.colorAttachments.size() == 1 &&
+                framebuffer.colorAttachments.front().action == AttachmentAction::Load))) {
             failedTarget_ = nullptr;
             throwOnDraw_ = true;
         }
@@ -111,8 +116,9 @@ public:
     }
 
 private:
-    bool reject_ = false;
+    const char* rejectedTarget_ = nullptr;
     const char* failedTarget_ = nullptr;
+    bool failedLoadOnly_ = false;
     bool throwOnDraw_ = false;
 };
 
@@ -133,7 +139,7 @@ private:
     bool fail_ = false;
 };
 
-class NearestStorageTextureContext final : public OpenGLRenderContext {
+class NearestStorageTextureContext final : public FullscreenFailureContext {
 public:
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc, const TextureUpload2D* initialData) override {
         if (desc.format == TextureFormat::RGBA32_Float && hasUsage(desc.usage, TextureUsage::Storage)) {
@@ -418,7 +424,10 @@ int main(int argc, char** argv) {
                 NearestStorageTextureContext reflectionContext;
                 const auto noop = [] {};
                 surface_test::verifyScreenSpaceReflection(reflectionContext, "OpenGL", !reflectionRaster, noop, noop,
-                    [&](const Texture2D& texture) { return readTexturePixels(reflectionContext, texture); });
+                    [&](const Texture2D& texture) { return readTexturePixels(reflectionContext, texture); },
+                    [&] { reflectionContext.failNextDraw("scene/ssr-composite:color0"); },
+                    [&] { reflectionContext.rejectNextTarget("scene/ssr-terms:color0"); },
+                    [&] { reflectionContext.failNextDraw("scene/hdr:color0", true); });
                 if (!reflectionRaster) {
                     require(reflectionContext.nearestTextures() >= 2, "SSR did not allocate both nearest-only hierarchies");
                     std::cout << "OpenGL SSR used both RGBA32F hierarchies with nearest-only filtering\n";
