@@ -37,6 +37,8 @@ add_test(NAME compute_ssbo_gl COMMAND compute_pipeline_tests)
 set_tests_properties(compute_ssbo_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" SKIP_RETURN_CODE 77)
 add_test(NAME compute_storage_image_gl COMMAND compute_pipeline_tests --verify-storage-image)
 set_tests_properties(compute_storage_image_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" SKIP_RETURN_CODE 77)
+add_test(NAME external_upscaler_error_fallback COMMAND compute_pipeline_tests --verify-upscaler-errors)
+set_tests_properties(external_upscaler_error_fallback PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME luminance_meter_gl COMMAND compute_pipeline_tests --verify-luminance)
 add_test(NAME luminance_meter_raster_gl42 COMMAND compute_pipeline_tests --verify-luminance-raster)
 set_tests_properties(luminance_meter_gl luminance_meter_raster_gl42 PROPERTIES

@@ -2755,6 +2755,27 @@ void verifySdkUpscale(VulkanRenderContext& context, const FrameCallback& beginFr
     auto& offscreen = input.instances.back();
     offscreen.worldMatrix = glm::translate(offscreen.worldMatrix, {20.f, 0.f, 0.f});
     verifyMask(draw(), false);
+    // 延迟 GPU 计时达到八个样本后下降 1/16。选低预算以稳定触发首个自动档位。
+    options.dynamicResolution = {true, .5f, .0001f};
+    double priorMean = 0.;
+    bool switched = false;
+    for (unsigned index = 0; index < 48; ++index) {
+        const auto frame = draw();
+        require(frame.appliedUpscaler == mode && frame.dynamicResolution.enabled && frame.dynamicResolution.gpuTimingAvailable &&
+            frame.displayExtent == glm::ivec2(321, 241), "dynamic scale disrupted the external SDK or its output extent");
+        if (frame.dynamicResolution.meanGpuMs) priorMean = *frame.dynamicResolution.meanGpuMs;
+        if (frame.sceneExtent == glm::ivec2(215, 161)) continue;
+        require(index >= 8 && frame.sceneExtent == glm::ivec2(195, 146) &&
+            frame.viewHistoryStatus == ViewHistoryStatus::TargetChanged && !frame.previousStableView,
+            "automatic SDK scale change did not take the first bounded step or kept stale history");
+        verifyOutput(frame, ViewHistoryStatus::TargetChanged);
+        std::cout << upscalerModeText(mode) << " GPU-driven scale step 215x161 -> 195x146; display=321x241, prior mean ms="
+            << priorMean << '\n';
+        capture("-dynamic-cut", frame);
+        switched = true;
+        break;
+    }
+    require(switched && priorMean > 0., "external SDK scale did not react to a completed GPU timing window");
     context.waitIdle();
     require(context.validationErrors() == 0, "Vulkan upscaler reported validation errors");
 }

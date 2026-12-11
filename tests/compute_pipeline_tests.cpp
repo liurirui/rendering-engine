@@ -1,11 +1,14 @@
 #include <Engine/Base/Logger.h>
+#include <Engine/Renderer/Renderer.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include "compute_buffer_fixture.h"
 #include "compute_image_fixture.h"
+#include "display_test_scene.h"
 #include "luminance_meter_fixture.h"
 #include <glad.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <string_view>
@@ -23,6 +26,71 @@ glm::vec4 readTexturePixel(OpenGLRenderContext& context, const Texture2D& textur
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
     require(context.checkErrors("OpenGL compute fixture readback"), "compute fixture color output could not be read");
     return pixels[y * texture.width() + x];
+}
+
+class FailingUpscaler final : public ExternalUpscaler {
+public:
+    explicit FailingUpscaler(unsigned& attempts) : attempts_(attempts) {}
+    ExternalUpscaleResult dispatch(const ExternalUpscaleDispatch& input) override {
+        require(input.reset, "retry would accumulate failed external history");
+        // 厂商适配器可延迟到首次派发才创建内部特性。
+        if (++attempts_ == 1) return ExternalUpscaleResult::InitializationFailed;
+        return ExternalUpscaleResult::DispatchFailed;
+    }
+private:
+    unsigned& attempts_;
+};
+
+class UpscalerFailureContext final : public OpenGLRenderContext {
+public:
+    UpscalerAvailability externalUpscalerAvailability(ExternalUpscalerKind) const override {
+        return UpscalerAvailability::Available;
+    }
+
+    std::unique_ptr<ExternalUpscaler> createExternalUpscaler(ExternalUpscalerKind kind) override {
+        require(kind == ExternalUpscalerKind::Fsr, "unexpected SDK request in failure fixture");
+        if (++initializations == 1) return {};
+        return std::make_unique<FailingUpscaler>(dispatches);
+    }
+
+    unsigned initializations = 0;
+    unsigned dispatches = 0;
+};
+
+bool verifyExternalUpscaleErrors() {
+    UpscalerFailureContext context;
+    if (!context.supportsStorageImageFormat(TextureFormat::RGBA16_Float)) return false;
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    auto scene = display_tests::createEdgeScene(assets);
+    scene.historyKey = 1;
+    Camera camera({0.f, 0.f, 3.f});
+    RenderFrameOptions options;
+    options.upscaler = UpscalerMode::Fsr;
+    options.renderScale = .67f;
+    options.display.enabled = true;
+    // 模拟 SDK 返回错误，原生 TAA 和显示输出仍由渲染器在 GPU 上生成。
+    for (const auto failure : {UpscalerFallback::ExternalInitializationFailed, UpscalerFallback::ExternalInitializationFailed,
+        UpscalerFallback::ExternalDispatchFailed, UpscalerFallback::ExternalDispatchFailed}) {
+        options.time += 1.f / 60.f;
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        const auto historyStatus = context.initializations == 1 ? ViewHistoryStatus::FirstFrame : ViewHistoryStatus::Continuous;
+        require(frame.requestedUpscaler == UpscalerMode::Fsr &&
+            frame.requestedUpscalerAvailability == UpscalerAvailability::Available &&
+            frame.appliedUpscaler == UpscalerMode::NativeTaa && frame.upscalerFallback == failure &&
+            frame.viewHistoryStatus == historyStatus &&
+            frame.nativeTaaApplied && frame.color && frame.sceneExtent == glm::ivec2(65, 41) &&
+            frame.color->width() == 65 && frame.color->height() == 41 &&
+            frame.displayColor && frame.displayColor->width() == 97 && frame.displayColor->height() == 61,
+            "SDK error did not publish native TAA for the current frame");
+        const auto hdr = readTexturePixel(context, *frame.color, 22, 14);
+        require(std::abs(hdr.r - 3.f) < .01f, "SDK error published an unexpected HDR texture");
+        std::cout << "Injected " << (context.initializations == 1 ? "factory: " : "dispatch: ")
+            << upscalerFallbackText(failure) << " -> Native TAA, HDR r=" << hdr.r << '\n';
+    }
+    require(context.initializations == 2 && context.dispatches == 3, "SDK error fixture missed a retry");
+    return true;
 }
 
 void verifyImageUnits(OpenGLRenderContext& context) {
@@ -190,7 +258,9 @@ int main(int argc, char** argv) {
             debugCallbackInstalled = true;
         }
         OpenGLRenderContext context;
-        if (rasterOnly || testMode == "--verify-luminance") {
+        if (testMode == "--verify-upscaler-errors") {
+            result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (rasterOnly || testMode == "--verify-luminance") {
             const auto device = context.deviceInfo();
             require(device.has_value(), "OpenGL luminance test has no device information");
             const auto dispatch = glad_glDispatchCompute;
