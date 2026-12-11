@@ -256,17 +256,18 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
 }
 
 RenderGraphResourceHandle SceneHistoryCapture::addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
-    RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterUV) {
+    RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterUV, bool sharpen) {
     auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::TemporalSceneColorShaderName()), ShaderPassType::Forward);
     if (!shader) return {};
     const auto output = createHistoryOutput(graph, "temporal/scene-color", extent);
     graph.addPass("temporal scene color", {{resolved, TextureAccess::ShaderSample}, {scene, TextureAccess::ShaderSample},
         {output.colors.front(), TextureAccess::ColorAttachment}}, [this, &graph, framebuffer = output.framebuffer, shader,
-        resolved, scene, jitterUV](RenderContext* ctx, const RenderGraphPassInputs& inputs) {
+        resolved, scene, jitterUV, sharpen](RenderContext* ctx, const RenderGraphPassInputs& inputs) {
             auto* target = graph.framebufferTarget(framebuffer);
             if (!target) return RenderGraphPassResult::Skipped;
             return drawHistoryPass(*ctx, *target, *shader, *quad_, "temporal scene color", [&] {
                 shader->setVec2("jitterUV", jitterUV.x, jitterUV.y);
+                shader->setBool("sharpen", sharpen);
                 shader->setInt("resolved", 0);
                 shader->setInt("scene", 1);
                 ctx->bindTexture2D(0, inputs.sampledTexture(resolved));

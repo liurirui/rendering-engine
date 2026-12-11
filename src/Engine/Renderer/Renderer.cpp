@@ -132,7 +132,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         viewHistories_.erase(options.viewId.slot);
         frame.viewHistoryStatus = ViewHistoryStatus::UntrackedWorld;
     }
-    const auto historyExtent = reconstruction == UpscalerMode::Taau ? displayExtent_ : extent;
+    const bool useTemporalUpscale = history && reconstruction == UpscalerMode::Taau;
+    const auto historyExtent = useTemporalUpscale ? displayExtent_ : extent;
+    const glm::vec2 extentRatio = glm::vec2(extent) / glm::vec2(displayExtent_);
+    // 以两轴中较小的放大量补偿纹理细节，极低倍率时限制偏移以控制纹理闪烁。
+    const float materialMipBias = useTemporalUpscale
+        ? std::clamp(std::log2((std::max)(extentRatio.x, extentRatio.y)), -1.5f, 0.f) : 0.f;
     const bool hadFeedback = previousFeedback != nullptr;
     if (!continuesMotionView || !frame.previousStableView) postProcessRenderer_->invalidateMotionHistory();
 
@@ -153,7 +158,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         shift[3].y = 2.f * jitterUV.y;
         rasterView.projection = shift * frame.view.projection;
     }
-    const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options);
+    const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options, materialMipBias);
     RenderGraphResourceHandle capture;
     RenderGraphExportHandle captureExport;
     if (history) {
@@ -175,7 +180,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         std::isfinite(elapsed) && elapsed > 0.0 && options.shutterBlur.enabled();
     if ((options.needsSceneVelocity() || useShutter) && sceneOutput.surfaceQueue) {
         velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
-            extent, rasterView, frame.view, frame.previousStableView, options.needsForegroundMotion() || options.needsDepthValidatedHistory());
+            extent, rasterView, frame.view, frame.previousStableView,
+            options.needsForegroundMotion() || options.needsDepthValidatedHistory(), materialMipBias);
         if (velocity.velocity.isValid()) {
             velocityExport = frameGraph_.exportTexture("frame scene velocity", {velocity.velocity});
             validityExport = frameGraph_.exportTexture("frame velocity validity", {velocity.validity});
@@ -212,12 +218,13 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     }
     RenderGraphExportHandle normalExport;
     if (options.exportNormalRoughness && sceneOutput.surfaceQueue) {
-        normalExport = addSceneNormalRoughnessPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue, extent, rasterView);
+        normalExport = addSceneNormalRoughnessPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
+            extent, rasterView, materialMipBias);
     }
     RenderGraphResourceHandle reconstructedScene;
     if (useTemporal && resolved.resolvedInput.isValid()) {
         reconstructedScene = historyCapture_.addSceneColor(frameGraph_, assetManager_.getShaderLibrary(), resolved.resolvedInput,
-            sceneOutput.hdr, historyExtent, jitterUV);
+            sceneOutput.hdr, historyExtent, jitterUV, useTemporalUpscale);
     }
     std::optional<ShutterBlurInputs> shutter;
     if (useShutter && velocity.velocity.isValid() && velocity.validity.isValid()) {

@@ -26,7 +26,7 @@ static void bindMaterialTexture(RenderContext& context, const std::shared_ptr<Te
     shader.setInt(uniformName, slot++);
 }
 
-void MaterialSystem::bindMaterial(RenderContext& context, const Material& material, Shader& shader, int firstTextureSlot) {
+void MaterialSystem::bindMaterial(RenderContext& context, const Material& material, Shader& shader, int firstTextureSlot, float mipBias) {
     // 由 MaterialSystem 统一将材质数据绑定到着色器的 uniform 和纹理采样器。
     shader.use();
     shader.setVec3("ambientColor", material.ambientColor);
@@ -40,6 +40,7 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
     shader.setFloat("opacity", material.opacity);
     shader.setInt("alphaMode", material.alphaMode == MaterialAlphaMode::Mask ? 1 : (material.isTransparent() ? 2 : 0));
     shader.setFloat("alphaCutoff", material.alphaCutoff);
+    shader.setFloat("materialMipBias", mipBias);
     shader.setFloat("normalScale", material.normalScale);
     shader.setFloat("occlusionStrength", material.occlusionStrength);
     shader.setBool("doubleSided", material.doubleSided);
@@ -78,9 +79,9 @@ void MaterialSystem::bindMaterialAsset(RenderContext& context, const MaterialAss
 }
 
 void MaterialSystem::bindResolvedMaterial(RenderContext& context, const MaterialAsset* materialAsset, const MaterialInstance* materialInstance,
-    Shader& shader, int firstTextureSlot) {
+    Shader& shader, int firstTextureSlot, float mipBias) {
     // 实例数据优先；没有实例覆盖时继续使用共享 Asset，保持默认路径零额外复制。
-    bindMaterial(context, resolveMaterial(materialAsset, materialInstance), shader, firstTextureSlot);
+    bindMaterial(context, resolveMaterial(materialAsset, materialInstance), shader, firstTextureSlot, mipBias);
 }
 
 NAMESPACE_END

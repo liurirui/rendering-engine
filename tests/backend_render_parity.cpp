@@ -2349,6 +2349,98 @@ void verifyRenderScale(RenderContext& context, const FrameCallback& beginFrame, 
     std::cout << "Render scale: 97x61 display, 65x41 scene and depth, TAA debug 97x61\n";
 }
 
+void verifyUpscaleMipBias(RenderContext& context, AssetManager& assets, Renderer& renderer, const Camera& camera,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    TextureDesc desc;
+    desc.debugName = "TAAU mip selection fixture";
+    desc.width = desc.height = 64;
+    desc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
+    desc.sampler.mipmapMode = MipmapMode::Nearest;
+    desc.mipLevels = 3;
+    beginFrame();
+    std::shared_ptr<Texture2D> mipTexture = context.createTexture2D(desc);
+    require(mipTexture != nullptr, "missing mip bias fixture texture");
+    for (std::uint32_t level = 0; level < desc.mipLevels; ++level) {
+        FrameBufferInfo framebuffer;
+        auto& color = framebuffer.colorAttachments.emplace_back();
+        color.texture = mipTexture.get();
+        color.subresource.mipLevel = level;
+        color.clearColor = level == 1 ? glm::vec4(.75f, .25f, .5f, 1.f) : glm::vec4(0.f);
+        require(context.beginRendering(framebuffer), "could not initialize mip bias fixture");
+        context.endRendering();
+    }
+    require(context.transitionTexture(*mipTexture, TextureAccess::ShaderSample, {}), "could not sample mip bias fixture");
+    endFrame();
+
+    // 64 纹素覆盖约 16 场景像素，原生选 mip 2。0.67 的负偏移使最近 mip 改为 1。
+    const auto projection = camera.getView(97.f / 61.f).projection;
+    const auto halfSize = glm::vec2(48.f) / (glm::vec2(65, 41) * glm::vec2(projection[0][0], projection[1][1]));
+    MeshAsset quad;
+    quad.hasNormals = true;
+    quad.hasTexCoords = true;
+    for (const auto corner : {glm::vec2(-1, -1), {1, -1}, {1, 1}, {-1, 1}}) {
+        MeshVertex vertex{};
+        vertex.position = glm::vec3(corner * halfSize, 0.f);
+        vertex.normal = {0, 0, 1};
+        vertex.texCoords = .5f * (corner + 1.f);
+        quad.vertices.push_back(vertex);
+        quad.localBounds.encapsulate(vertex.position);
+    }
+    quad.indices = {0, 1, 2, 0, 2, 3};
+    RenderFrameInput input;
+    input.historyKey = 2;
+    auto& instance = input.instances.emplace_back();
+    instance.key = InstanceKey{2, 0};
+    instance.meshResource = assets.loadMeshResource("tests:taau-mip-selection", quad);
+    auto material = std::make_shared<MaterialAsset>();
+    material->material.alphaMode = MaterialAlphaMode::Mask;
+    material->material.diffuseColor = glm::vec3(0);
+    material->material.emissiveColor = glm::vec3(1);
+    material->material.setDiffuseMap(mipTexture);
+    material->material.setEmissiveMap(mipTexture);
+    instance.materialAsset = material;
+    instance.localBounds = quad.localBounds;
+    instance.previousWorldMatrix = instance.worldMatrix;
+
+    RenderFrameOptions options;
+    options.renderScale = .67f;
+    options.exportSceneDepth = options.exportNormalRoughness = true;
+    const auto draw = [&](UpscalerMode mode) {
+        options.upscaler = mode;
+        beginFrame();
+        const auto f = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(f.color && f.sceneDepth && f.sceneVelocityValidity && f.sceneNormalRoughness,
+            "mip fixture did not publish the material passes");
+        return f;
+    };
+    const auto native = draw(UpscalerMode::NativeTaa);
+    require(native.appliedUpscaler == UpscalerMode::NativeTaa && readPixel(*native.color, 32, 20).r == 0.f &&
+        readPixel(*native.sceneNormalRoughness, 32, 20).a == 0.f,
+        "unbiased material passes did not select the masked mip");
+    draw(UpscalerMode::Taau);
+    const auto upscaled = draw(UpscalerMode::Taau);
+    const auto color = glm::vec3(readPixel(*upscaled.color, 48, 30));
+    const float depth = sampleFrameTexture(context, assets, *upscaled.sceneDepth, {32, 20}, beginFrame, endFrame, readPixel).foreground.r;
+    const float velocityValid = readPixel(*upscaled.sceneVelocityValidity, 32, 20).r;
+    const float normalValid = readPixel(*upscaled.sceneNormalRoughness, 32, 20).a;
+    std::cout << "TAAU mip: red=" << color.r << ", depth=" << depth << ", valid motion/normal=" << velocityValid << '/' << normalValid << '\n';
+    require(upscaled.appliedUpscaler == UpscalerMode::Taau && glm::length(color - glm::vec3(.75f, .25f, .5f)) < .006f &&
+        depth < 1.f && velocityValid == 1.f && normalValid == 1.f,
+        "TAAU mip bias disagreed between color, masked depth and surface passes");
+    require(readPixel(*draw(UpscalerMode::NativeTaa).color, 32, 20).r == 0.f, "TAAU mip bias persisted after switching away");
+
+    input.historyKey = 0;
+    const auto untracked = draw(UpscalerMode::Taau);
+    const float fallbackColor = readPixel(*untracked.color, 32, 20).r;
+    const float fallbackDepth = sampleFrameTexture(context, assets, *untracked.sceneDepth, {32, 20}, beginFrame, endFrame, readPixel).foreground.r;
+    const float fallbackNormal = readPixel(*untracked.sceneNormalRoughness, 32, 20).a;
+    std::cout << "TAAU untracked fallback mip: red=" << fallbackColor << ", depth=" << fallbackDepth << ", normal=" << fallbackNormal << '\n';
+    require(untracked.appliedUpscaler == UpscalerMode::Spatial && untracked.upscalerFallback == UpscalerFallback::UntrackedWorld &&
+        fallbackColor == 0.f && fallbackDepth == 1.f && fallbackNormal == 0.f,
+        "untracked spatial fallback used the TAAU material mip bias");
+}
+
 void verifyTemporalUpscale(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     AssetManager assets(context, ".");
@@ -2399,6 +2491,22 @@ void verifyTemporalUpscale(RenderContext& context, const FrameCallback& beginFra
     require(seed.appliedUpscaler == UpscalerMode::Taau && !seed.nativeTaaApplied && seed.sceneExtent == glm::ivec2(65, 41),
         "lower-resolution frame did not apply TAAU");
     verifySeed(seed, ViewHistoryStatus::FirstFrame);
+    float peakDetailChange = 0.f;
+    for (int x = 25; x <= 35; ++x) {
+        const auto resolved = [&](int offsetX, int offsetY) {
+            return readPixel(*seed.temporalResolvedHistory, x + offsetX, 30 + offsetY).r;
+        };
+        const float center = resolved(0, 0);
+        const std::array<float, 4> nearby{resolved(-1, 0), resolved(1, 0), resolved(0, -1), resolved(0, 1)};
+        const float average = (nearby[0] + nearby[1] + nearby[2] + nearby[3]) * .25f;
+        const float expected = std::clamp(center + .15f * (center - average),
+            (std::min)(center, *std::min_element(nearby.begin(), nearby.end())),
+            (std::max)(center, *std::max_element(nearby.begin(), nearby.end())));
+        require(std::abs(readPixel(*seed.color, x, 30).r - expected) < .001f, "TAAU output sharpened beyond its local range");
+        peakDetailChange = (std::max)(peakDetailChange, std::abs(expected - center));
+    }
+    std::cout << "TAAU bounded detail delta=" << peakDetailChange << '\n';
+    require(peakDetailChange > .01f, "TAAU edge fixture did not exercise sharpening outside the history");
     instance.previousWorldMatrix = instance.worldMatrix;
     instance.worldMatrix = wide;
     options.bloom.enabled = true;
@@ -2428,6 +2536,7 @@ void verifyTemporalUpscale(RenderContext& context, const FrameCallback& beginFra
         native.upscalerFallback == UpscalerFallback::MatchingExtent, "matching grids did not select native TAA");
 
     verifyTemporalReactivity(context, assets, renderer, camera, beginFrame, endFrame, readPixel, .67f);
+    verifyUpscaleMipBias(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
 }
 
 void verifyAaCombinations(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,

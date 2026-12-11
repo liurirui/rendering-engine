@@ -85,7 +85,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
     const CameraView& view, const DirectionLight* mainLight, const std::vector<const PointLight*>& pointLights,
     const glm::mat4& lightSpaceMatrix,
     GraphicsPipeline basePipeline, const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
-    const std::vector<RenderItem>& items, const Texture2D* shadowDepth) {
+    const std::vector<RenderItem>& items, const Texture2D* shadowDepth, float materialMipBias) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
     Shader* boundShader = nullptr;
     for (const RenderItem& item : items) {
@@ -116,7 +116,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
             basePipeline.rasterizationState.blendState.attachmentsBlendState.push_back(blend);
         }
         renderContext->bindPipeline(basePipeline);
-        MaterialSystem::bindResolvedMaterial(*renderContext, item.materialAsset.get(), item.materialInstance.get(), *shader, 2);
+        MaterialSystem::bindResolvedMaterial(*renderContext, item.materialAsset.get(), item.materialInstance.get(), *shader, 2, materialMipBias);
         shader->setBool("hasNormalMap", material.hasNormalMap() && item.supportsNormalMapping);
         ShaderObjectParameters object;
         object.model = item.worldMatrix;
@@ -355,7 +355,7 @@ void MeshRenderer::updateEnvironment(const std::string& hdrPath) {
 }
 
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
-    RenderGraph& rg, const RenderFrameOptions& options) {
+    RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias) {
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
     updateEnvironment(input.environmentHdrPath);
@@ -396,7 +396,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto& pointLights = input.pointLights;
     const auto scenePass = rg.addPass("scenePass", std::move(sceneResources),
         [this, &drawTarget, view, renderQueue, mainLight, pointLights, lightSpaceMatrix,
-            shadowTarget](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
+            shadowTarget, materialMipBias](RenderContext* renderContext, const RenderGraphPassInputs& inputs) {
         if (!renderContext->beginRendering(drawTarget.framebuffer())) return RenderGraphPassResult::Skipped;
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget);
 
@@ -404,14 +404,14 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         depthStencilState.depthWrite = true;
         renderContext->setDepthStencilState(depthStencilState);
         renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, pointLights, lightSpaceMatrix,
-            graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->opaqueItems, shadowDepth);
+            graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->opaqueItems, shadowDepth, materialMipBias);
 
         // 透明队列保持深度测试但关闭深度写入，并按相机距离从远到近绘制。
         if (!renderQueue->transparentItems.empty()) {
             depthStencilState.depthWrite = false;
             renderContext->setDepthStencilState(depthStencilState);
             renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, pointLights, lightSpaceMatrix,
-                graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->transparentItems, shadowDepth);
+                graphicsPipeline, defaultLitShader, iblSystem_.get(), renderQueue->transparentItems, shadowDepth, materialMipBias);
             depthStencilState.depthWrite = true;
             renderContext->setDepthStencilState(depthStencilState);
         }

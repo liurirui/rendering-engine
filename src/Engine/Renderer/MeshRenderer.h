@@ -31,7 +31,7 @@ public:
     MeshRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~MeshRenderer();
     ScenePassOutput render(const RenderFrameInput& input, const CameraView& view, RenderGraph& rg,
-        const RenderFrameOptions& options);
+        const RenderFrameOptions& options, float materialMipBias);
     void handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output);
     bool resize(int width, int height);
     bool hasValidTarget() const;

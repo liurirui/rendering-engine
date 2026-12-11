@@ -20,6 +20,6 @@ struct SceneVelocityOutputs {
 
 SceneVelocityOutputs addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
     glm::ivec2 extent, const CameraView& rasterView, const CameraView& stableView, const std::optional<CameraView>& previousView,
-    bool requestPreviousDepth);
+    bool requestPreviousDepth, float materialMipBias);
 
 NAMESPACE_END

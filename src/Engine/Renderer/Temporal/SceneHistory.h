@@ -63,7 +63,7 @@ public:
         RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity, glm::vec2 jitterUV, bool hasPreviousDepth,
         bool clipColors, bool useForegroundMotion);
     RenderGraphResourceHandle addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
-        RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterUV);
+        RenderGraphResourceHandle scene, glm::ivec2 extent, glm::vec2 jitterUV, bool sharpen);
     TemporalResolveExports addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, SceneHistoryTargets& targets,
         RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
         const RenderTarget* previous, glm::ivec2 extent, glm::vec2 jitterUV, std::optional<TemporalReactiveInputs> reactive);
