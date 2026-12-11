@@ -950,6 +950,32 @@ static void verifyInitialSceneTargetRetry(FaultInjectingContext& context) {
         "synchronizing an already valid extent released the current frame's targets");
 }
 
+static void verifySmaaFallback(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    const auto input = display_tests::createEdgeScene(assets);
+    require(input.instances.front().meshResource != nullptr, "SMAA fallback fixture could not upload geometry");
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.clearColor = glm::vec4(.025f, .025f, .025f, 1.f);
+    const auto baseline = renderer.renderFrame(input, camera, options);
+    const auto display = readColor(context, baseline.displayColor);
+    const auto hdr = readColor(context, baseline.color);
+
+    options.display.antiAliasing = DisplayAntiAliasing::SMAA;
+    const auto failures = context.failedTextureCount;
+    context.failTexture = "display/smaa-weights:color0";
+    const auto fallback = renderer.renderFrame(input, camera, options);
+    context.failTexture.clear();
+    // 缺失权重时，邻域混合须回退到本帧色调映射。
+    require(context.failedTextureCount == failures + 1 && readColor(context, fallback.displayColor) == display &&
+        readColor(context, fallback.color) == hdr, "SMAA target failure did not preserve HDR and tone mapping");
+    const auto recovered = renderer.renderFrame(input, camera, options);
+    require(readColor(context, recovered.displayColor) != display && readColor(context, recovered.color) == hdr,
+        "SMAA did not recover its display pass");
+}
+
 static void verifyFxaa(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     const auto input = display_tests::createEdgeScene(assets);
@@ -1490,6 +1516,7 @@ void main() {
                 "Bloom failure and explicit Bloom disable produced different standalone effects");
         }
         verifyFxaa(context);
+        verifySmaaFallback(context);
         verifyPostProcessSampling(context);
         verifyReplacedForwardVelocity(context);
         verifyMsaaRecovery(context);

@@ -451,9 +451,17 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         int antiAliasing = 0;
         if (frameOptions.display.antiAliasing == DisplayAntiAliasing::FXAA)
             antiAliasing = frameOptions.display.fxaaQuality == FxaaQuality::Low ? 1 : 2;
-        if (ImGui::Combo("Display anti-aliasing", &antiAliasing, "None\0FXAA Low\0FXAA High\0")) {
-            frameOptions.display.antiAliasing = antiAliasing == 0 ? DisplayAntiAliasing::None : DisplayAntiAliasing::FXAA;
+        if (frameOptions.display.antiAliasing == DisplayAntiAliasing::SMAA) antiAliasing = 3;
+        if (ImGui::Combo("Display anti-aliasing", &antiAliasing, "None\0FXAA Low\0FXAA High\0SMAA 1x\0")) {
+            const DisplayAntiAliasing modes[]{DisplayAntiAliasing::None, DisplayAntiAliasing::FXAA,
+                DisplayAntiAliasing::FXAA, DisplayAntiAliasing::SMAA};
+            frameOptions.display.antiAliasing = modes[antiAliasing];
             frameOptions.display.fxaaQuality = antiAliasing == 1 ? FxaaQuality::Low : FxaaQuality::High;
+        }
+        if (frameOptions.display.antiAliasing == DisplayAntiAliasing::SMAA) {
+            int view = static_cast<int>(frameOptions.display.smaaView);
+            if (ImGui::Combo("SMAA view", &view, "Final\0Edges\0Weights\0"))
+                frameOptions.display.smaaView = static_cast<SmaaView>(view);
         }
         // 下拉框修改下一帧的请求，本帧仍显示与本帧请求对应的结果。
         ImGui::Checkbox("Native TAA (1x scene)", &frameOptions.nativeTaa);

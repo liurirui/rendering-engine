@@ -27,7 +27,7 @@ Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
     : renderContext_(renderContext), assetManager_(assetManager), renderTargetPool_(renderContext), frameGraph_(&renderTargetPool_) {
     meshRenderer_.reset(new MeshRenderer(renderContext_, assetManager_));
     postProcessRenderer_.reset(new PostProcessRenderer(renderContext_, assetManager_));
-    displayRenderer_.reset(new DisplayRenderer(renderContext_, assetManager_.getShaderLibrary()));
+    displayRenderer_.reset(new DisplayRenderer(renderContext_, assetManager_));
 }
 
 Renderer::~Renderer() = default;

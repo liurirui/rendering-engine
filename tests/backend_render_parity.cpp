@@ -226,6 +226,54 @@ void requireFxaaParity(const FxaaSamples& gl, const FxaaSamples& vulkan) {
     }
 }
 
+static std::array<glm::vec3, 4> verifySmaa(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    const auto input = display_tests::createEdgeScene(assets);
+    require(input.instances.front().meshResource != nullptr, "backend could not upload the SMAA fixture");
+    Renderer renderer(context, assets);
+    Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.clearColor = glm::vec4(.025f, .025f, .025f, 1.f);
+
+    constexpr int first = 18, last = 51, row = 32;
+    using Samples = std::array<glm::vec3, last - first + 1>;
+    const auto sample = [&](Samples& rowSamples) {
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.displayColor, "missing SMAA display output");
+        for (int x = first; x <= last; ++x) rowSamples[x - first] = glm::vec3(readPixel(*frame.displayColor, x, row));
+        return glm::vec3(readPixel(*frame.displayColor, 2, 2));
+    };
+
+    Samples original{}, final{}, edges{}, weights{};
+    const auto originalFlat = sample(original);
+    options.display.antiAliasing = DisplayAntiAliasing::SMAA;
+    require(sample(final) == originalFlat, "SMAA changed a flat background");
+    options.display.smaaView = SmaaView::Edges;
+    require(sample(edges) == glm::vec3(0.f), "SMAA marked a flat background as an edge");
+    options.display.smaaView = SmaaView::Weights;
+    require(sample(weights) == glm::vec3(0.f), "SMAA weighted a flat background");
+
+    std::array<glm::vec3, 4> peaks{};
+    for (int x = first; x <= last; ++x) {
+        const auto i = x - first;
+        peaks[0] = glm::max(peaks[0], edges[i]);
+        peaks[1] = glm::max(peaks[1], weights[i]);
+        // 左侧三角形有静态斜边，右侧单独取样细杆。
+        const auto section = x < 32 ? 2 : 3;
+        peaks[section] = glm::max(peaks[section], glm::abs(final[i] - original[i]));
+    }
+    require(peaks[0].x > .99f && glm::length(peaks[1]) > .05f, "SMAA diagnostics lost edge or area weights");
+    require(peaks[2].r > .01f && peaks[3].r > .01f, "SMAA did not filter both the diagonal and the thin rod");
+    std::cout << "SMAA diagonal delta=" << peaks[2].r << ", rod delta=" << peaks[3].r
+              << ", peak weight=" << glm::length(peaks[1]) << '\n';
+    return peaks;
+}
+
 struct SceneAttachmentSupport {
     bool hdrColor;
     bool depthStencil;
@@ -3029,6 +3077,16 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-smaa") {
+            const auto glSmaa = verifySmaa(gl, noop, noop, readGL);
+            const auto vkSmaa = verifySmaa(vulkan, beginVulkan, endVulkan, readVulkan);
+            for (std::size_t i = 0; i < glSmaa.size(); ++i) {
+                require(glm::length(glSmaa[i] - vkSmaa[i]) < .025f, "SMAA stage differed between OpenGL and Vulkan");
+            }
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan SMAA validation reported errors");
+            return;
+        }
         if (testMode == "--verify-fxaa") {
             const auto glSamples = captureFxaa(gl, noop, noop, readGL, true);
             const auto vkSamples = captureFxaa(vulkan, beginVulkan, endVulkan, readVulkan, true);

@@ -79,6 +79,7 @@ const char* ShaderLibrary::LightDebugShaderName() { return "engine/light-debug";
 const char* ShaderLibrary::ScreenShaderName() { return "engine/screen"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::FxaaShaderName() { return "engine/display/fxaa"; }
+const char* ShaderLibrary::SmaaShaderName() { return "engine/display/smaa"; }
 const char* ShaderLibrary::SceneHistoryShaderName() { return "engine/temporal/scene-history"; }
 const char* ShaderLibrary::HistoryReprojectionShaderName() { return "engine/temporal/reprojection"; }
 const char* ShaderLibrary::HistoryDepthTestShaderName() { return "engine/temporal/depth-test"; }
@@ -143,6 +144,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_tonemap.frag", ""});
     registerPass(FxaaShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_fxaa.frag", ""});
+    registerPass(SmaaShaderName(), ShaderPassType::Forward,
+        { "resources/shaders/fullscreen.vert", "resources/shaders/display_smaa.frag", "" });
     registerPass(ScreenShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/screen_present.frag", ""});
 }

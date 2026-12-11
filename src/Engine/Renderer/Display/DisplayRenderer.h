@@ -1,14 +1,18 @@
 #pragma once
 
 #include <Renderer/FrameColorCandidates.h>
+#include <chrono>
 #include <functional>
 #include <glm/vec2.hpp>
 
 namespace realtimerenderingengine {
 
+class AssetManager;
 class Geometry;
 class Shader;
 class ShaderLibrary;
+struct ShaderHandle;
+enum class SmaaView;
 struct DisplayOptions;
 enum class TemporalDebugView;
 
@@ -18,7 +22,7 @@ struct TemporalDebugInputs {
 
 class DisplayRenderer {
 public:
-    DisplayRenderer(RenderContext& context, ShaderLibrary& shaders);
+    DisplayRenderer(RenderContext& context, AssetManager& assets);
     ~DisplayRenderer();
 
     FrameColorCandidates render(RenderGraph& graph, const FrameColorCandidates& hdr,
@@ -27,12 +31,19 @@ public:
         glm::ivec2 extent, glm::vec2 jitterPixels, float exposure, bool hasPrevious);
 
 private:
+    RenderGraphResourceHandle addSmaa(RenderGraph& graph, RenderGraphResourceHandle color,
+        int width, int height, SmaaView view);
+    bool loadSmaaLookups();
     RenderGraphResourceHandle addPass(RenderGraph& graph, const FrameColorCandidates& inputs,
-        int width, int height, const char* name, const char* technique,
+        int width, int height, const char* name, const ShaderHandle& technique,
         const std::function<void(Shader&, const Texture2D&, const RenderGraphPassInputs&)>& setParameters,
-        const FrameColorCandidates& extraSamples = {});
+        std::vector<RenderGraphResourceAccess> extraSamples = {}, TextureFormat colorFormat = TextureFormat::RGBA16_Float);
 
     RenderContext& context_;
+    AssetManager& assets_;
+    std::shared_ptr<Texture2D> smaaArea_;
+    std::shared_ptr<Texture2D> smaaSearch_;
+    std::chrono::steady_clock::time_point retrySmaaLookupsAt_{};
     ShaderLibrary& shaders_;
     std::unique_ptr<Geometry> quad_;
 };

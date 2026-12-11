@@ -67,6 +67,7 @@ public:
     static const char* ScreenShaderName();
     static const char* ToneMapShaderName();
     static const char* FxaaShaderName();
+    static const char* SmaaShaderName();
     static const char* SceneHistoryShaderName();
     static const char* HistoryReprojectionShaderName();
     static const char* HistoryDepthTestShaderName();

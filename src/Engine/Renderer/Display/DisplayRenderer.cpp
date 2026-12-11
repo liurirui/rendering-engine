@@ -1,4 +1,5 @@
 #include "DisplayRenderer.h"
+#include <Assets/AssetManager.h>
 #include <Assets/ShaderLibrary.h>
 #include <Renderer/FullscreenQuad.h>
 #include <Renderer/RenderCommand.h>
@@ -8,8 +9,8 @@
 
 namespace realtimerenderingengine {
 
-DisplayRenderer::DisplayRenderer(RenderContext& context, ShaderLibrary& shaders)
-    : context_(context), shaders_(shaders) {}
+DisplayRenderer::DisplayRenderer(RenderContext& context, AssetManager& assets)
+    : context_(context), assets_(assets), shaders_(assets.getShaderLibrary()) {}
 
 DisplayRenderer::~DisplayRenderer() = default;
 
@@ -20,27 +21,81 @@ FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColo
     if (!quad_) return {};
 
     const float exposure = options.effectiveExposure();
-    const auto toneMap = addPass(graph, hdr, width, height, "display/tone-map", ShaderLibrary::ToneMapShaderName(),
+    const auto toneMap = addPass(graph, hdr, width, height, "display/tone-map", ShaderHandle(ShaderLibrary::ToneMapShaderName()),
         [exposure](Shader& shader, const Texture2D&, const RenderGraphPassInputs&) { shader.setFloat("exposure", exposure); });
     if (!toneMap.isValid()) return {};
 
     FrameColorCandidates outputs{toneMap};
     if (options.antiAliasing == DisplayAntiAliasing::FXAA) {
-        const auto fxaa = addPass(graph, {toneMap}, width, height, "display/fxaa", ShaderLibrary::FxaaShaderName(),
+        const auto fxaa = addPass(graph, {toneMap}, width, height, "display/fxaa", ShaderHandle(ShaderLibrary::FxaaShaderName()),
             [quality = options.fxaaQuality](Shader& shader, const Texture2D& input, const RenderGraphPassInputs&) {
                 shader.setVec2("pixelSize", 1.0f / input.width(), 1.0f / input.height());
                 shader.setInt("fxaaLowQuality", quality == FxaaQuality::Low ? 1 : 0);
             });
         if (fxaa.isValid()) outputs.push_back(fxaa);
+    } else if (options.antiAliasing == DisplayAntiAliasing::SMAA) {
+        const auto smaa = addSmaa(graph, toneMap, width, height, options.smaaView);
+        if (smaa.isValid()) outputs.push_back(smaa);
     }
     return outputs;
 }
 
+bool DisplayRenderer::loadSmaaLookups() {
+    if (!smaaArea_ || !smaaSearch_) {
+        if (std::chrono::steady_clock::now() < retrySmaaLookupsAt_) return false;
+        if (!smaaArea_) smaaArea_ = assets_.loadTexture2D("resources/shaders/third_party/smaa/AreaTex.png");
+        if (!smaaSearch_) smaaSearch_ = assets_.loadTexture2D("resources/shaders/third_party/smaa/SearchTex.png");
+        retrySmaaLookupsAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    }
+    return smaaArea_ && smaaArea_->width() == 160 && smaaArea_->height() == 560 &&
+        smaaSearch_ && smaaSearch_->width() == 64 && smaaSearch_->height() == 16;
+}
+
+RenderGraphResourceHandle DisplayRenderer::addSmaa(RenderGraph& graph, RenderGraphResourceHandle color,
+    int width, int height, SmaaView view) {
+    if (view != SmaaView::Edges && !loadSmaaLookups()) return {};
+    const auto smaaShader = [](const char* define) { return ShaderHandle(ShaderLibrary::SmaaShaderName(), {define}); };
+    const auto bindExtent = [](Shader& shader, const Texture2D& input, const RenderGraphPassInputs&) {
+        shader.setVec2("targetExtent", static_cast<float>(input.width()), static_cast<float>(input.height()));
+    };
+    const auto edges = addPass(graph, {color}, width, height, "display/smaa-edges",
+        smaaShader("ENGINE_SMAA_EDGES"), bindExtent, {}, TextureFormat::RG16_Float);
+    if (!edges.isValid()) return {};
+    if (view == SmaaView::Edges) {
+        return addPass(graph, {edges}, width, height, "display/smaa-edge-view",
+            smaaShader("ENGINE_SMAA_EDGE_VIEW"), bindExtent);
+    }
+
+    const auto area = graph.importInitializedTexture("smaa.area", *smaaArea_);
+    const auto search = graph.importInitializedTexture("smaa.search", *smaaSearch_);
+    const auto weights = addPass(graph, {edges}, width, height, "display/smaa-weights",
+        smaaShader("ENGINE_SMAA_WEIGHTS"), [this, area, search, bindExtent]
+        (Shader& shader, const Texture2D& input, const RenderGraphPassInputs& prepared) {
+            bindExtent(shader, input, prepared);
+            shader.setInt("areaTexture", 1);
+            shader.setInt("searchTexture", 2);
+            context_.bindTexture2D(1, prepared.sampledTexture(area));
+            context_.bindTexture2D(2, prepared.sampledTexture(search));
+        }, {{area, TextureAccess::ShaderSample}, {search, TextureAccess::ShaderSample}});
+    if (!weights.isValid()) return {};
+    if (view == SmaaView::Weights) {
+        return addPass(graph, {weights}, width, height, "display/smaa-weight-view",
+            smaaShader("ENGINE_SMAA_WEIGHT_VIEW"), bindExtent);
+    }
+    return addPass(graph, {color}, width, height, "display/smaa",
+        ShaderHandle(ShaderLibrary::SmaaShaderName()), [this, weights, bindExtent]
+        (Shader& shader, const Texture2D& input, const RenderGraphPassInputs& prepared) {
+            bindExtent(shader, input, prepared);
+            shader.setInt("blendTexture", 1);
+            context_.bindTexture2D(1, prepared.sampledTexture(weights));
+        }, {{weights, TextureAccess::ShaderSample}});
+}
+
 RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const FrameColorCandidates& inputs,
-    int width, int height, const char* name, const char* technique,
+    int width, int height, const char* name, const ShaderHandle& technique,
     const std::function<void(Shader&, const Texture2D&, const RenderGraphPassInputs&)>& setParameters,
-    const FrameColorCandidates& extraSamples) {
-    const auto shader = shaders_.getPassStrict(ShaderHandle(technique), ShaderPassType::Forward);
+    std::vector<RenderGraphResourceAccess> resources, TextureFormat colorFormat) {
+    const auto shader = shaders_.getPassStrict(technique, ShaderPassType::Forward);
     if (!shader) return {};
 
     RenderTargetDesc desc;
@@ -48,13 +103,11 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
     desc.width = width;
     desc.height = height;
     RenderTargetColorDesc color;
-    color.format = TextureFormat::RGBA16_Float;
+    color.format = colorFormat;
     color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
     desc.colors.push_back(color);
     const auto output = graph.createTransientFramebuffer(name, desc);
-    std::vector<RenderGraphResourceAccess> resources;
     for (const auto candidate : inputs) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(candidate));
-    for (const auto sample : extraSamples) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(sample));
     resources.emplace_back(output.colors.front(), TextureAccess::ColorAttachment);
 
     graph.addPass(name, std::move(resources),
@@ -95,9 +148,11 @@ RenderGraphResourceHandle DisplayRenderer::addTemporalDebug(RenderGraph& graph, 
     case TemporalDebugView::Weight: sources[0] = inputs.feedback; break;
     default: return {};
     }
-    FrameColorCandidates extra;
-    for (const auto source : sources) if (source.isValid() && source != inputs.scene) extra.push_back(source);
-    return addPass(graph, {inputs.scene}, extent.x, extent.y, "display/temporal-debug", ShaderLibrary::TemporalDebugShaderName(),
+    std::vector<RenderGraphResourceAccess> extra;
+    for (const auto source : sources) {
+        if (source.isValid() && source != inputs.scene) extra.push_back(RenderGraphResourceAccess::sampleIfWritten(source));
+    }
+    return addPass(graph, {inputs.scene}, extent.x, extent.y, "display/temporal-debug", ShaderHandle(ShaderLibrary::TemporalDebugShaderName()),
         [this, sources, mode, hasPrevious, exposure, jitterUV = jitterPixels / glm::vec2(extent)]
         (Shader& shader, const Texture2D& fallback, const RenderGraphPassInputs& prepared) {
             const char* names[] = {"firstInput", "secondInput", "thirdInput", "fourthInput"};
@@ -113,7 +168,7 @@ RenderGraphResourceHandle DisplayRenderer::addTemporalDebug(RenderGraph& graph, 
             shader.setInt("hasPrevious", hasPrevious ? 1 : 0);
             shader.setVec2("jitterUV", jitterUV.x, jitterUV.y);
             shader.setFloat("exposure", exposure);
-        }, extra);
+        }, std::move(extra));
 }
 
 } // 命名空间 realtimerenderingengine 结束

@@ -164,6 +164,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             frameOptions.display.antiAliasing = DisplayAntiAliasing::FXAA;
             frameOptions.display.fxaaQuality = argument == "--fxaa-low" ? FxaaQuality::Low : FxaaQuality::High;
         }
+        else if (argument == "--smaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::SMAA;
         else if (argument == "--jitter-sequence") frameOptions.useHaltonJitter = true;
         else if (argument == "--taa") frameOptions.nativeTaa = true;
         else if (argument == "--taa-demo") {

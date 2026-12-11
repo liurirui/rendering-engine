@@ -91,6 +91,8 @@ Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显
 
 `RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。开启 FXAA 时，边缘判定使用感知亮度估计，滤波从线性纹理采样，像素步长由输入纹理尺寸计算。`DisplayOptions::fxaaQuality` 默认 High，使用八步端点搜索和 0.75 亚像素强度。Low 使用四步，提高低对比跳过阈值，将亚像素强度设为 0.5。FXAA 未写入时回退到同帧的 Tone Mapping 结果。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。
 
+SMAA 1x 同样读取 Tone Mapping 后的线性显示颜色。第一阶段按感知亮度在 RG16F 写入两个方向的边缘，第二阶段使用 AreaTex 和 SearchTex 搜索拐角、斜向与轴向图案，写入 RGBA16F 的四向权重。邻域混合读取这些权重并在线性显示颜色中滤波。工作台可选择边缘、权重或最终合成。两个诊断阶段和最终合成都使用同帧 Tone Mapping 作为回退。AssetManager 缓存线性查找表，DisplayRenderer 持有引用并调度 Pass，RenderGraph 管理中间输出。查找表来源、许可与采样约定记录在 [SMAA 参考资源](../resources/shaders/third_party/smaa/README.md)。
+
 两个 Viewer 都显式启用显示输出。窗口呈现负责一次 sRGB 编码，Vulkan 的 sRGB 附件使用硬件转换，普通目标由呈现 Shader 应用标准分段函数。Vulkan Viewer 单帧缺少显示结果或无法绘制呈现画面时，对已获取的交换链图像清屏并提交呈现，下一帧继续尝试。Vulkan Viewer 每次取得交换链图像时都同步其尺寸，Renderer 对已经有效的同尺寸请求直接返回，首次分配或后续 resize 失败时会继续尝试。OpenGL 的 ImGui 在画面呈现之后绘制。Renderer 根据有效目标生成实际帧的 `CameraView`，resize 回退时 Editor 仍使用实际显示帧的视图进行拾取、选框和 Gizmo 操作。
 
 宿主可设置 `RenderFrameOptions::exportSceneDepth`。实际以 1× 绘制并成功发布颜色时，`RenderedFrame::sceneDepth` 借用同帧的 D24S8 深度附件，有效期与 HDR 相同。宿主在绘制前将它转换为 `TextureAccess::ShaderSample`，按最近邻采样红通道即可取得 [0,1] 的设备深度。透视投影下该值随视距非线性变化；背景清为 1，透明队列保留已有深度。默认关闭导出。多采样场景只解析颜色，因此即使请求深度也返回空指针；原采样档位与颜色结果照常发布。

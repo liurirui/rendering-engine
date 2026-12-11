@@ -21,7 +21,8 @@ enum class PostProcessEffect {
     ShutterBlur
 };
 
-enum class DisplayAntiAliasing { None, FXAA };
+enum class DisplayAntiAliasing { None, FXAA, SMAA };
+enum class SmaaView { Final, Edges, Weights };
 enum class FxaaQuality { High, Low };
 enum class TemporalDebugView { Off, Jitter, Velocity, Reprojection, Rejection, ClipDifference, Weight };
 
@@ -44,6 +45,7 @@ struct DisplayOptions {
     float exposure = 1.35f;
     DisplayAntiAliasing antiAliasing = DisplayAntiAliasing::None;
     FxaaQuality fxaaQuality = FxaaQuality::High; // 默认沿用原有八步搜索和混合强度。
+    SmaaView smaaView = SmaaView::Final;
     float effectiveExposure() const { return std::isfinite(exposure) ? (std::max)(.001f, exposure) : DisplayOptions{}.exposure; }
 };
 
