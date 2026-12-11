@@ -342,6 +342,107 @@ void verifyDirectionalShadowQuality(RenderContext& context, const FrameCallback&
               << ", far clear projected depth " << probeDepth << ", receiver red " << farClear[farIndex].r << '\n';
 }
 
+std::array<glm::vec3, 3> verifySpotShadows(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel, const char* backend) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    Scene scene("Spot shadow budget");
+    const auto demo = addViewerSpotShadowDemo(scene, assets);
+    require(demo.caster && demo.light, "could not create the spot shadow Viewer fixture");
+    auto& red = *demo.light;
+    red.setColor({1.f, .05f, .05f});
+    auto* blue = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, red.getPosition(), {.05f, .05f, 1.f}, red.getIntensity()));
+    require(blue != nullptr, "scene spot creation did not return a light");
+    blue->setDirection(red.getDirection());
+    blue->setCone(red.innerHalfAngle(), red.outerHalfAngle());
+    blue->setRange(red.getRange());
+    const auto input = extractRenderFrameInput(scene);
+    require(input.spotLights.size() == 2 && input.pointLights.empty(), "spot extraction confused the two local light types");
+    Camera camera(demo.cameraPosition);
+    Renderer renderer(context, assets);
+    renderer.resize(extent, extent);
+    RenderFrameOptions options;
+    options.localShadows.tileResolution = 128;
+    const auto capture = [&](std::uint32_t budget, bool direct) {
+        options.localShadows.tileBudget = budget;
+        beginFrame();
+        const auto frame = direct ? renderer.renderFrame(input, camera, options) : renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == 0, "spot shadow frame failed");
+        return std::pair{glm::vec3(readPixel(*frame.color, extent / 2, extent / 2)), frame.localShadows};
+    };
+    const auto [unshadowed, noTiles] = capture(0, false);
+    const auto [partlyShadowed, oneTile] = capture(1, false);
+    const auto [shadowed, bothTiles] = capture(2, true);
+    require(noTiles.requestedTiles == 2 && noTiles.budgetRejectedTiles == 2 && noTiles.renderedTiles == 0 &&
+        noTiles.atlasExtent == glm::ivec2(0) && oneTile.requestedTiles == 2 && oneTile.budgetRejectedTiles == 1 &&
+        oneTile.renderedTiles == 1 && oneTile.atlasExtent == glm::ivec2(128) &&
+        bothTiles.renderedTiles == 2 && bothTiles.budgetRejectedTiles == 0 && bothTiles.atlasExtent == glm::ivec2(256),
+        "spot atlas did not honor or report its tile and extent budget");
+    require(unshadowed.r - partlyShadowed.r > .2f && std::abs(unshadowed.b - partlyShadowed.b) < .08f &&
+        partlyShadowed.b - shadowed.b > .2f && shadowed.r < .15f && shadowed.b < .15f,
+        "spot tile assignment did not preserve the unshadowed light and occlude only the intended lights");
+    require(renderer.getRenderStats().visibleItems == 1 && renderer.getRenderStats().shadowItems == 1,
+        "the spot fixture lost its offscreen caster");
+
+    red.setDirection({0.f, 1.f, 0.f});
+    blue->setDirection({0.f, 1.f, 0.f});
+    const auto outsideCone = capture(0, false).first;
+    require(glm::length(outsideCone - shadowed) < .03f, "the spot light illuminated outside its cone");
+
+    blue->turnOff();
+    red.setDirection({0.f, 0.f, -1.f});
+    red.setCone(25.f, 30.f);
+    red.setRange(30.f);
+    red.setColor(glm::vec3(1.f));
+    auto* receiverNode = scene.getRootChildren().front().get();
+    auto& receiver = *receiverNode->getMeshes().front();
+    auto& caster = *demo.caster->getMeshes().front();
+    receiverNode->getTransform().setLocalRotation({0.f, 45.f, 0.f});
+    receiver.castShadows = true;
+    caster.castShadows = false;
+    red.setPosition(viewerShadowDemoOrigin + glm::vec3(0.f, 0.f, 1.f));
+    options.localShadows.tileBudget = 1;
+    const auto nearPixels = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && frame.localShadows.renderedTiles == 1, "near spot bias frame lost its atlas");
+        std::array<float, 9> pixels{};
+        for (int x = -4; x <= 4; ++x) pixels[x + 4] = readPixel(*frame.color, extent / 2 + x, extent / 2).r;
+        return pixels;
+    };
+    const auto nearShadowed = nearPixels();
+    receiver.receiveShadows = false;
+    const auto nearReference = nearPixels();
+    float nearDifference = 0.f;
+    for (std::size_t index = 0; index < nearReference.size(); ++index)
+        nearDifference = (std::max)(nearDifference, std::abs(nearShadowed[index] - nearReference[index]));
+    require(nearReference[4] > .3f && nearDifference < .015f,
+        "a near sloped receiver shadowed itself across perspective PCF samples");
+
+    // 灯前 20 个单位的接收面与投影体相距 0.5。镜头从侧面观察，中心探针能直接看到接收面。
+    receiver.receiveShadows = true;
+    receiver.castShadows = false;
+    receiverNode->getTransform().setLocalRotation({0.f, 0.f, 0.f});
+    demo.caster->getTransform().setLocalPosition(viewerShadowDemoOrigin + glm::vec3(0.f, 0.f, .5f));
+    caster.castShadows = true;
+    red.setPosition(viewerShadowDemoOrigin + glm::vec3(0.f, 0.f, 20.f));
+    red.setIntensity(120.f);
+    camera.setPosition(viewerShadowDemoOrigin + glm::vec3(2.f, 0.f, 1.3f));
+    camera.setOrientation(glm::degrees(std::atan2(-1.3f, -2.f)), 0.f);
+    const auto farShadowed = capture(1, false).first.r;
+    caster.castShadows = false;
+    const auto farLit = capture(1, false).first.r;
+    require(farShadowed < .15f && farLit - farShadowed > .2f,
+        "perspective shadow bias removed the distant close-contact shadow");
+    std::cout << backend << " spot shadows: no budget red/blue " << unshadowed.r << '/' << unshadowed.b
+              << ", one tile " << partlyShadowed.r << '/' << partlyShadowed.b
+              << ", two tiles " << shadowed.r << '/' << shadowed.b << ", near slope red delta " << nearDifference
+              << ", far contact red " << farShadowed << '/' << farLit << '\n';
+    return {unshadowed, partlyShadowed, shadowed};
+}
+
 std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     context.windowsWidth = context.windowsHeight = extent;
@@ -4841,6 +4942,15 @@ int main(int argc, char** argv) {
             verifyDirectionalCascades(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "directional cascade atlas reported Vulkan errors");
+            return;
+        }
+        if (testMode == "--verify-spot-shadows") {
+            const auto glSpots = verifySpotShadows(gl, noop, noop, readGL, "OpenGL");
+            const auto vkSpots = verifySpotShadows(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
+            for (std::size_t index = 0; index < glSpots.size(); ++index)
+                require(glm::length(glSpots[index] - vkSpots[index]) < .025f, "spot shadows differed between backends");
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "spot shadow atlas reported Vulkan errors");
             return;
         }
         const bool captureDirectional = argc == 3 && std::string_view(argv[1]) == "--capture-directional-shadows";

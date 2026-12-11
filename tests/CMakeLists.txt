@@ -74,6 +74,9 @@ if(BUILD_VULKAN)
     add_test(NAME directional_shadow_quality COMMAND backend_render_parity --verify-directional-shadow-quality)
     set_tests_properties(directional_shadow_quality PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
+    add_test(NAME spot_shadow_parity COMMAND backend_render_parity --verify-spot-shadows)
+    set_tests_properties(spot_shadow_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
     add_test(NAME compute_ssbo_vulkan COMMAND backend_render_parity --verify-compute-ssbo)
     set_tests_properties(compute_ssbo_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)

@@ -140,6 +140,19 @@ struct DynamicResolutionOptions {
     float targetGpuMs = 16.67f;
 };
 
+struct LocalShadowOptions {
+    // 图集以内的瓦片尺寸和预算均为上限。预算为零仍保留局部光照。
+    std::uint32_t tileResolution = 256;
+    std::uint32_t tileBudget = 12;
+};
+
+struct LocalShadowStats {
+    std::uint32_t requestedTiles = 0;
+    std::uint32_t renderedTiles = 0;
+    std::uint32_t budgetRejectedTiles = 0;
+    glm::ivec2 atlasExtent{0};
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -183,6 +196,7 @@ struct RenderFrameOptions {
     UpscalerMode upscaler = UpscalerMode::Spatial;
     // 动态模式以 renderScale 为上限。默认采用固定倍率。
     DynamicResolutionOptions dynamicResolution;
+    LocalShadowOptions localShadows;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

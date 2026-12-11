@@ -109,6 +109,8 @@ struct RenderedFrame {
     // 记录最终实际方式的原因。时域输出失败时优先报告该失败。
     UpscalerFallback upscalerFallback = UpscalerFallback::None;
     DynamicResolutionStatus dynamicResolution;
+    // 本帧局部光图集的瓦片请求、预算和实际写出状态。
+    LocalShadowStats localShadows;
 };
 
 class Renderer {

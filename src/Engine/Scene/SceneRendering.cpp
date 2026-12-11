@@ -14,7 +14,9 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
     input.lightLifetime = scene.retainLights();
     input.directionalLight = scene.GetMainDirectionalLight();
     for (const auto& light : *input.lightLifetime) {
-        if (const auto* point = dynamic_cast<const PointLight*>(light.get())) {
+        if (const auto* spot = dynamic_cast<const SpotLight*>(light.get())) {
+            input.spotLights.push_back(spot);
+        } else if (const auto* point = dynamic_cast<const PointLight*>(light.get())) {
             input.pointLights.push_back(point);
         }
     }

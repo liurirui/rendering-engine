@@ -221,7 +221,7 @@ Light* Scene::AddLight(LightType type, const glm::vec3& param, const glm::vec3& 
 			break;
 		}
 		case LightType::Spot: {
-			// 待添加
+			newLight = std::make_unique<SpotLight>(param, glm::vec3(0, -1, 0), color, intensity);
 			break;
 		}
 	}

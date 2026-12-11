@@ -45,6 +45,8 @@ cmake --build build/vulkan --config Release
 
 `--shadow-filter=hard|3x3|5x5` 可在阴影演示选择单点、3×3 或 5×5 PCF，默认 3×3。从仓库根目录运行 `backend_render_parity.exe --capture-directional-shadows build/shadow-evidence` 可导出同一场景在两端的滤波对照、相机移动帧和世界空间阴影边缘测量。目标目录须为空，PPM 存储线性 HDR 颜色限幅后的预览。
 
+用 `--spot-shadow-demo` 打开远离原点的聚光灯阴影演示。画面显示聚光锥、软边和屏外投影体的遮挡。宿主可通过 `RenderFrameOptions::localShadows` 调节图集瓦片分辨率和预算，实际写出数量由 `RenderedFrame::localShadows` 报告。
+
 两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
 
 使用 `--smaa` 开启 SMAA 1x。OpenGL 工作台的 Display anti-aliasing 可选择 SMAA 1x，SMAA view 可查看合成结果、边缘或混合权重。
@@ -113,7 +115,7 @@ GPU 查询包围 `renderFrame`，覆盖场景与显示处理。完整窗口输�
 - `ModelAsset / MeshAsset / MaterialAsset` 资源拆分及节点层级变换保留。
 - metallic-roughness PBR、旧式 specular-gloss 材质近似转换。
 - HDR 环境贴图、irradiance map、prefiltered environment map、BRDF LUT。
-- 方向光阴影、最多 4 个有限范围点光源。
+- 方向光阴影、最多 8 个有限范围点光源和 8 个聚光灯。聚光灯可共享透视阴影图集。
 - HDR、Bloom、Radial Blur、Afterimage 残影、Cartoon、Ripple。旧 C++ 预设 `PostProcessEffect::MotionBlur` 仍可用于选择残影。
 - 工作台的 Shutter Blur 用曝光秒数与单侧最大像素半径控制运动轨迹。使用单采样并关闭抖动和原生 TAA 后，移动相机或场景对象即可观察效果。开启原生 TAA 时，Afterimage 和快门均旁路；FXAA 与 SMAA 可作为原生 TAA 的后续显示滤波选项。
 - 动态窗口 resize、实时投影宽高比和 RenderTarget 统一资源管理。

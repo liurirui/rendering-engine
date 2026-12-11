@@ -97,12 +97,33 @@ public:
     void setRange(float value);
     void setAttenuation(float constant, float linear, float quadratic);
 
+protected:
+    PointLight(LightType type, const glm::vec3& position, const glm::vec3& color, float intensity);
+
 private:
     glm::vec3 position;          // 点光源位置
     float constant = 1.0f;       // 距离衰减的常数项
     float linear = 0.09f;        // 距离衰减的一次项
     float quadratic = 0.032f;    // 距离衰减的二次项
     float range = 8.0f;          // 点光源的有效作用半径
+};
+
+class SpotLight final : public PointLight {
+public:
+    SpotLight(const glm::vec3& position, const glm::vec3& direction, const glm::vec3& color, float intensity);
+
+    // 方向从灯指向受光区域。锥角是相对于该方向的半角，单位为度。
+    const glm::vec3& getDirection() const { return direction_; }
+    void setDirection(const glm::vec3& direction);
+    void setCone(float innerHalfAngle, float outerHalfAngle);
+    float innerHalfAngle() const { return innerHalfAngle_; }
+    float outerHalfAngle() const { return outerHalfAngle_; }
+    bool castShadows = true;
+
+private:
+    glm::vec3 direction_{0.f, -1.f, 0.f};
+    float innerHalfAngle_ = 20.f;
+    float outerHalfAngle_ = 30.f;
 };
 
 using LightCollection = std::vector<std::unique_ptr<Light>>;

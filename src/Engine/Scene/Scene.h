@@ -41,6 +41,7 @@ public:
 	std::unique_ptr<SceneNode> detach(SceneNode* node);
 	// 按标识在当前场景树中查找，返回的指针仅供借用。
 	SceneNode* findNode(SceneNode::Id id) const;
+	// 方向光的 param 是方向，点光和聚光灯的 param 是位置。
 	Light* AddLight(LightType type, const glm::vec3& param,
 		const glm::vec3& color, float intensity);
 

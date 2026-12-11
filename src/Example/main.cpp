@@ -171,6 +171,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             frameOptions.nativeTaa = true;
         }
         else if (argument == "--shadow-demo") sceneKind = ViewerSceneKind::Shadow;
+        else if (argument == "--spot-shadow-demo") sceneKind = ViewerSceneKind::SpotShadow;
         else if (argument == "--shadow-cascades=3") shadowOptions.cascadeCount = 3;
         else if (argument == "--shadow-cascades=4") shadowOptions.cascadeCount = 4;
         else if (argument == "--shadow-cascade-debug") shadowOptions.visualizeCascades = true;
@@ -370,6 +371,15 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         camera.setPosition(shadowDemo.cameraPosition);
         camera.setOrientation(-90.f, 0.f);
         glfwSetWindowTitle(window, "Render Engine | OpenGL | Directional shadows");
+    } else if (sceneKind == ViewerSceneKind::SpotShadow) {
+        const auto shadowDemo = addViewerSpotShadowDemo(scene, assetManager);
+        if (!shadowDemo.caster) {
+            Logger::Error("Spot shadow demo geometry unavailable.");
+            return 1;
+        }
+        camera.setPosition(shadowDemo.cameraPosition);
+        camera.setOrientation(-90.f, 0.f);
+        glfwSetWindowTitle(window, "Render Engine | OpenGL | Spot shadows");
     } else {
         textureAction.label = "Change Floor Texture";
         scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");

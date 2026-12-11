@@ -3,6 +3,7 @@
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderGraph/RenderGraphResource.h>
 #include <Renderer/RenderFrameOptions.h>
+#include <Renderer/Shadow/LocalShadow.h>
 #include <memory>
 #include "Renderer/RenderQueue.h"
 class RenderGraph;
@@ -26,6 +27,8 @@ struct ScenePassOutput {
     RenderGraphResourceHandle emissiveMask; // 与 hdr 一样是单采样纹理，多重采样解析后也遵守此约定。
     RenderGraphResourceHandle singleSampleDepth;
     std::shared_ptr<const RenderQueue> surfaceQueue;
+    RenderGraphResourceHandle localShadowAtlas;
+    LocalShadowStats localShadows;
 };
 
 class MeshRenderer {
@@ -50,6 +53,11 @@ private:
         RenderGraph& graph, glm::mat4& lightSpaceMatrix);
     RenderGraphResourceHandle addCascadeShadowPass(const DirectionalShadowCascades& cascades,
         int tileWidth, int tileHeight, const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph);
+    RenderGraphResourceHandle addLocalShadowPass(const LocalShadowPlan& plan, const std::shared_ptr<RenderQueue>& queue,
+        RenderGraph& graph);
+    bool prepareShadowAtlas(std::unique_ptr<RenderTarget>& atlas, const char* name, int width, int height);
+    RenderGraphPassResult renderShadowAtlas(RenderContext& context, FrameBufferInfo& framebuffer, const RenderQueue& queue,
+        const std::vector<ShadowAtlasTile>& tiles, int columns, glm::ivec2 tileExtent);
     RenderGraphPassResult renderShadowView(RenderContext& context, FrameBufferInfo& framebuffer, const RenderQueue& queue,
         const glm::mat4& clipFromWorld);
 
@@ -68,6 +76,7 @@ private:
     RenderTarget& selectSceneTarget(std::uint32_t requestedSamples);
     std::unique_ptr<RenderTarget> shadowTarget_;
     std::unique_ptr<RenderTarget> shadowCascadeAtlas_;
+    std::unique_ptr<RenderTarget> localShadowAtlas_;
     FrameBufferInfo lightDebugFramebuffer_;
     std::shared_ptr<Shader> lightDebugShader;
     std::unique_ptr<Geometry> lightDebugGeometry_;

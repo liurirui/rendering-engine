@@ -21,6 +21,8 @@ file(GLOB Renderer_SOURCES
 list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Shadow/DirectionalShadow.cpp"
     "${CURRENT_DIR}/Renderer/Shadow/DirectionalShadow.h"
+    "${CURRENT_DIR}/Renderer/Shadow/LocalShadow.cpp"
+    "${CURRENT_DIR}/Renderer/Shadow/LocalShadow.h"
     "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.cpp"
     "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.h"
     "${CURRENT_DIR}/Renderer/Display/LuminanceMeter.cpp"

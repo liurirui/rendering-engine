@@ -15,7 +15,7 @@ class PointLight;
 class Scene;
 class SceneNode;
 
-enum class ViewerSceneKind { Default, Temporal, Shadow };
+enum class ViewerSceneKind { Default, Temporal, Shadow, SpotShadow };
 
 // 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);
@@ -35,6 +35,14 @@ inline const glm::vec3 viewerShadowDemoOrigin(900.f, 50.f, -700.f);
 // 几何和相机使用同一世界偏移，便于用近原点场景作对照。
 ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets,
     const glm::vec3& origin = viewerShadowDemoOrigin, const ViewerShadowOptions& options = {});
+
+struct ViewerSpotShadowDemo {
+    SceneNode* caster = nullptr;
+    SpotLight* light = nullptr;
+    glm::vec3 cameraPosition{};
+};
+ViewerSpotShadowDemo addViewerSpotShadowDemo(Scene& scene, AssetManager& assets,
+    const glm::vec3& origin = viewerShadowDemoOrigin);
 
 class ViewerTemporalDemo {
 public:

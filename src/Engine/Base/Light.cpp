@@ -1,4 +1,6 @@
 #include"Light.h"
+#include <algorithm>
+#include <cmath>
 NAMESPACE_START
 
 Light::Light(LightType type, const glm::vec3& color, float intensity) {
@@ -58,10 +60,10 @@ void DirectionLight::setDirection(const glm::vec3& direction) {
 }
 
 PointLight::PointLight(const glm::vec3& position, const glm::vec3& color, float intensity)
-    : Light(LightType::Point, color, intensity){
-    this->position = position;
+    : PointLight(LightType::Point, position, color, intensity) {}
 
-}
+PointLight::PointLight(LightType type, const glm::vec3& position, const glm::vec3& color, float intensity)
+    : Light(type, color, intensity), position(position) {}
 
 PointLight::~PointLight() {}
 
@@ -97,6 +99,22 @@ void PointLight::setAttenuation(float constant, float linear, float quadratic) {
     this->constant = constant;
     this->linear = linear;
     this->quadratic = quadratic;
+}
+
+SpotLight::SpotLight(const glm::vec3& position, const glm::vec3& direction, const glm::vec3& color, float intensity)
+    : PointLight(LightType::Spot, position, color, intensity) {
+    setDirection(direction);
+}
+
+void SpotLight::setDirection(const glm::vec3& direction) {
+    const auto length = glm::length(direction);
+    if (std::isfinite(length) && length > 1e-6f) direction_ = direction / length;
+}
+
+void SpotLight::setCone(float innerHalfAngle, float outerHalfAngle) {
+    if (!std::isfinite(innerHalfAngle) || !std::isfinite(outerHalfAngle)) return;
+    outerHalfAngle_ = std::clamp(outerHalfAngle, .5f, 85.f);
+    innerHalfAngle_ = std::clamp(innerHalfAngle, 0.f, outerHalfAngle_);
 }
 
 NAMESPACE_END

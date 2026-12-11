@@ -99,7 +99,8 @@ void addDemoQuad(MeshAsset& mesh, float left, float bottom, float right, float t
 }
 }
 
-ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin, const ViewerShadowOptions& options) {
+namespace {
+SceneNode* addViewerShadowGeometry(Scene& scene, AssetManager& assets, const glm::vec3& origin) {
     auto receiver = demoSurface("Shadow receiver", 0.f);
     auto caster = demoSurface("Offscreen caster", 0.f);
     receiver.material->material.diffuseColor = glm::vec3(.75f);
@@ -109,9 +110,16 @@ ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets, const g
     addDemoQuad(caster, -.45f, -.65f, .45f, .65f, 0.f);
     auto* receiverNode = attachViewerMesh(scene, assets, receiver, "viewer:shadow-receiver", false);
     auto* casterNode = attachViewerMesh(scene, assets, caster, "viewer:shadow-caster", true);
-    if (!receiverNode || !casterNode) return {};
+    if (!receiverNode || !casterNode) return nullptr;
     receiverNode->getTransform().setLocalPosition(origin);
     casterNode->getTransform().setLocalPosition(origin + glm::vec3(-2.4f, 0.f, 2.f));
+    return casterNode;
+}
+} // 匿名命名空间结束
+
+ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin, const ViewerShadowOptions& options) {
+    auto* casterNode = addViewerShadowGeometry(scene, assets, origin);
+    if (!casterNode) return {};
     // 光线在到达接收面前沿 +X 移动 2.4 个单位，阴影落在画面中央。
     auto* light = static_cast<DirectionLight*>(
         scene.AddLight(LightType::Direction, glm::vec3(1.2f, 0.f, -1.f), glm::vec3(1.f), 4.f));
@@ -119,6 +127,17 @@ ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets, const g
     light->shadowSettings.cascadeCount = options.cascadeCount;
     light->shadowSettings.visualizeCascades = options.visualizeCascades;
     light->shadowSettings.filter = options.filter;
+    return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
+}
+
+ViewerSpotShadowDemo addViewerSpotShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin) {
+    auto* casterNode = addViewerShadowGeometry(scene, assets, origin);
+    if (!casterNode) return {};
+    const glm::vec3 lightOffset(-4.8f, 0.f, 4.f);
+    auto* light = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, origin + lightOffset, glm::vec3(1.f), 8.f));
+    light->setDirection(-lightOffset);
+    light->setCone(12.f, 23.f);
+    light->setRange(12.f);
     return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
 }
 

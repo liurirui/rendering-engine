@@ -56,6 +56,7 @@ struct RenderFrameInput {
     std::uint64_t historyKey = 0;
     // 延长已提取光源对象的生命周期，其属性仍可修改。
     std::shared_ptr<const LightCollection> lightLifetime;
+    std::vector<const SpotLight*> spotLights;
 };
 
 NAMESPACE_END

@@ -93,6 +93,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if (!shadowDemo.caster) throw std::runtime_error("Directional shadow demo geometry unavailable.");
             camera.setPosition(shadowDemo.cameraPosition);
             camera.setOrientation(-90.f, 0.f);
+        } else if (sceneKind == ViewerSceneKind::SpotShadow) {
+            const auto shadowDemo = addViewerSpotShadowDemo(scene, assets);
+            if (!shadowDemo.caster) throw std::runtime_error("Spot shadow demo geometry unavailable.");
+            camera.setPosition(shadowDemo.cameraPosition);
+            camera.setOrientation(-90.f, 0.f);
         } else {
             const auto* floor = createViewerFloor(scene, assets);
             if (!floor || !floor->resolvedMaterial().hasDiffuseMap()) throw std::runtime_error("Vulkan scene texture failed to load.");
@@ -169,8 +174,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             const auto frame = renderer.renderFrame(scene, camera, options);
             const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback,
                 frame.requestedUpscaler, frame.appliedUpscaler, frame.requestedUpscalerAvailability, frame.upscalerFallback);
-            const auto label = temporalDemo ? demo.playbackLabel()
-                : sceneKind == ViewerSceneKind::Shadow ? "Directional shadows" : "";
+            const auto label = temporalDemo ? demo.playbackLabel() : sceneKind == ViewerSceneKind::Shadow ? "Directional shadows"
+                : sceneKind == ViewerSceneKind::SpotShadow ? "Spot shadows" : "";
             if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel ||
                 frame.sceneExtent != shownSceneExtent || frame.displayExtent != shownDisplayExtent)) {
                 displayedSampleStatus = sampleStatus;

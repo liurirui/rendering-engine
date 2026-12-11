@@ -72,6 +72,7 @@ OpenGL 与 Vulkan Compute 支持 SSBO 和单采样二维 storage image。RHI 托
 - 方向光在 Scene 内保存方向与阴影配置。Renderer 将未抖动的相机视图交给 MeshRenderer，默认以相机近端至 `maxDistance` 的视锥切片拟合单个正交投影。包围球固定投影宽高，灯空间中心按各轴阴影纹素对齐。MeshRenderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。设置 `fitCamera = false` 时用原有 `extent`、`nearPlane` 和 `farPlane` 的固定投影。
 - 拟合模式支持 `cascadeCount = 3` 或 `4`。通过 `splitLambda` 混合线性和对数分割，相邻层通过 `cascadeBlendFraction` 保留重叠的接收距离。MeshRenderer 在一个图阶段内写完 2×2 深度图集，默认前向技术按视距选层并混合交界样本。渲染级联时仍写出单区图，供旧技术和图集阶段失效时使用。
 - 方向光的滤波档位决定单点、3×3 或 5×5 PCF。拟合为核半径与投影中心取整预留空间。接收端将正交投影较粗一轴的世界纹素换算成归一化比较深度，对基础和受限斜率偏置做缩放。各点使用实际读取的纹素中心计算接收深度，越过投影深度的采样计为无遮挡。深度绘制只用光栅常量偏移补偿量化误差。
+- 聚光灯由 Scene 持有位置、方向、锥半角与原有衰减参数，也可由宿主在 `RenderFrameInput::spotLights` 提交。MeshRenderer 将外半角和光照距离映射到透视阴影视锥，用专用的局部光图集承载各灯的深度。图集瓦片由 `RenderFrameOptions::localShadows` 和设备上限约束，前向阶段只在图集写出后读取已获瓦片的灯。超过瓦片预算的灯仍提供照明。
 
 ## 3. 每帧渲染流程
 
@@ -358,7 +359,7 @@ ShaderLibrary 在交给 RHI 之前展开图形各阶段与 Compute 源码的 `#i
 
 Renderer 约每 500 ms 触发 ShaderLibrary 检查已尝试编译的入口及传递依赖。同一次轮询共享文件时间戳采样，已编译的变体只在其依赖变化时重新编译，手动 `Reload Shaders` 可强制重试。缺失路径也参与检查，首次失败后补齐文件即可恢复。图形着色器在候选编译并链接成功后替换后端程序，保留 Shader 对象地址。Compute 在创建成功后发布新管线快照，已借出的快照继续有效。失败时保留上一版。
 
-PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry、Schlick Fresnel。默认前向着色使用方向光和按提交顺序取用的最多 8 个有限范围点光源，间接光来自 irradiance diffuse、prefiltered specular 和 BRDF LUT。glTF combined texture 按 G=roughness、B=metallic 读取，旧式 shininess 会近似转换为 roughness。
+PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry、Schlick Fresnel。默认前向着色使用方向光，以及按提交顺序取用的最多 8 个有限范围点光源和 8 个聚光灯。间接光来自 irradiance diffuse、prefiltered specular 和 BRDF LUT。glTF combined texture 按 G=roughness、B=metallic 读取，旧式 shininess 会近似转换为 roughness。
 
 ## 7. IBL 原理
 
@@ -440,7 +441,7 @@ PBR 使用 metallic-roughness 工作流：GGX NDF、Smith/Schlick-GGX Geometry�
 2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
 3. Technique 当前由 C++ 注册文件路径，JSON/YAML 资产描述仍在规划中。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
-5. 方向光阴影已使用相机单区拟合或三至四级 CSM，支持颜色诊断、世界纹素偏置和三档滤波。`LightType::Spot` 目前保留枚举值，`Scene::AddLight` 对它返回空指针。
+5. 方向光阴影已使用相机单区拟合或三至四级 CSM，支持颜色诊断、世界纹素偏置和三档滤波。聚光灯使用共享的透视阴影图集，点光六面阴影与局部图集跨帧复用仍在规划中。
 6. glTF alpha mode 和 double-sided 已接入；transmission、skin animation、多 UV 与纹理 UV 变换尚未实现。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
 8. 尚无 draw call、显存、GPU timestamp 等完整渲染统计。
