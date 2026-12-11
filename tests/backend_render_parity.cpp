@@ -1909,6 +1909,259 @@ void verifyShutterBlur(RenderContext& context, const FrameCallback& beginFrame, 
     require(!isShutter(render()), "shutter ran with an unsupported jittered grid");
 }
 
+void verifyShutterCoverage(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    Camera camera(glm::vec3(0.f, 0.f, 3.f));
+    Scene scene("Shutter foreground coverage");
+    ViewerTemporalDemo demo;
+    require(demo.initialize(scene, assets), "missing foreground shutter fixture");
+    RenderFrameOptions options;
+    options.effect = PostProcessEffect::ShutterBlur;
+    options.bloom.enabled = false;
+    options.shutterBlur.shutterSeconds = 1.f / 60.f;
+    const auto capture = [&](unsigned tick) {
+        demo.setTick(scene, tick);
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color, "missing foreground shutter HDR");
+        return frame;
+    };
+    // 终点的前景左缘在 x=38.3，三个探针分别位于近层、邻近远层和更远的静止区域。
+    constexpr int row = 21;
+    options.resetMotionHistory = true;
+    const auto original = capture(60);
+    const float center = readPixel(*original.color, 38, row).r;
+    const float outside = readPixel(*original.color, 37, row).r;
+    const float still = readPixel(*original.color, 36, row).r;
+    require(center > 2.9f && outside < 1.f && still < 1.f, "foreground shutter probes did not straddle the panel edge");
+
+    capture(40);
+    options.time = 1.f / 60.f;
+    options.resetMotionHistory = false;
+    const auto swept = capture(60);
+    const float foregroundColor = readPixel(*swept.color, 38, row).r;
+    const float sweptOutside = readPixel(*swept.color, 37, row).r;
+    const float untranslated = readPixel(*swept.color, 36, row).r;
+    require(std::abs(foregroundColor - center) < .005f && sweptOutside > outside + .3f &&
+        std::abs(untranslated - still) < .005f, "foreground sweep or background isolation failed");
+    std::cout << "Shutter panel edge foreground=" << foregroundColor << ", neighboring background=" << outside << " -> " << sweptOutside
+              << ", stationary background=" << untranslated << '\n';
+
+    SceneNode* panel = nullptr;
+    for (const auto* node : scene.getVisibleMeshNodes()) {
+        const auto& meshes = node->getMeshes();
+        if (!meshes.empty() && meshes.front()->name == "Moving wire panel") panel = scene.findNode(node->getId());
+    }
+    require(panel, "missing shutter panel for transparent coverage");
+    auto& mesh = *panel->getMeshes().front();
+    auto transparent = std::make_shared<MaterialAsset>(*mesh.materialAsset);
+    transparent->material.alphaMode = MaterialAlphaMode::Blend;
+    transparent->material.opacity = .5f;
+    mesh.materialAsset = transparent;
+    options.resetMotionHistory = true;
+    options.time += 1.f / 60.f;
+    const auto blendOriginal = capture(60);
+    const float blendCenter = readPixel(*blendOriginal.color, 38, row).r;
+    require(blendCenter > .3f && blendCenter < center, "fixture did not draw a transparent panel");
+    capture(40);
+    options.time += 1.f / 60.f;
+    options.resetMotionHistory = false;
+    const auto blendMoved = capture(60);
+    require(std::abs(readPixel(*blendMoved.color, 38, row).r - blendCenter) < .005f &&
+        std::abs(readPixel(*blendMoved.color, 37, row).r - outside) < .005f, "transparent panel acquired opaque motion");
+}
+
+void verifyShutterRotations(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    constexpr float aspect = 97.f / 61.f;
+    Camera camera(glm::vec3(0.f, 0.f, 3.f));
+    const float worldUnitsPerPixel = 3.f * std::tan(glm::radians(camera.verticalFov() * .5f)) / 30.5f;
+    RenderFrameOptions options;
+    options.effect = PostProcessEffect::ShutterBlur;
+    options.bloom.enabled = false;
+    options.shutterBlur.shutterSeconds = 1.f / 60.f;
+    options.clearColor = glm::vec4(.025f, .025f, .025f, 1.f);
+
+    MeshAsset blade;
+    blade.name = "Shutter rotor";
+    blade.hasNormals = true;
+    const auto quad = [&](float left, float bottom, float right, float top) {
+        const auto base = static_cast<unsigned>(blade.vertices.size());
+        for (auto p : {glm::vec2(left, bottom), glm::vec2(right, bottom), glm::vec2(right, top), glm::vec2(left, top)}) {
+            MeshVertex vertex{};
+            vertex.position = glm::vec3(p, 0.f);
+            vertex.normal = {0.f, 0.f, 1.f};
+            blade.vertices.push_back(vertex);
+            blade.localBounds.encapsulate(vertex.position);
+        }
+        blade.indices.insert(blade.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    };
+    quad(-1.f, -.06f, 1.f, .06f);
+    quad(-.06f, -.9f, .06f, -.06f);
+    quad(-.06f, .06f, .06f, .9f);
+    auto bright = std::make_shared<MaterialAsset>();
+    bright->material.diffuseColor = glm::vec3(0.f);
+    bright->material.emissiveColor = glm::vec3(3.f);
+    RenderFrameInput rotor;
+    rotor.historyKey = 1;
+    auto& instance = rotor.instances.emplace_back();
+    instance.key = InstanceKey{1, 0};
+    instance.meshResource = assets.loadMeshResource("tests:shutter-rotor", blade);
+    instance.localBounds = blade.localBounds;
+    instance.materialAsset = bright;
+    instance.castShadows = false;
+    require(instance.meshResource != nullptr, "could not upload shutter rotor");
+    const auto render = [&](const auto& input) {
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.color, "missing rotating shutter fixture HDR");
+        return frame;
+    };
+
+    options.resetMotionHistory = true;
+    const auto still = render(rotor);
+    const glm::ivec2 bladePixel(64, 30), sweptPixel(64, 28);
+    const float baseline = readPixel(*still.color, sweptPixel.x, sweptPixel.y).r;
+    require(baseline < .04f && readPixel(*still.color, bladePixel.x, bladePixel.y).r > 2.9f,
+        "rotor probes did not straddle the blade");
+    const auto rotation = glm::rotate(glm::mat4(1.f), glm::radians(-30.f), glm::vec3(0.f, 0.f, 1.f));
+    instance.worldMatrix = rotation;
+    render(rotor);
+    instance.previousWorldMatrix = rotation;
+    instance.worldMatrix = glm::mat4(1.f);
+    options.resetMotionHistory = false;
+    options.time = 1.f / 60.f;
+    const auto spin = render(rotor);
+    require(spin.sceneVelocity && readPixel(*spin.color, sweptPixel.x, sweptPixel.y).r > baseline + .25f,
+        "rotating blade did not sweep into the adjacent pixel");
+    const glm::vec2 worldXY = (glm::vec2(bladePixel) + .5f - glm::vec2(48.5f, 30.5f)) * worldUnitsPerPixel;
+    const auto previousXY = glm::vec2(rotation * glm::vec4(worldXY, 0.f, 1.f));
+    const auto expectedSpin = (worldXY - previousXY) / worldUnitsPerPixel;
+    const auto measuredSpin = sampleFrameTexture(context, assets, *spin.sceneVelocity, bladePixel, beginFrame, endFrame, readPixel);
+    require(glm::length(glm::vec2(measuredSpin.foreground) * glm::vec2(97, 61) - expectedSpin) < .03f,
+        "rotor shutter trajectory disagreed with the projected blade rotation");
+
+    // 相机保持在同一位置，从固定三角形读取前后偏航造成的投影位移。
+    auto world = display_tests::createEdgeScene(assets);
+    world.historyKey = 2;
+    for (std::size_t i = 0; i < world.instances.size(); ++i) {
+        auto& item = world.instances[i];
+        item.key = InstanceKey{2, i};
+        item.previousWorldMatrix = item.worldMatrix;
+    }
+    options.resetMotionHistory = true;
+    const auto reference = render(world);
+    constexpr int row = 24;
+    constexpr std::array columns{33, 35, 37, 39, 41, 43, 45, 47};
+    std::array<float, columns.size()> referenceColors{};
+    for (std::size_t i = 0; i < columns.size(); ++i)
+        referenceColors[i] = readPixel(*reference.color, columns[i], row).r;
+
+    camera.setOrientation(-98.f, 0.f);
+    const auto priorView = camera.getView(aspect);
+    render(world);
+    options.resetMotionHistory = false;
+    options.time += 1.f / 60.f;
+    camera.setOrientation(-90.f, 0.f);
+    const auto yaw = render(world);
+    require(yaw.sceneVelocity, "camera rotation did not produce a velocity texture");
+    float yawColorChange = 0.f;
+    for (std::size_t i = 0; i < columns.size(); ++i)
+        yawColorChange = (std::max)(yawColorChange, std::abs(readPixel(*yaw.color, columns[i], row).r - referenceColors[i]));
+    constexpr int x = 31, y = 24;
+    const glm::vec2 ndc = 2.f * (glm::vec2(x, y) + .5f) / glm::vec2(97, 61) - 1.f;
+    const glm::vec2 worldAtProbe = (glm::vec2(x, y) + .5f - glm::vec2(48.5f, 30.5f)) * worldUnitsPerPixel;
+    const auto priorClip = priorView.viewProjection() * glm::vec4(worldAtProbe, 0.f, 1.f);
+    const auto yawVelocity = sampleFrameTexture(context, assets, *yaw.sceneVelocity, {x, y}, beginFrame, endFrame, readPixel);
+    const auto expectedYaw = (ndc - glm::vec2(priorClip) / priorClip.w) * .5f * glm::vec2(97, 61);
+    require(glm::length(glm::vec2(yawVelocity.foreground) * glm::vec2(97, 61) - expectedYaw) < .03f &&
+        yawColorChange > .05f, "pure camera rotation did not produce the expected geometry motion");
+    std::cout << "Shutter rotor velocity=" << expectedSpin.x << ',' << expectedSpin.y
+              << " px, yaw velocity=" << expectedYaw.x << ',' << expectedYaw.y
+              << " px, largest HDR change=" << yawColorChange << '\n';
+}
+
+void verifyShutterSampleBudget(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    Camera camera(glm::vec3(0.f, 0.f, 3.f));
+    const float worldUnitsPerPixel = 2.6f * std::tan(glm::radians(camera.verticalFov() * .5f)) / 30.5f;
+    RenderFrameInput input;
+    input.historyKey = 1;
+    const auto addPixels = [&](const char* name, const glm::vec3& emission, std::initializer_list<glm::ivec2> pixels) {
+        MeshAsset asset;
+        asset.name = name;
+        asset.hasNormals = true;
+        for (const auto p : pixels) {
+            const auto base = static_cast<unsigned>(asset.vertices.size());
+            for (auto corner : {glm::vec2(0, 0), glm::vec2(1, 0), glm::vec2(1, 1), glm::vec2(0, 1)}) {
+                MeshVertex vertex{};
+                const auto xy = (glm::vec2(p) + corner - glm::vec2(48.5f, 30.5f)) * worldUnitsPerPixel;
+                vertex.position = glm::vec3(xy, .4f);
+                vertex.normal = {0.f, 0.f, 1.f};
+                asset.vertices.push_back(vertex);
+                asset.localBounds.encapsulate(vertex.position);
+            }
+            asset.indices.insert(asset.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+        }
+        auto material = std::make_shared<MaterialAsset>();
+        material->material.diffuseColor = glm::vec3(0.f);
+        material->material.emissiveColor = emission;
+        const auto slot = input.instances.size();
+        auto& instance = input.instances.emplace_back();
+        instance.key = InstanceKey{1, slot};
+        instance.meshResource = assets.loadMeshResource(name, asset);
+        instance.materialAsset = material;
+        instance.localBounds = asset.localBounds;
+        instance.castShadows = false;
+        require(instance.meshResource != nullptr, "could not upload shutter budget fixture");
+    };
+    // 种子在中心的对角邻点，绿色只出现在水平轨迹的 ±4 px 上。
+    addPixels("tests:shutter-diagonal-seed", {3.f, 0.f, 0.f}, {{49, 31}});
+    addPixels("tests:shutter-axis-endpoints", {0.f, 3.f, 0.f}, {{44, 30}, {52, 30}});
+    RenderFrameOptions options;
+    options.effect = PostProcessEffect::ShutterBlur;
+    options.bloom.enabled = false;
+    options.shutterBlur.shutterSeconds = 1.f / 60.f;
+    options.shutterBlur.samples = 3;
+    options.clearColor = glm::vec4(.025f, .025f, .025f, 1.f);
+    const auto render = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.color, "missing shutter budget fixture HDR");
+        return frame;
+    };
+    const auto reference = render();
+    require(readPixel(*reference.color, 49, 31).r > 2.99f && readPixel(*reference.color, 44, 30).g > 2.99f &&
+        readPixel(*reference.color, 52, 30).g > 2.99f, "shutter budget fixture missed the seed or endpoints");
+
+    options.resetMotionHistory = true;
+    for (auto& instance : input.instances) instance.worldMatrix[3].x = -8.f * worldUnitsPerPixel;
+    render();
+    for (auto& instance : input.instances) {
+        instance.previousWorldMatrix = instance.worldMatrix;
+        instance.worldMatrix[3].x = 0.f;
+    }
+    options.resetMotionHistory = false;
+    options.time = 1.f / 60.f;
+    const glm::vec3 actual(readPixel(*render().color, 48, 30));
+    // 种子距水平轨迹 1 px，所以覆盖权重为 0.5。剩余预算放不下一对端点。
+    const auto expected = (glm::vec3(.025f) + .5f * glm::vec3(3.f, 0.f, 0.f)) / 1.5f;
+    std::cout << "Shutter off-axis seed budget RGB=" << actual.r << ',' << actual.g << ',' << actual.b << '\n';
+    require(glm::length(actual - expected) < .004f, "off-axis shutter seed exceeded the color sample budget");
+}
+
 void verifyTemporalQuality(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel, const std::filesystem::path& captureDirectory) {
     if (!captureDirectory.empty()) {
@@ -3249,6 +3502,12 @@ int main(int argc, char** argv) {
         if (testMode == "--verify-shutter") {
             verifyShutterBlur(gl, noop, noop, readGL);
             verifyShutterBlur(vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyShutterCoverage(gl, noop, noop, readGL);
+            verifyShutterCoverage(vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyShutterRotations(gl, noop, noop, readGL);
+            verifyShutterRotations(vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyShutterSampleBudget(gl, noop, noop, readGL);
+            verifyShutterSampleBudget(vulkan, beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan shutter validation reported errors");
             return;
