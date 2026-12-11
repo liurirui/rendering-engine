@@ -28,6 +28,7 @@ Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
     meshRenderer_.reset(new MeshRenderer(renderContext_, assetManager_));
     postProcessRenderer_.reset(new PostProcessRenderer(renderContext_, assetManager_));
     displayRenderer_.reset(new DisplayRenderer(renderContext_, assetManager_));
+    resize(renderContext_.windowsWidth, renderContext_.windowsHeight);
 }
 
 Renderer::~Renderer() = default;
@@ -56,6 +57,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
 
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
     RenderFrameOptions options, bool sceneInput) {
+    requestedRenderScale_ = options.renderScale;
+    synchronizeTargets();
     const bool singleSampleForTaa = options.nativeTaa && (options.sceneSamples == 2 || options.sceneSamples == 4);
     if (singleSampleForTaa) options.sceneSamples = 1;
     // Renderer 统一调度每帧的阴影、场景与后处理阶段。
@@ -67,7 +70,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     RenderedFrame frame;
     const auto extent = meshRenderer_->targetExtent();
     const bool hasTarget = meshRenderer_->hasValidTarget();
-    if (hasTarget) frame.view = camera.getView(static_cast<float>(extent.x) / extent.y);
+    if (hasTarget) {
+        frame.sceneExtent = extent;
+        frame.displayExtent = displayExtent_;
+        // 整数化场景网格会略微改变其宽高比，投影仍以最终显示网格为准。
+        frame.view = camera.getView(static_cast<float>(displayExtent_.x) / displayExtent_.y);
+    }
     ViewHistory* history = nullptr;
     const Texture2D* previousCapture = nullptr;
     const RenderTarget* previousFeedback = nullptr;
@@ -193,12 +201,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     }
     auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, reconstructedScene, frame.jitterPixels, shutter);
     auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
-        extent.x, extent.y, options.display);
+        displayExtent_.x, displayExtent_.y, options.display);
     if (options.nativeTaa && options.display.enabled && options.temporalDebug != TemporalDebugView::Off) {
         const TemporalDebugInputs debug{sceneOutput.hdr, capture, feedbackMotion, reprojection.rawInput,
             reprojection.validatedInput, reprojection.clippedInput, resolved.feedbackInput};
         const auto diagnostic = displayRenderer_->addTemporalDebug(frameGraph_, options.temporalDebug, debug,
-            extent, frame.jitterPixels, options.display.effectiveExposure(), hadFeedback);
+            extent, displayExtent_, frame.jitterPixels, options.display.effectiveExposure(), hadFeedback);
         if (diagnostic.isValid()) displayOutputs.push_back(diagnostic);
     }
     const auto hdrExport = frameGraph_.exportTexture("frame HDR", std::move(hdrOutputs));
@@ -258,22 +266,36 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
 }
 
 void Renderer::resize(int width, int height) {
-    // 窗口尺寸变化由这里统一分发，确保投影矩阵和所有 RenderTarget 同步更新。
-    if (width <= 0 || height <= 0) {
+    if (width <= 0 || height <= 0) return;
+    const auto previousDisplayRequest = requestedDisplayExtent_;
+    requestedDisplayExtent_ = {width, height};
+    if (!synchronizeTargets()) {
+        // 显示目标申请失败后由宿主重试 resize，后续场景提交仍沿用当前显示尺寸。
+        requestedDisplayExtent_ = previousDisplayRequest;
         return;
     }
-    const bool sizeChanged = meshRenderer_->targetExtent() != glm::ivec2(width, height);
-    if (!sizeChanged && meshRenderer_->hasValidTarget()) {
-        renderContext_.windowsWidth = width;
-        renderContext_.windowsHeight = height;
-        return;
-    }
+    renderContext_.windowsWidth = displayExtent_.x;
+    renderContext_.windowsHeight = displayExtent_.y;
+}
+
+bool Renderer::synchronizeTargets() {
+    if (requestedDisplayExtent_.x <= 0 || requestedDisplayExtent_.y <= 0) return false;
+    const double scale = std::isfinite(requestedRenderScale_) && requestedRenderScale_ > 0.f
+        ? (std::min)(double(requestedRenderScale_), 1.0) : 1.0;
+    const auto scaledAxis = [scale](int pixels) {
+        return (std::max)(1, int(std::round(pixels * scale)));
+    };
+    const glm::ivec2 sceneExtent{scaledAxis(requestedDisplayExtent_.x), scaledAxis(requestedDisplayExtent_.y)};
+    const bool sizeChanged = meshRenderer_->targetExtent() != sceneExtent || displayExtent_ != requestedDisplayExtent_;
+    if (!sizeChanged && meshRenderer_->hasValidTarget()) return true;
 
     frameGraph_.clear();
-    if (!meshRenderer_->resize(width, height)) {
-        Logger::Error("Renderer resize failed. Keeping the previous scene target.");
-        return;
+    if (!meshRenderer_->resize(sceneExtent.x, sceneExtent.y)) {
+        Logger::Error("Renderer resize failed. Keeping the previous scene and display extents.");
+        return false;
     }
+
+    displayExtent_ = requestedDisplayExtent_;
     for (auto& slot : viewHistories_) {
         slot.second.scenePoses.reset();
         slot.second.gpu = {};
@@ -285,10 +307,12 @@ void Renderer::resize(int width, int height) {
         postProcessRenderer_->releaseMotionTargets();
         renderTargetPool_.clear();
     }
-    renderContext_.windowsWidth = width;
-    renderContext_.windowsHeight = height;
-    const std::string status = sizeChanged ? "Renderer resized." : "Renderer scene target recovered.";
-    Logger::Info(status + " width=" + std::to_string(width) + ", height=" + std::to_string(height));
+    renderContext_.windowsWidth = displayExtent_.x;
+    renderContext_.windowsHeight = displayExtent_.y;
+    Logger::Info("Renderer targets ready. scene=" + std::to_string(sceneExtent.x) + "x" +
+        std::to_string(sceneExtent.y) + ", display=" + std::to_string(displayExtent_.x) + "x" +
+        std::to_string(displayExtent_.y));
+    return true;
 }
 
 const RenderStats& Renderer::getRenderStats() const {

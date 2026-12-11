@@ -2252,6 +2252,99 @@ void verifyShutterSampleBudget(RenderContext& context, const FrameCallback& begi
     require(glm::length(actual - expected) < .004f, "off-axis shutter seed exceeded the color sample budget");
 }
 
+void verifyRenderScale(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    Camera camera(glm::vec3(0.f, 0.f, 3.f));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.display.antiAliasing = DisplayAntiAliasing::FXAA;
+    options.exportSceneDepth = true;
+    const auto render = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.color && frame.displayColor && frame.sceneDepth, "scaled frame omitted a required output");
+        return frame;
+    };
+    const auto verifyExtents = [](const RenderedFrame& frame, glm::ivec2 scene, glm::ivec2 display) {
+        require(frame.sceneExtent == scene && frame.displayExtent == display &&
+            glm::ivec2(frame.color->width(), frame.color->height()) == scene &&
+            glm::ivec2(frame.sceneDepth->width(), frame.sceneDepth->height()) == scene &&
+            glm::ivec2(frame.displayColor->width(), frame.displayColor->height()) == display,
+            "scene and display texture grids did not follow the requested dimensions");
+    };
+    const auto native = render();
+    verifyExtents(native, {97, 61}, {97, 61});
+    const auto nativeProjection = native.view.projection;
+    options.renderScale = .67f;
+    options.jitterPixels = {.25f, -.125f};
+    const auto scaled = render();
+    verifyExtents(scaled, {65, 41}, {97, 61});
+    require(scaled.view.projection == nativeProjection &&
+        scaled.viewHistoryStatus == ViewHistoryStatus::TargetChanged && !scaled.previousStableView,
+        "scene scale changed the display aspect or retained incompatible history");
+
+    // 斜边夹具位于 z=0，深度探针为场景网格的整数坐标。
+    const glm::ivec2 probe(23, 16);
+    const auto depth = sampleFrameTexture(context, assets, *scaled.sceneDepth, probe, beginFrame, endFrame, readPixel);
+    const auto world = scaled.worldPositionFromDepth(probe, depth.foreground.r);
+    require(world && std::abs(world->z) < .003f, "scaled depth no longer reconstructs the fixture plane");
+    const auto clip = scaled.view.viewProjection() * glm::vec4(*world, 1.f);
+    const auto reconstructedPixel = (.5f + .5f * glm::vec2(clip) / clip.w) * glm::vec2(scaled.sceneExtent) + scaled.jitterPixels;
+    require(glm::length(reconstructedPixel - (glm::vec2(probe) + .5f)) < .003f,
+        "scaled depth used the display grid for jitter or inverse projection");
+
+    options.renderScale = .671f;
+    const auto sameGrid = render();
+    require(sameGrid.previousSampling && sameGrid.previousSampling->extent == glm::ivec2(65, 41),
+        "equivalent rounded requests reset the scene history");
+    options.renderScale = std::numeric_limits<float>::quiet_NaN();
+    const auto restored = render();
+    verifyExtents(restored, {97, 61}, {97, 61});
+    require(restored.viewHistoryStatus == ViewHistoryStatus::TargetChanged,
+        "restoring native size retained incompatible scene history");
+
+    options.renderScale = .67f;
+    options.nativeTaa = true;
+    options.temporalDebug = TemporalDebugView::Velocity;
+    const auto debug = render();
+    verifyExtents(debug, {65, 41}, {97, 61});
+    require(debug.nativeTaaApplied && debug.foregroundMotion &&
+        debug.displayColor->desc().debugName.find("display/temporal-debug:") == 0,
+        "scaled TAA diagnostics did not publish a display-size texture");
+
+    // 放大斜边夹具，使左侧边缘探针落在前后两帧的同一平面上。
+    auto& edge = input.instances.front();
+    edge.key = InstanceKey{1, 0};
+    const auto wide = glm::scale(glm::translate(glm::mat4(1.f), {2.f, 0.f, 0.f}), {8.f, 8.f, 1.f});
+    constexpr float motionUV = .006f;
+    const float displacement = 2.f * motionUV * 3.f / nativeProjection[0][0];
+    edge.worldMatrix = glm::translate(glm::mat4(1.f), {-displacement, 0.f, 0.f}) * wide;
+    options.resetMotionHistory = true;
+    options.temporalDebug = TemporalDebugView::Rejection;
+    render();
+    options.resetMotionHistory = false;
+    edge.previousWorldMatrix = edge.worldMatrix;
+    edge.worldMatrix = wide;
+    const auto edgeFrame = render();
+    require(edgeFrame.foregroundMotion && edgeFrame.depthValidatedSceneHistory,
+        "scaled edge probe omitted motion or validated history");
+    const float motion = readPixel(*edgeFrame.foregroundMotion, 0, 20).r;
+    const auto history = readPixel(*edgeFrame.depthValidatedSceneHistory, 0, 20);
+    const auto rejection = glm::vec3(readPixel(*edgeFrame.displayColor, 0, 30));
+    require(motion > .5f / 97.f && motion < .5f / 65.f && history.a > 0.f,
+        "scaled edge fixture did not place the two grids on opposite sides of the motion boundary");
+    std::cout << "Scaled reprojection edge: velocity=" << motion << ", history depth=" << history.a
+        << ", rejection RGB=" << rejection.r << ',' << rejection.g << ',' << rejection.b << '\n';
+    require(rejection == glm::vec3(0, 1, 0), "scaled rejection disagreed with accepted scene-grid history");
+    std::cout << "Render scale: 97x61 display, 65x41 scene and depth, TAA debug 97x61\n";
+}
+
 void verifyAaCombinations(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     AssetManager assets(context, ".");
@@ -3680,6 +3773,13 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-render-scale") {
+            verifyRenderScale(gl, noop, noop, readGL);
+            verifyRenderScale(vulkan, beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan render scale validation reported errors");
+            return;
+        }
         if (testMode == "--verify-aa-combinations") {
             verifyAaCombinations(gl, noop, noop, readGL);
             verifyAaCombinations(vulkan, beginVulkan, endVulkan, readVulkan);

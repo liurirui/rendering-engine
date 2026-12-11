@@ -91,6 +91,8 @@ Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显
 
 `RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。开启 FXAA 时，边缘判定使用感知亮度估计，滤波从线性纹理采样，像素步长由输入纹理尺寸计算。`DisplayOptions::fxaaQuality` 默认 High，使用八步端点搜索和 0.75 亚像素强度。Low 使用四步，提高低对比跳过阈值，将亚像素强度设为 0.5。FXAA 未写入时回退到同帧的 Tone Mapping 结果。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。
 
+Renderer 把 `resize(width, height)` 接受的物理帧缓冲尺寸作为显示网格。场景网格按 `RenderFrameOptions::renderScale` 逐轴四舍五入，每轴最少 1 像素。默认倍率为 1.0，非有限值或非正值回到 1.0，大于 1.0 的请求限制为 1.0。Renderer 只在场景目标准备成功后提交有效尺寸对，失败时保留此前的尺寸和历史。场景倍率由后续提交重试，显示变更由宿主调用 resize 重试，两个 Viewer 均按帧检查物理帧缓冲。实际场景或显示尺寸改变后释放旧网格的历史和池内目标；四舍五入结果相同的倍率共享历史。投影采用显示宽高比，抖动、深度、速度和场景后处理使用场景像素。Tone Mapping 在显示网格上双线性读取场景 HDR，FXAA、SMAA 和时域诊断写显示尺寸。当前 TAA 在场景网格上反馈，显示尺寸上的时域重建属于后续切片。
+
 SMAA 1x 同样读取 Tone Mapping 后的线性显示颜色。第一阶段按感知亮度在 RG16F 写入两个方向的边缘，第二阶段使用 AreaTex 和 SearchTex 搜索拐角、斜向与轴向图案，写入 RGBA16F 的四向权重。邻域混合读取这些权重并在线性显示颜色中滤波。工作台可选择边缘、权重或最终合成。两个诊断阶段和最终合成都使用同帧 Tone Mapping 作为回退。AssetManager 缓存线性查找表，DisplayRenderer 持有引用并调度 Pass，RenderGraph 管理中间输出。查找表来源、许可与采样约定记录在 [SMAA 参考资源](../resources/shaders/third_party/smaa/README.md)。
 
 ### 抗锯齿与镜头组合

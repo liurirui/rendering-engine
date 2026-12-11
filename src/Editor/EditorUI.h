@@ -15,6 +15,7 @@ class AssetManager;
 class Renderer;
 class Scene;
 struct CameraView;
+struct RenderedFrame;
 class SceneNode;
 class Mesh;
 
@@ -36,9 +37,8 @@ public:
     bool initialize(GLFWwindow* window, const char* glslVersion);
     void beginFrame();
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
-        const CameraView* displayedView, bool cameraIsLooking,
-        RenderFrameOptions& frameOptions, std::uint32_t sceneSamples,
-        const MaterialTextureAction& textureAction = {}, SceneSampleFallback sampleFallback = SceneSampleFallback::None);
+        const RenderedFrame& frame, bool presented, bool cameraIsLooking,
+        RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction = {});
     void render();
     void shutdown();
 

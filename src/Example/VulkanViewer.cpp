@@ -13,6 +13,7 @@
 #include <glfw3.h>
 #include "ViewerTemporalInput.h"
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <tuple>
 
@@ -121,6 +122,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         unsigned int targetExtents = 0;
         unsigned int clearFrames = 0;
         std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, bool> displayedSampleStatus{};
+        glm::ivec2 shownSceneExtent{0}, shownDisplayExtent{0};
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
@@ -138,12 +140,12 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 screenHandle.defines.push_back("SCREEN_FRAMEBUFFER_SRGB");
             }
             const auto screenShader = shaders.getPassStrict(screenHandle, ShaderPassType::Forward);
-            const int renderWidth = static_cast<int>(backbuffer.width());
-            const int renderHeight = static_cast<int>(backbuffer.height());
-            renderer.resize(renderWidth, renderHeight);
-            if (renderWidth != lastWidth || renderHeight != lastHeight) {
-                lastWidth = renderWidth;
-                lastHeight = renderHeight;
+            const int displayWidth = static_cast<int>(backbuffer.width());
+            const int displayHeight = static_cast<int>(backbuffer.height());
+            renderer.resize(displayWidth, displayHeight);
+            if (displayWidth != lastWidth || displayHeight != lastHeight) {
+                lastWidth = displayWidth;
+                lastHeight = displayHeight;
                 ++targetExtents;
             }
             if (smoke) {
@@ -159,11 +161,18 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             const auto frame = renderer.renderFrame(scene, camera, options);
             const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback, frame.nativeTaaApplied);
             const auto label = temporalDemo ? demo.playbackLabel() : std::string{};
-            if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel)) {
+            if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel ||
+                frame.sceneExtent != shownSceneExtent || frame.displayExtent != shownDisplayExtent)) {
                 displayedSampleStatus = sampleStatus;
                 shownDemoLabel = label;
+                shownSceneExtent = frame.sceneExtent;
+                shownDisplayExtent = frame.displayExtent;
                 auto title = "Render Engine | Vulkan | requested " + std::to_string(options.sceneSamples) +
                     "x, active " + std::to_string(frame.sceneSamples) + "x";
+                if (shownSceneExtent != shownDisplayExtent) {
+                    title += " | scene " + std::to_string(shownSceneExtent.x) + "x" + std::to_string(shownSceneExtent.y) +
+                        " / display " + std::to_string(shownDisplayExtent.x) + "x" + std::to_string(shownDisplayExtent.y);
+                }
                 if (frame.sceneSampleFallback != SceneSampleFallback::None)
                     title += std::string(" | ") + sceneSampleFallbackText(frame.sceneSampleFallback);
                 if (options.nativeTaa) title += frame.nativeTaaApplied ? " | TAA" : " | TAA unavailable";
@@ -185,8 +194,13 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 const bool hasExpectedDisplay = frames == 1 ? !frame.displayColor :
                     frame.displayColor && frame.displayColor->width() == backbuffer.width() &&
                     frame.displayColor->height() == backbuffer.height();
+                const glm::ivec2 expectedDisplay{displayWidth, displayHeight};
+                const glm::ivec2 expectedScene{
+                    (std::max)(1, int(std::round(displayWidth * double(options.renderScale)))),
+                    (std::max)(1, int(std::round(displayHeight * double(options.renderScale))))};
                 const bool expectedReconstruction = !options.nativeTaa || (frame.nativeTaaApplied && frame.sceneSamples == 1);
-                if (!hasExpectedHdr || !hasExpectedDisplay || !expectedReconstruction || cleared != expectClear) {
+                if (!hasExpectedHdr || !hasExpectedDisplay || !expectedReconstruction || cleared != expectClear ||
+                    frame.sceneExtent != expectedScene || frame.displayExtent != expectedDisplay) {
                     throw std::runtime_error("Vulkan smoke frame has invalid HDR, display size, or fallback status.");
                 }
             }

@@ -160,9 +160,6 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
         ShaderHandle(ShaderLibrary::DepthOnlyShaderName()), ShaderPassType::Shadow);
     defaultLitShader = assetManager_.getShaderLibrary().getPass(
         ShaderHandle(ShaderLibrary::DefaultLitShaderName()), ShaderPassType::Forward);
-    if (renderContext_.windowsWidth > 0 && renderContext_.windowsHeight > 0) {
-        resize(renderContext_.windowsWidth, renderContext_.windowsHeight);
-    }
     Logger::Info("Scene HDR target configured. colorAttachment=0, bloomMaskAttachment=1");
     graphicsPipeline.shader = defaultLitShader.get();
     PipelineColorBlendAttachment pipelineColorBlendAttachment;

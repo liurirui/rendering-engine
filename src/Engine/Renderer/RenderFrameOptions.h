@@ -150,10 +150,12 @@ struct RenderFrameOptions {
     bool exportTemporalResolve = false;
     // 导出光栅网格中每个 3×3 邻域最近表面的速度、预期前深度和当前深度。
     bool exportForegroundMotion = false;
-    // 原生分辨率 TAA 在单采样场景上运行，使用视口自己的八帧抖动和递归历史。
+    // TAA 在单采样场景网格上运行，使用视口自己的八帧抖动和递归历史。
     bool nativeTaa = false;
     TemporalDebugView temporalDebug = TemporalDebugView::Off;
     ShutterBlurOptions shutterBlur;
+    // 场景尺寸相对显示尺寸的每轴倍率，范围 (0, 1]。默认与显示同尺寸。
+    float renderScale = 1.f;
     bool usesShutterBlur() const { return effect == PostProcessEffect::ShutterBlur; }
     bool needsTemporalResolve() const { return exportTemporalResolve || nativeTaa; }
     bool needsForegroundMotion() const { return exportForegroundMotion || nativeTaa; }

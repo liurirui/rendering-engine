@@ -911,6 +911,33 @@ static void verifySharedContextViewHistory(FaultInjectingContext& context) {
     first.resize(width, height);
 }
 
+static void verifyScaledTargetRecovery(FaultInjectingContext& context) {
+    const int width = context.windowsWidth, height = context.windowsHeight;
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    RenderFrameInput input;
+    input.historyKey = 1;
+    const Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    require(renderer.renderFrame(input, camera, options).color, "missing native scene target");
+
+    const auto failures = context.failedTextureCount;
+    context.failTexture = "scene/hdr:color1";
+    options.renderScale = .67f;
+    const auto preserved = renderer.renderFrame(input, camera, options);
+    require(context.failedTextureCount == failures + 1 && preserved.color && preserved.displayColor &&
+        preserved.sceneExtent == glm::ivec2(97, 61) && preserved.displayExtent == glm::ivec2(97, 61) &&
+        preserved.viewHistoryStatus == ViewHistoryStatus::Continuous, "scale allocation failure changed the effective pair");
+    context.failTexture.clear();
+    const auto recovered = renderer.renderFrame(input, camera, options);
+    require(recovered.color && recovered.displayColor && recovered.sceneExtent == glm::ivec2(65, 41) &&
+        recovered.displayExtent == glm::ivec2(97, 61) && recovered.viewHistoryStatus == ViewHistoryStatus::TargetChanged,
+        "scale allocation did not recover and reset history on the next frame");
+    renderer.resize(width, height);
+}
+
 static void verifyInitialSceneTargetRetry(FaultInjectingContext& context) {
     const int width = context.windowsWidth;
     const int height = context.windowsHeight;
@@ -1522,6 +1549,7 @@ void main() {
         verifyMsaaRecovery(context);
         verifySharedContextViewHistory(context);
         verifyUnsubmittedHistory(context);
+        verifyScaledTargetRecovery(context);
         verifyInitialSceneTargetRetry(context);
 
         {

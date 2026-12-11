@@ -391,10 +391,12 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Mesh* mesh, const Cam
 }
 
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
-    const CameraView* displayedView, bool cameraIsLooking,
-    RenderFrameOptions& frameOptions, std::uint32_t sceneSamples,
-    const MaterialTextureAction& textureAction, SceneSampleFallback sampleFallback) {
+    const RenderedFrame& frame, bool presented, bool cameraIsLooking,
+    RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction) {
     if (!initialized_) return;
+    const auto* displayedView = presented ? &frame.view : nullptr;
+    const auto sceneSamples = frame.color ? frame.sceneSamples : 0;
+    const auto sampleFallback = frame.sceneSampleFallback;
 
     const auto sceneId = scene.getInstanceId();
     SceneNode* selectedObject = sceneId == selectionSceneId_ ? scene.findNode(selectedNodeId_) : nullptr;
@@ -448,6 +450,11 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::Checkbox("Light Markers", &frameOptions.debugLightMarkers);
         ImGui::ColorEdit3("Scene Clear Color", &frameOptions.clearColor.x);
         ImGui::SliderFloat("Exposure", &frameOptions.display.exposure, 0.1f, 5.0f, "%.2f");
+        ImGui::SliderFloat("Render scale", &frameOptions.renderScale, .25f, 1.f, "%.2f");
+        if (frame.color) {
+            ImGui::Text("Scene %d x %d | Display %d x %d",
+                frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
+        }
         int antiAliasing = 0;
         if (frameOptions.display.antiAliasing == DisplayAntiAliasing::FXAA)
             antiAliasing = frameOptions.display.fxaaQuality == FxaaQuality::Low ? 1 : 2;

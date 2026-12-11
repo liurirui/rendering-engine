@@ -43,6 +43,8 @@ cmake --build build/vulkan --config Release
 
 使用 `--smaa` 开启 SMAA 1x。OpenGL 工作台的 Display anti-aliasing 可选择 SMAA 1x，SMAA view 可查看合成结果、边缘或混合权重。
 
+两个 Viewer 接受 `--render-scale=0.67`。OpenGL 工作台的 Render scale 调整场景目标倍率并分别报告 Scene / Display 尺寸。显示抗锯齿和工作台 UI 继续在显示网格上运行。
+
 两端 Viewer 均可加 `--jitter-sequence` 观察投影抖动。固定镜头、保持默认 1×，在高对比轮廓上观察八帧重复的覆盖变化。各位置相对稳定网格的水平和垂直位移绝对值均小于半个渲染像素，此开关单独展示当前采样，尚无时域混合。
 
 在任一 Viewer 加 `--taa --msaa=4`，或在 OpenGL 工作台先选 4× 再勾选 **Native TAA (1x scene)**。开启后场景实际为 1×，原生分辨率 TAA 自动使用八帧抖动，在 HDR 域累积颜色；Bloom、镜头效果和色调映射使用重建结果。取消勾选后恢复所请求的场景采样。Vulkan 标题显示实际采样及 TAA 状态；单项资源不可用时仍可呈现本帧场景。

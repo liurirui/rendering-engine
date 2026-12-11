@@ -44,7 +44,6 @@ using std::to_string;
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions, bool temporalDemo);
 #endif
 
-void framebuffer_size_callback(GLFWwindow* window, int width, int height);
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 static void processInput(GLFWwindow* window, bool inputAvailable);
@@ -70,19 +69,6 @@ glm::vec3 lightPos(1.2f, 1.0f, 2.0f);
 //int main(int argc, char* argv[])
 
 bool debugGPU = true;
-
-struct WindowRenderState {
-    WindowRenderState(GLFWwindow* window, Renderer& renderer) : window(window), renderer(renderer) {
-        glfwSetWindowUserPointer(window, this);
-    }
-
-    ~WindowRenderState() { glfwSetWindowUserPointer(window, nullptr); }
-    WindowRenderState(const WindowRenderState&) = delete;
-    WindowRenderState& operator=(const WindowRenderState&) = delete;
-
-    GLFWwindow* window;
-    Renderer& renderer;
-};
 
 static bool directoryExists(const std::string& path)
 {
@@ -182,6 +168,14 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             }
         }
         else if (argument == "--bloom") frameOptions.bloom.enabled = true;
+        else if (argument.compare(0, 15, "--render-scale=") == 0) {
+            std::istringstream value(argument.substr(15));
+            float scale = 0.f;
+            if ((value >> scale) && value.eof() && std::isfinite(scale) && scale > 0.f && scale <= 1.f)
+                frameOptions.renderScale = scale;
+            else
+                Logger::Warn("Expected --render-scale in (0, 1]. argument=" + argument);
+        }
         else if (argument.compare(0, 7, "--msaa=") == 0) {
             const auto value = argument.substr(7);
             if (value == "1" || value == "2" || value == "4") {
@@ -259,7 +253,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         return 1;
     }
     glfwMakeContextCurrent(window);
-    glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
     glfwSetMouseButtonCallback(window, mouse_button_callback);
     glfwSetScrollCallback(window, scroll_callback);
     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
@@ -300,7 +293,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     AssetManager assetManager(openGLRenderContext, rootPath);
     std::shared_ptr<Shader> screenShader;
     Renderer renderer(openGLRenderContext, assetManager);
-    WindowRenderState windowRenderState(window, renderer);
     int initialFramebufferWidth = 0;
     int initialFramebufferHeight = 0;
     glfwGetFramebufferSize(window, &initialFramebufferWidth, &initialFramebufferHeight);
@@ -364,6 +356,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         
         int display_w, display_h;
         glfwGetFramebufferSize(window, &display_w, &display_h);
+        // 与 Vulkan 一样按当前物理帧缓冲同步，分配失败后下一帧可以重试。
+        renderer.resize(display_w, display_h);
         glViewport(0, 0, display_w, display_h);
         const auto& clearColor = frameOptions.clearColor;
         glClearColor(clearColor.x * clearColor.w, clearColor.y * clearColor.w, clearColor.z * clearColor.w, clearColor.w);
@@ -409,8 +403,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             openGLRenderContext.bindTexture2D(0, frame.displayColor);
             openGLRenderContext.draw(*screenQuad, 0, 6);
         }
-        editorUI.draw(renderer, scene, assetManager, displayedFrame ? &frame.view : nullptr, flyCamera.isLooking(),
-            frameOptions, frame.color ? frame.sceneSamples : 0, textureAction, frame.sceneSampleFallback);
+        editorUI.draw(renderer, scene, assetManager, frame, displayedFrame, flyCamera.isLooking(), frameOptions, textureAction);
         editorUI.render();
 
         glfwSwapBuffers(window);
@@ -454,18 +447,6 @@ static void processInput(GLFWwindow* window, bool inputAvailable)
     };
     flyCamera.move(glm::vec3(axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E),
         axis(GLFW_KEY_W, GLFW_KEY_S)), deltaTime);
-}
-
-// 窗口大小改变时，GLFW 会调用此回调。
-// ---------------------------------------------------------------------------------------------
-void framebuffer_size_callback(GLFWwindow* window, int width, int height)
-{
-    // 视口采用帧缓冲的实际像素尺寸。高像素密度显示器的帧缓冲可能比窗口的逻辑尺寸更大。
-    glViewport(0, 0, width, height);
-    WindowRenderState* state = static_cast<WindowRenderState*>(glfwGetWindowUserPointer(window));
-    if (state) {
-        state->renderer.resize(width, height);
-    }
 }
 
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int) {

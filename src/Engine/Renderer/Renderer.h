@@ -77,6 +77,9 @@ struct RenderedFrame {
     const Texture2D* foregroundMotion = nullptr;
     bool nativeTaaApplied = false;
     std::optional<ViewSamplingHistory> previousSampling;
+    // 实际场景和显示网格尺寸，以物理像素计。displayColor 关闭时仍报告显示网格。
+    glm::ivec2 sceneExtent{0};
+    glm::ivec2 displayExtent{0};
 };
 
 class Renderer {
@@ -88,7 +91,8 @@ public:
     const Texture2D* render(Scene& scene, Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options = {});
-    // 即使尺寸未变，也要重试此前不可用的目标。相同尺寸的有效目标可直接复用。
+    // 接收显示帧缓冲的物理像素尺寸。场景目标沿用最近提交的 renderScale。
+    // 相同尺寸时也允许显式重试此前未成功分配的目标。
     void resize(int width, int height);
     // 视口关闭时释放它的相机和实例历史；过期世代的通知不会清除新视口。
     void releaseViewHistory(RenderViewId viewId);
@@ -100,6 +104,7 @@ public:
 private:
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera,
         RenderFrameOptions options, bool sceneInput);
+    bool synchronizeTargets();
     RenderContext& renderContext_;
     AssetManager& assetManager_;
     std::unique_ptr<MeshRenderer> meshRenderer_;
@@ -110,6 +115,9 @@ private:
     RenderTargetPool renderTargetPool_;
     RenderGraph frameGraph_;
     RenderGraph::Stats lastRenderGraphStats_;
+    glm::ivec2 requestedDisplayExtent_{0};
+    glm::ivec2 displayExtent_{0};
+    float requestedRenderScale_ = 1.f;
     struct ScenePose {
         glm::mat4 world;
         std::weak_ptr<const MeshResource> geometry;

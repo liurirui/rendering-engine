@@ -28,7 +28,7 @@ public:
     FrameColorCandidates render(RenderGraph& graph, const FrameColorCandidates& hdr,
         int width, int height, const DisplayOptions& options);
     RenderGraphResourceHandle addTemporalDebug(RenderGraph& graph, TemporalDebugView mode, const TemporalDebugInputs& inputs,
-        glm::ivec2 extent, glm::vec2 jitterPixels, float exposure, bool hasPrevious);
+        glm::ivec2 sceneExtent, glm::ivec2 displayExtent, glm::vec2 jitterPixels, float exposure, bool hasPrevious);
 
 private:
     RenderGraphResourceHandle addSmaa(RenderGraph& graph, RenderGraphResourceHandle color,
