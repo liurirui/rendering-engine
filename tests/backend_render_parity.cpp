@@ -15,6 +15,7 @@
 #include <RHI/ShaderLayout.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
 #include "compute_buffer_fixture.h"
+#include "analytic_fog_fixture.h"
 #include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
 #include "display_test_scene.h"
@@ -5321,6 +5322,13 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-analytic-fog") {
+            volume_test::verifyAnalyticFog(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan analytic fog produced validation errors");
+            return;
+        }
         if (testMode == "--verify-weighted-transparency") {
             surface_test::verifyWeightedTransparency(vulkan, "Vulkan", beginVulkan, endVulkan,
                 [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });

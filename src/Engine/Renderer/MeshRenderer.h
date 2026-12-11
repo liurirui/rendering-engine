@@ -62,6 +62,7 @@ public:
     const LocalLightStats& localLightStats() const { return localLightStats_; }
     bool ambientOcclusionApplied() const { return ambientOcclusionApplied_; }
     bool screenSpaceReflectionApplied() const { return screenSpaceReflectionApplied_; }
+    SceneFogStatus sceneFogStatus() const { return sceneFogStatus_; }
     std::uint32_t transparentTransmissionDraws() const { return transparentTransmissionDraws_; }
     std::uint32_t weightedTransparencyDraws() const { return weightedTransparencyDraws_; }
 
@@ -110,9 +111,11 @@ private:
     FrameBufferInfo lightDebugFramebuffer_;
     FrameBufferInfo transparentFramebuffer_;
     FrameBufferInfo opaqueReflectionFramebuffer_;
+    FrameBufferInfo fogFramebuffer_;
     std::unique_ptr<Geometry> fullscreenQuad_;
     bool ambientOcclusionApplied_ = false;
     bool screenSpaceReflectionApplied_ = false;
+    SceneFogStatus sceneFogStatus_ = SceneFogStatus::Disabled;
     std::uint32_t transparentTransmissionDraws_ = 0;
     std::uint32_t weightedTransparencyDraws_ = 0;
     std::unique_ptr<SceneTextureHierarchy> sceneDepthHierarchy_;

@@ -21,6 +21,7 @@
 #include "Renderer/Surface/ScreenSpaceReflection.h"
 #include "Renderer/Surface/SceneTransmission.h"
 #include "Renderer/Surface/WeightedTransparency.h"
+#include "Renderer/Volume/AnalyticFog.h"
 #include "RenderFrameInput.h"
 #include "RenderFrameOptions.h"
 #include <glm/glm.hpp>
@@ -429,6 +430,7 @@ bool MeshRenderer::resize(int width, int height) {
     lightDebugFramebuffer_ = {};
     transparentFramebuffer_ = {};
     opaqueReflectionFramebuffer_ = {};
+    fogFramebuffer_ = {};
     if (!sceneTarget_) {
         const auto format = sceneBlendFormat(renderContext_);
         if (!format) {
@@ -731,6 +733,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     localLightStats_ = {};
     ambientOcclusionApplied_ = false;
     screenSpaceReflectionApplied_ = false;
+    sceneFogStatus_ = SceneFogStatus::Disabled;
     transparentTransmissionDraws_ = 0;
     weightedTransparencyDraws_ = 0;
     localLightStats_.requested = options.localLighting.mode;
@@ -942,7 +945,10 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         renderQueue->transparentItems.end(), [](const RenderItem& item) {
             return item.material && item.material->hasTransmission() && item.shader.name == ShaderLibrary::DefaultLitShaderName();
         });
-    const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted) && !renderQueue->transparentItems.empty();
+    const bool shadowDebug = mainLight && mainLight->shadowSettings.visualizeCascades;
+    const auto fog = resolveAnalyticFog(options.analyticFog, view.position.y, multisampled, shadowDebug, sceneFogStatus_);
+    const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted || fog) &&
+        !renderQueue->transparentItems.empty();
     auto& framebuffer = drawTarget.framebuffer();
     const auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", framebuffer,
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
@@ -975,12 +981,23 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     } else {
         screenSpaceReflection_.reset();
     }
-    if (splitTransparency) {
-        RenderGraphResourceHandle transmission;
-        if (wantsTransmission) {
-            if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
-            if (fullscreenQuad_) transmission = addTransmissionInput(rg, shaders, *fullscreenQuad_, sceneTarget, depth, view);
+    // 屏幕空间反射和折射背景都取原不透明辐亮度，雾随后合成到主颜色和自发光遮罩。
+    RenderGraphResourceHandle transmission;
+    if (wantsTransmission) {
+        if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
+        if (fullscreenQuad_) transmission = addTransmissionInput(rg, shaders, *fullscreenQuad_, sceneTarget, depth, view);
+    }
+    if (fog) {
+        if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
+        if (fullscreenQuad_) {
+            if (fogFramebuffer_.colorAttachments.empty()) {
+                fogFramebuffer_.colorAttachments = framebuffer.colorAttachments;
+                for (auto& attachment : fogFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
+            }
+            addAnalyticFogPass(rg, shaders, *fullscreenQuad_, fogFramebuffer_, sceneTarget, bloomMask, depth, view, *fog, sceneFogStatus_);
         }
+    }
+    if (splitTransparency) {
         if (transparentFramebuffer_.colorAttachments.empty()) {
             transparentFramebuffer_.colorAttachments = framebuffer.colorAttachments;
             for (auto& attachment : transparentFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;

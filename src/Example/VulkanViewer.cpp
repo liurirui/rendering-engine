@@ -14,6 +14,7 @@
 #include "ViewerTemporalInput.h"
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 
@@ -154,6 +155,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, UpscalerMode, UpscalerMode, UpscalerAvailability,
             UpscalerFallback> displayedSampleStatus{};
         glm::ivec2 shownSceneExtent{0}, shownDisplayExtent{0};
+        std::optional<SceneFogStatus> loggedFogStatus;
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
@@ -234,6 +236,10 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 if (!lastFrameCleared) Logger::Warn("Vulkan Viewer presented a clear frame while display output was unavailable.");
             }
             lastFrameCleared = cleared;
+            if (options.analyticFog.enabled && frame.color && frame.sceneFog != loggedFogStatus) {
+                loggedFogStatus = frame.sceneFog;
+                Logger::Info(std::string("Vulkan Viewer scene fog: ") + sceneFogStatusText(frame.sceneFog));
+            }
             if (options.screenSpaceReflection.measureTrace) {
                 const auto counts = renderer.readLastScreenSpaceReflectionMetrics();
                 if (!counts) Logger::Info("Vulkan Viewer SSR measurement unavailable for this frame.");

@@ -106,6 +106,7 @@ const char* ShaderLibrary::SceneColorReduceShaderName() { return "engine/scene/o
 const char* ShaderLibrary::ScreenSpaceReflectionShaderName() { return "engine/scene/ssr-trace"; }
 const char* ShaderLibrary::ScreenSpaceReflectionCompositeShaderName() { return "engine/scene/ssr-composite"; }
 const char* ShaderLibrary::ScreenSpaceReflectionReduceShaderName() { return "engine/scene/ssr-reduce"; }
+const char* ShaderLibrary::AnalyticFogShaderName() { return "engine/scene/analytic-fog"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
 const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighting/cluster-count"; }
@@ -233,6 +234,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/screen_space_reflection_composite.frag", ""});
     registerComputePass(ScreenSpaceReflectionReduceShaderName(), {"resources/shaders/screen_space_reflection_reduce.comp",
         {{0, BufferAccess::StorageWrite}}, {{1, TextureFormat::RGBA32_Float, TextureAccess::StorageRead}}});
+    registerPass(AnalyticFogShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/analytic_fog.frag", ""});
 }
 
 void ShaderLibrary::registerTechnique(const ShaderTechniqueDesc& technique) {

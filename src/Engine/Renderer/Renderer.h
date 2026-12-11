@@ -129,6 +129,7 @@ struct RenderedFrame {
     const Texture2D* screenSpaceReflectionTrace = nullptr;
     // 成功合成了屏幕空间反射。单个未命中纹素仍保留探针镜面光。
     bool screenSpaceReflectionApplied = false;
+    SceneFogStatus sceneFog = SceneFogStatus::Disabled;
     // 本帧实际绑定不透明背景的透射绘制数。其余透明绘制沿用普通混合。
     std::uint32_t transparentTransmissionDraws = 0;
     // 成功加权合成的绘制数。不可用时这些材质回退到有序透明。

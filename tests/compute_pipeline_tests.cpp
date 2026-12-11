@@ -2,6 +2,7 @@
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include "compute_buffer_fixture.h"
+#include "analytic_fog_fixture.h"
 #include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
 #include "depth_hierarchy_fixture.h"
@@ -158,6 +159,36 @@ public:
 
 private:
     unsigned nearestTextures_ = 0;
+};
+
+class AnalyticFogFailureContext final : public OpenGLRenderContext {
+public:
+    void failNextFogPreparation() { armed_ = true; }
+    bool injectedNativeError() const { return injectedNativeError_; }
+
+    bool beginRendering(FrameBufferInfo& target) override {
+        if (!OpenGLRenderContext::beginRendering(target)) return false;
+        const auto& colors = target.colorAttachments;
+        isFogPass_ = colors.size() == 2 && colors[0].action == AttachmentAction::Load && !target.depthStencilAttachment.texture &&
+            colors[0].texture && colors[0].texture->desc().debugName == "scene/hdr:color0";
+        return true;
+    }
+
+    void bindPipeline(GraphicsPipeline& pipeline) override {
+        if (armed_ && isFogPass_) {
+            armed_ = false;
+            injectedNativeError_ = true;
+            // 无效枚举产生 GL_INVALID_ENUM。由雾阶段检查错误，夹具不读取或清除 GL 状态。
+            glEnable(static_cast<GLenum>(-1));
+            throw std::runtime_error("Injected analytic fog preparation failure before drawing");
+        }
+        OpenGLRenderContext::bindPipeline(pipeline);
+    }
+
+private:
+    bool armed_ = false;
+    bool isFogPass_ = false;
+    bool injectedNativeError_ = false;
 };
 
 class WeightedTransparencyFailureContext final : public FullscreenFailureContext {
@@ -421,12 +452,13 @@ int main(int argc, char** argv) {
     const bool reflectionRaster = testMode == "--verify-ssr-trace-raster";
     const bool gtao = testMode == "--verify-gtao";
     const bool transmission = testMode == "--verify-transmission";
+    const bool analyticFog = testMode == "--verify-analytic-fog";
     const bool weightedHalf = testMode == "--verify-weighted-transparency-half";
     const bool weightedRaster = testMode == "--verify-weighted-transparency" || weightedHalf;
     const bool weightedTransparency = weightedRaster || testMode == "--verify-weighted-transparency-gl43";
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
         testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" ||
-        fixedLights || hierarchyRaster || reflectionRaster || gtao || transmission || weightedRaster;
+        fixedLights || hierarchyRaster || reflectionRaster || gtao || transmission || analyticFog || weightedRaster;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -440,6 +472,7 @@ int main(int argc, char** argv) {
     Logger::Initialize("logs/compute-regression", false);
     int result = 0;
     unsigned debugErrors = 0;
+    unsigned expectedDebugErrors = 0;
     bool debugCallbackInstalled = false;
     try {
         require(gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress)) != 0, "OpenGL entry points unavailable");
@@ -456,6 +489,14 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (analyticFog) {
+            AnalyticFogFailureContext fogContext;
+            const auto noop = [] {};
+            volume_test::verifyAnalyticFog(fogContext, "OpenGL", noop, noop,
+                [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); },
+                [&] { fogContext.failNextFogPreparation(); });
+            require(fogContext.injectedNativeError(), "analytic fog regression did not inject the native error");
+            if (debugCallbackInstalled) expectedDebugErrors = 1;
         } else if (weightedTransparency) {
             WeightedTransparencyFailureContext weightedContext(weightedHalf);
             const auto noop = [] {};
@@ -567,7 +608,7 @@ int main(int argc, char** argv) {
             std::cout << "OpenGL compute pipeline capability unavailable\n";
             result = 77;
         }
-        require(debugErrors == 0, "unexpected OpenGL debug errors in compute regression");
+        require(debugErrors == expectedDebugErrors, "unexpected OpenGL debug error count in compute regression");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

@@ -91,6 +91,7 @@ public:
     static const char* ScreenSpaceReflectionShaderName();
     static const char* ScreenSpaceReflectionCompositeShaderName();
     static const char* ScreenSpaceReflectionReduceShaderName();
+    static const char* AnalyticFogShaderName();
     static const char* ToneMapShaderName();
     static const char* LuminanceClearShaderName();
     static const char* ClusterLightCountShaderName();

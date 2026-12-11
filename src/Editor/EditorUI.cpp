@@ -608,6 +608,19 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             }
         }
 
+        if (ImGui::CollapsingHeader("Analytic Fog")) {
+            auto& fog = frameOptions.analyticFog;
+            ImGui::Checkbox("Enable Fog", &fog.enabled);
+            if (fog.enabled) {
+                ImGui::ColorEdit3("Fog Color (linear)", &fog.color.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+                ImGui::DragFloat("Extinction (m^-1)", &fog.extinction, .005f, 0.f, 5.f, "%.3f");
+                ImGui::DragFloat("Reference Height (m)", &fog.referenceHeight, .1f);
+                ImGui::DragFloat("Height Falloff (m^-1)", &fog.heightFalloff, .005f, 0.f, 5.f, "%.3f");
+                ImGui::DragFloat("Max Distance (m)##fog", &fog.maxDistance, .1f, .01f, 1000.f, "%.2f");
+                if (frame.color) ImGui::TextUnformatted(sceneFogStatusText(frame.sceneFog));
+            }
+        }
+
         if (ImGui::CollapsingHeader("Shader System")) {
             const ShaderLibraryStats stats = assetManager.getShaderLibrary().getStats();
             ImGui::Text("Techniques: %llu", static_cast<unsigned long long>(stats.techniqueCount));

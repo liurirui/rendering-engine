@@ -438,6 +438,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.sceneDepthHierarchy = frameGraph_.exportedTexture(depthHierarchyExport);
     frame.screenSpaceReflectionTrace = frameGraph_.exportedTexture(traceExport);
     frame.screenSpaceReflectionApplied = meshRenderer_->screenSpaceReflectionApplied();
+    frame.sceneFog = meshRenderer_->sceneFogStatus();
     frame.transparentTransmissionDraws = meshRenderer_->transparentTransmissionDraws();
     frame.weightedTransparencyDraws = meshRenderer_->weightedTransparencyDraws();
     frame.opaqueColor = frameGraph_.exportedTexture(frame.screenSpaceReflectionApplied ? reflectedOpaqueExport : opaqueExport);

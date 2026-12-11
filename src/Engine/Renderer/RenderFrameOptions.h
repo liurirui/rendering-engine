@@ -221,6 +221,29 @@ struct ScreenSpaceReflectionMetrics {
     std::uint32_t eligiblePixels() const { return hitPixels + missedPixels; }
 };
 
+struct AnalyticFogOptions {
+    bool enabled = false;
+    glm::vec3 color{.42f, .54f, .66f}; // 介质源颜色，采用场景线性 RGB。
+    float extinction = .085f; // 参考高度处的消光，单位 m⁻¹。
+    float referenceHeight = 0.f; // 世界 Y，高度单位 m。
+    float heightFalloff = 0.f; // 高度密度的指数衰减，单位 m⁻¹。零为均匀介质。
+    float maxDistance = 32.f; // 从相机沿射线积分的上限，单位 m。
+};
+
+enum class SceneFogStatus { Disabled, InvalidSettings, Multisampled, ShadowDebug, Unavailable, Analytic };
+
+inline const char* sceneFogStatusText(SceneFogStatus status) {
+    switch (status) {
+    case SceneFogStatus::Disabled: return "disabled or zero extinction";
+    case SceneFogStatus::InvalidSettings: return "invalid settings";
+    case SceneFogStatus::Multisampled: return "requires single-sample scene depth";
+    case SceneFogStatus::ShadowDebug: return "directional shadow debug";
+    case SceneFogStatus::Unavailable: return "fog pass unavailable";
+    case SceneFogStatus::Analytic: return "analytic fog active";
+    }
+    return "unknown";
+}
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -272,6 +295,7 @@ struct RenderFrameOptions {
     // 请求当前单采样不透明深度的最近、最远视深层级。需要支持 storage image 的计算后端。
     bool exportDepthHierarchy = false;
     ScreenSpaceReflectionOptions screenSpaceReflection;
+    AnalyticFogOptions analyticFog;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

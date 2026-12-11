@@ -1,0 +1,86 @@
+#include "AnalyticFog.h"
+
+#include <Assets/ShaderLibrary.h>
+#include <Base/Camera.h>
+#include <Renderer/RenderCommand.h>
+#include <Renderer/RenderGraph/RenderGraph.h>
+#include <RHI/Shader.h>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
+NAMESPACE_START
+
+std::optional<AnalyticFog> resolveAnalyticFog(const AnalyticFogOptions& options, float eyeHeight,
+    bool multisampled, bool shadowDebug, SceneFogStatus& status) {
+    status = SceneFogStatus::Disabled;
+    if (!options.enabled || options.extinction == 0.f) return {};
+
+    status = SceneFogStatus::InvalidSettings;
+    if (!std::isfinite(options.extinction) || options.extinction < 0.f || !std::isfinite(eyeHeight) ||
+        !std::isfinite(options.referenceHeight) || !std::isfinite(options.heightFalloff) || options.heightFalloff < 0.f ||
+        !std::isfinite(options.maxDistance) || options.maxDistance <= 0.f ||
+        !std::isfinite(options.color.r) || options.color.r < 0.f || !std::isfinite(options.color.g) || options.color.g < 0.f ||
+        !std::isfinite(options.color.b) || options.color.b < 0.f) return {};
+    const double logEyeExtinction = std::log(double(options.extinction)) -
+        double(options.heightFalloff) * (double(eyeHeight) - options.referenceHeight);
+    constexpr auto maxFloat = (std::numeric_limits<float>::max)();
+    if (std::abs(logEyeExtinction) > maxFloat || double(options.heightFalloff) * options.maxDistance > maxFloat) return {};
+
+    if (multisampled) {
+        status = SceneFogStatus::Multisampled;
+        return {};
+    }
+    if (shadowDebug) {
+        status = SceneFogStatus::ShadowDebug;
+        return {};
+    }
+    status = SceneFogStatus::Unavailable;
+    return AnalyticFog{options.color, static_cast<float>(logEyeExtinction), options.heightFalloff, options.maxDistance};
+}
+
+void addAnalyticFogPass(RenderGraph& graph, ShaderLibrary& shaders, const Geometry& quad, FrameBufferInfo& target,
+    RenderGraphResourceHandle color, RenderGraphResourceHandle emissive, RenderGraphResourceHandle depth,
+    const CameraView& view, const AnalyticFog& fog, SceneFogStatus& status) {
+    constexpr auto name = "scene/analytic-fog";
+    const auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::AnalyticFogShaderName()), ShaderPassType::Forward);
+    if (!shader) return;
+
+    using Access = RenderGraphResourceAccess;
+    graph.addPass(name, {{depth, TextureAccess::ShaderSample}, Access::colorAttachment(color, target.colorAttachments[0]),
+        Access::colorAttachment(emissive, target.colorAttachments[1])},
+        [&quad, &target, &status, shader, depth, fog, inverseProjection = glm::inverse(view.projection),
+            worldFromView = glm::inverse(view.view), name](RenderContext* context, const RenderGraphPassInputs& inputs) {
+            const auto* sceneDepth = inputs.sampledTexture(depth);
+            if (!sceneDepth || !context->beginRendering(target)) return RenderGraphPassResult::Skipped;
+            constexpr auto prepare = "prepare analytic fog draw";
+            const bool configured = runRenderCommand(prepare, [&] {
+                GraphicsPipeline pipeline;
+                pipeline.shader = shader.get();
+                pipeline.rasterizationState.cullMode = CullMode::None;
+                // 颜色为 L + T * C，遮罩只衰减自发光。两个目的附件的 alpha 都保持原值。
+                const BlendState blend{BlendFactor::One, BlendFactor::OneMinusSrcAlpha, BlendFactor::Zero, BlendFactor::One};
+                pipeline.rasterizationState.blendState.attachmentsBlendState = {{0, blend}, {1, blend}};
+                context->setDepthStencilState({false, false});
+                context->bindPipeline(pipeline);
+                if (!context->bindPassTexture2D(0, *sceneDepth)) throw std::runtime_error("Analytic fog could not bind scene depth.");
+                shader->setInt("sceneDepth", 0);
+                shader->setMat4("inverseProjection", inverseProjection);
+                shader->setMat4("worldFromView", worldFromView);
+                shader->setVec3("fogColor", fog.color);
+                shader->setFloat("logEyeExtinction", fog.logEyeExtinction);
+                shader->setFloat("heightFalloff", fog.heightFalloff);
+                shader->setFloat("maxDistance", fog.maxDistance);
+            });
+            // 两张颜色附件均为 Load。准备失败时检查并记录原生错误，结束阶段后仍可用之前的内容。
+            const bool ready = context->checkErrors(prepare) && configured;
+            const bool drawn = ready && runRenderCommand(name, [&] { context->draw(quad, 0, 6); });
+            const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
+            if (!context->checkErrors(name) || !ended) return RenderGraphPassResult::Failed;
+            if (!drawn) return RenderGraphPassResult::Skipped;
+            status = SceneFogStatus::Analytic;
+            return RenderGraphPassResult::Success;
+        });
+}
+
+NAMESPACE_END
