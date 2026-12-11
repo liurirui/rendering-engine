@@ -2,6 +2,7 @@
 
 #include <Base/Bounds.h>
 #include <Base/Constants.h>
+#include <Base/FogMedium.h>
 #include <Base/Light.h>
 #include <cstdint>
 #include <memory>
@@ -44,6 +45,11 @@ struct RenderInstance {
     std::uint64_t motionGeneration = 0;
 };
 
+struct RenderFogMedium {
+    FogMedium medium;
+    glm::mat4 worldFromLocal{1.f}; // 从标准局部盒或球到世界空间的仿射矩阵。
+};
+
 struct RenderFrameInput {
     // 提交可见实例时，GPU 资源必须属于当前渲染器的上下文。
     std::vector<RenderInstance> instances;
@@ -57,6 +63,7 @@ struct RenderFrameInput {
     // 延长已提取光源对象的生命周期，其属性仍可修改。
     std::shared_ptr<const LightCollection> lightLifetime;
     std::vector<const SpotLight*> spotLights;
+    std::vector<RenderFogMedium> fogMedia;
 };
 
 NAMESPACE_END

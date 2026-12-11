@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AnalyticFog.h"
+#include <Renderer/RenderFrameInput.h>
 #include <RHI/RenderContext.h>
 
 NAMESPACE_START
@@ -12,13 +13,17 @@ struct FroxelFogGrid {
     glm::uvec3 extent{0};
     std::uint32_t tileSize = 0;
     std::uint64_t imageBytes = 0;
+    float maxDistance = 0.f;
+    std::uint32_t localMediaCount = 0;
+    std::uint32_t localTileReferences = 0;
 };
 
 class FroxelFog {
 public:
     void trimImagesToBudget(std::uint64_t budgetBytes);
     FroxelFogGrid schedule(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, const CameraView& view,
-        glm::ivec2 sceneExtent, const AnalyticFog& fog, const FroxelFogOptions& options, FroxelFogFallback& fallback);
+        glm::ivec2 sceneExtent, const AnalyticFog* fog, float maxDistance, const std::vector<RenderFogMedium>& localMedia,
+        const FroxelFogOptions& options, FroxelFogFallback& fallback);
 
 private:
     bool prepareImages(RenderContext& context, glm::uvec3 extent, std::uint64_t imageBytes);
@@ -28,6 +33,8 @@ private:
     std::unique_ptr<Texture2D> medium_;
     std::unique_ptr<Texture2D> integrated_;
     std::unique_ptr<Buffer> parameters_;
+    std::unique_ptr<Buffer> localMedia_;
+    std::unique_ptr<Buffer> localTileTable_;
 };
 
 NAMESPACE_END

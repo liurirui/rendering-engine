@@ -2,8 +2,10 @@
 
 #include "Transform.h"
 #include <Scene/Mesh.h>
+#include <Base/FogMedium.h>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,6 +34,8 @@ public:
     const std::vector<std::unique_ptr<Mesh>>& getMeshes() const { return meshes_; }
     const std::vector<std::unique_ptr<SceneNode>>& getChildren() const { return children_; }
     SceneNode* getParent() const { return parent_; }
+    const std::optional<FogMedium>& getFogMedium() const { return fogMedium_; }
+    void setFogMedium(std::optional<FogMedium> medium) { fogMedium_ = medium; }
     // 网格槽位只在末尾追加，提取出的实例键依赖槽位在节点内的位置。
     void addMesh(std::unique_ptr<Mesh> mesh);
 
@@ -49,6 +53,7 @@ private:
     Transform transform_;
     std::vector<std::unique_ptr<Mesh>> meshes_;
     std::vector<std::unique_ptr<SceneNode>> children_;
+    std::optional<FogMedium> fogMedium_;
     SceneNode* parent_ = nullptr;
     bool sceneRoot_ = false;
     bool visible_ = true;

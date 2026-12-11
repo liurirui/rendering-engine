@@ -16,7 +16,7 @@ class PointLight;
 class Scene;
 class SceneNode;
 
-enum class ViewerSceneKind { Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency };
+enum class ViewerSceneKind { Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog };
 
 // 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);
@@ -62,6 +62,7 @@ struct ViewerPbrGrid {
 };
 
 ViewerPbrGrid addViewerPbrGrid(Scene& scene, AssetManager& assets);
+bool addViewerLocalFog(Scene& scene);
 
 inline const glm::vec3 viewerGlassCameraPosition(0.f, 0.f, 4.f);
 bool addViewerGlassDemo(Scene& scene, AssetManager& assets);

@@ -104,9 +104,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if (!shadowDemo.caster) throw std::runtime_error("Point shadow demo geometry unavailable.");
             camera.setPosition(shadowDemo.cameraPosition);
             camera.setOrientation(-90.f, 0.f);
-        } else if (sceneKind == ViewerSceneKind::PbrGrid) {
+        } else if (sceneKind == ViewerSceneKind::PbrGrid || sceneKind == ViewerSceneKind::LocalFog) {
             const auto grid = addViewerPbrGrid(scene, assets);
             if (!grid) throw std::runtime_error("PBR sphere grid unavailable.");
+            if (sceneKind == ViewerSceneKind::LocalFog && !addViewerLocalFog(scene))
+                throw std::runtime_error("Local fog demo media unavailable.");
             camera.setPosition(grid.cameraPosition);
             camera.setOrientation(-90.f, 0.f);
         } else if (sceneKind == ViewerSceneKind::Glass) {
@@ -145,7 +147,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         ViewerTemporalInput temporalInput;
         std::string shownDemoLabel;
         RenderFrameOptions options = initialOptions;
-        options.clearColor = sceneKind == ViewerSceneKind::PbrGrid ? glm::vec4(.023f, .026f, .031f, 1.f) : glm::vec4(.45f, .55f, .60f, 1.f);
+        options.clearColor = (sceneKind == ViewerSceneKind::PbrGrid || sceneKind == ViewerSceneKind::LocalFog) ? glm::vec4(.023f, .026f, .031f, 1.f) : glm::vec4(.45f, .55f, .60f, 1.f);
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
             PostProcessEffect::Afterimage, PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
         const unsigned int smokeFrames = sizeof(effects) / sizeof(effects[0]);
@@ -198,6 +200,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 : sceneKind == ViewerSceneKind::SpotShadow ? "Spot shadows"
                 : sceneKind == ViewerSceneKind::PointShadow ? "Point shadows"
                 : sceneKind == ViewerSceneKind::PbrGrid ? "PBR material spheres"
+                : sceneKind == ViewerSceneKind::LocalFog ? "Local fog"
                 : sceneKind == ViewerSceneKind::Glass ? "Glass transmission"
                 : sceneKind == ViewerSceneKind::WeightedTransparency ? "Weighted transparency" : "";
             if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel ||
@@ -244,7 +247,9 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 if (frame.sceneFog == SceneFogStatus::Froxel) {
                     const auto grid = frame.froxelFog.extent;
                     label += ", grid=" + std::to_string(grid.x) + "x" + std::to_string(grid.y) + "x" + std::to_string(grid.z) +
-                        ", image bytes=" + std::to_string(frame.froxelFog.imageBytes);
+                        ", image bytes=" + std::to_string(frame.froxelFog.imageBytes) +
+                        ", local media=" + std::to_string(frame.froxelFog.localMediaCount) +
+                        ", tile references=" + std::to_string(frame.froxelFog.localTileReferences);
                 }
                 Logger::Info(label);
             }

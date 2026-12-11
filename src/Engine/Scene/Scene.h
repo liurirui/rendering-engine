@@ -50,6 +50,7 @@ public:
 	const std::vector<std::unique_ptr<SceneNode>>& getRootChildren() const { return root_->getChildren(); }
 	std::vector<SceneNode*> getMeshNodes() const;
 	std::vector<SceneNode*> getVisibleMeshNodes() const;
+	std::vector<SceneNode*> getVisibleRenderNodes() const;
 	bool isVisibleInHierarchy(const SceneNode* node) const;
 	DirectionLight* GetMainDirectionalLight() const;
 
@@ -66,7 +67,7 @@ private:
 
 	static std::unique_ptr<SceneNode> instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset);
 	std::size_t updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged);
-	static void collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly);
+	static void collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeFog);
 	std::string environmentHdrPath_;
 };
 

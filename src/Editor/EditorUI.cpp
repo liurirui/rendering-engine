@@ -629,6 +629,8 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 if (frame.sceneFog == SceneFogStatus::Froxel) {
                     const auto grid = frame.froxelFog.extent;
                     ImGui::Text("Grid %u x %u x %u, %.2f MiB", grid.x, grid.y, grid.z, frame.froxelFog.imageBytes / (1024.0 * 1024.0));
+                    if (frame.froxelFog.localMediaCount > 0)
+                        ImGui::Text("Local media %u, tile references %u", frame.froxelFog.localMediaCount, frame.froxelFog.localTileReferences);
                 }
             }
         }

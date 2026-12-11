@@ -174,6 +174,11 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--spot-shadow-demo") sceneKind = ViewerSceneKind::SpotShadow;
         else if (argument == "--point-shadow-demo") sceneKind = ViewerSceneKind::PointShadow;
         else if (argument == "--pbr-grid-demo") sceneKind = ViewerSceneKind::PbrGrid;
+        else if (argument == "--local-fog-demo") {
+            sceneKind = ViewerSceneKind::LocalFog;
+            frameOptions.froxelFog.enabled = true;
+            frameOptions.analyticFog.extinction = 0.f;
+        }
         else if (argument == "--glass-demo") sceneKind = ViewerSceneKind::Glass;
         else if (argument == "--weighted-transparency-demo") sceneKind = ViewerSceneKind::WeightedTransparency;
         else if (argument == "--clustered-lights") frameOptions.localLighting.mode = LocalLightingMode::Clustered;
@@ -410,16 +415,21 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         camera.setPosition(shadowDemo.cameraPosition);
         camera.setOrientation(-90.f, 0.f);
         glfwSetWindowTitle(window, "Render Engine | OpenGL | Point shadows");
-    } else if (sceneKind == ViewerSceneKind::PbrGrid) {
+    } else if (sceneKind == ViewerSceneKind::PbrGrid || sceneKind == ViewerSceneKind::LocalFog) {
         const auto grid = addViewerPbrGrid(scene, assetManager);
         if (!grid) {
             Logger::Error("PBR sphere grid unavailable.");
             return 1;
         }
+        if (sceneKind == ViewerSceneKind::LocalFog && !addViewerLocalFog(scene)) {
+            Logger::Error("Local fog demo media unavailable.");
+            return 1;
+        }
         camera.setPosition(grid.cameraPosition);
         camera.setOrientation(-90.f, 0.f);
         frameOptions.clearColor = {.023f, .026f, .031f, 1.f};
-        glfwSetWindowTitle(window, "Render Engine | OpenGL | PBR material spheres");
+        glfwSetWindowTitle(window, sceneKind == ViewerSceneKind::LocalFog
+            ? "Render Engine | OpenGL | Local fog" : "Render Engine | OpenGL | PBR material spheres");
     } else if (sceneKind == ViewerSceneKind::Glass) {
         if (!addViewerGlassDemo(scene, assetManager)) {
             Logger::Error("Glass demo geometry unavailable.");

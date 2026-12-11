@@ -206,6 +206,18 @@ ViewerPbrGrid addViewerPbrGrid(Scene& scene, AssetManager& assets) {
     return grid;
 }
 
+bool addViewerLocalFog(Scene& scene) {
+    const auto add = [&](const char* name, glm::vec3 position, glm::vec3 scale, const FogMedium& medium) {
+        auto node = std::make_unique<SceneNode>(name);
+        node->getTransform().setLocalPosition(position);
+        node->getTransform().setLocalScale(scale);
+        node->setFogMedium(medium);
+        return scene.attach(std::move(node));
+    };
+    return add("Box fog", {-.95f, -.30f, .62f}, {1.25f, .8f, .63f}, {FogMediumShape::Box, .7f, {.28f, .62f, .85f}}) &&
+        add("Sphere fog", {.55f, .12f, .75f}, {1.45f, .95f, .75f}, {FogMediumShape::Sphere, 1.f, {.85f, .48f, .22f}, .65f, 1.3f});
+}
+
 bool addViewerGlassDemo(Scene& scene, AssetManager& assets) {
     const glm::vec3 stripeColors[]{glm::vec3(.16f, .48f, 1.35f), glm::vec3(1.4f, .85f, .24f)};
     for (int color = 0; color < 2; ++color) {

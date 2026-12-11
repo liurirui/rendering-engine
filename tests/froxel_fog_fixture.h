@@ -44,6 +44,15 @@ void verifyFroxelFog(realtimerenderingengine::RenderContext& context, const char
             "froxel fog did not publish the expected frame");
         return frame;
     };
+    const auto addMedium = [&](const char* name, glm::vec3 position, glm::vec3 scale, FogMedium medium, SceneNode* parent = nullptr) {
+        auto node = std::make_unique<SceneNode>(name);
+        auto* instance = node.get();
+        instance->getTransform().setLocalPosition(position);
+        instance->getTransform().setLocalScale(scale);
+        instance->setFogMedium(medium);
+        require(scene.attach(std::move(node), parent), "could not attach a fog medium fixture");
+        return instance;
+    };
     const auto uniformAnalytic = readPixels(*render(SceneFogStatus::Analytic).color);
     fog.enabled = false;
     volume.enabled = true;
@@ -53,6 +62,14 @@ void verifyFroxelFog(realtimerenderingengine::RenderContext& context, const char
         const auto fallback = render(SceneFogStatus::Analytic);
         require(fallback.froxelFog.fallback == FroxelFogFallback::ComputeUnavailable && !fallback.integratedFogVolume &&
             readPixels(*fallback.color) == uniformAnalytic, "unavailable 3D compute did not retain the analytic fallback");
+        volume.enabled = false;
+        fog.extinction = 0.f;
+        const auto clear = readPixels(*render(SceneFogStatus::Disabled).color);
+        addMedium("Low-tier local fog", {0.f, 2.f, 2.f}, glm::vec3(.5f), {FogMediumShape::Box, .8f});
+        volume.enabled = true;
+        const auto localOnly = render(SceneFogStatus::Disabled);
+        require(localOnly.froxelFog.fallback == FroxelFogFallback::ComputeUnavailable && !localOnly.integratedFogVolume &&
+            readPixels(*localOnly.color) == clear, "unsupported local-only fog did not preserve the scene");
         return;
     }
 
@@ -110,12 +127,15 @@ void main() {
     const BufferRange range{0, column.size() * sizeof(glm::vec4)};
     const auto readback = context.createBuffer({range.byteSize, BufferUsage::Storage, BufferHostAccess::Readback, "tests/fog-column"});
     require(probe && readback, "froxel column readback unavailable");
-    beginFrame();
-    require(context.transitionTexture(*columnTexture, TextureAccess::StorageRead, {}) &&
-        context.dispatch(*probe, {{0, readback.get(), range}}, {(volume.depthSlices + 7) / 8, 1, 1}, {{1, columnTexture, {}}}) &&
-        context.transitionBuffer(*readback, range, BufferAccess::StorageWrite, BufferAccess::HostRead), "could not copy the integrated froxel column");
-    endFrame();
-    require(context.readBuffer(*readback, range, column.data()), "could not read accumulated scattering and transmittance");
+    const auto readColumn = [&](const Texture2D& texture) {
+        beginFrame();
+        require(context.transitionTexture(texture, TextureAccess::StorageRead, {}) &&
+            context.dispatch(*probe, {{0, readback.get(), range}}, {(volume.depthSlices + 7) / 8, 1, 1}, {{1, &texture, {}}}) &&
+            context.transitionBuffer(*readback, range, BufferAccess::StorageWrite, BufferAccess::HostRead), "could not copy the integrated froxel column");
+        endFrame();
+        require(context.readBuffer(*readback, range, column.data()), "could not read accumulated scattering and transmittance");
+    };
+    readColumn(*columnTexture);
     float columnError = 0.f;
     for (unsigned i = 0; i < column.size(); ++i) {
         const float distance = Camera::nearPlane * std::pow(fog.maxDistance / Camera::nearPlane, float(i + 1) / volume.depthSlices);
@@ -210,6 +230,107 @@ void main() {
     fog.extinction = 0.f;
     const auto zeroFog = render(SceneFogStatus::Disabled);
     require(!zeroFog.integratedFogVolume && readPixels(*zeroFog.color) == noFog, "zero extinction did not bypass froxel fog exactly");
+
+    renderer.resize(extent.x, extent.y);
+    volume.tileSize = 1;
+    fog.heightFalloff = 0.f;
+    const auto background = readPixels(*render(SceneFogStatus::Disabled).color);
+    auto parentNode = std::make_unique<SceneNode>("Fog box parent");
+    auto* parent = parentNode.get();
+    parent->getTransform().setLocalPosition({0.f, 2.f, 2.f});
+    require(scene.attach(std::move(parentNode)), "could not attach parent of local fog");
+    const FogMedium box{FogMediumShape::Box, .45f, {.2f, .8f, .4f}};
+    const FogMedium sphere{FogMediumShape::Sphere, .95f, {.85f, .25f, .75f}, .7f, 1.5f};
+    const auto* boxNode = addMedium("Mirrored fog box", {}, {-.65f, .55f, .75f}, box, parent);
+    auto* sphereNode = addMedium("Noisy fog sphere", {.11f, 1.86f, 1.1f}, {.73f, .67f, .55f}, sphere);
+    addMedium("Offscreen fog", {60.f, 2.f, 1.f}, glm::vec3(.25f), box);
+    addMedium("Degenerate fog", {0.f, 2.f, 1.f}, {1.f, 1.f, 0.f}, sphere);
+
+    const auto verifyLocalColumn = [&](float globalExtinction) {
+        fog.extinction = globalExtinction;
+        const auto local = render(SceneFogStatus::Froxel);
+        require(local.integratedFogVolume && local.froxelFog.localMediaCount == 2 &&
+            local.froxelFog.localTileReferences > 0 && local.froxelFog.localTileReferences < 2u * extent.x * extent.y,
+            "fog tile table did not retain the expected visible media or cull offscreen and singular nodes");
+        require(maxRgbError(background, readPixels(*local.color)) > .1f, "local fog did not change the surface");
+        readColumn(*local.integratedFogVolume);
+        const auto boxFromWorld = glm::inverse(boxNode->getTransform().worldMatrix());
+        const auto sphereFromWorld = glm::inverse(sphereNode->getTransform().worldMatrix());
+        float previous = 0.f;
+        float transmittance = 1.f;
+        glm::vec3 scatter(0.f);
+        float error = 0.f;
+        unsigned overlapping = 0;
+        for (unsigned i = 0; i < column.size(); ++i) {
+            const float boundary = Camera::nearPlane * std::pow(fog.maxDistance / Camera::nearPlane, float(i + 1) / volume.depthSlices);
+            // 参考从相机中心射线的世界空间段中点计算盒、球和调制后的消光。
+            const glm::vec4 midpoint(0.f, 2.f, 3.f - .5f * (boundary + previous), 1.f);
+            const auto boxP = glm::abs(glm::vec3(boxFromWorld * midpoint));
+            const auto sphereP = glm::vec3(sphereFromWorld * midpoint);
+            const float fromBox = glm::all(glm::lessThanEqual(boxP, glm::vec3(1.f))) ? box.extinction : 0.f;
+            const auto wave = glm::sin(6.2831853f * sphere.noiseFrequency * sphereP);
+            const float modulation = 1.f - .5f * sphere.noiseStrength * (1.f + wave.x * wave.y * wave.z);
+            const float fromSphere = glm::length(sphereP) <= 1.f ? sphere.extinction * modulation : 0.f;
+            if (fromBox > 0.f && fromSphere > 0.f) ++overlapping;
+            const float extinction = globalExtinction + fromBox + fromSphere;
+            const float t = std::exp(-extinction * (boundary - previous));
+            if (extinction > 0.f) {
+                const auto source = fog.color * globalExtinction + box.scatteringAlbedo * fromBox + sphere.scatteringAlbedo * fromSphere;
+                scatter += transmittance * (1.f - t) / extinction * source;
+            }
+            transmittance *= t;
+            error = (std::max)(error, glm::length(column[i] - glm::vec4(scatter, transmittance)));
+            previous = boundary;
+        }
+        std::cout << backend << " local fog with global extinction " << globalExtinction << ": cols/refs="
+            << (extent.x * extent.y) << '/' << local.froxelFog.localTileReferences << ", overlap=" << overlapping
+            << ", far T=" << column.back().a << ", reference=" << transmittance << ", max error=" << error << '\n';
+        require(overlapping > 0 && error < .002f, "local fog column did not match the world-space mixture reference");
+    };
+    verifyLocalColumn(0.f);
+    verifyLocalColumn(.23f);
+
+    const ShaderHandle inject(ShaderLibrary::FroxelFogInjectShaderName(), {"ENGINE_FOG_INJECT"});
+    const auto localBefore = readPixels(*render(SceneFogStatus::Froxel).color);
+    const auto originalInjection = shaders.getComputePass(inject);
+    const auto originalIntegrationWithMedia = shaders.getComputePass(integrate);
+    constexpr auto layoutPath = "resources/shaders/froxel_fog_storage.glsl";
+    std::ifstream layoutInput(shaderFiles.root / layoutPath, std::ios::binary);
+    std::string originalLayout((std::istreambuf_iterator<char>(layoutInput)), {});
+    originalLayout.erase(std::remove(originalLayout.begin(), originalLayout.end(), '\r'), originalLayout.end());
+    layoutInput.close();
+    require(originalInjection && originalIntegrationWithMedia, "could not locate the active local fog programs");
+    const auto rejectLayout = [&](const char* name, std::string_view original, std::string_view modified) {
+        auto candidate = originalLayout;
+        const auto pos = candidate.find(original);
+        require(pos != std::string::npos, "could not locate the local fog declaration under test");
+        candidate.replace(pos, original.size(), modified);
+        shaderFiles.write(layoutPath, candidate);
+        shaders.requestReload();
+        const auto rejectedColor = readPixels(*render(SceneFogStatus::Froxel).color);
+        const float error = maxRgbError(localBefore, rejectedColor);
+        const bool retained = shaders.getComputePass(inject) == originalInjection &&
+            shaders.getComputePass(integrate) == originalIntegrationWithMedia;
+        std::cout << backend << " incompatible local fog " << name << ": RGB error=" << error
+            << ", retained both pipelines=" << retained << '\n';
+        require(retained && rejectedColor == localBefore, "incompatible local fog storage changed the active compute programs or image");
+    };
+    rejectLayout("matrix order", "column_major, binding = 3", "row_major, binding = 3");
+    rejectLayout("member offsets", "vec4 albedoExtinction;\n    vec4 shapeNoise;", "vec4 shapeNoise;\n    vec4 albedoExtinction;");
+    rejectLayout("record stride", "vec4 shapeNoise;", "vec4 shapeNoise;\n    vec4 padding;");
+    rejectLayout("tile table start", "uint tileTable[];", "uint padding;\n    uint tileTable[];");
+    shaderFiles.write(layoutPath, originalLayout);
+    shaders.requestReload();
+    require(readPixels(*render(SceneFogStatus::Froxel).color) == localBefore && shaders.getComputePass(inject) != originalInjection &&
+        shaders.getComputePass(integrate) != originalIntegrationWithMedia,
+        "restoring the local fog layout did not publish compatible compute programs and preserve the image");
+
+    parent->setVisible(false);
+    sphereNode->setVisible(false);
+    fog.extinction = 0.f;
+    const auto hidden = render(SceneFogStatus::Disabled);
+    require(!hidden.integratedFogVolume && readPixels(*hidden.color) == background,
+        "hierarchy-hidden, offscreen or singular media changed the scene");
 }
 
 } // 命名空间 volume_test 结束

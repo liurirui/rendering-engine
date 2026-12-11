@@ -951,7 +951,13 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     auto requestedFog = options.analyticFog;
     requestedFog.enabled |= options.froxelFog.enabled;
     const auto fog = resolveAnalyticFog(requestedFog, view.position.y, multisampled, shadowDebug, sceneFogStatus_);
-    const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted || fog) &&
+    if (options.froxelFog.enabled && !input.fogMedia.empty() && sceneFogStatus_ == SceneFogStatus::Disabled) {
+        if (multisampled) sceneFogStatus_ = SceneFogStatus::Multisampled;
+        else if (shadowDebug) sceneFogStatus_ = SceneFogStatus::ShadowDebug;
+    }
+    const bool wantsFroxelFog = options.froxelFog.enabled &&
+        (fog || (sceneFogStatus_ == SceneFogStatus::Disabled && !input.fogMedia.empty()));
+    const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted || fog || wantsFroxelFog) &&
         !renderQueue->transparentItems.empty();
     auto& framebuffer = drawTarget.framebuffer();
     const auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", framebuffer,
@@ -994,18 +1000,19 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     FroxelFogGrid fogGrid;
     if (!options.froxelFog.enabled) froxelFog_.reset();
     if (froxelFog_) froxelFog_->trimImagesToBudget(options.froxelFog.imageBudgetBytes);
-    if (fog && options.froxelFog.enabled) {
+    if (wantsFroxelFog) {
         if (!froxelFog_) froxelFog_ = std::make_unique<FroxelFog>();
-        fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), *fog, options.froxelFog, froxelFogStats_.fallback);
+        fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), fog ? &*fog : nullptr,
+            requestedFog.maxDistance, input.fogMedia, options.froxelFog, froxelFogStats_.fallback);
     }
-    if (fog) {
+    if (fog || fogGrid.composite) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
         if (fullscreenQuad_) {
             if (fogFramebuffer_.colorAttachments.empty()) {
                 fogFramebuffer_.colorAttachments = framebuffer.colorAttachments;
                 for (auto& attachment : fogFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
             }
-            addSceneFogPass(rg, shaders, *fullscreenQuad_, fogFramebuffer_, sceneTarget, bloomMask, depth, view, *fog, fogGrid,
+            addSceneFogPass(rg, shaders, *fullscreenQuad_, fogFramebuffer_, sceneTarget, bloomMask, depth, view, fog, fogGrid,
                 sceneFogStatus_, froxelFogStats_);
         }
     }

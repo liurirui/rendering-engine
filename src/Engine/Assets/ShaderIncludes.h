@@ -19,12 +19,12 @@ struct ExpandedSource {
     std::vector<std::filesystem::path> files;
     FileTimes dependencies;
     // 按展开顺序保留指定 include 及其子文件内容，用于核对程序间共享的数据和布局约定。
-    std::vector<std::string> capturedIncludes;
+    std::map<std::filesystem::path, std::vector<std::string>> capturedIncludes;
     bool loaded = false;
     bool usesIncludes = false;
 };
 
-ExpandedSource expandIncludes(const std::filesystem::path& entry, const std::filesystem::path& captureInclude = {});
+ExpandedSource expandIncludes(const std::filesystem::path& entry, const std::vector<std::filesystem::path>& captureIncludes = {});
 bool dependenciesChanged(const FileTimes& previous, FileTimes& current);
 
 } // 命名空间 shader_source 结束

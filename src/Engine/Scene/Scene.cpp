@@ -66,23 +66,29 @@ Scene::Scene(const std::string& sceneName)
 	nodesById_.emplace(root_->getId(), root_.get());
 }
 
-void Scene::collectMeshNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly) {
+void Scene::collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeFog) {
 	if (visibleOnly && !node->isVisibleSelf()) return;
-	if (!node->getMeshes().empty()) objects.push_back(node);
+	if (!node->getMeshes().empty() || (includeFog && node->getFogMedium())) objects.push_back(node);
 	for (const auto& child : node->getChildren()) {
-		collectMeshNodes(child.get(), objects, visibleOnly);
+		collectRenderNodes(child.get(), objects, visibleOnly, includeFog);
 	}
 }
 
 std::vector<SceneNode*> Scene::getMeshNodes() const {
 	std::vector<SceneNode*> objects;
-	collectMeshNodes(root_.get(), objects, false);
+	collectRenderNodes(root_.get(), objects, false, false);
 	return objects;
 }
 
 std::vector<SceneNode*> Scene::getVisibleMeshNodes() const {
 	std::vector<SceneNode*> objects;
-	collectMeshNodes(root_.get(), objects, true);
+	collectRenderNodes(root_.get(), objects, true, false);
+	return objects;
+}
+
+std::vector<SceneNode*> Scene::getVisibleRenderNodes() const {
+	std::vector<SceneNode*> objects;
+	collectRenderNodes(root_.get(), objects, true, true);
 	return objects;
 }
 

@@ -20,7 +20,9 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
             input.pointLights.push_back(point);
         }
     }
-    for (const SceneNode* node : scene.getVisibleMeshNodes()) {
+    for (const SceneNode* node : scene.getVisibleRenderNodes()) {
+        const auto& world = node->getTransform().worldMatrix();
+        if (const auto& medium = node->getFogMedium()) input.fogMedia.push_back({*medium, world});
         const auto& meshes = node->getMeshes();
         for (std::size_t slot = 0; slot < meshes.size(); ++slot) {
             const auto& mesh = meshes[slot];
@@ -31,7 +33,7 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
             instance.meshResource = mesh->resource;
             instance.materialAsset = mesh->materialAsset;
             instance.materialInstance = mesh->materialInstance;
-            instance.worldMatrix = node->getTransform().worldMatrix();
+            instance.worldMatrix = world;
             instance.localBounds = mesh->localBounds;
             instance.supportsNormalMapping = mesh->hasTexCoords && mesh->hasTangents;
             instance.castShadows = mesh->castShadows;

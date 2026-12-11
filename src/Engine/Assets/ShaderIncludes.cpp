@@ -162,7 +162,9 @@ struct File {
 
 class IncludeExpansion {
 public:
-    explicit IncludeExpansion(const std::filesystem::path& captureInclude) : captureInclude_(captureInclude.lexically_normal()) {}
+    explicit IncludeExpansion(const std::vector<std::filesystem::path>& captureIncludes) {
+        for (const auto& path : captureIncludes) result_.capturedIncludes.try_emplace(path.lexically_normal());
+    }
 
     ExpandedSource run(const std::filesystem::path& entry) {
         const auto path = entry.lexically_normal();
@@ -221,24 +223,26 @@ private:
         return file;
     }
 
-    void append(const std::filesystem::path& path, const File& file, bool capture = false) {
-        capture |= path == captureInclude_;
-        if (capture) result_.capturedIncludes.push_back(file.source);
+    void append(const std::filesystem::path& path, const File& file) {
+        const auto capture = result_.capturedIncludes.find(path);
+        if (capture != result_.capturedIncludes.end()) capturedSubtrees_.push_back(&capture->second);
+        for (auto* contents : capturedSubtrees_) contents->push_back(file.source);
         // 只检查当前路径栈。相同文件仍可经另一条边展开，由 GLSL 的宏或 include guard 决定其内容是否生效。
         stack_.push_back(&file);
         std::size_t cursor = 0;
         for (const auto& include : file.includes) {
             result_.text.append(file.source, cursor, include.start - cursor);
-            appendInclude(path, file.number, include, capture);
+            appendInclude(path, file.number, include);
             // 子文件的末行可能没有行尾或以反斜杠结尾，空行将返回指令与其隔开。
             result_.text += "\n\n#line " + std::to_string(include.nextLine) + " " + std::to_string(file.number) + "\n";
             cursor = include.end;
         }
         result_.text.append(file.source, cursor, std::string::npos);
         stack_.pop_back();
+        if (capture != result_.capturedIncludes.end()) capturedSubtrees_.pop_back();
     }
 
-    void appendInclude(const std::filesystem::path& path, std::size_t parent, const IncludeDirective& include, bool capture) {
+    void appendInclude(const std::filesystem::path& path, std::size_t parent, const IncludeDirective& include) {
         if (include.path.empty()) {
             reportError("Expected a quoted shader include path", parent, include.line, nullptr);
             return;
@@ -257,7 +261,7 @@ private:
             reportError(file.issue->message, file.number, file.issue->line, &file);
         } else {
             result_.text += "#line 1 " + std::to_string(file.number) + "\n";
-            append(child, file, capture);
+            append(child, file);
         }
     }
 
@@ -273,14 +277,14 @@ private:
 
     std::map<std::filesystem::path, File> files_;
     std::vector<const File*> stack_;
-    std::filesystem::path captureInclude_;
+    std::vector<std::vector<std::string>*> capturedSubtrees_;
     ExpandedSource result_;
 };
 
 } // 匿名命名空间结束
 
-ExpandedSource expandIncludes(const std::filesystem::path& entry, const std::filesystem::path& captureInclude) {
-    return IncludeExpansion(captureInclude).run(entry);
+ExpandedSource expandIncludes(const std::filesystem::path& entry, const std::vector<std::filesystem::path>& captureIncludes) {
+    return IncludeExpansion(captureIncludes).run(entry);
 }
 
 bool dependenciesChanged(const FileTimes& previous, FileTimes& current) {

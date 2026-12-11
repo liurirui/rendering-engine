@@ -246,14 +246,14 @@ inline const char* sceneFogStatusText(SceneFogStatus status) {
 }
 
 struct FroxelFogOptions {
-    bool enabled = false; // 使用解析雾参数定义全局介质。体积路径不可用时沿用解析雾。
+    bool enabled = false; // 注入全局及场景局部介质。体积路径不可用时沿用全局解析雾。
     std::uint32_t tileSize = 8; // 场景像素，横纵使用同一瓦片宽度。
     std::uint32_t depthSlices = 64;
     std::uint64_t imageBudgetBytes = 128ull * 1024 * 1024; // 介质与累计散射纹理的合计预算。
     bool exportIntegrated = false;
 };
 
-enum class FroxelFogFallback { None, ComputeUnavailable, InvalidGrid, ImageBudgetExceeded, Unavailable, ShaderUnavailable };
+enum class FroxelFogFallback { None, ComputeUnavailable, InvalidGrid, ImageBudgetExceeded, Unavailable, ShaderUnavailable, LocalMediumBudgetExceeded };
 
 inline const char* froxelFogFallbackText(FroxelFogFallback reason) {
     switch (reason) {
@@ -263,6 +263,7 @@ inline const char* froxelFogFallbackText(FroxelFogFallback reason) {
     case FroxelFogFallback::ImageBudgetExceeded: return "froxel image budget exceeded";
     case FroxelFogFallback::Unavailable: return "froxel resource or pass unavailable";
     case FroxelFogFallback::ShaderUnavailable: return "compatible froxel shaders unavailable";
+    case FroxelFogFallback::LocalMediumBudgetExceeded: return "local fog storage range exceeded";
     }
     return "unknown";
 }
@@ -271,6 +272,8 @@ struct FroxelFogStats {
     glm::uvec3 extent{0}; // 成功合成时的实际体素尺寸。
     std::uint64_t imageBytes = 0;
     FroxelFogFallback fallback = FroxelFogFallback::None;
+    std::uint32_t localMediaCount = 0; // 与视锥相交并上传的局部介质数。
+    std::uint32_t localTileReferences = 0; // 各瓦片候选列表的总长度。
 };
 
 struct RenderFrameOptions {
