@@ -584,9 +584,9 @@ GLint activeResources(GLuint program, GLenum interfaceType) {
 std::optional<ComputePipelineLayout> reflectComputeLayout(GLuint program, const ComputePipelineDesc& desc,
     const ComputeCapabilities& capabilities) {
     const GLint blockCount = activeResources(program, GL_SHADER_STORAGE_BLOCK);
-    const GLint imageCount = activeResources(program, GL_UNIFORM);
+    const GLint uniformCount = activeResources(program, GL_UNIFORM);
     if (blockCount < 0 || static_cast<std::size_t>(blockCount) != desc.storageBuffers.size() ||
-        imageCount < 0 || static_cast<std::size_t>(imageCount) != desc.storageImages.size() ||
+        uniformCount < 0 || static_cast<std::size_t>(uniformCount) != desc.storageImages.size() + desc.sampledTextureSlots.size() ||
         activeResources(program, GL_UNIFORM_BLOCK) || activeResources(program, GL_ATOMIC_COUNTER_BUFFER)) return std::nullopt;
 
     GLint size[3]{};
@@ -612,16 +612,26 @@ std::optional<ComputePipelineLayout> reflectComputeLayout(GLuint program, const 
         })) return std::nullopt;
         layout.storageBuffers.push_back({*slot, static_cast<std::size_t>(values[1])});
     }
-    for (GLint index = 0; index < imageCount; ++index) {
+    for (GLint index = 0; index < uniformCount; ++index) {
         constexpr GLenum properties[] = {GL_TYPE, GL_LOCATION, GL_ARRAY_SIZE};
         GLint values[3]{};
         glGetProgramResourceiv(program, GL_UNIFORM, index, 3, properties, 3, nullptr, values);
-        if ((values[0] != GL_IMAGE_2D && values[0] != GL_IMAGE_3D) || values[1] < 0 || values[2] != 1) return std::nullopt;
-        const auto kind = values[0] == GL_IMAGE_3D ? TextureKind::ThreeD : TextureKind::TwoD;
+        if (values[1] < 0 || values[2] != 1) return std::nullopt;
         GLint binding = -1;
         glGetUniformiv(program, values[1], &binding);
+        if (binding < 0) return std::nullopt;
+        if (values[0] == GL_SAMPLER_2D) {
+            const auto slot = static_cast<std::uint32_t>(binding);
+            if (std::find(desc.sampledTextureSlots.begin(), desc.sampledTextureSlots.end(), slot) == desc.sampledTextureSlots.end() ||
+                std::find(layout.sampledTextureSlots.begin(), layout.sampledTextureSlots.end(), slot) != layout.sampledTextureSlots.end())
+                return std::nullopt;
+            layout.sampledTextureSlots.push_back(slot);
+            continue;
+        }
+        if (values[0] != GL_IMAGE_2D && values[0] != GL_IMAGE_3D) return std::nullopt;
+        const auto kind = values[0] == GL_IMAGE_3D ? TextureKind::ThreeD : TextureKind::TwoD;
         const auto matches = [binding](const auto& item) {
-            return binding >= 0 && item.binding == static_cast<std::uint32_t>(binding);
+            return item.binding == static_cast<std::uint32_t>(binding);
         };
         const auto slot = std::find_if(desc.storageImages.begin(), desc.storageImages.end(), matches);
         if (slot == desc.storageImages.end() || slot->kind != kind ||
@@ -790,10 +800,17 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
 
 bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
     const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images) {
+    return dispatch(pipeline, buffers, groupCount, images, {});
+}
+
+bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+    const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images,
+    const std::vector<ComputeSampledTextureBinding>& sampledTextures) {
     const auto* compute = dynamic_cast<const OpenGLComputePipeline*>(&pipeline);
     if (!compute || &compute->owner != this || !glDispatchCompute || !passStates_.empty() ||
         (!images.empty() && !glBindImageTexture) ||
-        !validComputeDispatch(compute->capabilities, pipeline.layout(), buffers, groupCount, images)) return false;
+        (!sampledTextures.empty() && !glBindSampler) ||
+        !validComputeDispatch(compute->capabilities, pipeline.layout(), buffers, groupCount, images, sampledTextures)) return false;
     struct StorageBindingState {
         GLuint name;
         GLint previousName = 0;
@@ -825,6 +842,19 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
         imageStates.push_back({name, imageNativeFormat(slot->format), imageAccess(slot->access), layered, {}});
     }
 
+    struct SampledTextureState {
+        GLuint name;
+        GLint previousTexture = 0;
+        GLint previousSampler = 0;
+    };
+    std::vector<SampledTextureState> sampleStates;
+    sampleStates.reserve(sampledTextures.size());
+    for (const auto& sample : sampledTextures) {
+        const auto name = textureName(sample.texture, TextureUsage::Sampled);
+        if (!name) return false;
+        sampleStates.push_back({name});
+    }
+
     GLint previousProgram = 0, previousBuffer = 0;
     glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
     glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previousBuffer);
@@ -842,6 +872,17 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
         glGetInteger64i_v(GL_SHADER_STORAGE_BUFFER_SIZE, slot, &state.previousSize);
     }
     for (std::size_t i = 0; i < images.size(); ++i) imageStates[i].previous.capture(images[i].binding);
+    GLint previousActiveTexture = 0;
+    if (!sampledTextures.empty()) {
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
+        for (std::size_t i = 0; i < sampledTextures.size(); ++i) {
+            const auto slot = sampledTextures[i].binding;
+            glActiveTexture(GL_TEXTURE0 + slot);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &sampleStates[i].previousTexture);
+            glGetIntegerv(GL_SAMPLER_BINDING, &sampleStates[i].previousSampler);
+        }
+        glActiveTexture(static_cast<GLenum>(previousActiveTexture));
+    }
     if (!checkErrors("OpenGL compute binding snapshot")) return false;
 
     glUseProgram(compute->name);
@@ -856,9 +897,23 @@ bool OpenGLRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
         glBindImageTexture(images[i].binding, state.name, static_cast<GLint>(images[i].subresource.mipLevel), state.layered, 0,
             state.access, state.format);
     }
+    for (std::size_t i = 0; i < sampledTextures.size(); ++i) {
+        const auto slot = sampledTextures[i].binding;
+        glActiveTexture(GL_TEXTURE0 + slot);
+        glBindTexture(GL_TEXTURE_2D, sampleStates[i].name);
+        // 本次采样采用纹理描述中的采样器状态。宿主独立采样器在派发后恢复。
+        glBindSampler(slot, 0);
+    }
     const bool bound = checkErrors("OpenGL compute bindings");
     if (bound) glDispatchCompute(groupCount[0], groupCount[1], groupCount[2]);
 
+    for (std::size_t i = 0; i < sampledTextures.size(); ++i) {
+        const auto slot = sampledTextures[i].binding;
+        glActiveTexture(GL_TEXTURE0 + slot);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(sampleStates[i].previousTexture));
+        glBindSampler(slot, static_cast<GLuint>(sampleStates[i].previousSampler));
+    }
+    if (!sampledTextures.empty()) glActiveTexture(static_cast<GLenum>(previousActiveTexture));
     for (std::size_t i = 0; i < images.size(); ++i) imageStates[i].previous.restore(images[i].binding);
     for (std::size_t i = 0; i < buffers.size(); ++i) {
         const auto slot = buffers[i].binding;

@@ -249,10 +249,16 @@ public:
     // 每次提供管线声明的所有绑定。带延迟提交的后端要求已开始命令录制。
     virtual bool dispatch(const ComputePipeline&, const std::vector<ComputeBufferBinding>&,
         const std::array<std::uint32_t, 3>&) { return false; }
-    // 每项图像绑定选择一个 2D mip 视图。调用方在派发前声明相应的存储访问。
+    // 每项图像绑定选择一个 mip 视图。调用方在派发前声明相应的存储访问。
     virtual bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
         const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images) {
         return images.empty() && dispatch(pipeline, buffers, groupCount);
+    }
+    // 采样绑定覆盖整张二维纹理。先为所有 mip 转换 ShaderSample，同一纹理不可同时绑定为存储图像。
+    virtual bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+        const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images,
+        const std::vector<ComputeSampledTextureBinding>& sampledTextures) {
+        return sampledTextures.empty() && dispatch(pipeline, buffers, groupCount, images);
     }
     // 先录制 HostRead 转换并提交，再同步读回；destination 容量至少为 range.byteSize。
     virtual bool readBuffer(const Buffer&, BufferRange, void*) { return false; }

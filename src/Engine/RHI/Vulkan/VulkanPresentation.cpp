@@ -237,10 +237,14 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
         std::copy_n(limits.maxComputeWorkGroupSize, groups.maxGroupSize.size(), groups.maxGroupSize.begin());
         groups.maxInvocationsPerGroup = limits.maxComputeWorkGroupInvocations;
         // 绑定编号按单集合预算设定上限，元素数量还受单阶段预算限制。
+        const auto sampledBindings = (std::min)(limits.maxDescriptorSetSamplers, limits.maxDescriptorSetSampledImages);
+        const auto sampledSlots = (std::min)({sampledBindings, limits.maxPerStageDescriptorSamplers,
+            limits.maxPerStageDescriptorSampledImages});
         s.compute = ComputeCapabilities{groups, limits.maxDescriptorSetStorageBuffers,
             (std::min)({limits.maxDescriptorSetStorageBuffers, limits.maxPerStageDescriptorStorageBuffers, limits.maxPerStageResources}),
             limits.maxStorageBufferRange, limits.minStorageBufferOffsetAlignment, limits.maxDescriptorSetStorageImages,
-            (std::min)(limits.maxDescriptorSetStorageImages, limits.maxPerStageDescriptorStorageImages), limits.maxPerStageResources};
+            (std::min)(limits.maxDescriptorSetStorageImages, limits.maxPerStageDescriptorStorageImages), limits.maxPerStageResources,
+            sampledBindings, sampledSlots};
         descriptors.push_back({VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8192});
         descriptors.push_back({VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8192});
     }

@@ -17,6 +17,7 @@ bool validComputeBufferSlots(const ComputeCapabilities& capabilities, const std:
 
 bool validComputeSlots(const ComputeCapabilities& capabilities, const ComputePipelineDesc& desc) {
     if (!validComputeBufferSlots(capabilities, desc.storageBuffers) || desc.storageImages.size() > capabilities.maxStorageImagesPerStage ||
+        desc.sampledTextureSlots.size() > capabilities.maxSampledTexturesPerStage ||
         desc.storageBuffers.size() + desc.storageImages.size() > capabilities.maxResourcesPerStage) return false;
     for (auto slot = desc.storageImages.begin(); slot != desc.storageImages.end(); ++slot) {
         const auto sameBinding = [slot](const auto& other) { return other.binding == slot->binding; };
@@ -24,6 +25,13 @@ bool validComputeSlots(const ComputeCapabilities& capabilities, const ComputePip
             (slot->kind != TextureKind::TwoD && slot->kind != TextureKind::ThreeD) ||
             overwritesStorage(slot->access) ||
             std::any_of(desc.storageImages.begin(), slot, sameBinding) ||
+            std::any_of(desc.storageBuffers.begin(), desc.storageBuffers.end(), sameBinding)) return false;
+    }
+    for (auto slot = desc.sampledTextureSlots.begin(); slot != desc.sampledTextureSlots.end(); ++slot) {
+        const auto sameBinding = [slot](const auto& other) { return other.binding == *slot; };
+        if (*slot >= capabilities.maxSampledTextureBindings ||
+            std::find(desc.sampledTextureSlots.begin(), slot, *slot) != slot ||
+            std::any_of(desc.storageImages.begin(), desc.storageImages.end(), sameBinding) ||
             std::any_of(desc.storageBuffers.begin(), desc.storageBuffers.end(), sameBinding)) return false;
     }
     return true;
@@ -41,9 +49,9 @@ bool validComputeLocalSize(const ComputeWorkGroupLimits& limits, const std::arra
 
 bool validComputeDispatch(const ComputeCapabilities& capabilities, const ComputePipelineLayout& layout,
     const std::vector<ComputeBufferBinding>& buffers, const std::array<std::uint32_t, 3>& groupCount,
-    const std::vector<ComputeImageBinding>& images) {
+    const std::vector<ComputeImageBinding>& images, const std::vector<ComputeSampledTextureBinding>& sampledTextures) {
     if (buffers.size() != layout.storageBuffers.size() || images.size() != layout.storageImages.size() ||
-        !validStorageBufferBindings(capabilities, buffers)) return false;
+        sampledTextures.size() != layout.sampledTextureSlots.size() || !validStorageBufferBindings(capabilities, buffers)) return false;
     for (std::size_t axis = 0; axis < groupCount.size(); ++axis) {
         if (!groupCount[axis] || groupCount[axis] > capabilities.workGroups.maxGroupCount[axis]) return false;
     }
@@ -61,6 +69,14 @@ bool validComputeDispatch(const ComputeCapabilities& capabilities, const Compute
         if (slot == layout.storageImages.end() || !validStorageImageDesc(desc) || desc.format != slot->format || desc.kind != slot->kind ||
             image->subresource.layer != 0 ||
             image->subresource.mipLevel >= textureMipCount(desc) || std::any_of(images.begin(), image, sameBinding)) return false;
+    }
+    for (auto sample = sampledTextures.begin(); sample != sampledTextures.end(); ++sample) {
+        if (!sample->texture) return false;
+        const auto& desc = sample->texture->desc();
+        if (desc.kind != TextureKind::TwoD || desc.samples != 1 || !textureSupportsAccess(desc, TextureAccess::ShaderSample) ||
+            std::find(layout.sampledTextureSlots.begin(), layout.sampledTextureSlots.end(), sample->binding) == layout.sampledTextureSlots.end() ||
+            std::any_of(sampledTextures.begin(), sample, [sample](const auto& other) { return other.binding == sample->binding; }) ||
+            std::any_of(images.begin(), images.end(), [sample](const auto& image) { return image.texture == sample->texture; })) return false;
     }
     return true;
 }

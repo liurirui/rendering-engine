@@ -303,12 +303,12 @@ ComputePipelineLayout reflectCompute(const std::vector<std::uint32_t>& code, con
     }
 
     constexpr spvc_resource_type unsupported[] = {SPVC_RESOURCE_TYPE_UNIFORM_BUFFER,
-        SPVC_RESOURCE_TYPE_SAMPLED_IMAGE, SPVC_RESOURCE_TYPE_ATOMIC_COUNTER, SPVC_RESOURCE_TYPE_SUBPASS_INPUT,
+        SPVC_RESOURCE_TYPE_ATOMIC_COUNTER, SPVC_RESOURCE_TYPE_SUBPASS_INPUT,
         SPVC_RESOURCE_TYPE_PUSH_CONSTANT, SPVC_RESOURCE_TYPE_SEPARATE_IMAGE, SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS,
         SPVC_RESOURCE_TYPE_ACCELERATION_STRUCTURE, SPVC_RESOURCE_TYPE_SHADER_RECORD_BUFFER};
     for (const auto kind : unsupported) {
         reflection.forResources(kind, [](const auto&) {
-            throw std::runtime_error("Vulkan compute currently accepts storage buffers and storage images.");
+            throw std::runtime_error("Vulkan compute encountered an unsupported resource type.");
         });
     }
     reflection.forResources(SPVC_RESOURCE_TYPE_STORAGE_BUFFER, [&](const auto& resource) {
@@ -359,8 +359,24 @@ ComputePipelineLayout reflectCompute(const std::vector<std::uint32_t>& code, con
         }
         layout.storageImages.push_back(*slot);
     });
-    if (layout.storageBuffers.size() != desc.storageBuffers.size() || layout.storageImages.size() != desc.storageImages.size()) {
-        throw std::runtime_error("Vulkan compute storage resource count does not match the program.");
+    reflection.forResources(SPVC_RESOURCE_TYPE_SAMPLED_IMAGE, [&](const auto& resource) {
+        const auto type = spvc_compiler_get_type_handle(compiler, resource.type_id);
+        const auto sampledType = spvc_compiler_get_type_handle(compiler, spvc_type_get_image_sampled_type(type));
+        if (spvc_compiler_get_decoration(compiler, resource.id, SpvDecorationDescriptorSet) != 0 ||
+            !spvc_compiler_has_decoration(compiler, resource.id, SpvDecorationBinding) ||
+            spvc_type_get_num_array_dimensions(type) || spvc_type_get_image_dimension(type) != SpvDim2D ||
+            spvc_type_get_image_arrayed(type) || spvc_type_get_image_multisampled(type) || spvc_type_get_image_is_depth(type) ||
+            !sampledType || spvc_type_get_basetype(sampledType) != SPVC_BASETYPE_FP32)
+            throw std::runtime_error("Vulkan compute sampling requires a floating-point sampler2D in descriptor set 0.");
+        const auto binding = spvc_compiler_get_decoration(compiler, resource.id, SpvDecorationBinding);
+        if (std::find(desc.sampledTextureSlots.begin(), desc.sampledTextureSlots.end(), binding) == desc.sampledTextureSlots.end() ||
+            std::find(layout.sampledTextureSlots.begin(), layout.sampledTextureSlots.end(), binding) != layout.sampledTextureSlots.end())
+            throw std::runtime_error("Vulkan compute sampled texture binding does not match the program.");
+        layout.sampledTextureSlots.push_back(binding);
+    });
+    if (layout.storageBuffers.size() != desc.storageBuffers.size() || layout.storageImages.size() != desc.storageImages.size() ||
+        layout.sampledTextureSlots.size() != desc.sampledTextureSlots.size()) {
+        throw std::runtime_error("Vulkan compute resource count does not match the program.");
     }
     return layout;
 }
@@ -369,6 +385,7 @@ ComputePipelineLayout reflectCompute(const std::vector<std::uint32_t>& code, con
 std::unique_ptr<ComputePipeline> VulkanRenderContext::createComputePipeline(const ComputePipelineDesc& desc) {
     auto& s = *state_;
     if (!s.compute || desc.source.empty() || !validComputeSlots(*s.compute, desc) ||
+        desc.sampledTextureSlots.size() + desc.storageImages.size() + desc.storageBuffers.size() > s.compute->maxResourcesPerStage ||
         std::any_of(desc.storageImages.begin(), desc.storageImages.end(), [&](const auto& image) {
             return !supportsStorageImageFormat(image.format, image.kind);
         })) return {};
@@ -382,6 +399,9 @@ std::unique_ptr<ComputePipeline> VulkanRenderContext::createComputePipeline(cons
         }
         for (const auto& image : pipeline->layout().storageImages) {
             bindings.push_back({image.binding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        }
+        for (auto binding : pipeline->layout().sampledTextureSlots) {
+            bindings.push_back({binding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
         }
         VkDescriptorSetLayoutCreateInfo descriptors{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         descriptors.bindingCount = static_cast<std::uint32_t>(bindings.size());
@@ -420,10 +440,16 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
 
 bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
     const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images) {
+    return dispatch(pipeline, buffers, groupCount, images, {});
+}
+
+bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+    const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images,
+    const std::vector<ComputeSampledTextureBinding>& sampledTextures) {
     auto& s = *state_;
     const auto* compute = dynamic_cast<const State::Compute*>(&pipeline);
     if (!s.compute || !compute || &compute->owner != &s || !s.recording || s.rendering ||
-        !validComputeDispatch(*s.compute, pipeline.layout(), buffers, groupCount, images)) return false;
+        !validComputeDispatch(*s.compute, pipeline.layout(), buffers, groupCount, images, sampledTextures)) return false;
 
     std::vector<VkDescriptorBufferInfo> bufferInfos;
     bufferInfos.reserve(buffers.size());
@@ -434,7 +460,7 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
     }
 
     std::vector<VkDescriptorImageInfo> imageInfos;
-    imageInfos.reserve(images.size());
+    imageInfos.reserve(images.size() + sampledTextures.size());
     try {
         for (const auto& binding : images) {
             auto* image = dynamic_cast<State::Texture*>(const_cast<Texture2D*>(binding.texture));
@@ -453,7 +479,23 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
         return false;
     }
 
-    if (!buffers.empty() || !images.empty()) {
+    for (const auto& sample : sampledTextures) {
+        const auto* image = dynamic_cast<const State::Texture*>(sample.texture);
+        // sampledView 覆盖完整 mip 链，所有子资源的布局必须与本次描述符一致。
+        if (!image || &image->owner != &s || !image->sampler || !image->sampledView ||
+            std::any_of(image->layouts.begin(), image->layouts.end(), [](VkImageLayout layout) {
+                return layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            })) return false;
+        const auto& sampler = image->desc().sampler;
+        if (sampler.minFilter == TexelFilter::Linear || sampler.magFilter == TexelFilter::Linear || sampler.mipmapMode == MipmapMode::Linear) {
+            VkFormatProperties properties{};
+            vkGetPhysicalDeviceFormatProperties(s.physical, image->format, &properties);
+            if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) return false;
+        }
+        imageInfos.push_back({image->sampler, image->sampledView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+    }
+
+    if (!buffers.empty() || !imageInfos.empty()) {
         VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         allocation.descriptorPool = s.descriptors;
         allocation.descriptorSetCount = 1;
@@ -465,7 +507,7 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
             return false;
         }
         std::vector<VkWriteDescriptorSet> writes;
-        writes.reserve(buffers.size() + images.size());
+        writes.reserve(buffers.size() + imageInfos.size());
         for (std::size_t i = 0; i < buffers.size(); ++i) {
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             write.dstSet = set;
@@ -482,6 +524,15 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
             write.descriptorCount = 1;
             write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             write.pImageInfo = &imageInfos[i];
+            writes.push_back(write);
+        }
+        for (std::size_t i = 0; i < sampledTextures.size(); ++i) {
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstSet = set;
+            write.dstBinding = sampledTextures[i].binding;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &imageInfos[images.size() + i];
             writes.push_back(write);
         }
         // 描述符集在帧 fence 完成后一起回收，每次派发均有独立的绑定快照。

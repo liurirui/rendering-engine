@@ -546,7 +546,8 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
             sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = addressMode(desc.sampler.addressMode);
             sampler.borderColor = desc.sampler.borderColor.a == 0.0f ? VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK :
                 (desc.sampler.borderColor.r > 0.5f ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE : VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK);
-            sampler.maxLod = desc.sampler.mipmapMode == MipmapMode::None ? 0.0f : static_cast<float>(levelCount - 1);
+            // 禁用 mip 时保留正 LOD 以选择缩小过滤。最近 mip 仍将 0.25 舍入到基础级。
+            sampler.maxLod = desc.sampler.mipmapMode == MipmapMode::None ? .25f : static_cast<float>(levelCount - 1);
             requireVulkan(vkCreateSampler(s.device, &sampler, nullptr, &texture->sampler), "Create Vulkan sampler");
         }
 

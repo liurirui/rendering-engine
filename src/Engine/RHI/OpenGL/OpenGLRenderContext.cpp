@@ -228,10 +228,16 @@ std::optional<ComputeCapabilities> OpenGLRenderContext::computeCapabilities() co
             glGetIntegerv(GL_MAX_COMPUTE_IMAGE_UNIFORMS, &imageSlots);
         }
     }
-    if (resources <= 0 || imageBindings < 0 || imageSlots < 0) return std::nullopt;
+    GLint sampleBindings = 0, sampleSlots = 0;
+    if (glBindSampler && glGetUniformiv) {
+        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &sampleBindings);
+        glGetIntegerv(GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS, &sampleSlots);
+    }
+    if (resources <= 0 || imageBindings < 0 || imageSlots < 0 || sampleBindings < 0 || sampleSlots < 0) return std::nullopt;
     return ComputeCapabilities{*limits, static_cast<std::uint32_t>(bindings), static_cast<std::uint32_t>(blocks),
         static_cast<std::uint64_t>(bufferRange), static_cast<std::uint64_t>(alignment),
-        static_cast<std::uint32_t>(imageBindings), static_cast<std::uint32_t>(imageSlots), static_cast<std::uint32_t>(resources)};
+        static_cast<std::uint32_t>(imageBindings), static_cast<std::uint32_t>(imageSlots), static_cast<std::uint32_t>(resources),
+        static_cast<std::uint32_t>(sampleBindings), static_cast<std::uint32_t>(sampleSlots)};
 }
 
 bool OpenGLRenderContext::checkErrors(const char* operation) {

@@ -66,6 +66,8 @@ add_test(NAME weighted_transparency_gl43 COMMAND compute_pipeline_tests --verify
 add_test(NAME weighted_transparency_gl_half COMMAND compute_pipeline_tests --verify-weighted-transparency-half)
 set_tests_properties(weighted_transparency_gl weighted_transparency_gl43 weighted_transparency_gl_half
     PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
+add_test(NAME compute_sampled_textures_gl COMMAND compute_pipeline_tests --verify-compute-sampled)
+set_tests_properties(compute_sampled_textures_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME compute_storage_image_gl COMMAND compute_pipeline_tests --verify-storage-image)
 set_tests_properties(compute_storage_image_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" SKIP_RETURN_CODE 77)
 add_test(NAME compute_storage_volume_gl COMMAND compute_pipeline_tests --verify-storage-volume)
@@ -161,6 +163,9 @@ if(BUILD_VULKAN)
     add_test(NAME weighted_transparency_vulkan COMMAND backend_render_parity --verify-weighted-transparency)
     set_tests_properties(weighted_transparency_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
+    add_test(NAME compute_sampled_textures_vulkan COMMAND backend_render_parity --verify-compute-sampled)
+    set_tests_properties(compute_sampled_textures_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)
     add_test(NAME compute_storage_image_vulkan COMMAND backend_render_parity --verify-storage-image)
     set_tests_properties(compute_storage_image_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)

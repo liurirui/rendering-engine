@@ -73,6 +73,8 @@ struct ComputeCapabilities {
     std::uint32_t maxStorageImageBindings = 0;
     std::uint32_t maxStorageImagesPerStage = 0;
     std::uint32_t maxResourcesPerStage = 0;
+    std::uint32_t maxSampledTextureBindings = 0;
+    std::uint32_t maxSampledTexturesPerStage = 0;
 };
 
 struct ComputeBufferSlot {
@@ -94,6 +96,8 @@ struct ComputePipelineDesc {
     std::string source;
     std::vector<ComputeBufferSlot> storageBuffers;
     std::vector<ComputeStorageImageSlot> storageImages;
+    // 单采样、浮点读取的 sampler2D。槽号与 GLSL layout(binding) 一致。
+    std::vector<std::uint32_t> sampledTextureSlots;
 };
 
 struct ComputePipelineLayout {
@@ -104,6 +108,7 @@ struct ComputePipelineLayout {
     std::array<std::uint32_t, 3> localSize{};
     std::vector<StorageBuffer> storageBuffers;
     std::vector<ComputeStorageImageSlot> storageImages;
+    std::vector<std::uint32_t> sampledTextureSlots;
 };
 
 class ComputePipeline {
@@ -133,6 +138,11 @@ struct ComputeImageBinding {
     TextureSubresource subresource;
 };
 
+struct ComputeSampledTextureBinding {
+    std::uint32_t binding = 0;
+    const Texture2D* texture = nullptr;
+};
+
 inline bool isStorageAccess(BufferAccess access) {
     return access == BufferAccess::StorageRead || access == BufferAccess::StorageWrite ||
         access == BufferAccess::StorageReadWrite;
@@ -146,7 +156,7 @@ bool validComputeSlots(const ComputeCapabilities& capabilities, const ComputePip
 bool validComputeLocalSize(const ComputeWorkGroupLimits& limits, const std::array<std::uint32_t, 3>& localSize);
 bool validComputeDispatch(const ComputeCapabilities& capabilities, const ComputePipelineLayout& layout,
     const std::vector<ComputeBufferBinding>& buffers, const std::array<std::uint32_t, 3>& groupCount,
-    const std::vector<ComputeImageBinding>& images);
+    const std::vector<ComputeImageBinding>& images, const std::vector<ComputeSampledTextureBinding>& sampledTextures = {});
 bool validBufferTransition(const Buffer& buffer, BufferRange range, BufferAccess previous, BufferAccess next);
 bool validStorageBufferBindings(const ComputeCapabilities& capabilities, const std::vector<StorageBufferBinding>& buffers);
 bool validIndirectDrawBuffer(const Buffer& buffer, std::size_t offset);

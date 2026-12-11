@@ -18,6 +18,7 @@
 #include "analytic_fog_fixture.h"
 #include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
+#include "compute_sampled_fixture.h"
 #include "compute_volume_fixture.h"
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
@@ -5518,6 +5519,19 @@ int main(int argc, char** argv) {
                 [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan 3D storage image validation reported errors");
+            return;
+        }
+        if (testMode == "--verify-compute-sampled") {
+            const auto capabilities = vulkan.computeCapabilities();
+            if (!capabilities || capabilities->maxSampledTexturesPerStage < 2 ||
+                !vulkan.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
+                result = 77;
+                return;
+            }
+            compute_test::verifyComputeSampledTextures(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [](const auto& dispatch) { return dispatch(); });
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan compute texture sampling reported validation errors");
             return;
         }
         if (testMode == "--verify-storage-image") {

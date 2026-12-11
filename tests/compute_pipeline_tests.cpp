@@ -5,6 +5,7 @@
 #include "analytic_fog_fixture.h"
 #include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
+#include "compute_sampled_fixture.h"
 #include "compute_volume_fixture.h"
 #include "depth_hierarchy_fixture.h"
 #include "display_test_scene.h"
@@ -326,6 +327,38 @@ bool verifyExternalUpscaleErrors() {
     }
     require(context.initializations == 2 && context.dispatches == 3, "SDK error fixture missed a retry");
     return true;
+}
+
+void verifySampledTextureUnits(OpenGLRenderContext& context) {
+    struct HostTexture {
+        GLuint texture = 0;
+        GLuint sampler = 0;
+        HostTexture() { glGenTextures(1, &texture); glGenSamplers(1, &sampler); }
+        ~HostTexture() { glDeleteTextures(1, &texture); glDeleteSamplers(1, &sampler); }
+    } host;
+    require(host.texture && host.sampler, "could not allocate host texture and sampler");
+    constexpr GLuint sampleSlot = 4;
+    glSamplerParameteri(host.sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glSamplerParameteri(host.sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    const auto noop = [] {};
+    compute_test::verifyComputeSampledTextures(context, "OpenGL", noop, noop, [&](const auto& dispatch) {
+        glActiveTexture(GL_TEXTURE0 + sampleSlot);
+        glBindTexture(GL_TEXTURE_2D, host.texture);
+        glBindSampler(sampleSlot, host.sampler);
+        glActiveTexture(GL_TEXTURE7);
+        const bool completed = dispatch();
+        GLint active = 0, texture = 0, sampler = 0;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        glActiveTexture(GL_TEXTURE0 + sampleSlot);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+        glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
+        require(active == GL_TEXTURE7 && static_cast<GLuint>(texture) == host.texture && static_cast<GLuint>(sampler) == host.sampler,
+            "compute sampling did not restore the host active unit, texture and sampler");
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindSampler(sampleSlot, 0);
+        glActiveTexture(GL_TEXTURE0);
+        return completed;
+    });
 }
 
 void verifyImageUnits(OpenGLRenderContext& context) {
@@ -653,6 +686,11 @@ int main(int argc, char** argv) {
                 std::cout << "OpenGL RGBA32F 3D storage images are unavailable\n";
                 result = 77;
             }
+        } else if (testMode == "--verify-compute-sampled") {
+            const auto capabilities = context.computeCapabilities();
+            if (capabilities && capabilities->maxSampledTexturesPerStage >= 2 &&
+                context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) verifySampledTextureUnits(context);
+            else result = 77;
         } else if (testMode == "--verify-storage-image") {
             if (context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) verifyImageUnits(context);
             else {

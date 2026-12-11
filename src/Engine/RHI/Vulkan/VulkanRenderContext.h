@@ -61,6 +61,9 @@ public:
         const std::array<std::uint32_t, 3>& groupCount) override;
     bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
         const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images) override;
+    bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+        const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images,
+        const std::vector<ComputeSampledTextureBinding>& sampledTextures) override;
     bool readBuffer(const Buffer& buffer, BufferRange range, void* destination) override;
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* initialData = nullptr) override;
