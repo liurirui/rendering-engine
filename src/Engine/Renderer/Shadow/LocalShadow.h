@@ -8,8 +8,10 @@
 
 NAMESPACE_START
 
+class PointLight;
 class SpotLight;
 
+inline constexpr std::size_t maxForwardPointLights = 8;
 inline constexpr std::size_t maxForwardSpotLights = 8;
 inline constexpr std::uint32_t maxLocalShadowTiles = 16;
 
@@ -26,7 +28,14 @@ struct ForwardSpotLight {
     int shadowTile = -1;
 };
 
+struct ForwardPointLight {
+    const PointLight* light = nullptr;
+    // 按 +X、-X、+Y、-Y、+Z、-Z 连续分配，负值表示只有光照。
+    int firstShadowTile = -1;
+};
+
 struct LocalShadowPlan {
+    std::vector<ForwardPointLight> points;
     std::vector<ForwardSpotLight> spots;
     std::vector<ShadowAtlasTile> tiles;
     int tileResolution = 0;
@@ -34,7 +43,7 @@ struct LocalShadowPlan {
     LocalShadowStats stats;
 };
 
-LocalShadowPlan planSpotShadows(const std::vector<const SpotLight*>& lights, const LocalShadowOptions& options,
-    std::uint32_t maxTextureDimension);
+LocalShadowPlan planLocalShadows(const std::vector<const SpotLight*>& spots,
+    const std::vector<const PointLight*>& points, const LocalShadowOptions& options, std::uint32_t maxTextureDimension);
 
 NAMESPACE_END

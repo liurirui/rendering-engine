@@ -141,6 +141,16 @@ ViewerSpotShadowDemo addViewerSpotShadowDemo(Scene& scene, AssetManager& assets,
     return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
 }
 
+ViewerPointShadowDemo addViewerPointShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin) {
+    auto* casterNode = addViewerShadowGeometry(scene, assets, origin);
+    if (!casterNode) return {};
+    const glm::vec3 lightOffset(-4.8f, 0.f, 4.f);
+    auto* light = static_cast<PointLight*>(scene.AddLight(LightType::Point, origin + lightOffset, glm::vec3(1.f), 8.f));
+    light->setRange(12.f);
+    light->castShadows = true;
+    return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
+}
+
 bool ViewerTemporalDemo::initialize(Scene& scene, AssetManager& assets) {
     auto board = demoSurface("Checker backing", .125f);
     auto squares = demoSurface("Checker light squares", .75f);

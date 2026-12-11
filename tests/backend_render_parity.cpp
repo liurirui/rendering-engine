@@ -24,6 +24,7 @@
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
 #include "../src/Example/ViewerTemporalInput.h"
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <array>
@@ -441,6 +442,87 @@ std::array<glm::vec3, 3> verifySpotShadows(RenderContext& context, const FrameCa
               << ", two tiles " << shadowed.r << '/' << shadowed.b << ", near slope red delta " << nearDifference
               << ", far contact red " << farShadowed << '/' << farLit << '\n';
     return {unshadowed, partlyShadowed, shadowed};
+}
+
+std::array<float, 6> verifyPointShadows(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel, const char* backend) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    Scene scene("Point shadow faces");
+    const auto demo = addViewerPointShadowDemo(scene, assets);
+    require(demo.caster && demo.light, "could not create the point shadow Viewer fixture");
+    Renderer renderer(context, assets);
+    renderer.resize(extent, extent);
+    RenderFrameOptions options;
+    options.localShadows.tileResolution = 128;
+    const auto capture = [&](const Camera& camera, std::uint32_t budget, const RenderFrameInput* input = nullptr) {
+        options.localShadows.tileBudget = budget;
+        beginFrame();
+        const auto frame = input ? renderer.renderFrame(*input, camera, options) : renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == 0, "point shadow frame failed");
+        return std::pair{readPixel(*frame.color, extent / 2, extent / 2).r, frame.localShadows};
+    };
+
+    const Camera viewerCamera(demo.cameraPosition);
+    demo.light->castShadows = false;
+    const auto [unshadowed, disabled] = capture(viewerCamera, 6);
+    demo.light->castShadows = true;
+    const auto [denied, fiveTiles] = capture(viewerCamera, 5);
+    const auto [shadowed, sixTiles] = capture(viewerCamera, 6);
+    require(disabled.requestedTiles == 0 && disabled.renderedTiles == 0 && fiveTiles.requestedTiles == 6 &&
+        fiveTiles.budgetRejectedTiles == 6 && fiveTiles.renderedTiles == 0 && sixTiles.requestedTiles == 6 &&
+        sixTiles.budgetRejectedTiles == 0 && sixTiles.renderedTiles == 6 && sixTiles.atlasExtent == glm::ivec2(384),
+        "point shadows were not allocated atomically under the atlas budget");
+    require(std::abs(unshadowed - denied) < .015f && unshadowed - shadowed > .25f && shadowed < .15f,
+        "the point light did not preserve unshadowed lighting or occlude the offscreen caster");
+    require(renderer.getRenderStats().visibleItems == 1 && renderer.getRenderStats().shadowItems == 1,
+        "the point fixture lost its offscreen caster");
+
+    auto input = extractRenderFrameInput(scene);
+    require(input.pointLights.size() == 1 && input.spotLights.empty(), "point extraction mixed the local light types");
+    const auto instances = input.instances;
+    const auto lightPosition = demo.light->getPosition();
+    const auto origin = viewerShadowDemoOrigin;
+    const auto rotate = [](float degrees, const glm::vec3& axis) {
+        return glm::rotate(glm::mat4(1.f), glm::radians(degrees), axis);
+    };
+    // 围绕接收面旋转整个夹具，保持光线、接收面和相机的相对关系，只改变命中的主轴面。
+    const std::array<glm::mat4, 6> rotations{glm::mat4(1.f), rotate(180.f, {0, 0, 1}),
+        rotate(90.f, {0, 0, 1}), rotate(-90.f, {0, 0, 1}), rotate(-90.f, {0, 1, 0}), rotate(90.f, {0, 1, 0})};
+    SpotLight spot(lightPosition, viewerCamera.forward(), glm::vec3(1.f), .001f);
+    input.spotLights.push_back(&spot);
+    std::array<float, 6> faces{};
+    for (std::size_t face = 0; face < rotations.size(); ++face) {
+        const auto& rotation = rotations[face];
+        const glm::mat4 worldTransform = glm::translate(glm::mat4(1.f), origin) * rotation *
+            glm::translate(glm::mat4(1.f), -origin);
+        for (std::size_t item = 0; item < instances.size(); ++item)
+            input.instances[item].worldMatrix = worldTransform * instances[item].worldMatrix;
+        demo.light->setPosition(glm::vec3(worldTransform * glm::vec4(lightPosition, 1.f)));
+        const glm::vec3 forward = glm::mat3(rotation) * viewerCamera.forward();
+        Camera camera(glm::vec3(worldTransform * glm::vec4(demo.cameraPosition, 1.f)),
+            glm::mat3(rotation) * viewerCamera.worldUp(), glm::degrees(std::atan2(forward.z, forward.x)), 0.f);
+        const auto [sample, stats] = capture(camera, 7, &input);
+        if (stats.renderedTiles != 7 || stats.budgetRejectedTiles != 0 || std::abs(sample - shadowed) >= .04f)
+            throw std::runtime_error("a point face or its offset after a spot tile lost the caster: " + std::to_string(face));
+        faces[face] = sample;
+    }
+
+    // 光线穿过 +X 和 -Z 的交界，分别在主轴切换前、切换处和切换后检查遮挡。
+    float seamMax = 0.f;
+    for (const float x : {3.98f, 4.f, 4.02f}) {
+        const glm::vec3 offset(-x, 0.f, 4.f);
+        demo.light->setPosition(origin + offset);
+        demo.caster->getTransform().setLocalPosition(origin + offset * .5f);
+        seamMax = (std::max)(seamMax, capture(viewerCamera, 6).first);
+    }
+    require(seamMax < .15f, "point shadow face switch lost occlusion along the seam");
+    std::cout << backend << " point shadows: disabled/denied/shadowed center " << unshadowed << '/' << denied << '/' << shadowed
+              << ", six faces";
+    for (const float sample : faces) std::cout << ' ' << sample;
+    std::cout << ", seam max " << seamMax << '\n';
+    return faces;
 }
 
 std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& beginFrame,
@@ -4951,6 +5033,15 @@ int main(int argc, char** argv) {
                 require(glm::length(glSpots[index] - vkSpots[index]) < .025f, "spot shadows differed between backends");
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "spot shadow atlas reported Vulkan errors");
+            return;
+        }
+        if (testMode == "--verify-point-shadows") {
+            const auto glFaces = verifyPointShadows(gl, noop, noop, readGL, "OpenGL");
+            const auto vkFaces = verifyPointShadows(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
+            for (std::size_t face = 0; face < glFaces.size(); ++face)
+                require(std::abs(glFaces[face] - vkFaces[face]) < .025f, "point shadow face differed between backends");
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "point shadow atlas reported Vulkan errors");
             return;
         }
         const bool captureDirectional = argc == 3 && std::string_view(argv[1]) == "--capture-directional-shadows";

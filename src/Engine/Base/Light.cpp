@@ -103,6 +103,7 @@ void PointLight::setAttenuation(float constant, float linear, float quadratic) {
 
 SpotLight::SpotLight(const glm::vec3& position, const glm::vec3& direction, const glm::vec3& color, float intensity)
     : PointLight(LightType::Spot, position, color, intensity) {
+    castShadows = true;
     setDirection(direction);
 }
 

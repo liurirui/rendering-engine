@@ -97,6 +97,9 @@ public:
     void setRange(float value);
     void setAttenuation(float constant, float linear, float quadratic);
 
+    // 点光启用时需要六个阴影瓦片。聚光灯默认启用，只需要一个瓦片。
+    bool castShadows = false;
+
 protected:
     PointLight(LightType type, const glm::vec3& position, const glm::vec3& color, float intensity);
 
@@ -118,7 +121,6 @@ public:
     void setCone(float innerHalfAngle, float outerHalfAngle);
     float innerHalfAngle() const { return innerHalfAngle_; }
     float outerHalfAngle() const { return outerHalfAngle_; }
-    bool castShadows = true;
 
 private:
     glm::vec3 direction_{0.f, -1.f, 0.f};

@@ -15,7 +15,7 @@ class PointLight;
 class Scene;
 class SceneNode;
 
-enum class ViewerSceneKind { Default, Temporal, Shadow, SpotShadow };
+enum class ViewerSceneKind { Default, Temporal, Shadow, SpotShadow, PointShadow };
 
 // 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);
@@ -42,6 +42,14 @@ struct ViewerSpotShadowDemo {
     glm::vec3 cameraPosition{};
 };
 ViewerSpotShadowDemo addViewerSpotShadowDemo(Scene& scene, AssetManager& assets,
+    const glm::vec3& origin = viewerShadowDemoOrigin);
+
+struct ViewerPointShadowDemo {
+    SceneNode* caster = nullptr;
+    PointLight* light = nullptr;
+    glm::vec3 cameraPosition{};
+};
+ViewerPointShadowDemo addViewerPointShadowDemo(Scene& scene, AssetManager& assets,
     const glm::vec3& origin = viewerShadowDemoOrigin);
 
 class ViewerTemporalDemo {
