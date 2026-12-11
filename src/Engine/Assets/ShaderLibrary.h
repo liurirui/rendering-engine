@@ -78,6 +78,8 @@ public:
     static const char* ScreenShaderName();
     static const char* OpaqueColorCopyShaderName();
     static const char* ScreenSpaceAoShaderName();
+    static const char* SceneDepthHierarchyShaderName();
+    static const char* SceneDepthReduceShaderName();
     static const char* ToneMapShaderName();
     static const char* LuminanceClearShaderName();
     static const char* ClusterLightCountShaderName();

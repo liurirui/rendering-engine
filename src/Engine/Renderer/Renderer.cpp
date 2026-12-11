@@ -4,6 +4,7 @@
 #include "Lighting/ClusteredLights.h"
 #include "MeshRenderer.h"
 #include "PostProcessRenderer.h"
+#include "Surface/SceneDepthHierarchy.h"
 #include "Surface/SceneVelocityPass.h"
 #include "RenderGraph/RenderGraph.h"
 #include <Assets/AssetManager.h>
@@ -393,6 +394,15 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (options.exportSceneDepth && sceneOutput.singleSampleDepth.isValid()) {
         depthExport = frameGraph_.exportTexture("frame scene depth", {sceneOutput.singleSampleDepth});
     }
+    RenderGraphExportHandle depthHierarchyExport;
+    if (options.exportDepthHierarchy && sceneOutput.singleSampleDepth.isValid()) {
+        if (!sceneDepthHierarchy_) sceneDepthHierarchy_ = std::make_unique<SceneDepthHierarchy>();
+        const auto hierarchy = sceneDepthHierarchy_->addPasses(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
+            sceneOutput.singleSampleDepth, rasterView.projection);
+        if (hierarchy.isValid()) depthHierarchyExport = frameGraph_.exportTexture("frame scene hi-z", {hierarchy});
+    } else {
+        sceneDepthHierarchy_.reset();
+    }
     RenderGraphExportHandle opaqueExport;
     if (sceneOutput.opaqueColor.isValid()) {
         opaqueExport = frameGraph_.exportTexture("frame opaque HDR", {sceneOutput.opaqueColor});
@@ -422,6 +432,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.localLights = meshRenderer_->localLightStats();
     lastClusterLights_ = sceneOutput.clusterLights;
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
+    frame.sceneDepthHierarchy = frameGraph_.exportedTexture(depthHierarchyExport);
     frame.opaqueColor = frameGraph_.exportedTexture(opaqueExport);
     if (meshRenderer_->ambientOcclusionApplied()) {
         frame.ambientOcclusion = frameGraph_.exportedTexture(aoExport);

@@ -240,6 +240,8 @@ struct RenderFrameOptions {
     // 在实际以 1× 绘制时，请求透明和调试绘制前的场景线性 HDR 快照。
     bool exportOpaqueColor = false;
     ScreenSpaceAoOptions screenSpaceAo;
+    // 请求当前单采样不透明深度的最近、最远视深层级。需要支持 storage image 的计算后端。
+    bool exportDepthHierarchy = false;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

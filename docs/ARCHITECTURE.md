@@ -139,6 +139,10 @@ SMAA 1x 同样读取 Tone Mapping 后的线性显示颜色。第一阶段按感�
 
 宿主可设置 `RenderFrameOptions::exportSceneDepth`。实际以 1× 绘制并成功发布颜色时，`RenderedFrame::sceneDepth` 借用同帧的 D24S8 深度附件，有效期与 HDR 相同。宿主在绘制前将它转换为 `TextureAccess::ShaderSample`，按最近邻采样红通道即可取得 [0,1] 的设备深度。透视投影下该值随视距非线性变化；背景清为 1，透明队列保留已有深度。默认关闭导出。多采样场景只解析颜色，因此即使请求深度也返回空指针；原采样档位与颜色结果照常发布。
 
+`RenderFrameOptions::exportDepthHierarchy` 可借用 `RenderedFrame::sceneDepthHierarchy`。底级与当前单采样设备深度共用场景光栅网格，包括抖动。底级用逆投影得到正向视深，RGBA32F 的 R/G 保存各区域的最近和最远不透明视深，单位为世界单位。只含背景的格两个分量均为零。每一级向下取整，最末格吸收奇数末行或末列。给定底级纹素，在第 L 级应使用 `min(basePixel >> L, extentAtLevel - 1)` 定位。每轮计算仅读前一级、写本级，帧图完成全部子资源后才发布。需要使用该附件的宿主先转换整张纹理到 `TextureAccess::ShaderSample`，以左下角为原点按层级取样。借用期限与 HDR 相同。
+
+Hi-Z 默认关闭。每次依据当前计算管线反射的 X/Y 局部尺寸安排派发，Z 维必须为 1。实际多采样、OpenGL 4.2、缺少 storage image 能力或层级构建失败时，层级附件为空，原场景颜色与可用深度照常发布。层级资源由 Renderer 持有并随实际请求尺寸重建，关闭请求后释放。
+
 宿主可设置 `RenderFrameOptions::exportOpaqueColor`，在实际以 1× 绘制时借用 `RenderedFrame::opaqueColor`。快照按实际场景尺寸逐纹素复制线性 HDR RGBA，包含清屏背景、不透明与遮罩表面。像素与同帧设备深度处于同一光栅网格，包括本帧抖动。借用期限与 `color` 相同。帧图从不透明阶段的输出版本复制颜色，之后透明阶段载入同一主场景颜色、泛光遮罩和深度，按原顺序混合且只测试深度。灯光调试标记和后处理在快照之后执行。选项默认关闭。复制失败或场景实际使用多采样时，该字段为空，主场景照常发布。采样前按场景附件的规则准备 `TextureAccess::ShaderSample`。
 
 宿主可用 `RenderFrameOptions::jitterPixels` 为本次栅格化指定位移，单位是实际渲染目标像素，正 X 向右、正 Y 向上。每轴限制在半个像素以内，非有限分量按零处理。Renderer 按各轴尺寸换算为 NDC，给场景的投影和视锥应用偏移；光源阴影投影独立。`RenderedFrame::jitterPixels` 记录生效值，返回的 `view` 继续提供稳定投影与拾取射线。默认偏移为零。

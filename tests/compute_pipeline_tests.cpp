@@ -4,6 +4,7 @@
 #include "compute_buffer_fixture.h"
 #include "cluster_light_fixture.h"
 #include "compute_image_fixture.h"
+#include "depth_hierarchy_fixture.h"
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
 #include "ibl_cache_fixture.h"
@@ -112,6 +113,23 @@ private:
     bool reject_ = false;
     const char* failedTarget_ = nullptr;
     bool throwOnDraw_ = false;
+};
+
+class DepthHierarchyFailureContext final : public OpenGLRenderContext {
+public:
+    void failNextReduction() { fail_ = true; }
+
+    bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+        const std::array<std::uint32_t, 3>& groups, const std::vector<ComputeImageBinding>& images) override {
+        if (fail_ && images.size() == 2 && images[1].texture && images[1].texture->desc().debugName == "scene/hi-z") {
+            fail_ = false;
+            return false;
+        }
+        return OpenGLRenderContext::dispatch(pipeline, buffers, groups, images);
+    }
+
+private:
+    bool fail_ = false;
 };
 
 class FailingUpscaler final : public ExternalUpscaler {
@@ -340,8 +358,10 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     const bool fixedLights = testMode == "--verify-forward-plus-raster";
+    const bool hierarchyRaster = testMode == "--verify-hi-z-raster";
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
-        testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" || fixedLights;
+        testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" ||
+        fixedLights || hierarchyRaster;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -371,6 +391,14 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (hierarchyRaster || testMode == "--verify-hi-z") {
+            if (hierarchyRaster || context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
+                DepthHierarchyFailureContext hierarchyContext;
+                const auto noop = [] {};
+                surface_test::verifyDepthHierarchy(hierarchyContext, "OpenGL", !hierarchyRaster, noop, noop,
+                    [&](const Texture2D& texture) { return readTexturePixels(hierarchyContext, texture); },
+                    [&] { hierarchyContext.failNextReduction(); });
+            } else result = 77;
         } else if (testMode == "--verify-ssao") {
             FullscreenFailureContext aoContext;
             const auto noop = [] {};

@@ -259,6 +259,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     Logger::Info(half ? "Vulkan Viewer SSAO active. half=" + std::to_string(half->width()) + "x" +
                         std::to_string(half->height()) : "Vulkan Viewer SSAO unavailable for the current scene.");
                 }
+                if (frames == 0 && options.exportDepthHierarchy) {
+                    const auto* hierarchy = frame.sceneDepthHierarchy;
+                    Logger::Info(hierarchy ? "Vulkan Viewer Hi-Z active. levels=" + std::to_string(textureMipCount(hierarchy->desc()))
+                        : "Vulkan Viewer Hi-Z unavailable for the current scene.");
+                }
                 if (frames == 0 && options.localLighting.mode == LocalLightingMode::Clustered) {
                     const auto& lights = frame.localLights;
                     const auto counts = renderer.readLastClusterLightMetrics();

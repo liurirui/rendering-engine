@@ -176,6 +176,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--pbr-grid-demo") sceneKind = ViewerSceneKind::PbrGrid;
         else if (argument == "--clustered-lights") frameOptions.localLighting.mode = LocalLightingMode::Clustered;
         else if (argument == "--ssao") frameOptions.screenSpaceAo.enabled = true;
+        else if (argument == "--hi-z") frameOptions.exportDepthHierarchy = true;
         else if (argument == "--shadow-cascades=3") shadowOptions.cascadeCount = 3;
         else if (argument == "--shadow-cascades=4") shadowOptions.cascadeCount = 4;
         else if (argument == "--shadow-cascade-debug") shadowOptions.visualizeCascades = true;

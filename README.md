@@ -59,6 +59,8 @@ cmake --build build/vulkan --config Release
 
 用 `--ssao` 为实际单采样的内置 PBR 场景启用屏幕空间环境遮蔽。OpenGL 工作台的 Screen Space AO 面板可开关效果、调节世界半径和强度，并查看实际半分辨率。多采样帧或缺少可用表面输入时，场景使用原有环境光照。可运行 `screen_space_ao_gl` 和启用 Vulkan 后的 `screen_space_ao_vulkan`，验证平墙、墙角和细杆的遮蔽值，以及环境漫反射与直射的合成关系。
 
+用 `--hi-z` 请求不透明视深层级。Vulkan Viewer 的 smoke 日志记录实际层数。`depth_hierarchy_gl`、`depth_hierarchy_gl42` 和 `depth_hierarchy_vulkan` 分别检验视深范围或能力回退。
+
 两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
 
 使用 `--smaa` 开启 SMAA 1x。OpenGL 工作台的 Display anti-aliasing 可选择 SMAA 1x，SMAA view 可查看合成结果、边缘或混合权重。

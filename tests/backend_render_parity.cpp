@@ -20,6 +20,7 @@
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
 #include "ibl_cache_fixture.h"
+#include "depth_hierarchy_fixture.h"
 #include "opaque_color_fixture.h"
 #include "screen_space_ao_fixture.h"
 #include "pbr_grid_fixture.h"
@@ -5317,6 +5318,13 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-hi-z") {
+            surface_test::verifyDepthHierarchy(vulkan, "Vulkan", true, beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan Hi-Z produced validation errors");
+            return;
+        }
         if (testMode == "--verify-ssao") {
             surface_test::verifyScreenSpaceAo(vulkan, "Vulkan", beginVulkan, endVulkan,
                 [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });

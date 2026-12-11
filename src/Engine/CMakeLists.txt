@@ -32,6 +32,8 @@ list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Display/LuminanceMeter.cpp"
     "${CURRENT_DIR}/Renderer/Display/LuminanceMeter.h"
     "${CURRENT_DIR}/Renderer/Surface/SceneSurfacePass.cpp"
+    "${CURRENT_DIR}/Renderer/Surface/SceneDepthHierarchy.cpp"
+    "${CURRENT_DIR}/Renderer/Surface/SceneDepthHierarchy.h"
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceAo.cpp"
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceAo.h"
     "${CURRENT_DIR}/Renderer/Temporal/SceneHistory.cpp"

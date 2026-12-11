@@ -18,6 +18,7 @@ class AssetManager;
 class DisplayRenderer;
 class FrameGpuTimer;
 class MeshRenderer;
+class SceneDepthHierarchy;
 class PostProcessRenderer;
 class RenderContext;
 class Scene;
@@ -119,6 +120,8 @@ struct RenderedFrame {
     const Texture2D* ambientOcclusion = nullptr;
     // 上采样前的可见度，宽高分别为场景尺寸除以二向上取整。
     const Texture2D* ambientOcclusionHalf = nullptr;
+    // RG 为不透明最近、最远的正向视深（世界单位），空区域为零。借用期限与 color 相同。
+    const Texture2D* sceneDepthHierarchy = nullptr;
 };
 
 class Renderer {
@@ -151,6 +154,7 @@ private:
     RenderContext& renderContext_;
     AssetManager& assetManager_;
     std::unique_ptr<MeshRenderer> meshRenderer_;
+    std::unique_ptr<SceneDepthHierarchy> sceneDepthHierarchy_;
     std::unique_ptr<PostProcessRenderer> postProcessRenderer_;
     std::unique_ptr<DisplayRenderer> displayRenderer_;
     SceneHistoryCapture historyCapture_;
