@@ -68,6 +68,7 @@ void verifyStorageBuffer(OpenGLRenderContext& context, const ComputeCapabilities
     require(reportsUnavailable, "missing compute entry point did not disable compute capability");
 
     const auto noop = [] {};
+    compute_test::verifyComputeFilePipeline(context, "OpenGL", noop, noop);
     compute_test::verifyStorageSequence(context, capabilities, "OpenGL", noop, noop,
         [&](const auto& pipeline, const auto& bindings, BufferRange range) {
             verifyHostBindings(context, pipeline, bindings, range);

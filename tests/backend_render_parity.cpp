@@ -4141,6 +4141,7 @@ void main() { outputData.value = 1.0lf; }
             const auto unsupported = vulkan.createComputePipeline(requiresFloat64);
             require(!unsupported && vulkan.validationErrors() == validationBefore,
                 "Vulkan compute did not reject Float64 before module creation");
+            compute_test::verifyComputeFilePipeline(vulkan, "Vulkan", beginVulkan, endVulkan);
             compute_test::verifyStorageSequence(vulkan, *capabilities, "Vulkan", beginVulkan, endVulkan,
                 [&](const auto& pipeline, const auto& bindings, BufferRange) {
                     require(vulkan.dispatch(pipeline, bindings, {3, 1, 1}), "first Vulkan SSBO dispatch failed");

@@ -1,9 +1,11 @@
 #pragma once
 
 #include <Base/Constants.h>
+#include <RHI/ComputePipeline.h>
 #include <chrono>
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -45,6 +47,11 @@ struct ShaderPassDesc {
     bool supportsPreviousViewDepth = false;
 };
 
+struct ComputeShaderPassDesc {
+    std::string sourcePath;
+    std::vector<ComputeBufferSlot> storageBuffers;
+};
+
 struct ShaderTechniqueDesc {
     std::string name;
     std::unordered_map<int, ShaderPassDesc> passes;
@@ -82,6 +89,7 @@ public:
     void setRootPath(std::string rootPath);
     void registerTechnique(const ShaderTechniqueDesc& technique);
     void registerPass(const std::string& techniqueName, ShaderPassType pass, const ShaderPassDesc& desc);
+    bool registerComputePass(const std::string& name, ComputeShaderPassDesc desc);
 
     std::shared_ptr<Shader> get(const ShaderHandle& handle);
     std::shared_ptr<Shader> getOrCreate(const std::string& name);
@@ -90,6 +98,8 @@ public:
 
     std::shared_ptr<Shader> getPassStrict(const ShaderHandle& handle, ShaderPassType pass,
         const std::vector<std::string>& defines = {});
+    // 返回本次编译的管线快照。成功热重载后，后续查询获得新快照，已借出的管线仍可使用。
+    std::shared_ptr<const ComputePipeline> getComputePass(const ShaderHandle& handle);
     std::shared_ptr<Shader> getRigidVelocityVariant(const ShaderHandle& forward);
     std::shared_ptr<Shader> getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested, bool* carriesPreviousDepth = nullptr);
 
@@ -116,12 +126,26 @@ private:
         std::array<std::size_t, 3> compiledSources{};
     };
 
+    struct ComputeProgramRecord {
+        std::shared_ptr<const ComputePipeline> pipeline;
+        std::string attemptedPath;
+        std::uint64_t timestamp = 0;
+        bool dirty = true;
+    };
+
+    struct ComputePassRecord {
+        ComputeShaderPassDesc source;
+        std::map<std::vector<std::string>, ComputeProgramRecord> variants;
+    };
+
     std::shared_ptr<Shader> findPass(const ShaderHandle& handle, ShaderPassType pass,
         const std::vector<std::string>& defines);
     void registerBuiltinTechniques();
     std::shared_ptr<Shader> createProgram(const std::string& techniqueName, ShaderPassType pass,
         const std::vector<std::string>& defines);
     bool compileRecord(ProgramRecord& record, bool isReload);
+    void compileComputeRecord(const std::string& name, const ComputeShaderPassDesc& desc,
+        const std::vector<std::string>& defines, const std::string& path, ComputeProgramRecord& record);
     void updateRecordTimestamps(ProgramRecord& record) const;
     std::string resolvePath(const std::string& path) const;
     static std::string buildProgramKey(const std::string& techniqueName, ShaderPassType pass,
@@ -132,6 +156,7 @@ private:
     bool builtinsRegistered_ = false;
     std::unordered_map<std::string, ShaderTechniqueDesc> techniques_;
     std::unordered_map<std::string, ProgramRecord> programs_;
+    std::unordered_map<std::string, ComputePassRecord> computePasses_;
     ShaderLibraryStats stats_;
     std::chrono::steady_clock::time_point lastHotReloadCheck_{};
     bool reloadRequested_ = false;

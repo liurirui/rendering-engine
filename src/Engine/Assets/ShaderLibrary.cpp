@@ -2,6 +2,7 @@
 
 #include <Base/Logger.h>
 #include <RHI/Shader.h>
+#include <RHI/ShaderSource.h>
 #include <RHI/RenderContext.h>
 #include <algorithm>
 #include <fstream>
@@ -64,11 +65,15 @@ std::string injectDefines(const std::string& source, const std::vector<std::stri
         }
     }
 
-    const size_t versionEnd = source.find('\n');
-    if (source.compare(0, 8, "#version") == 0 && versionEnd != std::string::npos) {
-        return source.substr(0, versionEnd + 1) + block.str() + source.substr(versionEnd + 1);
-    }
-    return block.str() + source;
+    const auto versionEnd = glsl_source::versionDirectiveEnd(source);
+    if (versionEnd == std::string::npos) return block.str() + source;
+    const auto lineBreak = source[versionEnd - 1] == '\n' || source[versionEnd - 1] == '\r' ? "" : "\n";
+    return source.substr(0, versionEnd) + lineBreak + block.str() + source.substr(versionEnd);
+}
+
+void normalizeDefines(std::vector<std::string>& defines) {
+    std::sort(defines.begin(), defines.end());
+    defines.erase(std::unique(defines.begin(), defines.end()), defines.end());
 }
 
 } // 匿名命名空间结束
@@ -172,6 +177,26 @@ void ShaderLibrary::registerPass(const std::string& techniqueName, ShaderPassTyp
     stats_.techniqueCount = techniques_.size();
 }
 
+bool ShaderLibrary::registerComputePass(const std::string& name, ComputeShaderPassDesc desc) {
+    if (name.empty() || desc.sourcePath.empty()) return false;
+    auto& pass = computePasses_[name];
+    pass.source = std::move(desc);
+    for (auto& variant : pass.variants) variant.second.dirty = true;
+    return true;
+}
+
+std::shared_ptr<const ComputePipeline> ShaderLibrary::getComputePass(const ShaderHandle& handle) {
+    const auto found = computePasses_.find(handle.name);
+    if (found == computePasses_.end() || !renderContext_.computeCapabilities()) return {};
+    auto& pass = found->second;
+    auto defines = handle.defines;
+    normalizeDefines(defines);
+    auto& variant = pass.variants[defines];
+    const auto path = resolvePath(pass.source.sourcePath);
+    if (variant.dirty || variant.attemptedPath != path) compileComputeRecord(handle.name, pass.source, defines, path, variant);
+    return variant.pipeline;
+}
+
 std::shared_ptr<Shader> ShaderLibrary::get(const ShaderHandle& handle) {
     return getPass(handle, ShaderPassType::Forward);
 }
@@ -233,8 +258,7 @@ std::shared_ptr<Shader> ShaderLibrary::findPass(const ShaderHandle& handle, Shad
     const std::vector<std::string>& defines) {
     std::vector<std::string> resolvedDefines = handle.defines;
     resolvedDefines.insert(resolvedDefines.end(), defines.begin(), defines.end());
-    std::sort(resolvedDefines.begin(), resolvedDefines.end());
-    resolvedDefines.erase(std::unique(resolvedDefines.begin(), resolvedDefines.end()), resolvedDefines.end());
+    normalizeDefines(resolvedDefines);
     const std::string& techniqueName = handle.name;
     const std::string key = buildProgramKey(techniqueName, pass, resolvedDefines);
     auto existing = programs_.find(key);
@@ -325,6 +349,27 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     return true;
 }
 
+void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeShaderPassDesc& desc,
+    const std::vector<std::string>& defines, const std::string& path, ComputeProgramRecord& record) {
+    // 保存本次尝试的文件状态。失败时继续使用旧快照，等文件变化或手动刷新后再试。
+    record.attemptedPath = path;
+    record.timestamp = fileTimestamp(path);
+    record.dirty = false;
+
+    std::string source;
+    if (!readTextFile(path, source)) {
+        Logger::Error("Compute shader source load failed. name=" + name + ", path=" + path);
+        return;
+    }
+    auto candidate = renderContext_.createComputePipeline({name, injectDefines(source, defines), desc.storageBuffers});
+    if (!candidate) {
+        Logger::Error(std::string(record.pipeline ? "Compute shader reload rejected; previous pipeline remains active. name=" :
+            "Compute shader pipeline unavailable. name=") + name + ", path=" + path);
+        return;
+    }
+    record.pipeline = std::move(candidate);
+}
+
 std::shared_ptr<Shader> ShaderLibrary::registerShader(const std::string& name, const char* vertexCode,
     const char* fragmentCode, const char* geometryCode) {
     std::shared_ptr<Shader> shader(renderContext_.createShader(name));
@@ -361,6 +406,17 @@ void ShaderLibrary::updateHotReload(bool force) {
             compileRecord(record, true);
         }
     }
+
+    if (computePasses_.empty() || !renderContext_.computeCapabilities()) return;
+    for (auto& [name, pass] : computePasses_) {
+        const auto path = resolvePath(pass.source.sourcePath);
+        const auto timestamp = fileTimestamp(path);
+        for (auto& [defines, variant] : pass.variants) {
+            if (force || variant.dirty || variant.attemptedPath != path || variant.timestamp != timestamp) {
+                compileComputeRecord(name, pass.source, defines, path, variant);
+            }
+        }
+    }
 }
 
 ShaderLibraryStats ShaderLibrary::getStats() const {
@@ -385,8 +441,7 @@ std::string ShaderLibrary::resolvePath(const std::string& path) const {
 
 std::string ShaderLibrary::buildProgramKey(const std::string& techniqueName, ShaderPassType pass,
     std::vector<std::string> defines) {
-    std::sort(defines.begin(), defines.end());
-    defines.erase(std::unique(defines.begin(), defines.end()), defines.end());
+    normalizeDefines(defines);
     std::string key = techniqueName + "#" + passName(pass);
     for (const std::string& define : defines) key += "+" + define;
     return key;

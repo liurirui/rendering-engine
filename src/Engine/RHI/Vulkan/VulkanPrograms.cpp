@@ -1,6 +1,7 @@
 #include "VulkanInternal.h"
 
 #include <Base/Logger.h>
+#include <RHI/ShaderSource.h>
 #include <shaderc/shaderc.hpp>
 #include <spirv_cross/spirv_cross_c.h>
 #include <algorithm>
@@ -468,10 +469,10 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
         options.SetAutoBindUniforms(true);
         options.SetAutoMapLocations(true);
         std::string vertexText(sourceVertex);
-        const auto version = vertexText.find("#version");
-        const auto end = version == std::string::npos ? std::string::npos : vertexText.find('\n', version);
+        const auto end = glsl_source::versionDirectiveEnd(vertexText);
         if (end == std::string::npos) throw std::runtime_error("Engine GLSL shaders must declare a language version.");
-        vertexText.insert(end + 1, "#define main engineVertexMain\n");
+        const bool followsLineEnding = vertexText[end - 1] == '\n' || vertexText[end - 1] == '\r';
+        vertexText.insert(end, followsLineEnding ? "#define main engineVertexMain\n" : "\n#define main engineVertexMain\n");
         vertexText += "\n#undef main\nvoid main() { engineVertexMain(); gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; }\n";
         auto vert = compileGlsl(compiler, options, vertexText, debugName, shaderc_vertex_shader);
         auto frag = compileGlsl(compiler, options, sourceFragment, debugName, shaderc_fragment_shader);

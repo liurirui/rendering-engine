@@ -1,7 +1,12 @@
 #pragma once
 
+#include <Engine/Assets/ShaderLibrary.h>
 #include <Engine/Renderer/RenderTarget.h>
+#include <RHI/Shader.h>
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -25,6 +30,92 @@ void main() {
     outputData.values[index] = 3u * inputData.values[index] + 7u;
 }
 )glsl", {{0, BufferAccess::StorageRead}, {3, BufferAccess::StorageWrite}}};
+}
+
+template<class BeginFrame, class SubmitFrame>
+void verifyComputeFilePipeline(RenderContext& context, const char* backend, BeginFrame beginFrame, SubmitFrame submitFrame) {
+    auto graphics = context.createShader("tests/glsl-version-preamble");
+    const char* vertex = R"glsl(/* 文件头中不生效的 #version 999 core */
+#version 330 core
+void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
+)glsl";
+    const char* fragment = R"glsl(#version 330 core
+layout(location = 0) out vec4 color;
+void main() { color = vec4(1.0); }
+)glsl";
+    require(graphics && graphics->compileAndReplace(vertex, fragment), "GLSL version after a graphics file header was not recognized");
+
+    struct TemporarySource {
+        std::filesystem::path folder;
+        std::filesystem::path file;
+        explicit TemporarySource(const char* backend) {
+            const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+            folder = std::filesystem::temp_directory_path() / (std::string("render-engine-compute-") + backend + '-' + std::to_string(stamp));
+            require(std::filesystem::create_directory(folder), "could not create the temporary compute shader directory");
+            file = folder / "write.comp";
+        }
+        ~TemporarySource() {
+            std::error_code error;
+            std::filesystem::remove(file, error);
+            std::filesystem::remove(folder, error);
+        }
+    } source(backend);
+    const auto writeSource = [&](std::uint32_t value) {
+        std::ofstream output(source.file, std::ios::binary);
+        output << "/* 文件头中不生效的 #version 999 core */\r\n// 第一条指令之前允许有注释。\r\n\r\n"
+            "\t#version 430 core\r\n#define TEST_VALUE " << value << "u\n" << R"glsl(
+layout(local_size_x = GROUP_WIDTH) in;
+layout(std430, binding = 0) writeonly buffer Output { uint value; } outputData;
+void main() {
+    if (gl_LocalInvocationIndex == 0u) outputData.value = TEST_VALUE;
+}
+)glsl";
+        output.close();
+        require(static_cast<bool>(output), "could not write the temporary compute shader");
+    };
+
+    ShaderLibrary library(context);
+    library.setRootPath(source.folder.string());
+    const std::string name = "tests/compute-file";
+    require(library.registerComputePass(name, {"write.comp", {{0, BufferAccess::StorageWrite}}}), "compute stage registration failed");
+    const ShaderHandle standard(name, {"GROUP_WIDTH 8", "TEST_VARIANT 1"});
+    const ShaderHandle alternate(name, {"GROUP_WIDTH 4"});
+    writeSource(7);
+    const auto original = library.getComputePass(standard);
+    const auto narrower = library.getComputePass(alternate);
+    require(original && original->layout().localSize[0] == 8 && narrower && narrower->layout().localSize[0] == 4 &&
+        original == library.getComputePass(ShaderHandle(name, {"TEST_VARIANT 1", "GROUP_WIDTH 8", "TEST_VARIANT 1"})),
+        "compute shader variants did not match normalized macros");
+
+    require(std::filesystem::remove(source.file), "could not stage the missing compute shader");
+    library.requestReload();
+    library.updateHotReload();
+    require(library.getComputePass(standard) == original && library.getComputePass(alternate) == narrower,
+        "missing compute source did not preserve the pipeline variants");
+    writeSource(41);
+    require(library.registerComputePass(name, {"write.comp", {{1, BufferAccess::StorageWrite}}}) &&
+        library.getComputePass(standard) == original, "rejected compute layout did not preserve the previous pipeline");
+    require(library.registerComputePass(name, {"write.comp", {{0, BufferAccess::StorageWrite}}}), "compute stage repair registration failed");
+    library.updateHotReload(true);
+    const auto reloaded = library.getComputePass(standard);
+    require(reloaded && reloaded != original, "the restored compute source did not publish a new pipeline");
+
+    // 同一缓冲区按顺序写入两版本的常量，最后应读回新源码的 41。
+    const BufferRange range{0, 4 * sizeof(std::uint32_t)};
+    const auto buffer = context.createBuffer({range.byteSize, BufferUsage::Storage, BufferHostAccess::Readback, "tests/compute-reload"});
+    require(buffer != nullptr, "compute reload storage buffer allocation failed");
+    const std::vector<ComputeBufferBinding> bindings{{0, buffer.get(), range}};
+    beginFrame();
+    require(context.dispatch(*original, bindings, {1, 1, 1}) &&
+        context.transitionBuffer(*buffer, range, BufferAccess::StorageWrite, BufferAccess::StorageWrite) &&
+        context.dispatch(*reloaded, bindings, {1, 1, 1}) &&
+        context.transitionBuffer(*buffer, range, BufferAccess::StorageWrite, BufferAccess::HostRead),
+        "compute reload dispatch or write-to-write barrier failed");
+    submitFrame();
+    std::uint32_t result = 0;
+    require(context.readBuffer(*buffer, {0, sizeof(result)}, &result) && result == 41,
+        "reloaded compute pipeline did not produce the new output");
+    std::cout << backend << " compute shader reload: retained 2 variants, new output=" << result << '\n';
 }
 
 template<class BeginFrame, class SubmitFrame, class FirstDispatch>
