@@ -136,10 +136,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     // 首版快门在未抖动的单采样网格工作，让颜色、深度和速度对齐。
     const double elapsed = frame.previousStableView ? double(options.time) - history->timeSeconds : 0.0;
     const bool useShutter = options.usesShutterBlur() && frame.jitterPixels == glm::vec2(0.f) && !options.nativeTaa &&
-        std::isfinite(elapsed) && elapsed > 0.0 && std::isfinite(options.shutterBlur.shutterSeconds) &&
-        options.shutterBlur.shutterSeconds > 0.f && std::isfinite(options.shutterBlur.maxRadiusPx) &&
-        options.shutterBlur.maxRadiusPx > 0.f;
-    if (options.needsSceneVelocity() && sceneOutput.surfaceQueue) {
+        std::isfinite(elapsed) && elapsed > 0.0 && options.shutterBlur.enabled();
+    if ((options.needsSceneVelocity() || useShutter) && sceneOutput.surfaceQueue) {
         velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
             extent, rasterView, frame.view, frame.previousStableView, options.needsForegroundMotion() || options.needsDepthValidatedHistory());
         if (velocity.velocity.isValid()) {

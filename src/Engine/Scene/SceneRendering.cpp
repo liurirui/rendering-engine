@@ -66,7 +66,7 @@ const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFram
 RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options) {
     auto input = extractRenderFrameInput(scene);
     const auto previous = viewHistories_.find(options.viewId.slot);
-    if (options.needsSceneVelocity() && previous != viewHistories_.end() && previous->second.viewId == options.viewId &&
+    if ((options.needsSceneVelocity() || options.usesShutterBlur()) && previous != viewHistories_.end() && previous->second.viewId == options.viewId &&
         previous->second.worldKey == input.historyKey && previous->second.hasSubmittedHistory() && previous->second.scenePoses) {
         const auto& poses = *previous->second.scenePoses;
         for (auto& instance : input.instances) {
@@ -79,8 +79,8 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
     }
 
     auto frame = renderFrame(input, camera, options, true);
-    if (frame.sceneVelocity) {
-        // 仅记录成功发布速度的 Scene 提交；弱引用区分同槽更换几何，也允许旧资源释放。
+    if (frame.sceneVelocity || (options.usesShutterBlur() && frame.color)) {
+        // 快门首帧可仅记录姿态，下一帧再生成速度。弱引用区分同槽更换几何。
         auto& poses = viewHistories_.at(options.viewId.slot).scenePoses.emplace();
         for (const auto& instance : input.instances) {
             poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration});

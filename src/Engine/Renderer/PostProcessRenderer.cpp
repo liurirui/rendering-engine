@@ -216,6 +216,8 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
         if (shutter) addShutterBlur(rg, outputs, scene, *shutter, options.shutterBlur, width, height, sampler);
         return outputs;
     }
+    // 原生 TAA 优先提供帧历史，避免同时再对 HDR 做全强度残影累加。
+    if (options.nativeTaa && settings.lensEffect == PostProcessEffect::Afterimage) return outputs;
     const EffectPass pass = effectPass(settings.lensEffect);
     if (!pass.shader) return outputs;
 

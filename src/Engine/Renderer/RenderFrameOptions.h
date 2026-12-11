@@ -101,6 +101,10 @@ struct ShutterBlurOptions {
     float maxRadiusPx = 24.f;
     // 包含中心样本，按对称采样取 3 到 33 之间的奇数。
     int samples = 17;
+    bool enabled() const {
+        return std::isfinite(shutterSeconds) && shutterSeconds > 0.f &&
+            std::isfinite(maxRadiusPx) && maxRadiusPx > 0.f;
+    }
 };
 
 // 宿主选择视口槽位，复用槽位时递增 generation，以区分前后两次使用。
@@ -157,7 +161,7 @@ struct RenderFrameOptions {
     bool needsColorClippedHistory() const { return exportColorClippedHistory || needsTemporalResolve(); }
     bool needsDepthValidatedHistory() const { return exportDepthValidatedHistory || needsColorClippedHistory(); }
     bool needsReprojectedHistory() const { return exportReprojectedHistory || needsDepthValidatedHistory(); }
-    bool needsSceneVelocity() const { return usesShutterBlur() || exportSceneVelocity || needsForegroundMotion() || needsReprojectedHistory(); }
+    bool needsSceneVelocity() const { return exportSceneVelocity || needsForegroundMotion() || needsReprojectedHistory(); }
 };
 
 struct ResolvedPostProcess {

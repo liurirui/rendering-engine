@@ -2162,6 +2162,124 @@ void verifyShutterSampleBudget(RenderContext& context, const FrameCallback& begi
     require(glm::length(actual - expected) < .004f, "off-axis shutter seed exceeded the color sample budget");
 }
 
+void verifyAaCombinations(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel) {
+    AssetManager assets(context, ".");
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    auto& instance = input.instances.front();
+    instance.key = InstanceKey{1, 0};
+    instance.previousWorldMatrix = instance.worldMatrix;
+    const Camera camera(glm::vec3(0.f, 0.f, 3.f));
+    const auto render = [&](Renderer& renderer, const RenderFrameOptions& options) {
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.color && frame.displayColor, "missing mixed AA frame outputs");
+        return frame;
+    };
+
+    RenderFrameOptions taa;
+    taa.display.enabled = true;
+    taa.nativeTaa = true;
+    taa.sceneSamples = 4;
+    taa.display.antiAliasing = DisplayAntiAliasing::FXAA;
+    Renderer taaFxaa(context, assets);
+    taaFxaa.resize(97, 61);
+    const auto filtered = render(taaFxaa, taa);
+    require(filtered.nativeTaaApplied && filtered.sceneSamples == 1 &&
+        filtered.sceneSampleFallback == SceneSampleFallback::NativeTaa &&
+        filtered.displayColor->desc().debugName.find("display/fxaa:") == 0,
+        "TAA did not select 1x and allow FXAA on its display output");
+
+    Renderer taaSmaa(context, assets);
+    taaSmaa.resize(97, 61);
+    taa.display.antiAliasing = DisplayAntiAliasing::SMAA;
+    taa.display.smaaView = SmaaView::Edges;
+    taa.effect = PostProcessEffect::Afterimage;
+    taa.bloom.enabled = false;
+    taa.temporalDebug = TemporalDebugView::Rejection;
+    const auto diagnostic = render(taaSmaa, taa);
+    // 首帧时域拒绝诊断为蓝色；边缘诊断在平坦背景上为黑色。
+    require(diagnostic.nativeTaaApplied && glm::vec3(readPixel(*diagnostic.displayColor, 2, 2)) == glm::vec3(0, 0, 1),
+        "SMAA diagnostics hid the active TAA diagnostic");
+    taa.temporalDebug = TemporalDebugView::Off;
+    taa.clearColor = glm::vec4(.35f, .07f, .1f, 1.f);
+    const auto paired = render(taaSmaa, taa);
+    const auto background = glm::vec3(readPixel(*paired.color, 2, 2));
+    require(paired.nativeTaaApplied && glm::length(background - glm::vec3(taa.clearColor)) < .002f &&
+        glm::vec3(readPixel(*paired.displayColor, 2, 2)) == glm::vec3(0.f),
+        "Afterimage remained active with TAA or SMAA edge view did not return");
+    taa.effect = PostProcessEffect::ShutterBlur;
+    taa.time = 1.f / 60.f;
+    const auto noShutter = render(taaSmaa, taa);
+    require(noShutter.nativeTaaApplied && noShutter.color->desc().debugName.find("post.shutter:") != 0,
+        "shutter ran on the TAA grid");
+
+    Renderer spatial(context, assets);
+    spatial.resize(97, 61);
+    RenderFrameOptions shutter;
+    shutter.display.enabled = true;
+    shutter.display.antiAliasing = DisplayAntiAliasing::SMAA;
+    shutter.display.smaaView = SmaaView::Edges;
+    shutter.effect = PostProcessEffect::ShutterBlur;
+    shutter.bloom.enabled = false;
+    shutter.sceneSamples = 2;
+    require(!render(spatial, shutter).sceneVelocity, "shutter first frame ran an unused velocity pass");
+    shutter.time = 1.f / 60.f;
+    const auto multisampled = render(spatial, shutter);
+    if (multisampled.sceneSamples == 2)
+        require(!multisampled.sceneVelocity && multisampled.color->desc().debugName.find("post.shutter:") != 0,
+            "shutter ran without single-sample motion attachments");
+    shutter.sceneSamples = 1;
+    shutter.jitterPixels = glm::vec2(.25f, -.125f);
+    shutter.time += 1.f / 60.f;
+    const auto jittered = render(spatial, shutter);
+    require(jittered.jitterPixels == shutter.jitterPixels && !jittered.sceneVelocity &&
+        glm::vec3(readPixel(*jittered.displayColor, 2, 2)) == glm::vec3(0.f),
+        "manual jitter blocked spatial AA or ran the shutter velocity pass");
+    shutter.jitterPixels = glm::vec2(0.f);
+    shutter.shutterBlur.shutterSeconds = 0.f;
+    shutter.time += 1.f / 60.f;
+    require(!render(spatial, shutter).sceneVelocity, "zero shutter ran a velocity pass");
+    shutter.shutterBlur.shutterSeconds = ShutterBlurOptions{}.shutterSeconds;
+    shutter.shutterBlur.maxRadiusPx = 0.f;
+    shutter.time += 1.f / 60.f;
+    require(!render(spatial, shutter).sceneVelocity, "zero radius ran a velocity pass");
+    shutter.shutterBlur.maxRadiusPx = ShutterBlurOptions{}.maxRadiusPx;
+    shutter.time += 1.f / 60.f;
+    const auto resumed = render(spatial, shutter);
+    require(resumed.sceneSamples == 1 && resumed.sceneVelocity &&
+        resumed.color->desc().debugName.find("post.shutter:") == 0, "shutter did not resume on the 1x unjittered grid");
+    std::cout << "AA combinations: TAA+FXAA and TAA+SMAA applied, spatial scene samples="
+              << multisampled.sceneSamples << ", shutter resumed at 1x\n";
+
+    Renderer automaticPoses(context, assets);
+    automaticPoses.resize(97, 61);
+    Scene scene("Shutter poses during bypass");
+    ViewerTemporalDemo demo;
+    require(demo.initialize(scene, assets), "missing automatic shutter pose fixture");
+    demo.setTick(scene, 40);
+    shutter.jitterPixels = glm::vec2(.25f, 0.f);
+    beginFrame();
+    const auto bypassed = automaticPoses.renderFrame(scene, camera, shutter);
+    endFrame();
+    require(bypassed.color && !bypassed.sceneVelocity, "bypassed Scene frame ran a velocity pass");
+    demo.setTick(scene, 60);
+    shutter.jitterPixels = glm::vec2(0.f);
+    shutter.time += 1.f / 60.f;
+    beginFrame();
+    const auto moved = automaticPoses.renderFrame(scene, camera, shutter);
+    endFrame();
+    require(moved.sceneVelocity, "Scene did not resume shutter velocity");
+    // 面板在 z=0.4 处平移 0.25 世界单位。相机固定，投影决定像素速度。
+    const auto measured = sampleFrameTexture(context, assets, *moved.sceneVelocity, {39, 21}, beginFrame, endFrame, readPixel);
+    const float expected = .25f * 30.5f / (2.6f * std::tan(glm::radians(camera.verticalFov() * .5f)));
+    const auto velocity = glm::vec2(measured.foreground) * glm::vec2(97, 61);
+    require(glm::length(velocity - glm::vec2(expected, 0.f)) < .02f, "shutter lost the Scene pose captured during bypass");
+    std::cout << "Shutter Scene velocity after bypass=" << velocity.x << ',' << velocity.y << " px\n";
+}
+
 void verifyTemporalQuality(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel, const std::filesystem::path& captureDirectory) {
     if (!captureDirectory.empty()) {
@@ -3472,6 +3590,13 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-aa-combinations") {
+            verifyAaCombinations(gl, noop, noop, readGL);
+            verifyAaCombinations(vulkan, beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan AA combination validation reported errors");
+            return;
+        }
         if (testMode == "--verify-spatial-aa") {
             const auto glReference = verifySpatialAaReference(gl, noop, noop, readGL);
             const auto vkReference = verifySpatialAaReference(vulkan, beginVulkan, endVulkan, readVulkan);

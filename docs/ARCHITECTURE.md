@@ -93,6 +93,18 @@ Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显
 
 SMAA 1x 同样读取 Tone Mapping 后的线性显示颜色。第一阶段按感知亮度在 RG16F 写入两个方向的边缘，第二阶段使用 AreaTex 和 SearchTex 搜索拐角、斜向与轴向图案，写入 RGBA16F 的四向权重。邻域混合读取这些权重并在线性显示颜色中滤波。工作台可选择边缘、权重或最终合成。两个诊断阶段和最终合成都使用同帧 Tone Mapping 作为回退。AssetManager 缓存线性查找表，DisplayRenderer 持有引用并调度 Pass，RenderGraph 管理中间输出。查找表来源、许可与采样约定记录在 [SMAA 参考资源](../resources/shaders/third_party/smaa/README.md)。
 
+### 抗锯齿与镜头组合
+
+|模式|不透明、遮罩和透明|采样与抖动|工作台 UI|
+|---|---|---|---|
+|场景 MSAA|几何覆盖按样本解析，Blend 参与场景颜色解析|可叠加一个显示 AA。原生 TAA 请求强制场景 1×|UI 在场景后绘制|
+|原生 TAA|刚体速度和深度参与重建，Blend 包围区限制历史反馈|场景 1×、Halton 抖动。可叠加 FXAA 或 SMAA 之一；请求原生 TAA 时镜头残影和快门均旁路|UI 在显示处理后绘制|
+|FXAA Low/High、SMAA 1x|读取已合成不透明和透明的线性显示颜色|在 Tone Mapping 后选一个。可接 MSAA、手动抖动或原生 TAA；同时请求 SMAA 与 TAA 的诊断时显示 TAA 诊断|UI 在空间滤波后绘制|
+|Afterimage|混合场景 HDR 中的全部可见颜色|可用 MSAA、手动抖动和一个显示 AA。同屏历史按连续场景帧累加；请求原生 TAA 时旁路|UI 在残影合成后绘制|
+|Shutter Blur|使用不透明和遮罩刚体速度，透明包围区域保留当前颜色|实际场景 1× 且无抖动，允许一个显示 AA。首帧及旁路时可记录 Scene 姿态，待启用时再生成快门速度|UI 在快门合成后绘制|
+|SSAA 参考|面积平均作用于高分辨率场景 HDR。当前参考夹具验证不透明字形、细杆与斜边|离屏固定投影、每轴 4×、无抖动，先在线性 HDR 回采样再做 Tone Mapping|参考回放无 UI|
+
+
 两个 Viewer 都显式启用显示输出。窗口呈现负责一次 sRGB 编码，Vulkan 的 sRGB 附件使用硬件转换，普通目标由呈现 Shader 应用标准分段函数。Vulkan Viewer 单帧缺少显示结果或无法绘制呈现画面时，对已获取的交换链图像清屏并提交呈现，下一帧继续尝试。Vulkan Viewer 每次取得交换链图像时都同步其尺寸，Renderer 对已经有效的同尺寸请求直接返回，首次分配或后续 resize 失败时会继续尝试。OpenGL 的 ImGui 在画面呈现之后绘制。Renderer 根据有效目标生成实际帧的 `CameraView`，resize 回退时 Editor 仍使用实际显示帧的视图进行拾取、选框和 Gizmo 操作。
 
 宿主可设置 `RenderFrameOptions::exportSceneDepth`。实际以 1× 绘制并成功发布颜色时，`RenderedFrame::sceneDepth` 借用同帧的 D24S8 深度附件，有效期与 HDR 相同。宿主在绘制前将它转换为 `TextureAccess::ShaderSample`，按最近邻采样红通道即可取得 [0,1] 的设备深度。透视投影下该值随视距非线性变化；背景清为 1，透明队列保留已有深度。默认关闭导出。多采样场景只解析颜色，因此即使请求深度也返回空指针；原采样档位与颜色结果照常发布。
@@ -476,7 +488,7 @@ Pass C --write--> shadow.depth --read--> scenePass
 - 场景 HDR 与自发光遮罩属于持久场景目标。Bloom 的半尺寸首层、后续降采样、重建及合成输出，以及 Radial、Cartoon、Ripple 的输出均为临时资源。当前帧保留 Graph 的借用，使调用方可以消费最终 HDR 输出。
 - Radial 对线性 HDR 颜色做归一化加权采样，原像素占总权重的一半。高亮经过显示阶段的 Tone Mapping 后才进入显示范围。
 - 两后端共用 `RenderFrameOptions::radialBlur`。选用 Radial 时，`centerUV` 是以视口左下为原点的归一化中心，`strength` 是最远采样点向中心移动的距离比例。渲染器将三个分量分别限制在 [0, 1]，非有限分量采用对应默认值（中心 0.5，强度 0.3）。工作台修改当前选项，Bloom 继续独立控制。默认采样核保留原有十个偏移样本。
-- `resolvePostProcess` 是 Renderer 与 Editor 共用的纯函数。旧预设中，未指定 Bloom 开关时只有 None 默认关闭，显式开关优先。仅在开关生效且强度为有限正数时安排 Bloom，随后运行选定的镜头效果。旧 Bloom 预设本身没有镜头阶段。Editor 的 Next HDR 显示解析出的顺序；图执行时依然按成功写出的附件选择各阶段输入。
+- `resolvePostProcess` 是 Renderer 与 Editor 共用的纯函数。旧预设中，未指定 Bloom 开关时只有 None 默认关闭，显式开关优先。仅在开关生效且强度为有限正数时安排 Bloom，随后运行选定的镜头效果。旧 Bloom 预设本身没有镜头阶段。Editor 的 Requested HDR 显示按当前控件请求推导的顺序；图执行时依然按成功写出的附件选择各阶段输入。
 - `RadialBlurOptions::pixelFilter` 默认为关闭。启用后，shader 以输入纹理的实际宽、高把中心偏移换算为像素，沿指向中心的线段均匀采样。最大位移为 `min(radius * strength, maxLengthPx)` 乘以两半径间的 smoothstep。半径均非负，外半径小于内半径时按内半径处理；两者相等时使用硬边界。中心、强度和原色权重都在 [0,1] 内，使线段始终在视口内。三个采样档均在原分辨率运行，未识别的档位使用 10 个偏移样本。资源缺失沿用原 Radial 的 HDR 回退路径。
 - Afterimage 的 A/B 目标是跨帧历史，由 PostProcessRenderer 持有。当前在相同屏幕坐标下混合本帧和历史的线性 HDR，之后由显示阶段统一进行 Tone Mapping。有效场景尺寸变化时释放旧目标，在启用 Afterimage 时按需成组分配。分配失败时回退到本帧已有的 HDR，保持效果开启可在至少 500 毫秒后重试。尺寸、场景、相机、效果、实际使用的 Bloom 强度、来源或高亮提取参数变化及渲染失败会使历史失效。宿主可以使用 `RenderFrameOptions::resetMotionHistory` 显式标记镜头跳切。旧 C++ 枚举 `PostProcessEffect::MotionBlur` 是 `Afterimage` 的兼容别名，预设整数值保持不变。
 - `ShutterBlur` 是基于本帧颜色的线性 HDR 镜头阶段。Renderer 沿用视口的最近成功提交及稳定 UV 速度，取两次提交的时刻差，把 `shutterSeconds` 折算为当前场景网格上的曝光轨迹。居中快门以轨迹一半为半径，像素滑块限制单侧最大距离，采样数含中心且最多 33 个。镜头阶段只读本帧 HDR 候选、深度和刚体速度，不写反馈。取样以视深差和邻点轨迹覆盖加权，透明包围区域保留原色并排除在邻域取样之外。首帧、切镜、时钟未推进、实际为多采样、启用原生 TAA 或本帧发生抖动时沿用 HDR 输入；缺少附件或镜头阶段失败也沿用 HDR 输入。静止表面和清屏背景可在 3×3 邻域内选取最近且运动轨迹覆盖中心的可见前景。遮挡远层仍由视深滤掉。无有效速度的新表面保留当前颜色。场景当前的环境 HDR 用于 IBL，背景显示为清屏色。单层深度仅能使用当前可见表面，超过近邻范围的轮廓扩展待 TileMax/NeighborMax 支持。

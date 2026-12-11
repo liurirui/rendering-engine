@@ -645,10 +645,19 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         selectEffect("Cartoon", PostProcessEffect::Cartoon); ImGui::SameLine();
         selectEffect("Ripple", PostProcessEffect::Ripple);
         selectEffect("Shutter Blur", PostProcessEffect::ShutterBlur);
+        const bool afterimageBlocked = frameOptions.nativeTaa && selectedLens == PostProcessEffect::Afterimage;
+        bool shutterBlocked = false;
+        if (afterimageBlocked) ImGui::TextDisabled("Afterimage is bypassed with Native TAA.");
         if (selectedLens == PostProcessEffect::ShutterBlur) {
             auto& shutter = frameOptions.shutterBlur;
             ImGui::SliderFloat("Shutter (s)", &shutter.shutterSeconds, 0.f, 1.f / 15.f, "%.4f");
             ImGui::SliderFloat("Max radius (px)", &shutter.maxRadiusPx, 0.f, 128.f, "%.1f");
+            // 请求摘要使用控件刚写入的设置；上方 Frame MSAA 显示上一次渲染结果。
+            const bool requestedGrid = frameOptions.sceneSamples == 1 && !frameOptions.nativeTaa &&
+                !frameOptions.useHaltonJitter && frameOptions.jitterPixels == glm::vec2(0.f);
+            shutterBlocked = !requestedGrid || !shutter.enabled();
+            if (!requestedGrid) ImGui::TextDisabled("Request an unjittered 1x scene for Shutter Blur.");
+            else if (!shutter.enabled()) ImGui::TextDisabled("Set positive exposure and radius for Shutter Blur.");
         }
         bool bloomEnabled = resolvePostProcess(frameOptions).bloomEnabled;
         if (ImGui::Checkbox("Bloom", &bloomEnabled)) frameOptions.bloom.enabled = bloomEnabled;
@@ -692,8 +701,8 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             }
         }
         const auto stages = resolvePostProcess(frameOptions);
-        const bool hasLens = stages.lensEffect != PostProcessEffect::None;
-        ImGui::Text("Next HDR: Scene%s%s%s", stages.bloomIntensity > 0.0f ? " -> Bloom" : "",
+        const bool hasLens = stages.lensEffect != PostProcessEffect::None && !afterimageBlocked && !shutterBlocked;
+        ImGui::Text("Requested HDR: Scene%s%s%s", stages.bloomIntensity > 0.0f ? " -> Bloom" : "",
             hasLens ? " -> " : "", hasLens ? lensLabel : "");
         ImGui::Text("%.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
     }
