@@ -41,7 +41,7 @@ bool CameraView::screenRay(const glm::vec2& point, const glm::vec2& viewportSize
 CameraView Camera::getView(float aspectRatio) const {
     CameraView result;
     result.view = GetViewMatrix();
-    result.projection = glm::perspective(glm::radians(verticalFov_), aspectRatio, 0.1f, 1000.0f);
+    result.projection = glm::perspective(glm::radians(verticalFov_), aspectRatio, nearPlane, farPlane);
     result.position = position_;
     result.cameraId = identity_.value;
     return result;

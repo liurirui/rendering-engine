@@ -214,10 +214,9 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     (std::max)(1, int(std::round(displayWidth * double(options.renderScale)))),
                     (std::max)(1, int(std::round(displayHeight * double(options.renderScale))))};
                 const auto requestedUpscaler = options.requestedUpscaler();
-                const auto expectedAvailability = isExternalUpscaler(requestedUpscaler)
-                    ? UpscalerAvailability::SdkUnavailable : UpscalerAvailability::Available;
+                const auto expectedAvailability = renderer.upscalerAvailability(requestedUpscaler);
                 const bool usesNativeFallback = expectedAvailability != UpscalerAvailability::Available ||
-                    (requestedUpscaler == UpscalerMode::Taau && expectedScene == expectedDisplay);
+                    ((requestedUpscaler == UpscalerMode::Taau || isExternalUpscaler(requestedUpscaler)) && expectedScene == expectedDisplay);
                 const auto expectedUpscaler = usesNativeFallback ? UpscalerMode::NativeTaa : requestedUpscaler;
                 const bool expectedReconstruction = frame.requestedUpscaler == requestedUpscaler &&
                     frame.requestedUpscalerAvailability == expectedAvailability && frame.appliedUpscaler == expectedUpscaler &&

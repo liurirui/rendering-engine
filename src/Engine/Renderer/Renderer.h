@@ -30,7 +30,10 @@ enum class ViewHistoryStatus {
     WorldChanged, InputChanged, CameraChanged, TargetChanged, PreviousFrameFailed, ReconstructionChanged, PreviousFrameNotSubmitted
 };
 
-enum class UpscalerFallback { None, MatchingExtent, HistoryTargetsUnavailable, UntrackedWorld, ReconstructionUnavailable };
+enum class UpscalerFallback {
+    None, MatchingExtent, HistoryTargetsUnavailable, UntrackedWorld, ReconstructionUnavailable,
+    ExternalInputsUnavailable, ExternalInitializationFailed, ExternalDispatchFailed
+};
 
 inline const char* upscalerFallbackText(UpscalerFallback reason) {
     switch (reason) {
@@ -39,6 +42,9 @@ inline const char* upscalerFallbackText(UpscalerFallback reason) {
     case UpscalerFallback::HistoryTargetsUnavailable: return "display history targets unavailable";
     case UpscalerFallback::UntrackedWorld: return "temporal history requires a world key";
     case UpscalerFallback::ReconstructionUnavailable: return "temporal output unavailable";
+    case UpscalerFallback::ExternalInputsUnavailable: return "SDK input or output unavailable";
+    case UpscalerFallback::ExternalInitializationFailed: return "SDK context initialization failed";
+    case UpscalerFallback::ExternalDispatchFailed: return "SDK dispatch failed";
     }
     return "unknown";
 }
@@ -156,6 +162,9 @@ private:
         RenderViewId viewId;
         bool sceneInput = false;
         UpscalerMode reconstruction = UpscalerMode::Spatial;
+        std::unique_ptr<ExternalUpscaler> externalUpscaler;
+        std::unique_ptr<Texture2D> externalOutput;
+        ExternalUpscaleResult externalResult = ExternalUpscaleResult::InputsUnavailable;
         float timeSeconds = 0.f;
         std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
         ViewHistoryStatus status = ViewHistoryStatus::FirstFrame;
@@ -167,6 +176,8 @@ private:
         std::size_t nextJitterSample = 0;
         ViewHistoryStatus match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const;
         bool prepareDisplayHistory(RenderContext& context, glm::ivec2 extent);
+        RenderGraphResourceHandle addExternalUpscale(RenderGraph& graph, RenderContext& context,
+            const UpscaleFrameInput& input, float verticalFovRadians, bool continuousScene);
     };
     std::map<std::uint64_t, ViewHistory> viewHistories_;
     // 残影效果只有一对颜色目标，跨视口切换后须从当前颜色重新累积。

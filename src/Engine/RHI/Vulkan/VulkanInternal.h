@@ -11,6 +11,8 @@ NAMESPACE_START
 void requireVulkan(VkResult result, const char* operation);
 VkFormat vulkanFormat(TextureFormat format);
 
+class VulkanFsrLibrary;
+
 struct VulkanBuffer {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -32,6 +34,8 @@ struct VulkanRenderContext::State {
     VkQueue queue = VK_NULL_HANDLE;
     std::uint32_t queueFamily = 0;
     std::optional<ComputeCapabilities> compute;
+    std::shared_ptr<VulkanFsrLibrary> fsr;
+    UpscalerAvailability fsrAvailability = UpscalerAvailability::SdkUnavailable;
     VkCommandPool commands = VK_NULL_HANDLE;
     VkCommandBuffer frame = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
@@ -85,6 +89,9 @@ struct VulkanRenderContext::State {
     void submitUpload(const std::function<void(VkCommandBuffer)>& encode);
     void defer(std::function<void()> destroy);
     void collect();
+    void loadFsr();
+    void enableFsrFeatures(VkPhysicalDeviceFeatures& enabled, VkPhysicalDeviceVulkan12Features& vulkan12,
+        VkPhysicalDeviceVulkan13Features& vulkan13, bool computeQueue);
 };
 
 struct VulkanRenderContext::State::Texture final : Texture2D {

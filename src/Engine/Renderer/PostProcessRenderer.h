@@ -40,7 +40,7 @@ private:
     };
     EffectPass effectPass(PostProcessEffect effect);
     RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, const ScenePassOutput& scene, int width, int height,
-        const SamplerInfo& sampler, const ResolvedPostProcess& settings, RenderGraphResourceHandle reconstructedScene, glm::vec2 jitterUV);
+        const SamplerInfo& sampler, const ResolvedPostProcess& settings, const FrameColorCandidates& reconstructions, glm::vec2 jitterUV);
     void addShutterBlur(RenderGraph& graph, FrameColorCandidates& outputs, const ScenePassOutput& scene,
         const ShutterBlurInputs& inputs, const ShutterBlurOptions& options, int width, int height, const SamplerInfo& sampler);
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);

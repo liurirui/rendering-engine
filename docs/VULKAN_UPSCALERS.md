@@ -1,0 +1,25 @@
+# Vulkan 外部时域放大器
+
+## FSR 3.1.4
+
+Windows x64 适配器使用 AMD FidelityFX SDK 1.1.4（Git tag `v1.1.4`，MIT）。从官方源码构建 Vulkan DLL，并修正该版本亮度历史的图像格式声明。官方签名预构建 DLL 的着色器仍使用不匹配的声明。应用从可执行文件所在目录加载修正版，部署名为 `render_engine_fidelityfx_vk.dll`。引擎仓库不附带 SDK 文件；分发 DLL 时需附 SDK 的版权和许可。 [SDK 发布包](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v1.1.4) · [许可](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/LICENSE.txt) · [AMD 上游问题](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/issues/161)
+
+在 SDK 文件 `sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h` 中，把 `FSR3UPSCALER_BIND_UAV_LUMA_HISTORY` 声明的图像格式改为 `rgba16f`。其对应的两张图像本身使用 RGBA16F。设置 `VULKAN_SDK`，从引擎仓库根目录运行以下 PowerShell 命令。示例使用本机的 Visual Studio 2019 x64 生成器。
+
+```powershell
+$fidelityFxSdk = (Resolve-Path '<FidelityFX-SDK-1.1.4>').Path
+cmake -S "$fidelityFxSdk/ffx-api" -B build/ffx-api-vk -G 'Visual Studio 16 2019' -A x64 -DFFX_API_BACKEND=VK_X64
+cmake --build build/ffx-api-vk --config Release --target amd_fidelityfx_vk
+cmake -S . -B build/vulkan-fsr -G 'Visual Studio 16 2019' -A x64 -DBUILD_VULKAN=ON "-DRENDER_ENGINE_FSR_SDK_ROOT=$fidelityFxSdk"
+cmake --build build/vulkan-fsr --config Release
+Copy-Item "$fidelityFxSdk/ffx-api/bin/amd_fidelityfx_vk.dll" build/vulkan-fsr/src/Example/Release/render_engine_fidelityfx_vk.dll
+Copy-Item "$fidelityFxSdk/ffx-api/bin/amd_fidelityfx_vk.dll" build/vulkan-fsr/tests/Release/render_engine_fidelityfx_vk.dll
+ctest --test-dir build/vulkan-fsr -C Release -R 'fsr_vulkan|external_upscaler_fallback' --output-on-failure
+.\build\vulkan-fsr\src\Example\Release\example.exe --backend=vulkan --vk-validation --upscaler=fsr --render-scale=0.67 --taa-demo
+```
+
+Vulkan 设备须提供共用的图形与计算队列、Compute 子组运算、独立深度和模板布局及 SDK 所用的可写图像格式。支持 FP16 时，逻辑设备还须启用 SDK 着色器使用的整数 16 位能力。设备能力不足、DLL 缺失或不包含 3.1.4 provider 时使用原生 TAA。`fsr_vulkan` 标记跳过意味着当次环境未运行 FSR。通过时日志报告 provider 版本、实际方式和线性 HDR 采样值。
+
+从仓库根目录运行 `.\build\vulkan-fsr\tests\Release\backend_render_parity.exe --verify-fsr build/fsr-capture` 可逐帧导出显示结果和场景速度图。各帧覆盖原生网格、0.67 与 0.5 比例、平移和显式历史重置。速度图以红绿表示带符号的场景网格位移，以蓝色表示速度大小，分别按 8 px/帧的范围编码。
+
+当前只接入超分。FSR 使用单采样场景颜色、设备深度、稳定运动和相机抖动；色调映射与界面留在放大之后。透明体纳入场景颜色，专用响应遮罩尚未连接。相同场景和显示尺寸使用原生 TAA。

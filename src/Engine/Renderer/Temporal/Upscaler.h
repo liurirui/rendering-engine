@@ -5,13 +5,13 @@
 
 NAMESPACE_START
 
-enum class UpscalerAvailability { Available, BackendUnsupported, SdkUnavailable };
-
 inline const char* upscalerAvailabilityText(UpscalerAvailability availability) {
     switch (availability) {
     case UpscalerAvailability::Available: return "available";
     case UpscalerAvailability::BackendUnsupported: return "unsupported backend";
     case UpscalerAvailability::SdkUnavailable: return "SDK adapter unavailable in this build";
+    case UpscalerAvailability::RuntimeUnavailable: return "compatible SDK runtime unavailable";
+    case UpscalerAvailability::DeviceUnsupported: return "device does not support this SDK";
     }
     return "unknown";
 }
@@ -40,6 +40,7 @@ struct UpscaleFrameInput {
 struct UpscaleOutput {
     RenderGraphResourceHandle hdr;
     glm::ivec2 extent{0};
+    RenderGraphResourceHandle fallback;
 };
 
 NAMESPACE_END

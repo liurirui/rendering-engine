@@ -81,6 +81,69 @@ std::optional<glm::vec3> RenderedFrame::worldPositionFromDepth(glm::ivec2 pixel,
     return view.worldPointFromNdc(2.f * glm::vec3(stableUV, deviceDepth) - 1.f);
 }
 
+namespace {
+ExternalUpscalerKind externalKind(UpscalerMode mode) {
+    switch (mode) {
+    case UpscalerMode::Fsr: return ExternalUpscalerKind::Fsr;
+    case UpscalerMode::Dlss: return ExternalUpscalerKind::Dlss;
+    case UpscalerMode::Xess: return ExternalUpscalerKind::Xess;
+    default: throw std::logic_error("Expected an external upscaler mode");
+    }
+}
+
+UpscalerFallback externalFallback(ExternalUpscaleResult result) {
+    switch (result) {
+    case ExternalUpscaleResult::Success: return UpscalerFallback::None;
+    case ExternalUpscaleResult::InputsUnavailable: return UpscalerFallback::ExternalInputsUnavailable;
+    case ExternalUpscaleResult::InitializationFailed: return UpscalerFallback::ExternalInitializationFailed;
+    case ExternalUpscaleResult::DispatchFailed: return UpscalerFallback::ExternalDispatchFailed;
+    }
+    return UpscalerFallback::ExternalDispatchFailed;
+}
+}
+
+RenderGraphResourceHandle Renderer::ViewHistory::addExternalUpscale(RenderGraph& graph, RenderContext& context,
+    const UpscaleFrameInput& input, float verticalFovRadians, bool continuousScene) {
+    const bool reset = !continuousScene || externalResult != ExternalUpscaleResult::Success;
+    externalResult = ExternalUpscaleResult::InputsUnavailable;
+    if (!externalUpscaler) externalUpscaler = context.createExternalUpscaler(externalKind(reconstruction));
+    if (!externalUpscaler) {
+        externalResult = ExternalUpscaleResult::InitializationFailed;
+        return {};
+    }
+    if (!input.hdr.isValid() || !input.depth.isValid() || !input.motion.isValid()) return {};
+
+    if (!externalOutput || externalOutput->width() != input.displayExtent.x ||
+        externalOutput->height() != input.displayExtent.y) {
+        TextureDesc desc;
+        desc.width = input.displayExtent.x;
+        desc.height = input.displayExtent.y;
+        desc.format = TextureFormat::RGBA16_Float;
+        desc.usage = TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::ColorAttachment;
+        desc.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+        desc.debugName = "external upscale output";
+        externalOutput = context.createTexture(desc);
+    }
+    if (!externalOutput) return {};
+
+    const auto output = graph.importTexture("external upscale output", *externalOutput);
+    graph.addPass("temporal.external", {{input.hdr, TextureAccess::ShaderSample}, {input.depth, TextureAccess::ShaderSample},
+        {input.motion, TextureAccess::ShaderSample}, {output, TextureAccess::StorageWrite}},
+        [this, input, output, verticalFovRadians, reset](RenderContext*, const RenderGraphPassInputs& inputs) {
+            const auto* color = inputs.sampledTexture(input.hdr);
+            const auto* depth = inputs.sampledTexture(input.depth);
+            const auto* motion = inputs.sampledTexture(input.motion);
+            const auto* target = inputs.storageImage(output);
+            if (!color || !depth || !motion || !target) return RenderGraphPassResult::Skipped;
+            const glm::vec2 jitterPixels = input.jitterUV * glm::vec2(input.sceneExtent);
+            externalResult = externalUpscaler->dispatch({*color, *depth, *motion, nullptr, *target,
+                jitterPixels, input.deltaSeconds, 1.f, Camera::nearPlane, Camera::farPlane, verticalFovRadians, reset});
+            return externalResult == ExternalUpscaleResult::Success
+                ? RenderGraphPassResult::Success : RenderGraphPassResult::Skipped;
+        });
+    return output;
+}
+
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options) {
     return renderFrame(input, camera, options, false);
 }
@@ -109,7 +172,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.requestedUpscalerAvailability = upscalerAvailability(frame.requestedUpscaler);
     auto reconstruction = frame.requestedUpscalerAvailability == UpscalerAvailability::Available
         ? frame.requestedUpscaler : UpscalerMode::NativeTaa;
-    if (reconstruction == UpscalerMode::Taau && extent == displayExtent_) {
+    if ((reconstruction == UpscalerMode::Taau || isExternalUpscaler(reconstruction)) && extent == displayExtent_) {
         reconstruction = UpscalerMode::NativeTaa;
         frame.upscalerFallback = UpscalerFallback::MatchingExtent;
     }
@@ -131,6 +194,11 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         if (history->reconstruction == UpscalerMode::Taau && reconstruction != UpscalerMode::Taau) {
             history->gpu = {};
             history->feedback = {};
+        }
+        if (history->reconstruction != reconstruction) {
+            history->externalUpscaler.reset();
+            history->externalOutput.reset();
+            history->externalResult = ExternalUpscaleResult::InputsUnavailable;
         }
         history->reconstruction = reconstruction;
         if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous) {
@@ -162,10 +230,11 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         if (std::isfinite(elapsed) && elapsed > 0.0) upscaleInput.deltaSeconds = elapsed;
     }
     const bool useTemporalUpscale = history && reconstruction == UpscalerMode::Taau;
+    const bool useExternalUpscale = history && isExternalUpscaler(reconstruction);
     const auto historyExtent = useTemporalUpscale ? upscaleInput.displayExtent : upscaleInput.sceneExtent;
     const glm::vec2 extentRatio = glm::vec2(upscaleInput.sceneExtent) / glm::vec2(upscaleInput.displayExtent);
     // 以两轴中较小的放大量补偿纹理细节，极低倍率时限制偏移以控制纹理闪烁。
-    const float materialMipBias = useTemporalUpscale
+    const float materialMipBias = (useTemporalUpscale || useExternalUpscale)
         ? std::clamp(std::log2((std::max)(extentRatio.x, extentRatio.y)), -1.5f, 0.f) : 0.f;
     const bool hadFeedback = previousFeedback != nullptr;
     if (!continuesMotionView || !continuousScene) postProcessRenderer_->invalidateMotionHistory();
@@ -260,6 +329,11 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         upscalerOutput = historyCapture_.addSceneColor(frameGraph_, assetManager_.getShaderLibrary(), resolved.resolvedInput,
             upscaleInput, historyExtent, useTemporalUpscale);
     }
+    if (useExternalUpscale) {
+        const auto externalOutput = history->addExternalUpscale(frameGraph_, renderContext_, upscaleInput,
+            glm::radians(camera.verticalFov()), continuousScene);
+        if (externalOutput.isValid()) upscalerOutput = {externalOutput, displayExtent_, upscalerOutput.hdr};
+    }
     std::optional<ShutterBlurInputs> shutter;
     if (useShutter && upscaleInput.motion.isValid() && upscaleInput.motionValidity.isValid()) {
         const auto& transparent = upscaleInput.reactiveCoverage;
@@ -307,12 +381,16 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.sceneNormalRoughness = frameGraph_.exportedTexture(normalExport);
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneSampleFallback = singleSampleForTaa ? SceneSampleFallback::NativeTaa : meshRenderer_->sceneSampleFallback();
-    if (upscalerOutput.hdr.isValid() && frameGraph_.wasWritten(upscalerOutput.hdr)) {
+    if (useExternalUpscale && history->externalResult != ExternalUpscaleResult::Success) {
+        frame.upscalerFallback = externalFallback(history->externalResult);
+        if (frameGraph_.wasWritten(upscalerOutput.fallback) || frameGraph_.wasWritten(upscalerOutput.hdr))
+            frame.appliedUpscaler = UpscalerMode::NativeTaa;
+    } else if (upscalerOutput.hdr.isValid() && frameGraph_.wasWritten(upscalerOutput.hdr)) {
         frame.appliedUpscaler = reconstruction;
-        frame.nativeTaaApplied = reconstruction == UpscalerMode::NativeTaa;
     } else if (useTemporal) {
         frame.upscalerFallback = history ? UpscalerFallback::ReconstructionUnavailable : UpscalerFallback::UntrackedWorld;
     }
+    frame.nativeTaaApplied = frame.appliedUpscaler == UpscalerMode::NativeTaa;
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();
     if (!frame.color) return {};
     if (history) {
@@ -415,8 +493,7 @@ const RenderStats& Renderer::getRenderStats() const {
 
 UpscalerAvailability Renderer::upscalerAvailability(UpscalerMode mode) const {
     if (!isExternalUpscaler(mode)) return UpscalerAvailability::Available;
-    if (renderContext_.backend() != RenderBackend::Vulkan) return UpscalerAvailability::BackendUnsupported;
-    return UpscalerAvailability::SdkUnavailable;
+    return renderContext_.externalUpscalerAvailability(externalKind(mode));
 }
 
 void Renderer::releaseViewHistory(RenderViewId viewId) {

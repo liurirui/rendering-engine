@@ -25,9 +25,10 @@ public:
     void waitIdle();
     // 按上下文累计，包含此前各帧的验证错误。
     unsigned int validationErrors() const;
-    // 同步读取已渲染的 RGBA8、RGBA16F 或 RGBA32F 图像以供诊断。
-    // 在帧录制之外读取，返回值保留图像存储时的编码。
+    // 在帧录制之外同步读取已渲染的 RG16F、RGBA8、RGBA16F 或 RGBA32F 颜色图像。
+    // 保留纹理存储编码。整图接口按纹理行顺序返回；RG 的 BA 补为 0 和 1。
     glm::vec4 readColorPixel(const Texture2D& texture, std::uint32_t x, std::uint32_t y);
+    std::vector<glm::vec4> readColorPixels(const Texture2D& texture);
     // 可选的同步诊断。每帧记录一个计时间隔，在提交后读取。
     bool beginGpuTiming();
     void endGpuTiming();
@@ -50,6 +51,8 @@ public:
     bool generateMipmaps(const Texture2D& texture) override;
     bool checkErrors(const char* operation) override;
     bool transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange& range) override;
+    UpscalerAvailability externalUpscalerAvailability(ExternalUpscalerKind kind) const override;
+    std::unique_ptr<ExternalUpscaler> createExternalUpscaler(ExternalUpscalerKind kind) override;
     bool supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const override;
     bool resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) override;
     bool prepareFramebuffer(FrameBufferInfo& framebuffer) override;
@@ -69,7 +72,9 @@ public:
 private:
     struct State;
     class TimestampTimer;
+    class FsrUpscaler;
     std::unique_ptr<State> state_;
+    std::vector<glm::vec4> readColorRegion(const Texture2D& texture, VkOffset2D origin, VkExtent2D extent);
     void submitDraw(const Geometry& geometry, std::uint32_t first, std::uint32_t count,
         PrimitiveTopology topology, bool indexed, VkBuffer indirect = VK_NULL_HANDLE, VkDeviceSize offset = 0);
 };

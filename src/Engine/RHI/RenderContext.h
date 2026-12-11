@@ -3,6 +3,7 @@
 #include<Base/Constants.h>
 #include <RHI/Geometry.h>
 #include <RHI/ComputePipeline.h>
+#include <RHI/ExternalUpscaler.h>
 #include <RHI/Texture2D.h>
 #include <array>
 #include <memory>
@@ -269,6 +270,10 @@ public:
     virtual bool generateMipmaps(const Texture2D& texture) = 0;
     virtual bool checkErrors(const char* operation) = 0;
     virtual bool transitionTexture(const Texture2D&, TextureAccess, const TextureSubresourceRange&) { return true; }
+    virtual UpscalerAvailability externalUpscalerAvailability(ExternalUpscalerKind) const {
+        return UpscalerAvailability::BackendUnsupported;
+    }
+    virtual std::unique_ptr<ExternalUpscaler> createExternalUpscaler(ExternalUpscalerKind) { return {}; }
     virtual bool supportsAttachmentSamples(TextureFormat, TextureUsage, std::uint32_t samples) const {
         return samples == 1;
     }

@@ -2556,12 +2556,16 @@ void verifyExternalUpscalerFallback(RenderContext& context, UpscalerAvailability
     options.sceneSamples = 4;
     bool first = true;
     for (const auto mode : {UpscalerMode::Fsr, UpscalerMode::Dlss, UpscalerMode::Xess}) {
+        const auto availability = renderer.upscalerAvailability(mode);
+        if (context.backend() == RenderBackend::Vulkan && availability == UpscalerAvailability::Available) continue;
         options.upscaler = mode;
         beginFrame();
         const auto frame = renderer.renderFrame(input, camera, options);
         endFrame();
-        require(renderer.upscalerAvailability(mode) == expectedAvailability && frame.requestedUpscaler == mode &&
-            frame.requestedUpscalerAvailability == expectedAvailability && frame.appliedUpscaler == UpscalerMode::NativeTaa &&
+        require((availability == expectedAvailability || (context.backend() == RenderBackend::Vulkan &&
+            (availability == UpscalerAvailability::DeviceUnsupported || availability == UpscalerAvailability::RuntimeUnavailable))) &&
+            frame.requestedUpscaler == mode &&
+            frame.requestedUpscalerAvailability == availability && frame.appliedUpscaler == UpscalerMode::NativeTaa &&
             frame.nativeTaaApplied && frame.sceneSamples == 1 && frame.color && frame.color->width() == 65 &&
             frame.currentSceneHistory && frame.temporalFeedback && frame.temporalFeedback->width() == 65 &&
             frame.displayColor && frame.displayColor->width() == 97,
@@ -2572,6 +2576,117 @@ void verifyExternalUpscalerFallback(RenderContext& context, UpscalerAvailability
             << ": " << upscalerAvailabilityText(frame.requestedUpscalerAvailability) << '\n';
         first = false;
     }
+}
+
+void captureUpscaleComparison(const std::filesystem::path& directory, const char* name,
+    VulkanRenderContext& context, const RenderedFrame& frame) {
+    if (directory.empty()) return;
+    const auto writePpm = [&](const std::string& nameSuffix, const Texture2D& texture, const auto& encode) {
+        const auto pixels = context.readColorPixels(texture);
+        std::ofstream image(directory / (name + nameSuffix + ".ppm"), std::ios::binary);
+        image << "P6\n" << texture.width() << ' ' << texture.height() << "\n255\n";
+        for (auto y = texture.height(); y-- > 0;) {
+            for (unsigned x = 0; x < texture.width(); ++x) {
+                const auto rgb = glm::clamp(encode(pixels[std::size_t(y) * texture.width() + x]), glm::vec3(0.f), glm::vec3(1.f));
+                for (int channel = 0; channel < 3; ++channel) image.put(static_cast<char>(std::lround(255.f * rgb[channel])));
+            }
+        }
+        image.close();
+        require(static_cast<bool>(image), "could not write external upscale comparison");
+    };
+    writePpm("-display", *frame.displayColor, [](glm::vec4 display) { return glm::vec3(display); });
+    writePpm("-motion", *frame.sceneVelocity, [&](glm::vec4 uv) {
+        const auto pixels = glm::vec2(uv) * glm::vec2(frame.sceneExtent);
+        // 中性灰 RG 表示零速度。红、绿每偏移 0.5 分别对应 X、Y 方向的 8 px/帧。
+        return glm::vec3(.5f + pixels / 16.f, glm::length(pixels) / 8.f);
+    });
+}
+
+void verifyFsrUpscale(VulkanRenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const std::filesystem::path& captureDirectory) {
+    if (!captureDirectory.empty()) std::filesystem::create_directories(captureDirectory);
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(321, 241);
+    auto input = display_tests::createEdgeScene(assets);
+    auto& instance = input.instances.front();
+    instance.key = InstanceKey{1, 0};
+    instance.previousWorldMatrix = instance.worldMatrix;
+    input.historyKey = 1;
+    Camera camera({0, 0, 3});
+    RenderFrameOptions options;
+    options.clearColor = {.08f, .12f, .16f, 1.f};
+    options.renderScale = .67f;
+    options.upscaler = UpscalerMode::Fsr;
+    options.display.enabled = true;
+    options.exportSceneDepth = true;
+    const auto draw = [&] {
+        options.time += 1.f / 60.f;
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.color && frame.displayColor && frame.sceneDepth && frame.sceneVelocity,
+            "FSR fixture did not publish its display and scene buffers");
+        std::cout << "FSR frame scene=" << frame.sceneExtent.x << 'x' << frame.sceneExtent.y
+            << " display=" << frame.displayExtent.x << 'x' << frame.displayExtent.y << " mode="
+            << upscalerModeText(frame.appliedUpscaler) << " reason=" << upscalerFallbackText(frame.upscalerFallback) << '\n';
+        return frame;
+    };
+    const auto verifyOutput = [&](const RenderedFrame& frame, ViewHistoryStatus status) {
+        require(frame.requestedUpscalerAvailability == UpscalerAvailability::Available &&
+            frame.appliedUpscaler == UpscalerMode::Fsr && frame.upscalerFallback == UpscalerFallback::None &&
+            frame.viewHistoryStatus == status && !frame.nativeTaaApplied &&
+            frame.color->desc().debugName == "external upscale output" &&
+            glm::ivec2(frame.color->width(), frame.color->height()) == frame.displayExtent,
+            "Vulkan FSR did not publish its own display-resolution color");
+        // 背景和三角形内部颜色取自场景清屏值和固定的线性自发光。
+        const auto background = context.readColorPixel(*frame.color, 10, 10);
+        const auto interior = context.readColorPixel(*frame.color, 102, 76);
+        std::cout << "FSR HDR probes background r=" << background.r << " interior r=" << interior.r << '\n';
+        require(glm::length(glm::vec3(background) - glm::vec3(options.clearColor)) < .035f &&
+            glm::length(glm::vec3(interior) - glm::vec3(3.f)) < .15f, "FSR output does not contain the scene's linear HDR colors");
+    };
+    const auto initial = draw();
+    verifyOutput(initial, ViewHistoryStatus::FirstFrame);
+    captureUpscaleComparison(captureDirectory, "fsr-067", context, initial);
+    const glm::vec3 displacement{.06f, .04f, 0.f};
+    const auto moved = glm::translate(instance.worldMatrix, displacement);
+    instance.previousWorldMatrix = instance.worldMatrix;
+    instance.worldMatrix = moved;
+    const auto continuous = draw();
+    verifyOutput(continuous, ViewHistoryStatus::Continuous);
+    const glm::vec2 scale(continuous.sceneExtent);
+    const glm::ivec2 probe(glm::vec2(102.5f, 76.5f) * scale / glm::vec2(continuous.displayExtent) + continuous.jitterPixels);
+    const auto measured = glm::vec2(context.readColorPixel(*continuous.sceneVelocity, probe.x, probe.y)) * scale;
+    // 物体位于相机前 3 单位，NDC 位移到 UV 时再除以 2。
+    const auto expected = glm::vec2(displacement.x * continuous.view.projection[0][0],
+        displacement.y * continuous.view.projection[1][1]) * scale / 6.f;
+    std::cout << "FSR motion current-to-previous scene px=" << -measured.x << ',' << -measured.y
+        << " jitter scene px=" << continuous.jitterPixels.x << ',' << continuous.jitterPixels.y << '\n';
+    require(glm::length(expected - measured) < .02f && continuous.jitterPixels != glm::vec2(0),
+        "FSR fixture motion or jitter did not match the scene transformation");
+    captureUpscaleComparison(captureDirectory, "fsr-067-motion", context, continuous);
+    instance.previousWorldMatrix = moved;
+    options.resetMotionHistory = true;
+    const auto cut = draw();
+    verifyOutput(cut, ViewHistoryStatus::ExplicitReset);
+    require(glm::vec2(context.readColorPixel(*cut.sceneVelocity, probe.x, probe.y)) == glm::vec2(0),
+        "FSR cut retained old scene motion");
+    captureUpscaleComparison(captureDirectory, "fsr-067-cut", context, cut);
+    options.resetMotionHistory = false;
+    options.renderScale = .5f;
+    const auto scaled = draw();
+    verifyOutput(scaled, ViewHistoryStatus::TargetChanged);
+    captureUpscaleComparison(captureDirectory, "fsr-050", context, scaled);
+    options.renderScale = 1.f;
+    const auto native = draw();
+    require(native.appliedUpscaler == UpscalerMode::NativeTaa && native.nativeTaaApplied &&
+        native.upscalerFallback == UpscalerFallback::MatchingExtent, "matching extent did not use native TAA");
+    captureUpscaleComparison(captureDirectory, "native-100", context, native);
+    options.renderScale = .67f;
+    verifyOutput(draw(), ViewHistoryStatus::TargetChanged);
+    context.waitIdle();
+    require(context.validationErrors() == 0, "Vulkan FSR reported validation errors");
 }
 
 void verifyFrameGpuTiming(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
@@ -4195,6 +4310,16 @@ void main() { outputData.value = 1.0lf; }
             verifyExternalUpscalerFallback(vulkan, UpscalerAvailability::SdkUnavailable, beginVulkan, endVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan upscaler fallback reported errors");
+            return;
+        }
+        if (argc >= 2 && std::string_view(argv[1]) == "--verify-fsr") {
+            const auto availability = vulkan.externalUpscalerAvailability(ExternalUpscalerKind::Fsr);
+            if (availability != UpscalerAvailability::Available) {
+                std::cout << "FSR: " << upscalerAvailabilityText(availability) << '\n';
+                result = 77;
+                return;
+            }
+            verifyFsrUpscale(vulkan, beginVulkan, endVulkan, argc > 2 ? std::filesystem::path(argv[2]) : std::filesystem::path{});
             return;
         }
         if (testMode == "--verify-gpu-timing") {

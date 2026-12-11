@@ -42,7 +42,7 @@ std::size_t texelBytes(TextureFormat format) {
 }
 
 bool supportsColorReadback(TextureFormat format) {
-    return format == TextureFormat::RGBA16_Float || format == TextureFormat::RGBA32_Float ||
+    return format == TextureFormat::RG16_Float || format == TextureFormat::RGBA16_Float || format == TextureFormat::RGBA32_Float ||
         format == TextureFormat::RGBA8_UNorm || format == TextureFormat::RGBA8_SRGB;
 }
 
@@ -100,8 +100,8 @@ ImageSync syncFor(VkImageLayout layout) {
         return {VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-        return {VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+        // 同一个 ShaderSample 声明也用于同队列的外部计算采样。
+        return {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
     case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: return {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
     case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: return {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
     default: return {VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE};
@@ -663,19 +663,29 @@ bool VulkanRenderContext::readGpuMilliseconds(double& milliseconds) const {
 }
 
 glm::vec4 VulkanRenderContext::readColorPixel(const Texture2D& source, std::uint32_t x, std::uint32_t y) {
+    if (x >= source.width() || y >= source.height()) throw std::out_of_range("Vulkan readback pixel is outside the texture.");
+    return readColorRegion(source, {static_cast<int>(x), static_cast<int>(y)}, {1, 1}).front();
+}
+
+std::vector<glm::vec4> VulkanRenderContext::readColorPixels(const Texture2D& source) {
+    return readColorRegion(source, {}, {source.width(), source.height()});
+}
+
+std::vector<glm::vec4> VulkanRenderContext::readColorRegion(const Texture2D& source, VkOffset2D origin, VkExtent2D extent) {
     auto& s = *state_;
     const auto* texture = dynamic_cast<const State::Texture*>(&source);
     const auto format = source.desc().format;
     if (!texture || &texture->owner != &s || s.recording || !texture->ownsImage ||
         !supportsColorReadback(format) ||
         source.desc().samples != 1 || !hasUsage(source.desc().usage, TextureUsage::ColorAttachment) ||
-        x >= source.width() || y >= source.height() ||
         texture->layouts.front() == VK_IMAGE_LAYOUT_UNDEFINED) {
-        throw std::invalid_argument("Vulkan pixel readback requires a completed supported RGBA attachment and a valid pixel.");
+        throw std::invalid_argument("Vulkan pixel readback requires a completed supported color attachment.");
     }
+    const auto count = std::size_t(extent.width) * extent.height;
+    std::vector<glm::vec4> result(count);
     waitIdle();
-    glm::vec4 result(0.0f);
-    const auto bytes = texelBytes(format);
+    const auto pixelBytes = texelBytes(format);
+    const auto bytes = count * pixelBytes;
     const auto staging = s.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, nullptr);
     try {
         s.submitUpload([&](VkCommandBuffer command) {
@@ -683,8 +693,8 @@ glm::vec4 VulkanRenderContext::readColorPixel(const Texture2D& source, std::uint
             imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, 0);
             VkBufferImageCopy copy{};
             copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            copy.imageOffset = {static_cast<int>(x), static_cast<int>(y), 0};
-            copy.imageExtent = {1, 1, 1};
+            copy.imageOffset = {origin.x, origin.y, 0};
+            copy.imageExtent = {extent.width, extent.height, 1};
             vkCmdCopyImageToBuffer(command, texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1, &copy);
             imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout, 0, 0);
             VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
@@ -702,17 +712,22 @@ glm::vec4 VulkanRenderContext::readColorPixel(const Texture2D& source, std::uint
         });
         void* pixels = nullptr;
         requireVulkan(vkMapMemory(s.device, staging.memory, 0, bytes, 0, &pixels), "Map Vulkan image readback");
-        if (format == TextureFormat::RGBA16_Float) {
-            glm::uint64 packed = 0;
-            std::memcpy(&packed, pixels, sizeof(packed));
-            result = glm::unpackHalf4x16(packed);
-        }
-        else if (format == TextureFormat::RGBA32_Float) {
-            std::memcpy(&result.x, pixels, bytes);
-        }
-        else {
-            const auto* rgba = static_cast<const std::uint8_t*>(pixels);
-            result = glm::vec4(rgba[0], rgba[1], rgba[2], rgba[3]) / 255.0f;
+        const auto* pixel = static_cast<const std::uint8_t*>(pixels);
+        for (auto& color : result) {
+            if (format == TextureFormat::RG16_Float) {
+                glm::uint32 packed = 0;
+                std::memcpy(&packed, pixel, sizeof(packed));
+                color = glm::vec4(glm::unpackHalf2x16(packed), 0.f, 1.f);
+            } else if (format == TextureFormat::RGBA16_Float) {
+                glm::uint64 packed = 0;
+                std::memcpy(&packed, pixel, sizeof(packed));
+                color = glm::unpackHalf4x16(packed);
+            } else if (format == TextureFormat::RGBA32_Float) {
+                std::memcpy(&color.x, pixel, pixelBytes);
+            } else {
+                color = glm::vec4(pixel[0], pixel[1], pixel[2], pixel[3]) / 255.f;
+            }
+            pixel += pixelBytes;
         }
         vkUnmapMemory(s.device, staging.memory);
     }

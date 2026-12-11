@@ -82,6 +82,7 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
         requireVulkan(createDebug(s.instance, &debug, nullptr, &s.messenger), "Create Vulkan debug messenger");
     }
     requireVulkan(createSurface(s.instance, &s.surface), "Create Vulkan window surface");
+    s.loadFsr();
 
     std::uint32_t count = 0;
     requireVulkan(vkEnumeratePhysicalDevices(s.instance, &count, nullptr), "Enumerate Vulkan devices");
@@ -143,6 +144,8 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
     vkGetPhysicalDeviceFeatures(s.physical, &available);
     VkPhysicalDeviceFeatures enabled{};
     enabled.independentBlend = available.independentBlend;
+    VkPhysicalDeviceVulkan12Features vulkan12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    s.enableFsrFeatures(enabled, vulkan12, features, (selectedQueueFlags & VK_QUEUE_COMPUTE_BIT) != 0);
     device.pEnabledFeatures = &enabled;
     requireVulkan(vkCreateDevice(s.physical, &device, nullptr, &s.device), "Create Vulkan device");
     vkGetDeviceQueue(s.device, s.queueFamily, 0, &s.queue);
