@@ -8,6 +8,7 @@
 #include <Scene/Scene.h>
 #include <Base/Camera.h>
 #include <Base/Light.h>
+#include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -78,6 +79,10 @@ void verifyDirectionalShadowFit() {
     }
     settings.maxDistance = std::numeric_limits<float>::quiet_NaN();
     require(!fit(), "directional fit accepted a non-finite view range");
+    // Y 轴较粗，每纹素覆盖 2 个世界单位。投影深度跨度 10，比较偏置的一纹素等于 0.2。
+    const auto rectangular = glm::orthoRH_NO(-2.f, 2.f, -3.f, 3.f, 0.f, 10.f);
+    require(std::abs(directionalShadowDepthPerTexel(rectangular, 4, 3) - .2f) < 1e-6f,
+        "directional bias did not use the coarser world texel and normalized depth");
     std::cout << "Directional shadow grid: 0.25 texel held, 0.75 advanced one texel; offscreen depth included\n";
 }
 

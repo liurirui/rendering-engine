@@ -42,10 +42,11 @@ struct ShadowAxis {
     double maximum;
 };
 
-ShadowAxis snappedAxis(double center, double radius, int pixels) {
-    if (pixels <= 2) return {center - radius, center + radius};
-    // 多留一纹素，使中心取整后仍覆盖包围球。
-    const auto extent = radius * pixels / (pixels - 2);
+ShadowAxis snappedAxis(double center, double radius, int pixels, int filterRadius) {
+    const int padding = 2 * (1 + filterRadius);
+    if (pixels <= padding) return {center - radius, center + radius};
+    // 两边均留出 PCF 半径与一个纹素的取整余量。
+    const auto extent = radius * pixels / (pixels - padding);
     const auto texel = 2.0 * extent / pixels;
     const auto snappedCenter = std::round(center / texel) * texel;
     return {snappedCenter - extent, snappedCenter + extent};
@@ -83,8 +84,9 @@ std::optional<glm::mat4> fitDirectionalShadowSlice(const CameraView& view, const
     const auto cameraToLight = lightView * glm::inverse(glm::dmat4(view.view));
     const auto lightCenter = glm::dvec3(cameraToLight * glm::dvec4(center, 1));
     if (!finite(lightCenter)) return std::nullopt;
-    const auto x = snappedAxis(lightCenter.x, radius, settings.width);
-    const auto y = snappedAxis(lightCenter.y, radius, settings.height);
+    const int filterRadius = directionalShadowFiltering(settings).radius;
+    const auto x = snappedAxis(lightCenter.x, radius, settings.width, filterRadius);
+    const auto y = snappedAxis(lightCenter.y, radius, settings.height, filterRadius);
     double back = (std::numeric_limits<double>::max)();
     double front = (std::numeric_limits<double>::lowest)();
     for (const auto& corner : *corners) {
@@ -123,6 +125,29 @@ std::optional<glm::mat4> fitDirectionalShadowSlice(const CameraView& view, const
 }
 
 } // 匿名命名空间结束
+
+DirectionalShadowFiltering directionalShadowFiltering(const DirectionalShadowSettings& settings) {
+    DirectionalShadowFiltering result;
+    switch (settings.filter) {
+    case DirectionalShadowFilter::Hard: result.radius = 0; break;
+    case DirectionalShadowFilter::PCF3x3: result.radius = 1; break;
+    case DirectionalShadowFilter::PCF5x5: result.radius = 2; break;
+    }
+    if (std::isfinite(settings.constantBiasTexels)) result.constantBiasTexels = std::clamp(settings.constantBiasTexels, 0.f, 8.f);
+    if (std::isfinite(settings.slopeBiasTexels)) result.slopeBiasTexels = std::clamp(settings.slopeBiasTexels, 0.f, 8.f);
+    return result;
+}
+
+float directionalShadowDepthPerTexel(const glm::mat4& clipFromWorld, int width, int height) {
+    if (width <= 0 || height <= 0) return 0.f;
+    const auto rows = glm::transpose(clipFromWorld);
+    const float samplesPerWorldX = static_cast<float>(width) * glm::length(glm::vec3(rows[0]));
+    const float samplesPerWorldY = static_cast<float>(height) * glm::length(glm::vec3(rows[1]));
+    const float coarserAxis = (std::min)(samplesPerWorldX, samplesPerWorldY);
+    if (coarserAxis <= 0.f || !std::isfinite(coarserAxis)) return 0.f;
+    // 正交投影中，同一世界步长对应的 NDC 深度增量与位置无关。
+    return glm::length(glm::vec3(rows[2])) / coarserAxis;
+}
 
 std::optional<glm::mat4> directionalShadowMatrix(const CameraView& view, const glm::vec3& direction,
     const DirectionalShadowSettings& settings, const RenderQueue& queue) {

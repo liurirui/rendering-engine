@@ -174,6 +174,9 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--shadow-cascades=3") shadowOptions.cascadeCount = 3;
         else if (argument == "--shadow-cascades=4") shadowOptions.cascadeCount = 4;
         else if (argument == "--shadow-cascade-debug") shadowOptions.visualizeCascades = true;
+        else if (argument == "--shadow-filter=hard") shadowOptions.filter = DirectionalShadowFilter::Hard;
+        else if (argument == "--shadow-filter=3x3") shadowOptions.filter = DirectionalShadowFilter::PCF3x3;
+        else if (argument == "--shadow-filter=5x5") shadowOptions.filter = DirectionalShadowFilter::PCF5x5;
         else if (argument.compare(0, 12, "--taa-debug=") == 0) {
             const std::string view = argument.substr(12);
             const char* names[] = {"final", "jitter", "velocity", "reprojection", "rejection", "clip", "weight"};

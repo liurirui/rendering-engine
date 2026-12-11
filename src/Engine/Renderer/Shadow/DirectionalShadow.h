@@ -25,6 +25,17 @@ struct DirectionalShadowCascades {
     std::size_t count = 0;
 };
 
+struct DirectionalShadowFiltering {
+    int radius = 1;
+    float constantBiasTexels = .25f;
+    float slopeBiasTexels = .75f;
+};
+
+DirectionalShadowFiltering directionalShadowFiltering(const DirectionalShadowSettings& settings);
+
+// 将较粗一轴的世界纹素换算为 [0,1] 阴影比较深度单位。
+float directionalShadowDepthPerTexel(const glm::mat4& clipFromWorld, int width, int height);
+
 // 使用未抖动的透视相机和世界空间投影体，返回引擎 [-1, 1] 深度约定的光空间矩阵。
 std::optional<glm::mat4> directionalShadowMatrix(const CameraView& view, const glm::vec3& direction,
     const DirectionalShadowSettings& settings, const RenderQueue& queue);

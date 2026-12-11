@@ -106,6 +106,12 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
             renderContext->bindPipeline(basePipeline);
             setupLitShaderCommon(*renderContext, *shader, view, mainLight, pointLights, lightSpaceMatrix, iblSystem);
             renderContext->bindTexture2D(1, shadowDepth);
+            const auto filtering = mainLight ? directionalShadowFiltering(mainLight->shadowSettings) : DirectionalShadowFiltering{};
+            shader->setInt("directionalShadowFilterRadius", filtering.radius);
+            shader->setFloat("directionalShadowConstantBias", filtering.constantBiasTexels);
+            shader->setFloat("directionalShadowSlopeBias", filtering.slopeBiasTexels);
+            shader->setFloat("directionalShadowDepthPerTexel", shadowDepth ?
+                directionalShadowDepthPerTexel(lightSpaceMatrix, shadowDepth->width(), shadowDepth->height()) : 0.f);
             const auto* layout = shader->programLayout();
             const bool supportsCascades = layout &&
                 std::any_of(layout->samplers.begin(), layout->samplers.end(), [](const auto& sampler) {
@@ -124,6 +130,8 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
                     shader->setMat4(("directionalCascadeClip" + element).c_str(), cascade.clipFromWorld);
                     shader->setFloat(("directionalCascadeEnd" + element).c_str(), cascade.endDistance);
                     shader->setFloat(("directionalCascadeBlendStart" + element).c_str(), cascade.blendStartDistance);
+                    shader->setFloat(("directionalCascadeDepthPerTexel" + element).c_str(),
+                        directionalShadowDepthPerTexel(cascade.clipFromWorld, cascadeAtlas->width() / 2, cascadeAtlas->height() / 2));
                 }
             }
             shader->setInt("directionalCascadeCount", usesCascades ? static_cast<int>(cascades->count) : 0);
@@ -326,8 +334,8 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
     if (!context.beginRendering(framebuffer)) return RenderGraphPassResult::Skipped;
     const bool drawn = runRenderCommand("shadow draw", [&] {
         context.setDepthStencilState({true, true});
-        // 绘制阴影深度图时施加深度偏移，防止接收面产生自身阴影。
-        graphicsPipeline_DepthMap.rasterizationState.depthBiasSlope = 2.0f;
+        // 斜率偏置由接收端按世界纹素计算。深度图只保留处理量化误差的常量偏移。
+        graphicsPipeline_DepthMap.rasterizationState.depthBiasSlope = 0.0f;
         graphicsPipeline_DepthMap.rasterizationState.depthBiasConstant = 4.0f;
         graphicsPipeline_DepthMap.rasterizationState.cullMode = CullMode::Back;
         graphicsPipeline_DepthMap.rasterizationState.frontFaceDir = FrontFaceDir::CCW;

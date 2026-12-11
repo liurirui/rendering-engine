@@ -46,6 +46,7 @@ using Window = std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)>;
 constexpr int extent = 64;
 using FrameCallback = std::function<void()>;
 using ReadPixel = std::function<glm::vec4(const Texture2D&, int, int)>;
+using ReadPixels = std::function<std::vector<glm::vec4>(const Texture2D&)>;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -171,6 +172,174 @@ void verifyDirectionalCascades(RenderContext& context, const FrameCallback& begi
         require(capture(settings.maxDistance + 1.f).r > .3f, "shadow atlas was sampled beyond the last cascade");
     }
     std::cout << label << " directional CSM: 3 and 4 tiles, all debug colors, blended seams and last-distance cutoff verified\n";
+}
+
+void verifyDirectionalShadowQuality(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixels& readPixels, const char* backend, const std::filesystem::path* evidence = nullptr) {
+    constexpr int size = 320;
+    AssetManager assets(context, ".");
+    Scene scene("Directional shadow quality");
+    const auto demo = addViewerShadowDemo(scene, assets);
+    require(demo.caster != nullptr, "could not create the directional shadow quality fixture");
+    auto& settings = demo.light->shadowSettings;
+    settings.width = 191;
+    settings.height = 137;
+    settings.cascadeCount = 3;
+    auto& receiver = *scene.getRootChildren().front()->getMeshes().front();
+    auto& caster = *demo.caster->getMeshes().front();
+    Renderer renderer(context, assets);
+    renderer.resize(size, size);
+    RenderFrameOptions options;
+    Camera camera(demo.cameraPosition);
+    const auto capture = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == 0, "directional quality frame failed");
+        endFrame();
+        auto pixels = readPixels(*frame.color);
+        require(pixels.size() == size * size, "directional quality readback used the wrong extent");
+        return pixels;
+    };
+    const auto saveImage = [&](const char* name, const std::vector<glm::vec4>& pixels) {
+        if (!evidence) return;
+        std::ofstream image(*evidence / (std::string(backend) + "-" + name + ".ppm"), std::ios::binary);
+        image << "P6\n" << size << ' ' << size << "\n255\n";
+        for (int y = size - 1; y >= 0; --y) {
+            for (int x = 0; x < size; ++x) {
+                const auto color = glm::clamp(glm::vec3(pixels[y * size + x]), glm::vec3(0.f), glm::vec3(1.f));
+                const unsigned char rgb[]{static_cast<unsigned char>(std::lround(255.f * color.r)),
+                    static_cast<unsigned char>(std::lround(255.f * color.g)), static_cast<unsigned char>(std::lround(255.f * color.b))};
+                image.write(reinterpret_cast<const char*>(rgb), sizeof(rgb));
+            }
+        }
+        require(static_cast<bool>(image), "could not write a directional shadow image");
+    };
+    const auto red = [size](const std::vector<glm::vec4>& pixels, int y) { return pixels[y * size + size / 2].r; };
+    constexpr int litProbe = 3 * size / 4;
+    caster.castShadows = false;
+    const auto unshadowed = capture();
+    caster.castShadows = true;
+    receiver.castShadows = true;
+    const std::array filters{DirectionalShadowFilter::Hard, DirectionalShadowFilter::PCF3x3, DirectionalShadowFilter::PCF5x5};
+    const char* filterNames[]{"hard", "pcf3", "pcf5"};
+    std::array<int, 3> transitionPixels{};
+    for (std::size_t index = 0; index < filters.size(); ++index) {
+        settings.filter = filters[index];
+        const auto pixels = capture();
+        saveImage(filterNames[index], pixels);
+        require(red(pixels, size / 2) < .15f && std::abs(red(pixels, litProbe) - red(unshadowed, litProbe)) < .02f,
+            "the directional filter lost occlusion or left visible self-shadow on the lit receiver");
+        for (int y = size / 2; y <= litProbe; ++y) {
+            const float value = red(pixels, y);
+            if (value > .15f && value < .59f) ++transitionPixels[index];
+        }
+    }
+    require(transitionPixels[0] < transitionPixels[1] && transitionPixels[1] < transitionPixels[2],
+        "varying the directional PCF radius did not change the measured edge width");
+
+    settings.filter = DirectionalShadowFilter::PCF3x3;
+    const RenderQueue emptyQueue;
+    const auto plan = directionalShadowCascades(camera.getView(1.f), demo.light->getDirection(), settings, emptyQueue);
+    require(plan && plan->views[0].endDistance < 5.f && plan->views[1].blendStartDistance > 5.f,
+        "camera motion fixture did not start in the interior of cascade two");
+    const auto rows = glm::transpose(plan->views[1].clipFromWorld);
+    const float worldTexel = 2.f / (static_cast<float>(settings.height) * glm::length(glm::vec3(rows[1])));
+    const float startY = std::round(demo.cameraPosition.y / worldTexel) * worldTexel;
+    const float receiverZ = demo.cameraPosition.z - 5.f;
+    const float shadowEdgeThreshold = .37f;
+    constexpr std::array offsets{0.f, .25f, .75f};
+    constexpr std::array imageNames{"grid-aligned", "grid-subtexel", "grid-next-texel"};
+    std::array<float, offsets.size()> edges{};
+    std::ofstream measurements;
+    if (evidence) {
+        measurements.open(*evidence / (std::string(backend) + "-motion.csv"));
+        measurements << "camera_offset_texels,camera_y,shadow_edge_world_y,shadow_texel_world_units\n";
+    }
+    for (std::size_t index = 0; index < offsets.size(); ++index) {
+        camera.setPosition({demo.cameraPosition.x, startY + offsets[index] * worldTexel, demo.cameraPosition.z});
+        const auto pixels = capture();
+        saveImage(imageNames[index], pixels);
+        int y = size / 2;
+        while (y <= litProbe && red(pixels, y) < shadowEdgeThreshold) ++y;
+        require(y > size / 2 && y <= litProbe, "the panning fixture did not find a lit-to-shadow boundary");
+        const float previous = red(pixels, y - 1);
+        const float fraction = (shadowEdgeThreshold - previous) / (red(pixels, y) - previous);
+        const glm::vec2 displayPoint(size * .5f + .5f, static_cast<float>(size - y) + .5f - fraction);
+        glm::vec3 origin, direction;
+        require(camera.getView(1.f).screenRay(displayPoint, {size, size}, origin, direction) && direction.z != 0.f,
+            "could not reconstruct the receiver position of the shadow edge");
+        edges[index] = origin.y + direction.y * ((receiverZ - origin.z) / direction.z);
+        if (evidence) measurements << offsets[index] << ',' << camera.position().y << ',' << edges[index] << ',' << worldTexel << '\n';
+    }
+    if (evidence) require(static_cast<bool>(measurements), "could not write the directional shadow measurements");
+    const float smallest = (std::min)({edges[0], edges[1], edges[2]});
+    const float largest = (std::max)({edges[0], edges[1], edges[2]});
+    const float worldPixel = 10.f * std::tan(glm::radians(camera.verticalFov() * .5f)) / size;
+    require(largest - smallest < 2.f * worldPixel, "the world-space shadow edge moved more than two display pixels");
+
+    // 将投影体放到接收面前 0.12 个世界单位，探针位于几何剪影之外、投影边缘之内。
+    camera.setPosition(demo.cameraPosition);
+    settings.filter = DirectionalShadowFilter::Hard;
+    demo.caster->getTransform().setLocalPosition(viewerShadowDemoOrigin + glm::vec3(-.144f, 0.f, .12f));
+    const auto clip = camera.getView(1.f).viewProjection() *
+        glm::vec4(viewerShadowDemoOrigin + glm::vec3(.385f, 0.f, 0.f), 1.f);
+    const int contactX = static_cast<int>(size * (.5f + .5f * clip.x / clip.w));
+    const auto contact = capture();
+    settings.constantBiasTexels = 8.f;
+    const auto overbiased = capture();
+    saveImage("contact-default", contact);
+    saveImage("contact-overbiased", overbiased);
+    const float contactRed = contact[(size / 2) * size + contactX].r;
+    const float overbiasedRed = overbiased[(size / 2) * size + contactX].r;
+    require(contactRed < .15f && overbiasedRed > .4f,
+        "default bias lost the contact shadow or the excessive-bias reference did not separate");
+
+    // 极低的常量偏置加上零斜率偏置，使错用请求 UV 导致的纹素内误差能出现在像素里。
+    caster.castShadows = false;
+    settings.filter = DirectionalShadowFilter::PCF5x5;
+    settings.constantBiasTexels = .05f;
+    settings.slopeBiasTexels = 0.f;
+    float largestSelfShadow = 0.f;
+    for (const float offset : {0.f, .31f, .67f}) {
+        camera.setPosition(demo.cameraPosition + glm::vec3(offset * worldTexel, 0, 0));
+        const auto self = capture();
+        receiver.castShadows = false;
+        const auto reference = capture();
+        receiver.castShadows = true;
+        for (int x = size / 2 - 16; x <= size / 2 + 16; ++x) {
+            const auto index = (size / 2) * size + x;
+            largestSelfShadow = (std::max)(largestSelfShadow, std::abs(self[index].r - reference[index].r));
+        }
+    }
+    require(largestSelfShadow < .01f, "low-bias directional PCF compared the receiver at a different point than the texel");
+
+    // 右侧探针在末级远裁剪面的内侧。沿接收平面的 PCF 深度增量足以让部分采样越界。
+    receiver.castShadows = false;
+    settings.constantBiasTexels = 0.f;
+    scene.getRootChildren().front()->getTransform().setLocalScale({4.f, 4.f, 1.f});
+    camera.setPosition({demo.cameraPosition.x, demo.cameraPosition.y, receiverZ + settings.maxDistance - .02f});
+    const auto lastPlan = directionalShadowCascades(camera.getView(1.f), demo.light->getDirection(), settings, emptyQueue);
+    glm::vec3 probeOrigin, probeDirection;
+    require(lastPlan && camera.getView(1.f).screenRay({size - .5f, size * .5f - .5f}, {size, size}, probeOrigin, probeDirection),
+        "could not locate the far clear-depth probe");
+    const auto worldProbe = probeOrigin + probeDirection * ((receiverZ - probeOrigin.z) / probeDirection.z);
+    const auto& lastClip = lastPlan->views[lastPlan->count - 1].clipFromWorld;
+    const auto probeClip = lastClip * glm::vec4(worldProbe, 1.f);
+    const float probeDepth = .5f + .5f * probeClip.z;
+    const float depthAcrossTaps = std::abs(lastClip[0].z / lastClip[0].x) * 1.5f / static_cast<float>(settings.width);
+    require(probeDepth > .99f && probeDepth < 1.f && probeDepth + depthAcrossTaps > 1.f,
+        "the clear-depth fixture did not place PCF taps beyond the projection");
+    const auto farClear = capture();
+    receiver.receiveShadows = false;
+    const auto farReference = capture();
+    const std::size_t farIndex = (size / 2) * size + size - 1;
+    require(farReference[farIndex].r > .4f && std::abs(farClear[farIndex].r - farReference[farIndex].r) < .01f,
+        "a PCF tap beyond the far depth boundary shadowed an unwritten atlas tile");
+    std::cout << backend << " directional quality: edge transition px " << transitionPixels[0] << '/' << transitionPixels[1]
+              << '/' << transitionPixels[2] << ", moving camera edge " << edges[0] << '/' << edges[1] << '/' << edges[2]
+              << ", shadow texel " << worldTexel << ", world edge span " << largest - smallest
+              << ", contact red " << contactRed << " / " << overbiasedRed << ", low-bias self-shadow delta " << largestSelfShadow
+              << ", far clear projected depth " << probeDepth << ", receiver red " << farClear[farIndex].r << '\n';
 }
 
 std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& beginFrame,
@@ -4630,12 +4799,15 @@ int main(int argc, char** argv) {
         const auto vkInfo = vulkan.deviceInfo();
         require(vkInfo && vkInfo->computeWorkGroups, "selected Vulkan physical device did not report compute limits");
         reportAaDevice("Vulkan", vkInfo);
-        const auto readGL = [&](const Texture2D& texture, int x, int y) {
+        const auto readGLPixels = [&](const Texture2D& texture) {
             std::vector<glm::vec4> pixels(texture.width() * texture.height());
             gl.bindTexture2D(0, &texture);
             glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
             require(glGetError() == GL_NO_ERROR, "OpenGL readback failed");
-            return pixels[y * texture.width() + x];
+            return pixels;
+        };
+        const auto readGL = [&](const Texture2D& texture, int x, int y) {
+            return readGLPixels(texture)[y * texture.width() + x];
         };
         const auto beginVulkan = [&] {
             glfwPollEvents();
@@ -4669,6 +4841,22 @@ int main(int argc, char** argv) {
             verifyDirectionalCascades(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "directional cascade atlas reported Vulkan errors");
+            return;
+        }
+        const bool captureDirectional = argc == 3 && std::string_view(argv[1]) == "--capture-directional-shadows";
+        if (captureDirectional || testMode == "--verify-directional-shadow-quality") {
+            std::filesystem::path path;
+            if (captureDirectional) {
+                path = argv[2];
+                std::filesystem::create_directories(path);
+                require(std::filesystem::is_empty(path), "the directional shadow capture directory must be empty");
+            }
+            const auto* evidence = captureDirectional ? &path : nullptr;
+            verifyDirectionalShadowQuality(gl, noop, noop, readGLPixels, "OpenGL", evidence);
+            verifyDirectionalShadowQuality(vulkan, beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); }, "Vulkan", evidence);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "directional quality validation reported errors");
             return;
         }
         if (testMode == "--verify-pipeline-cache") {

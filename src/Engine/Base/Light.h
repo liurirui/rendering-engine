@@ -11,6 +11,8 @@ enum class LightType {
     Spot
 };
 
+enum class DirectionalShadowFilter { Hard, PCF3x3, PCF5x5 };
+
 struct DirectionalShadowSettings {
     int width = 800;
     int height = 600;
@@ -26,6 +28,10 @@ struct DirectionalShadowSettings {
     float splitLambda = .5f;
     float cascadeBlendFraction = .1f;
     bool visualizeCascades = false;
+    DirectionalShadowFilter filter = DirectionalShadowFilter::PCF3x3;
+    // 接收端比较偏置使用各级投影的世界纹素，斜面额外按坡度加权。
+    float constantBiasTexels = .25f;
+    float slopeBiasTexels = .75f;
 };
 
 class Light {

@@ -118,6 +118,7 @@ ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets, const g
     light->shadowSettings.maxDistance = 16.f;
     light->shadowSettings.cascadeCount = options.cascadeCount;
     light->shadowSettings.visualizeCascades = options.visualizeCascades;
+    light->shadowSettings.filter = options.filter;
     return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
 }
 

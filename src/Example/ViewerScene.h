@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Engine/Base/Light.h>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -28,6 +29,7 @@ struct ViewerShadowDemo {
 struct ViewerShadowOptions {
     unsigned int cascadeCount = 1;
     bool visualizeCascades = false;
+    DirectionalShadowFilter filter = DirectionalShadowFilter::PCF3x3;
 };
 inline const glm::vec3 viewerShadowDemoOrigin(900.f, 50.f, -700.f);
 // 几何和相机使用同一世界偏移，便于用近原点场景作对照。
