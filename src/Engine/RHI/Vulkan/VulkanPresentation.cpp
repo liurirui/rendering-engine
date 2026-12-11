@@ -519,4 +519,8 @@ void VulkanRenderContext::waitIdle() {
 
 unsigned int VulkanRenderContext::validationErrors() const { return state_->validationErrorCount.load(); }
 
+VulkanGraphicsPipelineCacheStats VulkanRenderContext::graphicsPipelineCacheStats() const {
+    return state_->graphicsPipelineStats;
+}
+
 NAMESPACE_END

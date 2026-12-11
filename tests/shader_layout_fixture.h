@@ -9,6 +9,23 @@
 
 namespace shader_test {
 
+inline void verifyVariantPruning(realtimerenderingengine::RenderContext& context) {
+    using namespace realtimerenderingengine;
+    using compute_test::require;
+    ShaderLibrary shaders(context);
+    shaders.setRootPath(".");
+    const ShaderHandle plain(ShaderLibrary::DefaultLitShaderName());
+    const ShaderHandle mapped(ShaderLibrary::DefaultLitShaderName(), {"MATERIAL_NORMAL_MAP"});
+    const auto motion = shaders.getRigidVelocityVariant(plain);
+    require(motion && shaders.getRigidVelocityVariant(mapped) == motion, "unused normal map created a velocity variant");
+    const auto surface = shaders.getSurfaceVariant(plain, SurfaceShaderVariant::NormalRoughness);
+    const auto mappedSurface = shaders.getSurfaceVariant(mapped, SurfaceShaderVariant::NormalRoughness);
+    require(surface && mappedSurface && surface != mappedSurface, "normal roughness lost its active normal map variant");
+    const auto customMotion = shaders.getRigidVelocityVariant(ShaderHandle(mapped.name, {"HOST_CUSTOM_FEATURE 1", "MATERIAL_NORMAL_MAP"}));
+    require(customMotion && customMotion != motion, "velocity pruning discarded an undeclared host feature");
+    std::cout << "Default lit variants: shared velocity program, distinct normal roughness and host variant\n";
+}
+
 inline void verifyProgramLayout(realtimerenderingengine::RenderContext& context, const char* backend) {
     using namespace realtimerenderingengine;
     using compute_test::require;

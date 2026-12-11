@@ -11,6 +11,7 @@
 #include <Engine/Renderer/RenderQueue.h>
 #include <RHI/OpenGL/OpenGLRenderContext.h>
 #include <RHI/Shader.h>
+#include <RHI/ShaderLayout.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
 #include "compute_buffer_fixture.h"
 #include "compute_image_fixture.h"
@@ -2782,6 +2783,130 @@ void verifySdkUpscale(VulkanRenderContext& context, const FrameCallback& beginFr
     require(context.validationErrors() == 0, "Vulkan upscaler reported validation errors");
 }
 
+void verifyVulkanPipelineCache(VulkanRenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame) {
+    const char* vertex = R"glsl(#version 420 core
+layout(location = 0) in vec2 position;
+void main() { gl_Position = vec4(position, 0, 1); }
+)glsl";
+    const char* firstFragment = R"glsl(#version 420 core
+layout(location = 0) out vec4 color;
+uniform float red;
+void main() { color = vec4(red, 0, 0, 0.5); }
+)glsl";
+    const char* nextFragment = R"glsl(#version 420 core
+layout(location = 0) out vec4 color;
+uniform vec3 colorFactor;
+void main() { color = vec4(colorFactor, 0.5); }
+)glsl";
+    auto shader = context.createShader("tests/vulkan-pipeline-cache");
+    require(shader && shader->compileAndReplace(vertex, firstFragment), "PSO cache fixture could not compile its first program");
+    const auto initialSignature = shader->programLayout()->signature;
+
+    const float vertices[] = {-1.f, -1.f, 0.f, 0.f, 3.f, -1.f, 0.f, 0.f, -1.f, 3.f, 0.f, 0.f};
+    GeometryDesc geometryDesc;
+    geometryDesc.vertexCount = 3;
+    geometryDesc.layout.strideBytes = 4 * sizeof(float);
+    geometryDesc.layout.attributes = {{0, 2, 0}};
+    const auto simple = context.createGeometry(geometryDesc, vertices);
+    geometryDesc.layout.attributes.push_back({1, 2, 2 * sizeof(float)});
+    const auto withUnusedInput = context.createGeometry(geometryDesc, vertices);
+    RenderTargetDesc desc;
+    desc.width = desc.height = 8;
+    desc.debugName = "tests/vulkan-pipeline-cache";
+    desc.colors.emplace_back();
+    RenderTarget previous(context, desc);
+    RenderTarget next(context, desc);
+    RenderTarget blended(context, desc);
+    auto depthDesc = desc;
+    depthDesc.depth.enabled = true;
+    RenderTarget withDepth(context, depthDesc);
+    auto minMaxDesc = desc;
+    minMaxDesc.colors.front().clearColor = glm::vec4(.125f, 0.f, 0.f, .25f);
+    RenderTarget minMax(context, minMaxDesc);
+    desc.colors.front().format = TextureFormat::RGBA16_Float;
+    RenderTarget narrower(context, desc);
+    require(simple && withUnusedInput && previous.isValid() && next.isValid() && blended.isValid() && narrower.isValid() &&
+        withDepth.isValid() && minMax.isValid(),
+        "PSO cache fixture resources could not be created");
+
+    GraphicsPipeline pipeline;
+    pipeline.shader = shader.get();
+    pipeline.rasterizationState.cullMode = CullMode::None;
+    DepthStencilState depth;
+    depth.depthTest = depth.depthWrite = false;
+    const auto draw = [&](RenderTarget& target, const Geometry& geometry) {
+        require(context.beginRendering(target.framebuffer()), "PSO cache fixture could not begin its render pass");
+        context.setDepthStencilState(depth);
+        context.bindPipeline(pipeline);
+        context.draw(geometry, 0, 3);
+        context.endRendering();
+    };
+
+    const auto initial = context.graphicsPipelineCacheStats();
+    beginFrame();
+    shader->setFloat("red", .25f);
+    draw(previous, *simple);
+    auto& blends = pipeline.rasterizationState.blendState.attachmentsBlendState;
+    blends.push_back({0, {}});
+    blends.front().blendState.srcColor = BlendFactor::SrcAlpha;
+    blends.push_back({4, BlendState(BlendFactor::One, BlendFactor::One, BlendFactor::One, BlendFactor::One)});
+    depth.depthTest = depth.depthWrite = true;
+    draw(previous, *withUnusedInput);
+    const auto equivalent = context.graphicsPipelineCacheStats();
+    require(equivalent.created == initial.created + 1 && equivalent.reused == initial.reused + 1,
+        "unused blend, depth or vertex state caused a new graphics pipeline");
+
+    depth.depthTest = depth.depthWrite = false;
+    draw(withDepth, *simple);
+    depth.depthWrite = true;
+    draw(withDepth, *simple);
+    const auto ignoredDepthWrite = context.graphicsPipelineCacheStats();
+    require(ignoredDepthWrite.created == equivalent.created + 1 && ignoredDepthWrite.reused == equivalent.reused + 1,
+        "depth writes with depth testing disabled split the cache");
+    // 保留深度后以同一深度绘制。若先前曾写入，用 LESS 比较时这次绘制不会通过。
+    withDepth.framebuffer().depthStencilAttachment.action = AttachmentAction::Load;
+    depth.depthTest = true;
+    depth.depthWrite = false;
+    shader->setFloat("red", .625f);
+    draw(withDepth, *simple);
+
+    auto& blend = blends.front().blendState;
+    blend = BlendState(BlendFactor::One, BlendFactor::One, BlendFactor::One, BlendFactor::One, BlendOp::Min, BlendOp::Max);
+    shader->setFloat("red", .25f);
+    const auto beforeMinMax = context.graphicsPipelineCacheStats();
+    draw(minMax, *simple);
+    blend.srcColor = blend.destColor = blend.srcAlpha = blend.destAlpha = BlendFactor::Zero;
+    draw(minMax, *simple);
+    const auto ignoredBlendFactors = context.graphicsPipelineCacheStats();
+    require(ignoredBlendFactors.created == beforeMinMax.created + 1 && ignoredBlendFactors.reused == beforeMinMax.reused + 1,
+        "MIN or MAX blend factors split the cache");
+    blend = BlendState{};
+    blend.srcColor = BlendFactor::SrcAlpha;
+
+    // 首个命令缓冲区仍引用旧描述符和 PSO，重载发生在提交前。
+    require(shader->compileAndReplace(vertex, nextFragment) && shader->programLayout()->signature != initialSignature,
+        "PSO cache fixture did not publish its changed layout");
+    shader->setVec3("colorFactor", {.75f, 0.f, 0.f});
+    draw(next, *simple);
+    draw(narrower, *simple);
+    blends.front().blendState.enabled = true;
+    draw(blended, *simple);
+    endFrame();
+    const auto replaced = context.graphicsPipelineCacheStats();
+    require(replaced.created == ignoredBlendFactors.created + 3, "new layout, target format or blend did not recreate the pipeline");
+    const auto minMaxPixel = context.readColorPixel(*minMax.colorTexture(), 4, 4);
+    require(std::abs(context.readColorPixel(*withDepth.colorTexture(), 4, 4).r - .625f) < .001f &&
+        std::abs(minMaxPixel.r - .125f) < .001f && std::abs(minMaxPixel.a - .5f) < .001f,
+        "inert depth write or blend factors altered the readback");
+    require(std::abs(context.readColorPixel(*previous.colorTexture(), 4, 4).r - .25f) < .001f &&
+        std::abs(context.readColorPixel(*next.colorTexture(), 4, 4).r - .75f) < .001f &&
+        std::abs(context.readColorPixel(*narrower.colorTexture(), 4, 4).r - .75f) < .001f &&
+        std::abs(context.readColorPixel(*blended.colorTexture(), 4, 4).r - .375f) < .001f,
+        "PSO or descriptor replacement changed old commands or new output");
+    std::cout << "Vulkan PSO cache: ignored inactive state, retained old commands, red 0.25 / 0.75 / 0.375\n";
+    std::cout << "Vulkan PSO cache: reused inactive depth writes and MIN/MAX factors; depth witness 0.625, MIN/MAX 0.125/0.5\n";
+}
+
 void verifyFrameGpuTiming(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const FrameCallback& finishImmediateCommands) {
     auto timer = context.createFrameGpuTimer();
@@ -4331,8 +4456,15 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-pipeline-cache") {
+            verifyVulkanPipelineCache(vulkan, beginVulkan, endVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan PSO cache regression reported validation errors");
+            return;
+        }
         if (testMode == "--verify-shader-layout") {
             shader_test::verifyProgramLayout(vulkan, "Vulkan");
+            shader_test::verifyVariantPruning(vulkan);
             shader_test::verifyVertexInputArray(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan shader reflection reported validation errors");

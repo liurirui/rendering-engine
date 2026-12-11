@@ -46,6 +46,8 @@ struct ShaderPassDesc {
     bool supportsNormalRoughness = false;
     // 速度变体在有效位附件的 GBA 中按高位在先保存前视空间正向深度的高 24 位。
     bool supportsPreviousViewDepth = false;
+    // 由 technique 声明在速度变体中没有作用的宏。宿主注册的变体默认保留传入宏。
+    std::vector<std::string> unusedVelocityDefines;
 };
 
 struct ComputeShaderPassDesc {

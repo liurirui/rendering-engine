@@ -105,7 +105,7 @@ void ShaderLibrary::registerBuiltinTechniques() {
     ShaderTechniqueDesc defaultLit;
     defaultLit.name = DefaultLitShaderName();
     defaultLit.passes[passKey(ShaderPassType::Forward)] = {
-        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true };
+        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true, {"MATERIAL_NORMAL_MAP"} };
     registerTechnique(defaultLit);
 
     ShaderTechniqueDesc depthOnly;
@@ -246,6 +246,13 @@ std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& for
     if (!supports(base.source)) return nullptr;
 
     auto handle = forward;
+    if (motion) {
+        const auto& unused = base.source.unusedVelocityDefines;
+        auto& defines = handle.defines;
+        defines.erase(std::remove_if(defines.begin(), defines.end(), [&](const std::string& define) {
+            return std::find(unused.begin(), unused.end(), define) != unused.end();
+        }), defines.end());
+    }
     handle.defines.emplace_back(motion ? "ENGINE_RIGID_VELOCITY" : "ENGINE_NORMAL_ROUGHNESS");
     auto shader = getPassStrict(handle, pass);
     if (!shader) return nullptr;

@@ -338,6 +338,10 @@ ShaderHandle：Technique 名称 + Variant Defines
 
 布局记录采样器数组每个元素的初始绑定和顶点属性的实际位置占用。Vulkan 为浮点数组元素和矩阵列分别生成顶点属性绑定，程序替换阶段拒绝当前顶点格式无法提供的整数、双精度和组件级输入。[Vulkan 顶点输入规范](https://docs.vulkan.org/spec/latest/chapters/fxvertex.html)
 
+Vulkan 图形管线缓存属于已编译程序。键使用反射布局与着色阶段，以及实际提交的顶点布局、图元、附件格式、采样数、光栅、深度和混合状态。未使用的顶点属性、无效附件和关闭混合后的因子不增加管线条目。热重载后新程序从空管线缓存和新描述符布局开始，录制或在途命令使用的旧对象随帧栅栏退休。默认光照 technique 声明刚体速度不使用法线贴图变体，前向着色和法线粗糙度仍按实际法线贴图选择程序。
+
+深度测试关闭时归一化深度写入，MIN 和 MAX 混合分别归一化 RGB 与 Alpha 的源和目标因子。两种归一化直接作用于创建管线的参数，缓存键使用相同的状态。[Vulkan 深度规则](https://docs.vulkan.org/refpages/latest/refpages/source/VkPipelineDepthStencilStateCreateInfo.html) · [Vulkan 混合规则](https://docs.vulkan.org/refpages/latest/refpages/source/VkBlendOp.html)
+
 IBL 烘焙、灯光调试和后处理通过严格的 Pass 查询获取指定程序。材质仍可在它的 Forward Pass 不可用时回退到默认光照程序。缺失的后处理程序跳过该阶段，返回最后一个有效颜色目标。
 
 ShaderLibrary 在交给 RHI 之前展开图形各阶段与 Compute 源码的 `#include "相对路径"`，从引用它的文件解析相对路径。源编号与原始文件行号用于定位跨文件编译错误。GLSL 编译器继续处理宏、条件分支和 include guard，文件依赖按源码中出现的字面路径收集。子文件的块注释和条件指令在文件内闭合。文件内容不满足边界、活动路径成环或文件无法读取时，编译日志给出位置和依赖链。

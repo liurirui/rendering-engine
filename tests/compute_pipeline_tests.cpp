@@ -265,6 +265,7 @@ int main(int argc, char** argv) {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
         } else if (testMode == "--verify-shader-layout") {
             shader_test::verifyProgramLayout(context, "OpenGL");
+            shader_test::verifyVariantPruning(context);
             const auto noop = [] {};
             shader_test::verifyVertexInputArray(context, "OpenGL", noop, noop,
                 [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });

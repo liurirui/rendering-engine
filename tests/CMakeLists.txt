@@ -77,6 +77,9 @@ if(BUILD_VULKAN)
     add_test(NAME shader_layout_vulkan COMMAND backend_render_parity --verify-shader-layout)
     set_tests_properties(shader_layout_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
+    add_test(NAME graphics_pipeline_cache_vulkan COMMAND backend_render_parity --verify-pipeline-cache)
+    set_tests_properties(graphics_pipeline_cache_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
     add_test(NAME luminance_meter_vulkan COMMAND backend_render_parity --verify-luminance)
     set_tests_properties(luminance_meter_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)

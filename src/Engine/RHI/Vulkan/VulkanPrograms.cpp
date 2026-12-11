@@ -6,10 +6,39 @@
 #include <shaderc/shaderc.hpp>
 #include <spirv_cross/spirv_cross_c.h>
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <stdexcept>
+#include <tuple>
 
 NAMESPACE_START
+
+namespace {
+struct GraphicsPipelineKey {
+    std::uint64_t layoutSignature = 0;
+    GraphicsShaderStages stages = 0;
+    VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    std::uint32_t vertexStride = 0;
+    std::vector<std::array<std::uint32_t, 4>> vertexAttributes;
+    std::vector<VkFormat> colorFormats;
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+    VkFormat stencilFormat = VK_FORMAT_UNDEFINED;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    VkCullModeFlags cullMode = VK_CULL_MODE_NONE;
+    VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    std::uint32_t depthBiasConstant = 0;
+    std::uint32_t depthBiasSlope = 0;
+    VkBool32 depthTest = VK_FALSE;
+    VkBool32 depthWrite = VK_FALSE;
+    std::vector<std::array<std::uint32_t, 7>> blends;
+
+    auto fields() const {
+        return std::tie(layoutSignature, stages, topology, vertexStride, vertexAttributes, colorFormats, depthFormat,
+            stencilFormat, samples, cullMode, frontFace, depthBiasConstant, depthBiasSlope, depthTest, depthWrite, blends);
+    }
+    bool operator<(const GraphicsPipelineKey& other) const { return fields() < other.fields(); }
+};
+} // 匿名命名空间结束
 
 struct VulkanRenderContext::State::Program final : Shader {
     struct Binding {
@@ -70,7 +99,7 @@ struct VulkanRenderContext::State::Program final : Shader {
     mutable std::vector<Binding> bindings;
     std::multimap<std::string, Uniform> uniforms;
     ShaderProgramLayout reflectedLayout;
-    std::map<std::vector<std::uint32_t>, VkPipeline> pipelines;
+    std::map<GraphicsPipelineKey, VkPipeline> pipelines;
 };
 
 std::unique_ptr<Shader> VulkanRenderContext::createShader(const std::string& name) {
@@ -83,8 +112,7 @@ void VulkanRenderContext::State::Program::release() {
     const auto oldFragment = fragment;
     const auto oldDescriptors = descriptorLayout;
     const auto oldLayout = pipelineLayout;
-    auto oldPipelines = std::move(pipelines);
-    owner.defer([logical, oldVertex, oldFragment, oldDescriptors, oldLayout, oldPipelines] {
+    owner.defer([logical, oldVertex, oldFragment, oldDescriptors, oldLayout, oldPipelines = std::move(pipelines)] {
         for (const auto& pipeline : oldPipelines) vkDestroyPipeline(logical, pipeline.second, nullptr);
         if (oldVertex) vkDestroyShaderModule(logical, oldVertex, nullptr);
         if (oldFragment) vkDestroyShaderModule(logical, oldFragment, nullptr);
@@ -712,6 +740,10 @@ VkBlendOp blendOp(BlendOp value) {
     return ops[static_cast<std::size_t>(value)];
 }
 
+bool usesBlendFactors(BlendOp operation) {
+    return operation != BlendOp::Min && operation != BlendOp::Max;
+}
+
 std::uint32_t bits(float value) {
     std::uint32_t result;
     std::memcpy(&result, &value, sizeof(result));
@@ -724,26 +756,6 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
     const auto& layout = mesh.desc.layout;
     const auto& raster = owner.pipeline.rasterizationState;
     const auto& depth = owner.depth;
-    std::vector<std::uint32_t> key{static_cast<std::uint32_t>(topology), static_cast<std::uint32_t>(layout.strideBytes),
-        static_cast<std::uint32_t>(raster.cullMode), static_cast<std::uint32_t>(raster.frontFaceDir),
-        bits(raster.depthBiasConstant), bits(raster.depthBiasSlope), depth.depthTest, depth.depthWrite,
-        static_cast<std::uint32_t>(extent.depthFormat), static_cast<std::uint32_t>(extent.stencilFormat),
-        static_cast<std::uint32_t>(extent.colorFormats.size()), static_cast<std::uint32_t>(extent.samples), owner.presenting};
-    for (auto format : extent.colorFormats) key.push_back(format);
-    key.push_back(static_cast<std::uint32_t>(layout.attributes.size()));
-    for (const auto& attribute : layout.attributes) {
-        key.insert(key.end(), {attribute.location, attribute.components, static_cast<std::uint32_t>(attribute.offsetBytes)});
-    }
-    for (const auto& color : raster.blendState.attachmentsBlendState) {
-        const auto& blend = color.blendState;
-        key.insert(key.end(), {color.attachment, blend.enabled, static_cast<std::uint32_t>(blend.srcColor),
-            static_cast<std::uint32_t>(blend.destColor), static_cast<std::uint32_t>(blend.colorOp),
-            static_cast<std::uint32_t>(blend.srcAlpha), static_cast<std::uint32_t>(blend.destAlpha),
-            static_cast<std::uint32_t>(blend.alphaOp)});
-    }
-    const auto cached = pipelines.find(key);
-    if (cached != pipelines.end()) return cached->second;
-
     VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -752,7 +764,7 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = fragment;
     stages[1].pName = "main";
-    const VkVertexInputBindingDescription binding[] = {
+    VkVertexInputBindingDescription binding[] = {
         {0, static_cast<std::uint32_t>(layout.strideBytes), VK_VERTEX_INPUT_RATE_VERTEX},
         {1, 0, VK_VERTEX_INPUT_RATE_VERTEX}
     };
@@ -770,6 +782,8 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
             }
         }
     }
+    if (std::none_of(attributes.begin(), attributes.end(), [](const auto& attribute) { return attribute.binding == 0; }))
+        binding[0].stride = 0;
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     input.vertexBindingDescriptionCount = 2;
     input.pVertexBindingDescriptions = binding;
@@ -792,7 +806,7 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
     samples.rasterizationSamples = extent.samples;
     VkPipelineDepthStencilStateCreateInfo depthState{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     depthState.depthTestEnable = depth.depthTest && extent.depth;
-    depthState.depthWriteEnable = depth.depthWrite && extent.depth;
+    depthState.depthWriteEnable = depthState.depthTestEnable && depth.depthWrite;
     depthState.depthCompareOp = VK_COMPARE_OP_LESS;
     std::vector<VkPipelineColorBlendAttachmentState> blends(extent.colorFormats.size());
     for (auto& color : blends) {
@@ -802,13 +816,49 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
         if (color.attachment >= blends.size()) continue;
         auto& target = blends[color.attachment];
         const auto& source = color.blendState;
-        target.blendEnable = source.enabled;
-        target.srcColorBlendFactor = blendFactor(source.srcColor);
-        target.dstColorBlendFactor = blendFactor(source.destColor);
+        const auto writeMask = target.colorWriteMask;
+        target = {};
+        target.colorWriteMask = writeMask;
+        if (!source.enabled) continue;
+        target.blendEnable = VK_TRUE;
         target.colorBlendOp = blendOp(source.colorOp);
-        target.srcAlphaBlendFactor = blendFactor(source.srcAlpha);
-        target.dstAlphaBlendFactor = blendFactor(source.destAlpha);
         target.alphaBlendOp = blendOp(source.alphaOp);
+        if (usesBlendFactors(source.colorOp)) {
+            target.srcColorBlendFactor = blendFactor(source.srcColor);
+            target.dstColorBlendFactor = blendFactor(source.destColor);
+        }
+        if (usesBlendFactors(source.alphaOp)) {
+            target.srcAlphaBlendFactor = blendFactor(source.srcAlpha);
+            target.dstAlphaBlendFactor = blendFactor(source.destAlpha);
+        }
+    }
+
+    // 从实际提交给 Vulkan 的状态构造键。未绑定的附件、未使用的顶点属性和关闭混合时的因子不会分裂缓存。
+    GraphicsPipelineKey key;
+    key.layoutSignature = reflectedLayout.signature;
+    key.stages = reflectedLayout.stages;
+    key.topology = assembly.topology;
+    key.vertexStride = binding[0].stride;
+    for (const auto& attribute : attributes) key.vertexAttributes.push_back(
+        {attribute.location, attribute.binding, static_cast<std::uint32_t>(attribute.format), attribute.offset});
+    key.colorFormats = extent.colorFormats;
+    key.depthFormat = extent.depthFormat;
+    key.stencilFormat = extent.stencilFormat;
+    key.samples = samples.rasterizationSamples;
+    key.cullMode = rasterizer.cullMode;
+    key.frontFace = rasterizer.frontFace;
+    key.depthBiasConstant = rasterizer.depthBiasConstantFactor == 0.f ? 0 : bits(rasterizer.depthBiasConstantFactor);
+    key.depthBiasSlope = rasterizer.depthBiasSlopeFactor == 0.f ? 0 : bits(rasterizer.depthBiasSlopeFactor);
+    key.depthTest = depthState.depthTestEnable;
+    key.depthWrite = depthState.depthWriteEnable;
+    for (const auto& blend : blends) key.blends.push_back({blend.blendEnable, static_cast<std::uint32_t>(blend.srcColorBlendFactor),
+        static_cast<std::uint32_t>(blend.dstColorBlendFactor), static_cast<std::uint32_t>(blend.colorBlendOp),
+        static_cast<std::uint32_t>(blend.srcAlphaBlendFactor), static_cast<std::uint32_t>(blend.dstAlphaBlendFactor),
+        static_cast<std::uint32_t>(blend.alphaBlendOp)});
+    const auto cached = pipelines.find(key);
+    if (cached != pipelines.end()) {
+        ++owner.graphicsPipelineStats.reused;
+        return cached->second;
     }
     VkPipelineColorBlendStateCreateInfo color{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     color.attachmentCount = static_cast<std::uint32_t>(blends.size());
@@ -838,6 +888,7 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
     VkPipeline pipeline = VK_NULL_HANDLE;
     requireVulkan(vkCreateGraphicsPipelines(owner.device, VK_NULL_HANDLE, 1, &create, nullptr, &pipeline), "Create Vulkan graphics pipeline");
     pipelines.emplace(std::move(key), pipeline);
+    ++owner.graphicsPipelineStats.created;
     return pipeline;
 }
 

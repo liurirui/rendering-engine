@@ -81,6 +81,7 @@ struct VulkanRenderContext::State {
     const FrameBufferInfo* activeFramebuffer = nullptr;
     bool presenting = false;
     GraphicsPipeline pipeline;
+    VulkanGraphicsPipelineCacheStats graphicsPipelineStats;
     DepthStencilState depth;
     std::array<const Texture*, 32> sampled{};
     std::unique_ptr<Texture2D> fallback;
