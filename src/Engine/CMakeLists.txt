@@ -40,6 +40,8 @@ list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceAo.h"
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceReflection.cpp"
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceReflection.h"
+    "${CURRENT_DIR}/Renderer/Surface/WeightedTransparency.cpp"
+    "${CURRENT_DIR}/Renderer/Surface/WeightedTransparency.h"
     "${CURRENT_DIR}/Renderer/Temporal/SceneHistory.cpp"
     "${CURRENT_DIR}/Renderer/Temporal/Upscaler.h"
     "${CURRENT_DIR}/Renderer/Surface/SceneNormalRoughnessPass.h"

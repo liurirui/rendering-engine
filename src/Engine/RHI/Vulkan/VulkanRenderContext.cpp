@@ -470,6 +470,13 @@ bool VulkanRenderContext::supportsAttachmentSamples(TextureFormat format, Textur
         (supported.sampleCounts & vulkanSamples(samples));
 }
 
+bool VulkanRenderContext::supportsColorAttachmentBlend(TextureFormat format) const {
+    if (!state_->physical || imageAspects(format) != VK_IMAGE_ASPECT_COLOR_BIT) return false;
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(state_->physical, vulkanFormat(format), &properties);
+    return (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
+}
+
 std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc& desc, const TextureUpload2D* upload) {
     auto& s = *state_;
     std::unique_ptr<State::Texture> texture(new State::Texture(s, desc));

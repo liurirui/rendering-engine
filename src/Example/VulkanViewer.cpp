@@ -112,6 +112,10 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if (!addViewerGlassDemo(scene, assets)) throw std::runtime_error("Glass demo geometry unavailable.");
             camera.setPosition(viewerGlassCameraPosition);
             camera.setOrientation(-90.f, 0.f);
+        } else if (sceneKind == ViewerSceneKind::WeightedTransparency) {
+            if (!addViewerWeightedTransparencyDemo(scene, assets)) throw std::runtime_error("Weighted transparency demo geometry unavailable.");
+            camera.setPosition({0.f, 0.f, 4.f});
+            camera.setOrientation(-90.f, 0.f);
         } else {
             const auto* floor = createViewerFloor(scene, assets);
             if (!floor || !floor->resolvedMaterial().hasDiffuseMap()) throw std::runtime_error("Vulkan scene texture failed to load.");
@@ -192,7 +196,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 : sceneKind == ViewerSceneKind::SpotShadow ? "Spot shadows"
                 : sceneKind == ViewerSceneKind::PointShadow ? "Point shadows"
                 : sceneKind == ViewerSceneKind::PbrGrid ? "PBR material spheres"
-                : sceneKind == ViewerSceneKind::Glass ? "Glass transmission" : "";
+                : sceneKind == ViewerSceneKind::Glass ? "Glass transmission"
+                : sceneKind == ViewerSceneKind::WeightedTransparency ? "Weighted transparency" : "";
             if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel ||
                 frame.sceneExtent != shownSceneExtent || frame.displayExtent != shownDisplayExtent)) {
                 displayedSampleStatus = sampleStatus;
@@ -276,6 +281,13 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     if (frame.transparentTransmissionDraws != 2)
                         throw std::runtime_error("Glass demo did not draw both transmitting panes.");
                     Logger::Info("Vulkan Viewer glass transmission. draws=" + std::to_string(frame.transparentTransmissionDraws));
+                }
+                if (frames == 0 && sceneKind == ViewerSceneKind::WeightedTransparency) {
+                    const auto expectedDraws = frame.sceneSamples == 1 && context.supportsColorAttachmentBlend(TextureFormat::RGBA32_Float)
+                        ? viewerWeightedLayerCount : 0u;
+                    if (frame.weightedTransparencyDraws != expectedDraws)
+                        throw std::runtime_error("Unexpected Vulkan Viewer weighted transparency draw count.");
+                    Logger::Info("Vulkan Viewer weighted transparency. draws=" + std::to_string(frame.weightedTransparencyDraws));
                 }
                 if (frames == 0 && options.screenSpaceReflection.exportTrace) {
                     const auto* trace = frame.screenSpaceReflectionTrace;

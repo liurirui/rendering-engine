@@ -13,6 +13,7 @@
 #include "screen_space_ao_fixture.h"
 #include "screen_space_reflection_fixture.h"
 #include "scene_transmission_fixture.h"
+#include "weighted_transparency_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
 #include <glad.h>
@@ -87,9 +88,9 @@ class FullscreenFailureContext : public OpenGLRenderContext {
 public:
     void rejectNextCopy() { rejectNextTarget("scene/opaque-color:color0"); }
     void rejectNextTarget(const char* target) { rejectedTarget_ = target; }
-    void failNextDraw(const char* target, bool loadColor = false) {
+    void failNextDraw(const char* target, std::size_t loadedColorCount = 0) {
         failedTarget_ = target;
-        failedLoadOnly_ = loadColor;
+        failedLoadedColorCount_ = loadedColorCount;
     }
 
     bool beginRendering(FrameBufferInfo& framebuffer) override {
@@ -100,7 +101,7 @@ public:
         }
         const bool started = OpenGLRenderContext::beginRendering(framebuffer);
         if (started && color && failedTarget_ && color->desc().debugName == failedTarget_ &&
-            (!failedLoadOnly_ || (framebuffer.colorAttachments.size() == 1 &&
+            (failedLoadedColorCount_ == 0 || (framebuffer.colorAttachments.size() == failedLoadedColorCount_ &&
                 framebuffer.colorAttachments.front().action == AttachmentAction::Load))) {
             failedTarget_ = nullptr;
             throwOnDraw_ = true;
@@ -119,7 +120,7 @@ public:
 private:
     const char* rejectedTarget_ = nullptr;
     const char* failedTarget_ = nullptr;
-    bool failedLoadOnly_ = false;
+    std::size_t failedLoadedColorCount_ = 0;
     bool throwOnDraw_ = false;
 };
 
@@ -157,6 +158,37 @@ public:
 
 private:
     unsigned nearestTextures_ = 0;
+};
+
+class WeightedTransparencyFailureContext final : public FullscreenFailureContext {
+public:
+    explicit WeightedTransparencyFailureContext(bool halfOnly) : halfOnly_(halfOnly) {}
+    bool supportsColorAttachmentBlend(TextureFormat format) const override {
+        return !(halfOnly_ && format == TextureFormat::RGBA32_Float) && OpenGLRenderContext::supportsColorAttachmentBlend(format);
+    }
+    bool beginRendering(FrameBufferInfo& target) override {
+        const bool started = FullscreenFailureContext::beginRendering(target);
+        if (started) target_ = &target;
+        return started;
+    }
+    void endRendering() override {
+        FullscreenFailureContext::endRendering();
+        target_ = nullptr;
+    }
+    void bindPipeline(GraphicsPipeline& pipeline) override {
+        if (halfOnly_ && target_) {
+            for (const auto& blend : pipeline.rasterizationState.blendState.attachmentsBlendState) {
+                if (!blend.blendState.enabled || blend.attachment >= target_->colorAttachments.size()) continue;
+                const auto* texture = target_->colorAttachments[blend.attachment].texture;
+                require(texture && supportsColorAttachmentBlend(texture->desc().format),
+                    "sorted transparency tried to blend into a simulated non-blendable RGBA32F attachment");
+            }
+        }
+        FullscreenFailureContext::bindPipeline(pipeline);
+    }
+private:
+    bool halfOnly_;
+    FrameBufferInfo* target_ = nullptr;
 };
 
 class FailingUpscaler final : public ExternalUpscaler {
@@ -389,9 +421,12 @@ int main(int argc, char** argv) {
     const bool reflectionRaster = testMode == "--verify-ssr-trace-raster";
     const bool gtao = testMode == "--verify-gtao";
     const bool transmission = testMode == "--verify-transmission";
+    const bool weightedHalf = testMode == "--verify-weighted-transparency-half";
+    const bool weightedRaster = testMode == "--verify-weighted-transparency" || weightedHalf;
+    const bool weightedTransparency = weightedRaster || testMode == "--verify-weighted-transparency-gl43";
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
         testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" ||
-        fixedLights || hierarchyRaster || reflectionRaster || gtao || transmission;
+        fixedLights || hierarchyRaster || reflectionRaster || gtao || transmission || weightedRaster;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -421,6 +456,13 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (weightedTransparency) {
+            WeightedTransparencyFailureContext weightedContext(weightedHalf);
+            const auto noop = [] {};
+            surface_test::verifyWeightedTransparency(weightedContext, weightedRaster ? "OpenGL 4.2" : "OpenGL 4.3", noop, noop,
+                [&](const Texture2D& texture) { return readTexturePixels(weightedContext, texture); },
+                [&] { weightedContext.rejectNextTarget("scene/weighted-accumulation:color0"); },
+                [&] { weightedContext.failNextDraw("scene/hdr:color0", 2); }, weightedHalf);
         } else if (transmission) {
             FullscreenFailureContext glassContext;
             const auto noop = [] {};
@@ -435,7 +477,7 @@ int main(int argc, char** argv) {
                     [&](const Texture2D& texture) { return readTexturePixels(reflectionContext, texture); },
                     [&] { reflectionContext.failNextDraw("scene/ssr-composite:color0"); },
                     [&] { reflectionContext.rejectNextTarget("scene/ssr-terms:color0"); },
-                    [&] { reflectionContext.failNextDraw("scene/hdr:color0", true); });
+                    [&] { reflectionContext.failNextDraw("scene/hdr:color0", 1); });
                 if (!reflectionRaster) {
                     require(reflectionContext.nearestTextures() >= 2, "SSR did not allocate both nearest-only hierarchies");
                     std::cout << "OpenGL SSR used both RGBA32F hierarchies with nearest-only filtering\n";

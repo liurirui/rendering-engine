@@ -39,6 +39,7 @@ public:
     bool checkErrors(const char* operation) override;
     bool transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange& range) override;
     bool supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const override;
+    bool supportsColorAttachmentBlend(TextureFormat format) const override;
     bool resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) override;
 
     bool prepareFramebuffer(FrameBufferInfo& fbo) override;

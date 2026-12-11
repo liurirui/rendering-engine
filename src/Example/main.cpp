@@ -175,6 +175,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--point-shadow-demo") sceneKind = ViewerSceneKind::PointShadow;
         else if (argument == "--pbr-grid-demo") sceneKind = ViewerSceneKind::PbrGrid;
         else if (argument == "--glass-demo") sceneKind = ViewerSceneKind::Glass;
+        else if (argument == "--weighted-transparency-demo") sceneKind = ViewerSceneKind::WeightedTransparency;
         else if (argument == "--clustered-lights") frameOptions.localLighting.mode = LocalLightingMode::Clustered;
         else if (argument == "--ssao" || argument == "--gtao") {
             frameOptions.screenSpaceAo.enabled = true;
@@ -418,6 +419,14 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         camera.setPosition(viewerGlassCameraPosition);
         camera.setOrientation(-90.f, 0.f);
         glfwSetWindowTitle(window, "Render Engine | OpenGL | Glass transmission");
+    } else if (sceneKind == ViewerSceneKind::WeightedTransparency) {
+        if (!addViewerWeightedTransparencyDemo(scene, assetManager)) {
+            Logger::Error("Weighted transparency demo geometry unavailable.");
+            return 1;
+        }
+        camera.setPosition({0.f, 0.f, 4.f});
+        camera.setOrientation(-90.f, 0.f);
+        glfwSetWindowTitle(window, "Render Engine | OpenGL | Weighted transparency");
     } else {
         textureAction.label = "Change Floor Texture";
         scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");

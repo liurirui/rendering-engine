@@ -241,6 +241,29 @@ bool addViewerGlassDemo(Scene& scene, AssetManager& assets) {
     return true;
 }
 
+bool addViewerWeightedTransparencyDemo(Scene& scene, AssetManager& assets) {
+    auto backdrop = demoSurface("Backdrop", .15f);
+    addDemoQuad(backdrop, -3.f, -2.f, 3.f, 2.f, -1.5f);
+    if (!attachViewerMesh(scene, assets, backdrop, "viewer:weighted-backdrop", false)) return false;
+    const glm::vec3 colors[]{glm::vec3(2.8f, .45f, .13f), glm::vec3(.16f, .68f, 2.4f)};
+    for (unsigned layer = 0; layer < viewerWeightedLayerCount; ++layer) {
+        const auto name = "Weighted particle " + std::to_string(layer + 1);
+        auto particle = demoSurface(name.c_str(), 0.f);
+        auto& material = particle.material->material;
+        material.emissiveColor = colors[layer % 2];
+        material.opacity = .18f;
+        material.weightedTransparency = true;
+        addDemoQuad(particle, -.61f, -.61f, .61f, .61f, 0.f);
+        if (auto* node = attachViewerMesh(scene, assets, particle, "viewer:weighted-particle", false)) {
+            const float angle = glm::two_pi<float>() * layer / viewerWeightedLayerCount;
+            node->getTransform().setLocalPosition({.54f * std::cos(angle), .54f * std::sin(angle), -.5f + .08f * layer});
+            node->getTransform().setLocalRotation({0.f, 0.f, angle * 180.f / glm::pi<float>()});
+        } else return false;
+    }
+    scene.AddLight(LightType::Point, {-.4f, 1.1f, 2.8f}, glm::vec3(1.f), 5.f);
+    return true;
+}
+
 bool ViewerTemporalDemo::initialize(Scene& scene, AssetManager& assets) {
     auto board = demoSurface("Checker backing", .125f);
     auto squares = demoSurface("Checker light squares", .75f);

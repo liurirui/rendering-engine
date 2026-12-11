@@ -100,6 +100,7 @@ const char* ShaderLibrary::ScreenSpaceAoShaderName() { return "engine/scene/scre
 const char* ShaderLibrary::GtaoShaderName() { return "engine/scene/gtao"; }
 const char* ShaderLibrary::SceneDepthHierarchyShaderName() { return "engine/scene/hi-z-base"; }
 const char* ShaderLibrary::SceneTransmissionInputShaderName() { return "engine/scene/transmission-input"; }
+const char* ShaderLibrary::WeightedTransparencyCompositeShaderName() { return "engine/scene/weighted-transparency-composite"; }
 const char* ShaderLibrary::SceneDepthReduceShaderName() { return "engine/scene/hi-z-reduce"; }
 const char* ShaderLibrary::SceneColorReduceShaderName() { return "engine/scene/opaque-mips-reduce"; }
 const char* ShaderLibrary::ScreenSpaceReflectionShaderName() { return "engine/scene/ssr-trace"; }
@@ -145,7 +146,7 @@ void ShaderLibrary::registerBuiltinTechniques() {
     ShaderTechniqueDesc defaultLit;
     defaultLit.name = DefaultLitShaderName();
     defaultLit.passes[passKey(ShaderPassType::Forward)] = {
-        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true, {"MATERIAL_NORMAL_MAP"}, true };
+        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true, {"MATERIAL_NORMAL_MAP"}, true, true };
     registerTechnique(defaultLit);
 
     ShaderTechniqueDesc depthOnly;
@@ -219,6 +220,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/scene_depth_hierarchy.frag", ""});
     registerPass(SceneTransmissionInputShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/scene_depth_hierarchy.frag", ""});
+    registerPass(WeightedTransparencyCompositeShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/weighted_transparency_composite.frag", ""});
     registerComputePass(SceneDepthReduceShaderName(), {"resources/shaders/scene_depth_reduce.comp", {},
         {{0, TextureFormat::RGBA32_Float, TextureAccess::StorageRead}, {1, TextureFormat::RGBA32_Float, TextureAccess::StorageWrite}}});
     registerComputePass(SceneColorReduceShaderName(), {"resources/shaders/scene_color_reduce.comp", {},
@@ -345,6 +348,20 @@ std::shared_ptr<Shader> ShaderLibrary::getClusteredLightingVariant(const ShaderH
     return shader;
 }
 
+std::shared_ptr<Shader> ShaderLibrary::getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered) {
+    constexpr auto pass = ShaderPassType::Forward;
+    if (handle.name != DefaultLitShaderName() || !getPassStrict(handle, pass)) return nullptr;
+    const auto& base = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
+    if (!base.source.supportsWeightedTransparency) return nullptr;
+    auto variant = handle;
+    variant.defines.emplace_back("ENGINE_WEIGHTED_TRANSPARENCY");
+    auto shader = getPassStrict(variant, pass);
+    if (!shader) return nullptr;
+    const auto& weighted = programs_.at(buildProgramKey(variant.name, pass, variant.defines));
+    if (!weighted.source.supportsWeightedTransparency || base.compiledSources != weighted.compiledSources) return nullptr;
+    return clustered ? getClusteredLightingVariant(variant) : shader;
+}
+
 std::uint64_t ShaderLibrary::standardShadowRevision(const Shader& program) const {
     static const auto key = buildProgramKey(DepthOnlyShaderName(), ShaderPassType::Shadow, {});
     const auto record = programs_.find(key);
@@ -460,11 +477,9 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         return false;
     }
 
-    std::array<std::size_t, 3> sources{};
-    if (record.source.supportsRigidVelocity || record.source.supportsNormalRoughness) {
-        const std::hash<std::string> hash;
-        sources = {hash(vertex.text), hash(fragment.text), hash(geometry.text)};
-    }
+    // 比较同源变体时使用展开后、插入变体宏前的版本。成功发布程序时才更新其摘要。
+    const std::hash<std::string> hash;
+    const std::array sources{hash(vertex.text), hash(fragment.text), hash(geometry.text)};
     const auto vertexSource = injectDefines(vertex.text, record.defines);
     const auto fragmentSource = injectDefines(fragment.text, record.defines);
     if (!geometry.text.empty()) geometry.text = injectDefines(geometry.text, record.defines);

@@ -436,6 +436,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.screenSpaceReflectionTrace = frameGraph_.exportedTexture(traceExport);
     frame.screenSpaceReflectionApplied = meshRenderer_->screenSpaceReflectionApplied();
     frame.transparentTransmissionDraws = meshRenderer_->transparentTransmissionDraws();
+    frame.weightedTransparencyDraws = meshRenderer_->weightedTransparencyDraws();
     frame.opaqueColor = frameGraph_.exportedTexture(frame.screenSpaceReflectionApplied ? reflectedOpaqueExport : opaqueExport);
     if (meshRenderer_->ambientOcclusionApplied()) {
         frame.ambientOcclusion = frameGraph_.exportedTexture(aoExport);

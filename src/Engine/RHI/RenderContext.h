@@ -289,6 +289,7 @@ public:
     virtual bool supportsAttachmentSamples(TextureFormat, TextureUsage, std::uint32_t samples) const {
         return samples == 1;
     }
+    virtual bool supportsColorAttachmentBlend(TextureFormat) const { return false; }
     // 将匹配且尺寸相同的完整线性颜色附件分别解析到独立的单采样目标。
     // 先准备源和目标帧缓冲。结束源渲染阶段后，分别将颜色附件转换为
     // ResolveSource 或 ResolveDestination 状态。解析须在渲染阶段之外调用，

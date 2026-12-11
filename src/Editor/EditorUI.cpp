@@ -713,6 +713,8 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                             .01f, 0.f, 1000.f, "%.3f");
                     }
                 }
+                if (editableMaterial.isTransparent() && !editableMaterial.hasTransmission())
+                    materialChanged |= ImGui::Checkbox("Weighted Transparency", &editableMaterial.weightedTransparency);
 
                 if (materialChanged) {
                     selectedMesh->ensureMaterialInstance().material = editableMaterial;

@@ -132,6 +132,18 @@ bool OpenGLRenderContext::supportsAttachmentSamples(TextureFormat format, Textur
         std::find(counts.begin(), counts.end(), static_cast<GLint>(samples)) != counts.end();
 }
 
+bool OpenGLRenderContext::supportsColorAttachmentBlend(TextureFormat format) const {
+    if (!supportsAttachmentSamples(format, TextureUsage::ColorAttachment, 1)) return false;
+    // OpenGL 4.2 核心路径支持浮点颜色混合，4.3 起可查询各颜色格式。
+    if (!GLAD_GL_VERSION_4_3) return true;
+    if (!glGetInternalformativ) return false;
+    const auto operation = "color attachment blend format query";
+    reportPendingOpenGLErrors(operation);
+    GLint support = GL_NONE;
+    glGetInternalformativ(GL_TEXTURE_2D, formatInfo(format).storage, GL_FRAMEBUFFER_BLEND, 1, &support);
+    return checkOpenGLErrors(operation) && (support == GL_FULL_SUPPORT || support == GL_CAVEAT_SUPPORT || support == GL_TRUE);
+}
+
 bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
     const auto& desc = desc_;
     const auto fail = [&](const std::string& reason) {

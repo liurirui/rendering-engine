@@ -20,6 +20,7 @@
 #include "Renderer/Surface/ScreenSpaceAo.h"
 #include "Renderer/Surface/ScreenSpaceReflection.h"
 #include "Renderer/Surface/SceneTransmission.h"
+#include "Renderer/Surface/WeightedTransparency.h"
 #include "RenderFrameInput.h"
 #include "RenderFrameOptions.h"
 #include <glm/glm.hpp>
@@ -73,6 +74,44 @@ private:
 };
 
 using ClusteredMaterialShaders = std::map<std::vector<std::string>, std::shared_ptr<Shader>>;
+
+struct WeightedMaterialPlan {
+    std::vector<RenderItem> weightedItems;
+    std::vector<RenderItem> sortedItems;
+    ClusteredMaterialShaders fixed;
+    ClusteredMaterialShaders clustered;
+    LocalLightStats recordedLights;
+};
+
+static std::shared_ptr<WeightedMaterialPlan> prepareWeightedMaterialPlan(RenderContext& context, ShaderLibrary& shaders,
+    const RenderQueue& queue, const ClusteredMaterialShaders& regularClusters) {
+    const auto wantsWeighted = [](const RenderItem& item) {
+        return item.material && item.material->usesWeightedTransparency() && item.shader.name == ShaderLibrary::DefaultLitShaderName();
+    };
+    if (std::none_of(queue.transparentItems.begin(), queue.transparentItems.end(), wantsWeighted) ||
+        !context.supportsColorAttachmentBlend(TextureFormat::RGBA32_Float)) return {};
+
+    auto plan = std::make_shared<WeightedMaterialPlan>();
+    for (const auto& item : queue.transparentItems) {
+        if (!wantsWeighted(item)) {
+            plan->sortedItems.push_back(item);
+            continue;
+        }
+        const auto& defines = item.shader.defines;
+        const auto [fixed, newFixed] = plan->fixed.try_emplace(defines);
+        if (newFixed) fixed->second = shaders.getWeightedTransparencyVariant(item.shader, false);
+        bool compatible = fixed->second != nullptr;
+        const auto regular = regularClusters.find(defines);
+        if (compatible && regular != regularClusters.end() && regular->second) {
+            const auto [clustered, newClustered] = plan->clustered.try_emplace(defines);
+            if (newClustered) clustered->second = shaders.getWeightedTransparencyVariant(item.shader, true);
+            compatible = clustered->second != nullptr;
+        }
+        auto& items = compatible ? plan->weightedItems : plan->sortedItems;
+        items.push_back(item);
+    }
+    return plan->weightedItems.empty() ? nullptr : plan;
+}
 
 static bool supportsClusteredLighting(RenderContext& context) {
     if (context.backend() == RenderBackend::OpenGL) {
@@ -144,7 +183,8 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
     const std::vector<RenderItem>& items, const Texture2D* shadowDepth, const Texture2D* cascadeAtlas,
     const DirectionalShadowCascades* cascades, const LocalLights& localLights, const LocalShadowPlan& localShadows,
     const Texture2D* localAtlas, float materialMipBias, bool screenSpaceAo, const Texture2D* transmissionInput,
-    const ClusteredMaterialShaders* clusteredShaders, LocalLightStats& lightStats) {
+    const ClusteredMaterialShaders* clusteredShaders, LocalLightStats& lightStats,
+    const ClusteredMaterialShaders* weightedShaders = nullptr) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
     Shader* boundShader = nullptr;
     const char* screenInputUniform = nullptr;
@@ -161,7 +201,9 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             const auto found = clusteredShaders->find(item.shader.defines);
             if (found != clusteredShaders->end()) clustered = found->second.get();
         }
-        Shader* shader = clustered ? clustered : resolveMaterialShader(assetManager, item, fallbackShader);
+        Shader* shader = clustered;
+        if (!shader) shader = weightedShaders ? weightedShaders->at(item.shader.defines).get() :
+            resolveMaterialShader(assetManager, item, fallbackShader);
         if (!shader) continue;
         if (clustered) ++lightStats.clusteredDraws;
         else ++lightStats.fixedDraws;
@@ -235,8 +277,12 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         for (unsigned int index = 0; index < 2; ++index) {
             PipelineColorBlendAttachment blend;
             blend.attachment = index;
-            blend.blendState.enabled = material.isTransparent();
-            blend.blendState.srcColor = BlendFactor::SrcAlpha;
+            if (weightedShaders) {
+                blend.blendState = {BlendFactor::One, BlendFactor::One, BlendFactor::One, BlendFactor::One};
+            } else {
+                blend.blendState.enabled = material.isTransparent();
+                blend.blendState.srcColor = BlendFactor::SrcAlpha;
+            }
             basePipeline.rasterizationState.blendState.attachmentsBlendState.push_back(blend);
         }
         renderContext->bindPipeline(basePipeline);
@@ -260,7 +306,18 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
     }
     return transmissionDraws;
 }
-static RenderTargetDesc sceneTargetDescription(int width, int height) {
+static std::optional<TextureFormat> sceneBlendFormat(RenderContext& context) {
+    const auto usage = TextureUsage::ColorAttachment | TextureUsage::Sampled | TextureUsage::ResolveDestination;
+    for (const auto format : {TextureFormat::RGBA32_Float, TextureFormat::RGBA16_Float}) {
+        if (context.supportsColorAttachmentBlend(format) && context.supportsAttachmentSamples(format, usage, 1))
+            return format;
+    }
+    // 没有声明设备类型的宿主后端继续使用原默认格式。
+    if (context.backend() == RenderBackend::Unknown) return TextureFormat::RGBA32_Float;
+    return std::nullopt;
+}
+
+static RenderTargetDesc sceneTargetDescription(int width, int height, TextureFormat colorFormat) {
     SamplerInfo depthSampler;
     depthSampler.minFilter = depthSampler.magFilter = TexelFilter::Nearest;
     depthSampler.addressMode = SamplerAddressMode::ClampToEdge;
@@ -269,14 +326,14 @@ static RenderTargetDesc sceneTargetDescription(int width, int height) {
     sceneTargetDesc.width = width;
     sceneTargetDesc.height = height;
     RenderTargetColorDesc sceneColor;
-    sceneColor.format = TextureFormat::RGBA32_Float;
+    sceneColor.format = colorFormat;
     sceneColor.sampler.addressMode = SamplerAddressMode::ClampToEdge;
     sceneColor.clearColor = glm::vec4(0.1f, 0.05f, 0.15f, 1.0f);
     sceneColor.resolveDestination = true;
     sceneTargetDesc.colors.emplace_back(sceneColor);
     // 泛光单独读取材质自发光遮罩。
     RenderTargetColorDesc bloomMask;
-    bloomMask.format = TextureFormat::RGBA32_Float;
+    bloomMask.format = colorFormat;
     bloomMask.sampler.addressMode = sceneColor.sampler.addressMode;
     bloomMask.clearColor = glm::vec4(0.0f);
     bloomMask.resolveDestination = true;
@@ -373,8 +430,14 @@ bool MeshRenderer::resize(int width, int height) {
     transparentFramebuffer_ = {};
     opaqueReflectionFramebuffer_ = {};
     if (!sceneTarget_) {
-        sceneTarget_ = std::make_unique<RenderTarget>(renderContext_, sceneTargetDescription(width, height));
+        const auto format = sceneBlendFormat(renderContext_);
+        if (!format) {
+            Logger::Error("Scene requires a blendable floating-point color attachment.");
+            return false;
+        }
+        sceneTarget_ = std::make_unique<RenderTarget>(renderContext_, sceneTargetDescription(width, height, *format));
         if (!sceneTarget_->isValid()) return false;
+        if (*format == TextureFormat::RGBA16_Float) Logger::Info("Scene HDR and Bloom use blendable RGBA16F attachments.");
     } else if (!sceneTarget_->resize(width, height)) {
         return false;
     }
@@ -669,6 +732,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     ambientOcclusionApplied_ = false;
     screenSpaceReflectionApplied_ = false;
     transparentTransmissionDraws_ = 0;
+    weightedTransparencyDraws_ = 0;
     localLightStats_.requested = options.localLighting.mode;
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
@@ -785,10 +849,12 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->spans.handle, grid->spans.range()));
         lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->indices.handle, grid->indices.range()));
     }
-    enum class ForwardQueue { Opaque, Transparent, Both };
+    const auto weighted = multisampled || (mainLight && mainLight->shadowSettings.visualizeCascades) ? nullptr :
+        prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, clusteredShaders);
+    enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
     auto drawForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
         localLights = std::move(localLights), localShadows = std::move(localShadows), grid,
-        clusteredShaders = std::move(clusteredShaders), materialMipBias, ao](RenderContext* renderContext,
+        clusteredShaders = std::move(clusteredShaders), materialMipBias, ao, weighted](RenderContext* renderContext,
             const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission) {
         if (!renderContext->beginRendering(target)) return RenderGraphPassResult::Skipped;
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget);
@@ -801,11 +867,28 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             localShadowStats_.reusedTiles = static_cast<std::uint32_t>(localShadows.tiles.size()) - local.tilesToRender;
         }
         const ClusteredMaterialShaders* activeClusters = nullptr;
-        if (grid) {
-            if (bindClusteredLights(*renderContext, *grid, inputs, clusteredShaders)) activeClusters = &clusteredShaders;
-            else localLightStats_.fallback = LocalLightingFallback::BindingUnavailable;
+        const bool weightedPass = queue == ForwardQueue::Weighted;
+        const auto& clusterPrograms = weightedPass ? weighted->clustered : clusteredShaders;
+        if (grid && !clusterPrograms.empty()) {
+            if (bindClusteredLights(*renderContext, *grid, inputs, clusterPrograms)) activeClusters = &clusterPrograms;
+            else {
+                auto& stats = weightedPass ? weighted->recordedLights : localLightStats_;
+                stats.fallback = LocalLightingFallback::BindingUnavailable;
+            }
         }
 
+        if (weightedPass) {
+            constexpr auto name = "scene weighted material draws";
+            const bool drawn = runRenderCommand(name, [&] {
+                renderContext->setDepthStencilState({true, false});
+                renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
+                    graphicsPipeline, defaultLitShader, iblSystem_.get(), weighted->weightedItems, shadowDepth, cascadeAtlas,
+                    cascadePlan, localLights, localShadows, localAtlas, materialMipBias, false, nullptr, activeClusters,
+                    weighted->recordedLights, &weighted->fixed);
+            });
+            const bool ended = runRenderCommand(name, [&] { renderContext->endRendering(); });
+            return renderContext->checkErrors(name) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+        }
         const auto drawItems = [&](const std::vector<RenderItem>& items, bool writeDepth, bool useAo, const Texture2D* background) {
             renderContext->setDepthStencilState({true, writeDepth});
             transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
@@ -823,7 +906,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         }
         // 透明队列沿用从远到近的顺序，只测试不透明深度。
         if (queue != ForwardQueue::Opaque && !renderQueue->transparentItems.empty()) {
-            drawItems(renderQueue->transparentItems, false, false, inputs.sampledTexture(transmission));
+            const auto& sorted = weightedTransparencyDraws_ ? weighted->sortedItems : renderQueue->transparentItems;
+            drawItems(sorted, false, false, inputs.sampledTexture(transmission));
             renderContext->setDepthStencilState({true, true});
         }
         if (localLightStats_.clusteredDraws) localLightStats_.applied = LocalLightingMode::Clustered;
@@ -858,7 +942,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         renderQueue->transparentItems.end(), [](const RenderItem& item) {
             return item.material && item.material->hasTransmission() && item.shader.name == ShaderLibrary::DefaultLitShaderName();
         });
-    const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission) && !renderQueue->transparentItems.empty();
+    const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted) && !renderQueue->transparentItems.empty();
     auto& framebuffer = drawTarget.framebuffer();
     const auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", framebuffer,
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
@@ -898,6 +982,21 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             for (auto& attachment : transparentFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
             transparentFramebuffer_.depthStencilAttachment = framebuffer.depthStencilAttachment;
             transparentFramebuffer_.depthStencilAttachment.action = AttachmentAction::Load;
+        }
+        if (weighted) {
+            if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
+            if (fullscreenQuad_) addWeightedTransparency(rg, shaders, *fullscreenQuad_, sceneTarget, bloomMask, depth,
+                transparentFramebuffer_, lightingResources,
+                [forward](RenderContext* context, const RenderGraphPassInputs& inputs, FrameBufferInfo& target) {
+                    return (*forward)(context, inputs, target, ForwardQueue::Weighted, {});
+                },
+                [this, weighted] {
+                    weightedTransparencyDraws_ = static_cast<std::uint32_t>(weighted->weightedItems.size());
+                    localLightStats_.fixedDraws += weighted->recordedLights.fixedDraws;
+                    localLightStats_.clusteredDraws += weighted->recordedLights.clusteredDraws;
+                    if (weighted->recordedLights.fallback != LocalLightingFallback::None)
+                        localLightStats_.fallback = weighted->recordedLights.fallback;
+                });
         }
         addForwardPass("sceneTransparent", transparentFramebuffer_, ForwardQueue::Transparent, transmission);
     }

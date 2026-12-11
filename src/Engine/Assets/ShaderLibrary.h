@@ -50,6 +50,8 @@ struct ShaderPassDesc {
     std::vector<std::string> unusedVelocityDefines;
     // ENGINE_REFLECTION_TERMS 的位置 0 和 1 分别输出线性探针镜面光和 BRDF 响应，均含材质 AO。
     bool supportsReflectionTerms = false;
+    // ENGINE_WEIGHTED_TRANSPARENCY 为加权透明阶段写出 HDR、泛光和累计光学深度。
+    bool supportsWeightedTransparency = false;
 };
 
 struct ComputeShaderPassDesc {
@@ -83,6 +85,7 @@ public:
     static const char* GtaoShaderName();
     static const char* SceneDepthHierarchyShaderName();
     static const char* SceneTransmissionInputShaderName();
+    static const char* WeightedTransparencyCompositeShaderName();
     static const char* SceneDepthReduceShaderName();
     static const char* SceneColorReduceShaderName();
     static const char* ScreenSpaceReflectionShaderName();
@@ -129,6 +132,7 @@ public:
     std::vector<std::shared_ptr<const ComputePipeline>> getComputePassesWithSharedSource(const std::vector<ShaderHandle>& handles);
     // 自定义材质技术继续使用原始前向程序。内建材质变体必须匹配当前固定光照程序的源码和存储布局。
     std::shared_ptr<Shader> getClusteredLightingVariant(const ShaderHandle& handle);
+    std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered);
     std::shared_ptr<Shader> getRigidVelocityVariant(const ShaderHandle& forward);
     std::shared_ptr<Shader> getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested, bool* carriesPreviousDepth = nullptr);
 

@@ -72,6 +72,7 @@ public:
     UpscalerAvailability externalUpscalerAvailability(ExternalUpscalerKind kind) const override;
     std::unique_ptr<ExternalUpscaler> createExternalUpscaler(ExternalUpscalerKind kind) override;
     bool supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const override;
+    bool supportsColorAttachmentBlend(TextureFormat format) const override;
     bool resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) override;
     bool prepareFramebuffer(FrameBufferInfo& framebuffer) override;
     bool beginRendering(FrameBufferInfo& framebuffer) override;
