@@ -172,7 +172,9 @@ XeSS 输出与场景颜色保持相同的线性 HDR 格式。帧图将它视作�
 
 DLSS 会在同一 GENERAL 布局中清除并用计算着色器写入输出图像。它的输出同时声明存储和传输目标用途。进入及退出放大阶段时，RHI 同步 Compute 读写与清除命令；直接读取未进入显示链的 HDR 输出也沿用该访问范围。
 
-Renderer 每个视图槽位持有独立 SDK 历史和 HDR 输出。场景尺寸变档、切镜和未成功提交触发历史重置；显示尺寸变更重建 SDK 历史。外部方式的 Halton 抖动相位数按较大的放大倍率平方增长。SDK 私有资源经帧 fence 延迟销毁。三家使用场景像素中的反向稳定运动与单位预曝光。FSR 和 DLSS 接收以毫秒计的连续帧间隔。XeSS 与 DLSS 按 SDK 查询得到的尺寸区间复用质量档，越出区间时重新匹配。RHI 在设备销毁前释放 DLSS 特性和 NGX 设备运行时。显示曝光仍在色调映射阶段使用。缺少 SDK、后端或 Vulkan 要求未满足、SDK 调用失败时使用原生 TAA 候选。当前 SDK 输入未接入透明响应遮罩。
+Renderer 每个视图槽位持有独立 SDK 历史和 HDR 输出。场景尺寸变档、切镜和未成功提交触发历史重置；显示尺寸变更重建 SDK 历史。外部方式的 Halton 抖动相位数按较大的放大倍率平方增长。SDK 私有资源经帧 fence 延迟销毁。三家使用场景像素中的反向稳定运动与单位预曝光。FSR 和 DLSS 接收以毫秒计的连续帧间隔。XeSS 与 DLSS 按 SDK 查询得到的尺寸区间复用质量档，越出区间时重新匹配。RHI 在设备销毁前释放 DLSS 特性和 NGX 设备运行时。显示曝光仍在色调映射阶段使用。缺少 SDK、后端或 Vulkan 要求未满足、SDK 调用失败时使用原生 TAA 候选。
+
+时域阶段把当前可见的透明物体包围盒投影到场景网格，生成 FSR 与 XeSS 可选采样的单通道 R8_UNorm 响应遮罩。FSR 的遮罩跟随场景抖动，XeSS 使用稳定纹素位置。区域内响应适度提高，区域外和空场景为零。遮罩未写出时，帧图仍可向 SDK 提交基础输入，XeSS 按实际遮罩绑定选择创建标志。帧输出同时提供该遮罩的帧内借用视图，用于调试和对照。
 
 - FSR 接入须明确输入输出尺寸、运动比例、抖动、深度约定及可选响应遮罩，按所选版本配置 Vulkan 资源状态。 [AMD FSR 3.1.4 集成手册](https://gpuopen.com/manuals/fidelityfx_sdk/techniques/super-resolution-upscaler/)
 - DLSS 接入须按所选 SDK 探测实际适配器，配置输入输出、资源有效期、运动比例与 Vulkan 设备。 [NVIDIA Streamline DLSS 指南](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS.md)

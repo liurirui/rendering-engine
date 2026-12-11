@@ -2601,6 +2601,9 @@ void captureUpscaleComparison(const std::filesystem::path& directory, const char
         // 中性灰 RG 表示零速度。红、绿每偏移 0.5 分别对应 X、Y 方向的 8 px/帧。
         return glm::vec3(.5f + pixels / 16.f, glm::length(pixels) / 8.f);
     });
+    if (frame.externalReactiveMask) {
+        writePpm("-response", *frame.externalReactiveMask, [](glm::vec4 mask) { return glm::vec3(mask.r); });
+    }
 }
 
 void verifySdkUpscale(VulkanRenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
@@ -2684,6 +2687,7 @@ void verifySdkUpscale(VulkanRenderContext& context, const FrameCallback& beginFr
             "external upscaler repeated jitter before the calculated phase count");
     }
     require(draw().jitterPixels == initial.jitterPixels, "external upscaler did not wrap its 18-phase jitter");
+    camera.setPosition({.015f, -.012f, 3.f});
     options.resetMotionHistory = true;
     const auto cut = draw();
     verifyOutput(cut, ViewHistoryStatus::ExplicitReset);
@@ -2714,7 +2718,43 @@ void verifySdkUpscale(VulkanRenderContext& context, const FrameCallback& beginFr
     options.renderScale = .67f;
     // 直接读回 SDK 写入的 GENERAL 图像，覆盖未经过显示采样的宿主用法。
     if (mode == UpscalerMode::Dlss) options.display.enabled = false;
-    verifyOutput(draw(), ViewHistoryStatus::TargetChanged);
+    const auto fixed = draw();
+    verifyOutput(fixed, ViewHistoryStatus::TargetChanged);
+    const auto verifyMask = [&](const RenderedFrame& frame, bool includesTransparent) {
+        if (mode == UpscalerMode::Dlss) {
+            require(!frame.externalReactiveMask, "DLSS should follow the current model's mask contract");
+            return;
+        }
+        require(frame.externalReactiveMask &&
+            frame.externalReactiveMask->desc().format == TextureFormat::R8_UNorm &&
+            glm::ivec2(frame.externalReactiveMask->width(), frame.externalReactiveMask->height()) == frame.sceneExtent,
+            "external response mask has the wrong format or grid");
+        const auto pixels = context.readColorPixels(*frame.externalReactiveMask);
+        const auto response = std::count_if(pixels.begin(), pixels.end(), [](glm::vec4 p) { return p.r > .49f; });
+        require(includesTransparent ? response > 0 && std::size_t(response) < pixels.size() : response == 0,
+            "response mask disagrees with the visible transparent coverage");
+        std::cout << upscalerModeText(mode) << " reactive mask px=" << response << '/' << pixels.size() << '\n';
+    };
+    verifyMask(fixed, false);
+    options.display.enabled = true;
+    auto glass = input.instances.front();
+    glass.key = InstanceKey{1, 1};
+    auto material = std::make_shared<MaterialAsset>();
+    material->material.alphaMode = MaterialAlphaMode::Blend;
+    material->material.opacity = .4f;
+    material->material.emissiveColor = {.4f, .1f, .05f};
+    glass.materialAsset = std::move(material);
+    glass.worldMatrix = glm::translate(glass.worldMatrix, {0.f, 0.f, .1f});
+    glass.previousWorldMatrix.reset();
+    input.instances.push_back(std::move(glass));
+    const auto transparent = draw();
+    require(transparent.appliedUpscaler == mode && transparent.upscalerFallback == UpscalerFallback::None,
+        "SDK did not publish the scene with a visible transparent object");
+    verifyMask(transparent, true);
+    capture("-067-transparent", transparent);
+    auto& offscreen = input.instances.back();
+    offscreen.worldMatrix = glm::translate(offscreen.worldMatrix, {20.f, 0.f, 0.f});
+    verifyMask(draw(), false);
     context.waitIdle();
     require(context.validationErrors() == 0, "Vulkan upscaler reported validation errors");
 }

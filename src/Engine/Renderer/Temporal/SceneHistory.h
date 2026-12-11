@@ -59,6 +59,8 @@ public:
         bool clipColors, bool useForegroundMotion);
     UpscaleOutput addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
         const UpscaleFrameInput& frame, glm::ivec2 extent, bool sharpen);
+    RenderGraphResourceHandle addExternalReactiveMask(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
+        const UpscaleFrameInput& frame, ReactiveMaskGrid grid);
     TemporalResolveExports addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, SceneHistoryTargets& targets,
         RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
         const RenderTarget* previous, glm::ivec2 extent, const UpscaleFrameInput& frame, std::optional<TemporalReactiveInputs> reactive);

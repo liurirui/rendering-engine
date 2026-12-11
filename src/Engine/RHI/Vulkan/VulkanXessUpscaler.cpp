@@ -74,6 +74,7 @@ public:
 
     TextureFormat outputFormat(TextureFormat sceneFormat) const override { return sceneFormat; }
     TextureAccess outputAccess() const override { return TextureAccess::StorageOverwrite; }
+    ReactiveMaskGrid reactiveMaskGrid() const override { return ReactiveMaskGrid::StableScene; }
 
     ExternalUpscaleResult dispatch(const ExternalUpscaleDispatch& input) override {
         if (!state_.recording || state_.rendering) return ExternalUpscaleResult::InputsUnavailable;
@@ -91,10 +92,16 @@ public:
             desc.velocityTexture.width != scene.x || desc.velocityTexture.height != scene.y ||
             desc.velocityTexture.format != VK_FORMAT_R16G16_SFLOAT || desc.outputTexture.format != desc.colorTexture.format)
             return ExternalUpscaleResult::InputsUnavailable;
+        const bool responsive = input.reactive != nullptr;
+        if (responsive) {
+            desc.responsivePixelMaskTexture = resource(*input.reactive, false);
+            const auto& mask = desc.responsivePixelMaskTexture;
+            if (!mask.image || mask.width != scene.x || mask.height != scene.y) return ExternalUpscaleResult::InputsUnavailable;
+        }
         const bool recreate = !context_ || display.x != display_.x || display.y != display_.y ||
-            !isWithin(scene, minimum_, maximum_);
+            !isWithin(scene, minimum_, maximum_) || responsive != responsive_;
         if (recreate) {
-            const auto result = create(scene, display);
+            const auto result = create(scene, display, responsive);
             if (result != ExternalUpscaleResult::Success) return result;
         }
 
@@ -126,7 +133,7 @@ private:
         return {native->sampledView, native->image, {aspects, 0, 1, 0, 1}, native->format, desc.width, desc.height};
     }
 
-    ExternalUpscaleResult create(xess_2d_t scene, xess_2d_t display) {
+    ExternalUpscaleResult create(xess_2d_t scene, xess_2d_t display, bool responsive) {
         release();
         xess_context_handle_t context = nullptr;
         auto code = state_.xess->create(state_.instance, state_.physical, state_.device, &context);
@@ -147,6 +154,7 @@ private:
             xess_vk_init_params_t params{};
             params.outputResolution = display;
             params.qualitySetting = preset;
+            if (responsive) params.initFlags = XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK;
             code = state_.xess->initialize(context_, &params);
             if (code != XESS_RESULT_SUCCESS) {
                 Logger::Warn("XeSS Vulkan initialization failed. code=" + std::to_string(code));
@@ -156,6 +164,7 @@ private:
             display_ = display;
             minimum_ = minimum;
             maximum_ = maximum;
+            responsive_ = responsive;
             Logger::Info("XeSS Vulkan SR 2.0.2 initialized. preset=" + std::to_string(preset) +
                 ", input range=" + std::to_string(minimum.x) + "x" + std::to_string(minimum.y) +
                 ".." + std::to_string(maximum.x) + "x" + std::to_string(maximum.y));
@@ -176,6 +185,7 @@ private:
     xess_2d_t display_{};
     xess_2d_t minimum_{};
     xess_2d_t maximum_{};
+    bool responsive_ = false;
 };
 #endif
 

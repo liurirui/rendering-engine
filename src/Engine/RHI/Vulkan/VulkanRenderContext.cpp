@@ -53,6 +53,7 @@ std::uint32_t layers(const TextureDesc& desc) { return desc.kind == TextureKind:
 
 std::size_t texelBytes(TextureFormat format) {
     switch (format) {
+    case TextureFormat::R8_UNorm: return 1;
     case TextureFormat::RGBA32_Float: return 16;
     case TextureFormat::RGBA16_Float: return 8;
     default: return 4;
@@ -60,7 +61,8 @@ std::size_t texelBytes(TextureFormat format) {
 }
 
 bool supportsColorReadback(TextureFormat format) {
-    return format == TextureFormat::RG16_Float || format == TextureFormat::RGBA16_Float || format == TextureFormat::RGBA32_Float ||
+    return format == TextureFormat::R8_UNorm || format == TextureFormat::RG16_Float ||
+        format == TextureFormat::RGBA16_Float || format == TextureFormat::RGBA32_Float ||
         format == TextureFormat::RGBA8_UNorm || format == TextureFormat::RGBA8_SRGB;
 }
 
@@ -185,6 +187,7 @@ VkFilter filter(TexelFilter tap) { return tap == TexelFilter::Linear ? VK_FILTER
 
 VkFormat vulkanFormat(TextureFormat format) {
     switch (format) {
+    case TextureFormat::R8_UNorm: return VK_FORMAT_R8_UNORM;
     case TextureFormat::RGBA8_UNorm: return VK_FORMAT_R8G8B8A8_UNORM;
     case TextureFormat::RGBA8_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
     case TextureFormat::BGRA8_UNorm: return VK_FORMAT_B8G8R8A8_UNORM;
@@ -748,7 +751,9 @@ std::vector<glm::vec4> VulkanRenderContext::readColorRegion(const Texture2D& sou
         requireVulkan(vkMapMemory(s.device, staging.memory, 0, bytes, 0, &pixels), "Map Vulkan image readback");
         const auto* pixel = static_cast<const std::uint8_t*>(pixels);
         for (auto& color : result) {
-            if (format == TextureFormat::RG16_Float) {
+            if (format == TextureFormat::R8_UNorm) {
+                color = glm::vec4(pixel[0] / 255.f, 0.f, 0.f, 1.f);
+            } else if (format == TextureFormat::RG16_Float) {
                 glm::uint32 packed = 0;
                 std::memcpy(&packed, pixel, sizeof(packed));
                 color = glm::vec4(glm::unpackHalf2x16(packed), 0.f, 1.f);

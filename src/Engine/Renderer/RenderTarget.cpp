@@ -8,6 +8,7 @@ NAMESPACE_START
 namespace {
 size_t bytesPerPixel(TextureFormat format) {
     switch (format) {
+    case TextureFormat::R8_UNorm: return 1;
     case TextureFormat::RGBA32_Float: return 16;
     case TextureFormat::RGBA16_Float: return 8;
     case TextureFormat::RG16_Float:

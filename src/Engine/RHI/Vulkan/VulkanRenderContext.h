@@ -25,8 +25,8 @@ public:
     void waitIdle();
     // 按上下文累计，包含此前各帧的验证错误。
     unsigned int validationErrors() const;
-    // 在帧录制之外同步读取已渲染的 RG16F、RGBA8、RGBA16F 或 RGBA32F 颜色图像。
-    // 保留纹理存储编码。整图接口按纹理行顺序返回；RG 的 BA 补为 0 和 1。
+    // 在帧录制之外同步读取已渲染的 R8、RG16F、RGBA8、RGBA16F 或 RGBA32F 颜色图像。
+    // 保留纹理存储编码，整图按纹理行顺序返回。缺失的颜色分量补 0，缺失的 Alpha 补 1。
     glm::vec4 readColorPixel(const Texture2D& texture, std::uint32_t x, std::uint32_t y);
     std::vector<glm::vec4> readColorPixels(const Texture2D& texture);
     // 可选的同步诊断。每帧记录一个计时间隔，在提交后读取。

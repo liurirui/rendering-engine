@@ -17,7 +17,8 @@ enum class TextureFormat {
     RGBA16_Float,
     RGBA32_Float,
     D24_UNorm,
-    D24_UNorm_S8_UInt
+    D24_UNorm_S8_UInt,
+    R8_UNorm
 };
 
 enum class TextureUsage : std::uint32_t {
@@ -148,6 +149,7 @@ inline bool validAttachmentSamples(std::uint32_t samples) {
 
 inline bool isLinearColorFormat(TextureFormat format) {
     switch (format) {
+    case TextureFormat::R8_UNorm:
     case TextureFormat::RGBA8_UNorm:
     case TextureFormat::BGRA8_UNorm:
     case TextureFormat::RG16_Float:

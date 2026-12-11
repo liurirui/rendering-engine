@@ -22,7 +22,7 @@ Vulkan 设备须提供共用的图形与计算队列、Compute 子组运算、�
 
 从仓库根目录运行 `.\build\vulkan-fsr\tests\Release\backend_render_parity.exe --verify-fsr build/fsr-capture` 可逐帧导出显示结果和场景速度图。各帧覆盖原生网格、0.67 与 0.5 比例、平移和显式历史重置。速度图以红绿表示带符号的场景网格位移，以蓝色表示速度大小，分别按 8 px/帧的范围编码。
 
-当前只接入超分。FSR 使用单采样场景颜色、设备深度、稳定运动和相机抖动；色调映射与界面留在放大之后。透明体纳入场景颜色，专用响应遮罩尚未连接。相同场景和显示尺寸使用原生 TAA。
+当前接入超分。FSR 使用单采样场景颜色、设备深度、稳定运动和相机抖动。场景网格的透明区域响应遮罩跟随光栅抖动，色调映射与界面在放大之后。相同场景和显示尺寸使用原生 TAA。
 
 ## XeSS-SR 2.0.2
 
@@ -38,7 +38,7 @@ ctest --test-dir build/vulkan-xess -C Release -R 'xess_vulkan|external_upscaler_
 .\build\vulkan-xess\src\Example\Release\example.exe --backend=vulkan --vk-validation --upscaler=xess --render-scale=0.67 --taa-demo
 ```
 
-XeSS-SR 根据当前显示尺寸和实际场景尺寸选择 SDK 可接受的最高质量档。动态分辨率先复用当前档位允许的尺寸区间，越界时重新匹配。没有匹配档位的帧沿用原生 TAA。XeSS 的输出采用与输入一致的线性 HDR 格式。可用性报告会区分运行库缺失、设备不支持和 Vulkan 要求无法满足。诊断入口 `backend_render_parity.exe --verify-xess build/xess-capture` 使用同样的场景和导出方式。
+XeSS-SR 根据当前显示尺寸和实际场景尺寸选择 SDK 可接受的最高质量档。动态分辨率先复用当前档位允许的尺寸区间，越界时重新匹配。没有匹配档位的帧沿用原生 TAA。XeSS 的输出采用与输入一致的线性 HDR 格式，响应遮罩使用稳定场景网格。可用性报告会区分运行库缺失、设备不支持和 Vulkan 要求无法满足。诊断入口 `backend_render_parity.exe --verify-xess build/xess-capture` 使用同样的场景和导出方式。
 
 ## DLSS Super Resolution 310.9.16
 
@@ -55,3 +55,5 @@ ctest --test-dir build/vulkan-dlss -C Release -R 'dlss_vulkan|external_upscaler_
 ```
 
 NGX 使用应用目录的 DLL，并将运行数据写入当前目录下的 `logs/ngx`。每个显示尺寸及质量档使用 SDK 报告的标称输入尺寸创建特性，每帧再提交允许范围内的实际场景子矩形。运行库、驱动功能或尺寸要求无法满足时，同帧使用原生 TAA。诊断入口 `backend_render_parity.exe --verify-dlss build/dlss-capture` 导出同样的对照图；测试跳过代表本次没有运行 DLSS。
+
+FSR 和 XeSS 的对照同时导出 `*-response.ppm`。遮罩以可见透明物体屏幕包围区域为依据，因此会覆盖此范围内的其他表面。DLSS 随当前模型使用基础输入，编程指南的「Biasing the Current Frame」节对最新模型的遮罩用途有限制。 [DLSS 编程指南](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/DLSS_Programming_Guide_Release.pdf)

@@ -116,7 +116,6 @@ RenderGraphResourceHandle Renderer::ViewHistory::addExternalUpscale(RenderGraph&
     const UpscaleFrameInput& input, float verticalFovRadians, bool continuousScene) {
     const bool reset = !continuousScene || externalResult != ExternalUpscaleResult::Success;
     externalResult = ExternalUpscaleResult::InputsUnavailable;
-    if (!externalUpscaler) externalUpscaler = context.createExternalUpscaler(externalKind(reconstruction));
     if (!externalUpscaler) {
         externalResult = ExternalUpscaleResult::InitializationFailed;
         return {};
@@ -141,8 +140,10 @@ RenderGraphResourceHandle Renderer::ViewHistory::addExternalUpscale(RenderGraph&
 
     const auto output = graph.importTexture("external upscale output", *externalOutput);
     const auto outputAccess = externalUpscaler->outputAccess();
-    graph.addPass("temporal.external", {{input.hdr, TextureAccess::ShaderSample}, {input.depth, TextureAccess::ShaderSample},
-        {input.motion, TextureAccess::ShaderSample}, {output, outputAccess}},
+    std::vector<RenderGraphResourceAccess> resources{{input.hdr, TextureAccess::ShaderSample},
+        {input.depth, TextureAccess::ShaderSample}, {input.motion, TextureAccess::ShaderSample}, {output, outputAccess}};
+    if (input.reactiveMask.isValid()) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(input.reactiveMask));
+    graph.addPass("temporal.external", std::move(resources),
         [this, input, output, verticalFovRadians, reset](RenderContext*, const RenderGraphPassInputs& inputs) {
             const auto* color = inputs.sampledTexture(input.hdr);
             const auto* depth = inputs.sampledTexture(input.depth);
@@ -150,7 +151,8 @@ RenderGraphResourceHandle Renderer::ViewHistory::addExternalUpscale(RenderGraph&
             const auto* target = inputs.storageImage(output);
             if (!color || !depth || !motion || !target) return RenderGraphPassResult::Skipped;
             const glm::vec2 jitterPixels = input.jitterUV * glm::vec2(input.sceneExtent);
-            externalResult = externalUpscaler->dispatch({*color, *depth, *motion, nullptr, *target,
+            const auto* reactive = inputs.sampledTexture(input.reactiveMask);
+            externalResult = externalUpscaler->dispatch({*color, *depth, *motion, reactive, *target,
                 jitterPixels, input.deltaSeconds, 1.f, Camera::nearPlane, Camera::farPlane, verticalFovRadians, reset});
             return externalResult == ExternalUpscaleResult::Success
                 ? RenderGraphPassResult::Success : RenderGraphPassResult::Skipped;
@@ -353,6 +355,13 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             upscaleInput, historyExtent, useTemporalUpscale);
     }
     if (useExternalUpscale) {
+        if (!history->externalUpscaler) {
+            history->externalUpscaler = renderContext_.createExternalUpscaler(externalKind(reconstruction));
+        }
+        if (history->externalUpscaler) {
+            upscaleInput.reactiveMask = historyCapture_.addExternalReactiveMask(frameGraph_, renderContext_,
+                assetManager_.getShaderLibrary(), upscaleInput, history->externalUpscaler->reactiveMaskGrid());
+        }
         const auto externalOutput = history->addExternalUpscale(frameGraph_, renderContext_, upscaleInput,
             glm::radians(camera.verticalFov()), continuousScene);
         if (externalOutput.isValid()) upscalerOutput = {externalOutput, displayExtent_, upscalerOutput.hdr};
@@ -377,6 +386,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     }
     const auto hdrExport = frameGraph_.exportTexture("frame HDR", std::move(hdrOutputs));
     const auto displayExport = frameGraph_.exportTexture("frame display", std::move(displayOutputs));
+    RenderGraphExportHandle reactiveMaskExport;
+    if (upscaleInput.reactiveMask.isValid())
+        reactiveMaskExport = frameGraph_.exportTexture("frame external reactive mask", {upscaleInput.reactiveMask});
     RenderGraphExportHandle depthExport;
     if (options.exportSceneDepth && sceneOutput.singleSampleDepth.isValid()) {
         depthExport = frameGraph_.exportTexture("frame scene depth", {sceneOutput.singleSampleDepth});
@@ -401,6 +413,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
     frame.sceneVelocityValidity = frameGraph_.exportedTexture(validityExport);
     frame.foregroundMotion = frameGraph_.exportedTexture(foregroundMotionExport);
+    frame.externalReactiveMask = frameGraph_.exportedTexture(reactiveMaskExport);
     frame.sceneNormalRoughness = frameGraph_.exportedTexture(normalExport);
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneSampleFallback = singleSampleForTaa ? SceneSampleFallback::NativeTaa : meshRenderer_->sceneSampleFallback();

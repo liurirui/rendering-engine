@@ -10,6 +10,7 @@ enum class UpscalerAvailability {
     Available, BackendUnsupported, SdkUnavailable, RuntimeUnavailable, DeviceUnsupported, DeviceRequirementsUnavailable
 };
 enum class ExternalUpscaleResult { Success, InputsUnavailable, InitializationFailed, DispatchFailed };
+enum class ReactiveMaskGrid { None, StableScene, RasterScene };
 
 // 单采样场景输入按纹理行存储，输出由调用者持有。每个实例只积累一个视图的历史。
 struct ExternalUpscaleDispatch {
@@ -34,6 +35,8 @@ public:
     virtual TextureFormat outputFormat(TextureFormat) const { return TextureFormat::RGBA16_Float; }
     virtual TextureAccess outputAccess() const { return TextureAccess::StorageWrite; }
     virtual TextureUsage outputUsage() const { return TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::ColorAttachment; }
+    // SDK 在场景网格上选择稳定或随光栅抖动的响应遮罩。
+    virtual ReactiveMaskGrid reactiveMaskGrid() const { return ReactiveMaskGrid::None; }
     // 在图形作用域外录制。输入为 ShaderSample，输出状态由 outputAccess 指定，返回时恢复该状态。
     virtual ExternalUpscaleResult dispatch(const ExternalUpscaleDispatch& input) = 0;
 };

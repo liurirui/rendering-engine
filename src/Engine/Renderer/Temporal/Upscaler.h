@@ -28,6 +28,7 @@ struct UpscaleFrameInput {
     RenderGraphResourceHandle depth; // [0, 1] 的设备深度，背景为 1。
     RenderGraphResourceHandle motion; // 稳定 UV 的当前减前帧；乘以场景宽高得到场景像素位移。
     RenderGraphResourceHandle motionValidity;
+    RenderGraphResourceHandle reactiveMask;
     glm::ivec2 sceneExtent{0};
     glm::ivec2 displayExtent{0};
     glm::vec2 jitterUV{0.f}; // 从稳定 UV 查光栅输入时加此偏移，原点在左下。

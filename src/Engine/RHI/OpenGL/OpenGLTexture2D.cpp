@@ -33,6 +33,7 @@ struct FormatInfo {
 
 FormatInfo formatInfo(TextureFormat format) {
     switch (format) {
+    case TextureFormat::R8_UNorm: return {GL_R8, GL_RED, GL_UNSIGNED_BYTE, 1};
     case TextureFormat::RGBA8_UNorm: return {GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4};
     case TextureFormat::RGBA8_SRGB: return {GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE, 4};
     case TextureFormat::BGRA8_UNorm: return {GL_RGBA8, GL_BGRA, GL_UNSIGNED_BYTE, 4};

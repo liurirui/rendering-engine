@@ -107,6 +107,39 @@ static RenderGraphFramebufferViews createHistoryOutput(RenderGraph& graph, const
     return graph.createTransientFramebuffer(name, desc);
 }
 
+RenderGraphResourceHandle SceneHistoryCapture::addExternalReactiveMask(RenderGraph& graph, RenderContext& context,
+    ShaderLibrary& shaders, const UpscaleFrameInput& frame, ReactiveMaskGrid grid) {
+    if (grid == ReactiveMaskGrid::None) return {};
+    const auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::ExternalReactiveMaskShaderName()), ShaderPassType::Forward);
+    if (!shader) return {};
+    if (!quad_) quad_ = createFullscreenQuad(context);
+    if (!quad_) return {};
+
+    RenderTargetDesc desc;
+    desc.debugName = "temporal/external-reactive-mask";
+    desc.width = frame.sceneExtent.x;
+    desc.height = frame.sceneExtent.y;
+    auto& color = desc.colors.emplace_back();
+    color.format = TextureFormat::R8_UNorm;
+    color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    color.sampler.minFilter = color.sampler.magFilter = TexelFilter::Nearest;
+    const auto target = graph.createTransientFramebuffer("external reactive mask", desc);
+    const auto output = target.colors.front();
+    const glm::vec2 offset = grid == ReactiveMaskGrid::RasterScene ? frame.jitterUV : glm::vec2(0.f);
+    graph.addPass("external reactive mask", {{output, TextureAccess::ColorAttachment}},
+        [&graph, shader, framebuffer = target.framebuffer, geometry = quad_.get(), bounds = frame.reactiveCoverage, offset]
+        (RenderContext* renderContext, const RenderGraphPassInputs&) {
+            const auto label = "external reactive mask";
+            auto* renderTarget = graph.framebufferTarget(framebuffer);
+            if (!renderTarget) return RenderGraphPassResult::Skipped;
+            return drawHistoryPass(*renderContext, *renderTarget, *shader, *geometry, label, [&] {
+                shader->setVec2("reactiveMin", bounds.minUV + offset);
+                shader->setVec2("reactiveMax", bounds.maxUV + offset);
+            });
+        });
+    return output;
+}
+
 RenderGraphResourceHandle SceneHistoryCapture::addForegroundMotion(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
     RenderGraphResourceHandle depth, RenderGraphResourceHandle velocity, RenderGraphResourceHandle validity,
     glm::ivec2 extent, const glm::mat4& projection) {

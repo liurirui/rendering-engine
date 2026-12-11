@@ -96,6 +96,8 @@ struct RenderedFrame {
     const Texture2D* temporalFeedback = nullptr;
     // RG 为最近前景的稳定 UV 速度，B 为预期前视深度（无效为零），A 为所选表面的当前正向深度。
     const Texture2D* foregroundMotion = nullptr;
+    // 供外部 SDK 消费的场景尺寸遮罩，R 为 [0,1] 响应值。借用期限与 HDR 相同。
+    const Texture2D* externalReactiveMask = nullptr;
     bool nativeTaaApplied = false;
     std::optional<ViewSamplingHistory> previousSampling;
     // 实际场景和显示网格尺寸，以物理像素计。displayColor 关闭时仍报告显示网格。

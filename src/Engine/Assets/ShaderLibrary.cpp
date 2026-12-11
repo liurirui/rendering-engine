@@ -95,6 +95,7 @@ const char* ShaderLibrary::HistoryDepthTestShaderName() { return "engine/tempora
 const char* ShaderLibrary::HistoryColorClipShaderName() { return "engine/temporal/color-clip"; }
 const char* ShaderLibrary::TemporalResolveShaderName() { return "engine/temporal/resolve"; }
 const char* ShaderLibrary::TemporalSceneColorShaderName() { return "engine/temporal/scene-color"; }
+const char* ShaderLibrary::ExternalReactiveMaskShaderName() { return "engine/temporal/external-reactive-mask"; }
 const char* ShaderLibrary::TemporalDebugShaderName() { return "engine/temporal/debug"; }
 const char* ShaderLibrary::ForegroundMotionShaderName() { return "engine/temporal/foreground-motion"; }
 const char* ShaderLibrary::PostProcessShaderName() { return "engine/post-process"; }
@@ -145,6 +146,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/temporal_resolve.frag", ""});
     registerPass(TemporalSceneColorShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/temporal_scene_color.frag", ""});
+    registerPass(ExternalReactiveMaskShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/temporal_external_reactive_mask.frag", ""});
     registerPass(TemporalDebugShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/temporal_debug.frag", ""});
     registerPass(ForegroundMotionShaderName(), ShaderPassType::Forward,

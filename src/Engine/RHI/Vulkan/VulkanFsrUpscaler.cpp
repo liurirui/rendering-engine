@@ -87,6 +87,7 @@ class VulkanRenderContext::FsrUpscaler final : public ExternalUpscaler {
 public:
     explicit FsrUpscaler(State& state) : state_(state) {}
     ~FsrUpscaler() override { release(); }
+    ReactiveMaskGrid reactiveMaskGrid() const override { return ReactiveMaskGrid::RasterScene; }
 
     ExternalUpscaleResult dispatch(const ExternalUpscaleDispatch& input) override {
         if (!state_.recording || state_.rendering) return ExternalUpscaleResult::InputsUnavailable;
@@ -98,7 +99,8 @@ public:
         const auto reactive = input.reactive ? resource(*input.reactive, scene, false) : FfxApiResource{};
         const auto output = resource(input.output, display, true);
         if (!color.resource || !depth.resource || !motion.resource || !output.resource ||
-            (input.reactive && !reactive.resource) || scene.width > display.width || scene.height > display.height) {
+            (input.reactive && (!reactive.resource || input.reactive->desc().format != TextureFormat::R8_UNorm)) ||
+            scene.width > display.width || scene.height > display.height) {
             return ExternalUpscaleResult::InputsUnavailable;
         }
         const bool needsContext = !context_ || !sameExtent(display_, display);
