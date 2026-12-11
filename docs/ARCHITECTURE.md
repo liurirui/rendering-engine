@@ -334,6 +334,10 @@ ShaderHandle：Technique 名称 + Variant Defines
 - 相同 Technique、Pass 和宏集合共享同一 Shader 对象，MaterialAsset 只保存 ShaderHandle。ShaderLibrary 负责文件、变体与重载调度，通过 RenderContext 创建 RHI Shader。OpenGL 后端负责程序编译、绑定、按名 uniform 和原生句柄生命周期。
 - `ShaderFrameParameters` 和 `ShaderObjectParameters` 传递投影、视图、光空间矩阵、相机位置和每个对象的世界矩阵。材质参数与贴图槽由 MaterialSystem 绑定。Vulkan 用 shaderc 将共享 GLSL 编译成 SPIR-V，并通过 SPIRV-Cross 反射命名参数及采样器布局。每次绘制在本帧的 uniform 缓冲区和描述符池中保存当前绑定。
 
+图形 `Shader` 在链接成功后发布 `ShaderProgramLayout`。`View`、`Material` 和 `Draw` 是显式 uniform 块名，分别标记视图、材质和逐物参数。布局公布成员在块中的字节偏移、数组与矩阵步长、采样器和顶点输入。后端提供实际分配大小和绑定位置。OpenGL 4.2 的采样器不提供单独阶段信息，Vulkan 反射提供其 SPIR-V 阶段。签名用于同一后端的布局比较，代码替换成功且反射相同时签名保持。布局视图借用自当前程序，成功热重载后重新获取，失败保留上一版。旧命名 setter 仍是现有 technique 的正常绑定路径。[OpenGL 程序反射](https://wikis.khronos.org/opengl/Program_Introspection) · [SPIRV-Cross 反射接口](https://github.com/KhronosGroup/SPIRV-Cross/wiki/Reflection-API-user-guide)
+
+布局记录采样器数组每个元素的初始绑定和顶点属性的实际位置占用。Vulkan 为浮点数组元素和矩阵列分别生成顶点属性绑定，程序替换阶段拒绝当前顶点格式无法提供的整数、双精度和组件级输入。[Vulkan 顶点输入规范](https://docs.vulkan.org/spec/latest/chapters/fxvertex.html)
+
 IBL 烘焙、灯光调试和后处理通过严格的 Pass 查询获取指定程序。材质仍可在它的 Forward Pass 不可用时回退到默认光照程序。缺失的后处理程序跳过该阶段，返回最后一个有效颜色目标。
 
 ShaderLibrary 在交给 RHI 之前展开图形各阶段与 Compute 源码的 `#include "相对路径"`，从引用它的文件解析相对路径。源编号与原始文件行号用于定位跨文件编译错误。GLSL 编译器继续处理宏、条件分支和 include guard，文件依赖按源码中出现的字面路径收集。子文件的块注释和条件指令在文件内闭合。文件内容不满足边界、活动路径成环或文件无法读取时，编译日志给出位置和依赖链。

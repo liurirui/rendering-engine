@@ -6,6 +6,7 @@
 #include "display_test_scene.h"
 #include "luminance_meter_fixture.h"
 #include "shader_include_fixture.h"
+#include "shader_layout_fixture.h"
 #include <glad.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -232,7 +233,8 @@ int main(int argc, char** argv) {
     const bool rasterOnly = testMode == "--verify-luminance-raster";
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || testMode == "--verify-shader-includes" ? 2 : 3);
+    const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout";
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
         glfwCreateWindow(32, 32, "OpenGL compute regression", nullptr, nullptr), glfwDestroyWindow);
@@ -261,6 +263,11 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (testMode == "--verify-shader-layout") {
+            shader_test::verifyProgramLayout(context, "OpenGL");
+            const auto noop = [] {};
+            shader_test::verifyVertexInputArray(context, "OpenGL", noop, noop,
+                [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
         } else if (testMode == "--verify-shader-includes") {
             const auto noop = [] {};
             shader_test::verifyIncludes(context, "OpenGL", noop, noop,

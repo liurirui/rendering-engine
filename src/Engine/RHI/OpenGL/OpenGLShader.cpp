@@ -1,11 +1,13 @@
 #include "OpenGLRenderContext.h"
 
 #include <RHI/Shader.h>
+#include <RHI/ShaderLayout.h>
 #include <Base/Logger.h>
 #include <glad.h>
 #include <algorithm>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
 
 NAMESPACE_START
 
@@ -31,6 +33,143 @@ void releaseProgram(GLuint program, GLuint replacement = 0) {
     glDeleteProgram(program);
 }
 
+ShaderValueLayout glValueLayout(GLenum type) {
+    const auto count = [type](GLenum first) { return static_cast<std::uint32_t>(type - first + 2); };
+    if (type >= GL_FLOAT_VEC2 && type <= GL_FLOAT_VEC4) return {ShaderScalarType::Float, count(GL_FLOAT_VEC2), 1};
+    if (type >= GL_INT_VEC2 && type <= GL_INT_VEC4) return {ShaderScalarType::Int, count(GL_INT_VEC2), 1};
+    if (type >= GL_UNSIGNED_INT_VEC2 && type <= GL_UNSIGNED_INT_VEC4) return {ShaderScalarType::UInt, count(GL_UNSIGNED_INT_VEC2), 1};
+    if (type >= GL_BOOL_VEC2 && type <= GL_BOOL_VEC4) return {ShaderScalarType::Bool, count(GL_BOOL_VEC2), 1};
+    if (type >= GL_DOUBLE_VEC2 && type <= GL_DOUBLE_VEC4) return {ShaderScalarType::Double, count(GL_DOUBLE_VEC2), 1};
+    switch (type) {
+        case GL_FLOAT: return {ShaderScalarType::Float, 1, 1};
+        case GL_INT: return {ShaderScalarType::Int, 1, 1};
+        case GL_UNSIGNED_INT: return {ShaderScalarType::UInt, 1, 1};
+        case GL_BOOL: return {ShaderScalarType::Bool, 1, 1};
+        case GL_DOUBLE: return {ShaderScalarType::Double, 1, 1};
+        case GL_FLOAT_MAT2: return {ShaderScalarType::Float, 2, 2};
+        case GL_FLOAT_MAT3: return {ShaderScalarType::Float, 3, 3};
+        case GL_FLOAT_MAT4: return {ShaderScalarType::Float, 4, 4};
+        case GL_FLOAT_MAT2x3: return {ShaderScalarType::Float, 3, 2};
+        case GL_FLOAT_MAT2x4: return {ShaderScalarType::Float, 4, 2};
+        case GL_FLOAT_MAT3x2: return {ShaderScalarType::Float, 2, 3};
+        case GL_FLOAT_MAT3x4: return {ShaderScalarType::Float, 4, 3};
+        case GL_FLOAT_MAT4x2: return {ShaderScalarType::Float, 2, 4};
+        case GL_FLOAT_MAT4x3: return {ShaderScalarType::Float, 3, 4};
+        case GL_DOUBLE_MAT2: return {ShaderScalarType::Double, 2, 2};
+        case GL_DOUBLE_MAT3: return {ShaderScalarType::Double, 3, 3};
+        case GL_DOUBLE_MAT4: return {ShaderScalarType::Double, 4, 4};
+        case GL_DOUBLE_MAT2x3: return {ShaderScalarType::Double, 3, 2};
+        case GL_DOUBLE_MAT2x4: return {ShaderScalarType::Double, 4, 2};
+        case GL_DOUBLE_MAT3x2: return {ShaderScalarType::Double, 2, 3};
+        case GL_DOUBLE_MAT3x4: return {ShaderScalarType::Double, 4, 3};
+        case GL_DOUBLE_MAT4x2: return {ShaderScalarType::Double, 2, 4};
+        case GL_DOUBLE_MAT4x3: return {ShaderScalarType::Double, 3, 4};
+        default: return {};
+    }
+}
+
+GLint programValue(GLuint program, GLenum field) {
+    GLint value = 0;
+    glGetProgramiv(program, field, &value);
+    return value;
+}
+
+ShaderBlockLayout glBlockLayout(GLuint program, GLuint index) {
+    const auto value = [program, index](GLenum field) {
+        GLint result = 0;
+        glGetActiveUniformBlockiv(program, index, field, &result);
+        return result;
+    };
+    ShaderBlockLayout block;
+    block.name.resize(static_cast<std::size_t>(value(GL_UNIFORM_BLOCK_NAME_LENGTH)));
+    GLsizei length = 0;
+    glGetActiveUniformBlockName(program, index, static_cast<GLsizei>(block.name.size()), &length, block.name.data());
+    block.name.resize(static_cast<std::size_t>(length));
+    block.scope = shaderParameterScope(block.name);
+    block.binding = static_cast<std::uint32_t>(value(GL_UNIFORM_BLOCK_BINDING));
+    block.byteSize = static_cast<std::size_t>(value(GL_UNIFORM_BLOCK_DATA_SIZE));
+    if (value(GL_UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER)) block.stages |= shaderStageMask(GraphicsShaderStage::Vertex);
+    if (value(GL_UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER)) block.stages |= shaderStageMask(GraphicsShaderStage::Fragment);
+    if (value(GL_UNIFORM_BLOCK_REFERENCED_BY_GEOMETRY_SHADER)) block.stages |= shaderStageMask(GraphicsShaderStage::Geometry);
+    return block;
+}
+
+ShaderSamplerLayout glSamplerLayout(GLuint program, std::string name, GLenum type, GLint elements) {
+    ShaderSamplerLayout sampler{std::move(name), type == GL_SAMPLER_CUBE ? TextureKind::Cube : TextureKind::TwoD, 0, {}};
+    const auto firstIndex = sampler.name.rfind("[0]");
+    for (GLint element = 0; element < elements; ++element) {
+        auto elementName = sampler.name;
+        if (elements > 1) {
+            const auto suffix = "[" + std::to_string(element) + "]";
+            if (firstIndex == std::string::npos) elementName += suffix;
+            else elementName.replace(firstIndex, 3, suffix);
+        }
+        const auto uniform = glGetUniformLocation(program, elementName.c_str());
+        GLint unit = -1;
+        if (uniform >= 0) glGetUniformiv(program, uniform, &unit);
+        sampler.bindings.push_back(unit);
+    }
+    return sampler;
+}
+
+void reflectGlUniforms(GLuint program, ShaderProgramLayout& layout) {
+    const auto count = static_cast<GLuint>(programValue(program, GL_ACTIVE_UNIFORMS));
+    std::string nameBuffer(static_cast<std::size_t>(programValue(program, GL_ACTIVE_UNIFORM_MAX_LENGTH)), '\0');
+    for (GLuint index = 0; index < count; ++index) {
+        GLsizei length = 0;
+        GLint elements = 0;
+        GLenum nativeType = 0;
+        glGetActiveUniform(program, index, static_cast<GLsizei>(nameBuffer.size()), &length, &elements, &nativeType, nameBuffer.data());
+        auto name = nameBuffer.substr(0, static_cast<std::size_t>(length));
+        const auto location = [program, index](GLenum field) {
+            GLint result = 0;
+            glGetActiveUniformsiv(program, 1, &index, field, &result);
+            return result;
+        };
+        const auto blockIndex = location(GL_UNIFORM_BLOCK_INDEX);
+        if (blockIndex >= 0) {
+            auto& block = layout.blocks[static_cast<std::size_t>(blockIndex)];
+            const std::string prefix = block.name + ".";
+            if (name.compare(0, prefix.size(), prefix) == 0) name.erase(0, prefix.size());
+            block.members.push_back({std::move(name), glValueLayout(nativeType),
+                static_cast<std::size_t>(location(GL_UNIFORM_OFFSET)), static_cast<std::uint32_t>(elements),
+                static_cast<std::size_t>(location(GL_UNIFORM_ARRAY_STRIDE)), static_cast<std::size_t>(location(GL_UNIFORM_MATRIX_STRIDE)),
+                location(GL_UNIFORM_IS_ROW_MAJOR) != 0});
+        } else if (nativeType == GL_SAMPLER_2D || nativeType == GL_SAMPLER_CUBE) {
+            layout.samplers.push_back(glSamplerLayout(program, std::move(name), nativeType, elements));
+        }
+    }
+}
+
+ShaderProgramLayout reflectGlProgram(GLuint program, bool geometry) {
+    ShaderProgramLayout layout;
+    layout.stages = shaderStageMask(GraphicsShaderStage::Vertex) | shaderStageMask(GraphicsShaderStage::Fragment);
+    if (geometry) layout.stages |= shaderStageMask(GraphicsShaderStage::Geometry);
+    const auto blockCount = static_cast<GLuint>(programValue(program, GL_ACTIVE_UNIFORM_BLOCKS));
+    for (GLuint index = 0; index < blockCount; ++index) layout.blocks.push_back(glBlockLayout(program, index));
+    reflectGlUniforms(program, layout);
+    const auto attribCount = static_cast<GLuint>(programValue(program, GL_ACTIVE_ATTRIBUTES));
+    std::string nameBuffer(static_cast<std::size_t>(programValue(program, GL_ACTIVE_ATTRIBUTE_MAX_LENGTH)), '\0');
+    for (GLuint index = 0; index < attribCount; ++index) {
+        GLsizei length = 0;
+        GLint elements = 0;
+        GLenum type = 0;
+        glGetActiveAttrib(program, index, static_cast<GLsizei>(nameBuffer.size()), &length, &elements, &type, nameBuffer.data());
+        const auto location = glGetAttribLocation(program, nameBuffer.c_str());
+        if (location < 0) continue;
+        ShaderVertexInputLayout input;
+        input.name = nameBuffer.substr(0, static_cast<std::size_t>(length));
+        input.location = static_cast<std::uint32_t>(location);
+        input.type = glValueLayout(type);
+        const auto count = static_cast<std::uint32_t>(elements);
+        if (count > 1) input.arrayDimensions.push_back(count);
+        input.locationCount = input.type.columns * count;
+        layout.vertexInputs.push_back(std::move(input));
+    }
+    finalizeShaderProgramLayout(layout);
+    return layout;
+}
+
 class OpenGLShader final : public Shader {
 public:
     explicit OpenGLShader(const std::string& debugName) : debugName_(debugName) {}
@@ -38,6 +177,7 @@ public:
 
     bool compileAndReplace(const char* vertex, const char* fragment, const char* geometry) override;
     bool isValid() const override { return program_ != 0; }
+    const ShaderProgramLayout* programLayout() const override { return isValid() ? &layout_ : nullptr; }
     void use() const override { glUseProgram(program_); }
 
     void setInt(const char* name, int value) const override {
@@ -59,6 +199,7 @@ public:
 private:
     std::string debugName_;
     GLuint program_ = 0;
+    ShaderProgramLayout layout_;
 };
 
 GLuint compileStage(const std::string& debugName, GLenum type, const char* stage, const char* source) {
@@ -132,8 +273,17 @@ bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, c
     };
     const auto candidate = compileProgram(debugName_, stages);
     if (!candidate) return false;
+    ShaderProgramLayout layout;
+    try {
+        layout = reflectGlProgram(candidate, geometry != nullptr);
+    } catch (const std::exception& error) {
+        glDeleteProgram(candidate);
+        Logger::Error("OpenGL shader reflection failed. name=" + debugName_ + ", reason=" + error.what());
+        return false;
+    }
     releaseProgram(program_, candidate);
     program_ = candidate;
+    layout_ = std::move(layout);
     return true;
 }
 

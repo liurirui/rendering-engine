@@ -1,0 +1,80 @@
+#pragma once
+
+#include <Base/Constants.h>
+#include <RHI/Texture2D.h>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+NAMESPACE_START
+
+enum class GraphicsShaderStage : std::uint8_t {
+    Vertex = 1, Fragment = 2, Geometry = 4
+};
+
+using GraphicsShaderStages = std::uint8_t;
+
+constexpr GraphicsShaderStages shaderStageMask(GraphicsShaderStage stage) {
+    return static_cast<GraphicsShaderStages>(stage);
+}
+
+enum class ShaderParameterScope : std::uint8_t { Legacy, View, Material, Draw };
+enum class ShaderScalarType : std::uint8_t { Unknown, Float, Double, Int, UInt, Bool };
+
+struct ShaderValueLayout {
+    ShaderScalarType scalar = ShaderScalarType::Unknown;
+    std::uint32_t components = 1;
+    std::uint32_t columns = 1;
+};
+
+struct ShaderMemberLayout {
+    std::string name;
+    ShaderValueLayout type;
+    std::size_t offset = 0;
+    std::uint32_t arrayCount = 1;
+    std::size_t arrayStride = 0;
+    std::size_t matrixStride = 0;
+    bool rowMajor = false;
+};
+
+struct ShaderBlockLayout {
+    std::string name;
+    ShaderParameterScope scope = ShaderParameterScope::Legacy;
+    GraphicsShaderStages stages = 0;
+    std::uint32_t binding = 0;
+    std::size_t byteSize = 0;
+    std::vector<ShaderMemberLayout> members;
+};
+
+struct ShaderSamplerLayout {
+    std::string name;
+    TextureKind kind = TextureKind::TwoD;
+    // OpenGL 4.2 不提供单个采样器的阶段信息，此时 stages 为零。
+    GraphicsShaderStages stages = 0;
+    // 初次链接时各元素的纹理单元或描述符槽，未激活的数组元素用 -1 表示。
+    std::vector<std::int32_t> bindings;
+};
+
+struct ShaderVertexInputLayout {
+    std::string name;
+    std::uint32_t location = 0;
+    ShaderValueLayout type;
+    std::vector<std::uint32_t> arrayDimensions;
+    std::uint32_t locationCount = 1;
+};
+
+struct ShaderProgramLayout {
+    GraphicsShaderStages stages = 0;
+    std::vector<ShaderBlockLayout> blocks;
+    std::vector<ShaderSamplerLayout> samplers;
+    std::vector<ShaderVertexInputLayout> vertexInputs;
+    // 反射布局和绑定在同一后端内相同时签名相同，不包含程序对象地址或源码摘要。
+    std::uint64_t signature = 0;
+};
+
+ShaderParameterScope shaderParameterScope(std::string_view blockName);
+void finalizeShaderProgramLayout(ShaderProgramLayout& layout);
+
+NAMESPACE_END

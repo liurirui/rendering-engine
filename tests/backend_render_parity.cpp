@@ -17,6 +17,7 @@
 #include "display_test_scene.h"
 #include "luminance_meter_fixture.h"
 #include "shader_include_fixture.h"
+#include "shader_layout_fixture.h"
 #include "../src/Example/ViewerScene.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
@@ -4330,6 +4331,13 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-shader-layout") {
+            shader_test::verifyProgramLayout(vulkan, "Vulkan");
+            shader_test::verifyVertexInputArray(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan shader reflection reported validation errors");
+            return;
+        }
         if (testMode == "--verify-shader-includes") {
             shader_test::verifyIncludes(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();

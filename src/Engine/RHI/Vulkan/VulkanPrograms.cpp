@@ -1,6 +1,7 @@
 #include "VulkanInternal.h"
 
 #include <Base/Logger.h>
+#include <RHI/ShaderLayout.h>
 #include <RHI/ShaderSource.h>
 #include <shaderc/shaderc.hpp>
 #include <spirv_cross/spirv_cross_c.h>
@@ -31,6 +32,7 @@ struct VulkanRenderContext::State::Program final : Shader {
 
     bool compileAndReplace(const char* vertexSource, const char* fragmentSource, const char* geometrySource) override;
     bool isValid() const override { return vertex && fragment; }
+    const ShaderProgramLayout* programLayout() const override { return isValid() ? &reflectedLayout : nullptr; }
     // uniform 值随程序保存，提交绘制时记录当时的值。
     void use() const override {}
     void setInt(const char* name, int value) const override {
@@ -53,7 +55,7 @@ struct VulkanRenderContext::State::Program final : Shader {
     }
 
     void reflectMembers(spvc_compiler reflection, spvc_type type,
-        const std::string& prefix, std::size_t base, std::size_t binding);
+        const std::string& prefix, std::size_t base, ShaderBlockLayout& block);
     void reflect(std::vector<std::uint32_t>& code, VkShaderStageFlagBits stage);
     VkPipeline pipelineFor(const Mesh& geometry, PrimitiveTopology topology);
     void bindResources();
@@ -67,7 +69,7 @@ struct VulkanRenderContext::State::Program final : Shader {
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     mutable std::vector<Binding> bindings;
     std::multimap<std::string, Uniform> uniforms;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> vertexInputs;
+    ShaderProgramLayout reflectedLayout;
     std::map<std::vector<std::uint32_t>, VkPipeline> pipelines;
 };
 
@@ -96,6 +98,19 @@ void VulkanRenderContext::State::Program::release() {
 }
 
 namespace {
+ShaderValueLayout spirvValueLayout(spvc_type type) {
+    ShaderScalarType scalar = ShaderScalarType::Unknown;
+    switch (spvc_type_get_basetype(type)) {
+    case SPVC_BASETYPE_FP32: scalar = ShaderScalarType::Float; break;
+    case SPVC_BASETYPE_FP64: scalar = ShaderScalarType::Double; break;
+    case SPVC_BASETYPE_INT32: scalar = ShaderScalarType::Int; break;
+    case SPVC_BASETYPE_UINT32: scalar = ShaderScalarType::UInt; break;
+    case SPVC_BASETYPE_BOOLEAN: scalar = ShaderScalarType::Bool; break;
+    default: break;
+    }
+    return {scalar, spvc_type_get_vector_size(type), spvc_type_get_columns(type)};
+}
+
 void requireReflection(spvc_result result, const char* operation) {
     if (result != SPVC_SUCCESS) throw std::runtime_error(operation);
 }
@@ -437,7 +452,7 @@ bool VulkanRenderContext::dispatch(const ComputePipeline& pipeline, const std::v
 }
 
 void VulkanRenderContext::State::Program::reflectMembers(spvc_compiler compiler, spvc_type type,
-    const std::string& prefix, std::size_t base, std::size_t binding) {
+    const std::string& prefix, std::size_t base, ShaderBlockLayout& block) {
     for (std::uint32_t index = 0; index < spvc_type_get_num_member_types(type); ++index) {
         const auto member = spvc_compiler_get_type_handle(compiler, spvc_type_get_member_type(type, index));
         const auto name = prefix + spvc_compiler_get_member_name(compiler, spvc_type_get_base_type_id(type), index);
@@ -457,22 +472,26 @@ void VulkanRenderContext::State::Program::reflectMembers(spvc_compiler compiler,
             const auto elementName = dimensions ? name + "[" + std::to_string(element) + "]" : name;
             const auto elementOffset = base + offset + element * stride;
             if (spvc_type_get_basetype(member) == SPVC_BASETYPE_STRUCT) {
-                reflectMembers(compiler, member, elementName + ".", elementOffset, binding);
+                reflectMembers(compiler, member, elementName + ".", elementOffset, block);
             }
             else {
-                const auto columns = spvc_type_get_columns(member);
-                const auto components = spvc_type_get_vector_size(member);
-                if (columns > 1) {
-                    unsigned matrixStride = 0;
+                const auto value = spirvValueLayout(member);
+                unsigned matrixStride = 0;
+                if (value.columns > 1) {
                     requireReflection(spvc_compiler_type_struct_member_matrix_stride(compiler, type, index, &matrixStride),
                         "Missing uniform matrix stride.");
-                    if (columns != 4 || components != 4 || matrixStride != 16) {
+                    if (value.columns != 4 || value.components != 4 || matrixStride != 16) {
                         throw std::runtime_error("Unsupported GLSL uniform matrix layout.");
                     }
                 }
-                const auto size = static_cast<std::size_t>(columns) * components * sizeof(float);
-                if (elementOffset + size > bindings[binding].bytes.size()) throw std::runtime_error("Uniform exceeds Vulkan block size.");
-                uniforms.emplace(elementName, Uniform{binding, elementOffset, size});
+                const auto size = static_cast<std::size_t>(value.columns) * value.components * sizeof(float);
+                if (elementOffset + size > block.byteSize) throw std::runtime_error("Uniform exceeds Vulkan block size.");
+                uniforms.emplace(elementName, Uniform{block.binding, elementOffset, size});
+                if (element == 0) {
+                    const bool rowMajor = spvc_compiler_has_member_decoration(compiler, spvc_type_get_base_type_id(type),
+                        index, SpvDecorationRowMajor) != SPVC_FALSE;
+                    block.members.push_back({name, value, elementOffset, count, stride, matrixStride, rowMajor});
+                }
             }
         }
     }
@@ -481,6 +500,9 @@ void VulkanRenderContext::State::Program::reflectMembers(spvc_compiler compiler,
 void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& code, VkShaderStageFlagBits stage) {
     const ShaderReflection reflection(code);
     const auto compiler = reflection.compiler;
+    const auto stageMask = shaderStageMask(stage == VK_SHADER_STAGE_VERTEX_BIT ?
+        GraphicsShaderStage::Vertex : GraphicsShaderStage::Fragment);
+    reflectedLayout.stages |= stageMask;
     const spvc_resource_type unsupported[] = {SPVC_RESOURCE_TYPE_STORAGE_BUFFER, SPVC_RESOURCE_TYPE_STORAGE_IMAGE,
         SPVC_RESOURCE_TYPE_PUSH_CONSTANT, SPVC_RESOURCE_TYPE_SEPARATE_IMAGE, SPVC_RESOURCE_TYPE_SEPARATE_SAMPLERS};
     for (auto kind : unsupported) {
@@ -490,8 +512,28 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
     }
     if (stage == VK_SHADER_STAGE_VERTEX_BIT) {
         reflection.forResources(SPVC_RESOURCE_TYPE_STAGE_INPUT, [&](const spvc_reflected_resource& input) {
-            const auto location = spvc_compiler_get_decoration(compiler, input.id, SpvDecorationLocation);
-            vertexInputs.emplace_back(location, spvc_type_get_vector_size(spvc_compiler_get_type_handle(compiler, input.type_id)));
+            const auto nativeType = spvc_compiler_get_type_handle(compiler, input.type_id);
+            ShaderVertexInputLayout value;
+            value.name = input.name;
+            value.location = spvc_compiler_get_decoration(compiler, input.id, SpvDecorationLocation);
+            value.type = spirvValueLayout(nativeType);
+            if (value.type.scalar != ShaderScalarType::Float ||
+                spvc_compiler_get_decoration(compiler, input.id, SpvDecorationComponent) != 0)
+                throw std::runtime_error("Engine vertex data requires whole 32-bit float attributes. input=" + value.name);
+            value.locationCount = value.type.columns;
+            const auto dimensions = spvc_type_get_num_array_dimensions(nativeType);
+            for (std::uint32_t dimension = 0; dimension < dimensions; ++dimension) {
+                if (!spvc_type_array_dimension_is_literal(nativeType, dimension))
+                    throw std::runtime_error("Vulkan vertex input array does not have a fixed length. input=" + value.name);
+                const auto count = spvc_type_get_array_dimension(nativeType, dimension);
+                if (!count || value.locationCount > owner.vertexLocationLimit / count)
+                    throw std::runtime_error("Vulkan vertex input exceeds available locations. input=" + value.name);
+                value.arrayDimensions.push_back(count);
+                value.locationCount *= count;
+            }
+            if (value.location >= owner.vertexLocationLimit || value.locationCount > owner.vertexLocationLimit - value.location)
+                throw std::runtime_error("Vulkan vertex input exceeds available locations. input=" + value.name);
+            reflectedLayout.vertexInputs.push_back(std::move(value));
         });
     }
     const auto remap = [&](const spvc_reflected_resource& resource) {
@@ -513,7 +555,15 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
         binding.stage = stage;
         binding.bytes.resize(bytes);
         bindings.push_back(std::move(binding));
-        reflectMembers(compiler, type, "", 0, bindings.size() - 1);
+        const char* name = spvc_compiler_get_name(compiler, resource.base_type_id);
+        ShaderBlockLayout block;
+        block.name = name && *name ? name : resource.name;
+        block.scope = shaderParameterScope(block.name);
+        block.stages = stageMask;
+        block.binding = static_cast<std::uint32_t>(bindings.size() - 1);
+        block.byteSize = bytes;
+        reflectMembers(compiler, type, "", 0, block);
+        reflectedLayout.blocks.push_back(std::move(block));
     });
     reflection.forResources(SPVC_RESOURCE_TYPE_SAMPLED_IMAGE, [&](const spvc_reflected_resource& resource) {
         remap(resource);
@@ -528,6 +578,7 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
         binding.stage = stage;
         binding.name = resource.name;
         binding.kind = dim == SpvDimCube ? TextureKind::Cube : TextureKind::TwoD;
+        reflectedLayout.samplers.push_back({binding.name, binding.kind, stageMask, {static_cast<std::int32_t>(bindings.size())}});
         bindings.push_back(std::move(binding));
     });
 }
@@ -559,6 +610,7 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
         Program replacement(owner, debugName);
         replacement.reflect(vert, VK_SHADER_STAGE_VERTEX_BIT);
         replacement.reflect(frag, VK_SHADER_STAGE_FRAGMENT_BIT);
+        finalizeShaderProgramLayout(replacement.reflectedLayout);
         replacement.vertex = createShaderModule(owner.device, vert);
         replacement.fragment = createShaderModule(owner.device, frag);
         std::vector<VkDescriptorSetLayoutBinding> descriptions;
@@ -582,7 +634,7 @@ bool VulkanRenderContext::State::Program::compileAndReplace(const char* sourceVe
         std::swap(pipelineLayout, replacement.pipelineLayout);
         bindings.swap(replacement.bindings);
         uniforms.swap(replacement.uniforms);
-        vertexInputs.swap(replacement.vertexInputs);
+        std::swap(reflectedLayout, replacement.reflectedLayout);
         pipelines.swap(replacement.pipelines);
         Logger::Info("Vulkan shader program ready. name=" + debugName);
         return true;
@@ -705,15 +757,17 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
         {1, 0, VK_VERTEX_INPUT_RATE_VERTEX}
     };
     std::vector<VkVertexInputAttributeDescription> attributes;
-    for (const auto& input : vertexInputs) {
-        const auto found = std::find_if(layout.attributes.begin(), layout.attributes.end(), [&](const VertexAttribute& attr) {
-            return attr.location == input.first;
-        });
-        if (found == layout.attributes.end()) {
-            attributes.push_back({input.first, 1, attributeFormat(input.second), 0});
-        }
-        else {
-            attributes.push_back({found->location, 0, attributeFormat(found->components), static_cast<std::uint32_t>(found->offsetBytes)});
+    for (const auto& input : reflectedLayout.vertexInputs) {
+        // 浮点矩阵按列占用位置，数组的每个元素重复同一组位置。
+        for (std::uint32_t slot = 0; slot < input.locationCount; ++slot) {
+            const auto location = input.location + slot;
+            const auto found = std::find_if(layout.attributes.begin(), layout.attributes.end(),
+                [location](const VertexAttribute& attr) { return attr.location == location; });
+            if (found == layout.attributes.end()) {
+                attributes.push_back({location, 1, attributeFormat(input.type.components), 0});
+            } else {
+                attributes.push_back({location, 0, attributeFormat(found->components), static_cast<std::uint32_t>(found->offsetBytes)});
+            }
         }
     }
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};

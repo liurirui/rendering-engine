@@ -59,6 +59,7 @@ struct VulkanRenderContext::State {
     VkDeviceSize uniformAlignment = 1;
     VkDeviceSize uniformOffset = 0;
     VkDeviceSize uniformRange = 0;
+    std::uint32_t vertexLocationLimit = 0;
 
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     std::vector<std::unique_ptr<Texture>> images;

@@ -39,6 +39,8 @@ add_test(NAME compute_storage_image_gl COMMAND compute_pipeline_tests --verify-s
 set_tests_properties(compute_storage_image_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" SKIP_RETURN_CODE 77)
 add_test(NAME shader_includes_gl COMMAND compute_pipeline_tests --verify-shader-includes)
 set_tests_properties(shader_includes_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
+add_test(NAME shader_layout_gl COMMAND compute_pipeline_tests --verify-shader-layout)
+set_tests_properties(shader_layout_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME external_upscaler_error_fallback COMMAND compute_pipeline_tests --verify-upscaler-errors)
 set_tests_properties(external_upscaler_error_fallback PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME luminance_meter_gl COMMAND compute_pipeline_tests --verify-luminance)
@@ -71,6 +73,9 @@ if(BUILD_VULKAN)
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)
     add_test(NAME shader_includes_vulkan COMMAND backend_render_parity --verify-shader-includes)
     set_tests_properties(shader_includes_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
+    add_test(NAME shader_layout_vulkan COMMAND backend_render_parity --verify-shader-layout)
+    set_tests_properties(shader_layout_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
     add_test(NAME luminance_meter_vulkan COMMAND backend_render_parity --verify-luminance)
     set_tests_properties(luminance_meter_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

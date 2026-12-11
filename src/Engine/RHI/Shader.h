@@ -5,6 +5,8 @@
 
 NAMESPACE_START
 
+struct ShaderProgramLayout;
+
 struct ShaderFrameParameters {
     glm::mat4 projection{1.0f};
     glm::mat4 view{1.0f};
@@ -26,6 +28,8 @@ public:
     // 编译成功后替换可执行程序，失败时保留之前的程序。
     virtual bool compileAndReplace(const char* vertex, const char* fragment, const char* geometry = nullptr) = 0;
     virtual bool isValid() const = 0;
+    // 返回当前已链接程序的反射视图。成功替换或销毁程序后需重新获取。
+    virtual const ShaderProgramLayout* programLayout() const { return nullptr; }
 
     virtual void use() const = 0;
     virtual void setInt(const char* name, int value) const = 0;

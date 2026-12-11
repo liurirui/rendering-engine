@@ -31,7 +31,7 @@ list(APPEND Renderer_SOURCES
 )
 FilterFolder("${Renderer_SOURCES}")
 
-file(GLOB RHI_SOURCES
+file(GLOB RHI_SOURCES CONFIGURE_DEPENDS
         "${CURRENT_DIR}/RHI/*.cpp"
         "${CURRENT_DIR}/RHI/*.h"
 )
