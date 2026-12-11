@@ -3,12 +3,15 @@
 #include <glfw3.h>
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
+#include <Engine/Assets/ShaderIncludes.h>
 #include <Engine/Scene/Scene.h>
 #include <Engine/Scene/SceneRendering.h>
 #include <Engine/Base/Camera.h>
 #include <RHI/Shader.h>
+#include <RHI/ShaderLayout.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Renderer/MaterialSystem.h>
+#include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/IBLSystem.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/RenderQueue.h>
@@ -505,6 +508,25 @@ static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshResource>& geo
         "recreated instance inherited a deleted pose");
 }
 
+class RejectUniformUpload {
+public:
+    RejectUniformUpload() {
+        triggered = false;
+        nativeUpload_ = glad_glBufferSubData;
+        glad_glBufferSubData = upload;
+    }
+    ~RejectUniformUpload() { glad_glBufferSubData = nativeUpload_; }
+    static inline bool triggered = false;
+
+private:
+    static inline PFNGLBUFFERSUBDATAPROC nativeUpload_ = nullptr;
+    static void APIENTRY upload(GLenum target, GLintptr offset, GLsizeiptr size, const void* data) {
+        // 只让第一个 UBO 上传产生真实的 GL_INVALID_VALUE。
+        if (target == GL_UNIFORM_BUFFER && !std::exchange(triggered, true)) offset = -1;
+        nativeUpload_(target, offset, size, data);
+    }
+};
+
 static void verifySceneErrorBoundary(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     Renderer renderer(context, assets);
@@ -525,6 +547,30 @@ static void verifySceneErrorBoundary(FaultInjectingContext& context) {
     context.injectSceneError = false;
     require(!failed.color, "a current scene GL error was treated as a written frame");
     require(renderer.renderFrame(input, camera, options).color, "scene did not recover from an in-pass error");
+
+    Scene scene("uniform upload failure");
+    scene.createModel("tests/fixtures/red.gltf", assets);
+    require(renderer.render(scene, camera, options) && renderer.getRenderStats().visibleItems == 1,
+        "uniform upload failure fixture did not draw the default technique");
+    GLint hostDrawFramebuffer = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &hostDrawFramebuffer);
+    const glm::ivec4 hostViewport(3, 7, 21, 29);
+    glViewport(hostViewport.x, hostViewport.y, hostViewport.z, hostViewport.w);
+    {
+        const RejectUniformUpload reject;
+        require(!renderer.render(scene, camera, options) && RejectUniformUpload::triggered &&
+            renderer.getLastRenderGraphStats().failedPassCount == 1,
+            "a rejected uniform upload did not fail its scene pass");
+    }
+    GLint drawFramebufferAfterFailure = 0;
+    glm::ivec4 viewportAfterFailure{};
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebufferAfterFailure);
+    glGetIntegerv(GL_VIEWPORT, &viewportAfterFailure.x);
+    require(drawFramebufferAfterFailure == hostDrawFramebuffer && viewportAfterFailure == hostViewport,
+        "a rejected uniform upload skipped scene pass cleanup");
+    require(renderer.render(scene, camera, options) && renderer.getLastRenderGraphStats().failedPassCount == 0,
+        "scene pass did not recover after a rejected uniform upload");
+    std::cout << "OpenGL uniform upload failure closed its scene pass and recovered on the next render\n";
 }
 
 static void verifyReplacedForwardVelocity(FaultInjectingContext& context) {
@@ -1348,11 +1394,178 @@ static int uniform(const Shader& shader, const char* name) {
     return value;
 }
 
+struct UniformSlot {
+    GLint buffer = 0;
+    GLint64 start = 0;
+    GLint64 length = 0;
+
+    static UniformSlot query(GLuint index) {
+        UniformSlot slot;
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, index, &slot.buffer);
+        glGetInteger64i_v(GL_UNIFORM_BUFFER_START, index, &slot.start);
+        glGetInteger64i_v(GL_UNIFORM_BUFFER_SIZE, index, &slot.length);
+        return slot;
+    }
+    bool operator==(const UniformSlot& other) const {
+        return buffer == other.buffer && start == other.start && length == other.length;
+    }
+};
+
+class UniformDrawProbe {
+public:
+    explicit UniformDrawProbe(GLuint slot) {
+        slot_ = slot;
+        result = {};
+        nativeDraw_ = glad_glDrawArrays;
+        glad_glDrawArrays = draw;
+    }
+    ~UniformDrawProbe() { glad_glDrawArrays = nativeDraw_; }
+    static inline UniformSlot result;
+
+private:
+    static inline GLuint slot_ = 0;
+    static inline PFNGLDRAWARRAYSPROC nativeDraw_ = nullptr;
+    static void APIENTRY draw(GLenum mode, GLint first, GLsizei count) {
+        result = UniformSlot::query(slot_);
+        nativeDraw_(mode, first, count);
+    }
+};
+
+static int boundBlockInt(RenderContext& context, const Geometry& geometry, const Shader& shader, const char* name) {
+    const auto* layout = shader.programLayout();
+    require(layout != nullptr, "expected a shader layout for a block member");
+    for (const auto& block : layout->blocks) {
+        const auto member = std::find_if(block.members.begin(), block.members.end(),
+            [name](const auto& field) { return field.name == name; });
+        if (member == block.members.end()) continue;
+        const auto previousProgram = currentProgram();
+        shader.use();
+        // 绘制入口恢复宿主槽位，因此在原生绘制时记下实际区间。零顶点命令不会覆盖输出。
+        const UniformDrawProbe probe(block.binding);
+        context.draw(geometry, 0, 0);
+        const auto [buffer, start, length] = UniformDrawProbe::result;
+        GLint previousBuffer = 0;
+        require(buffer != 0 && start >= 0 && length >= static_cast<GLint64>(member->offset + sizeof(int)),
+            "block member is outside the bound uniform range");
+        glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &previousBuffer);
+        glBindBuffer(GL_UNIFORM_BUFFER, static_cast<GLuint>(buffer));
+        int value = 0;
+        glGetBufferSubData(GL_UNIFORM_BUFFER, static_cast<GLintptr>(start) + static_cast<GLintptr>(member->offset),
+            sizeof(value), &value);
+        glBindBuffer(GL_UNIFORM_BUFFER, static_cast<GLuint>(previousBuffer));
+        glUseProgram(previousProgram);
+        require(context.checkErrors("read bound block member"), "could not read the bound uniform range");
+        return value;
+    }
+    throw std::runtime_error("expected block member missing");
+}
+
 static std::unique_ptr<Shader> compileTestShader(RenderContext& context, const char* label,
     const char* vertex, const char* fragment) {
     auto shader = context.createShader(label);
     require(shader && shader->compileAndReplace(vertex, fragment), "test program failed to compile");
     return shader;
+}
+
+static void verifyUniformBindingBoundary(RenderContext& context) {
+    const char* vertex = R"glsl(#version 420 core
+layout(location = 0) in vec2 position;
+void main() { gl_Position = vec4(position, 0, 1); }
+)glsl";
+    const char* grouped = R"glsl(#version 420 core
+layout(std140, binding = 0) uniform Draw { float amount; };
+layout(std140, binding = 1) uniform View { float gain; };
+layout(location = 0) out vec4 color;
+void main() { color = vec4(amount * gain, 0, 0, 1); }
+)glsl";
+    const char* legacy = R"glsl(#version 420 core
+layout(std140, binding = 0) uniform HostRange { float ranged; };
+layout(std140, binding = 1) uniform HostWhole { float whole; };
+layout(location = 0) out vec4 color;
+void main() { color = vec4(ranged, whole, 0, 1); }
+)glsl";
+    auto engine = compileTestShader(context, "test grouped uniform boundary", vertex, grouped);
+    auto host = compileTestShader(context, "test legacy uniform boundary", vertex, legacy);
+    GeometryDesc layout;
+    layout.vertexCount = 3;
+    layout.layout.strideBytes = 2 * sizeof(float);
+    layout.layout.attributes = {{0, 2, 0}};
+    const float vertices[] = {-1.f, -1.f, 3.f, -1.f, -1.f, 3.f};
+    const auto triangle = context.createGeometry(layout, vertices);
+    RenderTargetDesc desc;
+    desc.debugName = "test uniform binding boundary";
+    desc.width = desc.height = 1;
+    desc.colors.emplace_back();
+    RenderTarget target(context, desc);
+    const DrawIndirectCommand command{3, 1, 0, 0};
+    BufferDesc commands;
+    commands.byteSize = sizeof(command);
+    commands.usage = BufferUsage::Indirect;
+    const auto indirect = context.createBuffer(commands, &command);
+    require(indirect && context.transitionBuffer(*indirect, {0, sizeof(command)}, BufferAccess::Undefined,
+        BufferAccess::IndirectRead), "could not prepare the indirect upload failure test");
+    require(triangle && target.isValid() && context.beginRendering(target.framebuffer()),
+        "could not begin the uniform binding boundary pass");
+
+    GLint alignment = 0;
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+    require(alignment > 0, "could not query host UBO alignment");
+    struct HostBuffers {
+        GLuint names[2]{};
+        HostBuffers() { glGenBuffers(2, names); }
+        ~HostBuffers() { glDeleteBuffers(2, names); }
+    } buffers;
+    const GLfloat atStart[4] = {.25f, 0, 0, 0};
+    const GLfloat atOffset[4] = {.75f, 0, 0, 0};
+    const GLintptr hostOffset = 16 * static_cast<GLintptr>(alignment);
+    glBindBuffer(GL_UNIFORM_BUFFER, buffers.names[0]);
+    glBufferData(GL_UNIFORM_BUFFER, hostOffset + sizeof(atOffset), nullptr, GL_STATIC_DRAW);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(atStart), atStart);
+    glBufferSubData(GL_UNIFORM_BUFFER, hostOffset, sizeof(atOffset), atOffset);
+    glBindBufferRange(GL_UNIFORM_BUFFER, 0, buffers.names[0], hostOffset, sizeof(atOffset));
+    glBindBufferBase(GL_UNIFORM_BUFFER, 1, buffers.names[0]);
+    glBindBuffer(GL_UNIFORM_BUFFER, buffers.names[1]);
+    const auto range = UniformSlot::query(0);
+    const auto whole = UniformSlot::query(1);
+    const auto hostStatePreserved = [&] {
+        GLint generic = 0;
+        glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &generic);
+        return generic == static_cast<GLint>(buffers.names[1]) &&
+            UniformSlot::query(0) == range && UniformSlot::query(1) == whole;
+    };
+    GraphicsPipeline pipeline;
+    pipeline.rasterizationState.cullMode = CullMode::None;
+    DepthStencilState depth;
+    depth.depthTest = depth.depthWrite = false;
+    context.setDepthStencilState(depth);
+    pipeline.shader = engine.get();
+    context.bindPipeline(pipeline);
+    engine->setFloat("amount", .5f);
+    engine->setFloat("gain", .25f);
+    context.draw(*triangle, 0, 3);
+    require(context.checkErrors("grouped shader with host UBOs") && hostStatePreserved(),
+        "a successful grouped draw changed the host uniform bindings");
+    {
+        const RejectUniformUpload reject;
+        context.draw(*triangle, 0, 3);
+        require(RejectUniformUpload::triggered && !context.checkErrors("expected uniform upload failure") && hostStatePreserved(),
+            "a rejected grouped draw changed the host bindings or lost the error");
+    }
+    {
+        const RejectUniformUpload reject;
+        require(!context.drawIndirect(*triangle, *indirect, 0) && RejectUniformUpload::triggered &&
+            hostStatePreserved() && context.checkErrors("reported indirect upload failure"),
+            "indirect draw did not return its upload failure or changed the host bindings");
+    }
+    pipeline.shader = host.get();
+    context.bindPipeline(pipeline);
+    context.draw(*triangle, 0, 3);
+    context.endRendering();
+    const auto pixel = readColor(context, target.colorTexture()).front();
+    require(std::abs(pixel.r - .75f) < .001f && std::abs(pixel.g - .25f) < .001f &&
+        context.checkErrors("legacy shader after grouped draws"),
+        "legacy shader did not read the restored range and whole-buffer bindings");
+    std::cout << "OpenGL restored host UBOs on success and rejection, legacy red/green 0.75 / 0.25\n";
 }
 
 static void checkRhiTextureUpload(FaultInjectingContext& context) {
@@ -1527,6 +1740,7 @@ static void run() {
     // 先测试刻意构造的无效 GL 输入，再开始统计意料之外的调试错误。
     checkOpenGLFailureBoundaries(context);
     verifySceneErrorBoundary(context);
+    verifyUniformBindingBoundary(context);
     if (glDebugMessageCallback) {
         glEnable(GL_DEBUG_OUTPUT); glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
         glDebugMessageCallback([](GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* message, const void*) {
@@ -1620,10 +1834,12 @@ static void run() {
     GLint expectedBound = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &expectedBound);
     require(expectedBound != 0, "test texture was not bound");
+    const auto numericGeometry = createFullscreenQuad(context);
+    require(numericGeometry != nullptr, "numeric fixture geometry failed");
     for (const Material* m : {&full, &empty, &single, &empty, &full}) {
         MaterialSystem::bindMaterial(context, *m, *shader);
-        require(uniform(*shader, "hasNormalMap") == int(m->hasNormalMap()), "stale normal flag");
-        require(uniform(*shader, "hasDiffuseMap") == int(m->hasDiffuseMap()), "stale diffuse flag");
+        require(boundBlockInt(context, *numericGeometry, *shader, "hasNormalMap") == int(m->hasNormalMap()), "stale normal flag");
+        require(boundBlockInt(context, *numericGeometry, *shader, "hasDiffuseMap") == int(m->hasDiffuseMap()), "stale diffuse flag");
         require(uniform(*shader, "roughnessMap") == 7, "roughness slot moved");
         glActiveTexture(GL_TEXTURE3); GLint bound = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
@@ -1647,11 +1863,13 @@ static void run() {
         "double-sided pipeline inherited the previous front-face winding");
 
     // 把实际渲染路径使用的 GGX 函数结果写入浮点目标，直接比较数值。
-    std::string fragment = read("resources/shaders/default_lit.frag");
+    const auto defaultLitSource = shader_source::expandIncludes("resources/shaders/default_lit.frag");
+    require(defaultLitSource.loaded, "default lit fragment could not be expanded");
+    std::string fragment = defaultLitSource.text;
     auto main = fragment.find("void main()"); require(main != std::string::npos, "main missing");
     fragment.replace(main, 11, "void unusedMain()");
     fragment += "\nvoid main(){ SceneColor=vec4(DistributionGGX(vec3(0,0,1),vec3(0,0,1),0.1),0,0,1); }";
-    auto numeric = compileTestShader(context, "GGX regression", "#version 330 core\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}", fragment.c_str());
+    auto numeric = compileTestShader(context, "GGX regression", "#version 420 core\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}", fragment.c_str());
     TextureDesc floatTarget;
     floatTarget.width = floatTarget.height = 1;
     floatTarget.format = TextureFormat::RGBA32_Float;
@@ -1662,10 +1880,11 @@ static void run() {
     FrameBufferInfo fbo; ColorAttachment color; color.texture = target.get();
     color.clearColor = glm::vec4(0); fbo.colorAttachments.push_back(color);
     require(context.beginRendering(fbo), "numeric framebuffer failed"); glViewport(0,0,1,1); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
-    GLuint vao=0; glGenVertexArrays(1,&vao); glBindVertexArray(vao); numeric->use(); glDrawArrays(GL_TRIANGLES,0,3);
+    numeric->use();
+    context.draw(*numericGeometry, 0, 3, PrimitiveTopology::Triangles);
     float result[4]={}; glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,result);
     require(std::abs(result[0] - 3183.09886f) < 1.0f, "GGX low-roughness peak was crushed");
-    const char* surfaceVertex = R"(#version 330 core
+    const char* surfaceVertex = R"(#version 420 core
 out VS_OUT { vec3 FragPos; vec3 Normal; vec2 TexCoords; vec4 FragPosLightSpace; mat3 TBN; } vs_out;
 void main() {
     vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
@@ -1677,25 +1896,26 @@ void main() {
     fragment.erase(body);
     fragment += "void main(){SceneColor=vec4(getMetallic(),getRoughness(),getAmbientOcclusion(),1);}";
     auto channels = compileTestShader(context, "packed channels regression", surfaceVertex, fragment.c_str());
-    MaterialSystem::bindMaterial(context, packedMaterial, *channels); glDrawArrays(GL_TRIANGLES,0,3);
+    MaterialSystem::bindMaterial(context, packedMaterial, *channels);
+    context.draw(*numericGeometry, 0, 3, PrimitiveTopology::Triangles);
     glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,result);
     require(std::abs(result[0]-.3f*224.f/255.f)<.001f, "metallic used wrong channel/color space");
     require(std::abs(result[1]-.7f*128.f/255.f)<.001f, "roughness used wrong channel/color space");
     require(std::abs(result[2]-(.6f+.4f*32.f/255.f))<.001f, "AO channel/strength incorrect");
-    auto surface = compileTestShader(context, "untextured surface regression", surfaceVertex,
-        read("resources/shaders/default_lit.frag").c_str());
+    auto surface = compileTestShader(context, "untextured surface regression", surfaceVertex, defaultLitSource.text.c_str());
     IBLSystem::bindToShader(context, *surface, nullptr); surface->setVec3("viewPos",0,0,1);
     Material plain; plain.ambientColor=glm::vec3(1); plain.diffuseColor=glm::vec3(.2f,.4f,.6f); plain.opacity=.25f;
     for (auto mode : {MaterialAlphaMode::Opaque, MaterialAlphaMode::Blend, MaterialAlphaMode::Mask}) {
         plain.alphaMode=mode; require(context.beginRendering(fbo), "material framebuffer failed"); MaterialSystem::bindMaterial(context, plain, *surface);
-        glDrawArrays(GL_TRIANGLES,0,3); glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,result);
+        context.draw(*numericGeometry, 0, 3, PrimitiveTopology::Triangles);
+        glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,result);
         if(mode==MaterialAlphaMode::Mask) require(std::abs(result[0])<1e-5f, "masked fragment was not discarded");
         else {
             require(std::abs(result[0]-.2f)<1e-5f, "untextured material sampled stale image");
             require(std::abs(result[3]-(mode==MaterialAlphaMode::Blend?.25f:1.f))<1e-5f, "alpha mode output incorrect");
         }
     }
-    context.endRendering(); glDeleteVertexArrays(1,&vao);
+    context.endRendering();
     require(glGetError() == GL_NO_ERROR, "GL error during binding/numeric tests");
     {
         Renderer renderer(context, assets); Scene scene("material regression");
@@ -2047,12 +2267,12 @@ void main() {
             "Viewer floor must be submitted once to each queue");
         const auto lit = shaders.getPassStrict(ShaderHandle(ShaderLibrary::DefaultLitShaderName()), ShaderPassType::Forward);
         require(lit && uniform(*lit, "hasIBL") == 0, "scene without an HDR path used IBL");
-        require(uniform(*lit, "receiveShadows") == 1, "directional shadow did not reach the lighting pass");
+        require(boundBlockInt(context, *numericGeometry, *lit, "receiveShadows") == 1, "directional shadow did not reach the lighting pass");
         const auto shadowPasses = renderer.getLastRenderGraphStats().passCount;
         sun->shadowSettings.width = 0;
         renderer.render(scene, camera, options);
         require(renderer.getLastRenderGraphStats().passCount + 1 == shadowPasses &&
-            uniform(*lit, "receiveShadows") == 0, "disabled shadow sampled the previous shadow target");
+            boundBlockInt(context, *numericGeometry, *lit, "receiveShadows") == 0, "disabled shadow sampled the previous shadow target");
 
         sun->shadowSettings.width = 191;
         sun->shadowSettings.height = 137;
@@ -2063,7 +2283,7 @@ void main() {
         GLint shadowHeight = 0;
         glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &shadowWidth);
         glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &shadowHeight);
-        require(shadowWidth == 191 && shadowHeight == 137 && uniform(*lit, "receiveShadows") == 1,
+        require(shadowWidth == 191 && shadowHeight == 137 && boundBlockInt(context, *numericGeometry, *lit, "receiveShadows") == 1,
             "renderer did not rebuild lighting for the resized shadow target");
         scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
         renderer.render(scene, camera, options);

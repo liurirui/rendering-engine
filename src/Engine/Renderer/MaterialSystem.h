@@ -13,6 +13,18 @@ class Shader;
 
 class MaterialSystem {
 public:
+    // 同一图形阶段中连续使用相同程序和材质快照时，复用材质参数及贴图槽。
+    class PassBindings {
+    public:
+        explicit PassBindings(float mipBias = 0.f) : mipBias_(mipBias) {}
+        void bind(RenderContext& context, const Material& material, Shader& shader);
+
+    private:
+        float mipBias_;
+        const Material* material_ = nullptr;
+        const Shader* shader_ = nullptr;
+    };
+
     static ShaderHandle resolveShaderHandle(const MaterialAsset* materialAsset,
         const MaterialInstance* materialInstance, bool supportsNormalMapping);
     static ShaderHandle resolveShaderHandle(const MaterialAsset* materialAsset,

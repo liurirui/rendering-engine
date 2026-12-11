@@ -269,6 +269,8 @@ int main(int argc, char** argv) {
             const auto noop = [] {};
             shader_test::verifyVertexInputArray(context, "OpenGL", noop, noop,
                 [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
+            shader_test::verifyBlockDrawBindings(context, "OpenGL", noop, noop,
+                [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
         } else if (testMode == "--verify-shader-includes") {
             const auto noop = [] {};
             shader_test::verifyIncludes(context, "OpenGL", noop, noop,

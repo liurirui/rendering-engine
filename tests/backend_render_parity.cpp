@@ -4468,6 +4468,7 @@ int main(int argc, char** argv) {
             shader_test::verifyProgramLayout(vulkan, "Vulkan");
             shader_test::verifyVariantPruning(vulkan);
             shader_test::verifyVertexInputArray(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
+            shader_test::verifyBlockDrawBindings(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan shader reflection reported validation errors");
             return;

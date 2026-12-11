@@ -179,6 +179,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     RenderedFrame frame;
     const auto extent = meshRenderer_->targetExtent();
     if (!meshRenderer_->hasValidTarget()) return frame;
+    renderContext_.beginViewParameters();
     frame.sceneExtent = extent;
     frame.displayExtent = displayExtent_;
     frame.dynamicResolution = dynamicResolution_.status(gpuTimer_ != nullptr);

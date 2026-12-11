@@ -342,6 +342,10 @@ Vulkan 图形管线缓存属于已编译程序。键使用反射布局与着色�
 
 RenderQueueBuilder 按已解析的材质共享视图内的只读快照，并为队列项固定有效的 ShaderHandle。排序、场景和表面阶段使用该引用，场景、阴影和表面阶段读取同一份材质数据与纹理引用。实例覆盖使用独立快照，源材质和 technique 的编辑从下一次建队列生效。Vulkan 在同一帧的缓冲区按设备对齐分配逐物 uniform 区间，全部绑定可发布后才推进游标，帧栅栏完成后重置。
 
+默认光照 technique 使用 View、Material、Draw 参数块，View 和 Draw 由顶点与片元着色器共用 include。Renderer 继续按名设置参数，Vulkan 从 SPIR-V 偏移写入每次绘制的独立区间，OpenGL 从已链接块偏移暂存参数，在 RHI 绘制入口按设备对齐上传并绑定区间。OpenGL 在开始新视图或扩容时替换驱动存储，前面已录制的绘制继续引用先前提交的值。场景、阴影和表面阶段在连续使用同一程序和材质时复用材质设置，每次绘制仍更新其逐物数据。
+
+OpenGL 参数块绑定只在原生绘制期间生效，随后恢复宿主的 UBO 槽位和通用绑定。直接绘制的上传错误由现有阶段错误检查报告，间接绘制通过返回值报告。
+
 深度测试关闭时归一化深度写入，MIN 和 MAX 混合分别归一化 RGB 与 Alpha 的源和目标因子。两种归一化直接作用于创建管线的参数，缓存键使用相同的状态。[Vulkan 深度规则](https://docs.vulkan.org/refpages/latest/refpages/source/VkPipelineDepthStencilStateCreateInfo.html) · [Vulkan 混合规则](https://docs.vulkan.org/refpages/latest/refpages/source/VkBlendOp.html)
 
 IBL 烘焙、灯光调试和后处理通过严格的 Pass 查询获取指定程序。材质仍可在它的 Forward Pass 不可用时回退到默认光照程序。缺失的后处理程序跳过该阶段，返回最后一个有效颜色目标。

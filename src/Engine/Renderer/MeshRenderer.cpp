@@ -86,6 +86,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
     const std::vector<RenderItem>& items, const Texture2D* shadowDepth, float materialMipBias) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
     Shader* boundShader = nullptr;
+    MaterialSystem::PassBindings materialBindings(materialMipBias);
     for (const RenderItem& item : items) {
         if (!item.meshResource || !item.material) {
             continue;
@@ -114,7 +115,7 @@ static void renderItemsWithMaterials(RenderContext* renderContext, AssetManager&
             basePipeline.rasterizationState.blendState.attachmentsBlendState.push_back(blend);
         }
         renderContext->bindPipeline(basePipeline);
-        MaterialSystem::bindMaterial(*renderContext, material, *shader, 2, materialMipBias);
+        materialBindings.bind(*renderContext, material, *shader);
         shader->setBool("hasNormalMap", material.hasNormalMap() && item.supportsNormalMapping);
         ShaderObjectParameters object;
         object.model = item.worldMatrix;
@@ -306,6 +307,7 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
         graphicsPipeline_DepthMap.rasterizationState.frontFaceDir = FrontFaceDir::CCW;
         renderContext->bindPipeline(graphicsPipeline_DepthMap);
         depthMapShader->setMat4("lightSpaceMatrix", lightSpaceMatrix);
+        MaterialSystem::PassBindings materialBindings;
         for (const RenderItem& item : queue->shadowCasters) {
             if (!item.meshResource || !item.material) {
                 continue;
@@ -314,7 +316,7 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
             graphicsPipeline_DepthMap.rasterizationState.cullMode = material.doubleSided ? CullMode::None : CullMode::Back;
             graphicsPipeline_DepthMap.rasterizationState.frontFaceDir = glm::determinant(glm::mat3(item.worldMatrix)) < 0.0f ? FrontFaceDir::CW : FrontFaceDir::CCW;
             renderContext->bindPipeline(graphicsPipeline_DepthMap);
-            MaterialSystem::bindMaterial(*renderContext, material, *depthMapShader, 2);
+            materialBindings.bind(*renderContext, material, *depthMapShader);
             depthMapShader->setMat4("model", item.worldMatrix);
             drawMesh(*renderContext, *item.meshResource);
         }

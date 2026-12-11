@@ -234,7 +234,10 @@ std::optional<ComputeCapabilities> OpenGLRenderContext::computeCapabilities() co
 }
 
 bool OpenGLRenderContext::checkErrors(const char* operation) {
-    return checkOpenGLErrors(operation);
+    const bool nativeSucceeded = checkOpenGLErrors(operation);
+    const bool parameterUploadFailed = drawParameterUploadFailed_;
+    drawParameterUploadFailed_ = false;
+    return nativeSucceeded && !parameterUploadFailed;
 }
 
 bool OpenGLRenderContext::prepareFramebuffer(FrameBufferInfo& fbo) {
@@ -666,9 +669,15 @@ void OpenGLRenderContext::draw(const Geometry& resource, std::uint32_t first, st
         Logger::Error("OpenGL draw rejected an invalid geometry range or context.");
         return;
     }
+    if (!bindDrawParameters()) {
+        // 直接绘制的调用方在结束阶段后检查错误。
+        drawParameterUploadFailed_ = true;
+        return;
+    }
     glBindVertexArray(geometry->vao);
     glDrawArrays(glTopology(topology), first, count);
     glBindVertexArray(0);
+    restoreDrawParameters();
 }
 
 void OpenGLRenderContext::drawIndexed(const Geometry& resource, std::uint32_t first, std::uint32_t count,
@@ -679,10 +688,15 @@ void OpenGLRenderContext::drawIndexed(const Geometry& resource, std::uint32_t fi
         Logger::Error("OpenGL indexed draw rejected an invalid geometry range or context.");
         return;
     }
+    if (!bindDrawParameters()) {
+        drawParameterUploadFailed_ = true;
+        return;
+    }
     glBindVertexArray(geometry->vao);
     glDrawElements(glTopology(topology), count, geometry->indexType == IndexType::UInt16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
         reinterpret_cast<const void*>(first * indexSize(geometry->indexType)));
     glBindVertexArray(0);
+    restoreDrawParameters();
 }
 
 bool OpenGLRenderContext::drawIndirect(const Geometry& resource, const Buffer& commands, std::size_t offset,
@@ -691,6 +705,7 @@ bool OpenGLRenderContext::drawIndirect(const Geometry& resource, const Buffer& c
     const auto name = bufferName(commands);
     if (!geometry || &geometry->context != this || !name || !glDrawArraysIndirect || passStates_.empty() ||
         !validIndirectDrawBuffer(commands, offset)) return false;
+    if (!bindDrawParameters()) return false;
     GLint previousArray = 0, previousCommands = 0;
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousArray);
     glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &previousCommands);
@@ -699,7 +714,8 @@ bool OpenGLRenderContext::drawIndirect(const Geometry& resource, const Buffer& c
     glDrawArraysIndirect(glTopology(topology), reinterpret_cast<const void*>(offset));
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, static_cast<GLuint>(previousCommands));
     glBindVertexArray(static_cast<GLuint>(previousArray));
-    return checkErrors("OpenGL indirect draw");
+    restoreDrawParameters();
+    return checkOpenGLErrors("OpenGL indirect draw");
 }
 
 void OpenGLRenderContext::setDepthStencilState(const DepthStencilState& depthStencilState) {

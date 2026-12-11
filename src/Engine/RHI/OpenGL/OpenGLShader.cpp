@@ -1,11 +1,15 @@
 #include "OpenGLRenderContext.h"
+#include "OpenGLErrors.h"
 
 #include <RHI/Shader.h>
 #include <RHI/ShaderLayout.h>
 #include <Base/Logger.h>
 #include <glad.h>
 #include <algorithm>
+#include <cstring>
 #include <limits>
+#include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -94,16 +98,21 @@ ShaderBlockLayout glBlockLayout(GLuint program, GLuint index) {
     return block;
 }
 
+std::string uniformElementName(const std::string& name, std::uint32_t elements, std::uint32_t element) {
+    if (elements <= 1) return name;
+    auto elementName = name;
+    const auto firstIndex = name.rfind("[0]");
+    const auto suffix = "[" + std::to_string(element) + "]";
+    if (firstIndex == std::string::npos) elementName += suffix;
+    else elementName.replace(firstIndex, 3, suffix);
+    return elementName;
+}
+
 ShaderSamplerLayout glSamplerLayout(GLuint program, std::string name, GLenum type, GLint elements) {
     ShaderSamplerLayout sampler{std::move(name), type == GL_SAMPLER_CUBE ? TextureKind::Cube : TextureKind::TwoD, 0, {}};
-    const auto firstIndex = sampler.name.rfind("[0]");
     for (GLint element = 0; element < elements; ++element) {
-        auto elementName = sampler.name;
-        if (elements > 1) {
-            const auto suffix = "[" + std::to_string(element) + "]";
-            if (firstIndex == std::string::npos) elementName += suffix;
-            else elementName.replace(firstIndex, 3, suffix);
-        }
+        const auto elementName = uniformElementName(sampler.name, static_cast<std::uint32_t>(elements),
+            static_cast<std::uint32_t>(element));
         const auto uniform = glGetUniformLocation(program, elementName.c_str());
         GLint unit = -1;
         if (uniform >= 0) glGetUniformiv(program, uniform, &unit);
@@ -166,41 +175,133 @@ ShaderProgramLayout reflectGlProgram(GLuint program, bool geometry) {
         input.locationCount = input.type.columns * count;
         layout.vertexInputs.push_back(std::move(input));
     }
-    finalizeShaderProgramLayout(layout);
     return layout;
 }
 
+struct OpenGLUniformBlock {
+    std::uint32_t binding;
+    std::vector<unsigned char> bytes;
+};
+
+struct OpenGLUniformMember {
+    std::size_t block;
+    std::size_t offset;
+    std::size_t bytes;
+    bool rowMajor;
+};
+
+struct OpenGLParameters {
+    std::vector<OpenGLUniformBlock> blocks;
+    std::multimap<std::string, OpenGLUniformMember, std::less<>> members;
+};
+
+OpenGLParameters prepareGlParameters(GLuint program, ShaderProgramLayout& layout) {
+    OpenGLParameters parameters;
+    std::set<std::uint32_t> occupied;
+    for (const auto& block : layout.blocks)
+        if (block.scope == ShaderParameterScope::Legacy) occupied.insert(block.binding);
+    for (auto& block : layout.blocks) {
+        if (block.scope == ShaderParameterScope::Legacy) continue;
+        if (!occupied.insert(block.binding).second) {
+            GLint limit = 0;
+            glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &limit);
+            std::uint32_t binding = 0;
+            while (binding < static_cast<std::uint32_t>(limit) && occupied.count(binding)) ++binding;
+            if (limit <= 0 || binding == static_cast<std::uint32_t>(limit)) throw std::runtime_error("OpenGL has no free uniform block binding.");
+            const auto index = glGetUniformBlockIndex(program, block.name.c_str());
+            glUniformBlockBinding(program, index, binding);
+            block.binding = binding;
+            occupied.insert(binding);
+        }
+        const auto blockIndex = parameters.blocks.size();
+        parameters.blocks.push_back({block.binding, std::vector<unsigned char>(block.byteSize)});
+        for (const auto& member : block.members) {
+            const auto& type = member.type;
+            if (type.scalar == ShaderScalarType::Unknown || type.scalar == ShaderScalarType::Double) continue;
+            if (type.columns != 1 && (type.columns != 4 || type.components != 4 || member.matrixStride != 16)) continue;
+            const auto bytes = type.columns * type.components * sizeof(float);
+            for (std::uint32_t element = 0; element < member.arrayCount; ++element) {
+                const auto offset = member.offset + element * member.arrayStride;
+                if (offset > block.byteSize || bytes > block.byteSize - offset)
+                    throw std::runtime_error("OpenGL uniform position exceeds its block.");
+                parameters.members.emplace(uniformElementName(member.name, member.arrayCount, element),
+                    OpenGLUniformMember{blockIndex, offset, bytes, member.rowMajor});
+            }
+        }
+    }
+    return parameters;
+}
+
+} // 匿名命名空间结束
+
 class OpenGLShader final : public Shader {
 public:
-    explicit OpenGLShader(const std::string& debugName) : debugName_(debugName) {}
-    ~OpenGLShader() override { releaseProgram(program_); }
+    OpenGLShader(OpenGLRenderContext& owner, const std::string& debugName) : owner_(owner), debugName_(debugName) {}
+    ~OpenGLShader() override {
+        if (owner_.activeParameterShader_ == this) owner_.activeParameterShader_ = nullptr;
+        releaseProgram(program_);
+    }
 
     bool compileAndReplace(const char* vertex, const char* fragment, const char* geometry) override;
     bool isValid() const override { return program_ != 0; }
     const ShaderProgramLayout* programLayout() const override { return isValid() ? &layout_ : nullptr; }
-    void use() const override { glUseProgram(program_); }
+    void use() const override {
+        glUseProgram(program_);
+        owner_.activeParameterShader_ = parameters_.blocks.empty() ? nullptr : this;
+    }
+    GLuint program() const { return program_; }
+    bool bindParameters() const;
 
     void setInt(const char* name, int value) const override {
-        glUniform1i(glGetUniformLocation(program_, name), value);
+        const auto location = glGetUniformLocation(program_, name);
+        if (location >= 0) glUniform1i(location, value);
+        else writeParameter(name, &value, sizeof(value));
     }
     void setFloat(const char* name, float value) const override {
-        glUniform1f(glGetUniformLocation(program_, name), value);
+        const auto location = glGetUniformLocation(program_, name);
+        if (location >= 0) glUniform1f(location, value);
+        else writeParameter(name, &value, sizeof(value));
     }
     void setVec2(const char* name, const glm::vec2& value) const override {
-        glUniform2fv(glGetUniformLocation(program_, name), 1, &value[0]);
+        const auto location = glGetUniformLocation(program_, name);
+        if (location >= 0) glUniform2fv(location, 1, &value[0]);
+        else writeParameter(name, &value[0], 2 * sizeof(float));
     }
     void setVec3(const char* name, const glm::vec3& value) const override {
-        glUniform3fv(glGetUniformLocation(program_, name), 1, &value[0]);
+        const auto location = glGetUniformLocation(program_, name);
+        if (location >= 0) glUniform3fv(location, 1, &value[0]);
+        else writeParameter(name, &value[0], 3 * sizeof(float));
     }
     void setMat4(const char* name, const glm::mat4& value) const override {
-        glUniformMatrix4fv(glGetUniformLocation(program_, name), 1, GL_FALSE, &value[0][0]);
+        const auto location = glGetUniformLocation(program_, name);
+        if (location >= 0) glUniformMatrix4fv(location, 1, GL_FALSE, &value[0][0]);
+        else writeParameter(name, &value[0][0], 16 * sizeof(float), &value);
     }
 
 private:
+    void writeParameter(const char* name, const void* value, std::size_t bytes, const glm::mat4* matrix = nullptr) const {
+        const auto locations = parameters_.members.equal_range(name);
+        for (auto current = locations.first; current != locations.second; ++current) {
+            const auto& member = current->second;
+            if (member.bytes != bytes) continue;
+            auto* destination = parameters_.blocks[member.block].bytes.data() + member.offset;
+            if (member.rowMajor && matrix) {
+                const auto transposed = glm::transpose(*matrix);
+                std::memcpy(destination, &transposed[0][0], bytes);
+            } else {
+                std::memcpy(destination, value, bytes);
+            }
+        }
+    }
+
+    OpenGLRenderContext& owner_;
     std::string debugName_;
     GLuint program_ = 0;
     ShaderProgramLayout layout_;
+    mutable OpenGLParameters parameters_;
 };
+
+namespace {
 
 GLuint compileStage(const std::string& debugName, GLenum type, const char* stage, const char* source) {
     const GLuint shader = glCreateShader(type);
@@ -261,6 +362,8 @@ GLuint compileProgram(const std::string& debugName, const ShaderStageSource (&st
     return candidate;
 }
 
+} // 匿名命名空间结束
+
 bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, const char* geometry) {
     if (!vertex || !fragment) {
         Logger::Error("Shader source is null. name=" + debugName_);
@@ -274,18 +377,141 @@ bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, c
     const auto candidate = compileProgram(debugName_, stages);
     if (!candidate) return false;
     ShaderProgramLayout layout;
+    OpenGLParameters parameters;
     try {
         layout = reflectGlProgram(candidate, geometry != nullptr);
+        parameters = prepareGlParameters(candidate, layout);
+        finalizeShaderProgramLayout(layout);
     } catch (const std::exception& error) {
         glDeleteProgram(candidate);
         Logger::Error("OpenGL shader reflection failed. name=" + debugName_ + ", reason=" + error.what());
         return false;
     }
+    GLint current = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &current);
+    const bool wasBound = program_ && static_cast<GLuint>(current) == program_;
     releaseProgram(program_, candidate);
     program_ = candidate;
     layout_ = std::move(layout);
+    parameters_ = std::move(parameters);
+    if (wasBound) owner_.activeParameterShader_ = parameters_.blocks.empty() ? nullptr : this;
     return true;
 }
+
+bool OpenGLShader::bindParameters() const {
+    if (!owner_.uniformAlignment_) {
+        GLint alignment = 0;
+        glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+        if (alignment <= 0) {
+            Logger::Error("Could not query OpenGL uniform alignment.");
+            return false;
+        }
+        owner_.uniformAlignment_ = static_cast<std::size_t>(alignment);
+    }
+    auto& bindings = owner_.uniformBindings_;
+    bindings.resize(parameters_.blocks.size());
+    auto allocator = owner_.uniformAllocator_;
+    auto capacity = owner_.uniformCapacity_ ? owner_.uniformCapacity_ : 64 * 1024;
+    bool refreshStorage = owner_.uniformStorageNeedsRefresh_;
+    if (refreshStorage) allocator.reset();
+    const auto reserve = [&] {
+        for (std::size_t index = 0; index < parameters_.blocks.size(); ++index) {
+            const auto offset = allocator.allocate(parameters_.blocks[index].bytes.size(), owner_.uniformAlignment_, capacity);
+            if (!offset) return false;
+            bindings[index].offset = *offset;
+        }
+        return true;
+    };
+    while (!reserve()) {
+        if (capacity > static_cast<std::size_t>((std::numeric_limits<GLsizeiptr>::max)()) / 2) {
+            Logger::Error("OpenGL frame uniform storage exhausted.");
+            return false;
+        }
+        capacity *= 2;
+        allocator.reset();
+        refreshStorage = true;
+    }
+    if (!owner_.uniformBuffer_) {
+        glGenBuffers(1, &owner_.uniformBuffer_);
+        if (!owner_.uniformBuffer_) {
+            Logger::Error("Could not create OpenGL frame uniform buffer.");
+            return false;
+        }
+    }
+
+    GLint previous = 0;
+    glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &previous);
+    owner_.previousUniformBuffer_ = static_cast<GLuint>(previous);
+    glBindBuffer(GL_UNIFORM_BUFFER, owner_.uniformBuffer_);
+    // 先为整个绘制预留区间，再替换存储。前一次绘制的命令继续引用驱动保留的旧存储。
+    if (refreshStorage) glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(capacity), nullptr, GL_STREAM_DRAW);
+    for (std::size_t index = 0; index < parameters_.blocks.size(); ++index) {
+        const auto& block = parameters_.blocks[index];
+        glBufferSubData(GL_UNIFORM_BUFFER, static_cast<GLintptr>(bindings[index].offset),
+            static_cast<GLsizeiptr>(block.bytes.size()), block.bytes.data());
+    }
+    if (!checkOpenGLErrors("upload shader uniform blocks")) {
+        glBindBuffer(GL_UNIFORM_BUFFER, owner_.previousUniformBuffer_);
+        if (refreshStorage) owner_.uniformStorageNeedsRefresh_ = true;
+        return false;
+    }
+    for (std::size_t index = 0; index < parameters_.blocks.size(); ++index) {
+        const auto& block = parameters_.blocks[index];
+        auto& binding = bindings[index];
+        GLint name = 0;
+        binding.slot = block.binding;
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, binding.slot, &name);
+        binding.previousName = static_cast<GLuint>(name);
+        glGetInteger64i_v(GL_UNIFORM_BUFFER_START, binding.slot, &binding.previousStart);
+        glGetInteger64i_v(GL_UNIFORM_BUFFER_SIZE, binding.slot, &binding.previousSize);
+        glBindBufferRange(GL_UNIFORM_BUFFER, binding.slot, owner_.uniformBuffer_,
+            static_cast<GLintptr>(binding.offset), static_cast<GLsizeiptr>(block.bytes.size()));
+    }
+    if (!checkOpenGLErrors("bind shader uniform blocks")) {
+        owner_.restoreDrawParameters();
+        if (refreshStorage) owner_.uniformStorageNeedsRefresh_ = true;
+        return false;
+    }
+    owner_.uniformAllocator_ = allocator;
+    owner_.uniformCapacity_ = capacity;
+    owner_.uniformStorageNeedsRefresh_ = false;
+    return true;
+}
+
+OpenGLRenderContext::~OpenGLRenderContext() {
+    if (uniformBuffer_) glDeleteBuffers(1, &uniformBuffer_);
+}
+
+void OpenGLRenderContext::beginViewParameters() {
+    uniformStorageNeedsRefresh_ = true;
+}
+
+bool OpenGLRenderContext::bindDrawParameters() {
+    if (!activeParameterShader_) return true;
+    GLint current = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &current);
+    if (static_cast<GLuint>(current) != activeParameterShader_->program()) return true;
+    if (activeParameterShader_->bindParameters()) return true;
+    uniformBindings_.clear();
+    return false;
+}
+
+void OpenGLRenderContext::restoreDrawParameters() {
+    if (uniformBindings_.empty()) return;
+    // 驱动以零区间长度表示整缓冲绑定或空槽。恢复索引绑定后再还原通用绑定。
+    for (const auto& binding : uniformBindings_) {
+        if (binding.previousSize > 0) {
+            glBindBufferRange(GL_UNIFORM_BUFFER, binding.slot, binding.previousName,
+                static_cast<GLintptr>(binding.previousStart), static_cast<GLsizeiptr>(binding.previousSize));
+        } else {
+            glBindBufferBase(GL_UNIFORM_BUFFER, binding.slot, binding.previousName);
+        }
+    }
+    glBindBuffer(GL_UNIFORM_BUFFER, previousUniformBuffer_);
+    uniformBindings_.clear();
+}
+
+namespace {
 
 class OpenGLBuffer final : public Buffer {
 public:
@@ -392,7 +618,7 @@ struct OpenGLImageUnit {
 }
 
 std::unique_ptr<Shader> OpenGLRenderContext::createShader(const std::string& debugName) {
-    return std::unique_ptr<Shader>(new OpenGLShader(debugName));
+    return std::make_unique<OpenGLShader>(*this, debugName);
 }
 
 std::unique_ptr<Buffer> OpenGLRenderContext::createBuffer(const BufferDesc& desc, const void* initialData) {

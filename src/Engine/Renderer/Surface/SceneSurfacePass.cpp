@@ -20,6 +20,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
     const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias) {
     context.setDepthStencilState(DepthStencilState{});
     GraphicsPipeline pipeline;
+    MaterialSystem::PassBindings materialBindings(materialMipBias);
     for (std::size_t i = 0; i < queue.opaqueItems.size(); ++i) {
         const auto& item = queue.opaqueItems[i];
         auto& shader = *programs[i];
@@ -30,7 +31,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
         context.bindPipeline(pipeline);
         shader.setMat4("view", rasterView.view);
         shader.setMat4("projection", rasterView.projection);
-        MaterialSystem::bindMaterial(context, *item.material, shader, 2, materialMipBias);
+        materialBindings.bind(context, *item.material, shader);
         shader.setBool("hasNormalMap", item.material->hasNormalMap() && item.supportsNormalMapping);
         shader.setMat4("model", item.worldMatrix);
         if (motion) {

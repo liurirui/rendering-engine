@@ -7,6 +7,13 @@
 
 NAMESPACE_START
 
+void MaterialSystem::PassBindings::bind(RenderContext& context, const Material& material, Shader& shader) {
+    if (material_ == &material && shader_ == &shader) return;
+    MaterialSystem::bindMaterial(context, material, shader, 2, mipBias_);
+    material_ = &material;
+    shader_ = &shader;
+}
+
 ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAsset,
     const MaterialInstance* materialInstance, bool supportsNormalMapping) {
     return resolveShaderHandle(materialAsset, resolveMaterial(materialAsset, materialInstance), supportsNormalMapping);

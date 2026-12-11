@@ -1,12 +1,17 @@
 #pragma once
 
 #include "../RenderContext.h"
+#include <RHI/FrameUniformAllocator.h>
 
 NAMESPACE_START
+
+class OpenGLShader;
 
 class OpenGLRenderContext : public RenderContext
 {
 public:
+    ~OpenGLRenderContext() override;
+    void beginViewParameters() override;
     RenderBackend backend() const override { return RenderBackend::OpenGL; }
     std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override;
     std::optional<RenderDeviceInfo> deviceInfo() const override;
@@ -51,10 +56,30 @@ public:
     virtual void bindPipeline(GraphicsPipeline& pipeline) override;
 
 private:
+    friend class OpenGLShader;
+    bool bindDrawParameters();
+    void restoreDrawParameters();
     class Texture;
     unsigned int textureName(const Texture2D* texture, TextureUsage requiredUsage) const;
     static unsigned int imageNativeFormat(TextureFormat format);
     unsigned int bufferName(const Buffer& buffer) const;
+
+    const OpenGLShader* activeParameterShader_ = nullptr;
+    unsigned int uniformBuffer_ = 0;
+    std::size_t uniformAlignment_ = 0;
+    std::size_t uniformCapacity_ = 0;
+    bool uniformStorageNeedsRefresh_ = true;
+    FrameUniformAllocator uniformAllocator_;
+    bool drawParameterUploadFailed_ = false;
+    struct UniformBinding {
+        std::size_t offset = 0;
+        unsigned int slot = 0;
+        unsigned int previousName = 0;
+        std::int64_t previousStart = 0;
+        std::int64_t previousSize = 0;
+    };
+    std::vector<UniformBinding> uniformBindings_;
+    unsigned int previousUniformBuffer_ = 0;
 
     struct PassState {
         RenderArea area;
