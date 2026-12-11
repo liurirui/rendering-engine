@@ -55,6 +55,8 @@ cmake --build build/vulkan --config Release
 
 局部光在自动模式下预计超出固定的 8 点光和 8 聚光容量时，Vulkan 与 OpenGL 4.3 及以上会为内建 PBR 材质尝试 Forward+。用 `--clustered-lights` 可为少灯演示请求分簇，例如与 `--point-shadow-demo` 组合。OpenGL 4.2 和自定义材质使用固定数组。OpenGL 工作台的 Local Lighting 提供模式、容量和统计读回；宿主可在提交后调用 `Renderer::readLastClusterLightMetrics()` 读取索引请求数、实际写入数、溢出和单簇峰值。该调用可能等待 GPU 完成。
 
+用 `--pbr-grid-demo` 打开材质球网格。上排为非金属，下排为金属，粗糙度从左到右为 0.08、0.26、0.44、0.66、0.91。启用 Vulkan 的构建可运行 CTest `pbr_grid_parity`，用固定 HDR 热点测量两端的线性 HDR 峰值及法线偏转。将 Vulkan Release 构建到 `build/vulkan` 后，可从仓库根目录在 PowerShell 中运行 `./build/vulkan/tests/Release/backend_render_parity.exe --capture-pbr-grid build/pbr-grid-evidence` 导出两端的基准与法线偏转预览，输出目录须为空。
+
 两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置曝光。OpenGL Viewer 的编辑面板可以调整这三项设置。
 
 使用 `--smaa` 开启 SMAA 1x。OpenGL 工作台的 Display anti-aliasing 可选择 SMAA 1x，SMAA view 可查看合成结果、边缘或混合权重。

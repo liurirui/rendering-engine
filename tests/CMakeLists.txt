@@ -105,6 +105,9 @@ if(BUILD_VULKAN)
     add_test(NAME ibl_cache_vulkan COMMAND backend_render_parity --verify-ibl-cache)
     set_tests_properties(ibl_cache_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)
+    add_test(NAME pbr_grid_parity COMMAND backend_render_parity --verify-pbr-grid)
+    set_tests_properties(pbr_grid_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
     add_test(NAME compute_storage_image_vulkan COMMAND backend_render_parity --verify-storage-image)
     set_tests_properties(compute_storage_image_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)

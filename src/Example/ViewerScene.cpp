@@ -4,6 +4,8 @@
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Scene/Scene.h>
 #include <Engine/Assets/MeshResource.h>
+#include <glm/gtc/constants.hpp>
+#include <cmath>
 
 namespace realtimerenderingengine {
 namespace {
@@ -149,6 +151,59 @@ ViewerPointShadowDemo addViewerPointShadowDemo(Scene& scene, AssetManager& asset
     light->setRange(12.f);
     light->castShadows = true;
     return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
+}
+
+ViewerPbrGrid addViewerPbrGrid(Scene& scene, AssetManager& assets) {
+    constexpr unsigned rings = 32, sectors = 48;
+    constexpr float radius = .49f;
+    MeshAsset sphere;
+    sphere.hasNormals = sphere.hasTexCoords = sphere.hasTangents = true;
+    sphere.vertices.reserve((rings + 1) * (sectors + 1));
+    for (unsigned ring = 0; ring <= rings; ++ring) {
+        const float v = float(ring) / rings;
+        const float polar = v * glm::pi<float>();
+        const float ringRadius = std::sin(polar), height = std::cos(polar);
+        for (unsigned sector = 0; sector <= sectors; ++sector) {
+            const float u = float(sector) / sectors;
+            const float angle = u * glm::two_pi<float>();
+            const float azimuthX = std::sin(angle), azimuthZ = std::cos(angle);
+            const glm::vec3 normal(ringRadius * azimuthX, height, ringRadius * azimuthZ);
+            const glm::vec3 tangent(azimuthZ, 0.f, -azimuthX);
+            sphere.vertices.push_back({radius * normal, normal, {u, 1.f - v}, tangent, glm::cross(normal, tangent)});
+        }
+    }
+    for (unsigned ring = 0; ring < rings; ++ring) {
+        for (unsigned sector = 0; sector < sectors; ++sector) {
+            const unsigned a = ring * (sectors + 1) + sector;
+            const unsigned b = a + sectors + 1;
+            // 两极每个扇区只需一个有效三角形，绕序朝球外。
+            if (ring) sphere.indices.insert(sphere.indices.end(), {a, b, a + 1});
+            if (ring + 1 < rings) sphere.indices.insert(sphere.indices.end(), {a + 1, b, b + 1});
+        }
+    }
+
+    constexpr std::array<int, ViewerPbrGrid::columnCount> roughnessPercent{8, 26, 44, 66, 91};
+    ViewerPbrGrid grid;
+    for (std::size_t row = 0; row < grid.spheres.size(); ++row) {
+        for (std::size_t column = 0; column < roughnessPercent.size(); ++column) {
+            const auto percent = roughnessPercent[column];
+            sphere.name = std::string(row == 0 ? "Dielectric" : "Metal") + " | Roughness " + std::to_string(percent) + "%";
+            sphere.material = std::make_shared<MaterialAsset>();
+            sphere.material->name = sphere.name;
+            auto& material = sphere.material->material;
+            material.workflow = MaterialWorkflow::MetallicRoughness;
+            material.diffuseColor = {.72f, .29f, .12f};
+            material.metallic = static_cast<float>(row);
+            material.roughness = percent / 100.f;
+            auto* node = attachViewerMesh(scene, assets, sphere, "viewer:pbr-sphere", false);
+            if (!node) return {};
+            const float x = (static_cast<float>(column) - (roughnessPercent.size() - 1) * .5f) * 1.13f;
+            node->getTransform().setLocalPosition({x, row == 0 ? .62f : -.62f, 0.f});
+            grid.spheres[row][column] = node;
+        }
+    }
+    scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
+    return grid;
 }
 
 bool ViewerTemporalDemo::initialize(Scene& scene, AssetManager& assets) {

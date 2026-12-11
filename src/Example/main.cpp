@@ -173,6 +173,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--shadow-demo") sceneKind = ViewerSceneKind::Shadow;
         else if (argument == "--spot-shadow-demo") sceneKind = ViewerSceneKind::SpotShadow;
         else if (argument == "--point-shadow-demo") sceneKind = ViewerSceneKind::PointShadow;
+        else if (argument == "--pbr-grid-demo") sceneKind = ViewerSceneKind::PbrGrid;
         else if (argument == "--clustered-lights") frameOptions.localLighting.mode = LocalLightingMode::Clustered;
         else if (argument == "--shadow-cascades=3") shadowOptions.cascadeCount = 3;
         else if (argument == "--shadow-cascades=4") shadowOptions.cascadeCount = 4;
@@ -391,6 +392,16 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         camera.setPosition(shadowDemo.cameraPosition);
         camera.setOrientation(-90.f, 0.f);
         glfwSetWindowTitle(window, "Render Engine | OpenGL | Point shadows");
+    } else if (sceneKind == ViewerSceneKind::PbrGrid) {
+        const auto grid = addViewerPbrGrid(scene, assetManager);
+        if (!grid) {
+            Logger::Error("PBR sphere grid unavailable.");
+            return 1;
+        }
+        camera.setPosition(grid.cameraPosition);
+        camera.setOrientation(-90.f, 0.f);
+        frameOptions.clearColor = {.023f, .026f, .031f, 1.f};
+        glfwSetWindowTitle(window, "Render Engine | OpenGL | PBR material spheres");
     } else {
         textureAction.label = "Change Floor Texture";
         scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");

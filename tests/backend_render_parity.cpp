@@ -20,6 +20,7 @@
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
 #include "ibl_cache_fixture.h"
+#include "pbr_grid_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
@@ -5314,6 +5315,31 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        const bool capturePbrGrid = argc == 3 && std::string_view(argv[1]) == "--capture-pbr-grid";
+        if (capturePbrGrid || testMode == "--verify-pbr-grid") {
+            std::filesystem::path path;
+            if (capturePbrGrid) {
+                path = argv[2];
+                std::filesystem::create_directories(path);
+                require(std::filesystem::is_empty(path), "the PBR grid capture directory must be empty");
+            }
+            const auto* output = capturePbrGrid ? &path : nullptr;
+            const auto glGrid = shader_test::verifyPbrGrid(gl, "OpenGL", noop, noop, readGLPixels, output);
+            const auto vkGrid = shader_test::verifyPbrGrid(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); }, output);
+            const auto equivalent = [](float first, float second) {
+                return std::abs(first - second) < (std::max)(.06f, .035f * (std::max)(first, second));
+            };
+            for (std::size_t row = 0; row < glGrid.peaks.size(); ++row) {
+                for (std::size_t column = 0; column < glGrid.peaks[row].size(); ++column)
+                    require(equivalent(glGrid.peaks[row][column], vkGrid.peaks[row][column]), "PBR HDR hotspot differed between backends");
+            }
+            vulkan.waitIdle();
+            require(equivalent(glGrid.normalBefore, vkGrid.normalBefore) && equivalent(glGrid.normalAfter, vkGrid.normalAfter) &&
+                equivalent(glGrid.tiltedLeft, vkGrid.tiltedLeft) && equivalent(glGrid.tiltedRight, vkGrid.tiltedRight) &&
+                vulkan.validationErrors() == 0, "PBR normal response differed or Vulkan validation failed");
+            return;
+        }
         if (testMode == "--verify-ibl-cache") {
             shader_test::verifyIblCache(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();

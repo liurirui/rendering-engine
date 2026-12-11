@@ -2,6 +2,7 @@
 
 #include <Engine/Base/Light.h>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <glm/vec3.hpp>
@@ -15,7 +16,7 @@ class PointLight;
 class Scene;
 class SceneNode;
 
-enum class ViewerSceneKind { Default, Temporal, Shadow, SpotShadow, PointShadow };
+enum class ViewerSceneKind { Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid };
 
 // 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);
@@ -51,6 +52,16 @@ struct ViewerPointShadowDemo {
 };
 ViewerPointShadowDemo addViewerPointShadowDemo(Scene& scene, AssetManager& assets,
     const glm::vec3& origin = viewerShadowDemoOrigin);
+
+struct ViewerPbrGrid {
+    static constexpr std::size_t columnCount = 5;
+    // 从 Scene 借用节点。上排为非金属，下排为金属，各排从左到右增加粗糙度。
+    std::array<std::array<SceneNode*, columnCount>, 2> spheres{};
+    glm::vec3 cameraPosition{0.f, 0.f, 6.3f};
+    explicit operator bool() const { return spheres.back().back() != nullptr; }
+};
+
+ViewerPbrGrid addViewerPbrGrid(Scene& scene, AssetManager& assets);
 
 class ViewerTemporalDemo {
 public:

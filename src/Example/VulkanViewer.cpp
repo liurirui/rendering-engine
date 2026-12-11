@@ -103,6 +103,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if (!shadowDemo.caster) throw std::runtime_error("Point shadow demo geometry unavailable.");
             camera.setPosition(shadowDemo.cameraPosition);
             camera.setOrientation(-90.f, 0.f);
+        } else if (sceneKind == ViewerSceneKind::PbrGrid) {
+            const auto grid = addViewerPbrGrid(scene, assets);
+            if (!grid) throw std::runtime_error("PBR sphere grid unavailable.");
+            camera.setPosition(grid.cameraPosition);
+            camera.setOrientation(-90.f, 0.f);
         } else {
             const auto* floor = createViewerFloor(scene, assets);
             if (!floor || !floor->resolvedMaterial().hasDiffuseMap()) throw std::runtime_error("Vulkan scene texture failed to load.");
@@ -131,7 +136,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         ViewerTemporalInput temporalInput;
         std::string shownDemoLabel;
         RenderFrameOptions options = initialOptions;
-        options.clearColor = glm::vec4(.45f, .55f, .60f, 1.0f);
+        options.clearColor = sceneKind == ViewerSceneKind::PbrGrid ? glm::vec4(.023f, .026f, .031f, 1.f) : glm::vec4(.45f, .55f, .60f, 1.f);
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
             PostProcessEffect::Afterimage, PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
         const unsigned int smokeFrames = sizeof(effects) / sizeof(effects[0]);
@@ -181,7 +186,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 frame.requestedUpscaler, frame.appliedUpscaler, frame.requestedUpscalerAvailability, frame.upscalerFallback);
             const auto label = temporalDemo ? demo.playbackLabel() : sceneKind == ViewerSceneKind::Shadow ? "Directional shadows"
                 : sceneKind == ViewerSceneKind::SpotShadow ? "Spot shadows"
-                : sceneKind == ViewerSceneKind::PointShadow ? "Point shadows" : "";
+                : sceneKind == ViewerSceneKind::PointShadow ? "Point shadows"
+                : sceneKind == ViewerSceneKind::PbrGrid ? "PBR material spheres" : "";
             if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel ||
                 frame.sceneExtent != shownSceneExtent || frame.displayExtent != shownDisplayExtent)) {
                 displayedSampleStatus = sampleStatus;
