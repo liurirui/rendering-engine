@@ -455,6 +455,18 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             ImGui::Text("Scene %d x %d | Display %d x %d",
                 frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
         }
+        auto& dynamic = frameOptions.dynamicResolution;
+        ImGui::Checkbox("Dynamic resolution", &dynamic.enabled);
+        if (dynamic.enabled) {
+            ImGui::SliderFloat("Minimum scale", &dynamic.minimumScale, .25f, 1.f, "%.2f");
+            ImGui::SliderFloat("GPU budget (ms)", &dynamic.targetGpuMs, .1f, 50.f, "%.2f");
+        }
+        if (presented && frame.dynamicResolution.enabled) {
+            const auto& status = frame.dynamicResolution;
+            if (status.meanGpuMs) ImGui::Text("GPU %.2f ms | target scale %.4f", *status.meanGpuMs, status.targetScale);
+            else if (status.gpuTimingAvailable) ImGui::Text("Waiting for GPU time | target %.4f", status.targetScale);
+            else ImGui::TextDisabled("GPU timer unavailable | fixed scale %.2f", status.targetScale);
+        }
         int antiAliasing = 0;
         if (frameOptions.display.antiAliasing == DisplayAntiAliasing::FXAA)
             antiAliasing = frameOptions.display.fxaaQuality == FxaaQuality::Low ? 1 : 2;

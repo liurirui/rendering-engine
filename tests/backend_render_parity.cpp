@@ -2645,6 +2645,53 @@ void verifyOpenGLFrameGpuTiming(OpenGLRenderContext& context, const FrameCallbac
     }
 }
 
+void verifyDynamicResolutionRenderer(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const FrameCallback& finishImmediateCommands) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    const Camera camera({0, 0, 3});
+    RenderFrameOptions options;
+    options.renderScale = .67f;
+    options.upscaler = UpscalerMode::Taau;
+    options.display.enabled = options.exportSceneDepth = true;
+    // 极低预算使定向测试能用真实 GPU 时间触发切档，无需对特定设备写死耗时预期。
+    options.dynamicResolution = {true, .5f, .0001f};
+    const auto draw = [&] {
+        beginFrame();
+        const auto f = renderer.renderFrame(input, camera, options);
+        endFrame();
+        finishImmediateCommands();
+        require(f.color && f.sceneDepth && f.displayColor && f.appliedUpscaler == UpscalerMode::Taau &&
+            f.displayExtent == glm::ivec2(97, 61) && f.displayColor->width() == 97 && f.displayColor->height() == 61 &&
+            glm::ivec2(f.sceneDepth->width(), f.sceneDepth->height()) == f.sceneExtent,
+            "dynamic scale changed the display or used a mismatched depth attachment");
+        return f;
+    };
+    bool switched = false;
+    double measured = 0.0;
+    for (int i = 0; i < 48; ++i) {
+        const auto f = draw();
+        require(f.dynamicResolution.enabled && f.dynamicResolution.gpuTimingAvailable, "dynamic GPU timer unavailable");
+        if (f.dynamicResolution.meanGpuMs) measured = *f.dynamicResolution.meanGpuMs;
+        if (f.sceneExtent == glm::ivec2(65, 41)) continue;
+        require(i >= 8 && f.sceneExtent == glm::ivec2(59, 37) && f.viewHistoryStatus == ViewHistoryStatus::TargetChanged &&
+            !f.previousSceneHistory && f.temporalFeedback && f.temporalFeedback->width() == 97,
+            "dynamic cut used stale history or did not take the first bounded step");
+        std::cout << (context.backend() == RenderBackend::Vulkan ? "Vulkan" : "OpenGL") << " dynamic scale cut at frame " << i
+            << ": 65x41 -> 59x37, display=97x61, prior mean GPU ms=" << measured << '\n';
+        switched = true;
+        break;
+    }
+    require(switched && measured > 0.0, "dynamic resolution never consumed a completed GPU timing window");
+    options.dynamicResolution.enabled = false;
+    const auto fixed = draw();
+    require(!fixed.dynamicResolution.enabled && fixed.sceneExtent == glm::ivec2(65, 41) &&
+        fixed.viewHistoryStatus == ViewHistoryStatus::TargetChanged, "turning off dynamic mode did not restore the requested fixed scale");
+}
+
 void verifyAaCombinations(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel) {
     AssetManager assets(context, ".");
@@ -4100,6 +4147,13 @@ int main(int argc, char** argv) {
             verifyFrameGpuTiming(vulkan, beginVulkan, endVulkan, noop);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan asynchronous GPU timing reported errors");
+            return;
+        }
+        if (testMode == "--verify-dynamic-resolution") {
+            verifyDynamicResolutionRenderer(gl, noop, noop, [] { glFinish(); });
+            verifyDynamicResolutionRenderer(vulkan, beginVulkan, endVulkan, noop);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan dynamic resolution reported errors");
             return;
         }
         if (testMode == "--verify-aa-combinations") {

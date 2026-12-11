@@ -96,7 +96,9 @@ Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显
 
 `RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。开启 FXAA 时，边缘判定使用感知亮度估计，滤波从线性纹理采样，像素步长由输入纹理尺寸计算。`DisplayOptions::fxaaQuality` 默认 High，使用八步端点搜索和 0.75 亚像素强度。Low 使用四步，提高低对比跳过阈值，将亚像素强度设为 0.5。FXAA 未写入时回退到同帧的 Tone Mapping 结果。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。
 
-Renderer 把 `resize(width, height)` 接受的物理帧缓冲尺寸作为显示网格。场景网格按 `RenderFrameOptions::renderScale` 逐轴四舍五入，每轴最少 1 像素。默认倍率为 1.0，非有限值或非正值回到 1.0，大于 1.0 的请求限制为 1.0。Renderer 只在场景目标准备成功后提交有效尺寸对，失败时保留此前的尺寸和历史。场景倍率由后续提交重试，显示变更由宿主调用 resize 重试，两个 Viewer 均按帧检查物理帧缓冲。实际场景或显示尺寸改变后释放旧网格的历史和池内目标；四舍五入结果相同的倍率共享历史。投影采用显示宽高比，场景深度、速度、抖动及按场景像素定义的镜头半径沿用场景尺寸。Tone Mapping 在显示网格双线性读取 HDR 候选，FXAA、SMAA 和时域诊断也写显示尺寸。
+Renderer 把 `resize(width, height)` 接受的物理帧缓冲尺寸作为显示网格。场景网格按 `RenderFrameOptions::renderScale` 逐轴四舍五入，每轴最少 1 像素。默认倍率为 1.0，非有限值或非正值回到 1.0，大于 1.0 的请求限制为 1.0。Renderer 只在场景目标准备成功后提交有效尺寸对和倍率，失败时保留此前的尺寸、倍率和历史。宿主调用 resize 时沿用已接受的倍率；后续场景提交按该帧选项决定是否再尝试变更倍率。两个 Viewer 均按帧检查物理帧缓冲。实际场景或显示尺寸改变后释放旧网格的历史和池内目标；四舍五入结果相同的倍率共享历史。投影采用显示宽高比，场景深度、速度、抖动及按场景像素定义的镜头半径沿用场景尺寸。Tone Mapping 在显示网格双线性读取 HDR 候选，FXAA、SMAA 和时域诊断也写显示尺寸。
+
+`RenderFrameOptions::dynamicResolution` 默认关闭。开启后，Renderer 为当前视口读取较早完成的帧图 GPU 区间。区间包括场景重建和显示处理，呈现及工作台 UI 独立于计时。控制器用最近八个有效样本求平均，超过目标耗时的 108% 时降低倍率，低于 85% 时尝试恢复。每次移动 1/16，限制在 `minimumScale` 与 `renderScale` 之间。切档后重新采样，经过十二个新档的有效样本后才允许再切档。窗口尺寸变化沿用此前倍率并清空窗口，切换视口或预算则从上限重新测量。相同控制配置下，切档前提交的旧档位计时按标签丢弃。只有场景 HDR 发布成功且场景目标匹配时记录样本。`RenderedFrame::dynamicResolution` 报告模式、计时能力、目标倍率与已读均值，实际附件尺寸以 `sceneExtent` 和 `displayExtent` 为准。无计时能力或样本期间沿用当前倍率。
 
 SMAA 1x 同样读取 Tone Mapping 后的线性显示颜色。第一阶段按感知亮度在 RG16F 写入两个方向的边缘，第二阶段使用 AreaTex 和 SearchTex 搜索拐角、斜向与轴向图案，写入 RGBA16F 的四向权重。邻域混合读取这些权重并在线性显示颜色中滤波。工作台可选择边缘、权重或最终合成。两个诊断阶段和最终合成都使用同帧 Tone Mapping 作为回退。AssetManager 缓存线性查找表，DisplayRenderer 持有引用并调度 Pass，RenderGraph 管理中间输出。查找表来源、许可与采样约定记录在 [SMAA 参考资源](../resources/shaders/third_party/smaa/README.md)。
 

@@ -134,6 +134,12 @@ struct RenderViewId {
     }
 };
 
+struct DynamicResolutionOptions {
+    bool enabled = false;
+    float minimumScale = .5f;
+    float targetGpuMs = 16.67f;
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -175,6 +181,11 @@ struct RenderFrameOptions {
     float renderScale = 1.f;
     // NativeTaa 保持场景网格历史；Taau 在低分场景下使用显示网格历史。
     UpscalerMode upscaler = UpscalerMode::Spatial;
+    // 动态模式以 renderScale 为上限。默认采用固定倍率。
+    DynamicResolutionOptions dynamicResolution;
+    float effectiveRenderScale() const {
+        return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
+    }
     UpscalerMode requestedUpscaler() const {
         return upscaler == UpscalerMode::Spatial && nativeTaa ? UpscalerMode::NativeTaa : upscaler;
     }

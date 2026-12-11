@@ -12,6 +12,22 @@
 
 NAMESPACE_START
 
+namespace {
+class FrameTimingScope {
+public:
+    FrameTimingScope(FrameGpuTimer* timer, std::uint64_t tag) : timer_(timer && timer->begin(tag) ? timer : nullptr) {}
+    ~FrameTimingScope() { finish(false); }
+    void finish(bool keep) {
+        if (!timer_) return;
+        timer_->end(keep);
+        timer_ = nullptr;
+    }
+
+private:
+    FrameGpuTimer* timer_;
+};
+}
+
 // Halton(2,3) 前八项从索引 1 起。减去这个有限窗口的实际均值，完整循环没有固定方向的偏移。
 static const std::array<glm::vec2, 8> haltonJitterPixels = [] {
     const std::array<float, 8> xNumerators{8, 4, 12, 2, 10, 6, 14, 1};
@@ -71,8 +87,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
 
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
     RenderFrameOptions options, bool sceneInput) {
-    requestedRenderScale_ = options.renderScale;
-    synchronizeTargets();
+    const bool targetsReady = updateResolution(options);
     const bool useTemporal = options.requestsTemporalReconstruction();
     const bool singleSampleForTaa = useTemporal && (options.sceneSamples == 2 || options.sceneSamples == 4);
     if (singleSampleForTaa) options.sceneSamples = 1;
@@ -87,6 +102,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (!meshRenderer_->hasValidTarget()) return frame;
     frame.sceneExtent = extent;
     frame.displayExtent = displayExtent_;
+    frame.dynamicResolution = dynamicResolution_.status(gpuTimer_ != nullptr);
     // 整数化场景网格会略微改变其宽高比，投影仍以最终显示网格为准。
     frame.view = camera.getView(static_cast<float>(displayExtent_.x) / displayExtent_.y);
     frame.requestedUpscaler = options.requestedUpscaler();
@@ -269,15 +285,20 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         depthExport = frameGraph_.exportTexture("frame scene depth", {sceneOutput.singleSampleDepth});
     }
 
+    // 计时覆盖帧图的 GPU 命令。窗口呈现、工作台和 CPU 端建图在区间之外。
+    FrameTimingScope timing(targetsReady && options.dynamicResolution.enabled ? gpuTimer_.get() : nullptr,
+        dynamicResolution_.timingTag());
     const bool graphValid = frameGraph_.executeForOutputs(&renderContext_);
+    const bool sceneWritten = graphValid && frameGraph_.wasWritten(sceneOutput.hdr);
+    frame.color = sceneWritten ? frameGraph_.exportedTexture(hdrExport) : nullptr;
+    timing.finish(frame.color != nullptr);
     lastRenderGraphStats_ = frameGraph_.stats();
     if (!graphValid) return {};
 
-    if (!frameGraph_.wasWritten(sceneOutput.hdr)) {
+    if (!sceneWritten) {
         meshRenderer_->handleUnwrittenScene(frameGraph_, sceneOutput);
         return {};
     }
-    frame.color = frameGraph_.exportedTexture(hdrExport);
     frame.displayColor = frameGraph_.exportedTexture(displayExport);
     frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
     frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
@@ -326,7 +347,7 @@ void Renderer::resize(int width, int height) {
     if (width <= 0 || height <= 0) return;
     const auto previousDisplayRequest = requestedDisplayExtent_;
     requestedDisplayExtent_ = {width, height};
-    if (!synchronizeTargets()) {
+    if (!synchronizeTargets(appliedRenderScale_)) {
         // 显示目标申请失败后由宿主重试 resize，后续场景提交仍沿用当前显示尺寸。
         requestedDisplayExtent_ = previousDisplayRequest;
         return;
@@ -335,16 +356,31 @@ void Renderer::resize(int width, int height) {
     renderContext_.windowsHeight = displayExtent_.y;
 }
 
-bool Renderer::synchronizeTargets() {
+bool Renderer::updateResolution(const RenderFrameOptions& options) {
+    dynamicResolution_.configure(options, requestedDisplayExtent_);
+    if (options.dynamicResolution.enabled && gpuTimer_) {
+        while (const auto sample = gpuTimer_->poll()) dynamicResolution_.observe(sample->tag, sample->milliseconds);
+    }
+    const bool targetsReady = synchronizeTargets(dynamicResolution_.targetScale());
+    if (targetsReady && options.dynamicResolution.enabled && !gpuTimerProbed_) {
+        gpuTimer_ = renderContext_.createFrameGpuTimer();
+        gpuTimerProbed_ = true;
+    }
+    if (!options.dynamicResolution.enabled && !gpuTimer_) gpuTimerProbed_ = false;
+    return targetsReady;
+}
+
+bool Renderer::synchronizeTargets(float scale) {
     if (requestedDisplayExtent_.x <= 0 || requestedDisplayExtent_.y <= 0) return false;
-    const double scale = std::isfinite(requestedRenderScale_) && requestedRenderScale_ > 0.f
-        ? (std::min)(double(requestedRenderScale_), 1.0) : 1.0;
     const auto scaledAxis = [scale](int pixels) {
-        return (std::max)(1, int(std::round(pixels * scale)));
+        return (std::max)(1, int(std::round(pixels * double(scale))));
     };
     const glm::ivec2 sceneExtent{scaledAxis(requestedDisplayExtent_.x), scaledAxis(requestedDisplayExtent_.y)};
     const bool sizeChanged = meshRenderer_->targetExtent() != sceneExtent || displayExtent_ != requestedDisplayExtent_;
-    if (!sizeChanged && meshRenderer_->hasValidTarget()) return true;
+    if (!sizeChanged && meshRenderer_->hasValidTarget()) {
+        appliedRenderScale_ = scale;
+        return true;
+    }
 
     frameGraph_.clear();
     if (!meshRenderer_->resize(sceneExtent.x, sceneExtent.y)) {
@@ -352,6 +388,7 @@ bool Renderer::synchronizeTargets() {
         return false;
     }
 
+    appliedRenderScale_ = scale;
     displayExtent_ = requestedDisplayExtent_;
     for (auto& slot : viewHistories_) {
         slot.second.scenePoses.reset();

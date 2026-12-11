@@ -1,4 +1,5 @@
 #include <Renderer/FrameColorCandidates.h>
+#include <Renderer/DynamicResolution.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <RHI/Shader.h>
 #include <Scene/Scene.h>
@@ -12,6 +13,53 @@ using Result = RenderGraphPassResult;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void verifyDynamicResolutionPolicy() {
+    DynamicResolutionController controller;
+    RenderFrameOptions options;
+    options.dynamicResolution = {true, .875f, 10.f};
+    controller.configure(options, {97, 61});
+    const auto push = [&](int count, double time) {
+        for (int sample = 0; sample < count; ++sample) controller.observe(controller.timingTag(), time);
+    };
+
+    const auto initialTag = controller.timingTag();
+    push(7, 12.0);
+    require(controller.targetScale() == 1.f, "dynamic resolution moved before the timing window filled");
+    push(1, 12.0);
+    require(controller.targetScale() == .9375f && controller.timingTag() != initialTag,
+        "dynamic resolution did not lower its first over-budget scale");
+    controller.observe(initialTag, 200.0);
+    controller.observe(controller.timingTag(), std::numeric_limits<double>::quiet_NaN());
+    require(!controller.status(true).meanGpuMs, "stale or invalid GPU timing entered the window");
+
+    push(12, 5.0);
+    require(controller.targetScale() == .9375f, "dynamic resolution changed during cooldown");
+    push(1, 5.0);
+    require(controller.targetScale() == 1.f, "dynamic resolution did not recover after cooldown");
+    push(20, 9.75);
+    require(controller.targetScale() == 1.f && controller.status(true).meanGpuMs == 9.75,
+        "measurements inside the hysteresis band moved the scale");
+    // 旧窗口有 8 个 9.75 ms，两个 13 ms 替换后仍低于 10.8 ms 上限。
+    push(2, 13.0);
+    require(controller.targetScale() == 1.f && controller.status(true).meanGpuMs == 10.5625,
+        "timing window did not slide one sample at a time");
+    push(1, 13.0);
+    require(controller.targetScale() == .9375f, "sliding window did not detect the budget crossing");
+
+    const auto beforeResize = controller.timingTag();
+    controller.configure(options, {101, 67});
+    require(controller.targetScale() == .9375f && controller.timingTag() != beforeResize && !controller.status(true).meanGpuMs,
+        "display resize did not retain the scale and discard measurements for the old extent");
+    push(32, 13.0);
+    require(controller.targetScale() == .875f, "dynamic resolution crossed the minimum scale");
+    options.dynamicResolution.enabled = false;
+    options.renderScale = .67f;
+    controller.configure(options, {101, 67});
+    push(30, 100.0);
+    require(controller.targetScale() == .67f && !controller.status(true).meanGpuMs,
+        "disabled dynamic resolution changed the fixed scale");
 }
 
 void verifyWorldTransformUpdates() {
@@ -708,6 +756,7 @@ void verifyOptionalSampleTransition() {
 int main() {
     try {
         verifyWorldTransformUpdates();
+        verifyDynamicResolutionPolicy();
         verifyPostProcessPresets();
         verifyInvalidDeclarations();
         verifySubresourcesAndFailure();

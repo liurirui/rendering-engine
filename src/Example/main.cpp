@@ -178,6 +178,23 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             }
         }
         else if (argument == "--bloom") frameOptions.bloom.enabled = true;
+        else if (argument == "--dynamic-resolution") frameOptions.dynamicResolution.enabled = true;
+        else if (argument.compare(0, 16, "--gpu-budget-ms=") == 0) {
+            std::istringstream value(argument.substr(16));
+            float budget = 0.f;
+            if ((value >> budget) && value.eof() && std::isfinite(budget) && budget > 0.f)
+                frameOptions.dynamicResolution.targetGpuMs = budget;
+            else
+                Logger::Warn("Expected a positive GPU budget in " + argument);
+        }
+        else if (argument.compare(0, 19, "--min-render-scale=") == 0) {
+            std::istringstream value(argument.substr(19));
+            float scale = 0.f;
+            if ((value >> scale) && value.eof() && std::isfinite(scale) && scale > 0.f && scale <= 1.f)
+                frameOptions.dynamicResolution.minimumScale = scale;
+            else
+                Logger::Warn("Expected --min-render-scale in (0, 1]. argument=" + argument);
+        }
         else if (argument.compare(0, 15, "--render-scale=") == 0) {
             std::istringstream value(argument.substr(15));
             float scale = 0.f;

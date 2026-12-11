@@ -175,6 +175,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     title += " | scene " + std::to_string(shownSceneExtent.x) + "x" + std::to_string(shownSceneExtent.y) +
                         " / display " + std::to_string(shownDisplayExtent.x) + "x" + std::to_string(shownDisplayExtent.y);
                 }
+                if (frame.dynamicResolution.enabled)
+                    title += frame.dynamicResolution.gpuTimingAvailable ? " | Dynamic resolution" : " | GPU timer unavailable";
                 if (frame.sceneSampleFallback != SceneSampleFallback::None)
                     title += std::string(" | ") + sceneSampleFallbackText(frame.sceneSampleFallback);
                 if (options.requestsTemporalReconstruction()) {

@@ -2,6 +2,7 @@
 
 #include <Base/Constants.h>
 #include <Base/Camera.h>
+#include <Renderer/DynamicResolution.h>
 #include <Renderer/RenderGraph/RenderGraph.h>
 #include <Renderer/RenderTargetPool.h>
 #include <Renderer/RenderFrameInput.h>
@@ -15,6 +16,7 @@ NAMESPACE_START
 
 class AssetManager;
 class DisplayRenderer;
+class FrameGpuTimer;
 class MeshRenderer;
 class PostProcessRenderer;
 class RenderContext;
@@ -98,6 +100,7 @@ struct RenderedFrame {
     UpscalerAvailability requestedUpscalerAvailability = UpscalerAvailability::Available;
     // 记录最终实际方式的原因。时域输出失败时优先报告该失败。
     UpscalerFallback upscalerFallback = UpscalerFallback::None;
+    DynamicResolutionStatus dynamicResolution;
 };
 
 class Renderer {
@@ -109,7 +112,7 @@ public:
     const Texture2D* render(Scene& scene, Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options = {});
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options = {});
-    // 接收显示帧缓冲的物理像素尺寸。场景目标沿用最近提交的 renderScale。
+    // 接收显示帧缓冲的物理像素尺寸。场景目标沿用上一次成功采用的倍率。
     // 相同尺寸时也允许显式重试此前未成功分配的目标。
     void resize(int width, int height);
     // 视口关闭时释放它的相机和实例历史；过期世代的通知不会清除新视口。
@@ -123,7 +126,8 @@ public:
 private:
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera,
         RenderFrameOptions options, bool sceneInput);
-    bool synchronizeTargets();
+    bool synchronizeTargets(float scale);
+    bool updateResolution(const RenderFrameOptions& options);
     RenderContext& renderContext_;
     AssetManager& assetManager_;
     std::unique_ptr<MeshRenderer> meshRenderer_;
@@ -136,7 +140,10 @@ private:
     RenderGraph::Stats lastRenderGraphStats_;
     glm::ivec2 requestedDisplayExtent_{0};
     glm::ivec2 displayExtent_{0};
-    float requestedRenderScale_ = 1.f;
+    float appliedRenderScale_ = 1.f;
+    DynamicResolutionController dynamicResolution_;
+    std::unique_ptr<FrameGpuTimer> gpuTimer_;
+    bool gpuTimerProbed_ = false;
     struct ScenePose {
         glm::mat4 world;
         std::weak_ptr<const MeshResource> geometry;

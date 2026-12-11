@@ -45,6 +45,8 @@ cmake --build build/vulkan --config Release
 
 两个 Viewer 接受 `--render-scale=0.67`。OpenGL 工作台的 Render scale 调整场景目标倍率并分别报告 Scene / Display 尺寸。显示抗锯齿和工作台 UI 继续在显示网格上运行。
 
+用 `--dynamic-resolution --gpu-budget-ms=16.67 --min-render-scale=0.5` 开启动态分辨率，`--render-scale` 在此模式下是上限。工作台可切换 **Dynamic resolution**，并读取 GPU 时间、目标倍率及实际场景和显示尺寸。GPU 计时不可用时沿用固定倍率。关闭动态模式恢复 `--render-scale` 对应的尺寸。
+
 两端 Viewer 均可加 `--jitter-sequence` 观察投影抖动。固定镜头、保持默认 1×，在高对比轮廓上观察八帧重复的覆盖变化。各位置相对稳定网格的水平和垂直位移绝对值均小于半个渲染像素，此开关单独展示当前采样，尚无时域混合。
 
 在任一 Viewer 加 `--taa --msaa=4`，或在 OpenGL 工作台先选 4× 再将 **Upscaler** 设为 **Native TAA**。时域模式下场景实际为 1×，使用八帧抖动，在 HDR 域累积颜色。切回 **Spatial** 后恢复所请求的场景采样。

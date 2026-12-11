@@ -31,6 +31,20 @@
 using namespace realtimerenderingengine;
 static unsigned int debugErrorCount = 0;
 
+class FixedFrameGpuTimer final : public FrameGpuTimer {
+public:
+    explicit FixedFrameGpuTimer(double milliseconds) : milliseconds_(milliseconds) {}
+    bool begin(std::uint64_t tag) override { tag_ = tag; return true; }
+    void end(bool keep) override {
+        if (keep) completed_ = FrameGpuTime{tag_, milliseconds_};
+    }
+    std::optional<FrameGpuTime> poll() override { return std::exchange(completed_, std::nullopt); }
+private:
+    std::uint64_t tag_ = 0;
+    double milliseconds_;
+    std::optional<FrameGpuTime> completed_;
+};
+
 class FaultInjectingContext : public OpenGLRenderContext {
 public:
     std::shared_ptr<FrameSubmission> batch;
@@ -49,6 +63,8 @@ public:
     bool rejectFloatVelocityValidity = false;
     bool failResolveTransition = false;
     bool injectSceneError = false;
+    bool disableGpuTimer = false;
+    std::optional<double> gpuTimeFixture;
     bool sawMultisampleShading = false;
     enum class VelocityFailure { None, Pipeline, TextureLayout, EndTransition };
     VelocityFailure velocityFailure = VelocityFailure::None;
@@ -60,6 +76,12 @@ public:
     const Shader* debugShader = nullptr;
     bool insideDebugPass = false;
     unsigned debugEnds = 0;
+
+    std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override {
+        if (disableGpuTimer) return {};
+        if (gpuTimeFixture) return std::make_unique<FixedFrameGpuTimer>(*gpuTimeFixture);
+        return OpenGLRenderContext::createFrameGpuTimer();
+    }
 
     std::unique_ptr<Shader> createShader(const std::string& name) override {
         if (!unavailableProgram.empty() && name == unavailableProgram) return nullptr;
@@ -938,6 +960,15 @@ static void verifyScaledTargetRecovery(FaultInjectingContext& context) {
     require(recovered.color && recovered.displayColor && recovered.sceneExtent == glm::ivec2(65, 41) &&
         recovered.displayExtent == glm::ivec2(97, 61) && recovered.viewHistoryStatus == ViewHistoryStatus::TargetChanged,
         "scale allocation did not recover and reset history on the next frame");
+
+    context.disableGpuTimer = true;
+    options.dynamicResolution.enabled = true;
+    const auto noTimer = renderer.renderFrame(input, camera, options);
+    context.disableGpuTimer = false;
+    require(noTimer.color && noTimer.displayColor && noTimer.sceneExtent == glm::ivec2(65, 41) &&
+        noTimer.dynamicResolution.enabled && !noTimer.dynamicResolution.gpuTimingAvailable &&
+        !noTimer.dynamicResolution.meanGpuMs && noTimer.dynamicResolution.targetScale == .67f,
+        "unavailable GPU timing did not preserve the fixed scale");
     renderer.resize(width, height);
 }
 
@@ -994,6 +1025,47 @@ static void verifyUpscaleHistoryRecovery(FaultInjectingContext& context) {
         sdkFallback.requestedUpscalerAvailability == UpscalerAvailability::BackendUnsupported &&
         sdkFallback.appliedUpscaler == UpscalerMode::Spatial && sdkFallback.upscalerFallback == UpscalerFallback::ReconstructionUnavailable,
         "external request lost its support status or the final spatial fallback reason");
+    renderer.resize(width, height);
+}
+
+static void verifyCancelledDynamicResize(FaultInjectingContext& context) {
+    const int width = context.windowsWidth, height = context.windowsHeight;
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    const Camera camera({0, 0, 3});
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.renderScale = .67f;
+    options.upscaler = UpscalerMode::Taau;
+    options.dynamicResolution = {true, .5f, 10.f};
+    context.gpuTimeFixture = 20.0;
+    const auto draw = [&] {
+        // 两个 Viewer 都在提交本帧选项前同步物理帧缓冲尺寸。
+        renderer.resize(97, 61);
+        return renderer.renderFrame(input, camera, options);
+    };
+    for (int i = 0; i < 8; ++i) {
+        const auto warmup = draw();
+        require(warmup.color && warmup.sceneExtent == glm::ivec2(65, 41), "dynamic resize fixture cut before its window filled");
+    }
+    const auto failures = context.failedTextureCount;
+    context.failTexture = "scene/hdr:color1";
+    context.failTextureWidth = 59;
+    const auto rejected = draw();
+    require(context.failedTextureCount == failures + 1 && rejected.color && rejected.sceneExtent == glm::ivec2(65, 41) &&
+        rejected.viewHistoryStatus == ViewHistoryStatus::Continuous && rejected.previousSceneHistory &&
+        rejected.dynamicResolution.targetScale < options.renderScale, "failed dynamic allocation disturbed the active scale");
+
+    context.failTexture.clear();
+    context.failTextureWidth = 0;
+    options.dynamicResolution.enabled = false;
+    const auto cancelled = draw();
+    context.gpuTimeFixture.reset();
+    require(cancelled.color && cancelled.displayColor && cancelled.sceneExtent == glm::ivec2(65, 41) &&
+        cancelled.viewHistoryStatus == ViewHistoryStatus::Continuous && cancelled.previousSceneHistory,
+        "cancelled dynamic resize applied a stale scale and reset history");
     renderer.resize(width, height);
 }
 
@@ -1646,6 +1718,7 @@ void main() {
         verifySharedContextViewHistory(context);
         verifyUnsubmittedHistory(context);
         verifyScaledTargetRecovery(context);
+        verifyCancelledDynamicResize(context);
         verifyUpscaleHistoryRecovery(context);
         verifyUpscaleFeedbackRecovery(context);
         verifyInitialSceneTargetRetry(context);
