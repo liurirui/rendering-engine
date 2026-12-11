@@ -2,6 +2,7 @@
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include "compute_buffer_fixture.h"
 #include "compute_image_fixture.h"
+#include "luminance_meter_fixture.h"
 #include <glad.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -17,6 +18,8 @@ using compute_test::require;
 glm::vec4 readTexturePixel(OpenGLRenderContext& context, const Texture2D& texture, int x, int y) {
     std::vector<glm::vec4> pixels(texture.width() * texture.height());
     context.bindTexture2D(0, &texture);
+    // glGetTexImage 属于纹理更新类访问，需要先同步此前的 imageStore。
+    if (hasUsage(texture.desc().usage, TextureUsage::Storage)) glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
     require(context.checkErrors("OpenGL compute fixture readback"), "compute fixture color output could not be read");
     return pixels[y * texture.width() + x];
@@ -156,14 +159,16 @@ void verifyStorageBuffer(OpenGLRenderContext& context, const ComputeCapabilities
 
 int main(int argc, char** argv) {
     if (!glfwInit()) return 1;
+    const std::string_view testMode = argc == 2 ? argv[1] : "";
+    const bool rasterOnly = testMode == "--verify-luminance-raster";
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
         glfwCreateWindow(32, 32, "OpenGL compute regression", nullptr, nullptr), glfwDestroyWindow);
     if (!window) {
-        std::cout << "OpenGL 4.3 context unavailable\n";
+        std::cout << "Requested OpenGL context unavailable\n";
         glfwTerminate();
         return 77;
     }
@@ -185,7 +190,23 @@ int main(int argc, char** argv) {
             debugCallbackInstalled = true;
         }
         OpenGLRenderContext context;
-        if (argc == 2 && std::string_view(argv[1]) == "--verify-storage-image") {
+        if (rasterOnly || testMode == "--verify-luminance") {
+            const auto device = context.deviceInfo();
+            require(device.has_value(), "OpenGL luminance test has no device information");
+            const auto dispatch = glad_glDispatchCompute;
+            if (rasterOnly) glad_glDispatchCompute = nullptr;
+            std::cout << "OpenGL luminance context " << device->apiMajor << '.' << device->apiMinor
+                << ", compute=" << (context.computeCapabilities() ? "available" : "unavailable") << '\n';
+            if (rasterOnly || context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
+                const auto noop = [] {};
+                compute_test::verifyLuminanceMeter(context, "OpenGL", !rasterOnly, noop, noop,
+                    [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
+            } else {
+                std::cout << "OpenGL histogram storage image format is unavailable\n";
+                result = 77;
+            }
+            glad_glDispatchCompute = dispatch;
+        } else if (testMode == "--verify-storage-image") {
             if (context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) verifyImageUnits(context);
             else {
                 std::cout << "OpenGL RGBA32F storage images are unavailable\n";

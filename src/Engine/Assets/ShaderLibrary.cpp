@@ -83,6 +83,10 @@ const char* ShaderLibrary::DepthOnlyShaderName() { return "engine/depth-only"; }
 const char* ShaderLibrary::LightDebugShaderName() { return "engine/light-debug"; }
 const char* ShaderLibrary::ScreenShaderName() { return "engine/screen"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
+const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
+const char* ShaderLibrary::LuminanceHistogramShaderName() { return "engine/luminance/histogram-accumulate"; }
+const char* ShaderLibrary::LuminanceReduceShaderName() { return "engine/luminance/histogram-reduce"; }
+const char* ShaderLibrary::LuminanceRasterShaderName() { return "engine/luminance/raster-reduce"; }
 const char* ShaderLibrary::FxaaShaderName() { return "engine/display/fxaa"; }
 const char* ShaderLibrary::SmaaShaderName() { return "engine/display/smaa"; }
 const char* ShaderLibrary::SceneHistoryShaderName() { return "engine/temporal/scene-history"; }
@@ -147,6 +151,14 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/foreground_motion.frag", ""});
     registerPass(ToneMapShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_tonemap.frag", ""});
+    registerComputePass(LuminanceClearShaderName(),
+        {"resources/shaders/luminance_histogram_clear.comp", {{0, BufferAccess::StorageWrite}}, {}});
+    registerComputePass(LuminanceHistogramShaderName(), {"resources/shaders/luminance_histogram_accumulate.comp",
+        {{0, BufferAccess::StorageReadWrite}}, {{1, TextureFormat::RGBA32_Float, TextureAccess::StorageRead}}});
+    registerComputePass(LuminanceReduceShaderName(), {"resources/shaders/luminance_histogram_reduce.comp",
+        {{0, BufferAccess::StorageRead}}, {{1, TextureFormat::RGBA32_Float, TextureAccess::StorageWrite}}});
+    registerPass(LuminanceRasterShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/luminance_raster_reduce.frag", ""});
     registerPass(FxaaShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_fxaa.frag", ""});
     registerPass(SmaaShaderName(), ShaderPassType::Forward,

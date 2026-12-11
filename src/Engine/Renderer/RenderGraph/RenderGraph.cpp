@@ -957,6 +957,11 @@ const Texture2D* RenderGraph::getTexture(RenderGraphResourceHandle handle) const
     return isValidHandle(handle) ? resources_[handle.index].texture : nullptr;
 }
 
+std::optional<TextureDesc> RenderGraph::textureDescription(RenderGraphResourceHandle handle) const {
+    if (!isValidHandle(handle) || resources_[handle.index].buffer) return std::nullopt;
+    return resources_[handle.index].textureDesc;
+}
+
 bool RenderGraph::isValidHandle(RenderGraphResourceHandle handle) const {
     return handle.isValid() && handle.frame == frame_ && handle.index < resources_.size();
 }

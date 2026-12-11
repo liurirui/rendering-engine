@@ -74,6 +74,10 @@ public:
     static const char* LightDebugShaderName();
     static const char* ScreenShaderName();
     static const char* ToneMapShaderName();
+    static const char* LuminanceClearShaderName();
+    static const char* LuminanceHistogramShaderName();
+    static const char* LuminanceReduceShaderName();
+    static const char* LuminanceRasterShaderName();
     static const char* FxaaShaderName();
     static const char* SmaaShaderName();
     static const char* SceneHistoryShaderName();

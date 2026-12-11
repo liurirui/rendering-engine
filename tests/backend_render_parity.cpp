@@ -15,6 +15,7 @@
 #include "compute_buffer_fixture.h"
 #include "compute_image_fixture.h"
 #include "display_test_scene.h"
+#include "luminance_meter_fixture.h"
 #include "../src/Example/ViewerScene.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
@@ -4122,6 +4123,17 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-luminance") {
+            if (!vulkan.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
+                std::cout << "Vulkan histogram storage image format is unavailable\n";
+                result = 77;
+                return;
+            }
+            compute_test::verifyLuminanceMeter(vulkan, "Vulkan", true, beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan luminance measurement validation reported errors");
+            return;
+        }
         if (testMode == "--verify-storage-image") {
             if (!vulkan.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
                 std::cout << "Vulkan RGBA32F storage images are unavailable\n";

@@ -71,6 +71,8 @@ public:
     realtimerenderingengine::RenderTarget* framebufferTarget(RenderGraphFramebufferHandle handle);
     realtimerenderingengine::RenderTarget* getRenderTarget(RenderGraphResourceHandle handle);
     const realtimerenderingengine::Texture2D* getTexture(RenderGraphResourceHandle handle) const;
+    // 建图时即可查询，包括尚未从池分配的纹理。
+    std::optional<realtimerenderingengine::TextureDesc> textureDescription(RenderGraphResourceHandle handle) const;
 
     // 候选从低到高排列。每次执行结束时发布优先级最高且整张已写出的纹理。
     RenderGraphExportHandle exportTexture(const char* name, std::vector<RenderGraphResourceHandle> candidates);
