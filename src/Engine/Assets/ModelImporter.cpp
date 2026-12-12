@@ -323,6 +323,24 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
     return materialAsset;
 }
 
+bool fitsModelSnapshot(std::uintmax_t size) {
+    return size > 0 && size <= EncodedImage{}.max_size() &&
+        size <= (std::numeric_limits<std::streamsize>::max)();
+}
+
+EncodedImage readModelSnapshot(const std::string& path) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = input.tellg();
+    if (size <= 0) return {};
+    if (!fitsModelSnapshot(static_cast<std::uintmax_t>(size))) {
+        Logger::Error("Model dependency exceeds snapshot limits. path=" + path);
+        return {};
+    }
+    EncodedImage bytes(static_cast<std::size_t>(size));
+    if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)) bytes.clear();
+    return bytes;
+}
+
 namespace {
 // 单次导入内同一文件只读一次。Assimp 可重开主文件、MTL 和外部缓冲，流借用的字节到导入结束仍有效。
 struct ModelFiles {
@@ -331,19 +349,7 @@ struct ModelFiles {
     const EncodedImage& read(const std::string& name) {
         const auto path = std::filesystem::absolute(name).lexically_normal().generic_string();
         auto [entry, added] = files.try_emplace(path);
-        if (added) {
-            // 模型与外部缓冲不受 stb 的 int 输入限制，按流和容器可表示的尺寸检查。
-            std::ifstream input(path, std::ios::binary | std::ios::ate);
-            const std::streamoff size = input.tellg();
-            auto& bytes = entry->second;
-            if (size > 0 && static_cast<std::uintmax_t>(size) <= bytes.max_size() &&
-                size <= (std::numeric_limits<std::streamsize>::max)()) {
-                bytes.resize(static_cast<std::size_t>(size));
-                if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)) bytes.clear();
-            } else if (size > 0) {
-                Logger::Error("Model dependency exceeds snapshot limits. path=" + path);
-            }
-        }
+        if (added) entry->second = readModelSnapshot(path);
         return entry->second;
     }
 };
@@ -537,6 +543,18 @@ std::unique_ptr<ModelImport> ImportSteps::decode() {
     describeVersion(*result, source, files);
     return std::move(result);
 }
+}
+
+EncodedImage extractEmbeddedImage(const std::string& path, const std::string& reference, EncodedImage bytes) {
+    if (bytes.empty() || reference.empty()) return {};
+    ImportSteps steps(ModelSource{path});
+    steps.files.files.emplace(std::filesystem::absolute(path).lexically_normal().generic_string(), std::move(bytes));
+    steps.parse();
+    if (steps.result) {
+        for (auto& [key, image] : steps.result->images)
+            if (image.embeddedName == reference) return std::move(image.embedded);
+    }
+    return {};
 }
 
 std::unique_ptr<ModelImport> importModelAsset(const ModelSource& source) {

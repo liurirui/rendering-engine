@@ -2,6 +2,7 @@
 
 #include <Base/Constants.h>
 #include <memory>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,7 @@ struct ImagePixels {
 };
 
 using EncodedImage = std::vector<unsigned char>;
+bool fitsImageDecoder(std::uintmax_t size);
 EncodedImage readImageBytes(const std::string& path);
 ImagePixels<unsigned char> decodeImage(const unsigned char* bytes, int size);
 ImagePixels<float> decodeHdrImage(const unsigned char* bytes, int size);

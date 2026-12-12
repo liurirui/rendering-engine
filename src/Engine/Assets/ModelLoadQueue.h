@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AssetIdentity.h"
+#include "TextureSource.h"
 #include <Base/JobSystem.h>
 #include <exception>
 #include <functional>
@@ -60,6 +61,13 @@ struct ModelCompletion {
     std::exception_ptr error;
 };
 
+struct TextureCompletion {
+    std::uint64_t ticket;
+    ModelStatus status;
+    std::shared_ptr<Texture2D> texture;
+    std::exception_ptr error;
+};
+
 struct UploadBudget {
     std::size_t bytes = 8 * 1024 * 1024;
     double milliseconds = 2.0;
@@ -92,6 +100,12 @@ public:
     std::optional<ModelRequest> request(ModelSource source, std::uint64_t consumerId,
         ModelLoadMode mode = ModelLoadMode::Reimport, JobPriority priority = JobPriority::Interactive);
     bool cancel(ModelRequest request);
+    // 交互式单图请求独占一个位置，共用执行器。与模型分别轮询，最多一笔单图上传在途。
+    // 单图位置不预留线程池容量，执行器已满时拒绝，可稍后重试。
+    // 必须取走上一次终态才可再次受理。取消后仍须轮询至回收，关闭时允许阻塞。
+    std::optional<std::uint64_t> requestTexture(TextureVariant variant);
+    bool cancelTexture(std::uint64_t ticket);
+    std::optional<TextureCompletion> pollTexture();
     // 宿主按世代和消费者标识复核挂接目标。调用期间禁止递归轮询。
     // 每帧调用一次。零预算只回收和处理终态，单个超大资源独占一次提交机会。
     std::optional<ModelCompletion> poll(UploadBudget budget = {});
@@ -104,6 +118,10 @@ public:
     std::size_t pending() const;
 
 private:
+    struct ImageJob;
+    std::shared_ptr<ImageJob> image_;
+    bool submitJobs(JobGroup group);
+    void cancelPendingImage();
     struct Job;
     ModelRequest subscribe(Job& job, std::uint64_t consumerId);
     void invalidate(Job& job);

@@ -207,12 +207,14 @@ std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, 
 
     Logger::Info("Loading texture. path=" + resolvedPath);
     const auto bytes = readImageBytes(resolvedPath);
-    return uploadImage(resolvedPath, bytes.data(), static_cast<int>(bytes.size()), useSrgb);
+    return uploadImage(resolvedPath, bytes.data(), static_cast<int>(bytes.size()), useSrgb, true);
 }
 
 
-std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string& source, const unsigned char* encodedData,
+std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string& name, const unsigned char* encodedData,
     int dataSize, bool useSrgb) {
+    // 调用方的名字可以恰好是文件路径或内嵌引用，不能借此命中文件资源。
+    const std::string source = "memory:" + name;
     const std::string key = imageKey(source, useSrgb, defaultImageSampler());
     if (auto cached = textureCache_.find(source); cached != textureCache_.end()) {
         if (auto texture = cached->second.find(key)) {
@@ -222,7 +224,7 @@ std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string
     }
 
     Logger::Info("Loading embedded texture. key=" + key + ", bytes=" + std::to_string(dataSize));
-    return uploadImage(source, encodedData, dataSize, useSrgb);
+    return uploadImage(source, encodedData, dataSize, useSrgb, false);
 }
 
 bool AssetManager::CachedImage::reconcile(const CachedImage& published) {
@@ -233,26 +235,77 @@ bool AssetManager::CachedImage::reconcile(const CachedImage& published) {
     return true;
 }
 
-std::shared_ptr<Texture2D> AssetManager::uploadImage(const std::string& source, const unsigned char* data, int size, bool srgb) {
-    const auto key = imageKey(source, srgb, defaultImageSampler());
+void AssetManager::remember(const std::shared_ptr<Texture2D>& texture, TextureSource source) {
+    origins_.insert_or_assign(texture.get(), Origin{texture, std::move(source)});
+}
+
+std::optional<TextureSource> AssetManager::textureSource(const std::shared_ptr<Texture2D>& texture) const {
+    const auto found = origins_.find(texture.get());
+    if (!texture || found == origins_.end() || found->second.texture.lock() != texture) return {};
+    return found->second.source;
+}
+
+std::shared_ptr<Texture2D> AssetManager::matchingTexture(const TextureVariant& variant) const {
+    const auto source = variant.source.key();
+    const auto entry = textureCache_.find(source);
+    if (entry == textureCache_.end() || entry->second.digest != variant.source.digest) return {};
+    return entry->second.find(imageKey(source, variant.srgb, variant.sampler));
+}
+
+std::unique_ptr<TextureUpload> AssetManager::submitImage(const TextureVariant& variant,
+    const ImagePixels<unsigned char>& pixels) {
+    const auto key = imageKey(variant.source.key(), variant.srgb, variant.sampler);
+    const auto [desc, data] = describeUpload(pixels, variant.srgb, key, variant.sampler);
+    return renderContext_.submitTexture(desc, data);
+}
+
+std::shared_ptr<Texture2D> AssetManager::publishImage(const TextureVariant& variant, std::uint64_t revision,
+    std::shared_ptr<Texture2D> texture, bool fileBacked) {
+    if (!texture || !variant.source.digest) return {};
+    const auto source = variant.source.key();
+    const auto key = imageKey(source, variant.srgb, variant.sampler);
+    CachedImage candidate{*variant.source.digest, revision, {{key, std::move(texture)}}};
+    auto found = textureCache_.find(source);
+    if (found != textureCache_.end() && !candidate.reconcile(found->second)) return {};
+    auto winner = candidate.find(key);
+    if (fileBacked) remember(winner, variant.source);
+    textureCache_.insert_or_assign(source, std::move(candidate));
+    return winner;
+}
+
+std::shared_ptr<Texture2D> AssetManager::uploadImage(const std::string& source, const unsigned char* data,
+    int size, bool srgb, bool fileBacked) {
     if (!data || size <= 0) {
-        Logger::Error("Invalid image bytes. key=" + key);
+        Logger::Error("Invalid image bytes. key=" + source);
         return {};
     }
     const auto revision = ++nextRevision_;
-    const auto digest = contentDigest(data, size);
-    auto texture = uploadDecodedTexture(renderContext_, decodeImage(data, size), srgb, key, defaultImageSampler());
-    if (!texture) return {};
-    // 设备调用期间可能已重入发布。相同字节复用赢家，旧内容不得越过较新的发布。
-    CachedImage candidate{digest, revision, {{key, texture}}};
-    auto [entry, inserted] = textureCache_.try_emplace(source, std::move(candidate));
-    if (!inserted) {
-        if (!candidate.reconcile(entry->second)) return {};
-        std::swap(entry->second, candidate);
-    }
-    return entry->second.find(key);
+    TextureVariant variant{{source, {}, contentDigest(data, size)}, srgb, defaultImageSampler()};
+    const auto key = imageKey(source, srgb, variant.sampler);
+    auto texture = uploadDecodedTexture(renderContext_, decodeImage(data, size), srgb, key, variant.sampler);
+    return publishImage(variant, revision, std::move(texture), fileBacked);
 }
 
+std::shared_ptr<Texture2D> AssetManager::loadVariant(TextureVariant variant) {
+    if (!variant.valid()) return {};
+    auto& source = variant.source;
+    source.path = resolvePath(source.path);
+    const auto revision = ++nextRevision_;
+    auto bytes = source.embedded.empty() ? readImageBytes(source.path) : readModelSnapshot(source.path);
+    if (!source.embedded.empty())
+        bytes = extractEmbeddedImage(source.path, source.embedded, std::move(bytes));
+    if (!fitsImageDecoder(bytes.size())) return {};
+    const auto digest = contentDigest(bytes);
+    if (source.digest && digest != *source.digest) return {};
+    source.digest = digest;
+    auto texture = matchingTexture(variant);
+    if (!texture) {
+        const auto key = imageKey(source.key(), variant.srgb, variant.sampler);
+        texture = uploadDecodedTexture(renderContext_, decodeImage(bytes.data(), static_cast<int>(bytes.size())),
+            variant.srgb, key, variant.sampler);
+    }
+    return publishImage(variant, revision, std::move(texture));
+}
 
 std::shared_ptr<ModelAsset> AssetManager::loadModelAsset(const std::string& path) {
     // 模型缓存命中后直接返回导入资产；实例化阶段只创建场景对象，避免再次运行 Assimp。
@@ -439,6 +492,8 @@ std::shared_ptr<ModelAsset> AssetManager::publish(Upload& upload) {
     for (const auto& binding : imported.bindings) {
         auto& slot = modelAsset->materials.at(binding.materialIndex)->material.*binding.slot;
         if (!slot) slot = pendingTextures.at(binding.source).variants.at(imageKey(binding));
+        const auto& image = imported.images.at(binding.source);
+        remember(slot, {image.embeddedName.empty() ? binding.source : resolvedPath, image.embeddedName, image.digest});
     }
     for (auto& asset : modelAsset->materials) {
         auto& material = asset->material;
@@ -530,6 +585,10 @@ void AssetManager::releaseUnusedModels() {
             if (it->second.use_count() == 1) it = image.variants.erase(it);
             else ++it;
         }
+    }
+    for (auto it = origins_.begin(); it != origins_.end();) {
+        if (it->second.texture.expired()) it = origins_.erase(it);
+        else ++it;
     }
 }
 

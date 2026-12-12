@@ -3,6 +3,7 @@
 #include <Base/Constants.h>
 #include "IBLCache.h"
 #include "AssetIdentity.h"
+#include "TextureSource.h"
 #include "ModelLoadQueue.h"
 #include "ShaderLibrary.h"
 #include <filesystem>
@@ -19,6 +20,8 @@ struct MeshAsset;
 class RenderContext;
 class Texture2D;
 class MeshResource;
+class TextureUpload;
+template<class T> struct ImagePixels;
 
 struct MeshResourceStats {
     // 既有计数累计已发布的几何。以下两项按对象寿命计数，包含已创建的候选。
@@ -58,6 +61,9 @@ public:
     std::string resolvePath(const std::string& relativePath) const;
 
     std::shared_ptr<Texture2D> loadTexture2D(const std::string& path, bool useSrgb = false);
+    // 同步读取并核对图源版本。仅可在设备线程调用。
+    std::shared_ptr<Texture2D> loadVariant(TextureVariant variant);
+    std::optional<TextureSource> textureSource(const std::shared_ptr<Texture2D>& texture) const;
     std::unique_ptr<Texture2D> loadEnvironmentTexture(const std::string& path);
     EnvironmentHdrSource readEnvironmentSource(const std::string& path);
     std::unique_ptr<Texture2D> loadEnvironmentTexture(const EnvironmentHdrSource& source, const SamplerInfo& sampler);
@@ -91,7 +97,18 @@ private:
         // 在候选中合并同版本的已发布变体。不同内容只能由更新的请求整组替换。
         bool reconcile(const CachedImage& published);
     };
-    std::shared_ptr<Texture2D> uploadImage(const std::string& source, const unsigned char* data, int size, bool srgb);
+    struct Origin {
+        std::weak_ptr<Texture2D> texture;
+        TextureSource source;
+    };
+    // 不持有设备对象。旧版本仍被场景或历史引用时也可查询其独立图源。
+    std::unordered_map<const Texture2D*, Origin> origins_;
+    void remember(const std::shared_ptr<Texture2D>& texture, TextureSource source);
+    std::shared_ptr<Texture2D> matchingTexture(const TextureVariant& variant) const;
+    std::unique_ptr<TextureUpload> submitImage(const TextureVariant& variant, const ImagePixels<unsigned char>& pixels);
+    std::shared_ptr<Texture2D> publishImage(const TextureVariant& variant, std::uint64_t revision,
+        std::shared_ptr<Texture2D> texture, bool fileBacked = true);
+    std::shared_ptr<Texture2D> uploadImage(const std::string& source, const unsigned char* data, int size, bool srgb, bool fileBacked);
     using TextureCache = std::unordered_map<std::string, CachedImage>;
     struct Upload;
     // 仅在设备所有者线程消费候选，全部上传成功后才对外发布。

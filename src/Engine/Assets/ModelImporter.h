@@ -46,6 +46,13 @@ struct ModelImportResult {
 JobGroup modelImportJobs(ModelSource source, std::uint64_t generation, JobPriority priority,
     const std::shared_ptr<ModelImportResult>& result);
 
+// 模型及其伴随文件不受单张图片解码器的 int 长度限制。
+bool fitsModelSnapshot(std::uintmax_t size);
+EncodedImage readModelSnapshot(const std::string& path);
+
+// 解析模型并复制指定压缩图片，不解码其他贴图或创建设备资源。
+EncodedImage extractEmbeddedImage(const std::string& path, const std::string& reference, EncodedImage bytes);
+
 // 保留文件上下文供 Assimp 解析伴随文件。失败返回空，缺图在对应图片中保留诊断。
 std::unique_ptr<ModelImport> importModelAsset(const ModelSource& source);
 inline std::unique_ptr<ModelImport> importModelAsset(const std::string& path) {

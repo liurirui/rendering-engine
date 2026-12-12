@@ -7,10 +7,14 @@
 
 NAMESPACE_START
 
+bool fitsImageDecoder(std::uintmax_t size) {
+    return size > 0 && size <= (std::numeric_limits<int>::max)();
+}
+
 EncodedImage readImageBytes(const std::string& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     const std::streamoff size = file.tellg();
-    if (size <= 0 || size > (std::numeric_limits<int>::max)()) return {};
+    if (size <= 0 || !fitsImageDecoder(static_cast<std::uintmax_t>(size))) return {};
     EncodedImage bytes(static_cast<std::size_t>(size));
     if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)) return {};
     return bytes;

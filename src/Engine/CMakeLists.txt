@@ -103,6 +103,8 @@ set(Assets_SOURCES
     "${CURRENT_DIR}/Assets/GltfTextureTransform.cpp"
     "${CURRENT_DIR}/Assets/GltfTextureTransform.h"
     "${CURRENT_DIR}/Assets/ModelImporter.cpp"
+    "${CURRENT_DIR}/Assets/TextureSource.h"
+    "${CURRENT_DIR}/Assets/TextureRequest.cpp"
     "${CURRENT_DIR}/Assets/ModelLoadQueue.cpp"
     "${CURRENT_DIR}/Assets/ModelLoadQueue.h"
     "${CURRENT_DIR}/Assets/ModelUpload.h"

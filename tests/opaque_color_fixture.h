@@ -13,6 +13,8 @@
 #include <Engine/Scene/Scene.h>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <thread>
 #include <functional>
 #include <iostream>
 
@@ -403,6 +405,26 @@ void main() {
         require(sample() == glm::vec3(1), "imported UV or nearest filtering failed");
         source.baseColorUV.offset = {.5f, .5f};
         require(sample() == glm::vec3(0, 1, 0), "independent wrap modes failed");
+        // 内嵌原图由工作线程重新解析并解码。只改 U 寻址时，偏移后的采样从右上绿切到左上红。
+        const auto original = source.diffuseMap;
+        const auto origin = assets.textureSource(original).value();
+        require(!origin.embedded.empty() && origin.digest, "missing embedded texture origin");
+        TextureVariant variant{origin, true, original->desc().sampler};
+        variant.sampler.addressMode = SamplerAddressMode::Repeat;
+        ModelLoadQueue queue(assets, 9);
+        auto ticket = queue.requestTexture(variant).value();
+        std::optional<TextureCompletion> event;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!(event = queue.pollTexture()) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        require(event && event->ticket == ticket && event->status == ModelStatus::Ready &&
+            event->texture && event->texture != original && assets.loadVariant(variant) == event->texture,
+            "async embedded texture variant failed");
+        source.diffuseMap = event->texture;
+        require(sample() == glm::vec3(1, 0, 0), "async repeat U did not sample red");
+        source.diffuseMap = original;
+        require(sample() == glm::vec3(0, 1, 0), "sampler edit changed original");
+        std::cout << backend << " async embedded repeat U: red, original: green\n";
         std::cout << backend << " imported UV1 nearest: white, clamp U repeat V: green\n";
     }
     sources.write("slot_zero.vert", R"glsl(#version 420 core

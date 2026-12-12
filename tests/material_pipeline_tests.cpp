@@ -1781,6 +1781,84 @@ public:
     void shutdown() override { tasks.clear(); }
 };
 
+static void verifyTextureRequests(FaultInjectingContext& context) {
+    // 用相同的绝对路径作为内存图名字，两种载入顺序均应读到独立像素和来源。
+    for (bool fileFirst : {false, true}) {
+        AssetManager cache(context, ".");
+        const auto path = cache.resolvePath("logs/material-regression/origin.ppm");
+        std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+        std::ofstream(path, std::ios::binary) << "P6\n1 1\n255\nabc";
+        const unsigned char data[] = "P6\n1 1\n255\nxyz";
+        auto file = fileFirst ? cache.loadTexture2D(path) : nullptr;
+        auto memory = cache.loadEmbeddedTexture2D(path, data, sizeof(data) - 1);
+        if (!fileFirst) file = cache.loadTexture2D(path);
+        require(file && memory && file != memory && cache.textureSource(file).value().path == path &&
+            !cache.textureSource(memory) && memory == cache.loadEmbeddedTexture2D(path, data, sizeof(data) - 1),
+            "memory source collided with a file");
+        const auto red = [&](const auto& texture) {
+            context.bindTexture2D(0, texture.get());
+            unsigned char pixel[4] = {};
+            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+            return pixel[0];
+        };
+        require(red(file) == 'a' && red(memory) == 'x', "file and memory pixels mixed");
+    }
+    AssetManager assets(context, ".");
+    auto executor = std::make_unique<ManualModelExecutor>();
+    auto& tasks = *executor;
+    ModelLoadQueue queue(assets, 8, 1, std::move(executor));
+    TextureVariant variant{{"resources/textures/wood.png"}, true};
+    variant.sampler.addressMode = SamplerAddressMode::ClampToBorder;
+    require(!queue.requestTexture(variant) && tasks.tasks.empty(), "accepted unsupported sampler");
+    variant.sampler.addressMode = SamplerAddressMode::Repeat;
+    const auto first = queue.requestTexture(variant).value();
+    require(!queue.requestTexture(variant) && !queue.pollTexture() && !queue.cancelTexture(first + 1),
+        "texture request lost exclusivity");
+    require(queue.cancelTexture(first) && queue.pollTexture().value().status == ModelStatus::Cancelled,
+        "CPU cancellation lost");
+    tasks.finish(0);
+    require(!queue.pollTexture(), "late CPU result delivered twice");
+    for (int mode = 0; mode < 3; ++mode) {
+        const auto ticket = queue.requestTexture(variant).value();
+        tasks.finish(tasks.tasks.size() - 1);
+        UploadProbe probe;
+        probe.failQuery = mode == 1;
+        context.nextProbe = &probe;
+        require(!queue.pollTexture() && !probe.destroyed, "pending upload released early");
+        if (!mode) require(queue.cancelTexture(ticket), "cannot cancel device upload");
+        require(!queue.pollTexture() && !probe.destroyed, "unconfirmed upload retired");
+        probe.complete = true;
+        const auto event = queue.pollTexture().value();
+        const auto expected = !mode ? ModelStatus::Cancelled : mode == 1 ? ModelStatus::Failed : ModelStatus::Ready;
+        require(event.ticket == ticket && event.status == expected && bool(event.texture) == (mode == 2) &&
+            bool(event.error) == (mode == 1) && probe.destroyed == 1 && probe.claimed == (mode == 2) &&
+            !queue.pollTexture(), "wrong transfer outcome or ownership");
+        if (event.texture) {
+            variant.source = assets.textureSource(event.texture).value();
+            require(variant.source.digest && variant.source.embedded.empty() &&
+                assets.loadVariant(variant) == event.texture, "missing image origin or duplicate variant");
+        }
+    }
+    auto changed = variant;
+    changed.source.digest = *variant.source.digest ^ 1;
+    require(!assets.loadVariant(changed) && queue.requestTexture(changed), "wrong digest handling");
+    tasks.finish(tasks.tasks.size() - 1);
+    require(queue.pollTexture().value().status == ModelStatus::Failed, "wrong image revision loaded");
+    variant.srgb = false;
+    require(queue.requestTexture(variant).has_value(), "could not schedule linear variant");
+    tasks.finish(tasks.tasks.size() - 1);
+    context.slowFailure = true;
+    require(queue.pollTexture().value().status == ModelStatus::Failed, "failed GPU upload accepted");
+    require(queue.requestTexture(variant).has_value(), "could not retry texture");
+    tasks.finish(tasks.tasks.size() - 1);
+    UploadProbe closing;
+    context.nextProbe = &closing;
+    require(!queue.pollTexture(), "closing fixture unexpectedly ready");
+    queue.close();
+    require(queue.pollTexture().value().status == ModelStatus::Cancelled && closing.destroyed == 1 &&
+        !closing.claimed && !queue.pollTexture() && !queue.requestTexture(variant), "texture shutdown leaked");
+}
+
 static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& assets) {
     struct Files {
         std::string base = "retry-model-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
@@ -1968,6 +2046,9 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
         const auto reused = queue.poll(whole).value().model;
         require(reused && reused == live.lock() && !diffuse(*reused) && queue.lastFrame().submittedCount == 0,
             "edited shared texture triggered an unintended reload");
+        for (const auto& asset : reused->materials)
+            if (asset->imported->diffuseMap)
+                require(asset->material.roughness == .125f, "ordinary reuse lost shared roughness");
         require(queue.request(outer, 2, ModelLoadMode::Reimport).has_value(), "explicit reload rejected");
         tasks.finish(1);
         const auto reloaded = queue.poll(whole).value().model;
@@ -2608,6 +2689,7 @@ static void run() {
         }, nullptr);
     }
     AssetManager assets(context, ".");
+    verifyTextureRequests(context);
     checkModelImportRetry(context, assets);
     verifyModelPublication(context);
     verifyTexturePriority(context);

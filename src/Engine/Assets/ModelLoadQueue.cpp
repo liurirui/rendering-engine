@@ -93,6 +93,7 @@ ModelLoadQueue::ModelLoadQueue(AssetManager& assets, std::uint64_t generation,
 
 ModelLoadQueue::~ModelLoadQueue() {
     close();
+    pollTexture();
     while (poll()) {}
 }
 
@@ -100,6 +101,26 @@ std::size_t ModelLoadQueue::pending() const {
     std::size_t count = 0;
     for (const auto& job : jobs_) count += job.subscribers.size();
     return count;
+}
+
+bool ModelLoadQueue::submitJobs(JobGroup group) {
+    const auto cancellation = group.context.cancellation;
+    submitting_ = true;
+    bool accepted = false;
+    try {
+        accepted = executor_->submit(std::move(group));
+    } catch (...) {
+        submitting_ = false;
+        if (closed_) executor_->shutdown();
+        throw;
+    }
+    submitting_ = false;
+    if (closed_) {
+        cancellation.cancel();
+        executor_->shutdown();
+        return {};
+    }
+    return accepted;
 }
 
 std::optional<ModelRequest> ModelLoadQueue::request(ModelSource source, std::uint64_t consumerId,
@@ -124,22 +145,7 @@ std::optional<ModelRequest> ModelLoadQueue::request(ModelSource source, std::uin
     std::list<Job> candidate;
     candidate.push_back({assigned, mode, key, source.path, result});
     const auto id = subscribe(candidate.front(), consumerId);
-    submitting_ = true;
-    bool accepted = false;
-    try {
-        accepted = executor_->submit(modelImportJobs(std::move(source), generation_, priority, result));
-    } catch (...) {
-        submitting_ = false;
-        if (closed_) executor_->shutdown();
-        throw;
-    }
-    submitting_ = false;
-    if (closed_) {
-        result->cancellation.cancel();
-        executor_->shutdown();
-        return {};
-    }
-    if (!accepted) return {};
+    if (!submitJobs(modelImportJobs(std::move(source), generation_, priority, result))) return {};
     // 提交期间同步重导入也可能已领取更新的修订号。
     if (revision < id.assetRevision) revision = id.assetRevision;
     jobs_.splice(jobs_.end(), candidate);
@@ -311,6 +317,7 @@ void ModelLoadQueue::close() {
     if (closed_) return;
     closed_ = true;
     ++generation_;
+    cancelPendingImage();
     for (auto& job : jobs_) {
         invalidate(job);
         for (auto& sub : job.subscribers) {
