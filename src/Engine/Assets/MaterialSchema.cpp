@@ -111,9 +111,24 @@ const MaterialValue* MaterialOverrides::find(std::string_view id) const {
 
 Material MaterialOverrides::resolve(const Material& base) const {
     Material result = base;
-    for (const auto& [id, value] : values_)
-        assignParameter(result, *materialParameter(id), value);
+    applyTo(result);
     return result;
+}
+
+void MaterialOverrides::applyTo(Material& target) const {
+    for (const auto& [id, value] : values_)
+        assignParameter(target, *materialParameter(id), value);
+}
+
+void MaterialOverrides::capture(std::string_view id, const Material& source) {
+    if (const auto* parameter = materialParameter(id))
+        values_.insert_or_assign(parameter->id, parameter->read(source));
+}
+
+void MaterialOverrides::copyFrom(std::string_view id, const MaterialOverrides& source) {
+    auto it = source.values_.find(id);
+    if (it == source.values_.end()) reset(id);
+    else values_.insert_or_assign(it->first, it->second);
 }
 
 MaterialOverrides MaterialOverrides::migrate(const Material& base, const Material& snapshot, LegacyMaterialMode mode) {

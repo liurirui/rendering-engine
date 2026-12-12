@@ -1,0 +1,54 @@
+#pragma once
+
+#include <Base/Constants.h>
+#include <memory>
+#include <vector>
+
+NAMESPACE_START
+
+class Scene;
+
+// 命令在宿主线程串行执行。失败必须保持目标不变，不得重入历史。
+struct EditCommand {
+    virtual ~EditCommand() = default;
+    virtual bool apply(Scene& scene) = 0;
+    virtual bool revert(Scene& scene) = 0;
+};
+
+// 由应用文档持有。历史可能保留贴图，关闭项目时须在设备销毁之前清空。
+class EditHistory {
+public:
+    bool execute(Scene& scene, std::unique_ptr<EditCommand> command) {
+        // 在执行之前保证有空间记录命令，失败仍可重做原分支。
+        if (entries_.capacity() < limit_ + 1) entries_.reserve(limit_ + 1);
+        if (!command || !command->apply(scene)) return false;
+        entries_.resize(cursor_);
+        entries_.push_back(std::move(command));
+        if (entries_.size() > limit_) entries_.erase(entries_.begin());
+        cursor_ = entries_.size();
+        return true;
+    }
+    bool undo(Scene& scene) {
+        if (!canUndo() || !entries_[cursor_ - 1]->revert(scene)) return false;
+        --cursor_;
+        return true;
+    }
+    bool redo(Scene& scene) {
+        if (!canRedo() || !entries_[cursor_]->apply(scene)) return false;
+        ++cursor_;
+        return true;
+    }
+    bool canUndo() const { return cursor_ != 0; }
+    bool canRedo() const { return cursor_ < entries_.size(); }
+    void clear() {
+        entries_.clear();
+        cursor_ = 0;
+    }
+
+private:
+    static constexpr std::size_t limit_ = 256;
+    std::vector<std::unique_ptr<EditCommand>> entries_;
+    std::size_t cursor_ = 0;
+};
+
+NAMESPACE_END

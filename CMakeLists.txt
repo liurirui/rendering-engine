@@ -27,6 +27,8 @@ add_subdirectory("${PROJECT_SOURCE_DIR}/src/Engine")
 set_property(TARGET glad stb_image PROPERTY FOLDER "Third Party")
 set_property(TARGET engine engine_opengl PROPERTY FOLDER "Engine")
 
+add_subdirectory(src/Application)
+
 option(BUILD_VULKAN "Build the Vulkan rendering backend" OFF)
 if(BUILD_VULKAN)
     add_subdirectory(src/Engine/RHI/Vulkan)

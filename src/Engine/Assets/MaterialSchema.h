@@ -51,6 +51,10 @@ public:
     const MaterialValue* find(std::string_view id) const;
     bool empty() const { return values_.empty(); }
     Material resolve(const Material& base) const;
+    // 只复制已有数据，用于撤销时保留旧值和缺项。新输入必须走 set 校验。
+    void capture(std::string_view id, const Material& source);
+    void copyFrom(std::string_view id, const MaterialOverrides& source);
+    void applyTo(Material& target) const;
 
     static MaterialOverrides migrate(const Material& base, const Material& snapshot, LegacyMaterialMode mode);
 private:

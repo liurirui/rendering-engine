@@ -1,0 +1,172 @@
+#include <Application/MaterialEditing.h>
+#include <Assets/AssetTypes.h>
+#include <iostream>
+#include <limits>
+#include <cmath>
+#include <stdexcept>
+
+using namespace realtimerenderingengine;
+
+namespace {
+void require(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+void verifyImplicitBase() {
+    Mesh mesh;
+    auto base = std::make_shared<MaterialAsset>();
+    base->material.diffuseColor = glm::vec3(1, 0, 0);
+    mesh.materialInstance = std::make_shared<MaterialInstance>(base);
+    require(mesh.setMaterialOverride("roughness", .25f) &&
+        mesh.resolvedMaterial().diffuseColor == base->material.diffuseColor, "write lost implicit base");
+    Mesh copy = mesh;
+    require(copy.ensureMaterialInstance().overrides.set("roughness", .5f) &&
+        copy.materialInstance->baseMaterial == base && mesh.resolvedMaterial().roughness == .25f &&
+        copy.resolvedMaterial().roughness == .5f, "detaching lost implicit base");
+    copy.resetMaterialInstance();
+    require(copy.materialAsset == base && !copy.hasMaterialOverrides(), "reset lost implicit base");
+    mesh.materialAsset = std::make_shared<MaterialAsset>();
+    require(mesh.setMaterialOverride("opacity", .75f) && mesh.materialInstance->baseMaterial == mesh.materialAsset,
+        "implicit base displaced explicit asset");
+}
+
+void verifyMixedTargets() {
+    Scene scene("mixed");
+    EditHistory history;
+    auto base = std::make_shared<MaterialAsset>();
+    auto a = std::make_unique<SceneNode>("explicit");
+    auto b = std::make_unique<SceneNode>("implicit");
+    a->addMesh(std::make_unique<Mesh>());
+    b->addMesh(std::make_unique<Mesh>());
+    auto& explicitMesh = *a->getMeshes().front();
+    auto& implicitMesh = *b->getMeshes().front();
+    explicitMesh.materialAsset = base;
+    implicitMesh.materialInstance = std::make_shared<MaterialInstance>(base);
+    require(implicitMesh.setMaterialOverride("opacity", .5f) && scene.attach(std::move(a)) &&
+        scene.attach(std::move(b)), "mixed scene failed");
+    auto shared = MaterialTarget::capture(scene, implicitMesh, MaterialScope::Shared).value();
+    auto instance = MaterialTarget::capture(scene, implicitMesh, MaterialScope::Instance).value();
+    auto other = MaterialTarget::capture(scene, explicitMesh, MaterialScope::Shared).value();
+    require(other.affectedNodes(scene).size() == 2 && shared.affectedNodes(scene).size() == 2 &&
+        editMaterial(history, scene, shared, {{"roughness", .25f}}) &&
+        explicitMesh.resolvedMaterial().roughness == .25f, "implicit asset excluded");
+    require(resetMaterialOverrides(history, scene, instance) && shared.affectedNodes(scene).size() == 2 &&
+        history.undo(scene) && history.undo(scene) && implicitMesh.resolvedMaterial().roughness == 1.f,
+        "reset changed effective identity");
+    implicitMesh.materialAsset = std::make_shared<MaterialAsset>();
+    require(!history.redo(scene) && !shared.resolve(scene) && other.affectedNodes(scene).size() == 1,
+        "explicit version did not displace implicit target");
+}
+
+void run() {
+    Scene scene("editing");
+    EditHistory history;
+    auto asset = std::make_shared<MaterialAsset>();
+    auto source = std::make_shared<MeshAsset>();
+    source->material = asset;
+    source->materialKey = "model/material/body";
+    auto add = [&](const char* name) {
+        auto node = std::make_unique<SceneNode>(name);
+        auto* result = node.get();
+        for (int i = 0; i < 2; ++i) {
+            auto mesh = std::make_unique<Mesh>();
+            mesh->materialAsset = asset;
+            mesh->source = source;
+            node->addMesh(std::move(mesh));
+        }
+        require(scene.attach(std::move(node)), "attach failed");
+        return result;
+    };
+    auto* a = add("same");
+    auto* b = add("same");
+    b->setVisible(false);
+    auto& mesh = *a->getMeshes()[1];
+    auto shared = MaterialTarget::capture(scene, mesh, MaterialScope::Shared).value();
+    auto instance = MaterialTarget::capture(scene, mesh, MaterialScope::Instance).value();
+    require(shared.assetKey() == source->materialKey && shared.affectedNodes(scene).size() == 2 &&
+        instance.affectedNodes(scene) == std::vector<SceneNode::Id>{a->getId()}, "wrong affected objects");
+    const glm::vec3 red(1, 0, 0);
+    require(editMaterial(history, scene, instance, {{"baseColor", red}, {"map.normal", MaterialTexture{}},
+        {"opacity", 1.f}}), "batch failed");
+    require(mesh.resolvedMaterial().diffuseColor == red && !a->getMeshes()[0]->hasMaterialOverrides() &&
+        !b->getMeshes()[1]->hasMaterialOverrides(), "wrong slot edited");
+    require(editMaterial(history, scene, shared, {{"opacity", .5f}, {"roughness", .25f}}) &&
+        mesh.resolvedMaterial().opacity == 1 && mesh.resolvedMaterial().roughness == .25f, "bad inheritance");
+    require(editMaterial(history, scene, instance, {{"opacity", std::nullopt}}) &&
+        mesh.resolvedMaterial().opacity == .5f && history.undo(scene) && mesh.resolvedMaterial().opacity == 1,
+        "single reset lost same-value override");
+    require(!editMaterial(history, scene, shared, {{"roughness", .75f}, {"opacity", 2.f}}) &&
+        !editMaterial(history, scene, shared, {{"roughness", .75f}, {"roughness", .5f}}) &&
+        asset->material.roughness == .25f && history.canRedo(), "failed edit changed state");
+    require(resetMaterialOverrides(history, scene, instance) && !mesh.hasMaterialOverrides() &&
+        !history.canRedo() && history.undo(scene) && mesh.materialInstance->overrides.find("map.normal") &&
+        mesh.resolvedMaterial().diffuseColor == red, "batch undo lost overrides");
+    require(history.undo(scene) && history.undo(scene) && !mesh.hasMaterialOverrides() &&
+        history.redo(scene) && history.redo(scene), "history traversal failed");
+
+    Scene other("editing");
+    auto detached = scene.detach(a);
+    require(!history.undo(scene) && !history.undo(other) && !instance.resolve(scene) &&
+        asset->material.opacity == .5f, "stale target was modified");
+    require(scene.attach(std::move(detached)) && history.undo(scene), "failed undo moved cursor");
+    mesh.materialAsset = std::make_shared<MaterialAsset>();
+    require(!history.redo(scene) && !shared.resolve(scene), "late edit crossed asset version");
+    mesh.materialAsset = asset;
+    asset->material.opacity = .125f;
+    require(!history.redo(scene) && asset->material.opacity == .125f, "redo overwrote external edit");
+    history.clear();
+
+    // 旧快照中超出新编辑范围的值也要能撤销。
+    auto legacy = asset->material;
+    legacy.refractiveIndex = 4.f;
+    mesh.ensureMaterialInstance().overrides = MaterialOverrides::migrate(asset->material, legacy,
+        LegacyMaterialMode::Differences);
+    require(resetMaterialOverrides(history, scene, instance) && history.undo(scene) &&
+        mesh.resolvedMaterial().refractiveIndex == 4.f, "legacy restore rejected");
+
+    history.clear();
+    b->addMesh(std::make_unique<Mesh>(mesh));
+    const auto& copy = *b->getMeshes().back();
+    require(copy.materialInstance == mesh.materialInstance, "copy did not exercise shared instance");
+    const auto originalColor = copy.resolvedMaterial().diffuseColor;
+    require(editMaterial(history, scene, instance, {{"baseColor", red}}) &&
+        copy.resolvedMaterial().diffuseColor == originalColor && mesh.resolvedMaterial().diffuseColor == red &&
+        history.undo(scene) && copy.resolvedMaterial().diffuseColor == originalColor &&
+        history.redo(scene) && copy.resolvedMaterial().diffuseColor == originalColor, "edit leaked to copied mesh");
+
+    history.clear();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    asset->material.roughness = nan;
+    require(!editMaterial(history, scene, shared, {{"roughness", nan}}) &&
+        editMaterial(history, scene, shared, {{"roughness", .5f}}) && history.undo(scene) &&
+        std::isnan(asset->material.roughness) && history.redo(scene) && asset->material.roughness == .5f,
+        "invalid legacy scalar could not be repaired");
+    legacy = asset->material;
+    legacy.diffuseColor.g = nan;
+    mesh.publishMaterialOverrides(MaterialOverrides::migrate(asset->material, legacy, LegacyMaterialMode::Differences));
+    require(!editMaterial(history, scene, instance, {{"baseColor", legacy.diffuseColor}}) &&
+        resetMaterialOverrides(history, scene, instance) && history.undo(scene) &&
+        std::isnan(mesh.resolvedMaterial().diffuseColor.g) && history.redo(scene) && !mesh.hasMaterialOverrides(),
+        "invalid legacy vector could not be reset");
+    require(history.undo(scene), "could not restore legacy vector");
+    legacy.diffuseColor.r = .5f;
+    mesh.publishMaterialOverrides(MaterialOverrides::migrate(asset->material, legacy, LegacyMaterialMode::Differences));
+    require(!history.redo(scene), "NaN hid a different component change");
+
+    history.clear();
+    for (int i = 1; i <= 257; ++i)
+        require(editMaterial(history, scene, shared, {{"thickness", float(i)}}), "history fill failed");
+    for (int i = 0; i < 256; ++i) require(history.undo(scene), "bounded undo failed");
+    require(!history.canUndo() && asset->material.transmissionThickness == 1.f, "history evicted wrong command");
+}
+}
+
+int main() try {
+    verifyImplicitBase();
+    verifyMixedTargets();
+    run();
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

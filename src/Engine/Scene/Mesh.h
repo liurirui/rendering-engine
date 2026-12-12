@@ -22,23 +22,38 @@ struct MeshAsset;
         // 基础材质来自共享 ModelAsset；实例覆盖仅在用户实际编辑时创建。
         std::shared_ptr<MaterialAsset> materialAsset;
         std::shared_ptr<MaterialInstance> materialInstance;
+        std::shared_ptr<MaterialAsset> effectiveMaterialAsset() const {
+            if (materialAsset || !materialInstance) return materialAsset;
+            return materialInstance->baseMaterial;
+        }
+        // 可写引用只借用到下一次复制、提交或替换实例。已共享的实例在写入前分离。
         MaterialInstance& ensureMaterialInstance() {
             if (!materialInstance) {
-                materialInstance.reset(new MaterialInstance(materialAsset));
+                materialInstance = std::make_shared<MaterialInstance>(materialAsset);
+            } else if (materialInstance.use_count() > 1) {
+                publishMaterialOverrides(materialInstance->overrides);
             }
             return *materialInstance;
         }
-        bool setMaterialOverride(std::string_view id, const MaterialValue& value) {
-            if (materialInstance) return materialInstance->overrides.set(id, value);
-            auto instance = std::make_shared<MaterialInstance>(materialAsset);
-            if (!instance->overrides.set(id, value)) return false;
+        void publishMaterialOverrides(MaterialOverrides overrides) {
+            auto instance = std::make_shared<MaterialInstance>(effectiveMaterialAsset());
+            instance->overrides = std::move(overrides);
             materialInstance = std::move(instance);
+        }
+        bool setMaterialOverride(std::string_view id, const MaterialValue& value) {
+            MaterialOverrides next;
+            if (materialInstance) next = materialInstance->overrides;
+            if (!next.set(id, value)) return false;
+            publishMaterialOverrides(std::move(next));
             return true;
         }
         bool hasMaterialOverrides() const {
             return materialInstance && !materialInstance->overrides.empty();
         }
-        void resetMaterialInstance() { materialInstance.reset(); }
+        void resetMaterialInstance() {
+            materialAsset = effectiveMaterialAsset();
+            materialInstance.reset();
+        }
         Material resolvedMaterial() const {
             return resolveMaterial(materialAsset.get(), materialInstance.get());
         }
