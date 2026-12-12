@@ -10,21 +10,21 @@
 namespace realtimerenderingengine {
 namespace {
 
-SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, MeshAsset& asset,
+SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset& asset,
     const char* key, bool castShadows) {
-    for (const auto& vertex : asset.vertices) asset.localBounds.encapsulate(vertex.position);
-    auto resource = assets.loadMeshResource(key, asset);
-    if (!resource) return nullptr;
+    const auto geometry = assets.loadProceduralMesh(key, asset);
+    if (!geometry) return nullptr;
 
     auto node = std::make_unique<SceneNode>(asset.name);
     auto mesh = std::make_unique<Mesh>();
     mesh->name = asset.name;
-    mesh->localBounds = asset.localBounds;
-    mesh->hasNormals = asset.hasNormals;
-    mesh->hasTexCoords = asset.hasTexCoords;
-    mesh->hasTangents = asset.hasTangents;
+    mesh->source = geometry;
+    mesh->localBounds = geometry->localBounds;
+    mesh->hasNormals = geometry->hasNormals;
+    mesh->hasTexCoords = geometry->hasTexCoords;
+    mesh->hasTangents = geometry->hasTangents;
     mesh->castShadows = castShadows;
-    mesh->resource = std::move(resource);
+    mesh->resource = geometry->resource;
     mesh->materialAsset = asset.material;
     auto* result = node.get();
     node->addMesh(std::move(mesh));

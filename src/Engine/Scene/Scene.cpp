@@ -5,45 +5,10 @@
 #include <Base/Logger.h>
 #include <algorithm>
 #include <atomic>
-#include <limits>
+#include <cmath>
+#include <tuple>
 #include <utility>
 NAMESPACE_START
-
-namespace {
-
-bool intersectRayBounds(const glm::vec3& origin, const glm::vec3& direction,
-    const Bounds& bounds, float& distance) {
-    if (!bounds.isValid()) {
-        return false;
-    }
-
-    float nearDistance = 0.0f;
-    float farDistance = (std::numeric_limits<float>::max)();
-    for (int axis = 0; axis < 3; ++axis) {
-        const float originAxis = origin[axis];
-        const float directionAxis = direction[axis];
-        if (glm::abs(directionAxis) < 1e-6f) {
-            if (originAxis < bounds.min[axis] || originAxis > bounds.max[axis]) {
-                return false;
-            }
-            continue;
-        }
-
-        float t0 = (bounds.min[axis] - originAxis) / directionAxis;
-        float t1 = (bounds.max[axis] - originAxis) / directionAxis;
-        if (t0 > t1) std::swap(t0, t1);
-        nearDistance = (glm::max)(nearDistance, t0);
-        farDistance = (glm::min)(farDistance, t1);
-        if (nearDistance > farDistance) {
-            return false;
-        }
-    }
-
-    distance = nearDistance;
-    return farDistance >= 0.0f;
-}
-
-} // 匿名命名空间结束
 
 namespace {
 std::uint64_t nextSceneInstanceId() {
@@ -302,40 +267,65 @@ SceneNode* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
 
 SceneNode* Scene::pickObject(const CameraView& view, const glm::vec2& point,
     const glm::vec2& viewportSize, Mesh** pickedMesh) {
-    if (pickedMesh) {
-        *pickedMesh = nullptr;
-    }
+    const auto hit = pickFace(view, point, viewportSize);
+    auto* object = hit ? findNode(hit->node) : nullptr;
+    if (pickedMesh) *pickedMesh = object ? object->findMesh(hit->slot) : nullptr;
+    return object;
+}
 
-    glm::vec3 rayOrigin;
-    glm::vec3 rayDirection;
-    if (!view.screenRay(point, viewportSize, rayOrigin, rayDirection)) return nullptr;
-    float closestDistance = (std::numeric_limits<float>::max)();
-    SceneNode* closestObject = nullptr;
-    Mesh* closestMesh = nullptr;
+std::optional<MeshHit> Scene::pickFace(const CameraView& view, const glm::vec2& point, const glm::vec2& viewportSize) {
+    if (!(point.x >= 0 && point.y >= 0 && point.x < viewportSize.x && point.y < viewportSize.y))
+        return std::nullopt;
+    glm::vec3 origin, direction;
+    if (!view.screenRay(point, viewportSize, origin, direction)) return std::nullopt;
+    auto hit = pickRay(origin, direction);
+    if (!hit) return std::nullopt;
+    // 屏幕选择止于实际投影的远裁剪面。不能用固定相机距离截断斜向射线。
+    const auto clip = glm::dmat4(view.viewProjection()) * glm::dvec4(hit->position, 1);
+    if (!(clip.w > 0 && clip.z <= clip.w)) return std::nullopt;
+    return hit;
+}
 
+std::optional<MeshHit> Scene::pickRay(const glm::dvec3& origin, const glm::dvec3& direction) {
+    if (glm::any(glm::isnan(origin)) || glm::any(glm::isinf(origin)) ||
+        glm::any(glm::isnan(direction)) || glm::any(glm::isinf(direction))) return std::nullopt;
+    const auto components = glm::abs(direction);
+    const double scale = (std::max)({components.x, components.y, components.z});
+    if (scale == 0) return std::nullopt;
+
+    std::optional<MeshHit> best;
     updateWorldTransforms();
-    for (SceneNode* object : getVisibleMeshNodes()) {
-        for (const auto& mesh : object->getMeshes()) {
-            if (!mesh || !mesh->visible || !mesh->localBounds.isValid() ||
-                (mesh->range && (!mesh->resource || !mesh->range->valid(mesh->resource->indexCount()) ||
-                    !mesh->range->indexCount))) {
-                continue;
+    for (const auto* node : getVisibleMeshNodes()) {
+        const glm::dmat4 world(node->getTransform().worldMatrix());
+        const auto determinant = glm::determinant(world);
+        if (!std::isfinite(determinant) || determinant == 0) continue;
+        const auto inverse = glm::inverse(world);
+        // 平移只作用于原点。保留逆变换后的方向长度，跨对象时统一使用世界命中距离。
+        const glm::dvec3 localOrigin(inverse * glm::dvec4(origin, 1));
+        const glm::dvec3 localDirection(inverse * glm::dvec4(direction / scale, 0));
+        for (const auto& mesh : node->getMeshes()) {
+            const auto& asset = mesh->source;
+            if (!mesh->visible || !asset || !asset->bvh ||
+                !intersectsBounds(mesh->localBounds, localOrigin, localDirection)) continue;
+            const auto range = mesh->range.value_or(MeshRange{0, static_cast<std::uint32_t>(asset->indices.size())});
+            const auto hit = asset->bvh->intersect(*asset, range, localOrigin, localDirection);
+            if (!hit) continue;
+            const glm::dvec3 point(world * glm::dvec4(hit->position, 1));
+            const auto offset = point - origin;
+            const double distance = std::hypot(offset.x, offset.y, offset.z);
+            if (!std::isfinite(distance)) continue;
+            MeshHit candidate{node->getId(), mesh->slotId(), hit->face, point, hit->barycentric, distance};
+            // 同距命中不依赖遍历顺序，重排槽位仍选中同一个面。
+            if (best) {
+                if (sameHitDistance(distance, best->distance)) {
+                    if (std::tie(candidate.node, candidate.slot, candidate.face) >=
+                        std::tie(best->node, best->slot, best->face)) continue;
+                } else if (distance > best->distance) continue;
             }
-            const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix());
-            float distance = 0.0f;
-            if (intersectRayBounds(rayOrigin, rayDirection, worldBounds, distance) &&
-                distance < closestDistance) {
-                closestDistance = distance;
-                closestObject = object;
-                closestMesh = mesh.get();
-            }
+            best = candidate;
         }
     }
-
-    if (pickedMesh) {
-        *pickedMesh = closestMesh;
-    }
-    return closestObject;
+    return best;
 }
 
 // 父节点矩阵递归向下传播，Transform 内部再组合运行时 TRS 与导入矩阵。

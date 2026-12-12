@@ -3,6 +3,7 @@
 #include <Base/Constants.h>
 #include <Base/Bounds.h>
 #include "MeshResource.h"
+#include "MeshBVH.h"
 #include "AssetIdentity.h"
 #include "Material.h"
 #include <memory>
@@ -29,6 +30,19 @@ struct MeshAsset {
     bool hasTexCoords1 = false;
     IndexType indexType = IndexType::UInt32;
     bool hasSkin = false;
+    // 发布后几何只读。变更顶点或索引时在候选副本上重建，成功后才能整体交给场景。
+    std::shared_ptr<const MeshBVH> bvh;
+    bool rebuildGeometry() {
+        auto candidate = std::make_shared<MeshBVH>();
+        if (!candidate->build(*this)) {
+            bvh.reset();
+            localBounds = {};
+            return false;
+        }
+        localBounds = candidate->bounds();
+        bvh = std::move(candidate);
+        return true;
+    }
     std::size_t uploadBytes() const {
         return vertices.size() * sizeof(MeshVertex) + indices.size() * indexSize(indexType);
     }

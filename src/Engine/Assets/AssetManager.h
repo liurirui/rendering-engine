@@ -75,6 +75,8 @@ public:
     std::shared_ptr<ModelAsset> reimportModelAsset(ModelSource source);
     // 设备线程撤销此身份正在准备的候选，不影响已发布版本。
     void cancelModelImport(ModelSource source);
+    // 程序化几何键由调用方保证唯一。缓存共享 CPU 与 GPU 几何，名称和材质仍由各实例指定。
+    std::shared_ptr<const MeshAsset> loadProceduralMesh(const std::string& key, const MeshAsset& asset);
     std::shared_ptr<MeshResource> loadMeshResource(const std::string& key, const MeshAsset& meshAsset);
     // 主线程主动清除仅由缓存持有的模型和图片。实例仍然持有其引用的网格与材质。
     void releaseUnusedModels();
@@ -136,6 +138,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<ModelAsset>> modelCache_;
     // MeshResource 的生命周期由缓存和 Mesh 实例共同持有，多个实例共享 GPU buffer。
     std::unordered_map<std::string, std::shared_ptr<MeshResource>> meshResourceCache_;
+    std::unordered_map<std::string, std::shared_ptr<const MeshAsset>> proceduralMeshes_;
     MeshResourceStats meshResourceStats_;
     struct Residency { std::size_t live = 0, retired = 0; };
     std::shared_ptr<Residency> residency_ = std::make_shared<Residency>();

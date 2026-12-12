@@ -341,7 +341,7 @@ Example 为点光源配上同位置的灯体网格。灯体共用轴对齐的立
 
 Scene 独占根节点，并与提取结果共享灯光集合的生命周期。每个 `SceneNode` 独占其子节点和 Mesh 实例，节点是声明为 `final` 的具体类型。用具名的 `std::unique_ptr<SceneNode>` 调用 `scene.attach(std::move(node), parent)` 时，成功才转移所有权，失败后可用同一个指针重试。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点地址、ID 和局部矩阵。`Scene::detach` 将子树的 `unique_ptr` 交回调用方。`getChildren()`、`getRootChildren()`、`getMeshes()` 和 `GetAllLights()` 返回集合的常量引用。遍历时可用 `const auto&` 访问条目，需要传递借用指针时用 `.get()`。调整树或追加元素后应重新取得迭代器。
 
-节点只保存自身的可见开关。生成绘制、阴影候选和拾取时统一遍历可见网格，隐藏父节点会跳过整棵子树。恢复父节点时仍遵守子节点自己的开关。Editor 的场景树始终列出隐藏节点。Editor 跨帧保存场景 ID、节点 ID 和可选的 Mesh 下标。Mesh 集合只允许追加，节点 ID 在换父节点后保持有效。Scene 的 ID 索引借用根节点和全部已挂载后代。attach 登记整棵子树，detach 移除其所有条目，场景内改父保留条目。`Scene::findNode` 通过该索引解析 ID，切换场景或子树已摘除时，Editor 清除失效选择。
+节点只保存自身的可见开关。生成绘制、阴影候选和拾取时统一遍历可见网格，隐藏父节点会跳过整棵子树。恢复父节点时仍遵守子节点自己的开关。Editor 的场景树始终列出隐藏节点。Editor 跨帧保存场景 ID、节点 ID 和可选的稳定 Mesh 槽号。槽号在列表重排后保持不变，节点 ID 在换父节点后保持有效。Scene 的 ID 索引借用根节点和全部已挂载后代。attach 登记整棵子树，detach 移除其所有条目，场景内改父保留条目。`Scene::findNode` 通过该索引解析 ID，切换场景或子树已摘除时，Editor 清除失效选择。
 
 项目可以通过 `AssetManifest` 注册根目录内的相对 URI。清单用 `assets-v1` 头、条目数和逐行的 32 位十六进制 ID 与带引号路径保存。宿主负责持久化流和实际文件操作，移动后调用 `relocate`，复制后为新 URI 注册新 ID。读取过程中发现重复 ID、重复路径或越出根目录的相对路径会拒绝整份候选。路径只做词法规范化，不合并大小写或符号链接。无清单时继续使用绝对路径。
 
@@ -378,6 +378,19 @@ AssetManager 在设备所有者线程消费候选。缺失或不可解码的图�
 `MeshRange` 以索引元素为单位，起点与长度均为三的倍数。未指定时使用完整索引缓冲，显式空段或非法范围不进入队列。Mesh 可单独隐藏。直接提交的 RenderInstance 应提供包住该段的局部包围盒。前向、透明、深度、速度和阴影读取同一范围，统计按实际段长计算。场景前姿态和局部阴影缓存按值比较范围与 geometryRevision。同资源改内容时须推进版本，直接提交的宿主另负责丢弃旧姿态并在编辑时重置时域历史。
 
 MeshAsset 的 CPU 索引保持 32 位，GPU 默认使用 UInt32，可指定 UInt16。上传检查有限位置、顶点引用及目标位宽，成功后按实际格式统计字节。三角化后仍有点、线或其他非三角形面的模型会被拒绝，避免把多个面拼成错误三角形。
+
+### 精确拾取与回归入口
+
+导入在 CPU 阶段调用 `MeshAsset::rebuildGeometry`，验证几何并建立局部 BVH。它按三角形重心分割，只保存层次包围盒与原始面号，索引和顶点由同一版 MeshAsset 持有。发布后的几何只读，修改须在候选副本上重建。Viewer 程序化几何通过 `AssetManager::loadProceduralMesh` 按调用方的唯一键共享 CPU 与 GPU 版本，名称与材质留在实例。没有 CPU 几何的直接提交仍能绘制，不参与场景拾取。
+
+`Scene::pickFace` 用实际呈现的稳定 CameraView，从左上角视口坐标构造近裁剪面射线。屏幕入口排除越界坐标和远裁剪面外的命中，通用世界射线不限制长度。斜面相交先按未归一化面积求射线参数，零距离和同距仅按双精度舍入量级处理。`pickRay` 跳过隐藏网格和不可逆变换。用世界矩阵的逆分别变换点与方向，在局部包围盒内遍历 BVH。按双面几何相交，不采样透明度，跳过退化面，结果包含稳定槽号、整个索引缓冲内的绝对面号与重心坐标。跨对象使用世界距离，同距依次按节点、槽、面号选择。旧 pickObject 入口沿用同一查询。
+
+| 场景 | 正常 Viewer | 离屏或自动验证 | 共用内容 |
+| --- | --- | --- | --- |
+| 程序化材质球 | --pbr-grid-demo | pbr_grid_parity | addViewerPbrGrid 创建的十个球、共享几何和相机位置，测试另用定量环境贴图 |
+| 动态遮挡与细线 | --taa-demo | taau_parity | ViewerTemporalDemo 初始化及 setTick，每 240 步重复相同的移动面板位置 |
+| 导入模型 | 工作台 Load Model | material_pipeline、backend_render_parity | 导入、场景实例、实际帧视图和屏幕拾取 |
+| 几何边界 | 视口选择与可见性 | mesh_picking、render_graph | 局部包围盒、变换、视锥和拾取；测试以世界三角形和八角变换作参考 |
 
 模型导入阶段同时为每个 `MeshAsset` 计算局部轴对齐包围盒。运行时可通过 `localBounds.transformed(worldMatrix)` 得到世界空间 AABB，为 RenderItem、视锥裁剪、透明排序和包围盒调试提供统一数据来源。
 

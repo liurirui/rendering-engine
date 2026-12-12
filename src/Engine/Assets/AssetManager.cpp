@@ -521,6 +521,24 @@ std::shared_ptr<ModelAsset> AssetManager::publish(Upload& upload) {
     return modelAsset;
 }
 
+std::shared_ptr<const MeshAsset> AssetManager::loadProceduralMesh(const std::string& key, const MeshAsset& asset) {
+    const auto found = proceduralMeshes_.find(key);
+    if (found != proceduralMeshes_.end()) {
+        ++meshResourceStats_.cacheHitCount;
+        return found->second;
+    }
+    auto mesh = std::make_shared<MeshAsset>(asset);
+    mesh->material.reset();
+    mesh->materialKey.clear();
+    mesh->meshKey = key;
+    if (!mesh->rebuildGeometry()) return nullptr;
+    mesh->resource = createMeshResource(key, *mesh);
+    if (!mesh->resource) return nullptr;
+    proceduralMeshes_.emplace(key, mesh);
+    recordMeshUpload(*mesh);
+    return mesh;
+}
+
 std::shared_ptr<MeshResource> AssetManager::loadMeshResource(const std::string& key, const MeshAsset& meshAsset) {
     auto it = meshResourceCache_.find(key);
     if (it != meshResourceCache_.end()) {

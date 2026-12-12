@@ -1,6 +1,7 @@
 #include <Renderer/FrameColorCandidates.h>
 #include <Renderer/DynamicResolution.h>
 #include <Renderer/RenderQueue.h>
+#include <Renderer/RenderQueueBuilder.h>
 #include <Renderer/Shadow/DirectionalShadow.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <RHI/Shader.h>
@@ -162,6 +163,33 @@ void verifyGraphicsResourceBudget() {
         !validVulkanStageResources(layout, GraphicsShaderStage::Fragment, 7, 2) &&
         validVulkanStageResources(layout, GraphicsShaderStage::Vertex, 2, 2),
         "mixed graphics resources or framebuffer attachments were charged to the wrong Vulkan stage");
+}
+
+void verifyBoundsAndFrustum() {
+    const Bounds local{{-3.f, -1.f, 2.f}, {1.f, 5.f, 3.f}};
+    const auto translated = glm::translate(glm::mat4(1.f), glm::vec3(5.f, -2.f, 8.f));
+    const auto rotated = glm::rotate(translated, glm::radians(37.f), glm::normalize(glm::vec3(1.f, 2.f, 3.f)));
+    const auto world = glm::scale(rotated, glm::vec3(-2.f, .5f, 3.f));
+    // 逐一变换八个角点取各轴极值，独立验证中心和半径算法对镜像及非均匀缩放的处理。
+    Bounds reference;
+    for (int corner = 0; corner < 8; ++corner) {
+        const glm::vec4 point(corner & 1 ? local.max.x : local.min.x,
+            corner & 2 ? local.max.y : local.min.y, corner & 4 ? local.max.z : local.min.z, 1.f);
+        reference.encapsulate(glm::vec3(world * point));
+    }
+    const auto actual = local.transformed(world);
+    require(glm::length(actual.min - reference.min) < 1e-5f && glm::length(actual.max - reference.max) < 1e-5f,
+        "mirrored rotated bounds disagree with eight transformed corners");
+
+    // 视野在 z=-2 处覆盖 x=[-4,4]、y=[-2,2]。跨过右侧面的盒中心在外，仍有部分可见。
+    const Frustum frustum(glm::perspectiveRH_NO(glm::radians(90.f), 2.f, 1.f, 10.f));
+    require(frustum.intersects({{4.f, -1.f, -2.2f}, {6.f, 1.f, -2.f}}) &&
+        frustum.intersects({{-.1f, -.1f, -1.2f}, {.1f, .1f, -.8f}}),
+        "frustum discarded a box crossing the right or near plane");
+    require(!frustum.intersects({{4.5f, -1.f, -2.2f}, {6.f, 1.f, -2.f}}) &&
+        !frustum.intersects({{-1.f, -3.f, -2.2f}, {1.f, -2.5f, -2.f}}) &&
+        !frustum.intersects({{-1.f, -1.f, -12.f}, {1.f, 1.f, -11.f}}),
+        "frustum retained a box beyond the right, bottom or far plane");
 }
 
 void verifyWorldTransformUpdates() {
@@ -1010,6 +1038,7 @@ void verifyOptionalSampleTransition() {
 int main() {
     try {
         volume_test::verifyProfiles();
+        verifyBoundsAndFrustum();
         verifyWorldTransformUpdates();
         verifyDynamicResolutionPolicy();
         verifyDirectionalShadowFit();

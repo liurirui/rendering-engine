@@ -526,7 +526,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     SceneNode* selectedObject = sceneId == selectionSceneId_ ? scene.findNode(selectedNodeId_) : nullptr;
     Mesh* selectedMesh = selectedObject && selectedMeshSlot_ ? selectedObject->findMesh(*selectedMeshSlot_) : nullptr;
 
-    // 当鼠标没有被 ImGui 控件占用时，点击场景背景即可进行 Bounds 拾取。
+    // 当鼠标没有被 ImGui 控件占用时，点击场景即可按实际呈现视图拾取三角形。
     ImGuiIO& io = ImGui::GetIO();
     // 右键相机观察模式独占 WASDQE；此时不能触发 Gizmo 的 Q/W/E/R 模式切换。
     if (!cameraIsLooking && !io.WantCaptureKeyboard) {

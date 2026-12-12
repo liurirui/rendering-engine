@@ -72,6 +72,18 @@ PbrGridSamples verifyPbrGrid(realtimerenderingengine::RenderContext& context, co
         const auto frame = renderer.renderFrame(scene, camera, options);
         endFrame();
         require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == 0, "PBR grid frame was not published");
+        // 复用 Viewer 的几何和当前帧视图，在十个球的中心投影处逐个验证共享 BVH。
+        const auto& source = grid.spheres.front().front()->getMeshes().front()->source;
+        for (const auto& row : grid.spheres) {
+            for (const auto* node : row) {
+                const auto& mesh = *node->getMeshes().front();
+                const auto clip = frame.view.viewProjection() * glm::vec4(node->getTransform().localPosition(), 1);
+                const auto pixel = (glm::vec2(clip) / clip.w * glm::vec2(.5f, -.5f) + .5f) * glm::vec2(extent);
+                const auto hit = scene.pickFace(frame.view, pixel, glm::vec2(extent));
+                require(mesh.source == source && hit && hit->node == node->getId() && hit->slot == mesh.slotId(),
+                    "PBR sphere pick did not match the displayed geometry");
+            }
+        }
         const auto pixels = readPixels(*frame.color);
         require(pixels.size() == std::size_t(extent.x * extent.y), "PBR grid HDR readback dimensions differ");
         if (outputPath) {

@@ -3,6 +3,7 @@
 #include <Base/Light.h>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -13,6 +14,17 @@ class Camera;
 struct CameraView;
 struct ModelAsset;
 struct ModelNodeAsset;
+
+// 节点与槽号在当前场景内解析。face 是该版完整索引缓冲中的三角形序号。
+// position 和 distance 使用世界单位，barycentric 按索引顺序保存三个顶点权重。
+struct MeshHit {
+    SceneNode::Id node;
+    Mesh::SlotId slot;
+    std::uint32_t face;
+    glm::dvec3 position;
+    glm::dvec3 barycentric;
+    double distance;
+};
 
 // Scene 描述“世界中有什么”，不负责选择 Shader 或绑定材质。
 class Scene {
@@ -32,7 +44,11 @@ public:
 	// 返回重新计算的世界矩阵数量，包含受影响的后代节点。
 	std::size_t updateWorldTransforms();
 	std::uint64_t getInstanceId() const { return instanceId_; }
-	// 从屏幕像素生成拾取结果。第一版使用 Mesh 的世界空间 AABB，避免编辑器依赖 GPU ID Pass。
+	// 双面几何拾取，忽略贴图透明度。射线起点和方向均在世界空间，方向不必归一化。
+	std::optional<MeshHit> pickRay(const glm::dvec3& origin, const glm::dvec3& direction);
+	// 视口左上角为原点，距离从近裁剪面量起。无 CPU 几何的实例不参与精确拾取。
+	std::optional<MeshHit> pickFace(const CameraView& view, const glm::vec2& point,
+		const glm::vec2& viewportSize);
 	SceneNode* pickObject(const Camera& camera, float mouseX, float mouseY,
 		int viewportWidth, int viewportHeight, Mesh** pickedMesh = nullptr);
 	SceneNode* pickObject(const CameraView& view, const glm::vec2& point,

@@ -100,7 +100,6 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
             vertex.tangent = glm::vec3(mesh->mTangents[i].x, mesh->mTangents[i].y, mesh->mTangents[i].z);
             vertex.bitangent = glm::vec3(mesh->mBitangents[i].x, mesh->mBitangents[i].y, mesh->mBitangents[i].z);
         }
-        meshAsset->localBounds.encapsulate(vertex.position);
         meshAsset->vertices.push_back(vertex);
     }
 
@@ -121,6 +120,10 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
     else {
         Logger::Warn("Mesh references an invalid source material index. mesh=" + meshAsset->name +
             ", materialIndex=" + std::to_string(mesh->mMaterialIndex));
+    }
+    if (!meshAsset->rebuildGeometry()) {
+        Logger::Error("Cannot build triangle acceleration data. mesh=" + meshAsset->name);
+        return nullptr;
     }
     return meshAsset;
 }

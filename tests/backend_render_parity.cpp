@@ -2271,17 +2271,30 @@ void verifyDepthReconstruction(RenderContext& context, AssetManager& assets, Ren
         require(frame.sceneDepth && frame.sceneDepth->width() == 97 && frame.sceneDepth->height() == 61,
             "rectangular depth missing");
         const auto samples = sampleSceneDepth(context, assets, *frame.sceneDepth, pixel, beginFrame, endFrame, readPixel);
-        const auto world = frame.worldPositionFromDepth(pixel, samples.foreground);
-        // 在稳定相机中，从左上角量取同一像素中心，求射线与亮块 z=0 平面的交点。
-        const glm::vec2 screenPoint(61.5f - jitter.x, 61.f - 42.5f + jitter.y);
-        glm::vec3 origin, direction;
-        require(frame.view.screenRay(screenPoint, {97, 61}, origin, direction), "fixture picking ray unavailable");
-        const auto expected = origin - direction * (origin.z / direction.z);
-        require(world && glm::length(*world - expected) < .0001f, "reconstructed position missed the plane intersection");
-        std::cout << "Depth reconstruction jitter=(" << jitter.x << ',' << jitter.y << ") world=("
-                  << world->x << ',' << world->y << ',' << world->z << ") error=" << glm::length(*world - expected) << '\n';
-        require(!frame.worldPositionFromDepth({2, 2}, samples.background) && !frame.worldPositionFromDepth({97, 42}, samples.foreground) &&
+        // 亮块正对相机，首末像素以 z=0 延伸平面上的相同深度验证边界，实际取样点仍在亮块内。
+        const glm::vec2 extent(97.f, 61.f);
+        for (const auto probe : {pixel, glm::ivec2(0, 0), glm::ivec2(96, 60)}) {
+            const auto world = frame.worldPositionFromDepth(probe, samples.foreground);
+            const auto center = glm::vec2(probe) + .5f;
+            // 深度像素从左下角计数，稳定相机的拾取坐标从左上角量取。
+            const glm::vec2 screenPoint(center.x - jitter.x, extent.y - center.y + jitter.y);
+            glm::vec3 origin, direction;
+            require(frame.view.screenRay(screenPoint, extent, origin, direction), "fixture picking ray unavailable");
+            const auto expected = origin - direction * (origin.z / direction.z);
+            require(world && glm::length(*world - expected) < .0001f, "reconstructed position missed the plane intersection");
+            const auto clip = frame.view.viewProjection() * glm::vec4(*world, 1.f);
+            const auto projected = (.5f + .5f * glm::vec2(clip) / clip.w) * extent + jitter;
+            require(glm::length(projected - center) < .003f, "depth and picking ray missed the source pixel center");
+            std::cout << "Depth reconstruction jitter=(" << jitter.x << ',' << jitter.y << ") world=("
+                      << world->x << ',' << world->y << ',' << world->z << ") error=" << glm::length(*world - expected)
+                      << " pixel=(" << probe.x << ',' << probe.y << ") round-trip=" << glm::length(projected - center) << '\n';
+        }
+        require(!frame.worldPositionFromDepth({-1, 42}, samples.foreground) &&
+            !frame.worldPositionFromDepth({97, 42}, samples.foreground) &&
             !frame.worldPositionFromDepth({61, -1}, samples.foreground) &&
+            !frame.worldPositionFromDepth({61, 61}, samples.foreground), "out-of-bounds pixel produced a surface position");
+        require(!frame.worldPositionFromDepth({2, 2}, samples.background) &&
+            !frame.worldPositionFromDepth(pixel, -.01f) && !frame.worldPositionFromDepth(pixel, 1.01f) &&
             !frame.worldPositionFromDepth(pixel, std::numeric_limits<float>::quiet_NaN()) &&
             !RenderedFrame{}.worldPositionFromDepth(pixel, samples.foreground), "invalid depth produced a surface position");
     }

@@ -3107,6 +3107,8 @@ static void run() {
     auto green = assets.loadModelAsset("tests/fixtures/green.gltf");
     require(red && green && red->meshes.size() == 1, "shared source mesh import failed");
     require(red == assets.loadModelAsset("tests/fixtures/../fixtures/red.gltf"), "model path alias duplicated import");
+    const auto absoluteRed = std::filesystem::absolute("tests/fixtures/red.gltf");
+    require(red == assets.loadModelAsset(absoluteRed.string()), "absolute model path duplicated relative import");
     const auto nativeUV = assets.loadModelAsset(ModelSource{"tests/fixtures/red.gltf", {}, {false}});
     require(nativeUV && nativeUV != red && nativeUV->version.key != red->version.key,
         "import options collided in model cache");
