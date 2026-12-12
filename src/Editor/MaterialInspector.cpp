@@ -15,6 +15,18 @@ const char* label(std::string_view id) {
     if (id == "absorption") return "Absorption (per world unit)";
     if (id == "weightedTransparency") return "Weighted Transparency";
     if (id == "shadingModel") return "Shading Model";
+    if (id == "toon.light") return "Light Color";
+    if (id == "toon.shadow") return "Shadow Color";
+    if (id == "toon.highlight") return "Highlight Color";
+    if (id == "toon.rim") return "Rim Color";
+    if (id == "toon.threshold") return "Light Threshold";
+    if (id == "toon.feather") return "Band Feather";
+    if (id == "toon.highlightThreshold") return "Highlight Threshold";
+    if (id == "toon.rimThreshold") return "Rim Threshold";
+    if (id == "toon.halfLambert") return "Half-Lambert";
+    if (id == "map.toonRamp") return "Light Ramp";
+    if (id == "map.toonFace") return "Face Mask";
+    if (id == "uv.toonFace") return "Face Mask UV";
     if (id == "normalScale") return "Normal Scale";
     if (id == "occlusionStrength") return "Occlusion Strength";
     if (id == "roughness") return "Roughness";
@@ -85,7 +97,7 @@ bool drawValue(const MaterialParameter& parameter, MaterialValue& value) {
     if (auto* workflow = std::get_if<MaterialWorkflow>(&value))
         return choose(name, *workflow, {"Default", "Metallic Roughness", "Specular Glossiness"});
     if (auto* model = std::get_if<ShadingModel>(&value))
-        return choose(name, *model, {"Lit", "Toon (Lit preview)"});
+        return choose(name, *model, {"Lit", "Toon"});
     if (auto* uv = std::get_if<MaterialUV>(&value)) {
         ImGui::BeginGroup();
         ImGui::TextUnformatted(name);
@@ -153,7 +165,6 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
         ImGui::TextDisabled("Selected object is hidden");
     if (!local) ImGui::TextWrapped("Shared edits affect inheriting fields, including references in other scenes.");
     const Material material = local ? mesh.resolvedMaterial() : asset->material;
-    if (material.shadingModel == ShadingModel::Toon) ImGui::TextWrapped("Toon uses Lit rendering in this build.");
     bool changed = false;
     if (local && mesh.hasMaterialOverrides() && ImGui::Button("Reset Material to Asset")) {
         changed = resetMaterialOverrides(history, scene, *target);

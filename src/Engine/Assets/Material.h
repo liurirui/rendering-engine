@@ -88,6 +88,21 @@ public:
     ShadingModel shadingModel = ShadingModel::Lit;
     MaterialWorkflow workflow = MaterialWorkflow::EngineDefault;
 
+    // Toon 色为线性 RGB。明暗与高光阈值均使用归一化点积，羽化为阈值两侧的宽度。
+    glm::vec3 toonLightColor{1.f};
+    glm::vec3 toonShadowColor{.12f, .12f, .18f};
+    glm::vec3 toonHighlightColor{.25f};
+    glm::vec3 toonRimColor{0.f};
+    float toonThreshold = .5f;
+    float toonFeather = .02f;
+    float toonHighlightThreshold = .93f;
+    float toonRimThreshold = .65f;
+    bool toonHalfLambert = false;
+    // ramp 从左到右对应光照强度，采样中心行。面部遮罩的 R 以 .5 为中性，使用独立 UV。
+    std::shared_ptr<Texture2D> toonRamp;
+    std::shared_ptr<Texture2D> toonFaceMask;
+    MaterialUV toonFaceUV;
+
     static bool isSampledTexture(const Texture2D* texture) {
         return texture && hasUsage(texture->desc().usage, TextureUsage::Sampled);
     }

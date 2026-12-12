@@ -40,9 +40,9 @@
 NAMESPACE_START
 
 static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderItem& item, const std::shared_ptr<Shader>& fallbackShader) {
-    if (item.deformation) {
+    if (item.deformation || item.material->shadingModel == ShadingModel::Toon) {
         const auto program = assetManager.getShaderLibrary().getPassStrict(item.shader, ShaderPassType::Forward);
-        if (!program) throw std::runtime_error("Cannot load forward deformation shader.");
+        if (!program) throw std::runtime_error("Cannot load required forward material shader.");
         return program.get();
     }
     // 材质只保存 ShaderHandle。绘制时从 ShaderLibrary 查找着色器程序，找不到时使用默认光照着色器。

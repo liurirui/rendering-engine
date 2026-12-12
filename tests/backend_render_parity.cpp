@@ -1968,6 +1968,169 @@ bool verifyDeformedPickingPrecision(const char* backend, RenderContext& context,
         !scene.pickFace(view, covered, viewport) && !scene.pickViewport(view, {27.5f, 31.5f}, viewport);
 }
 
+void verifyToonLighting(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    Scene scene("Toon lighting");
+    auto geometry = std::make_shared<MeshAsset>();
+    geometry->hasNormals = geometry->hasTexCoords = true;
+    geometry->material = std::make_shared<MaterialAsset>();
+    const glm::vec3 perpendicular{0.f, 0.f, 1.f};
+    const glm::vec3 slanted{std::sqrt(15.f) / 4.f, 0.f, .25f};
+    for (const auto [center, normal] : {std::pair{-.5f, perpendicular}, std::pair{.5f, slanted}}) {
+        const auto index = static_cast<std::uint32_t>(geometry->vertices.size());
+        // 平面的位置和绕序一致，作者法线可独立跨过 Toon 的明暗阈值。
+        for (const auto uv : {glm::vec2(0.f, 0.f), glm::vec2(1.f, 0.f), glm::vec2(1.f, 1.f), glm::vec2(0.f, 1.f)}) {
+            const glm::vec3 position(center + .7f * (uv.x - .5f), uv.y - .5f, 0.f);
+            MeshVertex vertex{position, normal};
+            vertex.texCoords = uv;
+            geometry->vertices.push_back(vertex);
+            geometry->localBounds.encapsulate(position);
+        }
+        geometry->indices.insert(geometry->indices.end(), {index, index + 1, index + 2, index, index + 2, index + 3});
+    }
+    geometry->resource = assets.loadMeshResource("tests:toon-light", *geometry);
+    auto model = std::make_shared<ModelAsset>();
+    model->meshes.push_back(geometry);
+    model->root = std::make_shared<ModelNodeAsset>();
+    model->root->index = 0;
+    model->root->meshIndices = {0};
+    model->nodes = {model->root};
+    require(geometry->resource && scene.attachModel(*model, scene.getInstanceId()), "could not attach Toon planes");
+    scene.getRootChildren().front()->getMeshes().front()->receiveShadows = false;
+    auto& material = geometry->material->material;
+    material.shadingModel = ShadingModel::Toon;
+    material.ambientColor = glm::vec3(0.f);
+    material.toonLightColor = glm::vec3(.8f);
+    material.toonShadowColor = glm::vec3(.2f);
+    material.toonHighlightColor = glm::vec3(0.f);
+    material.toonThreshold = .5f;
+    material.toonFeather = .05f;
+    auto& sun = *static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, -perpendicular, glm::vec3(1.f), 1.f));
+    Renderer renderer(context, assets);
+    const Camera camera({0.f, 0.f, 3.f});
+    RenderFrameOptions options;
+    options.exportNormalRoughness = true;
+    options.clearColor = glm::vec4(0.f, 0.f, 0.f, 1.f);
+    const auto capture = [&](const char* stage, bool covered = true) {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(frame.color && frame.sceneNormalRoughness && renderer.getLastRenderGraphStats().failedPassCount == 0,
+            "Toon fixture did not render");
+        const glm::vec2 value{readPixel(*frame.color, 19, 32).r, readPixel(*frame.color, 45, 32).r};
+        const auto surface = readPixel(*frame.sceneNormalRoughness, 19, 32).a;
+        require(surface == float(covered), "Toon color and surface pass disagreed on alpha coverage");
+        std::cout << backend << " Toon " << stage << ": " << value.x << ',' << value.y << " coverage " << surface << '\n';
+        return value;
+    };
+    const auto equals = [](const glm::vec2& actual, const glm::vec2& expected) {
+        return glm::length(actual - expected) < .008f;
+    };
+    require(equals(capture("forward"), {.8f, .2f}), "Toon bands do not match the first direction");
+    sun.setDirection(-slanted);
+    require(equals(capture("rotated"), {.2f, .8f}), "Toon bands did not swap with the light");
+    sun.setDirection({-std::sqrt(.75f), 0.f, -.5f});
+    require(equals(capture("transition"), {.5f, .8f}), "Toon feather did not interpolate at the authored threshold");
+    sun.setDirection(-perpendicular);
+    material.toonHighlightColor = glm::vec3(.25f);
+    require(equals(capture("highlight"), {1.05f, .2f}), "Toon highlight used the wrong band");
+    material.toonHighlightColor = glm::vec3(0.f);
+    material.shadingModel = ShadingModel::Lit;
+    const auto lit = capture("Lit");
+    require(lit.x > lit.y && std::abs(lit.x - .8f) > .1f, "Lit path ignored the material switch");
+    material.shadingModel = ShadingModel::Toon;
+    require(equals(capture("Toon restored"), {.8f, .2f}), "Lit to Toon switch retained the old shader");
+
+    const auto solidTexture = [&](const std::array<unsigned char, 4>& texel) -> MaterialTexture {
+        TextureDesc desc;
+        desc.width = desc.height = 1;
+        desc.usage = TextureUsage::Sampled;
+        const TextureUpload2D data{texel.data(), texel.size()};
+        return context.createTexture2D(desc, &data);
+    };
+    material.toonRamp = solidTexture({102, 102, 102, 255});
+    require(material.toonRamp && equals(capture("ramp"), glm::vec2(.44f)), "Toon ramp was not sampled on both surfaces");
+
+    // 线性面罩让左平面的分数随 U 变化，中间像素的中心为 .49，覆盖约 .111 的分数范围。
+    // 阶跃 ramp 使用最近过滤且只有一层，验证带边取决于屏幕覆盖而非采样器 mip 设置。
+    const auto makeRow = [&](std::uint32_t width, TexelFilter filter, const auto& texels) -> MaterialTexture {
+        TextureDesc desc;
+        desc.width = width;
+        desc.height = 1;
+        desc.sampler.minFilter = desc.sampler.magFilter = filter;
+        const TextureUpload2D data{texels.data(), texels.size()};
+        return context.createTexture2D(desc, &data);
+    };
+    std::array<unsigned char, 256 * 4> rampRow;
+    for (std::size_t texel = 0; texel < 256; ++texel) {
+        for (std::size_t channel = 0; channel < 3; ++channel)
+            rampRow[texel * 4 + channel] = texel < 128 ? 0 : 255;
+        rampRow[texel * 4 + 3] = 255;
+    }
+    material.toonRamp = makeRow(256, TexelFilter::Nearest, rampRow);
+    material.toonFaceMask = makeRow(2, TexelFilter::Linear, std::array<unsigned char, 8>{0, 0, 0, 255, 255, 255, 255, 255});
+    require(material.toonRamp && material.toonFaceMask, "could not upload step ramp and linear face mask");
+    sun.setDirection({-std::sqrt(.75f), 0.f, -.5f});
+    const float pixelsPerWorld = .5f * extent / (3.f * std::tan(glm::radians(camera.verticalFov() * .5f)));
+    const float transitionU = .5f + ((19.5f - .5f * extent) / pixelsPerWorld + .5f) / .7f;
+    material.toonFaceUV.offset.x = .495f - transitionU;
+    beginFrame();
+    const auto rampFrame = renderer.renderFrame(scene, camera, options);
+    endFrame();
+    require(bool(rampFrame.color), "step ramp did not render");
+    const auto dark = readPixel(*rampFrame.color, 16, 32).r;
+    const auto transition = readPixel(*rampFrame.color, 19, 32).r;
+    const auto bright = readPixel(*rampFrame.color, 22, 32).r;
+    const float scoreWidth = 2.f / (.7f * pixelsPerWorld);
+    const float analytical = .2f + .6f * (.5f + (.49f - .5f) / scoreWidth);
+    std::cout << backend << " Toon step ramp: " << dark << ',' << transition << ',' << bright
+              << " analytical " << analytical << '\n';
+    require(std::abs(dark - .2f) < .008f && std::abs(transition - analytical) < .025f &&
+        std::abs(bright - .8f) < .008f, "step ramp ignored score coverage");
+    material.toonFaceUV = {};
+    material.toonRamp.reset();
+    material.toonFaceMask = solidTexture({0, 0, 0, 255});
+    sun.setDirection({-.8f, 0.f, -.6f});
+    require(material.toonFaceMask && equals(capture("face mask"), glm::vec2(.2f)), "Toon face mask did not offset the band");
+    material.alphaMode = MaterialAlphaMode::Mask;
+    material.diffuseMap = solidTexture({255, 255, 255, 0});
+    require(material.diffuseMap && equals(capture("alpha mask", false), glm::vec2(0.f)), "Toon ignored the base texture alpha");
+    material.diffuseMap.reset();
+    material.toonFaceMask.reset();
+    material.alphaMode = MaterialAlphaMode::Opaque;
+    sun.setIntensity(0.f);
+    material.toonRimColor = glm::vec3(.18f);
+    require(equals(capture("rim"), {0.f, .18f}), "Toon rim did not use the viewing angle");
+    material.toonRimColor = glm::vec3(0.f);
+
+    auto& point = *static_cast<PointLight*>(scene.AddLight(LightType::Point, {-.5f, 0.f, 2.f}, glm::vec3(1.f), 1.f));
+    point.setAttenuation(1.f, 0.f, 0.f);
+    point.setRange(30.f);
+    options.localLighting.mode = LocalLightingMode::Fixed;
+    require(equals(capture("point"), {.8f, .2f}), "Toon point light used a different band function");
+    point.setIntensity(0.f);
+
+    // 左方受光点投到阻挡物的 X 约为 .1。阻挡物在相机射线以外，仅改变不透明阴影。
+    sun.setIntensity(1.f);
+    sun.setDirection({-.6f, 0.f, -.8f});
+    sun.shadowSettings.maxDistance = 8.f;
+    sun.shadowSettings.filter = DirectionalShadowFilter::Hard;
+    auto& receiver = *scene.getRootChildren().front()->getMeshes().front();
+    receiver.castShadows = false;
+    receiver.receiveShadows = true;
+    require(scene.attachModel(*model, scene.getInstanceId()), "could not attach Toon shadow caster");
+    auto& blocker = *scene.getRootChildren().back();
+    blocker.getTransform().setLocalPosition({.35f, 0.f, .8f});
+    blocker.getTransform().setLocalScale({.5f, .6f, 1.f});
+    auto& caster = *blocker.getMeshes().front();
+    require(equals(capture("shadow"), {.2f, .8f}), "Toon did not retain its authored dark color in a shadow");
+    require(caster.setMaterialOverride("alphaMode", MaterialAlphaMode::Mask) &&
+        caster.setMaterialOverride("opacity", 0.f), "could not mask the Toon shadow caster");
+    require(equals(capture("shadow mask"), {.8f, .8f}), "Toon alpha mask cast an opaque shadow");
+}
+
 void verifyRigidVelocity(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     context.windowsWidth = context.windowsHeight = extent;
@@ -6825,6 +6988,8 @@ void main() { outputData.value = 1.0lf; }
         verifyTransientAttachmentActions(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyMsaa("OpenGL", gl, noop, noop, readGL);
         verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyToonLighting("OpenGL", gl, noop, noop, readGL);
+        verifyToonLighting("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyRigidVelocity("OpenGL", gl, noop, noop, readGL);
         verifyRigidVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyNormalRoughness("OpenGL", gl, noop, noop, readGL);

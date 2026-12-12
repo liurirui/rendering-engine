@@ -179,7 +179,7 @@ void ShaderLibrary::registerBuiltinTechniques() {
     ShaderTechniqueDesc defaultLit;
     defaultLit.name = DefaultLitShaderName();
     defaultLit.passes[passKey(ShaderPassType::Forward)] = {
-        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true, {"MATERIAL_NORMAL_MAP"}, true, true };
+        "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true, {"MATERIAL_NORMAL_MAP", "MATERIAL_TOON"}, true, true };
     registerTechnique(defaultLit);
 
     ShaderTechniqueDesc depthOnly;

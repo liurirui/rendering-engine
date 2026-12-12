@@ -20,9 +20,9 @@ bool sameMaterialValue(const MaterialValue& a, const MaterialValue& b);
 
 enum class MaterialDomain { Data, LinearRGB, SRGB };
 enum class TextureSemantic { None, BaseColor, Normal, Specular, Reflection, Metallic, Roughness,
-    MetallicRoughness, Occlusion, Emissive, Height };
+    MetallicRoughness, Occlusion, Emissive, Height, ToonRamp, ToonFace };
 // CustomOnly 保留旧数据供自定义技术读取，内置着色器没有对应的编辑入口。
-enum class MaterialTechnique { Common, Lit, MetallicRoughness, SpecularGlossiness, CustomOnly };
+enum class MaterialTechnique { Common, Lit, MetallicRoughness, SpecularGlossiness, CustomOnly, Toon };
 
 struct MaterialParameter {
     // 持久化只使用稳定 ID。类型由成员指针决定，数值范围含端点，向量逐分量检查。

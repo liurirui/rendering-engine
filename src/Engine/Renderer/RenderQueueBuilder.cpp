@@ -47,6 +47,8 @@ MaterialSnapshot snapshotFor(const RenderItem& item) {
     check("map.metallic", material.metallicMap, material.metallicUV);
     check("map.roughness", material.roughnessMap, material.roughnessUV);
     check("map.metallicRoughness", material.metallicRoughnessMap, material.metallicRoughnessUV);
+    if (material.shadingModel == ShadingModel::Toon)
+        check("map.toonFace", material.toonFaceMask, material.toonFaceUV);
     result.value = std::make_shared<const Material>(std::move(material));
     return result;
 }

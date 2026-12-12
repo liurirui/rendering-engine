@@ -2376,7 +2376,11 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
         require(left.setMaterialOverride("baseColor", red) && left.setMaterialOverride("map.baseColor", image) &&
             left.setMaterialOverride("map.emissive", MaterialTexture{}) && left.setMaterialOverride("uv.baseColor", uv) &&
             left.setMaterialOverride("opacity", asset->material.opacity) &&
-            left.setMaterialOverride("shadingModel", ShadingModel::Toon), "override setup failed");
+            left.setMaterialOverride("shadingModel", ShadingModel::Toon) &&
+            left.setMaterialOverride("toon.shadow", glm::vec3(.15f, .2f, .3f)) &&
+            left.setMaterialOverride("toon.threshold", .625f) &&
+            left.setMaterialOverride("map.toonRamp", normal) &&
+            left.setMaterialOverride("map.toonFace", MaterialTexture{}), "override setup failed");
         std::ostringstream out;
         require(section.write(out, scene, assets) && out.str().find("relative") != std::string::npos &&
             out.str().find("external") == std::string::npos, "project did not save portable references");
@@ -2425,6 +2429,9 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
     const auto value = left.resolvedMaterial();
     require(value.diffuseColor == red && right.resolvedMaterial().diffuseColor != red &&
         value.roughness == .375f && value.doubleSided && value.shadingModel == ShadingModel::Toon &&
+        value.toonShadowColor == glm::vec3(.15f, .2f, .3f) && value.toonThreshold == .625f &&
+        bool(value.toonRamp) && value.toonRamp->desc().format == TextureFormat::RGBA8_UNorm &&
+        !value.toonFaceMask && left.materialInstance->overrides.find("map.toonFace") &&
         value.opacity == 1.f && right.resolvedMaterial().opacity == .625f && !right.hasMaterialOverrides() &&
         value.baseColorUV == uv && !value.emissiveMap && left.materialInstance->overrides.find("map.emissive") &&
         value.diffuseMap->desc().sampler.wrapV() == SamplerAddressMode::MirroredRepeat &&

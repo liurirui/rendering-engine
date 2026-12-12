@@ -23,7 +23,7 @@ void require(bool ok, const char* message) {
 
 void verifySchema() {
     const auto& schema = materialSchema();
-    require(schema.size() == 39, "missing material fields");
+    require(schema.size() == 51, "missing material fields");
     for (const auto& parameter : schema) {
         require(!parameter.id.empty() && materialParameter(parameter.id) == &parameter, "invalid or repeated id");
         for (const auto& other : schema)
@@ -37,6 +37,11 @@ void verifySchema() {
     const auto& packed = *materialParameter("map.metallicRoughness");
     require(!packed.appliesTo(material) && packed.domain == MaterialDomain::Data &&
         materialParameter("map.baseColor")->domain == MaterialDomain::SRGB, "bad slot metadata");
+    const auto* ramp = materialParameter("map.toonRamp");
+    const auto* face = materialParameter("map.toonFace");
+    const auto* threshold = materialParameter("toon.threshold");
+    require(ramp && face && threshold && !ramp->appliesTo(material) && !threshold->appliesTo(material),
+        "Toon controls appeared on a Lit material");
     const auto checkSpecular = [&](bool expected) {
         require(materialParameter("specular")->appliesTo(material) == expected &&
             materialParameter("map.specular")->appliesTo(material) == expected &&
@@ -53,6 +58,10 @@ void verifySchema() {
     checkSpecular(false);
     material.workflow = MaterialWorkflow::MetallicRoughness;
     require(!packed.appliesTo(material) && materialParameter("baseColor")->appliesTo(material), "bad model filter");
+    require(ramp->appliesTo(material) && face->appliesTo(material) && threshold->appliesTo(material) &&
+        ramp->domain == MaterialDomain::Data && face->domain == MaterialDomain::Data &&
+        threshold->write(material, .7f) && !threshold->write(material, 1.1f) &&
+        material.toonThreshold == .7f, "invalid Toon parameter metadata or limits");
 }
 
 void verifyTextures() {

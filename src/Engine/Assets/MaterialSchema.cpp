@@ -31,6 +31,18 @@ const std::vector<MaterialParameter>& materialSchema() {
     constexpr float hdr = std::numeric_limits<float>::max();
     static const std::vector<MaterialParameter> schema{
         {"shadingModel", &Material::shadingModel},
+        {"toon.light", &Material::toonLightColor, 0, hdr, Domain::LinearRGB, Slot::None, Technique::Toon},
+        {"toon.shadow", &Material::toonShadowColor, 0, hdr, Domain::LinearRGB, Slot::None, Technique::Toon},
+        {"toon.highlight", &Material::toonHighlightColor, 0, hdr, Domain::LinearRGB, Slot::None, Technique::Toon},
+        {"toon.rim", &Material::toonRimColor, 0, hdr, Domain::LinearRGB, Slot::None, Technique::Toon},
+        {"toon.threshold", &Material::toonThreshold, 0, 1, Domain::Data, Slot::None, Technique::Toon},
+        {"toon.feather", &Material::toonFeather, 0, .5f, Domain::Data, Slot::None, Technique::Toon},
+        {"toon.highlightThreshold", &Material::toonHighlightThreshold, 0, 1, Domain::Data, Slot::None, Technique::Toon},
+        {"toon.rimThreshold", &Material::toonRimThreshold, 0, 1, Domain::Data, Slot::None, Technique::Toon},
+        {"toon.halfLambert", &Material::toonHalfLambert, 0, 1, Domain::Data, Slot::None, Technique::Toon},
+        {"map.toonRamp", &Material::toonRamp, 0, 1, Domain::Data, Slot::ToonRamp, Technique::Toon},
+        {"map.toonFace", &Material::toonFaceMask, 0, 1, Domain::Data, Slot::ToonFace, Technique::Toon},
+        {"uv.toonFace", &Material::toonFaceUV, 0, 1, Domain::Data, Slot::None, Technique::Toon},
         {"workflow", &Material::workflow, 0, 1, Domain::Data, Slot::None, Technique::Lit},
         {"ambient", &Material::ambientColor, 0, hdr, Domain::LinearRGB},
         {"baseColor", &Material::diffuseColor, 0, hdr, Domain::LinearRGB},
@@ -92,6 +104,7 @@ MaterialUV Material::* materialUVSlot(MaterialTexture Material::* slot) {
 
 bool MaterialParameter::appliesTo(const Material& material) const {
     if (technique == MaterialTechnique::Common) return true;
+    if (technique == MaterialTechnique::Toon) return material.shadingModel == ShadingModel::Toon;
     if (material.shadingModel != ShadingModel::Lit) return false;
     return technique == MaterialTechnique::Lit ||
         (technique == MaterialTechnique::MetallicRoughness && material.workflow == MaterialWorkflow::MetallicRoughness) ||
@@ -177,6 +190,7 @@ MaterialOverrides MaterialOverrides::migrate(const Material& base, const Materia
     for (const auto& parameter : materialSchema()) {
         // 旧版没有着色模型和逐槽 UV 参数。原有导入值即使超出新编辑范围也应无损迁移。
         if (parameter.id == "shadingModel" || parameter.id.substr(0, 3) == "uv.") continue;
+        if (parameter.technique == MaterialTechnique::Toon && snapshot.shadingModel != ShadingModel::Toon) continue;
         auto value = parameter.read(snapshot);
         if (mode == LegacyMaterialMode::PreserveSnapshot || !sameMaterialValue(value, parameter.read(base)))
             result.values_.emplace(parameter.id, std::move(value));
