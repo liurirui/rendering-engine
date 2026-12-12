@@ -1,5 +1,6 @@
 #include "SceneRendering.h"
 #include "Scene.h"
+#include <Assets/AssetTypes.h>
 #include <Assets/MeshResource.h>
 #include <Renderer/Renderer.h>
 #include <map>
@@ -41,6 +42,11 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
             instance.supportsNormalMapping = mesh->hasTexCoords && mesh->hasTangents;
             instance.castShadows = mesh->castShadows;
             instance.receiveShadows = mesh->receiveShadows;
+            const auto& geometry = mesh->geometryAsset();
+            if (geometry && geometry->deformation) {
+                instance.deformation = std::make_shared<const MeshDeformationFrame>(MeshDeformationFrame{
+                    geometry, scene.modelMeshPose(*node, *mesh)});
+            }
             input.instances.push_back(std::move(instance));
         }
     }

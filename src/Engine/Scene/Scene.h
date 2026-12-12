@@ -1,6 +1,7 @@
 #pragma once
 #include "SceneNode.h"
 #include "ModelPlayback.h"
+#include "MeshPose.h"
 #include <Base/Light.h>
 #include <cstdint>
 #include <memory>
@@ -44,6 +45,8 @@ public:
 	bool setModelPlayback(SceneNode::Id root, ModelPlaybackState next);
 	bool stepModelPlayback(SceneNode::Id root, double elapsedSeconds);
 	std::size_t advanceModelPlaybacks(double elapsedSeconds);
+	// 返回值是当前实例的网格局部形变，包含节点级 morph 权重。
+	std::optional<MeshPose> modelMeshPose(const SceneNode& node, const Mesh& mesh) const;
 	// 延迟挂接时重新查找父节点。父标识为零表示场景根，场景更换或父节点移除时拒绝。
 	bool attachModel(const ModelAsset& asset, std::uint64_t sceneId, SceneNode::Id parentId = 0);
 	// 主线程在版本发布后调用。仅替换能可靠匹配的网格和材质，返回更新的实例网格数。

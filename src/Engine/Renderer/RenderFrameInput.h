@@ -17,6 +17,7 @@ NAMESPACE_START
 class MeshResource;
 struct MaterialAsset;
 struct MaterialInstance;
+struct MeshDeformationFrame;
 
 // 标识在输入所属的世界内有效。宿主可以提供自己的稳定对象标识和子网格标识。
 struct InstanceKey {
@@ -48,6 +49,8 @@ struct RenderInstance {
     std::optional<MeshRange> range;
     // 原地更新几何后须改变版本。直接提交的宿主也须在换段或内容变化时清空前姿态。
     std::uint64_t geometryRevision = 0;
+    // 帧快照独立持有 CPU 网格与局部姿态，所有渲染阶段可读取相同结果。
+    std::shared_ptr<const MeshDeformationFrame> deformation;
 };
 
 struct RenderFogMedium {

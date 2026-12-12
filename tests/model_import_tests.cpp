@@ -1,4 +1,5 @@
 #include <Assets/ModelImporter.h>
+#include <Scene/MeshPose.h>
 #include <Scene/ModelPose.h>
 #include "animation_accessors_fixture.h"
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#include <glm/gtc/matrix_transform.hpp>
 
 using namespace realtimerenderingengine;
 namespace fs = std::filesystem;
@@ -329,6 +331,79 @@ void verifyPoseKeyLimits() {
     node->localTransform[0] = glm::vec4(0.f);
     node->localTransform[1] = glm::vec4(0.f, 1.f, 0.f, 0.f);
     require(!sampleModelPose(model, {ModelClipSample{0, .25}}), "singular rest basis was treated as TRS");
+}
+
+void verifyDeformationSpace() {
+    const glm::dmat4 identity(1.);
+    const auto move = [&identity](double x) { return glm::translate(identity, glm::dvec3(x, 0., 0.)); };
+    const auto quarterTurn = glm::rotate(identity, glm::radians(90.), glm::dvec3(0., 0., 1.));
+    const auto near = [](const glm::vec3& a, const glm::vec3& b) { return glm::length(a - b) < 1e-5f; };
+    MeshAsset geometry;
+    MeshVertex vertex{};
+    vertex.position = {2.f, 0.f, 0.f};
+    vertex.normal = {0.f, 0.f, 1.f};
+    vertex.tangent = {1.f, 0.f, 0.f};
+    vertex.bitangent = {0.f, 1.f, 0.f};
+    vertex.joints[0] = 1;
+    vertex.weights[0] = 255;
+    geometry.vertices = {vertex};
+    auto deformation = std::make_shared<MeshDeformation>();
+    geometry.deformation = deformation;
+    deformation->joints = {{0, glm::mat4(identity)}, {1, glm::mat4(move(-1.))}};
+    MeshMorphTarget shape;
+    shape.positionDeltas = {{1.f, 0.f, 0.f}};
+    deformation->morphTargets = {shape};
+
+    const auto bind = makeMeshPose(*deformation, identity, {identity, move(1.f)}, {0.f}).value();
+    const auto rotated = makeMeshPose(*deformation, identity, {identity, move(1.f) * quarterTurn}, {0.f}).value();
+    const auto shaped = makeMeshPose(*deformation, move(10.f), {move(10.f), move(11.f) * quarterTurn}, {1.f}).value();
+    const auto world = [&move](glm::vec3 local, double meshX) { return glm::vec3(move(meshX) * glm::dvec4(local, 1.)); };
+    require(near(deformMeshVertex(geometry, bind, 0).value().position, {2.f, 0.f, 0.f}) &&
+        near(deformMeshVertex(geometry, rotated, 0).value().position, {1.f, 1.f, 0.f}) &&
+        near(deformMeshVertex(geometry, shaped, 0).value().position, {1.f, 2.f, 0.f}) &&
+        near(world(deformMeshVertex(geometry, shaped, 0).value().position, 10.f), {11.f, 2.f, 0.f}),
+        "binding matrix, morph order or independent instance placement changed a known point");
+
+    // 独立夹具。绑定网格和关节分别在 3 与 4；当前网格移动到 5，关节在 4 处转 +90°。
+    const auto nonUnitBind = makeMeshPose(*deformation, move(3.f), {identity, move(4.f)}, {0.f}).value();
+    const auto nonUnit = makeMeshPose(*deformation, move(5.f), {identity, move(4.f) * quarterTurn}, {0.f}).value();
+    const auto nonUnitWorld = makeMeshPose(*deformation, move(15.f), {move(10.f), move(14.f) * quarterTurn}, {0.f}).value();
+    require(near(world(deformMeshVertex(geometry, nonUnitBind, 0).value().position, 3.f), {5.f, 0.f, 0.f}) &&
+        near(deformMeshVertex(geometry, nonUnit, 0).value().position, {-1.f, 1.f, 0.f}) &&
+        near(world(deformMeshVertex(geometry, nonUnit, 0).value().position, 5.f), {4.f, 1.f, 0.f}) &&
+        near(world(deformMeshVertex(geometry, nonUnitWorld, 0).value().position, 15.f), {14.f, 1.f, 0.f}),
+        "non-unit mesh lost the current mesh-space inverse");
+
+    geometry.vertices[0].weights[0] = 0;
+    require(near(deformMeshVertex(geometry, shaped, 0).value().position, {3.f, 0.f, 0.f}),
+        "zero joint weights changed the morphed vertex");
+
+    // 独立法线夹具执行 u × v，缩放后的有向叉积为 (2,6,0)。
+    const glm::vec3 u(0.f, 0.f, 1.f), v(1.f, -1.f, 0.f);
+    vertex.normal = glm::normalize(glm::cross(u, v));
+    vertex.tangent = u;
+    vertex.bitangent = -glm::normalize(glm::cross(vertex.normal, u));
+    vertex.joints[0] = 0;
+    geometry.vertices[0] = vertex;
+    deformation->joints = {{0, glm::mat4(identity)}};
+    deformation->morphTargets.clear();
+    const auto positive = makeMeshPose(*deformation, identity, {glm::scale(identity, {3.f, 1.f, 2.f})}, {}).value();
+    const auto transformed = deformMeshVertex(geometry, positive, 0).value();
+    require(near(transformed.normal, glm::vec3(1.f, 3.f, 0.f) / std::sqrt(10.f)) &&
+        std::abs(glm::dot(transformed.normal, glm::vec3(3.f, -1.f, 0.f))) < 1e-5f &&
+        std::abs(glm::dot(transformed.normal, transformed.tangent)) < 1e-5f &&
+        glm::dot(glm::cross(transformed.normal, transformed.tangent), transformed.bitangent) < -.999f,
+        "normal inverse transpose or reconstructed tangent handedness is wrong");
+    const auto reflected = makeMeshPose(*deformation, identity, {glm::scale(identity, {-3.f, 1.f, 2.f})}, {}).value();
+    const auto mirror = deformMeshVertex(geometry, reflected, 0).value();
+    require(near(mirror.normal, glm::vec3(-1.f, 3.f, 0.f) / std::sqrt(10.f)) &&
+        glm::dot(glm::cross(mirror.normal, mirror.tangent), mirror.bitangent) > .999f,
+        "reflecting a joint lost the orientation of the morphed vertex basis");
+    const auto singular = glm::scale(identity, {0.f, 1.f, 2.f});
+    const auto flat = makeMeshPose(*deformation, identity, {singular}, {}).value();
+    require(near(deformMeshVertex(geometry, flat, 0).value().normal, vertex.normal) &&
+        !makeMeshPose(*deformation, singular, {identity}, {}),
+        "singular joint normal fallback or invalid mesh inverse is wrong");
 }
 
 void verifyColladaClip(const fs::path& fixtures) {
@@ -834,6 +909,7 @@ int main(int argc, char** argv) try {
     verifyImportedDeformation(argv[1]);
     verifyOffsetPoses(argv[1]);
     verifyPoseKeyLimits();
+    verifyDeformationSpace();
     verifyColladaClip(argv[1]);
     verifySmallColladaRestScale(argv[1]);
     verifyNonUnitAnimationTickRate(argv[1]);

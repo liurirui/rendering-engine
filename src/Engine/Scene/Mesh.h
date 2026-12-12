@@ -117,6 +117,9 @@ struct ModelAsset;
         bool receiveShadows = true;
 
     private:
+        friend class Scene;
+        // 索引指向来源节点的 meshIndices。一个挂接可以生成多个材质槽。
+        std::optional<std::size_t> modelAttachment_;
         friend class SceneNode;
         SlotId slotId_ = 0;
         std::shared_ptr<const MeshAsset> editedGeometry_;

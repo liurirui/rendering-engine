@@ -223,6 +223,36 @@ std::size_t Scene::advanceModelPlaybacks(double elapsedSeconds) {
     return advanced;
 }
 
+std::optional<MeshPose> Scene::modelMeshPose(const SceneNode& node, const Mesh& mesh) const {
+    const auto& geometry = mesh.geometryAsset();
+    if (!owns(&node) || node.findMesh(mesh.slotId()) != &mesh || !geometry || !geometry->deformation ||
+        !mesh.modelAttachment_) return {};
+    const auto* root = modelPlaybackRoot(node);
+    if (!root) return {};
+    const auto& playback = *root->modelPlayback_;
+    const auto& sourceNode = *playback.asset_->nodes[node.modelNode_];
+    const auto attachment = *mesh.modelAttachment_;
+    if (attachment >= sourceNode.meshIndices.size() || playback.asset_->meshes[sourceNode.meshIndices[attachment]] != mesh.source)
+        return {};
+    const auto& weights = playback.pose_->nodes[node.modelNode_].morphWeights[attachment];
+    const auto& deformation = *geometry->deformation;
+    const auto modelFromNode = [&](const SceneNode& entry) {
+        glm::dmat4 model(1.);
+        for (const auto* current = &entry; current != root; current = current->getParent())
+            model = glm::dmat4(current->getTransform().getLocalMatrix()) * model;
+        // 根的源矩阵包含导入轴向和单位。排除场景放置，避免远离原点时丢失局部的关节位移。
+        return glm::dmat4(playback.pose_->nodes[root->modelNode_].local) * model;
+    };
+    std::vector<glm::dmat4> joints;
+    joints.reserve(deformation.joints.size());
+    for (const auto& binding : deformation.joints) {
+        const auto* joint = findModelNode(root->getId(), binding.node);
+        if (!joint) return {};
+        joints.push_back(modelFromNode(*joint));
+    }
+    return makeMeshPose(deformation, modelFromNode(node), joints, weights);
+}
+
 bool Mesh::matchesGeometryRange() const {
     const auto& geometry = geometryAsset();
     if (!geometry || (range && !range->valid(geometry->indices.size()))) return false;
@@ -386,7 +416,8 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
     go->getTransform().SetSourceLocalMatrix(node.localTransform);
     if (playbackNodes && node.index < playbackNodes->size()) (*playbackNodes)[node.index] = go.get();
 
-    for (size_t meshIndex : node.meshIndices) {
+    for (std::size_t attachment = 0; attachment < node.meshIndices.size(); ++attachment) {
+        const auto meshIndex = node.meshIndices[attachment];
         if (meshIndex >= asset.meshes.size() || !asset.meshes[meshIndex]) {
             continue;
         }
@@ -394,6 +425,7 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
         const auto add = [&](const MeshPrimitive* primitive) {
             auto mesh = std::make_unique<Mesh>();
             mesh->name = meshAsset->name;
+            mesh->modelAttachment_ = attachment;
             if (primitive) {
                 mesh->primitiveId = primitive->id;
                 mesh->materialSlot = primitive->materialSlot;

@@ -39,6 +39,7 @@
 namespace realtimerenderingengine::testing { void failNextStbAllocation(); }
 #include <sstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -2184,6 +2185,46 @@ static void verifyPlaybackBlendEndpoints(Scene& scene, SceneNode::Id root, const
         "the second contributing clip looped without invalidating the prior mixed pose");
 }
 
+static void verifyAuthoredRootPalette(FaultInjectingContext& context) {
+    namespace fs = std::filesystem;
+    const auto source = fs::path("tests/fixtures/two_joints_morph.gltf");
+    std::ifstream input(source);
+    std::string json{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    const std::string root = "\"name\": \"Model\",";
+    const auto start = json.find(root);
+    require(start != std::string::npos, "could not locate the deformation source root");
+    json.insert(start + root.size(), "\n      \"translation\": [100000000, 0, 0],");
+    fs::create_directories("logs/material-regression");
+    const auto fixture = fs::path("logs/material-regression/root-palette.gltf");
+    std::ofstream(fixture) << json;
+    AssetManager assets(context, ".");
+    const auto model = assets.loadModelAsset(fixture.generic_string());
+    Scene scene("authored root palette");
+    require(model && model->root->localTransform[3].x == 1e8f && scene.attachModel(*model, scene.getInstanceId()),
+        "could not attach the glTF fixture with a distant authored root");
+    const auto id = scene.getRootChildren().front()->getId();
+    const auto meshIndex = model->animations.at(0).tracks.at(1).node;
+    const auto* node = scene.findModelNode(id, meshIndex);
+    require(node, "could not resolve the distant root mesh node");
+    const auto paletteX = [&]() {
+        const auto frame = extractRenderFrameInput(scene);
+        const auto draw = std::find_if(frame.instances.begin(), frame.instances.end(), [&](const auto& entry) {
+            return entry.key && entry.key->node == node->getId();
+        });
+        require(draw != frame.instances.end() && draw->deformation && draw->deformation->pose,
+            "distant root palette was missing from the scene frame");
+        return draw->deformation->pose->joints.at(0)[3].x;
+    };
+    const auto rest = paletteX();
+    ModelPlaybackState state;
+    state.sample.first = ModelClipSample{0, 1.};
+    require(scene.setModelPlayback(id, state), "could not select the translated joint key");
+    const auto posed = paletteX();
+    // 同一个源根偏移不应改变网格 T3 与关节 T4、T5 的相对位移。
+    std::cout << "Authored root T(100000000) palette: rest " << rest << ", posed " << posed << '\n';
+    require(rest == 0.f && posed == 1.f, "rounding the authored root lost relative joint motion");
+}
+
 static void verifyModelPlayback(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     const auto model = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
@@ -2224,6 +2265,33 @@ static void verifyModelPlayback(FaultInjectingContext& context) {
     // 局部 X 各为 1.25 和 1.75，加各自父级 3 及实例放置 10 或 20。
     require(jointA->getTransform().worldMatrix()[3].x == 14.25f && jointB->getTransform().worldMatrix()[3].x == 24.75f &&
         frame.instances.size() == 6, "per-instance time or composed world transform was shared or misplaced");
+    const auto snapshot = [&](const SceneNode& posed) {
+        return std::find_if(frame.instances.begin(), frame.instances.end(), [&](const auto& draw) {
+            return draw.key && draw.key->node == posed.getId();
+        });
+    };
+    const auto frameA = snapshot(*meshNodeA);
+    const auto frameB = snapshot(*meshNodeB);
+    require(frameA != frame.instances.end() && frameB != frame.instances.end() &&
+        frameA->deformation && frameB->deformation && frameA->deformation->pose && frameB->deformation->pose,
+        "frame extraction lost the imported instance deformation");
+    const auto& poseA = *frameA->deformation->pose;
+    const auto& poseB = *frameB->deformation->pose;
+    // 网格局部关节位移为 -0.75 与 -0.25。顶点 3 有 X=5 的 morph 增量，初始权重 0.25。
+    require(poseA.joints.at(1)[3].x == -.75f && poseB.joints.at(1)[3].x == -.25f &&
+        deformMeshVertex(*frameA->deformation->geometry, poseA, 3).value().position.x == 2.5f &&
+        deformMeshVertex(*frameB->deformation->geometry, poseB, 3).value().position.x == 3.f,
+        "per-instance frame snapshot used the wrong inverse mesh pose or geometry source");
+    // 放置到远处以后，世界 float32 坐标无法表达 0.75 的相对位移，网格局部调色板仍须保持精度。
+    a.getTransform().setLocalPosition({1e8f, 0.f, 0.f});
+    const auto distantFrame = extractRenderFrameInput(scene);
+    const auto distant = std::find_if(distantFrame.instances.begin(), distantFrame.instances.end(), [&](const auto& draw) {
+        return draw.key && draw.key->node == meshNodeA->getId();
+    });
+    require(distant != distantFrame.instances.end() && distant->deformation && distant->deformation->pose &&
+        distant->deformation->pose->joints.at(1)[3].x == -.75f,
+        "instance placement changed the mesh-local joint palette");
+    a.getTransform().setLocalPosition({10.f, 0.f, 0.f});
     const auto retained = scene.modelPlayback(left)->pose();
     first = scene.modelPlayback(left)->state();
     first.playing = false;
@@ -2254,6 +2322,7 @@ static void verifyModelPlayback(FaultInjectingContext& context) {
     require(scene.setModelPlayback(left, first), "could not blend local clips on the instance");
     const auto mixed = scene.modelPlayback(left)->pose();
     require(mixed->nodes[meshIndex].morphWeights.at(0).at(0) == .375f &&
+        poseA.morphWeights.at(0) == .25f && poseA.joints.at(1)[3].x == -.75f &&
         jointA->getTransform().getLocalMatrix()[3].x == 1.75f && jointB->getTransform().getLocalMatrix()[3].x == 2.f,
         "clip blend was applied to the wrong pose or instance");
     auto bad = first;
@@ -3408,6 +3477,7 @@ static void run() {
     verifyLegacyMaterialSection(context);
     verifyProjectMaterials(context);
     verifyModelPlayback(context);
+    verifyAuthoredRootPalette(context);
     checkModelImportRetry(context, assets);
     verifyModelPublication(context);
     verifyTexturePriority(context);
