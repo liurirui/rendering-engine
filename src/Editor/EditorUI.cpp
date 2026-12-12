@@ -454,6 +454,15 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::Checkbox("Light Markers", &frameOptions.debugLightMarkers);
         ImGui::ColorEdit3("Scene Clear Color", &frameOptions.clearColor.x);
         ImGui::SliderFloat("Exposure", &frameOptions.display.exposure, 0.1f, 5.0f, "%.2f");
+        auto& autoExposure = frameOptions.display.autoExposure;
+        ImGui::Checkbox("Auto Exposure", &autoExposure.enabled);
+        if (autoExposure.enabled) {
+            ImGui::SliderFloat2("Meter Percentiles", &autoExposure.includedPercentiles.x, 0.f, 1.f, "%.2f");
+            ImGui::SliderFloat2("Exposure Limits (EV)", &autoExposure.exposureEv.x, -16.f, 16.f, "%.2f");
+            ImGui::DragFloat("Brighten (s)", &autoExposure.brightenSeconds, .01f, 0.f, 10.f, "%.2f");
+            ImGui::DragFloat("Darken (s)", &autoExposure.darkenSeconds, .01f, 0.f, 10.f, "%.2f");
+            if (frame.color) ImGui::TextUnformatted(exposureStatusText(frame.exposure));
+        }
         ImGui::SliderFloat("Render scale", &frameOptions.renderScale, .25f, 1.f, "%.2f");
         if (frame.color) {
             ImGui::Text("Scene %d x %d | Display %d x %d",

@@ -16,13 +16,20 @@ DisplayRenderer::~DisplayRenderer() = default;
 
 FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColorCandidates& hdr,
     int width, int height, const DisplayOptions& options) {
+    return render(graph, hdr, width, height, options, {});
+}
+
+FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColorCandidates& hdr,
+    int width, int height, const DisplayOptions& options, RenderGraphResourceHandle exposureState) {
+    sampledExposureState_ = false;
     if (!options.enabled || hdr.empty() || !hdr.front().isValid()) return {};
     if (!quad_) quad_ = createFullscreenQuad(context_);
     if (!quad_) return {};
 
     const float exposure = options.effectiveExposure();
     const auto toneMap = addPass(graph, hdr, width, height, "display/tone-map", ShaderHandle(ShaderLibrary::ToneMapShaderName()),
-        [exposure](Shader& shader, const Texture2D&, const RenderGraphPassInputs&) { shader.setFloat("exposure", exposure); });
+        [exposure](Shader& shader, const Texture2D&, const RenderGraphPassInputs&) { shader.setFloat("exposure", exposure); },
+        {}, TextureFormat::RGBA16_Float, exposureState);
     if (!toneMap.isValid()) return {};
 
     FrameColorCandidates outputs{toneMap};
@@ -94,9 +101,17 @@ RenderGraphResourceHandle DisplayRenderer::addSmaa(RenderGraph& graph, RenderGra
 RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const FrameColorCandidates& inputs,
     int width, int height, const char* name, const ShaderHandle& technique,
     const std::function<void(Shader&, const Texture2D&, const RenderGraphPassInputs&)>& setParameters,
-    std::vector<RenderGraphResourceAccess> resources, TextureFormat colorFormat) {
-    const auto shader = shaders_.getPassStrict(technique, ShaderPassType::Forward);
-    if (!shader) return {};
+    std::vector<RenderGraphResourceAccess> resources, TextureFormat colorFormat, RenderGraphResourceHandle exposureState) {
+    const auto fixedShader = shaders_.getPassStrict(technique, ShaderPassType::Forward);
+    if (!fixedShader) return {};
+    std::shared_ptr<Shader> exposureShader;
+    if (exposureState.isValid()) {
+        auto variant = technique;
+        variant.defines.emplace_back("ENGINE_AUTO_EXPOSURE");
+        exposureShader = shaders_.getPassStrict(variant, ShaderPassType::Forward);
+        if (exposureShader)
+            resources.push_back(RenderGraphResourceAccess::sampleIfWritten(exposureState));
+    }
 
     RenderTargetDesc desc;
     desc.debugName = name;
@@ -111,11 +126,15 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
     resources.emplace_back(output.colors.front(), TextureAccess::ColorAttachment);
 
     graph.addPass(name, std::move(resources),
-        [this, &graph, inputs, framebuffer = output.framebuffer, shader, name, setParameters](RenderContext* context,
-            const RenderGraphPassInputs& passInputs) {
+        [this, &graph, inputs, framebuffer = output.framebuffer, fixedShader, exposureShader, exposureState, name, setParameters]
+        (RenderContext* context, const RenderGraphPassInputs& passInputs) {
             const auto* input = resolveSampledFrameColor(passInputs, inputs);
             auto* target = graph.framebufferTarget(framebuffer);
             if (!input || !target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
+            const auto* state = exposureShader ? passInputs.sampledTexture(exposureState) : nullptr;
+            // 可选状态只在实际采样可用时借槽。回退程序不声明该采样器，也无需绑定临时纹理。
+            const bool useExposure = state && context->bindPassTexture2D(1, *state);
+            const auto& shader = useExposure ? exposureShader : fixedShader;
             const bool drawn = runRenderCommand(name, [&] {
                 DepthStencilState depth;
                 depth.depthTest = depth.depthWrite = false;
@@ -125,12 +144,16 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
                 pipeline.rasterizationState.cullMode = CullMode::None;
                 context->bindPipeline(pipeline);
                 shader->setInt("screenTexture", 0);
+                if (useExposure) shader->setInt("exposureState", 1);
                 context->bindTexture2D(0, input);
                 setParameters(*shader, *input, passInputs);
                 context->draw(*quad_, 0, 6);
             });
+            if (useExposure) context->restorePassTexture2D(1);
             const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
-            return context->checkErrors(name) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+            if (!context->checkErrors(name) || !drawn || !ended) return RenderGraphPassResult::Failed;
+            if (useExposure) sampledExposureState_ = true;
+            return RenderGraphPassResult::Success;
         });
     return output.colors.front();
 }

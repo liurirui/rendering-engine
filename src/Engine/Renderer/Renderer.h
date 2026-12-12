@@ -24,6 +24,7 @@ class PostProcessRenderer;
 class RenderContext;
 class Scene;
 class Texture2D;
+class ViewExposure;
 struct ClusterLightGrid;
 struct RenderStats;
 struct ScreenSpaceReflectionMeasurement;
@@ -132,6 +133,10 @@ struct RenderedFrame {
     bool screenSpaceReflectionApplied = false;
     SceneFogStatus sceneFog = SceneFogStatus::Disabled;
     FroxelFogStats froxelFog;
+    ExposureStatus exposure = ExposureStatus::Manual;
+    // 显式请求且显示采样 GPU 曝光状态时，R 是实际倍率（含手动回退），G 为目标 EV，
+    // B 为测量 log2 亮度，A 为测光有效标志。A 为零时 R 是手动倍率。借用期限与 color 相同。
+    const Texture2D* exposureState = nullptr;
     // 请求导出时借用已合成的三维视锥网格。RGB 是散射辐亮度，A 是透射率。有效期同 color。
     const Texture2D* integratedFogVolume = nullptr;
     // 一张视锥体素的线性显示诊断图。宽高等于瓦片网格，有效期同 color。
@@ -157,7 +162,7 @@ public:
     // 接收显示帧缓冲的物理像素尺寸。场景目标沿用上一次成功采用的倍率。
     // 相同尺寸时也允许显式重试此前未成功分配的目标。
     void resize(int width, int height);
-    // 视口关闭时释放它的相机、实例历史和诊断计时。过期世代的通知不会清除新视口。
+    // 视口关闭时释放对应的相机、实例、自动曝光历史和诊断计时。过期世代的通知不会清除新视口。
     void releaseViewHistory(RenderViewId viewId);
 
     const RenderStats& getRenderStats() const;
@@ -200,6 +205,14 @@ private:
     class FroxelProfile;
     // 诊断计时按视口槽和世代归属，宿主无需提供场景时域历史键。
     std::map<std::uint64_t, std::unique_ptr<FroxelProfile>> fogProfiles_;
+    struct ExposureViewState {
+        RenderViewId viewId;
+        std::uint64_t worldKey = 0;
+        std::uint64_t cameraId = 0;
+        bool sceneInput = false;
+        std::unique_ptr<ViewExposure> exposure;
+    };
+    std::map<std::uint64_t, ExposureViewState> viewExposures_;
     struct ViewHistory {
         CameraView view;
         ViewSamplingHistory sampling;

@@ -69,7 +69,7 @@ Compute 读取二维颜色或深度时，RenderGraph 使用原有 `ShaderSample`
 
 同一缓冲区可声明 `Storage | Indirect`。图形阶段开始前将命令区段转换为 `IndirectRead`，Vulkan 以 DRAW_INDIRECT 和 INDIRECT_COMMAND_READ 同步，OpenGL 以 `GL_COMMAND_BARRIER_BIT` 同步。`drawIndirect` 在图形阶段从四字节对齐的偏移读取一条 `DrawIndirectCommand`。生成方负责有效的顶点范围与实例数，`firstInstance` 固定为零以兼容两个后端。 [OpenGL command 屏障](https://wikis.khronos.org/opengl/GLAPI/glMemoryBarrier) · [Vulkan 管线同步与访问范围](https://docs.vulkan.org/spec/latest/chapters/synchronization.html)
 
-`LuminanceMeter` 为视图的 HDR 输入安排测光阶段。默认 Compute 路径接收支持存储读取的 RGBA32F 视图，场景测光可显式选用单采样线性 HDR 的 `sampler2D` 输入。两者共用 32 桶的局部直方图和合并归约。归约按输入的分位范围切去暗端和亮端，按桶中心和保留样本数加权，默认保留全部样本。CPU 由纹理尺寸算出整数样本区间和两端的部分权重，GPU 与实际桶计数求交。不具备 Compute 时逐级光栅降采样测全帧，每级携带亮度总和与有效计数，覆盖奇数边缘。两条路径发布一个 RGBA32F 像素，依次为 `log2` 亮度均值、原始像素数量、瞬时曝光与有效标志。测光的时域适应和显示链接入按后续切片实施。
+`LuminanceMeter` 为视图的 HDR 输入安排测光阶段。默认 Compute 路径接收支持存储读取的 RGBA32F 视图，场景测光可显式选用单采样线性 HDR 的 `sampler2D` 输入。两者共用 32 桶的局部直方图和合并归约。归约按输入的分位范围切去暗端和亮端，按桶中心和保留样本数加权，默认保留全部样本。CPU 由纹理尺寸算出整数样本区间和两端的部分权重，GPU 与实际桶计数求交。不具备 Compute 时逐级光栅降采样测全帧，每级携带亮度总和与有效计数，覆盖奇数边缘。两条路径发布一个 RGBA32F 像素，依次为 `log2` 亮度均值、原始像素数量、瞬时曝光与有效标志。Renderer 从线性场景 HDR 安排测光，位置在 Bloom、显示曲线和宿主 HUD 之前。每个视图持有两张 1×1 GPU 曝光纹理，按实际秒差在 log2 曝光域内用不同的增减时间常数逼近目标。新视图、切镜和上一帧不完整时重新采集。目标倍率受 EV 范围约束。DisplayRenderer 仅在能够实际绑定本帧曝光状态时选用自动程序，阶段结束归还宿主采样槽。曝光诊断跟随本帧选中的显示候选。时域诊断成功时使用专用显示路径，常规色调映射作为回退候选。帧的曝光枚举报告显示是否读取 GPU 状态及其测光方式，GPU 状态的 R 是实际倍率，A 表示本次测光是否有效。无效测光由适应阶段把手动倍率写入 R，色调映射直接使用该倍率。有效自动倍率遵循配置的 EV；手动倍率保留原有下限。光栅均值沿用同一适应和应用阶段。
 
 `ShaderLibrary` 用 `ComputeShaderPassDesc` 登记计算源码与资源绑定，通过 `getComputePass` 按名称与宏集合取出 RHI 管线。计算阶段共用库的根目录、宏注入和文件热重载。成功重载后新查询获得新管线，已借出的不可变快照由调用方持有到本次使用完成。文件读取或编译失败时保留最近一次成功的变体，修复文件或触发手动刷新后可重新编译。计算与图形阶段各自调用对应的 RHI 创建接口。
 
@@ -548,7 +548,7 @@ OpenGL 和 Vulkan 1.3 均已接入同一个 Renderer。Example 通过 `--backend
 - 场景 MSAA 已支持双后端 1×、2×、4× 档位协商以及 HDR 和 Bloom mask resolve。
 - TAA 为规划能力，需要投影抖动、运动矢量、深度与独立历史，场景交互继续使用稳定投影。
 - 场景照明已支持半分辨率 SSAO、GTAO 和按深度、法线的双边上采样。
-- 其他规划包括 CSM、glTF skin/alpha/transmission、自动曝光和 GPU profiler。
+- 曝光阶段已支持按视口适应的 HDR 测光和手动回退。其他规划包括 CSM、glTF skin/alpha/transmission 和 GPU profiler。
 
 ## 12. RenderTarget 迁移阶段的历史验证
 

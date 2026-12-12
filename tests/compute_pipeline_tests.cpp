@@ -18,6 +18,7 @@
 #include "transparent_fog_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
+#include "auto_exposure_fixture.h"
 #include "opaque_color_fixture.h"
 #include "screen_space_ao_fixture.h"
 #include "screen_space_reflection_fixture.h"
@@ -604,6 +605,7 @@ int main(int argc, char** argv) {
     if (!glfwInit()) return 1;
     const std::string_view testMode = argc == 2 ? argv[1] : "";
     const bool rasterOnly = testMode == "--verify-luminance-raster";
+    const bool exposureRaster = testMode == "--verify-auto-exposure-raster";
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     const bool fixedLights = testMode == "--verify-forward-plus-raster";
@@ -619,7 +621,7 @@ int main(int argc, char** argv) {
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
         testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" ||
         fixedLights || hierarchyRaster || reflectionRaster || gtao || transmission || analyticFog || rasterFroxelFog || weightedRaster;
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || graphicsOnly ? 2 : 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || exposureRaster || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
         glfwCreateWindow(32, 32, "OpenGL compute regression", nullptr, nullptr), glfwDestroyWindow);
@@ -795,6 +797,16 @@ int main(int argc, char** argv) {
             const auto noop = [] {};
             shader_test::verifyIncludes(context, "OpenGL", noop, noop,
                 [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
+        } else if (testMode == "--verify-auto-exposure" || exposureRaster) {
+            const auto dispatch = glad_glDispatchCompute;
+            if (exposureRaster) glad_glDispatchCompute = nullptr;
+            compute_test::ExposureTestContext<OpenGLRenderContext> exposureContext;
+            const bool histogram = exposureContext.supportsStorageImageFormat(TextureFormat::RGBA32_Float);
+            require(!exposureRaster || !histogram, "OpenGL raster exposure test enabled Compute");
+            const auto noop = [] {};
+            compute_test::verifyAutoExposure(exposureContext, histogram ? "OpenGL histogram" : "OpenGL raster",
+                histogram, noop, noop, [&](const Texture2D& texture, int x, int y) { return readTexturePixel(exposureContext, texture, x, y); });
+            glad_glDispatchCompute = dispatch;
         } else if (rasterOnly || testMode == "--verify-luminance") {
             const auto device = context.deviceInfo();
             require(device.has_value(), "OpenGL luminance test has no device information");

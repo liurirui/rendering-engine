@@ -60,12 +60,36 @@ inline const char* sceneSampleFallbackText(SceneSampleFallback reason) {
     return "unknown";
 }
 
+struct AutoExposureOptions {
+    bool enabled = false;
+    glm::vec2 includedPercentiles{.02f, .98f};
+    glm::vec2 exposureEv{-6.f, 6.f}; // log2(曝光乘数)的下限和上限。
+    float brightenSeconds = 1.2f; // 曝光提高与降低各用一条时间常数，单位秒。
+    float darkenSeconds = .35f;
+};
+
+// 描述显示输出采用的曝光入口。GPU 测光是否有效由 exposureState 的 A 通道给出。
+enum class ExposureStatus { Manual, HistogramState, RasterState, Unavailable, DisplayDiagnostic };
+
+inline const char* exposureStatusText(ExposureStatus status) {
+    switch (status) {
+    case ExposureStatus::Manual: return "manual exposure";
+    case ExposureStatus::HistogramState: return "histogram exposure state";
+    case ExposureStatus::RasterState: return "raster exposure state";
+    case ExposureStatus::Unavailable: return "auto exposure unavailable";
+    case ExposureStatus::DisplayDiagnostic: return "display diagnostic";
+    }
+    return "unknown";
+}
+
 struct DisplayOptions {
     bool enabled = false;
     float exposure = 1.35f;
     DisplayAntiAliasing antiAliasing = DisplayAntiAliasing::None;
     FxaaQuality fxaaQuality = FxaaQuality::High; // 默认沿用原有八步搜索和混合强度。
     SmaaView smaaView = SmaaView::Final;
+    AutoExposureOptions autoExposure;
+    bool exportExposureState = false; // 导出已应用的 1×1 GPU 曝光状态供数值诊断。
     float effectiveExposure() const { return std::isfinite(exposure) ? (std::max)(.001f, exposure) : DisplayOptions{}.exposure; }
 };
 
@@ -374,7 +398,7 @@ struct FroxelFogStats {
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
-    // 场景提交时刻，以秒计。快门使用同一视口前一次成功提交的时刻计算帧间隔。
+    // 场景提交时刻，以秒计。快门与自动曝光使用同一视口的提交时刻计算帧间隔。
     float time = 0.0f;
     bool debugLightMarkers = false;
     // 当前视图发生镜头切换或其他不连续变化时设置。

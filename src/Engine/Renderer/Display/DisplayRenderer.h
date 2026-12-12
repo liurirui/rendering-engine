@@ -27,6 +27,9 @@ public:
 
     FrameColorCandidates render(RenderGraph& graph, const FrameColorCandidates& hdr,
         int width, int height, const DisplayOptions& options);
+    FrameColorCandidates render(RenderGraph& graph, const FrameColorCandidates& hdr,
+        int width, int height, const DisplayOptions& options, RenderGraphResourceHandle exposureState);
+    bool sampledExposureState() const { return sampledExposureState_; }
     RenderGraphResourceHandle addTemporalDebug(RenderGraph& graph, TemporalDebugView mode, const TemporalDebugInputs& inputs,
         glm::ivec2 displayExtent, glm::vec2 jitterUV, float exposure, bool hasPrevious);
 
@@ -37,7 +40,8 @@ private:
     RenderGraphResourceHandle addPass(RenderGraph& graph, const FrameColorCandidates& inputs,
         int width, int height, const char* name, const ShaderHandle& technique,
         const std::function<void(Shader&, const Texture2D&, const RenderGraphPassInputs&)>& setParameters,
-        std::vector<RenderGraphResourceAccess> extraSamples = {}, TextureFormat colorFormat = TextureFormat::RGBA16_Float);
+        std::vector<RenderGraphResourceAccess> extraSamples = {}, TextureFormat colorFormat = TextureFormat::RGBA16_Float,
+        RenderGraphResourceHandle exposureState = {});
 
     RenderContext& context_;
     AssetManager& assets_;
@@ -46,6 +50,7 @@ private:
     std::chrono::steady_clock::time_point retrySmaaLookupsAt_{};
     ShaderLibrary& shaders_;
     std::unique_ptr<Geometry> quad_;
+    bool sampledExposureState_ = false;
 };
 
 } // 命名空间 realtimerenderingengine 结束

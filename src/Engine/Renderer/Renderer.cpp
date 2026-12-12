@@ -1,6 +1,7 @@
 #include "Renderer.h"
 
 #include "Display/DisplayRenderer.h"
+#include "Display/ViewExposure.h"
 #include "Lighting/ClusteredLights.h"
 #include "MeshRenderer.h"
 #include "PostProcessRenderer.h"
@@ -426,15 +427,39 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             {transparent.minUV, transparent.maxUV},
             float((std::min)(double(options.shutterBlur.shutterSeconds) / (std::max)(upscaleInput.deltaSeconds, 1e-6), 1e6))};
     }
+    ViewExposure* viewExposure = nullptr;
+    ExposureFrameOutput exposure;
+    const bool automatic = options.display.enabled && options.display.autoExposure.enabled;
+    if (automatic) {
+        auto& slot = viewExposures_[options.viewId.slot];
+        const bool sameView = slot.exposure && slot.viewId == options.viewId && slot.worldKey == input.historyKey &&
+            slot.cameraId == frame.view.cameraId && slot.sceneInput == sceneInput;
+        if (!sameView) {
+            slot = {options.viewId, input.historyKey, frame.view.cameraId, sceneInput,
+                std::make_unique<ViewExposure>(renderContext_, assetManager_.getShaderLibrary())};
+        }
+        viewExposure = slot.exposure.get();
+        const bool keepExposure = sameView && !options.resetMotionHistory &&
+            frame.viewHistoryStatus != ViewHistoryStatus::PreviousFrameFailed;
+        exposure = viewExposure->schedule(frameGraph_, sceneOutput.hdr, options.display.autoExposure, options.time,
+            keepExposure, options.display.effectiveExposure());
+    } else if (const auto slot = viewExposures_.find(options.viewId.slot);
+        slot != viewExposures_.end() && slot->second.viewId == options.viewId) {
+        viewExposures_.erase(slot);
+    }
     auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, upscalerOutput, upscaleInput.jitterUV, shutter);
     auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
-        displayExtent_.x, displayExtent_.y, options.display);
+        displayExtent_.x, displayExtent_.y, options.display, exposure.state);
+    RenderGraphExportHandle exposureExport;
+    if (exposure.state.isValid() && options.display.exportExposureState)
+        exposureExport = frameGraph_.exportTexture("frame adapted exposure", {exposure.state});
+    RenderGraphResourceHandle displayDiagnostic;
     if (useTemporal && options.display.enabled && options.temporalDebug != TemporalDebugView::Off) {
         const TemporalDebugInputs debug{sceneOutput.hdr, capture, feedbackMotion, reprojection.rawInput,
             reprojection.validatedInput, reprojection.clippedInput, resolved.feedbackInput};
-        const auto diagnostic = displayRenderer_->addTemporalDebug(frameGraph_, options.temporalDebug, debug,
+        displayDiagnostic = displayRenderer_->addTemporalDebug(frameGraph_, options.temporalDebug, debug,
             upscaleInput.displayExtent, upscaleInput.jitterUV, upscaleInput.displayExposure, hadFeedback);
-        if (diagnostic.isValid()) displayOutputs.push_back(diagnostic);
+        if (displayDiagnostic.isValid()) displayOutputs.push_back(displayDiagnostic);
     }
     const auto hdrExport = frameGraph_.exportTexture("frame HDR", std::move(hdrOutputs));
     const auto displayExport = frameGraph_.exportTexture("frame display", std::move(displayOutputs));
@@ -491,6 +516,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (frame.color) frame.hdrResourceName = frameGraph_.exportedTextureName(hdrExport);
     timing.finish(frame.color != nullptr);
     lastRenderGraphStats_ = frameGraph_.stats();
+    if (viewExposure) viewExposure->finish(frameGraph_, sceneWritten ? exposure : ExposureFrameOutput{}, options.time);
     if (!graphValid) return {};
 
     if (!sceneWritten) {
@@ -498,6 +524,18 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         return {};
     }
     frame.displayColor = frameGraph_.exportedTexture(displayExport);
+    // 时域诊断是最后一个显示候选，写出时优先于常规色调映射。
+    if (displayDiagnostic.isValid() && frameGraph_.wasWritten(displayDiagnostic)) {
+        frame.exposure = ExposureStatus::DisplayDiagnostic;
+    } else if (automatic) {
+        if (displayRenderer_->sampledExposureState()) {
+            frame.exposure = exposure.meter == LuminanceMeterPath::Histogram ?
+                ExposureStatus::HistogramState : ExposureStatus::RasterState;
+            frame.exposureState = frameGraph_.exportedTexture(exposureExport);
+        } else {
+            frame.exposure = ExposureStatus::Unavailable;
+        }
+    }
     frame.localShadows = meshRenderer_->localShadowStats();
     frame.localLights = meshRenderer_->localLightStats();
     lastClusterLights_ = sceneOutput.clusterLights;
@@ -673,6 +711,8 @@ UpscalerAvailability Renderer::upscalerAvailability(UpscalerMode mode) const {
 }
 
 void Renderer::releaseViewHistory(RenderViewId viewId) {
+    const auto exposure = viewExposures_.find(viewId.slot);
+    if (exposure != viewExposures_.end() && exposure->second.viewId == viewId) viewExposures_.erase(exposure);
     const auto profile = fogProfiles_.find(viewId.slot);
     if (profile != fogProfiles_.end() && profile->second->viewId() == viewId) fogProfiles_.erase(profile);
     const auto history = viewHistories_.find(viewId.slot);

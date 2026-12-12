@@ -214,6 +214,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--ssr") frameOptions.screenSpaceReflection.enabled = true;
         else if (argument == "--ssr-trace") frameOptions.screenSpaceReflection.exportTrace = true;
         else if (argument == "--ssr-metrics") frameOptions.screenSpaceReflection.measureTrace = true;
+        else if (argument == "--auto-exposure") frameOptions.display.autoExposure.enabled = true;
         else if (argument == "--fog" || argument == "--height-fog") {
             frameOptions.analyticFog.enabled = true;
             frameOptions.analyticFog.heightFalloff = argument == "--height-fog" ? .35f : 0.f;

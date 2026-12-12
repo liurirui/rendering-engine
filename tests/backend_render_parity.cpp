@@ -37,6 +37,7 @@
 #include "weighted_transparency_fixture.h"
 #include "pbr_grid_fixture.h"
 #include "luminance_meter_fixture.h"
+#include "auto_exposure_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
 #include "../src/Example/ViewerScene.h"
@@ -85,7 +86,7 @@ public:
     }
 };
 
-class TransparentFogVulkanContext final : public VulkanRenderContext {
+class TransparentFogVulkanContext final : public compute_test::ExposureTestContext<VulkanRenderContext> {
 public:
     void rejectNextFogMedium() { rejectMedium_ = true; }
     bool rejectedMedium() const { return rejectedMedium_; }
@@ -5649,6 +5650,13 @@ int main(int argc, char** argv) {
             shader_test::verifyIncludes(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan shader include regression reported validation errors");
+            return;
+        }
+        if (testMode == "--verify-auto-exposure") {
+            const bool histogram = vulkan.supportsStorageImageFormat(TextureFormat::RGBA32_Float);
+            compute_test::verifyAutoExposure(vulkan, "Vulkan", histogram, beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan automatic exposure validation reported errors");
             return;
         }
         if (testMode == "--verify-luminance") {

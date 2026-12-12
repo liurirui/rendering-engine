@@ -134,6 +134,7 @@ const char* ShaderLibrary::LuminanceHistogramShaderName() { return "engine/lumin
 const char* ShaderLibrary::LuminanceSampledHistogramShaderName() { return "engine/luminance/histogram-accumulate-sampled"; }
 const char* ShaderLibrary::LuminanceReduceShaderName() { return "engine/luminance/histogram-reduce"; }
 const char* ShaderLibrary::LuminanceRasterShaderName() { return "engine/luminance/raster-reduce"; }
+const char* ShaderLibrary::ExposureAdaptShaderName() { return "engine/display/adapt-exposure"; }
 const char* ShaderLibrary::FxaaShaderName() { return "engine/display/fxaa"; }
 const char* ShaderLibrary::SmaaShaderName() { return "engine/display/smaa"; }
 const char* ShaderLibrary::SceneHistoryShaderName() { return "engine/temporal/scene-history"; }
@@ -227,6 +228,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {{0, BufferAccess::StorageRead}, {2, BufferAccess::StorageRead}}, {{1, TextureFormat::RGBA32_Float, TextureAccess::StorageWrite}}});
     registerPass(LuminanceRasterShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/luminance_raster_reduce.frag", ""});
+    registerPass(ExposureAdaptShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/exposure_adapt.frag", ""});
     registerPass(FxaaShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_fxaa.frag", ""});
     registerPass(SmaaShaderName(), ShaderPassType::Forward,

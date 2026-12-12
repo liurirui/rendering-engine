@@ -30,6 +30,7 @@ list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.cpp"
     "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.h"
     "${CURRENT_DIR}/Renderer/Display/LuminanceMeter.cpp"
+    "${CURRENT_DIR}/Renderer/Display/ViewExposure.cpp"
     "${CURRENT_DIR}/Renderer/Display/LuminanceMeter.h"
     "${CURRENT_DIR}/Renderer/Volume/AnalyticFog.cpp"
     "${CURRENT_DIR}/Renderer/Volume/AnalyticFog.h"
