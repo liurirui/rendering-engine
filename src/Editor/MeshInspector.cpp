@@ -186,7 +186,12 @@ bool MeshInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, AssetMa
             ImGui::Text("Normals  %s    Tangents  %s", geometry->hasNormals ? "Yes" : "No", geometry->hasTangents ? "Yes" : "No");
         }
         if (geometry && geometry->bvh && mesh.matchesGeometryRange() && range.indexCount) {
-            drawFaceSelection(*geometry, range, face, status_);
+            if (geometry->deformation) {
+                face.reset();
+                ImGui::TextWrapped("Deformed mesh selection uses the current posed bounds.");
+            } else {
+                drawFaceSelection(*geometry, range, face, status_);
+            }
             ImGui::SeparatorText("Recalculate");
             if (ImGui::RadioButton("Copy for this slot", scope_ == MeshEditScope::Instance)) scope_ = MeshEditScope::Instance;
             if (ImGui::RadioButton("Shared geometry", scope_ == MeshEditScope::Shared)) scope_ = MeshEditScope::Shared;

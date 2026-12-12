@@ -17,6 +17,7 @@ struct LocalMeshHit {
 
 // 包围盒、原点与方向须在同一坐标系内。方向无需归一化，零向量无效。
 bool intersectsBounds(const Bounds& bounds, const glm::dvec3& origin, const glm::dvec3& direction);
+std::optional<glm::dvec3> firstBoundsPoint(const Bounds& bounds, const glm::dvec3& origin, const glm::dvec3& direction);
 
 // 只在双精度舍入量级内按同距处理。调用方用稳定身份裁决同距命中。
 bool sameHitDistance(double a, double b);

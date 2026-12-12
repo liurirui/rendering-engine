@@ -124,6 +124,15 @@ bool intersectsBounds(const Bounds& bounds, const glm::dvec3& origin, const glm:
     return ray && ray->entry(bounds).has_value();
 }
 
+std::optional<glm::dvec3> firstBoundsPoint(const Bounds& bounds, const glm::dvec3& origin, const glm::dvec3& direction) {
+    const auto ray = Ray::make(origin, direction);
+    const auto distance = ray ? ray->entry(bounds) : std::nullopt;
+    if (!distance || !std::isfinite(*distance)) return {};
+    const auto point = ray->origin + *distance * ray->direction;
+    if (!finiteVector(point)) return {};
+    return point;
+}
+
 const Bounds& MeshBVH::bounds() const {
     static const Bounds empty;
     return nodes_.empty() ? empty : nodes_.front().bounds;

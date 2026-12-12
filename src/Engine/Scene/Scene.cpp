@@ -518,18 +518,27 @@ SceneNode* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
 
 SceneNode* Scene::pickObject(const CameraView& view, const glm::vec2& point,
     const glm::vec2& viewportSize, Mesh** pickedMesh) {
-    const auto hit = pickFace(view, point, viewportSize);
+    const auto hit = pickViewport(view, point, viewportSize);
     auto* object = hit ? findNode(hit->node) : nullptr;
     if (pickedMesh) *pickedMesh = object ? object->findMesh(hit->slot) : nullptr;
     return object;
 }
 
 std::optional<MeshHit> Scene::pickFace(const CameraView& view, const glm::vec2& point, const glm::vec2& viewportSize) {
+    return pickInView(view, point, viewportSize, false);
+}
+
+std::optional<MeshHit> Scene::pickViewport(const CameraView& view, const glm::vec2& point, const glm::vec2& viewportSize) {
+    return pickInView(view, point, viewportSize, true);
+}
+
+std::optional<MeshHit> Scene::pickInView(const CameraView& view, const glm::vec2& point, const glm::vec2& viewportSize,
+    bool allowDeformedBounds) {
     if (!(point.x >= 0 && point.y >= 0 && point.x < viewportSize.x && point.y < viewportSize.y))
         return std::nullopt;
     glm::vec3 origin, direction;
     if (!view.screenRay(point, viewportSize, origin, direction)) return std::nullopt;
-    auto hit = pickRay(origin, direction);
+    auto hit = pickRay(origin, direction, allowDeformedBounds);
     if (!hit) return std::nullopt;
     // 屏幕选择止于实际投影的远裁剪面。不能用固定相机距离截断斜向射线。
     const auto clip = glm::dmat4(view.viewProjection()) * glm::dvec4(hit->position, 1);
@@ -538,6 +547,10 @@ std::optional<MeshHit> Scene::pickFace(const CameraView& view, const glm::vec2& 
 }
 
 std::optional<MeshHit> Scene::pickRay(const glm::dvec3& origin, const glm::dvec3& direction) {
+    return pickRay(origin, direction, false);
+}
+
+std::optional<MeshHit> Scene::pickRay(const glm::dvec3& origin, const glm::dvec3& direction, bool allowDeformedBounds) {
     if (glm::any(glm::isnan(origin)) || glm::any(glm::isinf(origin)) ||
         glm::any(glm::isnan(direction)) || glm::any(glm::isinf(direction))) return std::nullopt;
     const auto components = glm::abs(direction);
@@ -547,7 +560,8 @@ std::optional<MeshHit> Scene::pickRay(const glm::dvec3& origin, const glm::dvec3
     std::optional<MeshHit> best;
     updateWorldTransforms();
     for (const auto* node : getVisibleMeshNodes()) {
-        const glm::dmat4 world(node->getTransform().worldMatrix());
+        const auto& worldTransform = node->getTransform().worldMatrix();
+        const glm::dmat4 world(worldTransform);
         const auto determinant = glm::determinant(world);
         if (!std::isfinite(determinant) || determinant == 0) continue;
         const auto inverse = glm::inverse(world);
@@ -556,22 +570,35 @@ std::optional<MeshHit> Scene::pickRay(const glm::dvec3& origin, const glm::dvec3
         const glm::dvec3 localDirection(inverse * glm::dvec4(direction / scale, 0));
         for (const auto& mesh : node->getMeshes()) {
             const auto& asset = mesh->geometryAsset();
-            if (!mesh->visible || !asset || !asset->bvh ||
-                !intersectsBounds(mesh->localBounds, localOrigin, localDirection)) continue;
+            if (!mesh->visible || !asset) continue;
             const auto range = mesh->range.value_or(MeshRange{0, static_cast<std::uint32_t>(asset->indices.size())});
-            const auto hit = asset->bvh->intersect(*asset, range, localOrigin, localDirection);
-            if (!hit) continue;
-            const glm::dvec3 point(world * glm::dvec4(hit->position, 1));
-            const auto offset = point - origin;
-            const double distance = std::hypot(offset.x, offset.y, offset.z);
-            if (!std::isfinite(distance)) continue;
-            MeshHit candidate{node->getId(), mesh->slotId(), hit->face, point, hit->barycentric, distance};
+            const bool deformed = bool(asset->deformation);
+            MeshHit candidate{node->getId(), mesh->slotId(), 0, glm::dvec3(0.), glm::dvec3(0.), 0., !deformed};
+            if (deformed) {
+                if (!allowDeformedBounds) continue;
+                const auto pose = modelMeshPose(*node, *mesh);
+                if (!pose) continue;
+                const auto bounds = posedMeshBounds(*asset, *pose, range, worldTransform);
+                const auto point = firstBoundsPoint(bounds, origin, direction / scale);
+                if (!point) continue;
+                candidate.position = *point;
+            } else {
+                if (!asset->bvh || !intersectsBounds(mesh->localBounds, localOrigin, localDirection)) continue;
+                const auto hit = asset->bvh->intersect(*asset, range, localOrigin, localDirection);
+                if (!hit) continue;
+                candidate.position = glm::dvec3(world * glm::dvec4(hit->position, 1));
+                candidate.face = hit->face;
+                candidate.barycentric = hit->barycentric;
+            }
+            const auto offset = candidate.position - origin;
+            candidate.distance = std::hypot(offset.x, offset.y, offset.z);
+            if (!std::isfinite(candidate.distance)) continue;
             // 同距命中不依赖遍历顺序，重排槽位仍选中同一个面。
             if (best) {
-                if (sameHitDistance(distance, best->distance)) {
+                if (sameHitDistance(candidate.distance, best->distance)) {
                     if (std::tie(candidate.node, candidate.slot, candidate.face) >=
                         std::tie(best->node, best->slot, best->face)) continue;
-                } else if (distance > best->distance) continue;
+                } else if (candidate.distance > best->distance) continue;
             }
             best = candidate;
         }

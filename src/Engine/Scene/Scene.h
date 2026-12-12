@@ -26,6 +26,8 @@ struct MeshHit {
     glm::dvec3 position;
     glm::dvec3 barycentric;
     double distance;
+    // 形变网格的视口命中仅提供当前包围盒入口，face 与 barycentric 此时无效。
+    bool hasFace = true;
 };
 
 // Scene 描述“世界中有什么”，不负责选择 Shader 或绑定材质。
@@ -63,6 +65,7 @@ public:
 	// 视口左上角为原点，距离从近裁剪面量起。无 CPU 几何的实例不参与精确拾取。
 	std::optional<MeshHit> pickFace(const CameraView& view, const glm::vec2& point,
 		const glm::vec2& viewportSize);
+	std::optional<MeshHit> pickViewport(const CameraView& view, const glm::vec2& point, const glm::vec2& viewportSize);
 	SceneNode* pickObject(const Camera& camera, float mouseX, float mouseY,
 		int viewportWidth, int viewportHeight, Mesh** pickedMesh = nullptr);
 	SceneNode* pickObject(const CameraView& view, const glm::vec2& point,
@@ -103,6 +106,9 @@ private:
 	const SceneNode* modelPlaybackRoot(const SceneNode& node) const;
 	void syncSampledLocal(SceneNode& node);
 	void applyModelPose(SceneNode& root);
+	std::optional<MeshHit> pickInView(const CameraView& view, const glm::vec2& point, const glm::vec2& viewportSize,
+		bool allowDeformedBounds);
+	std::optional<MeshHit> pickRay(const glm::dvec3& origin, const glm::dvec3& direction, bool allowDeformedBounds);
 	std::size_t updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged);
 	static void collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeFog);
 	std::string environmentHdrPath_;

@@ -2,7 +2,10 @@
 
 #include <Assets/AssetTypes.h>
 #include <Assets/MeshResource.h>
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 
 NAMESPACE_START
 
@@ -37,6 +40,96 @@ glm::vec3 deformNormal(const glm::dmat3& linear, const glm::vec3& normal) {
     if (std::abs(determinant) <= 1e-6 * relativeScale) return normal;
     const double orientation = determinant < 0. ? -1. : 1.;
     return unitOr(orientation * (cofactors * glm::dvec3(normal)), normal);
+}
+
+std::optional<glm::dmat4> vertexSkinMatrix(const MeshVertex& vertex, const MeshPose& pose, glm::dmat4* uncertainty = nullptr) {
+    glm::dmat4 skin(0.);
+    unsigned weightSum = 0;
+    unsigned influenceCount = 0;
+    for (std::size_t i = 0; i < vertex.weights.size(); ++i) {
+        const auto weight = vertex.weights[i];
+        if (!weight) continue;
+        const auto joint = vertex.joints[i];
+        if (joint >= pose.joints.size()) return {};
+        const glm::dmat4 weightedJoint = double(weight) * glm::dmat4(pose.joints[joint]);
+        skin += weightedJoint;
+        weightSum += weight;
+        ++influenceCount;
+        if (uncertainty)
+            for (glm::length_t column = 0; column < 4; ++column)
+                (*uncertainty)[column] += glm::abs(weightedJoint[column]);
+    }
+    if (uncertainty) {
+        // 满权重单关节直接使用原矩阵。其余路径为 UNorm 解码、四项乘加和归一化保留舍入量。
+        *uncertainty = weightSum == 255 && influenceCount == 1 ? glm::dmat4(0.) :
+            *uncertainty * (16. * std::numeric_limits<float>::epsilon() / (std::max)(1u, weightSum));
+    }
+    return weightSum ? skin / double(weightSum) : glm::dmat4(1.);
+}
+
+struct PositionInterval {
+    glm::dvec4 min;
+    glm::dvec4 max;
+};
+
+double shaderRound(double value) {
+    return static_cast<float>(value);
+}
+
+double floatDotEndpoint(double a, double b, bool upper) {
+    // 两项乘加可以分别舍入，也可保留其中一次乘法的精度后融合。
+    const auto endpoints = {a + b, shaderRound(a + b), shaderRound(shaderRound(a) + b),
+        shaderRound(a + shaderRound(b)), shaderRound(shaderRound(a) + shaderRound(b))};
+    return upper ? (std::max)(endpoints) : (std::min)(endpoints);
+}
+
+PositionInterval transformPositionInterval(const PositionInterval& in, const glm::dmat4& matrix,
+    const glm::dmat4& matrixError) {
+    constexpr double roundoff = 8. * std::numeric_limits<float>::epsilon();
+    constexpr double underflow = 8. * (std::numeric_limits<float>::min)();
+    PositionInterval out{};
+    for (glm::length_t row = 0; row < 4; ++row) {
+        std::array<double, 4> lows{}, highs{};
+        std::size_t count = 0;
+        double absoluteSum = 0.;
+        for (glm::length_t column = 0; column < 4; ++column) {
+            const double coefficient = matrix[column][row];
+            const double a = coefficient * in.min[column];
+            const double b = coefficient * in.max[column];
+            const double inputSize = (std::max)(std::abs(in.min[column]), std::abs(in.max[column]));
+            const double error = matrixError[column][row] * inputSize;
+            const double lo = (std::min)(a, b) - error, hi = (std::max)(a, b) + error;
+            if (lo == 0. && hi == 0.) continue;
+            lows[count] = lo;
+            highs[count++] = hi;
+            absoluteSum += (std::max)(std::abs(lo), std::abs(hi));
+            out.min[row] += lo;
+            out.max[row] += hi;
+        }
+        if (count > 2) {
+            const double error = roundoff * absoluteSum;
+            out.min[row] -= error;
+            out.max[row] += error;
+        } else {
+            // 对角缩放加平移常发生大数抵消。分别求两端的浮点结果，避免按原坐标的量级放大范围。
+            out.min[row] = floatDotEndpoint(lows[0], lows[1], false);
+            out.max[row] = floatDotEndpoint(highs[0], highs[1], true);
+        }
+        // 某些设备将次正规数视为零。
+        if (count) {
+            out.min[row] -= underflow;
+            out.max[row] += underflow;
+        }
+    }
+    return out;
+}
+
+float outwardFloat(double value, bool upper) {
+    constexpr auto limit = (std::numeric_limits<float>::max)();
+    const float rounded = float(std::clamp(value, -double(limit), double(limit)));
+    if ((upper && rounded < value && rounded < limit) || (!upper && rounded > value && rounded > -limit))
+        return std::nextafter(rounded, upper ? limit : -limit);
+    return rounded;
 }
 }
 
@@ -90,26 +183,16 @@ std::optional<DeformedVertex> deformMeshVertex(const MeshAsset& geometry, const 
     const auto morph = blendVertexMorph(*geometry.deformation, pose.morphWeights, vertexIndex);
     if (!morph) return {};
     const auto& source = geometry.vertices[vertexIndex];
-    glm::dmat4 skin(0.);
-    unsigned weightSum = 0;
-    for (std::size_t i = 0; i < source.weights.size(); ++i) {
-        const auto weight = source.weights[i];
-        if (!weight) continue;
-        const auto joint = source.joints[i];
-        if (joint >= pose.joints.size()) return {};
-        skin += double(weight) * glm::dmat4(pose.joints[joint]);
-        weightSum += weight;
-    }
-    if (weightSum) skin /= double(weightSum);
-    else skin = glm::dmat4(1.);
+    const auto skin = vertexSkinMatrix(source, pose);
+    if (!skin) return {};
 
-    const auto position = glm::vec3(skin * glm::dvec4(glm::dvec3(source.position) + glm::dvec3(morph->position), 1.));
+    const auto position = glm::vec3(*skin * glm::dvec4(glm::dvec3(source.position) + glm::dvec3(morph->position), 1.));
     if (!finite(position)) return {};
     const auto baseNormal = unitOr(glm::dvec3(source.normal), glm::vec3(0.f, 0.f, 1.f));
     const auto morphNormal = unitOr(glm::dvec3(source.normal) + glm::dvec3(morph->normal), baseNormal);
     const double baseHandedness = glm::dot(glm::cross(source.normal, source.tangent), source.bitangent) < 0.f ? -1. : 1.;
     const glm::dvec3 morphTangent = glm::dvec3(source.tangent) + glm::dvec3(morph->tangent);
-    const glm::dmat3 linear(skin);
+    const glm::dmat3 linear(*skin);
     const auto normal = deformNormal(linear, morphNormal);
     const auto rawTangent = linear * morphTangent;
     const glm::dvec3 n(normal);
@@ -119,6 +202,44 @@ std::optional<DeformedVertex> deformMeshVertex(const MeshAsset& geometry, const 
     const auto orientation = glm::dot(glm::dvec3(binormal), rawBitangent);
     const float handedness = orientation == 0. ? float(baseHandedness) : orientation < 0. ? -1.f : 1.f;
     return DeformedVertex{position, normal, tangent, binormal * handedness};
+}
+
+Bounds posedMeshBounds(const MeshAsset& geometry, const MeshPose& pose, MeshRange range, const glm::mat4& world) {
+    Bounds bounds;
+    if (!geometry.deformation || !range.valid(geometry.indices.size())) return bounds;
+    const glm::dmat4 worldFromMesh(world);
+    std::vector<bool> visited(geometry.vertices.size());
+    const auto end = std::size_t(range.firstIndex) + range.indexCount;
+    for (std::size_t i = range.firstIndex; i < end; ++i) {
+        const auto index = geometry.indices[i];
+        if (index >= geometry.vertices.size()) return {};
+        if (visited[index]) continue;
+        const auto& vertex = geometry.vertices[index];
+        const auto morph = blendVertexMorph(*geometry.deformation, pose.morphWeights, index);
+        glm::dmat4 matrixError(0.);
+        const auto skin = vertexSkinMatrix(vertex, pose, &matrixError);
+        if (!morph || !skin) return {};
+
+        // 着色器先把 morph 写回单精度位置，再做蒙皮。拾取覆盖双精度结果和设备累积误差。
+        const glm::dvec3 exact = glm::dvec3(vertex.position) + glm::dvec3(morph->position);
+        const glm::dvec3 rounded{glm::vec3(exact)};
+        if (!finite(rounded)) return {};
+        PositionInterval input{glm::dvec4((glm::min)(exact, rounded), 1.), glm::dvec4((glm::max)(exact, rounded), 1.)};
+        const auto position = transformPositionInterval(transformPositionInterval(input, *skin, matrixError),
+            worldFromMesh, glm::dmat4(0.));
+        if (!(position.min.w > 0.)) return {};
+        glm::vec3 lo, hi;
+        for (glm::length_t axis = 0; axis < 3; ++axis) {
+            lo[axis] = outwardFloat((std::min)(position.min[axis] / position.min.w,
+                position.min[axis] / position.max.w), false);
+            hi[axis] = outwardFloat((std::max)(position.max[axis] / position.min.w,
+                position.max[axis] / position.max.w), true);
+        }
+        bounds.encapsulate(lo);
+        bounds.encapsulate(hi);
+        visited[index] = true;
+    }
+    return bounds;
 }
 
 NAMESPACE_END

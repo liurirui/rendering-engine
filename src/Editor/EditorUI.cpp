@@ -577,7 +577,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         faceLod_ = selectedMesh->lod;
     };
 
-    // 当鼠标没有被 ImGui 控件占用时，点击场景即可按实际呈现视图拾取三角形。
+    // 视口选择使用当前呈现视图。只有精确面命中才显示面轮廓和局部编辑。
     ImGuiIO& io = ImGui::GetIO();
     // 右键相机观察模式独占 WASDQE；此时不能触发 Gizmo 的 Q/W/E/R 模式切换。
     if (!cameraIsLooking && !io.WantCaptureKeyboard) {
@@ -596,11 +596,11 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoCapturedMouse &&
             mouse.x >= 0.0f && mouse.x < viewportSize.x && mouse.y >= 0.0f && mouse.y < viewportSize.y) {
-            const auto hit = scene.pickFace(frame.view, mouse, viewportSize);
+            const auto hit = scene.pickViewport(frame.view, mouse, viewportSize);
             selectedObject = hit ? scene.findNode(hit->node) : nullptr;
             selectedMesh = selectedObject ? selectedObject->findMesh(hit->slot) : nullptr;
             selectedFace_.reset();
-            if (selectedMesh) {
+            if (selectedMesh && hit->hasFace) {
                 selectedFace_ = hit->face;
                 rememberFace();
             }

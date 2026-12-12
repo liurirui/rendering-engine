@@ -1855,8 +1855,19 @@ void verifyDeformedVelocity(const char* backend, RenderContext& context, const F
     playback.sample.first = ModelClipSample{0, 0.};
     require(scene.setModelPlayback(id, playback), "could not start bone clip");
     check("initial", 0.f, false);
+    const auto view = camera.getView(1.f);
+    const glm::vec2 viewport(extent);
+    const glm::vec2 center(32.f, 32.f), edge(58.f, 32.f);
+    const auto initialSelection = scene.pickViewport(view, center, viewport);
+    require(initialSelection && !initialSelection->hasFace && !scene.pickFace(view, center, viewport) &&
+        !scene.pickViewport(view, edge, viewport), "a deformed object exposed bind-pose faces or an enlarged old range");
     require(scene.stepModelPlayback(id, .5), "could not progress the bone clip");
     check("joint", .2f, true);
+    const auto movedSelection = scene.pickViewport(view, edge, viewport);
+    Mesh* pickedMesh = nullptr;
+    require(movedSelection && !movedSelection->hasFace && !scene.pickFace(view, edge, viewport) &&
+        scene.pickObject(view, edge, viewport, &pickedMesh) == scene.findNode(movedSelection->node) && pickedMesh,
+        "object selection did not follow the current deformed bounds");
     check("paused", 0.f, true);
     check("paused again", 0.f, true);
 
@@ -1888,6 +1899,73 @@ void verifyDeformedVelocity(const char* backend, RenderContext& context, const F
     auto removed = scene.detach(scene.findNode(id));
     require(removed && scene.attachModel(*model, scene.getInstanceId()), "could not replace the deformation instance");
     check("new instance", 0.f, false);
+}
+
+bool verifyDeformedPickingPrecision(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    auto mesh = std::make_shared<MeshAsset>();
+    mesh->hasSkin = mesh->hasNormals = true;
+    mesh->material = std::make_shared<MaterialAsset>();
+    mesh->material->material.emissiveColor = {.5f, 0.f, 0.f};
+    // 在 1024 处，2⁻¹⁶ 小于单精度间距的半数。先加 morph 时舍入，再以关节平移抵消 1024。
+    // 光栅三角形的 X 范围为 [0,1]，双精度延迟舍入会得到 [0.125,1.125]。
+    const float adjacent = 1024.f + 0x1p-13f;
+    for (const auto position : {glm::vec3(1024.f, -.5f, 0.f), glm::vec3(adjacent, -.5f, 0.f),
+        glm::vec3(1024.f, .5f, 0.f)}) {
+        MeshVertex vertex{position, {0.f, 0.f, 1.f}};
+        vertex.weights[0] = 255;
+        mesh->vertices.push_back(vertex);
+        mesh->localBounds.encapsulate(position);
+    }
+    mesh->indices = {0, 1, 2};
+    auto deformation = std::make_shared<MeshDeformation>();
+    deformation->joints = {{2, glm::mat4(1.f)}};
+    deformation->morphTargets.resize(1);
+    deformation->morphTargets[0].positionDeltas.assign(3, {0x1p-16f, 0.f, 0.f});
+    mesh->deformation = deformation;
+    mesh->resource = assets.loadMeshResource("tests:deformed-picking-precision", *mesh);
+
+    auto model = std::make_shared<ModelAsset>();
+    model->meshes.push_back(mesh);
+    auto root = std::make_shared<ModelNodeAsset>();
+    auto attachment = std::make_shared<ModelNodeAsset>();
+    auto joint = std::make_shared<ModelNodeAsset>();
+    root->index = 0;
+    attachment->index = 1;
+    joint->index = 2;
+    attachment->parentIndex = joint->parentIndex = root->index;
+    attachment->meshIndices = {0};
+    attachment->morphWeightOverrides = std::vector<float>{1.f};
+    joint->localTransform[3].x = -1024.f;
+    root->children = {attachment, joint};
+    model->root = root;
+    model->nodes = {root, attachment, joint};
+    Scene scene("deformed picking precision");
+    require(mesh->resource && scene.attachModel(*model, scene.getInstanceId()), "could not instantiate deformed picking fixture");
+    auto* instance = scene.getRootChildren().front().get();
+    instance->getTransform().setLocalScale({8192.f, 1.f, 1.f});
+    const auto* node = scene.findModelNode(instance->getId(), attachment->index);
+    require(node && node->getMeshes().size() == 1, "could not find deformed picking attachment");
+    const auto* expectedMesh = node->getMeshes().front().get();
+    Renderer renderer(context, assets);
+    const Camera camera({0.f, 0.f, 3.f});
+    beginFrame();
+    const auto frame = renderer.renderFrame(scene, camera, {});
+    endFrame();
+    require(bool(frame.color), "deformed picking precision test did not render");
+    const auto readback = readPixel(*frame.color, 33, 32);
+    const glm::vec2 viewport(extent);
+    const glm::vec2 covered(33.5f, 31.5f);
+    const auto view = camera.getView(1.f);
+    const auto hit = scene.pickViewport(view, covered, viewport);
+    Mesh* pickedMesh = nullptr;
+    const auto* picked = scene.pickObject(view, covered, viewport, &pickedMesh);
+    std::cout << backend << " deformed picking at cancellation: red " << readback.r << ", object " << bool(hit) << '\n';
+    return std::abs(readback.r - .6f) < .001f && hit && !hit->hasFace && hit->node == node->getId() &&
+        hit->slot == expectedMesh->slotId() && picked == node && pickedMesh == expectedMesh &&
+        !scene.pickFace(view, covered, viewport) && !scene.pickViewport(view, {27.5f, 31.5f}, viewport);
 }
 
 void verifyRigidVelocity(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
@@ -6755,6 +6833,9 @@ void main() { outputData.value = 1.0lf; }
         verifyDeviceDeformation("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyDeformedVelocity("OpenGL", gl, noop, noop, readGL, [&] { gl.failSceneHdr = true; });
         verifyDeformedVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan, [&] { vulkan.failSceneHdr = true; });
+        const bool glPicking = verifyDeformedPickingPrecision("OpenGL", gl, noop, noop, readGL);
+        const bool vkPicking = verifyDeformedPickingPrecision("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+        require(glPicking && vkPicking, "an actually rendered deformed pixel could not select its mesh and slot");
         verifyBloomHalo(gl, noop, noop, readGL);
         verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyRectangularBloom(gl, noop, noop, readGL);
