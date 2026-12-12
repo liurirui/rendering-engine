@@ -2160,6 +2160,49 @@ static void verifyPendingDeliveries(FaultInjectingContext& context) {
         "cancellation traffic starved shared upload or retirement");
 }
 
+static void verifySubscriptionCallbacks(FaultInjectingContext& context) {
+    const ModelSource source{"tests/fixtures/red.gltf"};
+    const UploadBudget whole{1024, 10000};
+    int firstCalls = 0, secondCalls = 0, closeCalls = 0;
+    bool nestedPollBlocked = false, closeRejected = false;
+    std::optional<ModelRequest> second;
+    AssetManager assets(context, ".");
+    auto executor = std::make_unique<ManualModelExecutor>();
+    auto& manual = *executor;
+    auto& queue = assets.initializeModelRequests(29, 1, std::move(executor));
+    auto first = assets.request(source, 1).value();
+    require(first.onCompletion([&](const ModelCompletion&) {
+        ++firstCalls;
+        second = assets.request(source, 2);
+        if (second) {
+            // 让第二项可交付，避免队列恰好为空而误判递归保护生效。
+            manual.finish(1);
+            const auto frame = queue.lastFrame().frame;
+            nestedPollBlocked = !queue.poll(whole) && queue.lastFrame().frame == frame;
+        }
+        throw std::runtime_error("injected subscriber exception");
+    }) && !first.onCompletion([](const auto&) {}), "callback was replaced");
+    manual.finish(0);
+    auto ready = queue.poll(whole).value();
+    require(firstCalls == 1 && second && nestedPollBlocked && ready.model &&
+        first.phase() == ModelPhase::Ready && !first.onCompletion([](const auto&) {}),
+        "throwing callback lost terminal state or prevented submission");
+
+    require(second->onCompletion([&](const ModelCompletion&) { ++secondCalls; }), "retry callback rejected");
+    require(queue.poll(whole).value().model == ready.model && !queue.poll() && secondCalls == 1 &&
+        firstCalls == 1 && queue.pending() == 0, "nested request lost or duplicate callback");
+
+    auto closing = assets.request(source, 3).value();
+    require(closing.onCompletion([&](const ModelCompletion& result) {
+        ++closeCalls;
+        closeRejected = result.status == ModelStatus::Cancelled && !assets.request(source, 4);
+        throw std::runtime_error("injected close callback exception");
+    }), "close callback rejected");
+    queue.close();
+    require(queue.poll().value().status == ModelStatus::Cancelled && closeRejected &&
+        closeCalls == 1 && !queue.poll() && !queue.pending(), "closing callback escaped or ran twice");
+}
+
 static void verifyViewerDelivery(FaultInjectingContext& context) {
     for (bool observerFirst : {false, true}) {
         for (bool cancelObserver : {false, true}) {
@@ -2461,6 +2504,7 @@ static void run() {
     verifySharedRequests(context);
     verifyProjectRequests(context);
     verifyViewerDelivery(context);
+    verifySubscriptionCallbacks(context);
     verifyPendingDeliveries(context);
     verifyTransferRetirement(context);
     auto red = assets.loadModelAsset("tests/fixtures/red.gltf");
