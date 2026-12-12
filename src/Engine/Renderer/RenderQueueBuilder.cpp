@@ -4,10 +4,10 @@
 #include "RenderFrameInput.h"
 #include "MaterialSystem.h"
 #include <Base/Camera.h>
-#include <Assets/Material.h>
+#include <Assets/MaterialSchema.h>
 #include <Assets/MeshResource.h>
 #include <cmath>
-#include <unordered_map>
+#include <map>
 
 NAMESPACE_START
 
@@ -52,7 +52,9 @@ bool Frustum::intersects(const Bounds& bounds) const {
 void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output) const {
     output.clear();
     const Frustum frustum(view.viewProjection());
-    std::unordered_map<const Material*, std::shared_ptr<const Material>> materials;
+    // 同一实例也可能通过直接提交配合不同的基础资产，缓存键必须同时包含两者。
+    using MaterialKey = std::pair<std::shared_ptr<const MaterialAsset>, std::shared_ptr<const MaterialInstance>>;
+    std::map<MaterialKey, std::shared_ptr<const Material>> materials;
 
     for (const RenderInstance& instance : input.instances) {
         if (!instance.meshResource || !instance.meshResource->isValid()) continue;
@@ -66,9 +68,12 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         if (instance.key) item.previousWorldMatrix = instance.previousWorldMatrix;
         item.castShadows = instance.castShadows;
         item.receiveShadows = instance.receiveShadows;
-        const auto& material = resolveMaterial(instance.materialAsset.get(), instance.materialInstance.get());
+        if (!item.materialAsset && item.materialInstance) item.materialAsset = item.materialInstance->baseMaterial;
+        auto& snapshot = materials[{item.materialAsset, item.materialInstance}];
+        if (!snapshot)
+            snapshot = std::make_shared<const Material>(resolveMaterial(item.materialAsset.get(), item.materialInstance.get()));
         item.supportsNormalMapping = instance.supportsNormalMapping;
-        item.transparent = material.isTransparent();
+        item.transparent = snapshot->isTransparent();
 
         if (instance.localBounds.isValid()) {
             item.worldBounds = instance.localBounds.transformed(instance.worldMatrix);
@@ -82,8 +87,6 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         const bool visible = frustum.intersects(item.worldBounds);
         const bool castsOpaqueShadow = item.castShadows && !item.transparent;
         if (visible || castsOpaqueShadow) {
-            auto& snapshot = materials[&material];
-            if (!snapshot) snapshot = std::make_shared<const Material>(material);
             item.material = snapshot;
             item.shader = MaterialSystem::resolveShaderHandle(item.materialAsset.get(), *snapshot, item.supportsNormalMapping);
         }

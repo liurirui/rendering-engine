@@ -58,4 +58,20 @@ private:
     std::map<std::string_view, MaterialValue> values_;
 };
 
+// 场景网格拥有实例。重导只换基础引用，覆盖项随实例保留。
+struct MaterialInstance {
+    std::shared_ptr<MaterialAsset> baseMaterial;
+    MaterialOverrides overrides;
+
+    explicit MaterialInstance(std::shared_ptr<MaterialAsset> base = nullptr)
+        : baseMaterial(std::move(base)) {}
+};
+
+// 直接提交可以只给实例。若同时指定资产，以该次提交的资产为准。
+inline Material resolveMaterial(const MaterialAsset* asset, const MaterialInstance* instance) {
+    if (!asset && instance) asset = instance->baseMaterial.get();
+    if (!instance) return asset ? asset->material : Material{};
+    return asset ? instance->overrides.resolve(asset->material) : instance->overrides.resolve(Material{});
+}
+
 NAMESPACE_END

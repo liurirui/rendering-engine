@@ -181,7 +181,7 @@ std::size_t Scene::refreshModel(const ModelAsset& asset) {
     for (const auto& mesh : asset.meshes)
         if (mesh && mesh->resource && !mesh->meshKey.empty()) replacements.emplace(mesh->meshKey, mesh);
 
-    // 先收集再应用，保持节点、槽位、变换以及逐实例的完整材质覆盖不变。
+    // 先收集再应用，保持节点、槽位、变换以及各实例的显式材质覆盖不变。
     struct Change { Mesh* mesh; std::shared_ptr<MeshAsset> source; };
     std::vector<Change> changes;
     for (auto* node : getMeshNodes()) {

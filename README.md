@@ -65,6 +65,8 @@ cmake --build build/vulkan --config Release
 
 用 `--fog` 或 `--height-fog` 在单采样场景中开启均匀雾或指数高度雾。`--froxel-fog` 和 `--froxel-height-fog` 将相同的全局介质注入视锥网格，沿 Z 积分后合成。默认每 `8×8` 场景像素为一个瓦片，使用 64 个对数深度层。OpenGL 工作台的 **Scene Fog** 可调整线性雾色、消光、高度衰减、雾距及瓦片和切片数，并显示实际状态。体积计算或预算不可用时自动采用解析雾。Vulkan Viewer 在 `logs/engine.log` 记录实际模式、网格和图像字节数。`--local-fog-demo` 在材质球前单独启用盒体和球体介质。场景可在节点上配置局部 `FogMedium`，并与全局雾叠加。`--directional-fog-demo --shadow-cascades=3` 在方向光阴影场景中启用体积散射。工作台 **Scene Fog** 可设置方向光散射、全局反照率和各向异性，Vulkan 冒烟运行会移动遮光板。`--local-light-fog-demo` 在聚光灯场景中启用分簇体积散射并采样局部阴影图集。工作台可调每体素阴影灯预算，并查看实际阶段和有效瓦片数。在 Viewer 添加 `--froxel-fog-history` 可启用每视图体积历史，工作台可调反馈和子格抖动。图像预算包含介质、累计散射及启用时的双历史。雾覆盖天空、不透明表面与内建排序透明和加权粒子。工作台显示实际着雾的透明绘制数量。**Fog Slice View** 可在同一窗口查看消光、体素源项、累计散射和透射率，并选择深度层。用 **Fog GPU Timings** 读取介质与灯光注入、时域、沿深度积分及不透明雾合成耗时，样本会注明滞后帧数。Vulkan Viewer 可用 `--froxel-fog-timing` 将同一组耗时写入日志。玻璃按实际厚度区分出口后的雾和表面前的雾，折射输入继续取雾前的不透明快照。
 
+在 OpenGL 工作台的 Scene Hierarchy 中选择网格后，Material 面板只覆盖实际编辑的参数。基础材质更新或成功重导并调用 `Scene::refreshModel` 刷新匹配实例后，未编辑的参数继续继承。Reset Material to Asset 清除该网格的全部覆盖，包括贴图。C++ 调用方可用 `mesh.setMaterialOverride("roughness", .3f)` 写入，或用 `mesh.ensureMaterialInstance().overrides.reset("roughness")` 恢复单项继承。
+
 用 `--glass-demo` 查看透过互穿玻璃的双色条纹。OpenGL 工作台可在 Scene Hierarchy 选择玻璃的网格，在 Material 面板调节 Transmission、Index of Refraction、Glass Thickness 与 Absorption。IOR 设为 1 时折射位移消失，增加厚度同时加深吸收并扩大非单位 IOR 的位移。实际多采样使用普通有序混合。Vulkan smoke 日志显示实际透射绘制数，`scene_transmission_gl` 与 `scene_transmission_vulkan` 检验颜色、深度及排序。
 
 用 `--weighted-transparency-demo` 查看重叠粒子。OpenGL 工作台的 Material 面板可在普通透明材质上切换 Weighted Transparency，以对比加权近似和对象排序。玻璃保持有序透射，实际多采样和缺少浮点混合能力的帧沿用普通透明。Vulkan smoke 日志记录实际加权绘制数，`weighted_transparency_gl` 和 `weighted_transparency_vulkan` 对照顺序置换、背景透过率与常规透明回退。

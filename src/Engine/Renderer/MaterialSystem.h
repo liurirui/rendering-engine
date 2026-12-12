@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <Base/Constants.h>
+#include <memory>
 #include <Assets/ShaderLibrary.h>
 
 NAMESPACE_START
@@ -17,11 +18,12 @@ public:
     class PassBindings {
     public:
         explicit PassBindings(float mipBias = 0.f) : mipBias_(mipBias) {}
-        void bind(RenderContext& context, const Material& material, Shader& shader);
+        // 同一阶段使用同一个上下文和有效的着色器。只接受不可变快照，返回是否重新绑定。
+        bool bind(RenderContext& context, const std::shared_ptr<const Material>& snapshot, Shader& shader);
 
     private:
         float mipBias_;
-        const Material* material_ = nullptr;
+        std::shared_ptr<const Material> material_;
         const Shader* shader_ = nullptr;
     };
 

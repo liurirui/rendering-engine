@@ -42,7 +42,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
             shader.setVec3("viewPos", rasterView.position);
             IBLSystem::bindToShader(context, shader, reflections->ibl);
         }
-        materialBindings.bind(context, *item.material, shader);
+        materialBindings.bind(context, item.material, shader);
         shader.setBool("hasNormalMap", item.material->hasNormalMap() && item.supportsNormalMapping);
         shader.setMat4("model", item.worldMatrix);
         if (motion) {

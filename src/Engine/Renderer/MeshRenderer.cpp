@@ -317,7 +317,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             basePipeline.rasterizationState.blendState.attachmentsBlendState.push_back(blend);
         }
         renderContext->bindPipeline(basePipeline);
-        materialBindings.bind(*renderContext, material, *shader);
+        materialBindings.bind(*renderContext, item.material, *shader);
         shader->setBool("hasNormalMap", material.hasNormalMap() && item.supportsNormalMapping);
         ShaderObjectParameters object;
         object.model = item.worldMatrix;
@@ -544,7 +544,7 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
             graphicsPipeline_DepthMap.rasterizationState.frontFaceDir =
                 glm::determinant(glm::mat3(item.worldMatrix)) < 0.0f ? FrontFaceDir::CW : FrontFaceDir::CCW;
             context.bindPipeline(graphicsPipeline_DepthMap);
-            materialBindings.bind(context, material, *depthMapShader);
+            materialBindings.bind(context, item.material, *depthMapShader);
             depthMapShader->setMat4("model", item.worldMatrix);
             drawMesh(context, *item.meshResource);
         }

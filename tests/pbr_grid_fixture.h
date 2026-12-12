@@ -117,7 +117,8 @@ PbrGridSamples verifyPbrGrid(realtimerenderingengine::RenderContext& context, co
     auto& tiltedSphere = *grid.spheres[1][2];
     auto texture = assets.loadTexture2D((inputs.root / "tilted-normal.ppm").generic_string(), false);
     require(texture != nullptr, "PBR grid normal fixture texture could not be uploaded");
-    tiltedSphere.getMeshes().front()->ensureMaterialInstance().material.setNormalMap(texture);
+    require(tiltedSphere.getMeshes().front()->ensureMaterialInstance().overrides.set("map.normal", texture),
+        "invalid grid normal map");
     const auto tilted = capture("tilted-normal");
     const auto center = projectSphere(tiltedSphere);
     result.normalBefore = luma(baseline, center);

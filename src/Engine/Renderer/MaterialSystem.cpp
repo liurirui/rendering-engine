@@ -1,21 +1,24 @@
 #include "MaterialSystem.h"
 
-#include <Assets/Material.h>
+#include <Assets/MaterialSchema.h>
 #include <RHI/Shader.h>
 #include <RHI/RenderContext.h>
 #include <algorithm>
 
 NAMESPACE_START
 
-void MaterialSystem::PassBindings::bind(RenderContext& context, const Material& material, Shader& shader) {
-    if (material_ == &material && shader_ == &shader) return;
-    MaterialSystem::bindMaterial(context, material, shader, 2, mipBias_);
-    material_ = &material;
+bool MaterialSystem::PassBindings::bind(RenderContext& context,
+    const std::shared_ptr<const Material>& snapshot, Shader& shader) {
+    if (!snapshot || (material_ == snapshot && shader_ == &shader)) return false;
+    MaterialSystem::bindMaterial(context, *snapshot, shader, 2, mipBias_);
+    material_ = snapshot;
     shader_ = &shader;
+    return true;
 }
 
 ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAsset,
     const MaterialInstance* materialInstance, bool supportsNormalMapping) {
+    if (!materialAsset && materialInstance) materialAsset = materialInstance->baseMaterial.get();
     return resolveShaderHandle(materialAsset, resolveMaterial(materialAsset, materialInstance), supportsNormalMapping);
 }
 
@@ -97,7 +100,6 @@ void MaterialSystem::bindMaterialAsset(RenderContext& context, const MaterialAss
 
 void MaterialSystem::bindResolvedMaterial(RenderContext& context, const MaterialAsset* materialAsset, const MaterialInstance* materialInstance,
     Shader& shader, int firstTextureSlot, float mipBias) {
-    // 实例数据优先；没有实例覆盖时继续使用共享 Asset，保持默认路径零额外复制。
     bindMaterial(context, resolveMaterial(materialAsset, materialInstance), shader, firstTextureSlot, mipBias);
 }
 

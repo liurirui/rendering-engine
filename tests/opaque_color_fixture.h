@@ -142,19 +142,19 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         "opaque snapshot did not resize to the actual scene grid");
 
     // 黑色 AO 在强度 1 时应抹去环境光，直射和自发光仍各自保留。
-    auto& material = base->getMeshes().front()->ensureMaterialInstance().material;
-    material.diffuseColor = glm::vec3(.6f);
-    material.ambientColor = glm::vec3(.5f);
+    auto& material = base->getMeshes().front()->ensureMaterialInstance().overrides;
+    require(material.set("baseColor", glm::vec3(.6f)), "invalid base color");
+    require(material.set("ambient", glm::vec3(.5f)), "invalid ambient");
     const glm::vec4 zero(0.f);
     TextureDesc ao;
     ao.width = ao.height = 1;
     ao.format = TextureFormat::RGBA32_Float;
     const TextureUpload2D upload{&zero, sizeof(zero)};
-    material.setAoMap(context.createTexture2D(ao, &upload));
-    require(material.hasAoMap(), "material AO input could not be uploaded");
+    MaterialTexture aoMap(context.createTexture2D(ao, &upload));
+    require(aoMap && material.set("map.occlusion", aoMap), "material AO input could not be uploaded");
     auto* direction = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, {0, 0, -1}, {1, 1, 1}, 0.f));
     const auto litProbe = [&](float occlusion, float intensity) {
-        material.occlusionStrength = occlusion;
+        require(material.set("occlusionStrength", occlusion), "invalid AO strength");
         direction->setIntensity(intensity);
         const auto frame = capture();
         require(frame.opaqueColor != nullptr, "lighting probe could not read opaque HDR");

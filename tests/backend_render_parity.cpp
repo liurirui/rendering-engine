@@ -169,11 +169,11 @@ std::array<float, 2> verifyDirectionalShadows(RenderContext& context, const Fram
     distantDemo.caster->getTransform().setLocalScale({1, 1, 1});
     distantDemo.caster->getTransform().setLocalRotation({0, 180, 0});
     require(closePixels(capture(distant, distantDemo), unshadowed), "the one-sided back face changed the shadow map");
-    auto& material = caster.ensureMaterialInstance().material;
-    material.doubleSided = true;
+    auto& material = caster.ensureMaterialInstance().overrides;
+    require(material.set("doubleSided", true), "failed to set doubleSided");
     require(closePixels(capture(distant, distantDemo), fitted), "the double-sided back face stopped casting shadows");
-    material.alphaMode = MaterialAlphaMode::Mask;
-    material.opacity = 0.f;
+    require(material.set("alphaMode", MaterialAlphaMode::Mask), "failed to set alphaMode");
+    require(material.set("opacity", 0.f), "failed to set opacity");
     require(closePixels(capture(distant, distantDemo), unshadowed), "the alpha mask did not discard the offscreen caster");
     std::cout << label << " directional shadow: near " << nearPixels[0] << ", far " << fitted[0] << ", lit " << unshadowed[0]
               << ", translated offscreen caster, legacy fixed reference, negative scale, double sided and mask verified\n";
@@ -740,14 +740,14 @@ void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFr
     const auto [mirrored, negativeScale] = capture("caster mirrored");
     require(negativeScale.reusedTiles > 0 && mirrored < .15f, "a mirrored caster lost its local shadow");
 
-    auto& mask = caster.ensureMaterialInstance().material;
-    mask.alphaMode = MaterialAlphaMode::Mask;
-    mask.doubleSided = true;
-    mask.opacity = .25f;
+    auto& mask = caster.ensureMaterialInstance().overrides;
+    require(mask.set("alphaMode", MaterialAlphaMode::Mask), "failed to set alphaMode");
+    require(mask.set("doubleSided", true), "failed to set doubleSided");
+    require(mask.set("opacity", .25f), "failed to set opacity");
     const auto [masked, maskEdited] = capture("mask discards");
     require(maskEdited.renderedTiles > 0 && maskEdited.reusedTiles > 0 && masked - mirrored > .3f,
         "editing the masked material did not remove cached caster depth");
-    mask.alphaCutoff = .1f;
+    require(mask.set("alphaCutoff", .1f), "failed to set alphaCutoff");
     const auto [opaqueMask, maskRestored] = capture("mask casts");
     require(maskRestored.renderedTiles > 0 && maskRestored.reusedTiles > 0 && opaqueMask < .15f,
         "the new cutoff did not replace cached depth");
@@ -793,9 +793,9 @@ void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFr
     textureDesc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
     const std::shared_ptr<Texture2D> writableMask(context.createTexture2D(textureDesc));
     require(writableMask != nullptr, "could not allocate a writable shadow mask");
-    mask.diffuseMap = writableMask;
+    require(mask.set("map.baseColor", writableMask), "mask edit rejected");
     FrameBufferInfo maskBuffer;
-    maskBuffer.colorAttachments.emplace_back().texture = mask.diffuseMap.get();
+    maskBuffer.colorAttachments.emplace_back().texture = writableMask.get();
     const auto writeMask = [&](float alpha) {
         maskBuffer.colorAttachments.front().clearColor = {1, 1, 1, alpha};
         require(context.beginRendering(maskBuffer), "could not write a shadow mask");
@@ -806,7 +806,7 @@ void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFr
     require(writableFirst.renderedTiles > 0 && writableFirst.reusedTiles > 0 && writableChanged.renderedTiles > 0 &&
         writableChanged.reusedTiles > 0 && transparentMask - solidMask > .3f && solidMask < .15f,
         "a writable mask with the same texture identity recycled stale atlas depth");
-    mask.diffuseMap.reset();
+    require(mask.set("map.baseColor", MaterialTexture{}), "mask clear rejected");
     capture("standard shader warm-up");
     const auto [beforeReplace, certified] = capture("standard shader fully reused");
     require(certified.reusedTiles == 7 && beforeReplace < .15f, "depth replacement fixture did not start with a warm cache");
@@ -831,7 +831,9 @@ void main() { if (diffuseColor.r < 0.5) discard; }
         library.getStats().successfulReloads == libraryReloads && library.standardShadowRevision(*shader) == 0,
         "direct depth replacement did not change its program revision independently of the library");
     const auto [replaced, directProgram] = capture("direct shader discards");
-    mask.diffuseColor.r = .8f;
+    auto color = caster.resolvedMaterial().diffuseColor;
+    color.r = .8f;
+    require(mask.set("baseColor", color), "color edit rejected");
     const auto [recolored, customInputs] = capture("direct shader casts after color edit");
     require(directProgram.renderedTiles == 7 && directProgram.reusedTiles == 0 && customInputs.renderedTiles == 7 &&
         customInputs.reusedTiles == 0 && replaced - recolored > .3f && recolored < .15f,
@@ -849,14 +851,16 @@ void main() { if (diffuseColor.r < 0.5) discard; }
     constexpr auto fragmentPath = "resources/shaders/depth_only.frag";
     const auto standardFragment = shader_source::expandIncludes(files.root / fragmentPath);
     require(standardFragment.loaded, "the shadow fragment source was not available in the test asset root");
-    mask.diffuseColor.r = .2f;
+    color.r = .2f;
+    require(mask.set("baseColor", color), "color edit rejected");
     const auto standardRevision = shader->programRevision();
     files.write(fragmentPath, fragment);
     library.updateHotReload(true);
     require(shader->programRevision() > standardRevision && library.standardShadowRevision(*shader) == 0,
         "a file reload with different depth inputs retained standard cache eligibility");
     const auto [fileTransparent, changedFile] = capture("file shader discards");
-    mask.diffuseColor.r = .8f;
+    color.r = .8f;
+    require(mask.set("baseColor", color), "color edit rejected");
     const auto [fileSolid, editedAfterReload] = capture("file shader casts after color edit");
     require(changedFile.renderedTiles == 7 && editedAfterReload.renderedTiles == 7 && editedAfterReload.reusedTiles == 0 &&
         fileTransparent - fileSolid > .3f && fileSolid < .15f, "file reload cached depth from untracked material inputs");

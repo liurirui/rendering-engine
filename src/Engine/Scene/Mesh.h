@@ -2,7 +2,7 @@
 
 #include <Base/Constants.h>
 #include <Base/Bounds.h>
-#include <Assets/Material.h>
+#include <Assets/MaterialSchema.h>
 #include<string>
 #include<memory>
 
@@ -28,8 +28,18 @@ struct MeshAsset;
             }
             return *materialInstance;
         }
+        bool setMaterialOverride(std::string_view id, const MaterialValue& value) {
+            if (materialInstance) return materialInstance->overrides.set(id, value);
+            auto instance = std::make_shared<MaterialInstance>(materialAsset);
+            if (!instance->overrides.set(id, value)) return false;
+            materialInstance = std::move(instance);
+            return true;
+        }
+        bool hasMaterialOverrides() const {
+            return materialInstance && !materialInstance->overrides.empty();
+        }
         void resetMaterialInstance() { materialInstance.reset(); }
-        const Material& resolvedMaterial() const {
+        Material resolvedMaterial() const {
             return resolveMaterial(materialAsset.get(), materialInstance.get());
         }
         // 导入实例保留其来源网格，脱离场景树后仍可使用；程序化网格可留空。

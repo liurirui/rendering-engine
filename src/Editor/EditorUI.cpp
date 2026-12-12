@@ -927,8 +927,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (ImGuiFileDialog::Instance()->Display("ChooseTextureDlgKey")) {
             if (textureAction.mesh && ImGuiFileDialog::Instance()->IsOk()) {
                 auto texture = assetManager.loadTexture2D(ImGuiFileDialog::Instance()->GetFilePathName(), true);
-                if (texture) {
-                    textureAction.mesh->ensureMaterialInstance().material.setDiffuseMap(texture);
+                if (texture && textureAction.mesh->setMaterialOverride("map.baseColor", texture)) {
                     frameOptions.resetMotionHistory = true;
                 }
             }
@@ -951,40 +950,51 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 ImGui::Text("Material: %s", selectedMesh->materialAsset->name.c_str());
             }
             if (selectedMesh && ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
-                // 先编辑帧内副本；用户实际改变参数时才创建 MaterialInstance，不能直接写共享 Asset。
                 Material editableMaterial = selectedMesh->resolvedMaterial();
-                bool materialChanged = false;
-                materialChanged |= ImGui::ColorEdit3("Base Color", &editableMaterial.diffuseColor.x);
-                materialChanged |= ImGui::ColorEdit3("Emissive Color", &editableMaterial.emissiveColor.x);
-                materialChanged |= ImGui::SliderFloat("Metallic", &editableMaterial.metallic, 0.0f, 1.0f);
-                materialChanged |= ImGui::SliderFloat("Roughness", &editableMaterial.roughness, 0.0f, 1.0f);
+                // 只提交触发控件的参数。同值也可成为覆盖，其余参数继续继承。
+                const auto edit = [&](std::string_view id, const MaterialValue& value) {
+                    if (selectedMesh->setMaterialOverride(id, value))
+                        frameOptions.resetMotionHistory = true;
+                };
+                if (ImGui::ColorEdit3("Base Color", &editableMaterial.diffuseColor.x))
+                    edit("baseColor", editableMaterial.diffuseColor);
+                if (ImGui::ColorEdit3("Emissive Color", &editableMaterial.emissiveColor.x))
+                    edit("emissive", editableMaterial.emissiveColor);
+                if (ImGui::SliderFloat("Metallic", &editableMaterial.metallic, 0.0f, 1.0f))
+                    edit("metallic", editableMaterial.metallic);
+                if (ImGui::SliderFloat("Roughness", &editableMaterial.roughness, 0.0f, 1.0f))
+                    edit("roughness", editableMaterial.roughness);
                 int alphaMode = static_cast<int>(editableMaterial.alphaMode);
                 if (ImGui::Combo("Alpha Mode", &alphaMode, "Auto\0Opaque\0Mask\0Blend\0")) {
                     editableMaterial.alphaMode = static_cast<MaterialAlphaMode>(alphaMode);
-                    materialChanged = true;
+                    edit("alphaMode", editableMaterial.alphaMode);
                 }
-                if (editableMaterial.alphaMode == MaterialAlphaMode::Mask)
-                    materialChanged |= ImGui::SliderFloat("Alpha Cutoff", &editableMaterial.alphaCutoff, 0.0f, 1.0f);
-                materialChanged |= ImGui::Checkbox("Double Sided", &editableMaterial.doubleSided);
-                materialChanged |= ImGui::SliderFloat("Opacity", &editableMaterial.opacity, 0.0f, 1.0f);
+                if (editableMaterial.alphaMode == MaterialAlphaMode::Mask &&
+                    ImGui::SliderFloat("Alpha Cutoff", &editableMaterial.alphaCutoff, 0.0f, 1.0f))
+                    edit("alphaCutoff", editableMaterial.alphaCutoff);
+                if (ImGui::Checkbox("Double Sided", &editableMaterial.doubleSided))
+                    edit("doubleSided", editableMaterial.doubleSided);
+                if (ImGui::SliderFloat("Opacity", &editableMaterial.opacity, 0.0f, 1.0f))
+                    edit("opacity", editableMaterial.opacity);
                 if (editableMaterial.alphaMode == MaterialAlphaMode::Auto || editableMaterial.alphaMode == MaterialAlphaMode::Blend) {
-                    materialChanged |= ImGui::SliderFloat("Transmission", &editableMaterial.transmission, 0.f, 1.f);
+                    if (ImGui::SliderFloat("Transmission", &editableMaterial.transmission, 0.f, 1.f))
+                        edit("transmission", editableMaterial.transmission);
                     if (editableMaterial.transmission > 0.f) {
-                        materialChanged |= ImGui::SliderFloat("Index of Refraction", &editableMaterial.refractiveIndex, 1.f, 3.f);
-                        materialChanged |= ImGui::DragFloat("Glass Thickness (world units)", &editableMaterial.transmissionThickness,
-                            .01f, 0.f, 1000.f, "%.3f");
-                        materialChanged |= ImGui::DragFloat3("Absorption (per world unit)", &editableMaterial.transmissionAbsorption.x,
-                            .01f, 0.f, 1000.f, "%.3f");
+                        if (ImGui::SliderFloat("Index of Refraction", &editableMaterial.refractiveIndex, 1.f, 3.f))
+                            edit("ior", editableMaterial.refractiveIndex);
+                        if (ImGui::DragFloat("Glass Thickness (world units)", &editableMaterial.transmissionThickness,
+                            .01f, 0.f, 1000.f, "%.3f"))
+                            edit("thickness", editableMaterial.transmissionThickness);
+                        if (ImGui::DragFloat3("Absorption (per world unit)", &editableMaterial.transmissionAbsorption.x,
+                            .01f, 0.f, 1000.f, "%.3f"))
+                            edit("absorption", editableMaterial.transmissionAbsorption);
                     }
                 }
-                if (editableMaterial.isTransparent() && !editableMaterial.hasTransmission())
-                    materialChanged |= ImGui::Checkbox("Weighted Transparency", &editableMaterial.weightedTransparency);
+                if (editableMaterial.isTransparent() && !editableMaterial.hasTransmission() &&
+                    ImGui::Checkbox("Weighted Transparency", &editableMaterial.weightedTransparency))
+                    edit("weightedTransparency", editableMaterial.weightedTransparency);
 
-                if (materialChanged) {
-                    selectedMesh->ensureMaterialInstance().material = editableMaterial;
-                    frameOptions.resetMotionHistory = true;
-                }
-                if (selectedMesh->materialInstance) {
+                if (selectedMesh->hasMaterialOverrides()) {
                     ImGui::TextUnformatted("Instance override active");
                     if (ImGui::Button("Reset Material to Asset")) {
                         selectedMesh->resetMaterialInstance();

@@ -457,7 +457,8 @@ static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometr
     const ShaderHandle originalShader("tests/snapshot-original", {"ORIGINAL_FEATURE"});
     asset->shader = originalShader;
     auto instance = std::make_shared<MaterialInstance>(asset);
-    instance->material.emissiveColor.r = .75f;
+    require(instance->overrides.set("emissive", glm::vec3(.75f, 0.f, 0.f)) &&
+        instance->overrides.set("opacity", asset->material.opacity), "instance edit failed");
     RenderFrameInput input;
     RenderInstance draw;
     draw.meshResource = geometry;
@@ -504,6 +505,22 @@ static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometr
         next.transparentItems.front().shader.name == nextShader.name &&
         next.opaqueItems.front().shader.defines == nextShader.defines,
         "editing a technique changed a queued shader choice or did not update the next view");
+    require(instance->overrides.reset("opacity"), "opacity reset failed");
+    RenderQueue inherited;
+    builder.build(input, CameraView{}, inherited);
+    require(inherited.transparentItems.size() == 3 && inherited.shadowCasters.empty() &&
+        next.opaqueItems.front().material->opacity == 1.f, "reset did not reclassify the next snapshot");
+    auto second = std::make_shared<MaterialAsset>();
+    second->material.roughness = .125f;
+    input.instances.front().materialInstance = instance;
+    input.instances.front().materialAsset = second;
+    input.instances.back().materialAsset.reset();
+    builder.build(input, CameraView{}, inherited);
+    require(inherited.opaqueItems.size() == 1 && inherited.transparentItems.size() == 2 &&
+        inherited.opaqueItems.front().material->roughness == .125f &&
+        inherited.opaqueItems.front().material->emissiveColor.r == .75f, "direct input reused the wrong base");
+    for (const auto& item : inherited.transparentItems)
+        require(item.shader.name == nextShader.name && item.material->opacity == .5f, "instance lost its base shader");
     std::cout << "Material snapshots: two shared draws, distinct override, edits visible on the next view\n";
 }
 
@@ -1994,11 +2011,20 @@ static void verifyModelPublication(FaultInjectingContext& context) {
     require(nodes.size() == 2, "missing shared instances");
     auto& edited = *nodes[0]->getMeshes().front();
     auto& other = *nodes[1]->getMeshes().front();
-    edited.ensureMaterialInstance().material.roughness = .123f;
+    require(edited.materialAsset && edited.materialAsset == other.materialAsset && edited.resource == other.resource,
+        "instances did not share source data");
+    const glm::vec3 red(1, 0, 0);
+    edited.materialAsset->material.diffuseColor = glm::vec3(1);
+    require(edited.setMaterialOverride("baseColor", red) && edited.hasMaterialOverrides(), "instance edit failed");
+    edited.materialAsset->material.roughness = .123f;
+    require(edited.resolvedMaterial().diffuseColor == red && other.resolvedMaterial().diffuseColor == glm::vec3(1) &&
+        edited.resolvedMaterial().roughness == .123f && other.resolvedMaterial().roughness == .123f,
+        "editing color blocked roughness propagation or affected another instance");
     std::weak_ptr<MeshResource> oldResource = edited.resource;
     auto updated = assets.reimportModelAsset(legacy);
     require(updated && updated != original && edited.resource == original->meshes.front()->resource,
         "upload mutated a live scene");
+    updated->meshes.front()->material->material.roughness = .625f;
     original.reset();
     auto sibling = std::make_unique<Mesh>();
     sibling->resource = first->meshes.front()->resource;
@@ -2020,8 +2046,12 @@ static void verifyModelPublication(FaultInjectingContext& context) {
     require(oldResource.expired(), "old resource did not retire after last snapshot");
     require(edited.resource == updated->meshes.front()->resource && other.resource == edited.resource &&
         edited.materialInstance->baseMaterial == updated->meshes.front()->material &&
-        edited.resolvedMaterial().roughness == .123f && !other.materialInstance && scene.refreshModel(*updated) == 0,
+        edited.resolvedMaterial().diffuseColor == red && edited.resolvedMaterial().roughness == .625f &&
+        other.resolvedMaterial().roughness == .625f && !other.materialInstance && scene.refreshModel(*updated) == 0,
         "refresh lost instance edits or changed unrelated state");
+    require(edited.materialInstance->overrides.reset("baseColor") && !edited.hasMaterialOverrides() &&
+        edited.resolvedMaterial().diffuseColor == other.resolvedMaterial().diffuseColor,
+        "last reset left an active override");
     auto ambiguous = Scene::instantiateModel(*first);
     require(scene.attach(std::move(ambiguous)) && scene.refreshModel(*newest) == 0, "anonymous mesh inherited a revision");
 }
@@ -2570,6 +2600,21 @@ static void run() {
     require(!assets.loadEmbeddedTexture2D("bad", reinterpret_cast<const unsigned char*>("bad"), 3), "bad image decoded");
     auto shader = assets.getShaderLibrary().get(ShaderHandle(ShaderLibrary::DefaultLitShaderName(), {"MATERIAL_NORMAL_MAP"}));
     require(shader && shader->isValid(), "PBR variant failed");
+    {
+        MaterialSystem::PassBindings bindings;
+        Mesh mesh;
+        std::weak_ptr<const Material> previous;
+        for (float roughness : {.125f, .75f}) {
+            require(mesh.setMaterialOverride("roughness", roughness), "snapshot setup failed");
+            auto snapshot = std::make_shared<const Material>(mesh.resolvedMaterial());
+            require(bindings.bind(context, snapshot, *shader) && previous.expired(),
+                "different snapshots reused a binding or retained the old material");
+            require(!bindings.bind(context, snapshot, *shader), "stable snapshot was rebound");
+            previous = snapshot;
+            snapshot.reset();
+            require(!previous.expired(), "binding cache borrowed a temporary snapshot");
+        }
+    }
     require(shader == assets.getShaderLibrary().getPass(
         ShaderHandle(ShaderLibrary::DefaultLitShaderName(), {"MATERIAL_NORMAL_MAP"}), ShaderPassType::Forward),
         "getPass ignored ShaderHandle defines");
@@ -2577,12 +2622,12 @@ static void run() {
         ShaderHandle(ShaderLibrary::DefaultLitShaderName(), {"MATERIAL_NORMAL_MAP"}),
         ShaderPassType::Forward, {"MATERIAL_NORMAL_MAP"}), "variant defines were not deduplicated");
     MaterialInstance addedNormal(red->meshes[0]->material);
-    addedNormal.material.normalMap = packedMaterial.normalMap;
+    require(addedNormal.overrides.set("map.normal", packedMaterial.normalMap), "normal edit failed");
     const auto addedHandle = MaterialSystem::resolveShaderHandle(red->meshes[0]->material.get(), &addedNormal, true);
     require(assets.getShaderLibrary().get(addedHandle) == shader, "instance normal did not select normal variant");
     require(!r.hasNormalMap(), "instance changed shared material");
     MaterialInstance removedNormal(packed->meshes[0]->material);
-    removedNormal.material.normalMap.reset();
+    require(removedNormal.overrides.set("map.normal", MaterialTexture{}), "normal clear failed");
     const auto removedHandle = MaterialSystem::resolveShaderHandle(packed->meshes[0]->material.get(), &removedNormal, true);
     require(assets.getShaderLibrary().get(removedHandle) != shader, "removed instance normal retained normal variant");
     require(packedMaterial.hasNormalMap(), "removing instance map changed shared material");
@@ -3079,7 +3124,7 @@ void main() {
         require(uniform(*lit, "hasIBL") == 0, "clearing HDR path kept IBL");
         require(!shaders.getPassStrict(ShaderHandle(ShaderLibrary::LightDebugShaderName()), ShaderPassType::Shadow),
             "strict pass lookup returned a different technique");
-        floor->ensureMaterialInstance().material.setDiffuseMap(r.diffuseMap);
+        require(floor->ensureMaterialInstance().overrides.set("map.baseColor", r.diffuseMap), "floor edit failed");
         require(floor->resolvedMaterial().diffuseMap == r.diffuseMap &&
             floor->materialAsset->material.diffuseMap != r.diffuseMap, "floor override changed its base asset");
 
