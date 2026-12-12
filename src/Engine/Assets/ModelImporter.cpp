@@ -57,10 +57,24 @@ static bool isIdentityMatrix(const glm::mat4& matrix) {
     return true;
 }
 
-static std::shared_ptr<ModelNodeAsset> processNode(const aiNode* node, ModelAsset& modelAsset) {
-    std::shared_ptr<ModelNodeAsset> nodeAsset(new ModelNodeAsset());
-    nodeAsset->name = node->mName.C_Str();
+using ImportedNodeNames = std::map<std::string_view, std::vector<ModelNodeIndex>>;
+
+static std::shared_ptr<ModelNodeAsset> processNode(const aiNode* node, GltfNodeName sourceName,
+    const ModelNodeAsset* parent, std::size_t siblingOccurrence, ModelAsset& modelAsset,
+    const GltfInput& gltf, ImportedNodeNames& nodeNames) {
+    auto nodeAsset = std::make_shared<ModelNodeAsset>();
+    nodeAsset->name = sourceName.name;
     nodeAsset->localTransform = toGlmMatrix(node->mTransformation);
+    nodeAsset->index = modelAsset.nodes.size();
+    nodeAsset->parentIndex = parent ? parent->index : noModelNode;
+    nodeAsset->gltfNodeIndex = sourceName.sourceIndex;
+    if (sourceName.sourceIndex)
+        nodeAsset->morphWeightOverrides = gltf.sourceNodes.at(*sourceName.sourceIndex).morphWeightOverrides;
+    nodeAsset->sourceNodePath = (parent ? parent->sourceNodePath : std::string{}) + "/" +
+        std::to_string(sourceName.name.size()) + ":" + nodeAsset->name + ":" + std::to_string(siblingOccurrence);
+    modelAsset.nodes.push_back(nodeAsset);
+    // 名称表只在本次解析中使用。glTF 临时名称带源索引，公开树保留原显示名。
+    nodeNames[std::string_view(node->mName.C_Str(), node->mName.length)].push_back(nodeAsset->index);
     if (!isIdentityMatrix(nodeAsset->localTransform)) {
         ++modelAsset.transformedNodeCount;
     }
@@ -69,16 +83,141 @@ static std::shared_ptr<ModelNodeAsset> processNode(const aiNode* node, ModelAsse
         nodeAsset->meshIndices.push_back(node->mMeshes[i]);
     }
 
+    std::map<std::string_view, std::size_t> occurrences;
     for (unsigned int i = 0; i < node->mNumChildren; i++) {
-        std::shared_ptr<ModelNodeAsset> child = processNode(node->mChildren[i], modelAsset);
-        if (child) {
-            nodeAsset->children.push_back(child);
-        }
+        const auto* child = node->mChildren[i];
+        const auto childName = gltf.nodeName(std::string_view(child->mName.C_Str(), child->mName.length));
+        nodeAsset->children.push_back(processNode(child, childName, nodeAsset.get(), occurrences[childName.name]++,
+            modelAsset, gltf, nodeNames));
     }
     return nodeAsset;
 }
 
-static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& modelAsset) {
+static glm::vec3 toGlmVector(const aiVector3D& value) {
+    return {value.x, value.y, value.z};
+}
+
+static bool finiteVector(const glm::vec3& value) {
+    return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+}
+
+static bool finiteMatrix(const glm::mat4& value) {
+    for (const auto column : {value[0], value[1], value[2], value[3]}) {
+        if (!finiteVector(glm::vec3(column)) || !std::isfinite(column.w)) return false;
+    }
+    return true;
+}
+
+static bool importSkin(const aiMesh& source, const ModelAsset& model, const ImportedNodeNames& names,
+    MeshAsset& mesh, MeshDeformation& deformation) {
+    std::map<ModelNodeIndex, glm::mat4> bindings;
+    std::vector<ModelNodeIndex> boneNodes;
+    boneNodes.reserve(source.mNumBones);
+    for (unsigned i = 0; i < source.mNumBones; ++i) {
+        const auto& bone = *source.mBones[i];
+        const auto match = names.find(bone.mName.C_Str());
+        if (match == names.end() || match->second.size() != 1) {
+            std::string candidates;
+            if (match != names.end()) for (const auto node : match->second)
+                candidates += " " + model.nodes[node]->sourceNodePath;
+            Logger::Error("Cannot resolve skin joint. mesh=" + mesh.name + ", joint=" + bone.mName.C_Str() +
+                ", candidatePaths=" + candidates);
+            return false;
+        }
+        const auto node = match->second.front();
+        const auto inverseBind = toGlmMatrix(bone.mOffsetMatrix);
+        const auto [entry, inserted] = bindings.emplace(node, inverseBind);
+        if (!finiteMatrix(inverseBind) || (!inserted && entry->second != inverseBind)) {
+            Logger::Error("Invalid or conflicting inverse bind matrix. mesh=" + mesh.name +
+                ", joint=" + model.nodes[node]->sourceNodePath);
+            return false;
+        }
+        boneNodes.push_back(node);
+    }
+    if (bindings.size() > std::size_t((std::numeric_limits<std::uint16_t>::max)()) + 1) {
+        Logger::Error("Skin joint count exceeds UInt16 vertex attribute. mesh=" + mesh.name);
+        return false;
+    }
+
+    std::unordered_map<ModelNodeIndex, std::size_t> indices;
+    for (const auto& [node, inverseBind] : bindings) {
+        indices.emplace(node, deformation.joints.size());
+        deformation.joints.push_back({node, inverseBind});
+    }
+    std::vector<std::vector<JointInfluence>> influences(mesh.vertices.size());
+    for (unsigned i = 0; i < source.mNumBones; ++i) {
+        const auto joint = indices.at(boneNodes[i]);
+        const auto& bone = *source.mBones[i];
+        for (unsigned j = 0; j < bone.mNumWeights; ++j) {
+            const auto& weight = bone.mWeights[j];
+            if (weight.mVertexId < influences.size())
+                influences[weight.mVertexId].push_back({joint, weight.mWeight});
+        }
+    }
+    for (std::size_t i = 0; i < influences.size(); ++i)
+        packJointInfluences(mesh.vertices[i], influences[i], deformation.joints.size());
+    mesh.hasSkin = true;
+    return true;
+}
+
+static bool importMorphs(const aiMesh& source, MeshDeformation& deformation) {
+    // 随库 Assimp 输出的是主网格属性的替换值。减去原值后保存局部增量，空流沿用主网格。
+    const auto copyDeltas = [&](const aiVector3D* base, const aiVector3D* replacement, std::vector<glm::vec3>& deltas) {
+        if (!replacement) return true;
+        if (!base) return false;
+        deltas.reserve(source.mNumVertices);
+        for (unsigned i = 0; i < source.mNumVertices; ++i) {
+            const auto delta = toGlmVector(replacement[i] - base[i]);
+            if (!finiteVector(delta)) return false;
+            deltas.push_back(delta);
+        }
+        return true;
+    };
+    for (unsigned i = 0; i < source.mNumAnimMeshes; ++i) {
+        const auto& target = *source.mAnimMeshes[i];
+        MeshMorphTarget shape;
+        shape.name = target.mName.C_Str();
+        shape.defaultWeight = target.mWeight;
+        if (target.mNumVertices != source.mNumVertices || !std::isfinite(shape.defaultWeight) ||
+            !copyDeltas(source.mVertices, target.mVertices, shape.positionDeltas) ||
+            !copyDeltas(source.mNormals, target.mNormals, shape.normalDeltas) ||
+            !copyDeltas(source.mTangents, target.mTangents, shape.tangentDeltas)) {
+            Logger::Error("Invalid morph target or vertex stream. mesh=" + std::string(source.mName.C_Str()) +
+                ", target=" + std::to_string(i));
+            return false;
+        }
+        deformation.morphTargets.push_back(std::move(shape));
+    }
+    return true;
+}
+
+static bool validateGltfSkinAttachments(const ModelAsset& model, const GltfInput& gltf) {
+    if (gltf.sourceNodes.empty()) return true;
+    // 随库 Assimp 把骨骼附到 aiMesh。不同蒙皮若被折叠为同一个 aiMesh，无法安全复用其关节数据。
+    std::unordered_map<std::size_t, std::optional<std::size_t>> meshSkins;
+    for (const auto& node : model.nodes) {
+        if (!node->gltfNodeIndex) continue;
+        const auto& source = gltf.sourceNodes.at(*node->gltfNodeIndex);
+        if (source.hasExtraJointSets) {
+            // 随库 Assimp 遗失追加的 JOINTS_n/WEIGHTS_n 数据，拒绝发布会漏权重的资产。
+            Logger::Error("Additional glTF joint influence sets are unsupported by this importer. path=" +
+                model.sourcePath + ", node=" + node->sourceNodePath);
+            return false;
+        }
+        for (const auto mesh : node->meshIndices) {
+            const auto [entry, inserted] = meshSkins.emplace(mesh, source.skinIndex);
+            if (!inserted && entry->second != source.skinIndex) {
+                Logger::Error("Conflicting glTF skin attachments for imported mesh. path=" + model.sourcePath +
+                    ", node=" + node->sourceNodePath + ", mesh=" + std::to_string(mesh));
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& modelAsset, const ImportedNodeNames& names,
+    std::vector<MeshMorphTarget>* gltfMorphs) {
     // 只提取导入数据，不在 Assimp 遍历阶段创建 OpenGL buffer，保持 CPU 导入逻辑可复用。
     std::shared_ptr<MeshAsset> meshAsset(new MeshAsset());
     meshAsset->name = mesh->mName.C_Str();
@@ -101,6 +240,21 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
             vertex.bitangent = glm::vec3(mesh->mBitangents[i].x, mesh->mBitangents[i].y, mesh->mBitangents[i].z);
         }
         meshAsset->vertices.push_back(vertex);
+    }
+
+    if (gltfMorphs && mesh->mNumAnimMeshes && gltfMorphs->size() != mesh->mNumAnimMeshes) {
+        Logger::Error("glTF morph targets cannot be matched to imported mesh. mesh=" + meshAsset->name);
+        return nullptr;
+    }
+    if (mesh->mNumBones || mesh->mNumAnimMeshes || (gltfMorphs && !gltfMorphs->empty())) {
+        auto deformation = std::make_shared<MeshDeformation>();
+        if (mesh->mNumBones && !importSkin(*mesh, modelAsset, names, *meshAsset, *deformation)) return nullptr;
+        if (gltfMorphs) {
+            for (std::size_t i = 0; i < mesh->mNumAnimMeshes; ++i)
+                (*gltfMorphs)[i].name = mesh->mAnimMeshes[i]->mName.C_Str();
+            deformation->morphTargets = std::move(*gltfMorphs);
+        } else if (!importMorphs(*mesh, *deformation)) return nullptr;
+        meshAsset->deformation = std::move(deformation);
     }
 
     for (unsigned int i = 0; i < mesh->mNumFaces; i++) {
@@ -398,7 +552,6 @@ void describeVersion(ModelImport& result, const ModelSource& source, const Model
     auto& model = *result.model;
     auto& version = model.version;
     version.key = source.key();
-    version.projectSourceVersion = staticModelProjectVersion();
     version.assetId = source.id;
     version.options = source.options;
     const auto path = std::filesystem::absolute(source.path).lexically_normal();
@@ -455,22 +608,47 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
         // 无 BIN 的 GLB 走同目录文本入口，避免随库 Assimp 假定存在 BIN。
         if (!io->gltf.parserBytes.empty()) io->parserPath = io->gltf.useTextEntry ? path + ".gltf" : path;
     }
-    const unsigned int importFlags = aiProcess_Triangulate |
+    const unsigned int baseFlags = aiProcess_Triangulate |
         aiProcess_GenSmoothNormals |
         (source.options.flipUVs ? aiProcess_FlipUVs : 0u) |
-        aiProcess_CalcTangentSpace |
-        aiProcess_JoinIdenticalVertices |
-        aiProcess_ImproveCacheLocality |
-        aiProcess_OptimizeMeshes;
+        aiProcess_CalcTangentSpace;
+    const unsigned int staticFlags = aiProcess_JoinIdenticalVertices | aiProcess_ImproveCacheLocality | aiProcess_OptimizeMeshes;
 
-    const aiScene* scene = importer.ReadFile(io->parserPath.empty() ? path : io->parserPath, importFlags);
+    const aiScene* scene = importer.ReadFile(io->parserPath.empty() ? path : io->parserPath, 0);
     if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
         Logger::Error("Assimp model import failed. path=" + path + ", error=" + importer.GetErrorString());
+        return false;
+    }
+    bool deformed = scene->HasAnimations() || !io->gltf.sourceNodes.empty();
+    for (unsigned i = 0; i < scene->mNumMeshes && !deformed; ++i)
+        deformed = scene->mMeshes[i]->HasBones() || scene->mMeshes[i]->mNumAnimMeshes != 0;
+
+    // 形变网格保留源顶点和面对应关系。静态资产仍一次启用原有的完整后处理集合。
+    scene = importer.ApplyPostProcessing(baseFlags | (deformed ? 0u : staticFlags));
+    if (!scene) {
+        Logger::Error("Assimp model postprocessing failed. path=" + path + ", error=" + importer.GetErrorString());
         return false;
     }
 
     auto& modelAsset = result.model;
     modelAsset->sourcePath = normalizePath(path);
+    modelAsset->version.projectSourceVersion = deformed ? deformedModelProjectVersion() : staticModelProjectVersion();
+    ImportedNodeNames names;
+    const auto* originalRoot = scene->mRootNode;
+    modelAsset->root = processNode(originalRoot,
+        io->gltf.nodeName(std::string_view(originalRoot->mName.C_Str(), originalRoot->mName.length)),
+        nullptr, 0, *modelAsset, io->gltf, names);
+    if (!validateGltfSkinAttachments(*modelAsset, io->gltf)) return false;
+    std::vector<std::vector<MeshMorphTarget>> gltfTargets;
+    if (sourceIsGltf) {
+        std::vector<std::size_t> vertexCounts;
+        for (unsigned i = 0; i < scene->mNumMeshes; ++i) vertexCounts.push_back(scene->mMeshes[i]->mNumVertices);
+        const auto directory = std::filesystem::path(path).parent_path();
+        const auto readBuffer = [&](const std::string& uri) -> const EncodedImage& {
+            return files.read((directory / std::filesystem::u8path(uri)).generic_string());
+        };
+        if (!io->gltf.readMorphTargets(*modelAsset, files.read(path), vertexCounts, readBuffer, gltfTargets)) return false;
+    }
     modelAsset->materials.reserve(scene->mNumMaterials);
     for (unsigned int materialIndex = 0; materialIndex < scene->mNumMaterials; ++materialIndex) {
         if (!io->gltf.materials.empty()) {
@@ -494,11 +672,10 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
         return true;
     }), bindings.end());
     for (unsigned int i = 0; i < scene->mNumMeshes; ++i) {
-        auto mesh = processMesh(scene->mMeshes[i], *modelAsset);
+        auto mesh = processMesh(scene->mMeshes[i], *modelAsset, names, sourceIsGltf ? &gltfTargets[i] : nullptr);
         if (!mesh) return false;
         modelAsset->meshes.push_back(std::move(mesh));
     }
-    modelAsset->root = processNode(scene->mRootNode, *modelAsset);
     Logger::Info("Model imported. path=" + modelAsset->sourcePath +
         ", meshes=" + std::to_string(modelAsset->meshes.size()) +
         ", materials=" + std::to_string(modelAsset->materials.size()) +

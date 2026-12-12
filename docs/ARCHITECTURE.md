@@ -335,6 +335,10 @@ Scene::createModel(path, assets)
 
 同步入口命中同一模型身份时不会重复 Assimp 导入，同一路径、字节内容、采样设置及色彩空间的贴图共享 `Texture2D`。模型首次加载时，`AssetManager` 为每个 `MeshAsset` 创建并缓存 `MeshResource`。实例共享 `Geometry`，持有独立的 Transform 与材质覆盖。CPU 顶点和索引由 `MeshAsset` 持有，场景 `Mesh` 保存局部 `Bounds`、材质与几何资源引用。
 
+导入器按父先子后登记 `ModelAsset::nodes`，保存本地矩阵、父节点、源路径以及可取得的 glTF 节点索引。glTF 含蒙皮或动画时，解析副本用临时名称把源节点索引带进 Assimp，发布时恢复显示名。同名关节通过源节点身份连接，只有名称且匹配多个节点时诊断并拒绝发布。原有节点矩阵保留导入器给出的单位和轴向转换，例如 Collada 的根节点缩放。
+
+`MeshAsset::deformation` 共享只读绑定数据。关节记录模型节点索引与网格绑定局部空间到关节绑定局部空间的逆绑定矩阵。每顶点精确累加 binary32 影响，以权重和关节索引排序，取前四项后按最大余量法量化到总和 255。零有效影响保持全零。现有 `MeshResource` 通过位置 6 的 UInt16 整数和位置 7 的 UNorm8 上传。Morph 保存按原顶点索引排列的网格局部增量和网格默认权重，缺失属性流留空。glTF 节点按目标顺序单独保存可选初始权重，省略时继承网格默认权重。glTF 直接读取原文件中的形变 accessor，支持内嵌缓冲、GLB、外部缓冲与稀疏覆盖。供 Assimp 读取的副本省去形变流及关联的动画输入，原文件的依赖摘要保留。形变导入关闭合点、面重排和网格合并，项目来源版本为 `schema3`。静态路径保留既有后处理和项目身份。随库 Assimp 不能保真处理的 glTF 多组关节影响或折叠到同一网格的不同蒙皮目前给出诊断。动画通道导入、姿态求值和生产着色器消费仍在规划中。
+
 Viewer 创建的默认地板经同一个 `Scene::attach` 入树。Example 用 `MeshAsset` 描述几何，经 AssetManager 创建 `MeshResource` 并加载 sRGB 木纹。地板快捷入口与材质面板共用异步换图命令。
 
 Example 为点光源配上同位置的灯体网格。灯体共用轴对齐的立方体几何，材质的 HDR 自发光颜色独立于点光照明参数，由 PBR 场景 Pass 写入场景颜色和 Bloom mask。灯体不投影。OpenGL Viewer 在提交帧前用灯体当前的场景树变换更新点光位置。

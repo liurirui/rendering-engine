@@ -8,8 +8,10 @@
 #include "MeshRange.h"
 #include "AssetIdentity.h"
 #include "Material.h"
+#include "ModelDeformation.h"
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <glm/glm.hpp>
@@ -54,6 +56,8 @@ struct MeshAsset {
     std::size_t degenerateFaces = 0; // 按索引缓冲计数，重叠范围不会重复统计。
     // 从同一来源版本开始按顺序回放。面号和范围不跨来源版本复用。
     std::vector<MeshBasisEdit> basisEdits;
+    // 绑定数据按源顶点编号关联。基底编辑产生几何候选时继续共享同一份只读形变数据。
+    std::shared_ptr<const MeshDeformation> deformation;
     // 返回值借用自 primitives，修改容器后应按 ID 重新查询。
     const MeshPrimitive* primitive(const std::string& id) const;
     // 发布后几何只读。在候选副本上重建 BVH、包围盒和统计，校验失败时丢弃候选。
@@ -71,6 +75,13 @@ struct ModelNodeAsset {
     std::vector<std::shared_ptr<ModelNodeAsset>> children;
     // 自动生成的序号名称仍可显示，但不能用于跨版本匹配该节点及其后代。
     bool generatedName = false;
+    ModelNodeIndex index = noModelNode;
+    ModelNodeIndex parentIndex = noModelNode;
+    // 段内含名称长度和同名序号，名称中的分隔符不改变路径边界。
+    std::string sourceNodePath;
+    std::optional<std::size_t> gltfNodeIndex;
+    // 节点级初始权重按 morph 目标顺序保存。缺省时继承挂接网格的默认权重。
+    std::optional<std::vector<float>> morphWeightOverrides;
 };
 
 struct ModelAsset : std::enable_shared_from_this<ModelAsset> {
@@ -80,6 +91,8 @@ struct ModelAsset : std::enable_shared_from_this<ModelAsset> {
     std::vector<std::shared_ptr<MeshAsset>> meshes;
     std::vector<std::shared_ptr<MaterialAsset>> materials;
     std::shared_ptr<ModelNodeAsset> root;
+    // 与 root 指向同一批节点。父节点位于子节点之前，供姿态求值按顺序遍历。
+    std::vector<std::shared_ptr<const ModelNodeAsset>> nodes;
 };
 
 NAMESPACE_END

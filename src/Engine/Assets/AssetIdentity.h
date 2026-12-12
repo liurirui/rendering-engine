@@ -20,6 +20,8 @@ std::string modelImporterVersion();
 
 // 原静态导入路径的项目来源版本。几何、节点顺序和子资源身份兼容时沿用。
 std::string staticModelProjectVersion();
+// 带形变或动画的来源保留未合并的顶点编号，使用独立的持久化版本。
+std::string deformedModelProjectVersion();
 
 class AssetManifest {
 public:

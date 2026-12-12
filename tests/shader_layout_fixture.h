@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Engine/Assets/AssetManager.h>
+#include <Engine/Assets/AssetTypes.h>
 #include <Engine/Assets/MeshResource.h>
 #include <Engine/Renderer/RenderTarget.h>
 #include <Engine/RHI/RenderContext.h>
@@ -347,6 +349,59 @@ void main() {
 }
 
 template<class BeginFrame, class EndFrame, class ReadPixel>
+void verifyImportedJointInputs(realtimerenderingengine::RenderContext& context, const char* backend,
+    BeginFrame beginFrame, EndFrame endFrame, ReadPixel readPixel) {
+    using namespace realtimerenderingengine;
+    using compute_test::require;
+    AssetManager assets(context, ".");
+    const auto model = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
+    require(model && model->meshes.size() == 1 && model->meshes[0]->resource,
+        "imported deformation mesh did not upload");
+    const auto& mesh = *model->meshes[0]->resource;
+    auto shader = context.createShader("tests/skinned-vertex-inputs");
+    const char* vertex = R"glsl(#version 420 core
+layout(location = 0) in vec3 position;
+layout(location = 6) in uvec4 joints;
+layout(location = 7) in vec4 weights;
+layout(location = 0) out vec4 skinInputs;
+void main() {
+    gl_Position = vec4((position.xy - vec2(2, 0)) * 4 - 1, 0, 1);
+    skinInputs = vec4(vec2(joints.xy), weights.xy);
+}
+)glsl";
+    const char* fragment = R"glsl(#version 420 core
+layout(location = 0) in vec4 skinInputs;
+layout(location = 0) out vec4 color;
+void main() { color = skinInputs; }
+)glsl";
+    require(shader && shader->compileAndReplace(vertex, fragment), "imported skin input shader failed to compile");
+    RenderTargetDesc desc;
+    desc.debugName = "tests/skinned-vertex-inputs";
+    desc.width = desc.height = 9;
+    desc.colors.resize(1);
+    RenderTarget target(context, desc);
+    require(target.isValid(), "imported skin input target unavailable");
+    for (std::uint32_t face = 0; face < 2; ++face) {
+        beginFrame();
+        require(context.beginRendering(target.framebuffer()), "imported skin input draw did not begin");
+        DepthStencilState depth;
+        depth.depthTest = depth.depthWrite = false;
+        context.setDepthStencilState(depth);
+        GraphicsPipeline pipeline;
+        pipeline.shader = shader.get();
+        pipeline.rasterizationState.cullMode = CullMode::None;
+        context.bindPipeline(pipeline);
+        context.drawIndexed(*mesh.geometry(), face * 3, 3);
+        context.endRendering();
+        endFrame();
+        // 两个源面分别由槽 0 和槽 1 的关节全权重控制。读回 255 字节归一化后的值 1。
+        require(readPixel(*target.colorTexture(), 4, 4) == glm::vec4(float(face), 0.f, 1.f, 0.f),
+            "imported integer joints or normalized weights changed on the device");
+    }
+    std::cout << backend << " imported vertex skin inputs: joint 0 / 1, normalized weight 1\n";
+}
+
+template<class BeginFrame, class EndFrame, class ReadPixel>
 void verifyVertexInputArray(realtimerenderingengine::RenderContext& context, const char* backend, BeginFrame beginFrame,
     EndFrame endFrame, ReadPixel readPixel) {
     using namespace realtimerenderingengine;
@@ -423,6 +478,7 @@ void main() { gl_Position = vec4(position, 0, 1); red = float(position.x); }
     }
     std::cout << backend << " reflected vertex array: locations 2 -> 3, red 0.375 -> 0.625\n";
     verifyVertexFormats(context, backend, beginFrame, endFrame, readPixel);
+    verifyImportedJointInputs(context, backend, beginFrame, endFrame, readPixel);
 }
 
 template<class BeginFrame, class EndFrame, class ReadPixel>

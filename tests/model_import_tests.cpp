@@ -1,4 +1,6 @@
 #include <Assets/ModelImporter.h>
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <chrono>
 #include <limits>
@@ -76,6 +78,133 @@ void verifyVersions() {
     const auto texture = load(dir);
     require(original.content != material.content && material.content != texture.content &&
         original.key == texture.key, "same-length dependency edit missed");
+}
+
+void verifyPackedWeights() {
+    const std::vector<JointInfluence> source{{7, 1}, {4, 2}, {2, 1}, {1, 1}, {3, 1}, {7, 1}};
+    std::vector<JointInfluence> reordered = source;
+    MeshVertex vertex{};
+    for (std::size_t i = 0; i < source.size(); ++i) {
+        auto input = reordered;
+        packJointInfluences(vertex, input, 8);
+        // 前四项归一化前为 2、2、1、1。第三、四项余量相同，由关节 ID 1 获得多出的 1。
+        require(vertex.joints == std::array<std::uint16_t, 4>{4, 7, 1, 2} &&
+            vertex.weights == std::array<std::uint8_t, 4>{85, 85, 43, 42}, "wrong packed skin influences");
+        std::rotate(reordered.begin(), reordered.begin() + 1, reordered.end());
+    }
+    const std::vector<JointInfluence> equalRemainders{{0, .125}, {1, .125}, {2, .125}, {3, .375}, {4, .125}, {5, .125}};
+    for (auto input : {equalRemainders, std::vector<JointInfluence>(equalRemainders.rbegin(), equalRemainders.rend())}) {
+        packJointInfluences(vertex, input, 6);
+        // 前四项精确份额为 127.5、42.5、42.5、42.5，两个余量由关节 0、1 获得。
+        require(vertex.joints == std::array<std::uint16_t, 4>{3, 0, 1, 2} &&
+            vertex.weights == std::array<std::uint8_t, 4>{127, 43, 43, 42}, "equal remainders lost joint ID order");
+    }
+    auto closeRemainders = equalRemainders;
+    closeRemainders[2].weight = std::nextafter(.125f, 1.f);
+    packJointInfluences(vertex, closeRemainders, 6);
+    // 关节 2 的份额现在略大于 42.5，必须先于 0、1 分配一个余量。
+    require(vertex.joints == std::array<std::uint16_t, 4>{3, 2, 0, 1} &&
+        vertex.weights == std::array<std::uint8_t, 4>{127, 43, 43, 42}, "nearby distinct remainders were treated as a tie");
+    const std::vector<JointInfluence> tiny{{0, .375f}, {1, .25f}, {2, .125f}, {3, std::ldexp(1.f, -60)}};
+    for (auto input : {tiny, std::vector<JointInfluence>(tiny.rbegin(), tiny.rend())}) {
+        packJointInfluences(vertex, input, 4);
+        // 极小权重自身量化为零，仍会改变其余分量的余量大小关系。
+        require(vertex.weights == std::array<std::uint8_t, 4>{127, 85, 43, 0}, "tiny weight lost in the denominator");
+    }
+    auto invalid = std::vector<JointInfluence>{{0, 0}, {1, -1}, {2, std::numeric_limits<float>::infinity()},
+        {3, std::numeric_limits<float>::quiet_NaN()}, {8, 1}, {65536, 1}};
+    packJointInfluences(vertex, invalid, 8);
+    require(vertex.joints == std::array<std::uint16_t, 4>{} && vertex.weights == std::array<std::uint8_t, 4>{},
+        "invalid or zero input retained a skin influence");
+    auto extreme = std::vector<JointInfluence>{{3, (std::numeric_limits<float>::max)()},
+        {3, (std::numeric_limits<float>::max)()}, {2, (std::numeric_limits<float>::max)()}, {65536, 1}};
+    packJointInfluences(vertex, extreme, 65537);
+    require(vertex.joints == std::array<std::uint16_t, 4>{3, 2, 0, 0} &&
+        vertex.weights == std::array<std::uint8_t, 4>{170, 85, 0, 0}, "duplicate influence overflowed or truncated");
+}
+
+void verifyImportedDeformation(const fs::path& fixtures) {
+    const auto file = (fixtures / "two_joints_morph.gltf").generic_string();
+    const auto first = importModelAsset(file);
+    const auto second = importModelAsset(file);
+    require(first && second, "could not import the two-joint morph fixture");
+    const auto& model = *first->model;
+    require(model.version.projectSourceVersion == deformedModelProjectVersion() &&
+        model.version.content == second->model->version.content && model.meshes.size() == 1,
+        "deformed import version or mesh count differs on reload");
+    const auto& mesh = *model.meshes.at(0);
+    require(mesh.hasSkin && mesh.deformation && mesh.deformation->joints.size() == 2 &&
+        mesh.deformation->morphTargets.size() == 1 && mesh.vertices.size() == 9 && mesh.indices.size() == 9,
+        "deformation import dropped source vertices or attributes");
+    const auto& bindingA = mesh.deformation->joints[0];
+    const auto& bindingB = mesh.deformation->joints[1];
+    const auto& jointA = *model.nodes.at(bindingA.node);
+    const auto& jointB = *model.nodes.at(bindingB.node);
+    const auto& parentA = *model.nodes.at(jointA.parentIndex);
+    const auto& parentB = *model.nodes.at(jointB.parentIndex);
+    require(jointA.name == "SameJoint" && jointB.name == "SameJoint" && jointA.gltfNodeIndex == 3 &&
+        jointB.gltfNodeIndex == 5 && parentA.name == "Parent" && parentB.name == "Other" &&
+        jointA.sourceNodePath != jointB.sourceNodePath && jointA.parentIndex < jointA.index &&
+        jointB.parentIndex < jointB.index && parentA.localTransform[3].x == 3.f && jointA.localTransform[3].x == 1.f &&
+        bindingA.inverseBind[3].x == -1.f && bindingB.inverseBind[3].x == -2.f,
+        "same-name glTF joints lost source identity, hierarchy or inverse bind space");
+    require(second->model->nodes.at(bindingA.node)->sourceNodePath == jointA.sourceNodePath &&
+        second->model->nodes.at(bindingB.node)->sourceNodePath == jointB.sourceNodePath &&
+        second->model->meshes.at(0)->vertices.at(3).joints == mesh.vertices.at(3).joints,
+        "joint identity or weights changed after reload");
+
+    // 三角形 0、2 有共用属性的顶点。三角形 1 的位置相同，关节及 morph 增量不同。
+    require(mesh.vertices[0].position == mesh.vertices[3].position && mesh.vertices[0].position == mesh.vertices[6].position &&
+        mesh.vertices[0].joints[0] == 0 && mesh.vertices[3].joints[0] == 1 && mesh.vertices[6].joints[0] == 0 &&
+        mesh.vertices[0].weights[0] == 255 && mesh.vertices[3].weights[0] == 255 && mesh.vertices[6].weights[0] == 255 &&
+        mesh.indices.at(6) == 6, "skin weights or source triangles lost vertex correspondence");
+    const auto& morph = mesh.deformation->morphTargets[0];
+    require(morph.defaultWeight == .25f && morph.positionDeltas.size() == 9 &&
+        morph.positionDeltas[0] == glm::vec3(1, 0, 0) && morph.positionDeltas[3] == glm::vec3(5, 0, 0) &&
+        morph.positionDeltas[6] == glm::vec3(1, 0, 0) && morph.normalDeltas.size() == 9 &&
+        morph.normalDeltas[0] == glm::vec3(0, .25f, 0) && morph.tangentDeltas.size() == 9 &&
+        morph.tangentDeltas[0] == glm::vec3(0, 0, .125f), "morph streams do not match source deltas");
+    // 源顶点 Z 为 1024，增量小于这个基值的 float32 间隔。两次导入都必须保留源增量。
+    const auto subUlp = std::ldexp(1.f, -16);
+    require(mesh.vertices[7].position.z == 1024.f && morph.positionDeltas[7].z == subUlp &&
+        second->model->meshes[0]->deformation->morphTargets[0].positionDeltas[7].z == subUlp,
+        "glTF sub-ULP source delta did not survive both imports");
+    for (const auto* imported : {first->model.get(), second->model.get()}) {
+        const auto attachment = [&](std::size_t sourceIndex) -> const ModelNodeAsset& {
+            const auto found = std::find_if(imported->nodes.begin(), imported->nodes.end(), [sourceIndex](const auto& node) {
+                return node->gltfNodeIndex == sourceIndex;
+            });
+            require(found != imported->nodes.end() && (*found)->meshIndices == std::vector<std::size_t>{0},
+                "morph attachment did not retain its shared mesh");
+            return **found;
+        };
+        const auto& inherited = attachment(1).morphWeightOverrides;
+        const auto& zero = attachment(6).morphWeightOverrides;
+        const auto& one = attachment(7).morphWeightOverrides;
+        require(!inherited && imported->meshes[0]->deformation->morphTargets[0].defaultWeight == .25f &&
+            zero == std::vector<float>{0.f} && one == std::vector<float>{1.f},
+            "shared glTF morph lost distinct node defaults or changed mesh inheritance");
+    }
+
+    const auto sourceBytes = readModelSnapshot(file);
+    std::string conflicting(sourceBytes.begin(), sourceBytes.end());
+    const auto rootChildren = conflicting.find(']', conflicting.find("\"children\""));
+    require(rootChildren != std::string::npos, "could not locate fixture root children");
+    conflicting.insert(rootChildren, ",8");
+    const auto appendBefore = [&](const char* nextField, const char* entry) {
+        const auto end = conflicting.rfind(']', conflicting.find(nextField));
+        require(end != std::string::npos, "could not extend fixture array");
+        conflicting.insert(end, entry);
+    };
+    // 两个节点复用一个源网格，但各自引用不同的蒙皮。旧库将它们折叠成一个 aiMesh。
+    appendBefore("\"meshes\"", R"(,{"name":"other attachment","mesh":0,"skin":1})");
+    appendBefore("\"animations\"", R"(,{"joints":[5,3],"inverseBindMatrices":9})");
+    const auto conflict = fs::path("model-import-test") / "conflicting_skins.gltf";
+    std::ofstream output(conflict, std::ios::binary);
+    output << conflicting;
+    output.close();
+    require(bool(output), "could not write the conflicting-skins fixture");
+    require(!importModelAsset(conflict.generic_string()), "incompatible skin attachments shared one imported binding");
 }
 
 // 保留真实的 accessor 和缓冲布局，让随库 Assimp 自行生成匿名网格及 primitive 的名称。
@@ -370,6 +499,8 @@ int main(int argc, char** argv) try {
             static_cast<std::uintmax_t>((std::numeric_limits<std::streamsize>::max)()) >= beyondImage), "wrong model or image size limit");
     verifyManifest();
     verifyVersions();
+    verifyPackedWeights();
+    verifyImportedDeformation(argv[1]);
     verifyImportedKeys(argv[1]);
     verifyUVs(argv[1]);
     verifySamplers(argv[1]);
