@@ -60,7 +60,7 @@ RenderTarget* SceneHistoryTargets::acquireWriteTarget(RenderContext& context, gl
         attachment.sampler.addressMode = SamplerAddressMode::ClampToEdge;
         if (withFeedback) {
             auto& state = desc.colors.emplace_back();
-            state.format = TextureFormat::RG16_Float;
+            state.format = TextureFormat::RGBA16_Float;
             state.sampler.addressMode = SamplerAddressMode::ClampToEdge;
             state.sampler.minFilter = state.sampler.magFilter = TexelFilter::Nearest;
         }

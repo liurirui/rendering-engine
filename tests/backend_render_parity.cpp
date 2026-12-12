@@ -4117,6 +4117,158 @@ void verifyAaCombinations(RenderContext& context, const FrameCallback& beginFram
     std::cout << "Shutter Scene velocity after bypass=" << velocity.x << ',' << velocity.y << " px\n";
 }
 
+// 八相位预热后连续测四个周期。每列对应同一个稳定输出像素，不能先对区域取均值。
+using WireSequence = std::array<std::array<float, 32>, 8>;
+
+void checkWireSequence(const WireSequence& sequence, float scale, bool stop, bool filtered) {
+    std::array<float, 8> mean{}, deviation{}, span{}, adjacent{};
+    for (int p = 0; p < 8; ++p) {
+        const auto& values = sequence[p];
+        for (float value : values) {
+            require(std::isfinite(value), "non-finite wire signal");
+            mean[p] += value / values.size();
+        }
+        const auto bounds = std::minmax_element(values.begin(), values.end());
+        span[p] = *bounds.second - *bounds.first;
+        for (int i = 0; i < 32; ++i) {
+            const float delta = values[i] - mean[p];
+            deviation[p] += delta * delta / values.size();
+            if (i) adjacent[p] += std::abs(values[i] - values[i - 1]) / (values.size() - 1);
+        }
+        deviation[p] = std::sqrt(deviation[p]);
+    }
+    std::cout << "Wire scale=" << scale << " stopped=" << stop << (filtered ? " HDR" : " current");
+    const auto report = [](const char* name, std::array<float, 8> values) {
+        const auto worst = std::max_element(values.begin(), values.end()) - values.begin();
+        std::sort(values.begin(), values.end());
+        std::cout << ' ' << name << " median=" << .5f * (values[3] + values[4])
+            << " p90=" << values[6] + .3f * (values[7] - values[6]) << " max=" << values.back() << " x=" << 48 + worst;
+        return values.back();
+    };
+    const float sigma = report("sigma", deviation);
+    const float peak = report("span", span);
+    const float mae = report("adjacent", adjacent);
+    // 独立积分的两处亮线中心为 x=50、53，暗间隙为 48、51、54。
+    const float contrast = std::min(mean[2], mean[5]) - std::max({mean[0], mean[3], mean[6]});
+    float coverage = 0.f;
+    for (float value : mean) coverage += value / mean.size();
+    std::cout << " mean=" << coverage << " contrast=" << contrast << '\n';
+    if (!filtered) {
+        require(peak > 1.f, "wire control lost jitter contrast");
+        return;
+    }
+    // 发布基线最差标准差、峰峰差和相邻帧 MAE 至少为 0.376、0.977、0.592。
+    require(sigma < .15f && peak < .48f && mae < .2f, "stationary wire flicker");
+    require(coverage > .28f && coverage < .45f && contrast > (scale == 1.f ? .5f : .32f),
+        "wire coverage or contrast lost");
+}
+
+// 两块相接的共面表面在稳定网格 x=49 处分界，右侧只改自发光，保留几何和材质身份。
+bool verifyLocalFlash(RenderContext& context, AssetManager& assets, Renderer& renderer,
+    const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel, float scale) {
+    Camera camera(glm::vec3(0,0,3));
+    Scene scene("Coplanar flash");
+    for (float left : {-1.f, 0.f}) {
+        require(addViewerBloomSample(scene, assets), "missing flash surface");
+        auto& node = *scene.getRootChildren().back();
+        node.getTransform().setLocalScale({1.f / .30f, 1.f / .34f, 1.f});
+        node.getTransform().setLocalPosition({left + 3.f * std::tan(glm::radians(22.5f)) / 61.f - .38f / .30f, -.5f - .30f / .34f, 0.f});
+        node.getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(1.f);
+    }
+    auto& emission = scene.getRootChildren().back()->getMeshes().front()->materialAsset->material.emissiveColor;
+    RenderFrameOptions options;
+    options.upscaler = scale == 1.f ? UpscalerMode::NativeTaa : UpscalerMode::Taau;
+    options.renderScale = scale;
+    renderer.releaseViewHistory(options.viewId);
+    int residual = 0;
+    bool responsive = true;
+    for (int tick = 0; tick < 24; ++tick) {
+        emission = glm::vec3(tick >= 8 && tick < 16 ? 9.f : 1.f);
+        beginFrame();
+        const auto f = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        require(f.appliedUpscaler == options.upscaler && f.temporalFeedback && f.temporalResolvedHistory &&
+            f.currentSceneHistory && (tick == 0 || f.colorClippedSceneHistory),
+            "local flash lost reconstruction");
+        if (tick < 8) continue;
+        const auto at = [&](const Texture2D* t) { return readPixel(*t, 49, 30).r; };
+        const float current = at(f.currentSceneHistory);
+        const float resolved = at(f.temporalResolvedHistory);
+        if (tick == 8 || tick == 16) {
+            const auto weight = sampleFrameTexture(context, assets, *f.temporalFeedback, {49,30}, beginFrame, endFrame, readPixel).foreground.r;
+            // 亮起时边缘的当前重建受双线性采样影响。熄灭后两侧均为 1，必须立即清除高亮。
+            responsive &= weight < .6f && (tick == 8 ? current > 4.f && resolved > 3.f : current == 1.f);
+            std::cout << "Local flash scale=" << scale << " tick=" << tick << " current=" << current
+                << " clip=" << at(f.colorClippedSceneHistory) << " weight=" << weight << " resolved=" << resolved << '\n';
+        }
+        require(std::isfinite(resolved), "non-finite flash response");
+        if (tick >= 16 && std::abs(resolved - 1.f) > .01f) ++residual;
+    }
+    std::cout << "Local flash residual frames=" << residual << '\n';
+    return responsive && residual == 0;
+}
+
+void verifyWireStability(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixel& readPixel, const std::filesystem::path& directory) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    Scene scene("Wire stability");
+    ViewerTemporalDemo demo;
+    require(demo.initialize(scene, assets), "missing static wires");
+    for (float scale : {1.f, .67f})
+        require(verifyLocalFlash(context, assets, renderer, beginFrame, endFrame, readPixel, scale),
+            "coplanar flash response lagged");
+    std::ofstream trace;
+    if (!directory.empty()) {
+        std::filesystem::create_directories(directory);
+        trace.open(directory / "wire.csv");
+        require(trace.is_open(), "could not open wire trace");
+        trace << "scale,stop,tick,x,u,v,jx,jy,status,vx,vy,valid,expected,depth,accepted,reproject,clip,weight,count,current,resolved,hdr\n";
+    }
+    for (float scale : {1.f, .67f}) for (bool stop : {false, true}) {
+        Camera camera(glm::vec3(0,0,3));
+        RenderFrameOptions options;
+        options.upscaler = scale == 1.f ? UpscalerMode::NativeTaa : UpscalerMode::Taau;
+        options.renderScale = scale;
+        renderer.releaseViewHistory(options.viewId);
+        WireSequence raw{}, output{};
+        for (int tick = stop ? -8 : 0; tick < 40; ++tick) {
+            if (tick <= 0) camera.setPosition({tick * .01f, 0, 3});
+            beginFrame();
+            const auto f = renderer.renderFrame(scene, camera, options);
+            endFrame();
+            require(f.appliedUpscaler == options.upscaler && f.temporalFeedback && f.currentSceneHistory &&
+                f.temporalResolvedHistory && f.color, "missing wire history");
+            if (tick < 8) continue;
+            require(f.foregroundMotion && f.reprojectedSceneHistory && f.depthValidatedSceneHistory &&
+                f.colorClippedSceneHistory, "wire history reset");
+            for (int x = 48; x <= 55; ++x) {
+                const auto at = [&](const Texture2D* texture) { return readPixel(*texture, x, 45); };
+                const float current = at(f.currentSceneHistory).r;
+                const float hdr = at(f.color).r;
+                raw[x - 48][tick - 8] = current;
+                output[x - 48][tick - 8] = hdr;
+                if (trace.is_open()) {
+                    const glm::vec2 uv = glm::vec2(x + .5f, 45.5f) / glm::vec2(f.displayExtent);
+                    const auto raster = glm::ivec2(uv * glm::vec2(f.sceneExtent) + f.jitterPixels);
+                    const auto m = readPixel(*f.foregroundMotion, raster.x, raster.y);
+                    const auto r = at(f.reprojectedSceneHistory);
+                    const auto state = sampleFrameTexture(context, assets, *f.temporalFeedback, {x,45}, beginFrame, endFrame, readPixel).foreground;
+                    trace << scale << ',' << stop << ',' << tick << ',' << x << ',' << uv.x << ',' << uv.y << ','
+                        << f.jitterPixels.x << ',' << f.jitterPixels.y << ',' << int(f.viewHistoryStatus) << ','
+                        << m.x << ',' << m.y << ',' << (m.z > 0) << ',' << m.z << ',' << r.a << ','
+                        << (at(f.depthValidatedSceneHistory).a > 0) << ',' << r.r << ',' << at(f.colorClippedSceneHistory).r
+                        << ',' << state.r << ',' << state.g << ',' << current << ',' << at(f.temporalResolvedHistory).r << ',' << hdr << '\n';
+                }
+            }
+        }
+        checkWireSequence(raw, scale, stop, false);
+        checkWireSequence(output, scale, stop, true);
+    }
+    if (trace.is_open()) require(bool(trace.flush()), "wire trace write failed");
+}
+
 void verifyTemporalQuality(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel, const std::filesystem::path& captureDirectory) {
     if (!captureDirectory.empty()) {
@@ -5539,6 +5691,11 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-wire") {
+            verifyWireStability(gl, noop, noop, readGL, {});
+            verifyWireStability(vulkan, beginVulkan, endVulkan, readVulkan, {});
+            return;
+        }
         if (testMode == "--verify-transparent-fog") {
             const bool volumeAvailable = vulkan.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD);
             volume_test::verifyTransparentFog(vulkan, "Vulkan", beginVulkan, endVulkan,
@@ -6066,6 +6223,8 @@ void main() { outputData.value = 1.0lf; }
         const auto directory = capture ? std::filesystem::path(argv[2]) : std::filesystem::path{};
         verifyTemporalQuality(gl, noop, noop, readGL, capture ? directory / "gl" : directory);
         verifyTemporalQuality(vulkan, beginVulkan, endVulkan, readVulkan, capture ? directory / "vk" : directory);
+        verifyWireStability(gl, noop, noop, readGL, capture ? directory / "gl" : directory);
+        verifyWireStability(vulkan, beginVulkan, endVulkan, readVulkan, capture ? directory / "vk" : directory);
         verifyColorResolve(gl, noop, noop, readGL);
         const std::string benchmarkOption = argc == 2 ? argv[1] : "";
         if (const auto suite = selectBenchmark(benchmarkOption)) {

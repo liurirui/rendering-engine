@@ -97,6 +97,7 @@ struct RenderedFrame {
     // RGB 为当前 3×3 邻域范围内的历史颜色，A 保留通过验证的前深度。
     const Texture2D* colorClippedSceneHistory = nullptr;
     // RGB 为递归累积的场景颜色，A 为本帧稳定网格深度。反馈附件 R 为历史权重，G 为有效样本数。
+    // RGBA16F 反馈附件的 B 为未混合的当前线性亮度，A 为静止像素近期的帧间亮度变化幅度。
     const Texture2D* temporalResolvedHistory = nullptr;
     const Texture2D* temporalFeedback = nullptr;
     // RG 为最近前景的稳定 UV 速度，B 为预期前视深度（无效为零），A 为所选表面的当前正向深度。
