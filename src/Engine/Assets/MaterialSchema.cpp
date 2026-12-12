@@ -1,10 +1,28 @@
 #include "MaterialSchema.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <type_traits>
 
 NAMESPACE_START
+
+bool sameMaterialValue(const MaterialValue& a, const MaterialValue& b) {
+    if (a.index() != b.index()) return false;
+    const auto equal = [](float x, float y) { return x == y || (std::isnan(x) && std::isnan(y)); };
+    if (const auto* x = std::get_if<float>(&a)) return equal(*x, std::get<float>(b));
+    if (const auto* x = std::get_if<glm::vec3>(&a)) {
+        const auto& y = std::get<glm::vec3>(b);
+        return equal(x->r, y.r) && equal(x->g, y.g) && equal(x->b, y.b);
+    }
+    if (const auto* x = std::get_if<MaterialUV>(&a)) {
+        const auto& y = std::get<MaterialUV>(b);
+        return x->set == y.set && equal(x->rotation, y.rotation) &&
+            equal(x->offset.x, y.offset.x) && equal(x->offset.y, y.offset.y) &&
+            equal(x->scale.x, y.scale.x) && equal(x->scale.y, y.scale.y);
+    }
+    return a == b;
+}
 
 const std::vector<MaterialParameter>& materialSchema() {
     using Domain = MaterialDomain;
@@ -160,7 +178,7 @@ MaterialOverrides MaterialOverrides::migrate(const Material& base, const Materia
         // 旧版没有着色模型和逐槽 UV 参数。原有导入值即使超出新编辑范围也应无损迁移。
         if (parameter.id == "shadingModel" || parameter.id.substr(0, 3) == "uv.") continue;
         auto value = parameter.read(snapshot);
-        if (mode == LegacyMaterialMode::PreserveSnapshot || value != parameter.read(base))
+        if (mode == LegacyMaterialMode::PreserveSnapshot || !sameMaterialValue(value, parameter.read(base)))
             result.values_.emplace(parameter.id, std::move(value));
     }
     return result;

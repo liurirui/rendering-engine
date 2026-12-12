@@ -1,4 +1,5 @@
 #include <Assets/MaterialSchema.h>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -68,6 +69,29 @@ void verifyTextures() {
     require(edits.set("map.normal", MaterialTexture{}) && !edits.resolve(Material{}).normalMap, "clear failed");
 }
 
+void verifyLegacyNaN() {
+    Material base;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    base.roughness = nan;
+    base.emissiveColor = {nan, .2f, .3f};
+    Material old = base;
+    auto inherited = MaterialOverrides::migrate(base, old, LegacyMaterialMode::Differences);
+    require(!inherited.find("roughness") && !inherited.find("emissive"), "unchanged NaN became an override");
+    auto snapshot = MaterialOverrides::migrate(base, old, LegacyMaterialMode::PreserveSnapshot);
+    old.emissiveColor.g = .7f;
+    auto changed = MaterialOverrides::migrate(base, old, LegacyMaterialMode::Differences);
+    base.roughness = .5f;
+    base.emissiveColor = {.1f, .4f, .6f};
+    const auto result = inherited.resolve(base);
+    const auto preserved = snapshot.resolve(base);
+    const auto color = changed.resolve(base).emissiveColor;
+    require(result.roughness == .5f && result.emissiveColor == base.emissiveColor &&
+        std::isnan(preserved.roughness) && std::isnan(preserved.emissiveColor.r) &&
+        std::isnan(color.r) && color.g == .7f && color.b == .3f, "legacy NaN masked a real change");
+    require(!inherited.set("roughness", nan) && !inherited.set("emissive", old.emissiveColor),
+        "new non-finite material value accepted");
+}
+
 void verifyOverrides() {
     Material base;
     MaterialOverrides edits;
@@ -109,6 +133,7 @@ int main() try {
     verifySchema();
     verifyTextures();
     verifyOverrides();
+    verifyLegacyNaN();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

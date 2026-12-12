@@ -2,7 +2,6 @@
 #include <Assets/AssetTypes.h>
 #include <algorithm>
 #include <set>
-#include <cmath>
 
 NAMESPACE_START
 
@@ -62,23 +61,6 @@ std::vector<SceneNode::Id> MaterialTarget::affectedNodes(Scene& scene) const {
         })) nodes.push_back(node->getId());
     }
     return nodes;
-}
-
-bool sameMaterialValue(const MaterialValue& a, const MaterialValue& b) {
-    if (a.index() != b.index()) return false;
-    const auto equal = [](float x, float y) { return x == y || (std::isnan(x) && std::isnan(y)); };
-    if (const auto* x = std::get_if<float>(&a)) return equal(*x, std::get<float>(b));
-    if (const auto* x = std::get_if<glm::vec3>(&a)) {
-        const auto& y = std::get<glm::vec3>(b);
-        return equal(x->r, y.r) && equal(x->g, y.g) && equal(x->b, y.b);
-    }
-    if (const auto* x = std::get_if<MaterialUV>(&a)) {
-        const auto& y = std::get<MaterialUV>(b);
-        return x->set == y.set && equal(x->rotation, y.rotation) &&
-            equal(x->offset.x, y.offset.x) && equal(x->offset.y, y.offset.y) &&
-            equal(x->scale.x, y.scale.x) && equal(x->scale.y, y.scale.y);
-    }
-    return a == b;
 }
 
 namespace {

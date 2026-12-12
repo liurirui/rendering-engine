@@ -15,6 +15,9 @@ using MaterialMember = std::variant<float Material::*, glm::vec3 Material::*, bo
     MaterialAlphaMode Material::*, MaterialWorkflow Material::*, ShadingModel Material::*, MaterialTexture Material::*,
     MaterialUV Material::*>;
 
+// 比较历史状态时，同一分量的两个 NaN 视为相同。新输入仍由 schema 严格校验。
+bool sameMaterialValue(const MaterialValue& a, const MaterialValue& b);
+
 enum class MaterialDomain { Data, LinearRGB, SRGB };
 enum class TextureSemantic { None, BaseColor, Normal, Specular, Reflection, Metallic, Roughness,
     MetallicRoughness, Occlusion, Emissive, Height };

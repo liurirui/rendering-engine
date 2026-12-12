@@ -1928,6 +1928,8 @@ static void verifyLegacyMaterialSection(FaultInjectingContext& context) {
     require(scene.attach(std::move(node)), "legacy setup failed");
     ProjectMaterials section;
     EditHistory history;
+    a.materialInstance = std::make_shared<MaterialInstance>(asset);
+    a.materialInstance->overrides = MaterialOverrides::migrate(base, base, LegacyMaterialMode::Differences);
     auto mismatch = base;
     mismatch.emissiveColor.g = .5f;
     const auto target = MaterialTarget::capture(scene, a, MaterialScope::Shared).value();
@@ -1940,7 +1942,8 @@ static void verifyLegacyMaterialSection(FaultInjectingContext& context) {
     asset->material.name = "Current name";
     require(history.undo(scene) && std::isnan(asset->material.roughness) &&
         section.restore(file, scene, assets, history) && asset->material.roughness == .5f &&
-        std::isnan(asset->material.emissiveColor.r) && asset->material.name == "Current name",
+        a.resolvedMaterial().roughness == .5f && std::isnan(asset->material.emissiveColor.r) &&
+        asset->material.name == "Current name",
         "legacy correction or metadata lost");
 }
 

@@ -5,9 +5,6 @@
 
 NAMESPACE_START
 
-// 比较历史状态时，同一分量的两个 NaN 视为相同。新输入仍由 schema 严格校验。
-bool sameMaterialValue(const MaterialValue& a, const MaterialValue& b);
-
 enum class MaterialScope { Instance, Shared };
 
 // 目标只在捕获时的场景和资产版本内有效。运行时弱引用用于拒绝重导后的迟到操作。
