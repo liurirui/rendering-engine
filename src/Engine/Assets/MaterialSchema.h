@@ -1,0 +1,61 @@
+#pragma once
+
+#include "Material.h"
+#include <map>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+NAMESPACE_START
+
+using MaterialTexture = std::shared_ptr<Texture2D>;
+using MaterialValue = std::variant<float, glm::vec3, bool, MaterialAlphaMode, MaterialWorkflow,
+    ShadingModel, MaterialTexture>;
+using MaterialMember = std::variant<float Material::*, glm::vec3 Material::*, bool Material::*,
+    MaterialAlphaMode Material::*, MaterialWorkflow Material::*, ShadingModel Material::*, MaterialTexture Material::*>;
+
+enum class MaterialDomain { Data, LinearRGB, SRGB };
+enum class TextureSemantic { None, BaseColor, Normal, Specular, Reflection, Metallic, Roughness,
+    MetallicRoughness, Occlusion, Emissive, Height };
+// CustomOnly 保留旧数据供自定义技术读取，内置着色器没有对应的编辑入口。
+enum class MaterialTechnique { Common, Lit, MetallicRoughness, SpecularGlossiness, CustomOnly };
+
+struct MaterialParameter {
+    // 持久化只使用稳定 ID。类型由成员指针决定，数值范围含端点，向量逐分量检查。
+    std::string_view id;
+    MaterialMember member;
+    float minimum = 0.f;
+    float maximum = 1.f;
+    MaterialDomain domain = MaterialDomain::Data;
+    TextureSemantic semantic = TextureSemantic::None;
+    MaterialTechnique technique = MaterialTechnique::Common;
+
+    bool appliesTo(const Material& material) const;
+    MaterialValue read(const Material& material) const;
+    MaterialValue defaultValue() const { return read(Material{}); }
+    bool accepts(const MaterialValue& value) const;
+    bool write(Material& material, const MaterialValue& value) const;
+};
+
+// 描述符和 ID 为静态只读数据，引用在进程内有效。
+const std::vector<MaterialParameter>& materialSchema();
+const MaterialParameter* materialParameter(std::string_view id);
+
+enum class LegacyMaterialMode { Differences, PreserveSnapshot };
+
+class MaterialOverrides {
+public:
+    // 空贴图是显式值。只有 reset 恢复继承，设为与基础值相同也保留覆盖。
+    bool set(std::string_view id, const MaterialValue& value);
+    bool reset(std::string_view id) { return values_.erase(id) != 0; }
+    const MaterialValue* find(std::string_view id) const;
+    bool empty() const { return values_.empty(); }
+    Material resolve(const Material& base) const;
+
+    static MaterialOverrides migrate(const Material& base, const Material& snapshot, LegacyMaterialMode mode);
+private:
+    // 键始终取自描述符，不能借用调用者传入的字符串。
+    std::map<std::string_view, MaterialValue> values_;
+};
+
+NAMESPACE_END

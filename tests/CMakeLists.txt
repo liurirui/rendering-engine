@@ -23,6 +23,14 @@ if(MSVC)
 endif()
 add_test(NAME model_import COMMAND model_import_tests "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
+add_executable(material_schema_tests material_schema_tests.cpp)
+set_property(TARGET material_schema_tests PROPERTY FOLDER "Tests")
+target_link_libraries(material_schema_tests PRIVATE engine)
+if(MSVC)
+    target_compile_options(material_schema_tests PRIVATE /utf-8)
+endif()
+add_test(NAME material_schema COMMAND material_schema_tests)
+
 find_package(glfw REQUIRED)
 add_executable(material_pipeline_tests material_pipeline_tests.cpp
     ../src/Example/ViewerScene.cpp ../src/Example/FlyCameraController.cpp)
@@ -33,7 +41,7 @@ if(MSVC)
     target_link_libraries(material_pipeline_tests PRIVATE legacy_stdio_definitions)
     target_compile_options(material_pipeline_tests PRIVATE /utf-8)
 endif()
-foreach(test_target IN ITEMS render_graph_tests material_pipeline_tests model_import_tests)
+foreach(test_target IN ITEMS render_graph_tests material_pipeline_tests model_import_tests material_schema_tests)
     add_custom_command(TARGET ${test_target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll"

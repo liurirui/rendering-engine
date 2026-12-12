@@ -94,6 +94,8 @@ set(Assets_SOURCES
     "${CURRENT_DIR}/Assets/IBLCache.cpp"
     "${CURRENT_DIR}/Assets/IBLCache.h"
     "${CURRENT_DIR}/Assets/Material.h"
+    "${CURRENT_DIR}/Assets/MaterialSchema.h"
+    "${CURRENT_DIR}/Assets/MaterialSchema.cpp"
     "${CURRENT_DIR}/Assets/MeshResource.cpp"
     "${CURRENT_DIR}/Assets/MeshResource.h"
     "${CURRENT_DIR}/Assets/ImageDecode.cpp"

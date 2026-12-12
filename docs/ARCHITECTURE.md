@@ -396,6 +396,10 @@ MeshRenderer
 
 `MaterialAsset` 是共享导入资产，场景 `Mesh` 只在用户编辑时按需创建 `MaterialInstance`。实例复制基础参数并覆盖该 Mesh 的最终渲染数据，`MaterialSystem` 优先绑定实例数据；因此编辑一个实例不会污染其他模型实例。当前覆盖范围是颜色、metallic、roughness 和 opacity，贴图覆盖与序列化仍在规划中。
 
+资产层的 `materialSchema()` 用稳定字符串 ID 对应可编辑的材质成员。名称与 ShaderHandle 属于资产元数据。默认值取自 Material，数值范围用于编辑校验，颜色参数为线性 RGB，贴图域指示源图解码方式。`ShadingModel::Toon` 目前只参与参数筛选，实际着色仍走现有变体。
+
+`MaterialOverrides` 按 ID 保存显式值，空贴图与缺项不同。旧完整材质可按与当时基础材质的差异迁移，或保留原有全部参数，贴图按同一进程中的资源引用比较。旧数据无法区分有意写入的同值与未编辑项。该转换面向内存对象，尚未接入场景实例或文件读写。
+
 ### 当前材质导入与绑定契约
 
 - 外部图片缓存键为 Windows 绝对词法路径加 sRGB/Linear；内嵌图片键包含完整模型路径和图片引用，避免同目录 GLB 的 `*0` 串图。大小写和符号链接别名尚未合并。

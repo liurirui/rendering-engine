@@ -15,6 +15,8 @@ enum class MaterialWorkflow {
     SpecularGlossiness
 };
 
+enum class ShadingModel { Lit, Toon };
+
 enum class MaterialAlphaMode { Auto, Opaque, Mask, Blend };
 
 class Material {
@@ -60,6 +62,7 @@ public:
         (alphaMode == MaterialAlphaMode::Auto && (opacity < 0.999f || hasTransmission())); }
     bool usesWeightedTransparency() const { return weightedTransparency && isTransparent() && !hasTransmission(); }
 
+    ShadingModel shadingModel = ShadingModel::Lit;
     MaterialWorkflow workflow = MaterialWorkflow::EngineDefault;
 
     static bool isSampledTexture(const Texture2D* texture) {
