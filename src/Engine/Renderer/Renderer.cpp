@@ -525,7 +525,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     }
     frame.displayColor = frameGraph_.exportedTexture(displayExport);
     // 时域诊断是最后一个显示候选，写出时优先于常规色调映射。
-    if (displayDiagnostic.isValid() && frameGraph_.wasWritten(displayDiagnostic)) {
+    const bool diagnosticSelected = displayDiagnostic.isValid() && frameGraph_.wasWritten(displayDiagnostic);
+    displayRenderer_->finish(frameGraph_);
+    if (!diagnosticSelected) frame.sceneGrade = displayRenderer_->appliedSceneGrade();
+    if (diagnosticSelected) {
         frame.exposure = ExposureStatus::DisplayDiagnostic;
     } else if (automatic) {
         if (displayRenderer_->sampledExposureState()) {

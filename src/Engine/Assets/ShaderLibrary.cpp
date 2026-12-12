@@ -85,6 +85,8 @@ constexpr auto clusterLayoutPath = "resources/shaders/lighting/cluster_data.glsl
 constexpr auto clusterAddressPath = "resources/shaders/lighting/cluster_address.glsl";
 constexpr auto froxelContractPath = "resources/shaders/froxel_fog_depth.glsl";
 constexpr auto analyticFogContractPath = "resources/shaders/analytic_fog.glsl";
+constexpr auto sceneGradeContractPath = "resources/shaders/scene_grade_shaper.glsl";
+constexpr auto sceneGradeToneMapName = "engine/display/tone-map-grade";
 constexpr auto fogStoragePath = "resources/shaders/froxel_fog_storage.glsl";
 constexpr auto fogSeedHistory = "engine/scene/fog-seed-history";
 constexpr auto fogReprojectHistory = "engine/scene/fog-reproject-history";
@@ -126,6 +128,8 @@ const char* ShaderLibrary::FroxelFogInjectShaderName() { return "engine/scene/fo
 const char* ShaderLibrary::FroxelFogIntegrateShaderName() { return "engine/scene/fog-integrate"; }
 const char* ShaderLibrary::FroxelFogDebugShaderName() { return "engine/scene/fog-debug-slice"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
+const char* ShaderLibrary::SceneGradeBakeShaderName() { return "engine/display/bake-grade"; }
+const char* ShaderLibrary::SceneGradeCopyShaderName() { return "engine/display/copy-grade"; }
 const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
 const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighting/cluster-count"; }
 const char* ShaderLibrary::ClusterLightPrefixShaderName() { return "engine/lighting/cluster-prefix"; }
@@ -212,6 +216,12 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/foreground_motion.frag", ""});
     registerPass(ToneMapShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_tonemap.frag", ""});
+    registerPass(sceneGradeToneMapName, ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/display_tonemap_grade.frag", ""});
+    registerPass(SceneGradeBakeShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/scene_grade_bake.frag", ""});
+    registerComputePass(SceneGradeCopyShaderName(), {"resources/shaders/scene_grade_copy.comp", {},
+        {{1, TextureFormat::RGBA16_Float, TextureAccess::StorageWrite, TextureKind::ThreeD}}, {0}});
     registerComputePass(ClusterLightCountShaderName(), {"resources/shaders/lighting/cluster_lists.comp",
         {{0, BufferAccess::StorageRead}, {1, BufferAccess::StorageRead}, {2, BufferAccess::StorageWrite}}});
     registerComputePass(ClusterLightPrefixShaderName(), {"resources/shaders/lighting/cluster_lists.comp",
@@ -382,6 +392,22 @@ FroxelTemporalPrograms ShaderLibrary::getFroxelTemporalPrograms() {
             ? record->pipeline : nullptr;
     };
     return {compatible(fogSeedHistory, "ENGINE_FOG_SEED"), compatible(fogReprojectHistory, "ENGINE_FOG_REPROJECT")};
+}
+
+std::shared_ptr<Shader> ShaderLibrary::getSceneGradeToneMap(const ShaderHandle& handle) {
+    if (handle.name != ToneMapShaderName()) return {};
+    constexpr auto pass = ShaderPassType::Forward;
+    const ShaderHandle bakeHandle(SceneGradeBakeShaderName());
+    const auto bake = getPassStrict(bakeHandle, pass);
+    const ShaderHandle gradeHandle(sceneGradeToneMapName, handle.defines);
+    const auto toneMap = getPassStrict(gradeHandle, pass);
+    if (!bake || !toneMap) return {};
+    const auto& producer = programs_.at(buildProgramKey(bakeHandle.name, pass, bakeHandle.defines));
+    const auto& consumer = programs_.at(buildProgramKey(gradeHandle.name, pass, gradeHandle.defines));
+    if (producer.sceneGradeContract.empty() || producer.sceneGradeContract != consumer.sceneGradeContract ||
+        producer.sceneGradeProgramRevision != bake->programRevision() || consumer.sceneGradeProgramRevision != toneMap->programRevision())
+        return {};
+    return toneMap;
 }
 
 const ShaderLibrary::ComputeProgramRecord* ShaderLibrary::resolveComputeProgram(const ShaderHandle& handle) {
@@ -643,6 +669,8 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     const bool froxelFog = (opaqueFog && hasDefine("ENGINE_FROXEL_FOG")) ||
         (defaultLit && hasDefine("ENGINE_TRANSPARENT_FROXEL_FOG"));
     const bool fogConsumer = opaqueFog || froxelFog || (defaultLit && hasDefine("ENGINE_TRANSPARENT_ANALYTIC_FOG"));
+    const bool sceneGradeProgram = record.techniqueName == SceneGradeBakeShaderName() || record.techniqueName == sceneGradeToneMapName;
+    const std::filesystem::path sceneGradeContract = resolvePath(sceneGradeContractPath);
     const std::filesystem::path clusterLayout = resolvePath(clusterLayoutPath);
     const std::filesystem::path clusterAddress = resolvePath(clusterAddressPath);
     const std::filesystem::path fogContract = resolvePath(froxelFog ? froxelContractPath : analyticFogContractPath);
@@ -652,6 +680,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         fragmentContracts.push_back(clusterAddress);
     }
     if (fogConsumer) fragmentContracts.push_back(fogContract);
+    if (sceneGradeProgram) fragmentContracts.push_back(sceneGradeContract);
     auto fragment = shader_source::expandIncludes(fragmentPath, fragmentContracts);
     auto geometry = geometryPath.empty() ? shader_source::ExpandedSource{} : shader_source::expandIncludes(geometryPath);
     // 缺失文件也参与本次依赖快照。它们恢复时可自动重试，并继续保留上次成功的程序。
@@ -679,6 +708,13 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         return false;
     }
 
+    const auto* compiledGrade = sceneGradeProgram ? &fragment.capturedIncludes.at(sceneGradeContract) : nullptr;
+    if (compiledGrade && (compiledGrade->size() != 1 || compiledGrade->front().empty())) {
+        if (isReload) ++stats_.failedReloads;
+        Logger::Warn("Scene grade shader rejected missing or repeated shaper contract. name=" + record.key);
+        return false;
+    }
+
     // 比较同源变体时使用展开后、插入变体宏前的版本。成功发布程序时才更新其摘要。
     const std::hash<std::string> hash;
     const std::array sources{hash(vertex.text), hash(fragment.text), hash(geometry.text)};
@@ -703,6 +739,10 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     record.compiledSources = sources;
     if (fogConsumer) record.fogContract = std::move(fragment.capturedIncludes.at(fogContract));
     if (compiledAddress) record.clusterAddressContract = compiledAddress->front();
+    if (compiledGrade) {
+        record.sceneGradeContract = compiledGrade->front();
+        record.sceneGradeProgramRevision = record.shader->programRevision();
+    }
     const bool standardShadow = record.pass == ShaderPassType::Shadow && record.techniqueName == DepthOnlyShaderName() &&
         geometryPath.empty() && matchesStandardShadowSource(vertexSource, fragmentSource);
     record.standardShadowRevision = standardShadow ? record.shader->programRevision() : 0;

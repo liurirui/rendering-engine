@@ -83,6 +83,33 @@ inline const char* exposureStatusText(ExposureStatus status) {
     return "unknown";
 }
 
+enum class SceneGradeStatus { Off, Atlas, Volume, Unavailable };
+
+inline const char* sceneGradeStatusText(SceneGradeStatus status) {
+    switch (status) {
+    case SceneGradeStatus::Off: return "off";
+    case SceneGradeStatus::Atlas: return "2D atlas";
+    case SceneGradeStatus::Volume: return "3D LUT";
+    case SceneGradeStatus::Unavailable: return "unavailable";
+    }
+    return "unknown";
+}
+
+struct SceneGradeOptions {
+    bool enabled = false;
+    // 场景线性 Rec.709。白平衡为 RGB 倍率，对比以 .18 为支点，轮组为 RGB 档数。
+    glm::vec3 whiteBalance{1.f};
+    float contrast = 1.f;
+    glm::vec3 shadows{0.f};
+    glm::vec3 midtones{0.f};
+    glm::vec3 highlights{0.f};
+
+    bool operator!=(const SceneGradeOptions& other) const {
+        return enabled != other.enabled || whiteBalance != other.whiteBalance || contrast != other.contrast ||
+            shadows != other.shadows || midtones != other.midtones || highlights != other.highlights;
+    }
+};
+
 struct DisplayOptions {
     bool enabled = false;
     float exposure = 1.35f;
@@ -91,6 +118,7 @@ struct DisplayOptions {
     SmaaView smaaView = SmaaView::Final;
     AutoExposureOptions autoExposure;
     bool exportExposureState = false; // 导出已应用的 1×1 GPU 曝光状态供数值诊断。
+    SceneGradeOptions grade;
     ToneCurve toneCurve = ToneCurve::Exponential;
     float filmicWhitePoint = 11.2f; // 曝光后的线性 HDR 白点，映射到显示白。
     bool dither = false; // 在窗口编码输出前加入与输出位深对应的量化阈值扰动。

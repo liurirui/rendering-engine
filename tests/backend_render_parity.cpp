@@ -39,6 +39,7 @@
 #include "luminance_meter_fixture.h"
 #include "auto_exposure_fixture.h"
 #include "filmic_fixture.h"
+#include "scene_grade_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
 #include "../src/Example/ViewerScene.h"
@@ -5978,6 +5979,12 @@ void main() { outputData.value = 1.0lf; }
             verifyShutterSampleBudget(vulkan, beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan shutter validation reported errors");
+            return;
+        }
+        if (testMode == "--verify-scene-grade") {
+            compute_test::verifySceneGrade(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan scene grade validation reported errors");
             return;
         }
         const bool displayColorTest = testMode == "--verify-display-color";

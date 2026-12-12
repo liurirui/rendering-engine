@@ -134,6 +134,8 @@ struct RenderedFrame {
     SceneFogStatus sceneFog = SceneFogStatus::Disabled;
     FroxelFogStats froxelFog;
     ExposureStatus exposure = ExposureStatus::Manual;
+    // 最终常规显示阶段实际采样的场景调色资源。
+    SceneGradeStatus sceneGrade = SceneGradeStatus::Off;
     // 显式请求且显示采样 GPU 曝光状态时，R 是实际倍率（含手动回退），G 为目标 EV，
     // B 为测量 log2 亮度，A 为测光有效标志。A 为零时 R 是手动倍率。借用期限与 color 相同。
     const Texture2D* exposureState = nullptr;

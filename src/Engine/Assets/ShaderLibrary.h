@@ -118,6 +118,8 @@ public:
     static const char* FroxelFogIntegrateShaderName();
     static const char* FroxelFogDebugShaderName();
     static const char* ToneMapShaderName();
+    static const char* SceneGradeBakeShaderName();
+    static const char* SceneGradeCopyShaderName();
     static const char* ExposureAdaptShaderName();
     static const char* LuminanceClearShaderName();
     static const char* ClusterLightCountShaderName();
@@ -163,6 +165,8 @@ public:
     std::optional<FroxelFogPrograms> getFroxelFogPrograms(FroxelFogInjection injection = FroxelFogInjection::Medium,
         const std::string& clusterAddressContract = {}, bool sampleLocalShadows = false);
     FroxelTemporalPrograms getFroxelTemporalPrograms();
+    // 只返回与当前烘焙程序使用同一版 shaper 的显示变体。
+    std::shared_ptr<Shader> getSceneGradeToneMap(const ShaderHandle& handle);
     // 自定义材质技术继续使用原始前向程序。内建材质变体必须匹配当前固定光照程序的源码和存储布局。
     std::shared_ptr<Shader> getClusteredLightingVariant(const ShaderHandle& handle, const std::string& clusterAddressContract);
     std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered,
@@ -195,6 +199,8 @@ private:
         std::array<std::size_t, 3> compiledSources{};
         std::vector<std::string> fogContract;
         std::string clusterAddressContract;
+        std::string sceneGradeContract;
+        std::uint64_t sceneGradeProgramRevision = 0;
         std::uint64_t standardShadowRevision = 0;
     };
 

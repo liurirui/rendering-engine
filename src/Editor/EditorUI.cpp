@@ -461,6 +461,16 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (frameOptions.display.toneCurve == ToneCurve::Filmic)
             ImGui::DragFloat("Filmic White Point", &frameOptions.display.filmicWhitePoint, .05f, .1f, 128.f, "%.2f");
         ImGui::Checkbox("Display Dither", &frameOptions.display.dither);
+        auto& grade = frameOptions.display.grade;
+        ImGui::Checkbox("Scene Grade", &grade.enabled);
+        if (grade.enabled) {
+            ImGui::DragFloat3("White Balance RGB", &grade.whiteBalance.x, .01f, .25f, 4.f, "%.2f");
+            ImGui::DragFloat("Grade Contrast", &grade.contrast, .01f, .25f, 2.f, "%.2f");
+            ImGui::DragFloat3("Shadows (EV)", &grade.shadows.x, .01f, -4.f, 4.f, "%.2f");
+            ImGui::DragFloat3("Midtones (EV)", &grade.midtones.x, .01f, -4.f, 4.f, "%.2f");
+            ImGui::DragFloat3("Highlights (EV)", &grade.highlights.x, .01f, -4.f, 4.f, "%.2f");
+            if (frame.color) ImGui::TextUnformatted(sceneGradeStatusText(frame.sceneGrade));
+        }
         auto& autoExposure = frameOptions.display.autoExposure;
         ImGui::Checkbox("Auto Exposure", &autoExposure.enabled);
         if (autoExposure.enabled) {

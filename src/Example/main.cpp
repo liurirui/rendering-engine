@@ -218,6 +218,13 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--auto-exposure") frameOptions.display.autoExposure.enabled = true;
         else if (argument == "--filmic") frameOptions.display.toneCurve = ToneCurve::Filmic;
         else if (argument == "--display-dither") frameOptions.display.dither = true;
+        else if (argument == "--scene-grade") {
+            auto& grade = frameOptions.display.grade;
+            grade.enabled = true;
+            grade.whiteBalance = {1.08f, 1.f, .92f};
+            grade.contrast = 1.10f;
+            grade.highlights = {.08f, .02f, -.04f};
+        }
         else if (argument == "--fog" || argument == "--height-fog") {
             frameOptions.analyticFog.enabled = true;
             frameOptions.analyticFog.heightFalloff = argument == "--height-fog" ? .35f : 0.f;

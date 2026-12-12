@@ -264,6 +264,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             if (options.display.enabled && options.display.autoExposure.enabled && frame.displayColor)
                 Logger::Info(std::string("Vulkan Viewer exposure: ") + exposureStatusText(frame.exposure));
+            if (options.display.enabled && options.display.grade.enabled && frame.displayColor)
+                Logger::Info(std::string("Vulkan Viewer scene grade: ") + sceneGradeStatusText(frame.sceneGrade));
             const auto fogStatus = std::tuple(frame.sceneFog, frame.froxelFog.fallback, frame.froxelFog.directionalLighting,
                 frame.froxelFog.directionalShadowProjections, frame.froxelFog.localLighting, frame.froxelFog.localShadowProjections,
                 frame.froxelFog.temporal, frame.froxelFog.extent, frame.transparentFogDraws);

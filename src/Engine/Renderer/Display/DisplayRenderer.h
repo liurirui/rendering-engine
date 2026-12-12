@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Renderer/FrameColorCandidates.h>
+#include "SceneGrade.h"
 #include <chrono>
 #include <functional>
 #include <glm/vec2.hpp>
@@ -30,6 +31,8 @@ public:
     FrameColorCandidates render(RenderGraph& graph, const FrameColorCandidates& hdr,
         int width, int height, const DisplayOptions& options, RenderGraphResourceHandle exposureState);
     bool sampledExposureState() const { return sampledExposureState_; }
+    SceneGradeStatus appliedSceneGrade() const { return appliedSceneGrade_; }
+    void finish(const RenderGraph& graph) { sceneGrade_.finish(graph, gradeInputs_); }
     RenderGraphResourceHandle addTemporalDebug(RenderGraph& graph, TemporalDebugView mode, const TemporalDebugInputs& inputs,
         glm::ivec2 displayExtent, glm::vec2 jitterUV, float exposure, bool hasPrevious);
 
@@ -41,7 +44,7 @@ private:
         int width, int height, const char* name, const ShaderHandle& technique,
         const std::function<void(Shader&, const Texture2D&, const RenderGraphPassInputs&)>& setParameters,
         std::vector<RenderGraphResourceAccess> extraSamples = {}, TextureFormat colorFormat = TextureFormat::RGBA16_Float,
-        RenderGraphResourceHandle exposureState = {});
+        RenderGraphResourceHandle exposureState = {}, const SceneGradeInputs& grade = {});
 
     RenderContext& context_;
     AssetManager& assets_;
@@ -49,6 +52,9 @@ private:
     std::shared_ptr<Texture2D> smaaSearch_;
     std::chrono::steady_clock::time_point retrySmaaLookupsAt_{};
     ShaderLibrary& shaders_;
+    SceneGrade sceneGrade_;
+    SceneGradeInputs gradeInputs_;
+    SceneGradeStatus appliedSceneGrade_ = SceneGradeStatus::Off;
     std::unique_ptr<Geometry> quad_;
     bool sampledExposureState_ = false;
 };

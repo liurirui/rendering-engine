@@ -10,7 +10,7 @@
 namespace realtimerenderingengine {
 
 DisplayRenderer::DisplayRenderer(RenderContext& context, AssetManager& assets)
-    : context_(context), assets_(assets), shaders_(assets.getShaderLibrary()) {}
+    : context_(context), assets_(assets), shaders_(assets.getShaderLibrary()), sceneGrade_(context, shaders_) {}
 
 DisplayRenderer::~DisplayRenderer() = default;
 
@@ -22,9 +22,12 @@ FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColo
 FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColorCandidates& hdr,
     int width, int height, const DisplayOptions& options, RenderGraphResourceHandle exposureState) {
     sampledExposureState_ = false;
+    gradeInputs_ = {};
+    appliedSceneGrade_ = options.enabled && options.grade.enabled ? SceneGradeStatus::Unavailable : SceneGradeStatus::Off;
     if (!options.enabled || hdr.empty() || !hdr.front().isValid()) return {};
     if (!quad_) quad_ = createFullscreenQuad(context_);
     if (!quad_) return {};
+    gradeInputs_ = sceneGrade_.schedule(graph, options.grade, *quad_);
 
     const auto setToneCurve = [exposure = options.effectiveExposure(), curve = options.toneCurve,
                                whitePoint = options.effectiveFilmicWhite()](Shader& shader, const Texture2D&, const RenderGraphPassInputs&) {
@@ -33,7 +36,7 @@ FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColo
         shader.setFloat("filmicWhitePoint", whitePoint);
     };
     const auto toneMap = addPass(graph, hdr, width, height, "display/tone-map", ShaderHandle(ShaderLibrary::ToneMapShaderName()),
-        setToneCurve, {}, TextureFormat::RGBA16_Float, exposureState);
+        setToneCurve, {}, TextureFormat::RGBA16_Float, exposureState, gradeInputs_);
     if (!toneMap.isValid()) return {};
 
     FrameColorCandidates outputs{toneMap};
@@ -105,17 +108,31 @@ RenderGraphResourceHandle DisplayRenderer::addSmaa(RenderGraph& graph, RenderGra
 RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const FrameColorCandidates& inputs,
     int width, int height, const char* name, const ShaderHandle& technique,
     const std::function<void(Shader&, const Texture2D&, const RenderGraphPassInputs&)>& setParameters,
-    std::vector<RenderGraphResourceAccess> resources, TextureFormat colorFormat, RenderGraphResourceHandle exposureState) {
-    const auto fixedShader = shaders_.getPassStrict(technique, ShaderPassType::Forward);
-    if (!fixedShader) return {};
-    std::shared_ptr<Shader> exposureShader;
-    if (exposureState.isValid()) {
+    std::vector<RenderGraphResourceAccess> resources, TextureFormat colorFormat, RenderGraphResourceHandle exposureState,
+    const SceneGradeInputs& grade) {
+    struct ProgramPair { std::shared_ptr<Shader> fixed, exposure; };
+    const auto loadPrograms = [&](const char* gradeDefine) {
         auto variant = technique;
-        variant.defines.emplace_back("ENGINE_AUTO_EXPOSURE");
-        exposureShader = shaders_.getPassStrict(variant, ShaderPassType::Forward);
-        if (exposureShader)
-            resources.push_back(RenderGraphResourceAccess::sampleIfWritten(exposureState));
-    }
+        if (gradeDefine) variant.defines.emplace_back(gradeDefine);
+        ProgramPair pair;
+        const auto loadVariant = [&] {
+            return gradeDefine ? shaders_.getSceneGradeToneMap(variant) : shaders_.getPassStrict(variant, ShaderPassType::Forward);
+        };
+        pair.fixed = loadVariant();
+        if (pair.fixed && exposureState.isValid()) {
+            variant.defines.emplace_back("ENGINE_AUTO_EXPOSURE");
+            pair.exposure = loadVariant();
+        }
+        return pair;
+    };
+    const auto plain = loadPrograms(nullptr);
+    if (!plain.fixed) return {};
+    const auto atlas = grade.atlas.isValid() ? loadPrograms("ENGINE_GRADE_ATLAS") : ProgramPair{};
+    const auto volume = grade.volume.isValid() ? loadPrograms("ENGINE_GRADE_VOLUME") : ProgramPair{};
+    if (plain.exposure || atlas.exposure || volume.exposure)
+        resources.push_back(RenderGraphResourceAccess::sampleIfWritten(exposureState));
+    if (atlas.fixed) resources.push_back(RenderGraphResourceAccess::sampleIfAvailable(grade.atlas));
+    if (volume.fixed) resources.push_back(RenderGraphResourceAccess::sampleIfAvailable(grade.volume));
 
     RenderTargetDesc desc;
     desc.debugName = name;
@@ -130,15 +147,20 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
     resources.emplace_back(output.colors.front(), TextureAccess::ColorAttachment);
 
     graph.addPass(name, std::move(resources),
-        [this, &graph, inputs, framebuffer = output.framebuffer, fixedShader, exposureShader, exposureState, name, setParameters]
+        [this, &graph, inputs, framebuffer = output.framebuffer, plain, atlas, volume, exposureState, grade, name, setParameters]
         (RenderContext* context, const RenderGraphPassInputs& passInputs) {
             const auto* input = resolveSampledFrameColor(passInputs, inputs);
             auto* target = graph.framebufferTarget(framebuffer);
             if (!input || !target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
-            const auto* state = exposureShader ? passInputs.sampledTexture(exposureState) : nullptr;
-            // 可选状态只在实际采样可用时借槽。回退程序不声明该采样器，也无需绑定临时纹理。
+            const auto* lut = passInputs.sampledTexture(grade.volume);
+            const bool useVolume = lut && context->bindPassTexture3D(2, *lut);
+            const auto* tiles = useVolume ? nullptr : passInputs.sampledTexture(grade.atlas);
+            const bool useAtlas = tiles && context->bindPassTexture2D(2, *tiles);
+            const auto& programs = useVolume ? volume : (useAtlas ? atlas : plain);
+            const auto* state = programs.exposure ? passInputs.sampledTexture(exposureState) : nullptr;
+            // 可选输入只在实际可采样时借槽。回退程序省去对应采样器和绑定。
             const bool useExposure = state && context->bindPassTexture2D(1, *state);
-            const auto& shader = useExposure ? exposureShader : fixedShader;
+            const auto& shader = useExposure ? programs.exposure : programs.fixed;
             const bool drawn = runRenderCommand(name, [&] {
                 DepthStencilState depth;
                 depth.depthTest = depth.depthWrite = false;
@@ -149,14 +171,22 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
                 context->bindPipeline(pipeline);
                 shader->setInt("screenTexture", 0);
                 if (useExposure) shader->setInt("exposureState", 1);
+                if (useAtlas || useVolume) {
+                    shader->setInt("sceneGradeLut", 2);
+                    shader->setBool("gradePreservesGray", grade.preservesGray);
+                }
                 context->bindTexture2D(0, input);
                 setParameters(*shader, *input, passInputs);
                 context->draw(*quad_, 0, 6);
             });
             if (useExposure) context->restorePassTexture2D(1);
+            if (useAtlas) context->restorePassTexture2D(2);
+            if (useVolume) context->restorePassTexture3D(2);
             const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
             if (!context->checkErrors(name) || !drawn || !ended) return RenderGraphPassResult::Failed;
             if (useExposure) sampledExposureState_ = true;
+            if (useAtlas) appliedSceneGrade_ = SceneGradeStatus::Atlas;
+            if (useVolume) appliedSceneGrade_ = SceneGradeStatus::Volume;
             return RenderGraphPassResult::Success;
         });
     return output.colors.front();
