@@ -30,6 +30,7 @@ private:
     };
     struct Pending {
         MaterialTarget target;
+        std::uint64_t bindingRevision;
         std::vector<Slot> slots;
         std::uint64_t ticket = 0;
     };

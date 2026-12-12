@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include <memory>
+#include <utility>
 
 NAMESPACE_START
 
@@ -48,6 +49,25 @@ struct ModelAsset;
         std::shared_ptr<MaterialAsset> effectiveMaterialAsset() const {
             if (materialAsset || !materialInstance) return materialAsset;
             return materialInstance->baseMaterial;
+        }
+        // 即使没有槽再使用原材质，仍可恢复原绑定或保存其共享参数。
+        std::shared_ptr<MaterialAsset> originalMaterialAsset() const {
+            return originalMaterial_ ? originalMaterial_ : effectiveMaterialAsset();
+        }
+        bool hasMaterialBindingOverride() const { return originalMaterial_ != nullptr; }
+        // 异步请求另行保存世代，换走再撤销也不能接收旧结果。
+        std::uint64_t materialBindingRevision() const { return materialBindingRevision_; }
+        // 调用方应预先准备好对应新基础材质的实例，保证整批发布期间不分配内存。
+        void publishMaterialBinding(std::shared_ptr<MaterialAsset> asset, std::shared_ptr<MaterialInstance> instance) {
+            const auto original = originalMaterialAsset();
+            originalMaterial_ = original == asset ? nullptr : original;
+            materialAsset = std::move(asset);
+            materialInstance = std::move(instance);
+            ++materialBindingRevision_;
+        }
+        void publishSourceMaterial(std::shared_ptr<MaterialAsset> asset, std::shared_ptr<MaterialInstance> instance) {
+            publishMaterialBinding(std::move(asset), std::move(instance));
+            originalMaterial_.reset();
         }
         // 可写引用只借用到下一次复制、提交或替换实例。已共享的实例在写入前分离。
         MaterialInstance& ensureMaterialInstance() {
@@ -100,6 +120,8 @@ struct ModelAsset;
         friend class SceneNode;
         SlotId slotId_ = 0;
         std::shared_ptr<const MeshAsset> editedGeometry_;
+        std::shared_ptr<MaterialAsset> originalMaterial_;
+        std::uint64_t materialBindingRevision_ = 0;
     };
 
 

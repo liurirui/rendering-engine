@@ -176,8 +176,7 @@ struct MeshBinding {
         mesh.hasTangents = source->hasTangents;
         mesh.range = range;
         mesh.localBounds = bounds;
-        mesh.materialAsset = material;
-        mesh.materialInstance = instance;
+        mesh.publishSourceMaterial(material, instance);
     }
 };
 
@@ -231,6 +230,11 @@ std::size_t Scene::refreshModel(const ModelAsset& asset) {
             if (!mesh->source || mesh->source->meshKey.empty()) continue;
             const auto next = replacements.find(mesh->source->meshKey);
             if (next == replacements.end() || !next->second || next->second == mesh->source) continue;
+            if (mesh->hasMaterialBindingOverride()) {
+                Logger::Warn("Retaining manually bound material. node=" + node->GetName() +
+                    ", slot=" + std::to_string(mesh->slotId()));
+                continue;
+            }
             if (mesh->geometryAsset() != mesh->source) {
                 Logger::Warn("Retaining edited geometry. node=" + node->GetName() +
                     ", slot=" + std::to_string(mesh->slotId()));

@@ -114,4 +114,130 @@ bool editMeshBasis(EditHistory& history, Scene& scene, AssetManager& assets, con
     return false;
 }
 
+namespace {
+struct VisibilityChange {
+    MeshTarget target;
+    bool before;
+    bool after;
+};
+
+class VisibilityCommand final : public EditCommand {
+public:
+    std::vector<VisibilityChange> changes;
+    bool apply(Scene& scene) override { return transition(scene, true); }
+    bool revert(Scene& scene) override { return transition(scene, false); }
+
+private:
+    bool transition(Scene& scene, bool forward) {
+        for (const auto& change : changes) {
+            const auto* mesh = change.target.resolve(scene);
+            if (!mesh || mesh->visible != (forward ? change.before : change.after)) return false;
+        }
+        for (const auto& change : changes) {
+            if (change.before != change.after)
+                change.target.resolve(scene)->visible = forward ? change.after : change.before;
+        }
+        scene.notifyMeshEdit();
+        return true;
+    }
+};
+
+class LodCommand final : public EditCommand {
+public:
+    MeshTarget target;
+    std::size_t before;
+    std::size_t after;
+    bool apply(Scene& scene) override { return transition(scene, before, after); }
+    bool revert(Scene& scene) override { return transition(scene, after, before); }
+
+private:
+    bool transition(Scene& scene, std::size_t expected, std::size_t level) {
+        auto* mesh = target.resolve(scene);
+        if (!mesh || mesh->lod != expected || !mesh->matchesGeometryRange() || !mesh->selectLod(level)) return false;
+        scene.notifyMeshEdit();
+        return true;
+    }
+};
+
+class MaterialBindingCommand final : public EditCommand {
+public:
+    MeshTarget target;
+    std::shared_ptr<MaterialAsset> before;
+    std::shared_ptr<MaterialAsset> after;
+    bool apply(Scene& scene) override { return transition(scene, before, after); }
+    bool revert(Scene& scene) override { return transition(scene, after, before); }
+
+private:
+    bool transition(Scene& scene, const std::shared_ptr<MaterialAsset>& expected,
+        const std::shared_ptr<MaterialAsset>& next) {
+        auto* mesh = target.resolve(scene);
+        if (!mesh || mesh->effectiveMaterialAsset() != expected) return false;
+        // 实例属于目标槽。新基础材质与当前稀疏覆盖一起发布，旧帧仍引用原实例。
+        std::shared_ptr<MaterialInstance> instance;
+        if (mesh->hasMaterialOverrides()) {
+            instance = std::make_shared<MaterialInstance>(next);
+            instance->overrides = mesh->materialInstance->overrides;
+        }
+        mesh->publishMaterialBinding(next, std::move(instance));
+        scene.notifyMeshEdit();
+        return true;
+    }
+};
+}
+
+bool setMeshVisible(EditHistory& history, Scene& scene, const Mesh& mesh, bool visible) {
+    if (mesh.visible == visible) return false;
+    const auto target = MeshTarget::capture(scene, mesh);
+    if (!target) return false;
+    auto command = std::make_unique<VisibilityCommand>();
+    command->changes.push_back({*target, mesh.visible, visible});
+    return history.execute(scene, std::move(command));
+}
+
+bool isolateMesh(EditHistory& history, Scene& scene, const Mesh& mesh) {
+    auto command = std::make_unique<VisibilityCommand>();
+    bool found = false;
+    bool changed = false;
+    for (const auto* node : scene.getMeshNodes()) {
+        for (const auto& slot : node->getMeshes()) {
+            const bool selected = slot.get() == &mesh;
+            found |= selected;
+            changed |= selected != slot->visible;
+            // 即使目标本来可见，重做隔离也必须确认它还在原槽。
+            if (selected || slot->visible)
+                command->changes.push_back({MeshTarget::capture(scene, *node, *slot), slot->visible, selected});
+        }
+    }
+    return found && changed && history.execute(scene, std::move(command));
+}
+
+bool setMeshLod(EditHistory& history, Scene& scene, const Mesh& mesh, std::size_t level) {
+    if (mesh.lod == level || mesh.primitiveId.empty()) return false;
+    const auto target = MeshTarget::capture(scene, mesh);
+    if (!target) return false;
+    auto command = std::make_unique<LodCommand>();
+    command->target = *target;
+    command->before = mesh.lod;
+    command->after = level;
+    return history.execute(scene, std::move(command));
+}
+
+bool setMeshMaterial(EditHistory& history, Scene& scene, const Mesh& mesh, std::shared_ptr<MaterialAsset> material) {
+    const auto current = mesh.effectiveMaterialAsset();
+    if (!current || !material || current == material) return false;
+    const auto target = MeshTarget::capture(scene, mesh);
+    if (!target) return false;
+    for (const auto* node : scene.getMeshNodes()) {
+        for (const auto& slot : node->getMeshes()) {
+            if (slot->originalMaterialAsset() != material && slot->effectiveMaterialAsset() != material) continue;
+            auto command = std::make_unique<MaterialBindingCommand>();
+            command->target = *target;
+            command->before = current;
+            command->after = std::move(material);
+            return history.execute(scene, std::move(command));
+        }
+    }
+    return false;
+}
+
 NAMESPACE_END

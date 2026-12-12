@@ -8,6 +8,7 @@
 #include <ImGuiFileDialog.h>
 
 #include <Engine/Assets/AssetManager.h>
+#include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Camera.h>
 #include <Engine/Scene/Mesh.h>
 #include <Engine/Assets/Material.h>
@@ -44,14 +45,53 @@ const std::array<std::array<glm::vec3, 2>, 3> kRotationPlaneBases = {{
     {{ glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f) }}  // 法线沿 Z 轴，投影到 XY 平面
 }};
 
-bool projectWorldPoint(const glm::vec3& worldPoint, const glm::mat4& viewProjection,
-    const glm::vec2& viewportSize, ImVec2& screenPoint) {
-    const glm::vec4 clip = viewProjection * glm::vec4(worldPoint, 1.0f);
-    if (clip.w <= 1e-5f) return false;
+bool clipPointToScreen(const glm::vec4& clip, const glm::vec2& viewportSize, ImVec2& screenPoint) {
+    if (!(clip.w > 1e-5f)) return false;
     const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+    if (!std::isfinite(ndc.x) || !std::isfinite(ndc.y)) return false;
     screenPoint.x = (ndc.x * 0.5f + 0.5f) * viewportSize.x;
     screenPoint.y = (0.5f - ndc.y * 0.5f) * viewportSize.y;
     return true;
+}
+
+bool projectWorldPoint(const glm::vec3& worldPoint, const glm::mat4& viewProjection,
+    const glm::vec2& viewportSize, ImVec2& screenPoint) {
+    return clipPointToScreen(viewProjection * glm::vec4(worldPoint, 1.0f), viewportSize, screenPoint);
+}
+
+// 引擎稳定投影的六个半空间均为 w ± 分量 >= 0。只裁剪原边，不把裁剪面上的连线画成网格边。
+bool clipFaceEdge(glm::dvec4& a, glm::dvec4& b) {
+    for (int axis = 0; axis < 3; ++axis) {
+        for (double sign : {-1., 1.}) {
+            const auto da = a.w + sign * a[axis];
+            const auto db = b.w + sign * b[axis];
+            if (!std::isfinite(da) || !std::isfinite(db) || (da < 0 && db < 0)) return false;
+            if (da < 0) a = glm::mix(a, b, da / (da - db));
+            else if (db < 0) b = glm::mix(a, b, da / (da - db));
+        }
+    }
+    return true;
+}
+
+void drawSelectedFace(const SceneNode& node, const Mesh& mesh, std::uint32_t face, const CameraView& view,
+    const glm::vec2& viewportSize) {
+    const auto& asset = mesh.geometryAsset();
+    if (!asset || face >= asset->indices.size() / 3) return;
+    const auto transform = glm::dmat4(view.viewProjection()) * glm::dmat4(node.getTransform().worldMatrix());
+    glm::dvec4 points[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto index = asset->indices[3 * face + i];
+        if (index >= asset->vertices.size()) return;
+        points[i] = transform * glm::dvec4(asset->vertices[index].position, 1);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        auto a = points[i];
+        auto b = points[(i + 1) % 3];
+        ImVec2 start, end;
+        if (clipFaceEdge(a, b) && clipPointToScreen(glm::vec4(a), viewportSize, start) &&
+            clipPointToScreen(glm::vec4(b), viewportSize, end))
+            ImGui::GetBackgroundDrawList()->AddLine(start, end, IM_COL32(255, 191, 46, 240), 2.f);
+    }
 }
 
 float distanceToSegment(const ImVec2& point, const ImVec2& a, const ImVec2& b) {
@@ -176,16 +216,20 @@ void EditorUI::drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, 
         // 节点选择与网格选择是两种层级：选节点不会暗中替换为第一个 Mesh。
         selectedObject = &object;
         selectedMesh = nullptr;
+        selectedFace_.reset();
     }
 
     if (isOpen && hasChildren) {
         for (size_t index = 0; index < meshes.size(); ++index) {
             Mesh* mesh = meshes[index].get();
-            const std::string meshName = mesh->name.empty() ? "Mesh " + std::to_string(index) : mesh->name;
+            std::string meshName = mesh->name.empty() ? "Mesh" : mesh->name;
+            meshName += "  [slot " + std::to_string(mesh->slotId()) + "]";
+            if (!mesh->visible) meshName += " (hidden)";
             ImGui::PushID(mesh);
             if (ImGui::Selectable(meshName.c_str(), selectedObject == &object && selectedMesh == mesh)) {
                 selectedObject = &object;
                 selectedMesh = mesh;
+                selectedFace_.reset();
             }
             ImGui::PopID();
         }
@@ -526,6 +570,13 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     SceneNode* selectedObject = sceneId == selectionSceneId_ ? scene.findNode(selectedNodeId_) : nullptr;
     Mesh* selectedMesh = selectedObject && selectedMeshSlot_ ? selectedObject->findMesh(*selectedMeshSlot_) : nullptr;
 
+    const auto rememberFace = [&] {
+        if (!selectedFace_ || !selectedObject || !selectedMesh) return;
+        faceTarget_ = MeshTarget::capture(scene, *selectedObject, *selectedMesh);
+        faceRange_ = selectedMesh->range;
+        faceLod_ = selectedMesh->lod;
+    };
+
     // 当鼠标没有被 ImGui 控件占用时，点击场景即可按实际呈现视图拾取三角形。
     ImGuiIO& io = ImGui::GetIO();
     // 右键相机观察模式独占 WASDQE；此时不能触发 Gizmo 的 Q/W/E/R 模式切换。
@@ -545,13 +596,25 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoCapturedMouse &&
             mouse.x >= 0.0f && mouse.x < viewportSize.x && mouse.y >= 0.0f && mouse.y < viewportSize.y) {
-            selectedObject = scene.pickObject(frame.view, mouse, viewportSize, &selectedMesh);
+            const auto hit = scene.pickFace(frame.view, mouse, viewportSize);
+            selectedObject = hit ? scene.findNode(hit->node) : nullptr;
+            selectedMesh = selectedObject ? selectedObject->findMesh(hit->slot) : nullptr;
+            selectedFace_.reset();
+            if (selectedMesh) {
+                selectedFace_ = hit->face;
+                rememberFace();
+            }
         }
     }
     else {
         activeGizmoAxis_ = -1;
     }
 
+    const auto checkFace = [&] {
+        if (selectedFace_ && (!selectedMesh || faceTarget_.resolve(scene) != selectedMesh ||
+            faceLod_ != selectedMesh->lod || faceRange_ != selectedMesh->range)) selectedFace_.reset();
+    };
+    checkFace();
     if (showDemoWindow_) ImGui::ShowDemoWindow(&showDemoWindow_);
 
     ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
@@ -979,6 +1042,14 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             bool visible = selectedObject->isVisibleSelf();
             if (ImGui::Checkbox("Visible", &visible)) selectedObject->setVisible(visible);
             ImGui::Text("Selected Mesh: %s", selectedMesh ? selectedMesh->name.c_str() : "None");
+            // 载入、撤销和重做都可能切换当前级别，面板提交前须再次核对面号。
+            checkFace();
+            if (selectedMesh && ImGui::CollapsingHeader("Mesh", ImGuiTreeNodeFlags_DefaultOpen)) {
+                const auto previousFace = selectedFace_;
+                if (meshInspector_.draw(scene, *selectedMesh, history, assetManager, selectedFace_))
+                    frameOptions.resetMotionHistory = true;
+                if (previousFace != selectedFace_) rememberFace();
+            }
             if (selectedMesh && ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
                 if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures))
                     frameOptions.resetMotionHistory = true;
@@ -1080,6 +1151,9 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     selectedNodeId_ = nodeId;
     selectedMeshSlot_.reset();
     if (selectedMesh) selectedMeshSlot_ = selectedMesh->slotId();
+    checkFace();
+    if (selectedFace_ && viewportToolsEnabled && selectedMesh->visible && scene.isVisibleInHierarchy(selectedObject))
+        drawSelectedFace(*selectedObject, *selectedMesh, *selectedFace_, frame.view, viewportSize);
 
     if (showVolumes_) drawVolumes(frameOptions, frame, presentation);
     if (showAuxiliaryWindow_) {
@@ -1101,6 +1175,8 @@ void EditorUI::shutdown() {
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
     initialized_ = false;
+    selectedFace_.reset();
+    faceTarget_ = {};
     selectionSceneId_ = 0;
     selectedNodeId_ = 0;
     selectedMeshSlot_.reset();

@@ -2111,6 +2111,7 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
 
 static void verifyTextureEditing(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
+    UploadProbe delayed;
     auto executor = std::make_unique<ManualModelExecutor>();
     auto& tasks = *executor;
     ModelLoadQueue queue(assets, 12, 1, std::move(executor));
@@ -2138,6 +2139,47 @@ static void verifyTextureEditing(FaultInjectingContext& context) {
         require(!textures.busy(), "image action left pending");
         return applied;
     };
+    {
+        const auto donor = assets.loadModelAsset("tests/fixtures/packed.gltf");
+        require(donor && scene.attach(Scene::instantiateModel(*donor)), "material switch fixture unavailable");
+        auto* otherNode = scene.getMeshNodes().back();
+        const auto a = mesh.effectiveMaterialAsset();
+        const auto b = otherNode->getMeshes().front()->effectiveMaterialAsset();
+        require(a && b && a != b, "material switch requires distinct assets");
+        // 两次轮询之间完成换槽和撤销。目标指针、原图和覆盖状态全部恢复，只有绑定修订号发生变化。
+        const auto switchAndUndo = [&] {
+            const auto before = mesh.materialBindingRevision();
+            require(setMeshMaterial(history, scene, mesh, b) && mesh.effectiveMaterialAsset() == b &&
+                mesh.materialBindingRevision() != before, "material switch did not invalidate pending images");
+            const auto changed = mesh.materialBindingRevision();
+            require(history.undo(scene) && mesh.effectiveMaterialAsset() == a &&
+                mesh.materialBindingRevision() != changed && mesh.materialBindingRevision() != before &&
+                mesh.resolvedMaterial().diffuseMap == original.diffuseMap && !mesh.hasMaterialOverrides(),
+                "undo revived a previous material binding revision");
+        };
+        const auto scheduled = tasks.tasks.size();
+        require(textures.choose(scene, local, "map.baseColor"), "could not open image chooser");
+        switchAndUndo();
+        require(!textures.select(scene, "resources/textures/wood.png") && !textures.busy() &&
+            tasks.tasks.size() == scheduled && !history.canUndo() && history.canRedo(),
+            "stale file choice scheduled an image after switching back");
+
+        start(shared, "map.baseColor");
+        tasks.finish(tasks.tasks.size() - 1);
+        context.nextProbe = &delayed;
+        require(!textures.poll(scene, history) && !context.nextProbe && textures.busy() && !delayed.destroyed,
+            "could not hold a submitted texture upload");
+        switchAndUndo();
+        require(!textures.poll(scene, history) && textures.busy() && !delayed.destroyed,
+            "material switch retired an unconfirmed upload");
+        delayed.complete = true;
+        require(!textures.poll(scene, history) && !textures.busy() && delayed.destroyed == 1 && !delayed.claimed &&
+            mesh.resolvedMaterial().diffuseMap == original.diffuseMap &&
+            sibling.resolvedMaterial().diffuseMap == original.diffuseMap && !mesh.hasMaterialOverrides() &&
+            !history.canUndo() && history.canRedo(), "late upload overwrote a restored material or its redo branch");
+        require(scene.detach(otherNode) != nullptr, "could not detach material switch fixture");
+        history.clear();
+    }
     // 两槽来源、材质和原图都相同，必须靠目标身份区分。返回和撤销时顺序各变更一次。
     node->addMesh(std::make_unique<Mesh>(mesh));
     auto& copy = *node->getMeshes().back();

@@ -2,6 +2,7 @@
 
 #include <Engine/Renderer/RenderFrameOptions.h>
 #include "MaterialInspector.h"
+#include "MeshInspector.h"
 #include <Application/ProjectDocument.h>
 
 #include <cstddef>
@@ -86,6 +87,7 @@ private:
     std::string volumeFileStatus_;
     bool openModelDialog_ = false;
     MaterialInspector inspector_;
+    MeshInspector meshInspector_;
     std::optional<ClusterLightMetrics> clusterLightSample_;
     struct ReflectionSample {
         std::optional<ScreenSpaceReflectionMetrics> counts;
@@ -95,6 +97,11 @@ private:
     std::uint64_t selectionSceneId_ = 0;
     std::uint64_t selectedNodeId_ = 0;
     std::optional<Mesh::SlotId> selectedMeshSlot_;
+    // 面号属于原始拓扑和当前级别。仅重算法线或切线不会改变选择。
+    std::optional<std::uint32_t> selectedFace_;
+    MeshTarget faceTarget_;
+    std::size_t faceLod_ = 0;
+    std::optional<MeshRange> faceRange_;
     GizmoOperation gizmoOperation_ = GizmoOperation::Select;
     int activeGizmoAxis_ = -1;
     glm::vec2 gizmoDragStartMouse_ = glm::vec2(0.0f);

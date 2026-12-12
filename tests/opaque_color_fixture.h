@@ -2,6 +2,7 @@
 
 #include "compute_buffer_fixture.h"
 #include <Application/MaterialTextures.h>
+#include <Application/MeshEditing.h>
 #include <Application/ProjectDocument.h>
 #include <sstream>
 #include <Renderer/RenderQueueBuilder.h>
@@ -21,6 +22,7 @@
 #include <thread>
 #include <functional>
 #include <iostream>
+#include <optional>
 
 namespace surface_test {
 
@@ -371,15 +373,17 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         EditHistory history;
         const auto local = MaterialTarget::capture(scene, a, MaterialScope::Instance).value();
         const auto shared = MaterialTarget::capture(scene, b, MaterialScope::Shared).value();
-        auto verify = [&](glm::vec3 leftColor, glm::vec3 rightColor) {
+        auto verify = [&](glm::vec3 leftColor, std::optional<glm::vec3> rightColor) {
             const auto frame = capture();
             const auto pixels = readPixels(*frame.color);
             auto sample = [&](float x) {
                 const auto xy = projectPixel(frame.sceneExtent, {x, 0, 0});
                 return pixels.at(pixelIndex(frame.sceneExtent, xy));
             };
-            require(close(sample(-1.2f), glm::vec4(leftColor, 1)) && close(sample(1.2f), glm::vec4(rightColor, 1)),
+            const auto expectedRight = rightColor ? glm::vec4(*rightColor, 1) : options.clearColor;
+            require(close(sample(-1.2f), glm::vec4(leftColor, 1)) && close(sample(1.2f), expectedRight),
                 "material preview did not match edited colors");
+            return sample(0.f);
         };
         const glm::vec3 red(1, 0, 0), green(0, 1, 0), white(1);
         require(editMaterial(history, scene, local, {{"baseColor", red}}), "preview instance edit failed");
@@ -391,6 +395,27 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         require(history.undo(scene) && history.undo(scene), "preview undo failed");
         verify(white, white);
         std::cout << backend << " material preview: red/white, red/green, white/white after undo\n";
+
+        // 左块换用中央底板的基础材质，保留自己的粗糙度，不应带走底板实例的绿色自发光覆盖。
+        auto& donor = *base->getMeshes().front();
+        const auto donorTarget = MaterialTarget::capture(scene, donor, MaterialScope::Instance).value();
+        require(editMaterial(history, scene, donorTarget, {{"emissive", green}}) &&
+            editMaterial(history, scene, local, {{"roughness", .375f}}) &&
+            setMeshMaterial(history, scene, a, donor.effectiveMaterialAsset()) &&
+            a.resolvedMaterial().roughness == .375f, "mesh material assignment dropped a local override");
+        const glm::vec4 greenBlend(glm::mix(glm::mix(green, farColor, .5f), nearColor, .25f), 1.f);
+        require(close(verify(baseColor, white), greenBlend), "material assignment changed donor appearance");
+        // 单独隐藏右块时中央仍有透明叠层，隔离左块时中央也必须恢复清屏色。
+        require(setMeshVisible(history, scene, b, false) && close(verify(baseColor, std::nullopt), greenBlend) &&
+            history.undo(scene), "slot visibility changed another surface");
+        require(isolateMesh(history, scene, a) && close(verify(baseColor, std::nullopt), options.clearColor) &&
+            history.undo(scene) && close(verify(baseColor, white), greenBlend), "isolated mesh or undo rendered wrong slots");
+        require(history.undo(scene) && a.effectiveMaterialAsset() == b.effectiveMaterialAsset() &&
+            a.resolvedMaterial().roughness == .375f && close(verify(white, white), greenBlend),
+            "material undo did not restore the original mesh binding");
+        require(history.undo(scene) && history.undo(scene) && close(verify(white, white), expectedBlend),
+            "earlier material edits did not survive the mesh command round trip");
+        std::cout << backend << " mesh commands: assigned base, hidden right, isolated left, restored white/white\n";
         scene.detach(left);
         scene.detach(right);
     }

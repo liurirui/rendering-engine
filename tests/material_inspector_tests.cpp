@@ -1,4 +1,7 @@
 #include <Editor/MaterialInspector.h>
+#include <Editor/MeshInspector.h>
+#include <Assets/AssetManager.h>
+#include <Assets/AssetTypes.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -10,6 +13,117 @@ using namespace realtimerenderingengine;
 namespace {
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+// 这里验证控件、命令和失败回滚。设备只返回占位句柄，不需要窗口或 OpenGL 上下文。
+class InspectorContext final : public OpenGLRenderContext {
+public:
+    bool rejectClone = false;
+    unsigned attempts = 0;
+
+    std::unique_ptr<Geometry> createGeometry(const GeometryDesc&, const void*, const void*) override {
+        return std::make_unique<Geometry>();
+    }
+    std::unique_ptr<Geometry> cloneGeometry(const Geometry&, const VertexLayout&, const std::vector<VertexPatch>&) override {
+        ++attempts;
+        if (rejectClone) return {};
+        return std::make_unique<Geometry>();
+    }
+};
+
+void verifyMeshInspector() {
+    InspectorContext context;
+    AssetManager assets(context, ".");
+    Scene scene("mesh input");
+    EditHistory history;
+    MeshInspector inspector;
+    std::optional<std::uint32_t> face;
+    auto paint = std::make_shared<MaterialAsset>();
+    auto stone = std::make_shared<MaterialAsset>();
+    paint->name = stone->name = "Finish";
+    MeshAsset asset;
+    asset.hasNormals = asset.hasTexCoords = true;
+    const glm::vec3 y(0, 1, 0), z(0, 0, 1);
+    asset.vertices = {
+        {{0, 0, 0}, y, {0, 0}}, {{1, 0, 0}, y, {1, 0}}, {{0, 1, 0}, y, {0, 1}},
+        {{2, 0, 0}, y, {0, 0}}, {{3, 0, 0}, y, {1, 0}}, {{2, 1, 0}, y, {0, 1}}
+    };
+    // 面 0 退化。选择首个可用面应得到 1，切到 LOD 1 后只剩绝对面 2。
+    asset.indices = {0, 0, 1, 0, 1, 2, 3, 4, 5};
+    asset.materials.emplace("paint", paint);
+    asset.primitives.push_back({"panel", "paint", {{{0, 9}}, {{6, 3}}}});
+    const auto original = assets.loadProceduralMesh("inspector", asset);
+    require(original && original->resource, "mesh inspector fixture failed");
+    const auto add = [&](bool withGeometry) -> Mesh& {
+        auto node = std::make_unique<SceneNode>();
+        auto slot = std::make_unique<Mesh>();
+        auto& mesh = *slot;
+        mesh.materialAsset = withGeometry ? paint : stone;
+        if (withGeometry) {
+            mesh.source = original;
+            mesh.primitiveId = "panel";
+            mesh.materialSlot = "paint";
+            mesh.publishGeometry(original);
+            require(mesh.matchesGeometryRange(), "inspector slot has no LOD");
+        }
+        node->addMesh(std::move(slot));
+        require(scene.attach(std::move(node)), "could not attach inspector slot");
+        return mesh;
+    };
+    auto& first = add(true);
+    auto& second = add(true);
+    auto& empty = add(false);
+
+    const auto activate = [&](Mesh& mesh, const char* label, const MaterialAsset* material = nullptr) {
+        const auto frame = [&](bool schedule) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowSize(ImVec2(1000, 3200));
+            ImGui::Begin("Mesh inspector");
+            const bool changed = inspector.draw(scene, mesh, history, assets, face);
+            if (schedule) {
+                ImGui::PushID(&mesh);
+                if (material) ImGui::PushID(material);
+                ImGui::ActivateItemByID(ImGui::GetID(label));
+                if (material) ImGui::PopID();
+                ImGui::PopID();
+            }
+            ImGui::End();
+            ImGui::Render();
+            return changed;
+        };
+        require(!frame(true), "passive mesh inspector draw changed the scene");
+        return frame(false);
+    };
+    require(empty.setMaterialOverride("opacity", .4f) && !activate(empty, "Replace material") &&
+        activate(empty, "Use", paint.get()) && empty.effectiveMaterialAsset() == paint &&
+        empty.originalMaterialAsset() == stone && empty.resolvedMaterial().opacity == .4f &&
+        activate(empty, "Restore original") && empty.effectiveMaterialAsset() == stone,
+        "material choice lost identity or overrides on a slot without geometry");
+    require(activate(empty, "Mesh visible") && !empty.visible && activate(empty, "Isolate") &&
+        empty.visible && !first.visible && !second.visible && history.undo(scene) &&
+        !empty.visible && first.visible && second.visible && history.undo(scene) && empty.visible,
+        "isolation did not undo to the previous visibility");
+    require(!activate(first, "Select face") && face == 1 && activate(first, "Next LOD") && !face &&
+        first.lod == 1 && !activate(first, "Select face") && face == 2 &&
+        activate(first, "Previous LOD") && !face && first.lod == 0 && !activate(first, "Select face") && face == 1,
+        "face selection or LOD transition failed");
+    history.clear();
+    require(!activate(first, "Normals") && !context.attempts && !activate(first, "Copy for this slot"),
+        "geometry changed before choosing the edit scope");
+    context.rejectClone = true;
+    require(!activate(first, "Normals") && context.attempts == 1 && face == 1 &&
+        first.geometryAsset() == original && !history.canUndo(), "failed upload changed selection or history");
+    context.rejectClone = false;
+    require(activate(first, "Normals") && first.geometryAsset() != original && second.geometryAsset() == original &&
+        first.geometryAsset()->vertices[0].normal == z && first.geometryAsset()->vertices[3].normal == y &&
+        history.undo(scene) && first.geometryAsset() == original, "local face edit escaped the selected slot");
+    require(activate(first, "Tangents") && first.hasTangents && !second.hasTangents && history.undo(scene),
+        "tangent control did not create an isolated version");
+    require(!activate(first, "Whole segment") && !face && !activate(first, "Shared geometry") &&
+        activate(first, "Both") && first.geometryAsset() == second.geometryAsset() && second.hasTangents &&
+        second.geometryAsset()->vertices[3].normal == z && history.undo(scene) && second.geometryAsset() == original,
+        "shared segment edit or undo failed");
+    require(!activate(second, "Normals") && history.canRedo(), "new selection inherited an active shared scope");
 }
 
 void run() {
@@ -116,6 +230,7 @@ void run() {
     require(frame("Undo") && mesh.hasMaterialOverrides() && mesh.resolvedMaterial().emissiveColor.r == 0.f,
         "drag merged with previous override or required more than one undo");
     require(frame(nullptr) && !mesh.hasMaterialOverrides(), "override did not remain an independent command");
+    verifyMeshInspector();
 }
 }
 

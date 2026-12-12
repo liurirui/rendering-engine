@@ -19,7 +19,7 @@ bool MaterialTextures::choose(Scene& scene, const MaterialTarget& target, std::s
         (orm && parameter->semantic != TextureSemantic::MetallicRoughness)) return false;
     const Material material = editedValue(target, *mesh);
     if (!parameter->appliesTo(material)) return false;
-    Pending next{target};
+    Pending next{target, mesh->materialBindingRevision()};
     const auto capture = [&](const MaterialParameter* field) {
         next.slots.push_back({field, std::get<MaterialTexture>(field->read(material)),
             hasOverride(target, *mesh, field->id)});
@@ -33,7 +33,7 @@ bool MaterialTextures::choose(Scene& scene, const MaterialTarget& target, std::s
 
 bool MaterialTextures::current(Scene& scene) const {
     const auto* mesh = request_->target.resolve(scene);
-    if (!mesh) return false;
+    if (!mesh || mesh->materialBindingRevision() != request_->bindingRevision) return false;
     const auto material = editedValue(request_->target, *mesh);
     for (const auto& slot : request_->slots) {
         const auto& field = *slot.parameter;

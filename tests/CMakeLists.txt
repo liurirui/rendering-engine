@@ -48,17 +48,24 @@ endif()
 add_test(NAME material_edit COMMAND material_edit_tests)
 
 if(BUILD_VIEWER)
-    add_executable(material_inspector_tests material_inspector_tests.cpp)
-    set_property(TARGET material_inspector_tests PROPERTY FOLDER "Tests")
-    target_link_libraries(material_inspector_tests PRIVATE editor_ui engine_opengl)
+    foreach(test_name IN ITEMS material_inspector mesh_viewport)
+        set(test_target ${test_name}_tests)
+        add_executable(${test_target} ${test_target}.cpp)
+        set_property(TARGET ${test_target} PROPERTY FOLDER "Tests")
+        target_link_libraries(${test_target} PRIVATE editor_ui engine_opengl)
+        if(MSVC)
+            target_compile_options(${test_target} PRIVATE /utf-8)
+        endif()
+        add_test(NAME ${test_name} COMMAND ${test_target})
+        add_custom_command(TARGET ${test_target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll"
+                $<TARGET_FILE_DIR:${test_target}>)
+    endforeach()
+    set_tests_properties(mesh_viewport PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     if(MSVC)
-        target_compile_options(material_inspector_tests PRIVATE /utf-8)
+        target_link_libraries(mesh_viewport_tests PRIVATE legacy_stdio_definitions)
     endif()
-    add_test(NAME material_inspector COMMAND material_inspector_tests)
-    add_custom_command(TARGET material_inspector_tests POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll"
-            $<TARGET_FILE_DIR:material_inspector_tests>)
 endif()
 
 find_package(glfw REQUIRED)

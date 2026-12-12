@@ -37,4 +37,11 @@ std::size_t meshUserCount(const Scene& scene, const Mesh& mesh);
 bool editMeshBasis(EditHistory& history, Scene& scene, AssetManager& assets, const Mesh& mesh,
     MeshEditScope scope, MeshBasisMode mode, std::optional<std::uint32_t> face = {});
 
+// 隔离只改变槽的可见性，不改变节点层级。撤销时恢复原先逐槽的显示状态。
+bool setMeshVisible(EditHistory& history, Scene& scene, const Mesh& mesh, bool visible);
+bool isolateMesh(EditHistory& history, Scene& scene, const Mesh& mesh);
+bool setMeshLod(EditHistory& history, Scene& scene, const Mesh& mesh, std::size_t level);
+// 可选择场景已有的基础材质，保留目标实例的显式覆盖。
+bool setMeshMaterial(EditHistory& history, Scene& scene, const Mesh& mesh, std::shared_ptr<MaterialAsset> material);
+
 NAMESPACE_END

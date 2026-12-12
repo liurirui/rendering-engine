@@ -15,6 +15,90 @@
 
 namespace realtimerenderingengine {
 
+inline void verifyMeshSlotCommands(const ModelAsset& original, const ModelAsset& reordered) {
+    const auto check = [](bool ok, const char* message) {
+        if (!ok) throw std::runtime_error(message);
+    };
+    Scene scene("slot commands");
+    EditHistory history;
+    auto root = Scene::instantiateModel(original);
+    auto* node = root.get();
+    check(node && scene.attach(std::move(root)), "could not attach slot command fixture");
+    auto& panel = *node->getMeshes().at(0);
+    auto& window = *node->getMeshes().at(1);
+    auto& spare = *node->getMeshes().at(2);
+    const auto pick = [&](double x) { return scene.pickRay({x, 0, 2}, {0, 0, -1}); };
+
+    // 隔离时目标本身已隐藏。撤销须还原每个槽的旧状态，也不能改动另一节点的隐藏标记。
+    auto other = Scene::instantiateModel(original);
+    other->setVisible(false);
+    auto* hidden = other.get();
+    spare.visible = false;
+    check(scene.attach(std::move(other)) && setMeshVisible(history, scene, panel, false) &&
+        !setMeshVisible(history, scene, panel, false) && !pick(-.625) && pick(.625),
+        "hiding a mesh affected its visible sibling");
+    check(isolateMesh(history, scene, panel) && panel.visible && !window.visible && !spare.visible &&
+        node->isVisibleSelf() && !hidden->isVisibleSelf() && !hidden->getMeshes()[0]->visible &&
+        pick(-.625) && !pick(.625) && extractRenderFrameInput(scene).instances.size() == 1,
+        "isolation changed node visibility or left another slot visible");
+    auto detached = scene.detach(hidden);
+    check(detached && !history.undo(scene) && history.canUndo() && panel.visible && !window.visible &&
+        scene.attach(std::move(detached)), "missing isolation target caused a partial undo");
+    check(node->swapMeshes(panel.slotId(), window.slotId()) && history.undo(scene) &&
+        !panel.visible && window.visible && !spare.visible && !hidden->isVisibleSelf() &&
+        hidden->getMeshes()[0]->visible && history.redo(scene) && panel.visible && !window.visible &&
+        history.undo(scene) && history.undo(scene) && panel.visible && window.visible && !spare.visible,
+        "isolation or visibility undo followed display order");
+    check(scene.detach(hidden) != nullptr, "could not detach hidden fixture");
+
+    const auto before = extractRenderFrameInput(scene);
+    check(setMeshLod(history, scene, panel, 1) && !pick(-.625) && pick(0).value().face == 3 &&
+        !setMeshLod(history, scene, panel, 2) && panel.lod == 1 && panel.range == MeshRange{9, 3},
+        "LOD command picked the wrong face or accepted an absent level");
+    const auto after = extractRenderFrameInput(scene, before);
+    check(after.meshEditRevision != before.meshEditRevision && after.instances.size() == 2 &&
+        after.instances[0].previousWorldMatrix && !after.instances[1].previousWorldMatrix &&
+        history.undo(scene) && pick(-.625).value().face == 0 && !pick(0) &&
+        history.redo(scene) && !pick(-.625) && pick(0).value().face == 3,
+        "LOD change kept a stale pose or failed to restore picking");
+
+    // 所有槽暂时都在使用油漆，仍然可以从玻璃槽的原始绑定恢复玻璃材质。
+    const auto paint = panel.effectiveMaterialAsset();
+    const auto glass = window.effectiveMaterialAsset();
+    check(setMeshMaterial(history, scene, window, paint) && window.originalMaterialAsset() == glass &&
+        setMeshMaterial(history, scene, window, glass) && !window.hasMaterialBindingOverride() &&
+        window.effectiveMaterialAsset() == glass, "could not restore an unused original material");
+
+    // 红色只属于玻璃实例。面板切到玻璃材质时应只带上面板自己的粗糙度覆盖。
+    const auto paintTarget = MaterialTarget::capture(scene, panel, MaterialScope::Instance).value();
+    const glm::vec3 red(1, 0, 0);
+    check(window.setMaterialOverride("baseColor", red) &&
+        editMaterial(history, scene, paintTarget, {{"roughness", .25f}}), "material command setup failed");
+    const auto previous = panel.materialInstance;
+    check(!setMeshMaterial(history, scene, panel, std::make_shared<MaterialAsset>()) &&
+        !setMeshMaterial(history, scene, panel, paint) && setMeshMaterial(history, scene, panel, glass) &&
+        panel.originalMaterialAsset() == paint && panel.effectiveMaterialAsset() == glass &&
+        panel.materialInstance && panel.materialInstance->baseMaterial == glass && previous && previous->baseMaterial == paint &&
+        panel.resolvedMaterial().roughness == .25f && panel.resolvedMaterial().diffuseColor == glass->material.diffuseColor &&
+        !paintTarget.resolve(scene) && window.resolvedMaterial().diffuseColor == red,
+        "material reassignment confused the source, overrides or previous frame");
+    const auto glassTarget = MaterialTarget::capture(scene, panel, MaterialScope::Instance).value();
+    check(editMaterial(history, scene, glassTarget, {{"roughness", .75f}}) &&
+        node->swapMeshes(panel.slotId(), window.slotId()) && history.undo(scene) &&
+        panel.resolvedMaterial().roughness == .25f && history.undo(scene) &&
+        panel.effectiveMaterialAsset() == paint && paintTarget.resolve(scene) == &panel &&
+        !glassTarget.resolve(scene) && history.undo(scene) && !panel.hasMaterialOverrides() &&
+        history.redo(scene) && history.redo(scene) && history.redo(scene) &&
+        panel.effectiveMaterialAsset() == glass && panel.resolvedMaterial().roughness == .75f &&
+        window.resolvedMaterial().diffuseColor == red && window.resolvedMaterial().roughness == glass->material.roughness,
+        "mixed material commands failed across reassignment and slot reordering");
+    check(scene.refreshModel(reordered) == 2 && panel.source == original.meshes[0] &&
+        panel.effectiveMaterialAsset() == glass && panel.originalMaterialAsset() == paint &&
+        panel.resolvedMaterial().roughness == .75f && panel.lod == 1 && pick(0).value().face == 3 &&
+        window.source == reordered.meshes[0] && window.effectiveMaterialAsset() != glass,
+        "reimport overwrote a manually bound material or blocked an independent slot");
+}
+
 inline void verifyMeshPrimitives(AssetManager& assets) {
     const auto check = [](bool ok, const char* message) {
         if (!ok) throw std::runtime_error(message);
@@ -127,6 +211,7 @@ inline void verifyMeshPrimitives(AssetManager& assets) {
     const auto reordered = publish(source, "test:primitives-v2");
     batch->at(1) = *reordered->meshes[0];
     reordered->meshes[0] = std::shared_ptr<MeshAsset>(batch, &batch->at(1));
+    verifyMeshSlotCommands(*original, *reordered);
     for (const auto range : {MeshRange{9, 0}, MeshRange{0, 3}}) {
         Scene manual("manual range");
         auto root = Scene::instantiateModel(*original);
