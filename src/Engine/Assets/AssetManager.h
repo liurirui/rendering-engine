@@ -56,6 +56,7 @@ public:
     const ShaderLibrary& getShaderLibrary() const { return shaderLibrary_; }
 
 private:
+    friend class ModelLoadQueue;
     struct CachedImage {
         std::uint64_t digest;
         std::uint64_t revision;

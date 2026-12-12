@@ -1,0 +1,71 @@
+#pragma once
+
+#include "AssetIdentity.h"
+#include <exception>
+#include <functional>
+#include <list>
+#include <memory>
+#include <optional>
+
+NAMESPACE_START
+
+class AssetManager;
+struct ModelAsset;
+
+class ModelExecutor {
+public:
+    virtual ~ModelExecutor() = default;
+    // 接受后至多执行一次。拒绝时不得保留任务，关闭返回前须停止并释放全部任务。
+    virtual bool submit(std::function<void()> work) = 0;
+    virtual void shutdown() = 0;
+};
+
+struct ModelRequest {
+    std::uint64_t projectGeneration;
+    std::uint64_t assetRevision;
+    std::uint64_t consumerId;
+};
+
+enum class ModelStatus { Ready, Failed, Cancelled };
+
+struct ModelCompletion {
+    ModelRequest request;
+    ModelStatus status;
+    std::shared_ptr<ModelAsset> model;
+    // 解析或设备操作抛出异常时保留原始诊断。
+    std::exception_ptr error;
+};
+
+// 设备线程独占。每个项目使用独立的 AssetManager，队列须先于它关闭并析构。
+// 每次请求显式重读文件，同身份只允许最新接受的版本发布。
+class ModelLoadQueue {
+public:
+    explicit ModelLoadQueue(AssetManager& assets, std::uint64_t generation,
+        std::size_t capacity = 8, std::unique_ptr<ModelExecutor> executor = {});
+    ~ModelLoadQueue();
+    ModelLoadQueue(const ModelLoadQueue&) = delete;
+    ModelLoadQueue& operator=(const ModelLoadQueue&) = delete;
+
+    // 执行器提交期间拒绝重入请求，延迟关闭执行器至提交返回。
+    // 已完成但尚未领取的事件也占容量。拒绝不产生事件，也不撤销旧版本。
+    std::optional<ModelRequest> request(ModelSource source, std::uint64_t consumerId);
+    bool cancel(ModelRequest request);
+    // 宿主按世代和消费者标识复核挂接目标。调用期间禁止递归轮询。
+    std::optional<ModelCompletion> poll();
+    // 停止接收、撤销未交付请求并等待后台退出。仍可轮询取走取消事件。
+    void close();
+    std::size_t pending() const;
+
+private:
+    struct Job;
+    AssetManager& assets_;
+    std::uint64_t generation_;
+    const std::size_t capacity_;
+    std::unique_ptr<ModelExecutor> executor_;
+    std::list<Job> jobs_;
+    bool submitting_ = false;
+    bool closed_ = false;
+    bool polling_ = false;
+};
+
+NAMESPACE_END

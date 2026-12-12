@@ -99,6 +99,8 @@ set(Assets_SOURCES
     "${CURRENT_DIR}/Assets/ImageDecode.cpp"
     "${CURRENT_DIR}/Assets/ImageDecode.h"
     "${CURRENT_DIR}/Assets/ModelImporter.cpp"
+    "${CURRENT_DIR}/Assets/ModelLoadQueue.cpp"
+    "${CURRENT_DIR}/Assets/ModelLoadQueue.h"
     "${CURRENT_DIR}/Assets/ModelImporter.h"
     "${CURRENT_DIR}/Assets/ShaderIncludes.cpp"
     "${CURRENT_DIR}/Assets/ShaderIncludes.h"

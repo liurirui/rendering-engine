@@ -169,6 +169,13 @@ static void assignMeshAsset(Mesh& mesh, const std::shared_ptr<MeshAsset>& meshAs
     if (mesh.materialInstance) mesh.materialInstance->baseMaterial = mesh.materialAsset;
 }
 
+bool Scene::attachModel(const ModelAsset& asset, std::uint64_t sceneId, SceneNode::Id parentId) {
+    if (sceneId != instanceId_) return false;
+    auto* parent = parentId ? findNode(parentId) : nullptr;
+    if (parentId && !parent) return false;
+    return attach(instantiateModel(asset), parent);
+}
+
 std::size_t Scene::refreshModel(const ModelAsset& asset) {
     std::unordered_map<std::string, std::shared_ptr<MeshAsset>> replacements;
     for (const auto& mesh : asset.meshes)

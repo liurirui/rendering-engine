@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <utility>
 #include <cstdlib>
+#include <cstdio>
 #include <fstream>
 #include <limits>
 #include <string_view>
@@ -291,8 +292,13 @@ std::shared_ptr<ModelAsset> AssetManager::uploadModel(ModelImport&& imported, st
     modelCache_.merge(pendingModel);
     if (!pendingModel.empty()) std::swap(modelCache_.at(modelAsset->version.key), pendingModel.begin()->second);
     for (const auto& mesh : modelAsset->meshes) recordMeshUpload(*mesh);
-    Logger::Info("Model GPU resources ready. path=" + resolvedPath +
-        ", resources=" + std::to_string(modelAsset->meshes.size()));
+    // 缓存切换即发布成功。日志分配或输出失败不能把已发布的版本报告为失败。
+    try {
+        Logger::Info("Model GPU resources ready. path=" + resolvedPath +
+            ", resources=" + std::to_string(modelAsset->meshes.size()));
+    } catch (...) {
+        std::fputs("Model published but logging failed.\n", stderr);
+    }
     return modelAsset;
 }
 

@@ -24,6 +24,8 @@ public:
 	void setEnvironmentHdrPath(const std::string& path) { environmentHdrPath_ = path; }
 	const std::string& getEnvironmentHdrPath() const { return environmentHdrPath_; }
 	static std::unique_ptr<SceneNode> instantiateModel(const ModelAsset& asset);
+	// 延迟挂接时重新查找父节点。父标识为零表示场景根，场景更换或父节点移除时拒绝。
+	bool attachModel(const ModelAsset& asset, std::uint64_t sceneId, SceneNode::Id parentId = 0);
 	// 主线程在版本发布后调用。仅替换能可靠匹配的网格和材质，返回更新的实例网格数。
 	std::size_t refreshModel(const ModelAsset& asset);
 	void createModel(const std::string& modelPath, AssetManager& assets);

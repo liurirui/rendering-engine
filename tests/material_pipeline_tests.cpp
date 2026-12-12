@@ -3,6 +3,7 @@
 #include <glfw3.h>
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
+#include <Engine/Assets/ModelLoadQueue.h>
 #include <Engine/Assets/ShaderIncludes.h>
 #include <Engine/Scene/Scene.h>
 #include <Engine/Scene/SceneRendering.h>
@@ -1932,6 +1933,115 @@ static void verifyCascadeAtlasFallback(FaultInjectingContext& context) {
     std::cout << "OpenGL rejected a partial directional atlas, used the single shadow and recovered\n";
 }
 
+class ManualModelExecutor final : public ModelExecutor {
+public:
+    bool reject = false;
+    std::function<void()> onSubmit;
+    std::vector<std::function<void()>> tasks;
+    bool submit(std::function<void()> work) override {
+        if (onSubmit) std::exchange(onSubmit, {})();
+        if (reject) return false;
+        tasks.push_back(std::move(work));
+        return true;
+    }
+    void finish(std::size_t index) { std::exchange(tasks.at(index), {})(); }
+    void shutdown() override { tasks.clear(); }
+};
+
+static void verifyModelQueue(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    const ModelSource red{"tests/fixtures/red.gltf"};
+    auto executor = std::make_unique<ManualModelExecutor>();
+    auto& manual = *executor;
+    ModelLoadQueue queue(assets, 7, 2, std::move(executor));
+    auto first = queue.request(red, 10).value();
+    manual.reject = true;
+    bool guarded = false;
+    manual.onSubmit = [&] {
+        guarded = !queue.request(red, 100) && !queue.poll() && queue.pending() == 1;
+    };
+    require(!queue.request(red, 11) && guarded && !queue.poll(), "rejection invalidated accepted request");
+    manual.reject = false;
+    auto second = queue.request(red, 12).value();
+    manual.finish(1);
+    require(!queue.request(red, 13) && !assets.getMeshResourceStats().uploadCount, "capacity or worker ownership");
+    auto stale = queue.poll().value();
+    require(stale.status == ModelStatus::Cancelled && stale.request.assetRevision == first.assetRevision,
+        "older request survived supersession");
+    manual.finish(0);
+    auto ready = queue.poll().value();
+    require(ready.status == ModelStatus::Ready && ready.request.assetRevision == second.assetRevision &&
+        ready.request.consumerId == 12 && ready.request.projectGeneration == 7 && !queue.poll() &&
+        ready.model == assets.loadModelAsset(red), "wrong completion or repeated event");
+
+    Scene scene("destination");
+    Scene other("other");
+    auto parent = std::make_unique<SceneNode>();
+    const auto parentId = parent->getId();
+    require(scene.attach(std::move(parent)), "parent attach failed");
+    require(queue.request(red, 14).has_value(), "model request rejected");
+    auto removed = scene.detach(scene.findNode(parentId));
+    manual.finish(2);
+    auto model = queue.poll().value().model;
+    require(model && removed && !scene.attachModel(*model, scene.getInstanceId(), parentId) &&
+        !other.attachModel(*model, scene.getInstanceId()) && scene.getRootChildren().empty() &&
+        scene.attachModel(*model, scene.getInstanceId()), "late completion attached to wrong destination");
+
+    auto cancelled = queue.request(red, 15).value();
+    manual.finish(3);
+    bool nestedCancelled = false;
+    context.afterGeometry = [&] { nestedCancelled = queue.cancel(cancelled) && !queue.poll(); };
+    require(queue.poll().value().status == ModelStatus::Cancelled && nestedCancelled && !queue.cancel(cancelled) &&
+        assets.loadModelAsset(red) == model, "cancel during upload published");
+    require(queue.request(ModelSource{"tests/fixtures/absent.gltf"}, 16).has_value(), "model request rejected");
+    manual.finish(4);
+    require(queue.poll().value().status == ModelStatus::Failed && !queue.poll(), "failure terminal event");
+    require(queue.request(red, 21).has_value(), "exception request rejected");
+    manual.finish(5);
+    context.afterGeometry = [] { throw std::runtime_error("injected geometry failure"); };
+    auto failure = queue.poll().value();
+    require(failure.status == ModelStatus::Failed && failure.error && !failure.model &&
+        assets.loadModelAsset(red) == model && !queue.poll(), "upload exception changed cache or lost diagnosis");
+    auto old = queue.request(red, 22).value();
+    bool cancelledOld = false;
+    manual.onSubmit = [&] { cancelledOld = queue.cancel(old); };
+    auto newer = queue.request(red, 23).value();
+    manual.finish(7);
+    manual.finish(6);
+    auto cancelledEvent = queue.poll().value();
+    auto newerEvent = queue.poll().value();
+    require(cancelledOld && cancelledEvent.status == ModelStatus::Cancelled &&
+        cancelledEvent.request.assetRevision == old.assetRevision && newerEvent.status == ModelStatus::Ready &&
+        newerEvent.request.assetRevision == newer.assetRevision && assets.loadModelAsset(red) == newerEvent.model &&
+        !queue.pending() && !queue.poll(), "cancelling previous request invalidated incoming revision");
+    std::shared_ptr<ModelAsset> synchronous;
+    manual.onSubmit = [&] { synchronous = assets.reimportModelAsset(red); };
+    require(queue.request(red, 24).has_value(), "superseded request rejected");
+    manual.finish(8);
+    require(synchronous && queue.poll().value().status == ModelStatus::Cancelled &&
+        !queue.poll() && synchronous == assets.loadModelAsset(red), "submission overwrote synchronous reload");
+    require(queue.request(red, 17).has_value(), "model request rejected");
+    queue.close();
+    queue.close();
+    require(!queue.request(red, 18) && queue.poll().value().status == ModelStatus::Cancelled &&
+        !queue.poll() && manual.tasks.empty(), "close did not drain");
+
+    ModelLoadQueue worker(assets, 8);
+    const auto owner = std::this_thread::get_id();
+    bool onOwner = false;
+    context.afterGeometry = [&] { onOwner = std::this_thread::get_id() == owner; };
+    require(worker.request(red, 19).has_value(), "model request rejected");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    std::optional<ModelCompletion> event;
+    while (!(event = worker.poll()) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    require(onOwner && event && event->status == ModelStatus::Ready &&
+        event->model->version.content == model->version.content, "worker publication diverged");
+    require(worker.request(red, 20).has_value(), "model request rejected");
+    worker.close();
+    require(worker.poll().value().status == ModelStatus::Cancelled && !worker.poll(), "worker shutdown terminal event");
+}
+
 static void run() {
     verifyFlyCamera();
     Logger::Initialize("logs/material-regression", false);
@@ -1956,6 +2066,7 @@ static void run() {
     checkModelImportRetry(context, assets);
     verifyModelPublication(context);
     verifyTexturePriority(context);
+    verifyModelQueue(context);
     auto red = assets.loadModelAsset("tests/fixtures/red.gltf");
     auto green = assets.loadModelAsset("tests/fixtures/green.gltf");
     require(red && green && red->meshes.size() == 1, "shared source mesh import failed");
