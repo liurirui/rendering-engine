@@ -3845,6 +3845,83 @@ void verifyFrameGpuTiming(RenderContext& context, const FrameCallback& beginFram
     endFrame();
 }
 
+void verifyVulkanPassGpuTiming(VulkanRenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame) {
+    // 基础时间戳测试可在只有图形能力的队列运行。只有独立阶段的重前序对照需要 Compute。
+    if (!context.computeCapabilities()) {
+        std::cout << "Vulkan isolated light pass comparison skipped: graphics queue has no compute support\n";
+        return;
+    }
+    // 两个阶段互不访问对方的资源。较重的 Compute 从属于前序阶段，不能计到轻量清屏里。
+    const char* source = R"GLSL(#version 430 core
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) writeonly buffer OutputValues { uint values[]; } outputValues;
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    uint value = index + 1u;
+    for (uint step = 0u; step < 1024u + (index & 255u); ++step) {
+        value ^= value << 13u;
+        value ^= value >> 17u;
+        value ^= value << 5u;
+    }
+    outputValues.values[index] = value;
+}
+)GLSL";
+    constexpr std::uint32_t groups = 1024;
+    constexpr BufferRange range{0, groups * 64 * sizeof(std::uint32_t)};
+    const auto pipeline = context.createComputePipeline({"GPU timing predecessor", source, {{0, BufferAccess::StorageWrite}}});
+    const auto buffer = context.createBuffer({range.byteSize, BufferUsage::Storage, BufferHostAccess::None, "GPU timing predecessor"});
+    RenderTargetDesc desc;
+    desc.debugName = "pass GPU timing fixture";
+    desc.width = desc.height = 16;
+    desc.colors.emplace_back();
+    RenderTarget target(context, desc);
+    auto passTimer = context.createPassGpuTimer();
+    auto frameTimer = context.createFrameGpuTimer();
+    auto wholeTimer = context.createFrameGpuTimer();
+    require(pipeline && buffer && target.isValid() && passTimer && frameTimer && wholeTimer,
+        "could not set up the isolated Vulkan timing fixture");
+    const auto measure = [&](bool heavy, FrameGpuTimer& timer, std::uint64_t tag) {
+        RenderGraph graph;
+        if (heavy) {
+            const auto predecessor = graph.importBuffer("heavy predecessor", *buffer, range, BufferAccess::StorageWrite, false);
+            graph.addPass("heavy predecessor", {{predecessor, BufferAccess::StorageWrite, range}},
+                [&, predecessor](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+                    return rhi->dispatch(*pipeline, {{0, inputs.buffer(predecessor, range), range}}, {groups, 1, 1})
+                        ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+                }, RenderGraphPassPurpose::SideEffect);
+        }
+        const auto color = graph.importTexture("small clear", *target.colorTexture());
+        graph.addPass("timed clear", {{color, TextureAccess::ColorAttachment}}, [&](RenderContext* rhi) {
+            if (!rhi->beginRendering(target.framebuffer())) return RenderGraphPassResult::Failed;
+            rhi->endRendering();
+            return RenderGraphPassResult::Success;
+        });
+        graph.exportTexture("clear", {color});
+        beginFrame();
+        require(wholeTimer->begin(tag), "whole timing window could not begin");
+        require(graph.executeForOutputs(&context, {{"timed clear", &timer, tag}}) && graph.wasWritten(color) &&
+            graph.stats().failedPassCount == 0 && graph.stats().skippedPassCount == 0,
+            "Vulkan timing graph did not execute both requested stages");
+        wholeTimer->end(true);
+        endFrame();
+        context.waitIdle();
+        const auto pass = timer.poll();
+        const auto whole = wholeTimer->poll();
+        require(pass && whole && pass->tag == tag && whole->tag == tag && std::isfinite(pass->milliseconds) &&
+            std::isfinite(whole->milliseconds) && pass->milliseconds >= 0.0,
+            "Vulkan isolated timing did not publish the expected tag");
+        return std::pair{pass->milliseconds, whole->milliseconds};
+    };
+    measure(false, *passTimer, 81); // 预热同一个清屏目标。
+    const auto [baseline, baselineWhole] = measure(false, *passTimer, 82);
+    const auto [isolated, heavyWhole] = measure(true, *passTimer, 83);
+    const auto [frameScoped, controlWhole] = measure(true, *frameTimer, 84);
+    std::cout << "Vulkan isolated light pass ms, alone/after heavy/frame-style after heavy=" << baseline << '/' << isolated
+        << '/' << frameScoped << ", whole windows=" << baselineWhole << '/' << heavyWhole << '/' << controlWhole << '\n';
+    require(heavyWhole > baselineWhole * 4.0 && isolated < heavyWhole * .3 &&
+        std::abs(isolated - baseline) < heavyWhole * .2, "Vulkan charged the heavy predecessor to the isolated light pass");
+}
+
 void verifyOpenGLFrameGpuTiming(OpenGLRenderContext& context, const FrameCallback& noop) {
     const bool hasQueryBuffer = GLAD_GL_VERSION_4_4 || glfwExtensionSupported("GL_ARB_query_buffer_object") ||
         glfwExtensionSupported("GL_AMD_query_buffer_object");
@@ -5720,6 +5797,7 @@ void main() { outputData.value = 1.0lf; }
             // 测试用 glFinish 收齐读回证据；引擎计时器的 poll 不使用同步等待。
             verifyOpenGLFrameGpuTiming(gl, noop);
             verifyFrameGpuTiming(vulkan, beginVulkan, endVulkan, noop);
+            verifyVulkanPassGpuTiming(vulkan, beginVulkan, endVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan asynchronous GPU timing reported errors");
             return;

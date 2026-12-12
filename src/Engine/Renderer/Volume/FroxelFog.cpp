@@ -5,6 +5,8 @@
 #include <Assets/ShaderLibrary.h>
 #include <Base/Camera.h>
 #include <Renderer/RenderGraph/RenderGraph.h>
+#include <Renderer/RenderCommand.h>
+#include <RHI/Shader.h>
 #include <Renderer/Lighting/ClusteredLights.h>
 #include <Renderer/Shadow/LocalShadow.h>
 #include <algorithm>
@@ -336,6 +338,53 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
         });
     return {integrated, medium, programs->composite, extent, tileSize, imageBytes_ * (historyReady ? 2u : 1u), maxDistance,
         localCount, localReferences};
+}
+
+RenderGraphResourceHandle addFroxelDebugSlice(RenderGraph& graph, ShaderLibrary& shaders, const Geometry& quad,
+    const FroxelFogGrid& grid, FroxelDebugView mode, std::uint32_t slice, FroxelFogStats& stats) {
+    if (mode == FroxelDebugView::None || !grid.composite) return {};
+    const auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::FroxelFogDebugShaderName()), ShaderPassType::Forward);
+    if (!shader) return {};
+    const auto source = mode == FroxelDebugView::Density || mode == FroxelDebugView::Source ? grid.medium : grid.integrated;
+    const auto chosenSlice = (std::min)(slice, grid.extent.z - 1);
+    constexpr auto name = "scene/fog-debug-slice";
+    RenderTargetDesc desc;
+    desc.debugName = name;
+    desc.width = static_cast<int>(grid.extent.x);
+    desc.height = static_cast<int>(grid.extent.y);
+    RenderTargetColorDesc color;
+    color.format = TextureFormat::RGBA16_Float;
+    color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    color.sampler.minFilter = TexelFilter::Nearest;
+    color.sampler.magFilter = TexelFilter::Nearest;
+    desc.colors.push_back(color);
+    const auto output = graph.createTransientFramebuffer(name, desc);
+    graph.addPass(name, {RenderGraphResourceAccess::sampleIfWritten(source), {output.colors.front(), TextureAccess::ColorAttachment}},
+        [&graph, &quad, &stats, shader, source, chosenSlice, mode, name, target = output.framebuffer]
+        (RenderContext* context, const RenderGraphPassInputs& inputs) {
+            const auto* volume = inputs.sampledTexture(source);
+            auto* framebuffer = graph.framebufferTarget(target);
+            if (!volume || !framebuffer || !context->beginRendering(framebuffer->framebuffer())) return RenderGraphPassResult::Skipped;
+            const bool bound = context->bindPassTexture3D(0, *volume);
+            const bool drawn = bound && runRenderCommand(name, [&] {
+                GraphicsPipeline pipeline;
+                pipeline.shader = shader.get();
+                pipeline.rasterizationState.cullMode = CullMode::None;
+                context->setDepthStencilState({false, false});
+                context->bindPipeline(pipeline);
+                shader->setInt("volumeTexture", 0);
+                shader->setInt("depthSlice", static_cast<int>(chosenSlice));
+                shader->setInt("mode", static_cast<int>(mode));
+                context->draw(quad, 0, 6);
+            });
+            if (bound) context->restorePassTexture3D(0);
+            const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
+            if (!context->checkErrors(name) || !ended) return RenderGraphPassResult::Failed;
+            if (!drawn) return RenderGraphPassResult::Skipped;
+            stats.debugSlice = chosenSlice;
+            return RenderGraphPassResult::Success;
+        });
+    return output.colors.front();
 }
 
 NAMESPACE_END

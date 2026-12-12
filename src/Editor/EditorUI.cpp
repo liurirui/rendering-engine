@@ -616,6 +616,28 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             if (volume.enabled) {
                 ImGui::InputScalar("Tile Size (px)", ImGuiDataType_U32, &volume.tileSize);
                 ImGui::InputScalar("Depth Slices", ImGuiDataType_U32, &volume.depthSlices);
+                int fogDebugView = static_cast<int>(volume.debugView);
+                if (ImGui::Combo("Fog Slice View", &fogDebugView, "Scene\0Density\0Source\0Scattering\0Transmittance\0")) {
+                    volume.debugView = static_cast<FroxelDebugView>(fogDebugView);
+                }
+                if (volume.debugView != FroxelDebugView::None) {
+                    ImGui::InputScalar("Fog Slice Index", ImGuiDataType_U32, &volume.debugSlice);
+                    if (frame.froxelFog.debugSlice)
+                        ImGui::Text("Showing fog slice %u", *frame.froxelFog.debugSlice);
+                    else if (frame.color)
+                        ImGui::TextUnformatted("Fog slice unavailable");
+                }
+                ImGui::Checkbox("Fog GPU Timings", &volume.measureGpu);
+                if (volume.measureGpu && frame.color) {
+                    const auto& samples = frame.froxelFog.gpu;
+                    if (!samples.available) ImGui::TextUnformatted("Fog GPU timestamps unavailable");
+                    for (std::size_t stage = 0; stage < samples.stages.size(); ++stage) {
+                        if (const auto& sample = samples.stages[stage]) {
+                            ImGui::Text("%s %.3f ms (%llu frames ago)", froxelGpuStageText(static_cast<FroxelGpuStage>(stage)),
+                                sample->milliseconds, static_cast<unsigned long long>(sample->framesAgo));
+                        }
+                    }
+                }
                 ImGui::Checkbox("Directional Scattering", &volume.directionalLighting.enabled);
                 if (volume.directionalLighting.enabled) {
                     ImGui::ColorEdit3("Global Scattering Albedo", &volume.directionalLighting.scatteringAlbedo.x, ImGuiColorEditFlags_Float);

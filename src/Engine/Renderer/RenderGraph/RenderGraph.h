@@ -2,6 +2,7 @@
 
 #include "RenderGraphPass.h"
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -9,6 +10,7 @@
 #include <vector>
 
 namespace realtimerenderingengine {
+class FrameGpuTimer;
 class RenderTargetPool;
 }
 
@@ -33,8 +35,16 @@ public:
     // 分配或录制前验证并排序；就绪的 Pass 优先选择登记顺序靠前的项。
     // 返回 false 表示渲染图无效。各阶段的执行结果另记在 Stats 中。
     bool execute(realtimerenderingengine::RenderContext* context);
+    struct PassGpuTiming {
+        std::string_view pass;
+        realtimerenderingengine::FrameGpuTimer* timer = nullptr;
+        std::uint64_t tag = 0;
+        std::function<bool()> keepSample; // 同一命令阶段有多个执行分支时，按实际分支确认本次样本。
+    };
     // 仅运行可能影响导出或显式副作用的阶段；所有候选和可选输入都参与依赖。
-    bool executeForOutputs(realtimerenderingengine::RenderContext* context);
+    // 可选计时器借用至本次执行结束，仅保留指定阶段成功录制的计时。
+    bool executeForOutputs(realtimerenderingengine::RenderContext* context,
+        const std::vector<PassGpuTiming>& timings = {});
     struct MissingInput {
         std::string pass;
         std::string resource;
@@ -109,7 +119,8 @@ private:
     bool validate() const;
     bool compileOrder(std::vector<std::size_t>& order) const;
     bool validateBufferReadbackOrder(const std::vector<std::size_t>& order) const;
-    bool executePasses(realtimerenderingengine::RenderContext* context, bool outputsOnly);
+    bool executePasses(realtimerenderingengine::RenderContext* context, bool outputsOnly,
+        const std::vector<PassGpuTiming>& timings = {});
     void cullUnusedPasses(std::vector<std::size_t>& order) const;
     struct LeaseChanges {
         std::vector<std::size_t> acquire;
@@ -117,7 +128,8 @@ private:
     };
     std::vector<LeaseChanges> framebufferLifetimes(const std::vector<std::size_t>& order) const;
     void executePass(std::size_t passIndex, realtimerenderingengine::RenderContext* context,
-        std::vector<const RenderGraphResourceAccess*>& ready, RenderGraphPassInputs& inputs);
+        std::vector<const RenderGraphResourceAccess*>& ready, RenderGraphPassInputs& inputs,
+        const std::vector<PassGpuTiming>& timings);
     bool declaresProducer(const RenderGraphResourceAccess& read, std::size_t consumer) const;
     struct AttachmentActions {
         realtimerenderingengine::AttachmentAction load;

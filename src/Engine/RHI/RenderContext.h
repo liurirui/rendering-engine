@@ -225,12 +225,31 @@ public:
     virtual std::optional<FrameGpuTime> poll() = 0;
 };
 
+class FrameTimingScope {
+public:
+    FrameTimingScope(FrameGpuTimer* timer, std::uint64_t tag) : timer_(timer && timer->begin(tag) ? timer : nullptr) {}
+    FrameTimingScope(const FrameTimingScope&) = delete;
+    FrameTimingScope& operator=(const FrameTimingScope&) = delete;
+    ~FrameTimingScope() { finish(false); }
+
+    void finish(bool keepSample) {
+        if (!timer_) return;
+        timer_->end(keepSample);
+        timer_ = nullptr;
+    }
+
+private:
+    FrameGpuTimer* timer_;
+};
+
 class RenderContext
 {
 
 public:
     virtual RenderBackend backend() const { return RenderBackend::Unknown; }
     virtual std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() { return {}; }
+    // 计时区间与同队列前后的 GPU 工作隔开。实现可为诊断在区间边界加入执行依赖。
+    virtual std::unique_ptr<FrameGpuTimer> createPassGpuTimer() { return {}; }
     virtual std::optional<ComputeCapabilities> computeCapabilities() const { return std::nullopt; }
     virtual std::uint32_t maxFragmentStorageBuffers() const { return 0; }
     virtual bool supportsStorageImageFormat(TextureFormat) const { return false; }

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "analytic_fog_fixture.h"
+#include "fog_evidence.h"
+#include <Engine/Scene/SceneRendering.h>
 
 namespace volume_test {
 
@@ -60,10 +62,12 @@ void verifyFroxelDirectionalLighting(realtimerenderingengine::RenderContext& con
     options.froxelFog.tileSize = 1;
     options.froxelFog.directionalLighting.enabled = true;
     options.froxelFog.directionalLighting.scatteringAlbedo = {.8f, .65f, .5f};
+    RenderedFrame lastFrame;
     const auto render = [&](bool useFog, FroxelDirectionalLightingStatus lighting, std::uint32_t projections = 0) {
         options.froxelFog.enabled = useFog;
         beginFrame();
-        const auto frame = renderer.renderFrame(scene, camera, options);
+        lastFrame = renderer.renderFrame(scene, camera, options);
+        const auto& frame = lastFrame;
         submitFrame();
         require(frame.color && frame.sceneFog == (useFog ? SceneFogStatus::Froxel : SceneFogStatus::Disabled) &&
             frame.froxelFog.directionalLighting == lighting && frame.froxelFog.directionalShadowProjections == projections &&
@@ -71,6 +75,129 @@ void verifyFroxelDirectionalLighting(realtimerenderingengine::RenderContext& con
             "directional fog did not publish the requested stages");
         return glm::vec3(readPixels(*frame.color)[center]);
     };
+
+    const FogEvidence evidence(backend);
+    const auto regularOptions = options;
+    options.froxelFog.measureGpu = true;
+    options.froxelFog.temporal.enabled = true;
+    options.froxelFog.temporal.jitter = false;
+    sun->shadowSettings.cascadeCount = 1;
+    caster->getTransform().setLocalPosition({-5.f, 2.f, 1.f});
+    // 每次提交后读回颜色，让后续帧可取出异步时间戳。
+    for (int pass = 0; pass < 5; ++pass) render(true, FroxelDirectionalLightingStatus::Shadowed, 1);
+    const auto& gpu = lastFrame.froxelFog.gpu;
+    if (gpu.available) {
+        for (std::size_t stage = 0; stage < gpu.stages.size(); ++stage) {
+            const auto& sample = gpu.stages[stage];
+            require(sample && std::isfinite(sample->milliseconds) && sample->milliseconds >= 0.0 && sample->framesAgo > 0,
+                "froxel phase did not return a finished GPU timestamp");
+            std::cout << backend << " fog GPU " << froxelGpuStageText(static_cast<FroxelGpuStage>(stage)) << '='
+                << sample->milliseconds << " ms, age=" << sample->framesAgo << '\n';
+        }
+    }
+    if (gpu.available) {
+        auto hostInput = extractRenderFrameInput(scene);
+        hostInput.historyKey = 0;
+        auto hostOptions = options;
+        const RenderViewId firstView{31, 1};
+        const RenderViewId secondView{32, 1};
+        const RenderViewId reusedView{31, 2};
+        const auto gpuFrame = [&](RenderViewId view, SceneFogStatus expected) {
+            hostOptions.viewId = view;
+            beginFrame();
+            const auto frame = renderer.renderFrame(hostInput, camera, hostOptions);
+            submitFrame();
+            require(frame.color && frame.sceneFog == expected && frame.froxelFog.gpu.available,
+                "fog profiling did not run through the host scene input");
+            readPixels(*frame.color);
+            return frame.froxelFog.gpu.stages[static_cast<std::size_t>(FroxelGpuStage::Composite)];
+        };
+        require(!gpuFrame(firstView, SceneFogStatus::Froxel) && !gpuFrame(secondView, SceneFogStatus::Froxel),
+            "first frame of an independent untracked view inherited another view's timing");
+        const auto firstTiming = gpuFrame(firstView, SceneFogStatus::Froxel);
+        const auto secondTiming = gpuFrame(secondView, SceneFogStatus::Froxel);
+        require(firstTiming && secondTiming && firstTiming->framesAgo == 1 && secondTiming->framesAgo == 1,
+            "alternating host views did not recover their own previous timing");
+
+        hostOptions.froxelFog.imageBudgetBytes = 1;
+        const auto beforeFallback = gpuFrame(firstView, SceneFogStatus::Analytic);
+        const auto afterFallback = gpuFrame(firstView, SceneFogStatus::Analytic);
+        require(beforeFallback && afterFallback && beforeFallback->framesAgo == 1 && afterFallback->framesAgo == 2 &&
+            beforeFallback->milliseconds == afterFallback->milliseconds,
+            "analytic fallback overwrote the measured froxel composite");
+        hostOptions.froxelFog.imageBudgetBytes = options.froxelFog.imageBudgetBytes;
+
+        require(!gpuFrame(reusedView, SceneFogStatus::Froxel), "a new viewport generation inherited old timings");
+        renderer.releaseViewHistory(firstView);
+        const auto reusedTiming = gpuFrame(reusedView, SceneFogStatus::Froxel);
+        require(reusedTiming && reusedTiming->framesAgo == 1, "releasing the old generation cleared the new profile");
+        renderer.releaseViewHistory(reusedView);
+        require(!gpuFrame(reusedView, SceneFogStatus::Froxel), "closing a viewport kept its GPU profile");
+        renderer.releaseViewHistory(reusedView);
+        renderer.releaseViewHistory(secondView);
+        std::cout << backend << " fog GPU host view ages=" << firstTiming->framesAgo << '/' << secondTiming->framesAgo
+            << ", kept froxel composite through analytic ages=" << beforeFallback->framesAgo << '/' << afterFallback->framesAgo
+            << ", new generation age=" << reusedTiming->framesAgo << '\n';
+    }
+    options.froxelFog.measureGpu = false;
+    options.froxelFog.temporal.enabled = false;
+    options.froxelFog.debugSlice = (std::numeric_limits<std::uint32_t>::max)();
+    const float sigma = options.analyticFog.extinction;
+    const float finalTransmittance = std::exp(-sigma * options.analyticFog.maxDistance);
+    constexpr float centerSource = .8f;
+    struct SliceCheck {
+        FroxelDebugView mode;
+        const char* filename;
+        float centerRed;
+    };
+    const std::array slices{
+        SliceCheck{FroxelDebugView::Density, "density", sigma / (1.f + sigma)},
+        SliceCheck{FroxelDebugView::Source, "source", 1.f - std::exp(-centerSource)},
+        SliceCheck{FroxelDebugView::Scattering, "scattering", 1.f - std::exp(-centerSource * (1.f - finalTransmittance))},
+        SliceCheck{FroxelDebugView::Transmittance, "transmittance", finalTransmittance}
+    };
+    for (const auto& slice : slices) {
+        options.froxelFog.debugView = slice.mode;
+        render(true, FroxelDirectionalLightingStatus::Shadowed, 1);
+        const auto* diagnostic = lastFrame.froxelDebugColor;
+        require(diagnostic && diagnostic->width() == extent.x && diagnostic->height() == extent.y &&
+            lastFrame.froxelFog.debugSlice == options.froxelFog.depthSlices - 1 && !lastFrame.froxelFog.gpu.available,
+            "froxel debug slice did not publish the last tile grid");
+        const auto diagnosticPixels = readPixels(*diagnostic);
+        const float error = std::abs(diagnosticPixels[center].r - slice.centerRed);
+        std::cout << backend << " fog debug " << slice.filename << " red/reference=" << diagnosticPixels[center].r
+            << '/' << slice.centerRed << ", error=" << error << '\n';
+        require(error < .002f, "froxel debug slice did not show the actual volume quantity");
+        evidence.write(slice.filename, 0, extent, diagnosticPixels, true);
+    }
+    options.froxelFog.debugView = FroxelDebugView::Transmittance;
+    options.froxelFog.debugSlice = 0;
+    render(true, FroxelDirectionalLightingStatus::Shadowed, 1);
+    const float firstFar = Camera::nearPlane * std::pow(options.analyticFog.maxDistance / Camera::nearPlane,
+        1.f / float(options.froxelFog.depthSlices));
+    require(lastFrame.froxelDebugColor && lastFrame.froxelFog.debugSlice == 0 &&
+        std::abs(readPixels(*lastFrame.froxelDebugColor)[center].r - std::exp(-sigma * firstFar)) < .002f,
+        "froxel debug view ignored the requested first depth slice");
+    options = regularOptions;
+    if (evidence) {
+        const glm::ivec2 captureExtent{164, 100};
+        renderer.resize(captureExtent.x, captureExtent.y);
+        options.froxelFog.enabled = true;
+        options.froxelFog.tileSize = 2;
+        sun->shadowSettings.cascadeCount = 3;
+        for (unsigned frameIndex = 0; frameIndex < 24; ++frameIndex) {
+            const float movement = std::sin(3.14159265f * float(frameIndex) / 23.f);
+            caster->getTransform().setLocalPosition({-3.4f + 3.2f * movement, 2.f, 1.f});
+            beginFrame();
+            const auto frame = renderer.renderFrame(scene, camera, options);
+            submitFrame();
+            require(frame.color && frame.sceneFog == SceneFogStatus::Froxel && frame.froxelFog.directionalShadowProjections == 3,
+                "moving fog occluder evidence lost the cascade path");
+            evidence.write("moving-occluder", frameIndex, captureExtent, readPixels(*frame.color));
+        }
+        renderer.resize(extent.x, extent.y);
+        options = regularOptions;
+    }
 
     const float transmittance = std::exp(-options.analyticFog.extinction * camera.position().z);
     const auto expectedScattering = [&](float g) {

@@ -14,21 +14,59 @@
 
 NAMESPACE_START
 
-namespace {
-class FrameTimingScope {
+class Renderer::FroxelProfile {
 public:
-    FrameTimingScope(FrameGpuTimer* timer, std::uint64_t tag) : timer_(timer && timer->begin(tag) ? timer : nullptr) {}
-    ~FrameTimingScope() { finish(false); }
-    void finish(bool keep) {
-        if (!timer_) return;
-        timer_->end(keep);
-        timer_ = nullptr;
+    FroxelProfile(RenderContext& context, RenderViewId viewId) : viewId_(viewId) {
+        for (auto& timer : timers_) timer = context.createPassGpuTimer();
+        schedule_.reserve(stages_.size());
+    }
+
+    RenderViewId viewId() const { return viewId_; }
+
+    const std::vector<RenderGraph::PassGpuTiming>& beginFrame(const MeshRenderer& meshRenderer) {
+        ++frame_;
+        schedule_.clear();
+        for (std::size_t stage = 0; stage < timers_.size(); ++stage) {
+            if (!timers_[stage]) continue;
+            while (const auto sample = timers_[stage]->poll()) completed_[stage] = sample;
+        }
+        for (const auto& [name, stage] : stages_) {
+            const auto& timer = timers_[static_cast<std::size_t>(stage)];
+            if (!timer) continue;
+            RenderGraph::PassGpuTiming timing{name, timer.get(), frame_};
+            if (stage == FroxelGpuStage::Composite) {
+                timing.keepSample = [&meshRenderer] { return meshRenderer.sceneFogStatus() == SceneFogStatus::Froxel; };
+            }
+            schedule_.push_back(std::move(timing));
+        }
+        return schedule_;
+    }
+
+    FroxelGpuStats stats() const {
+        FroxelGpuStats stats;
+        stats.available = !schedule_.empty();
+        for (std::size_t stage = 0; stage < completed_.size(); ++stage) {
+            if (const auto& sample = completed_[stage])
+                stats.stages[stage] = FroxelGpuSample{sample->milliseconds, frame_ - sample->tag};
+        }
+        return stats;
     }
 
 private:
-    FrameGpuTimer* timer_;
+    static constexpr auto count = static_cast<std::size_t>(FroxelGpuStage::Count);
+    static constexpr std::array stages_{
+        std::pair{std::string_view("inject fog media"), FroxelGpuStage::Injection},
+        std::pair{std::string_view("seed fog history"), FroxelGpuStage::History},
+        std::pair{std::string_view("reproject fog history"), FroxelGpuStage::History},
+        std::pair{std::string_view("integrate fog along Z"), FroxelGpuStage::Integration},
+        std::pair{std::string_view("scene/fog-composite"), FroxelGpuStage::Composite}
+    };
+    RenderViewId viewId_;
+    std::array<std::unique_ptr<FrameGpuTimer>, count> timers_;
+    std::array<std::optional<FrameGpuTime>, count> completed_;
+    std::vector<RenderGraph::PassGpuTiming> schedule_;
+    std::uint64_t frame_ = 0;
 };
-}
 
 // Halton(2,3) 前八项从索引 1 起。减去这个有限窗口的实际均值，完整循环没有固定方向的偏移。
 static const std::array<glm::vec2, 8> haltonJitterPixels = [] {
@@ -414,7 +452,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (options.screenSpaceReflection.exportTrace && sceneOutput.reflectionTrace.isValid()) {
         traceExport = frameGraph_.exportTexture("frame screen-space reflection trace", {sceneOutput.reflectionTrace});
     }
-    RenderGraphExportHandle fogVolumeExport;
+    RenderGraphExportHandle fogVolumeExport, fogDebugExport;
+    if (sceneOutput.fogDebug.isValid())
+        fogDebugExport = frameGraph_.exportTexture("frame fog debug slice", {sceneOutput.fogDebug});
     if (options.froxelFog.exportIntegrated && sceneOutput.integratedFog.isValid()) {
         fogVolumeExport = frameGraph_.exportTexture("frame integrated fog volume", {sceneOutput.integratedFog});
     }
@@ -433,7 +473,19 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     // 计时覆盖帧图的 GPU 命令。窗口呈现、工作台和 CPU 端建图在区间之外。
     FrameTimingScope timing(targetsReady && options.dynamicResolution.enabled ? gpuTimer_.get() : nullptr,
         dynamicResolution_.timingTag());
-    const bool graphValid = frameGraph_.executeForOutputs(&renderContext_);
+    FroxelProfile* fogProfile = nullptr;
+    if (options.froxelFog.enabled && options.froxelFog.measureGpu) {
+        auto& slot = fogProfiles_[options.viewId.slot];
+        if (!slot || !(slot->viewId() == options.viewId)) {
+            slot = std::make_unique<FroxelProfile>(renderContext_, options.viewId);
+        }
+        fogProfile = slot.get();
+    } else if (const auto slot = fogProfiles_.find(options.viewId.slot);
+        slot != fogProfiles_.end() && slot->second->viewId() == options.viewId) {
+        fogProfiles_.erase(slot);
+    }
+    const bool graphValid = fogProfile ? frameGraph_.executeForOutputs(&renderContext_, fogProfile->beginFrame(*meshRenderer_)) :
+        frameGraph_.executeForOutputs(&renderContext_);
     const bool sceneWritten = graphValid && frameGraph_.wasWritten(sceneOutput.hdr);
     frame.color = sceneWritten ? frameGraph_.exportedTexture(hdrExport) : nullptr;
     if (frame.color) frame.hdrResourceName = frameGraph_.exportedTextureName(hdrExport);
@@ -456,9 +508,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.screenSpaceReflectionApplied = meshRenderer_->screenSpaceReflectionApplied();
     frame.sceneFog = meshRenderer_->sceneFogStatus();
     frame.froxelFog = meshRenderer_->froxelFogStats();
+    if (fogProfile) frame.froxelFog.gpu = fogProfile->stats();
     if (frame.sceneFog == SceneFogStatus::Froxel) {
         frame.integratedFogVolume = frameGraph_.exportedTexture(fogVolumeExport);
+        frame.froxelDebugColor = frameGraph_.exportedTexture(fogDebugExport);
     } else {
+        frame.froxelFog.debugSlice.reset();
         if (options.froxelFog.enabled && options.froxelFog.temporal.requested())
             frame.froxelFog.temporal = FroxelTemporalStatus::Unavailable;
         // 投影计数只描述最终参与画面合成的体积阴影。
@@ -618,6 +673,8 @@ UpscalerAvailability Renderer::upscalerAvailability(UpscalerMode mode) const {
 }
 
 void Renderer::releaseViewHistory(RenderViewId viewId) {
+    const auto profile = fogProfiles_.find(viewId.slot);
+    if (profile != fogProfiles_.end() && profile->second->viewId() == viewId) fogProfiles_.erase(profile);
     const auto history = viewHistories_.find(viewId.slot);
     if (history != viewHistories_.end() && history->second.viewId == viewId) viewHistories_.erase(history);
     if (lastMotionView_ && *lastMotionView_ == viewId) lastMotionView_.reset();

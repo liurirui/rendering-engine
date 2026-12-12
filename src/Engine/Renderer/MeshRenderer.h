@@ -44,6 +44,7 @@ struct ScenePassOutput {
     RenderGraphResourceHandle reflectedOpaqueColor;
     std::shared_ptr<const ScreenSpaceReflectionMeasurement> reflectionMeasurement;
     RenderGraphResourceHandle integratedFog;
+    RenderGraphResourceHandle fogDebug;
 };
 
 class MeshRenderer {

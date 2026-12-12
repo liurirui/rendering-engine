@@ -116,6 +116,7 @@ public:
     static const char* AnalyticFogShaderName();
     static const char* FroxelFogInjectShaderName();
     static const char* FroxelFogIntegrateShaderName();
+    static const char* FroxelFogDebugShaderName();
     static const char* ToneMapShaderName();
     static const char* LuminanceClearShaderName();
     static const char* ClusterLightCountShaderName();

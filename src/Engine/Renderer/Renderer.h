@@ -134,6 +134,8 @@ struct RenderedFrame {
     FroxelFogStats froxelFog;
     // 请求导出时借用已合成的三维视锥网格。RGB 是散射辐亮度，A 是透射率。有效期同 color。
     const Texture2D* integratedFogVolume = nullptr;
+    // 一张视锥体素的线性显示诊断图。宽高等于瓦片网格，有效期同 color。
+    const Texture2D* froxelDebugColor = nullptr;
     // 本帧实际绑定不透明背景的透射绘制数。其余透明绘制沿用普通混合。
     std::uint32_t transparentTransmissionDraws = 0;
     // 成功加权合成的绘制数。不可用时这些材质回退到有序透明。
@@ -155,7 +157,7 @@ public:
     // 接收显示帧缓冲的物理像素尺寸。场景目标沿用上一次成功采用的倍率。
     // 相同尺寸时也允许显式重试此前未成功分配的目标。
     void resize(int width, int height);
-    // 视口关闭时释放它的相机和实例历史；过期世代的通知不会清除新视口。
+    // 视口关闭时释放它的相机、实例历史和诊断计时。过期世代的通知不会清除新视口。
     void releaseViewHistory(RenderViewId viewId);
 
     const RenderStats& getRenderStats() const;
@@ -195,6 +197,9 @@ private:
         std::weak_ptr<const MeshResource> geometry;
         std::uint64_t motionGeneration;
     };
+    class FroxelProfile;
+    // 诊断计时按视口槽和世代归属，宿主无需提供场景时域历史键。
+    std::map<std::uint64_t, std::unique_ptr<FroxelProfile>> fogProfiles_;
     struct ViewHistory {
         CameraView view;
         ViewSamplingHistory sampling;

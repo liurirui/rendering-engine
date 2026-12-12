@@ -247,6 +247,15 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 if (!lastFrameCleared) Logger::Warn("Vulkan Viewer presented a clear frame while display output was unavailable.");
             }
             lastFrameCleared = cleared;
+            if (options.froxelFog.measureGpu && frame.color) {
+                const auto& timings = frame.froxelFog.gpu;
+                for (std::size_t index = 0; index < timings.stages.size(); ++index) {
+                    if (const auto& sample = timings.stages[index]) {
+                        Logger::Info(std::string("Vulkan Viewer fog GPU ") + froxelGpuStageText(static_cast<FroxelGpuStage>(index)) +
+                            "=" + std::to_string(sample->milliseconds) + " ms, age=" + std::to_string(sample->framesAgo));
+                    }
+                }
+            }
             const auto fogStatus = std::tuple(frame.sceneFog, frame.froxelFog.fallback, frame.froxelFog.directionalLighting,
                 frame.froxelFog.directionalShadowProjections, frame.froxelFog.localLighting, frame.froxelFog.localShadowProjections,
                 frame.froxelFog.temporal, frame.froxelFog.extent, frame.transparentFogDraws);

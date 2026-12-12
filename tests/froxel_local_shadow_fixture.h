@@ -62,6 +62,36 @@ void verifyFroxelLocalShadows(realtimerenderingengine::RenderContext& context, c
         return Probe{surface, fogged - transmittance * surface, frame.localShadows};
     };
 
+    const FogEvidence evidence(backend);
+    if (evidence) {
+        const glm::ivec2 captureExtent{164, 100};
+        const auto referenceOptions = options;
+        renderer.resize(captureExtent.x, captureExtent.y);
+        options.froxelFog.tileSize = 2;
+        options.froxelFog.temporal.enabled = true;
+        options.froxelFog.temporal.jitter = true;
+        const float pointIntensity = point->getIntensity();
+        point->setIntensity(0.f);
+        board->getTransform().setLocalPosition({-.34f, 2.f, .84f});
+        for (unsigned frameIndex = 0; frameIndex < 24; ++frameIndex) {
+            const float phase = float(frameIndex) / 23.f;
+            options.time = phase * 2.f;
+            const glm::vec3 position = lightPosition + glm::vec3(1.25f * phase, 0.f, 0.f);
+            spot->setPosition(position);
+            spot->setDirection(glm::vec3(-.55f + 1.1f * phase, 2.f, 0.f) - position);
+            beginFrame();
+            const auto frame = renderer.renderFrame(scene, camera, options);
+            submitFrame();
+            require(frame.color && frame.sceneFog == SceneFogStatus::Froxel && frame.froxelFog.localShadowProjections == 1,
+                "moving spotlight evidence lost its froxel shadow projection");
+            evidence.write("moving-spotlight", frameIndex, captureExtent, readPixels(*frame.color));
+        }
+        point->setIntensity(pointIntensity);
+        spot->setPosition(lightPosition);
+        spot->setDirection(glm::vec3(0.f, 2.f, 0.f) - lightPosition);
+        renderer.resize(extent.x, extent.y);
+        options = referenceOptions;
+    }
     board->getTransform().setLocalPosition({-4.f, 2.f, .84f});
     const auto open = render(true);
     // 挡板放在同一光束上且留出相机中心射线，固定接收面深度和雾透射率。

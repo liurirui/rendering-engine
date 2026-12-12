@@ -1072,6 +1072,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             {mainLight, shadowTarget, shadowAtlas, lightSpaceMatrix, cascades ? &*cascades : nullptr},
             volumeGrid, {local.handle, localShadowPlan.get(), local.tilesToRender != 0}, fogHistory, froxelFogStats_);
     }
+    RenderGraphResourceHandle fogDebug;
     if (fog || fogGrid.composite) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
         if (fullscreenQuad_) {
@@ -1081,6 +1082,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             }
             addSceneFogPass(rg, shaders, *fullscreenQuad_, fogFramebuffer_, sceneTarget, bloomMask, depth, view, fog, fogGrid,
                 sceneFogStatus_, froxelFogStats_);
+            fogDebug = addFroxelDebugSlice(rg, shaders, *fullscreenQuad_, fogGrid, options.froxelFog.debugView,
+                options.froxelFog.debugSlice, froxelFogStats_);
         }
     }
     if (splitTransparency) {
@@ -1117,7 +1120,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (!multisampled) {
         const bool exportSurface = options.needsSceneVelocity() || options.usesShutterBlur();
         return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, grid, opaqueColor,
-            surface.normalRoughness, ao.full, ao.half, ao.algorithm, hierarchy, trace, reflectedOpaque, reflectionMeasurement, fogGrid.integrated};
+            surface.normalRoughness, ao.full, ao.half, ao.algorithm, hierarchy, trace, reflectedOpaque, reflectionMeasurement,
+            fogGrid.integrated, fogDebug};
     }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());

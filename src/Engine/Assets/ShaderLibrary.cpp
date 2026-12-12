@@ -124,6 +124,7 @@ const char* ShaderLibrary::ScreenSpaceReflectionReduceShaderName() { return "eng
 const char* ShaderLibrary::AnalyticFogShaderName() { return "engine/scene/analytic-fog"; }
 const char* ShaderLibrary::FroxelFogInjectShaderName() { return "engine/scene/fog-inject"; }
 const char* ShaderLibrary::FroxelFogIntegrateShaderName() { return "engine/scene/fog-integrate"; }
+const char* ShaderLibrary::FroxelFogDebugShaderName() { return "engine/scene/fog-debug-slice"; }
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
 const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighting/cluster-count"; }
@@ -278,6 +279,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
     auto fogIntegrate = fogSeed;
     fogIntegrate.storageBuffers.push_back({0, BufferAccess::StorageRead});
     registerComputePass(FroxelFogIntegrateShaderName(), fogIntegrate);
+    registerPass(FroxelFogDebugShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/froxel_fog_debug.frag", ""});
     fogIntegrate.storageBuffers.push_back({4, BufferAccess::StorageRead});
     fogIntegrate.storageImages.push_back({3, TextureFormat::RGBA16_Float, TextureAccess::StorageRead, TextureKind::ThreeD});
     registerComputePass(fogReprojectHistory, std::move(fogIntegrate));

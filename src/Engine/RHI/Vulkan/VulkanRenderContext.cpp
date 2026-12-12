@@ -601,7 +601,8 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
 
 class VulkanRenderContext::TimestampTimer final : public FrameGpuTimer {
 public:
-    TimestampTimer(State& owner, TimestampProperties properties) : owner_(owner), properties_(properties) {
+    TimestampTimer(State& owner, TimestampProperties properties, bool isolatePass)
+        : owner_(owner), properties_(properties), isolatePass_(isolatePass) {
         VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         info.queryType = VK_QUERY_TYPE_TIMESTAMP;
         info.queryCount = static_cast<std::uint32_t>(2 * pending_.size());
@@ -621,7 +622,7 @@ public:
         pending_[slot] = {tag, false, owner_.frameSubmission};
         const auto query = static_cast<std::uint32_t>(2 * slot);
         vkCmdResetQueryPool(owner_.frame, queries_, query, 2);
-        vkCmdWriteTimestamp2(owner_.frame, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, queries_, query);
+        writeTimestamp(query, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
         active_ = true;
         return true;
     }
@@ -631,7 +632,7 @@ public:
         const auto slot = writeSlot();
         if (pending_[slot].submission != owner_.frameSubmission) return;
         const auto query = static_cast<std::uint32_t>(2 * slot + 1);
-        vkCmdWriteTimestamp2(owner_.frame, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, queries_, query);
+        writeTimestamp(query, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
         pending_[slot].keep = keepSample;
         ++pendingCount_;
         active_ = false;
@@ -665,6 +666,21 @@ public:
     }
 
 private:
+    void writeTimestamp(std::uint32_t index, VkPipelineStageFlags2 frameStage) const {
+        const auto stage = isolatePass_ ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : frameStage;
+        vkCmdWriteTimestamp2(owner_.frame, stage, queries_, index);
+        if (!isolatePass_) return;
+
+        // 时间戳先等此前的全部命令，再由纯执行依赖约束后续工作。仅诊断的独立阶段使用此边界。
+        VkMemoryBarrier2 order{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        order.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        order.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependency.memoryBarrierCount = 1;
+        dependency.pMemoryBarriers = &order;
+        vkCmdPipelineBarrier2(owner_.frame, &dependency);
+    }
+
     struct PendingMeasurement {
         std::uint64_t tag;
         bool keep;
@@ -678,6 +694,7 @@ private:
     }
     State& owner_;
     TimestampProperties properties_;
+    bool isolatePass_ = false;
     VkQueryPool queries_ = VK_NULL_HANDLE;
     std::array<PendingMeasurement, 4> pending_{};
     std::size_t readSlot_ = 0;
@@ -686,11 +703,19 @@ private:
 };
 
 std::unique_ptr<FrameGpuTimer> VulkanRenderContext::createFrameGpuTimer() {
+    return createTimestampTimer(false);
+}
+
+std::unique_ptr<FrameGpuTimer> VulkanRenderContext::createPassGpuTimer() {
+    return createTimestampTimer(true);
+}
+
+std::unique_ptr<FrameGpuTimer> VulkanRenderContext::createTimestampTimer(bool isolatePass) {
     auto& s = *state_;
     if (!s.device) return {};
     const auto properties = queryTimestampProperties(s.physical, s.queueFamily);
     if (!properties.bits) return {};
-    auto timer = std::make_unique<TimestampTimer>(s, properties);
+    auto timer = std::make_unique<TimestampTimer>(s, properties, isolatePass);
     if (!timer->isValid()) return {};
     return timer;
 }

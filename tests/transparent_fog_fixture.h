@@ -1,6 +1,7 @@
 #pragma once
 
 #include "analytic_fog_fixture.h"
+#include "fog_evidence.h"
 #include "shader_include_fixture.h"
 #include <Engine/RHI/Shader.h>
 #include <iterator>
@@ -19,7 +20,7 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
     Renderer renderer(context, assets);
     renderer.resize(extent.x, extent.y);
     Scene scene("Fogged transparent fragments at three depths");
-    const Camera camera({0.f, 0.f, 3.f});
+    Camera camera({0.f, 0.f, 3.f});
 
     MeshAsset panel;
     panel.hasNormals = true;
@@ -33,7 +34,7 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
     panel.indices = {0, 1, 2, 0, 2, 3};
     const auto geometry = assets.loadMeshResource("fog:transparent-panel", panel);
     require(geometry != nullptr, "fogged transparency panel did not upload");
-    const auto addLayer = [&](const char* name, float depth, glm::vec3 color, float opacity) {
+    const auto addLayer = [&](const char* name, float depth, glm::vec3 color, float opacity, SceneNode** created = nullptr) {
         const auto material = std::make_shared<MaterialAsset>();
         material->material.diffuseColor = glm::vec3(0.f);
         material->material.emissiveColor = color;
@@ -45,6 +46,7 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
         mesh->castShadows = false;
         mesh->materialAsset = material;
         auto node = std::make_unique<SceneNode>(name);
+        if (created) *created = node.get();
         node->getTransform().setLocalPosition({0.f, 0.f, camera.position().z - depth});
         node->addMesh(std::move(mesh));
         require(scene.attach(std::move(node)), "fogged transparent layer did not attach");
@@ -54,8 +56,10 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
     constexpr float backgroundDepth = 4.f, farDepth = 2.8f, nearDepth = 1.6f;
     constexpr float farAlpha = .35f, nearAlpha = .62f;
     const auto backdrop = addLayer("Fog backdrop", backgroundDepth, background, 1.f);
-    const auto farLayer = addLayer("Far transparent layer", farDepth, farColor, farAlpha);
-    const auto nearLayer = addLayer("Near transparent layer", nearDepth, nearColor, nearAlpha);
+    SceneNode* farNode = nullptr;
+    SceneNode* nearNode = nullptr;
+    const auto farLayer = addLayer("Far transparent layer", farDepth, farColor, farAlpha, &farNode);
+    const auto nearLayer = addLayer("Near transparent layer", nearDepth, nearColor, nearAlpha, &nearNode);
     RenderFrameOptions options;
     options.clearColor = {0.f, 0.f, 0.f, 1.f};
     options.analyticFog.color = {.22f, .45f, .65f};
@@ -204,6 +208,47 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
     const float analyticGlass = checkGlass(SceneFogStatus::Analytic);
     options.froxelFog.enabled = true;
     const float froxelGlass = checkGlass(volumeStatus);
+    const FogEvidence evidence(backend);
+    if (evidence && volumeAvailable && weightedSupported) {
+        const auto captureOptions = options;
+        const auto savedGlass = glass;
+        const glm::ivec2 captureExtent{159, 105};
+        renderer.resize(captureExtent.x, captureExtent.y);
+        options.froxelFog.tileSize = 2;
+        options.froxelFog.temporal.enabled = true;
+        auto medium = std::make_unique<SceneNode>("Fog crossing the glass and particles");
+        auto* mediumNode = medium.get();
+        medium->getTransform().setLocalPosition({.32f, 0.f, .32f});
+        medium->getTransform().setLocalScale({.75f, .44f, .42f});
+        medium->setFogMedium(FogMedium{FogMediumShape::Sphere, 2.5f, {.8f, .5f, .2f}});
+        require(scene.attach(std::move(medium)), "glass and particle evidence medium did not attach");
+        nearNode->getTransform().setLocalScale({.25f, .28f, 1.f});
+        farNode->getTransform().setLocalScale({.24f, .2f, 1.f});
+        glass.refractiveIndex = 1.38f;
+        for (unsigned frameIndex = 0; frameIndex < 24; ++frameIndex) {
+            const float phase = float(frameIndex) / 23.f;
+            options.time = phase * 2.f;
+            camera.setPosition({-.28f + .56f * phase, 0.f, 3.f});
+            nearNode->getTransform().setLocalPosition({-.24f, 0.f, 3.f - nearDepth});
+            farNode->getTransform().setLocalPosition({.85f - 1.7f * phase, -.12f, 3.f - farDepth});
+            beginFrame();
+            const auto frame = renderer.renderFrame(scene, camera, options);
+            submitFrame();
+            require(frame.color && frame.sceneFog == SceneFogStatus::Froxel && frame.transparentTransmissionDraws == 1 &&
+                frame.transparentFogDraws == 2 && frame.weightedTransparencyDraws == 1,
+                "mixed glass and particle evidence lost a rendering stage");
+            evidence.write("glass-and-particles", frameIndex, captureExtent, readPixels(*frame.color));
+        }
+        camera.setPosition({0.f, 0.f, 3.f});
+        nearNode->getTransform().setLocalScale(glm::vec3(1.f));
+        farNode->getTransform().setLocalScale(glm::vec3(1.f));
+        nearNode->getTransform().setLocalPosition({0.f, 0.f, 3.f - nearDepth});
+        farNode->getTransform().setLocalPosition({0.f, 0.f, 3.f - farDepth});
+        mediumNode->setVisible(false);
+        renderer.resize(extent.x, extent.y);
+        options = captureOptions;
+        glass = savedGlass;
+    }
     options.froxelFog.enabled = false;
     const auto uniformGlassFog = options.analyticFog;
     options.analyticFog.heightFalloff = .55f;

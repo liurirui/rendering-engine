@@ -5,6 +5,7 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -302,12 +303,17 @@ inline const char* froxelTemporalStatusText(FroxelTemporalStatus status) {
     return "unknown";
 }
 
+enum class FroxelDebugView { None, Density, Source, Scattering, Transmittance };
+
 struct FroxelFogOptions {
     bool enabled = false; // 注入全局及场景局部介质。体积路径不可用时沿用全局解析雾。
     std::uint32_t tileSize = 8; // 场景像素，横纵使用同一瓦片宽度。
     std::uint32_t depthSlices = 64;
     std::uint64_t imageBudgetBytes = 128ull * 1024 * 1024; // 当前视图的介质、累计散射和双历史纹理合计预算。
     bool exportIntegrated = false;
+    bool measureGpu = false; // 非阻塞地读取本视图各雾阶段的 GPU 时间。
+    FroxelDebugView debugView = FroxelDebugView::None;
+    std::uint32_t debugSlice = 16; // 从近到远的零基深度层号，超出范围时取最后一层。
     FroxelDirectionalLightingOptions directionalLighting;
     FroxelLocalLightingOptions localLighting;
     FroxelTemporalOptions temporal;
@@ -328,6 +334,28 @@ inline const char* froxelFogFallbackText(FroxelFogFallback reason) {
     return "unknown";
 }
 
+enum class FroxelGpuStage { Injection, History, Integration, Composite, Count };
+
+inline const char* froxelGpuStageText(FroxelGpuStage stage) {
+    switch (stage) {
+    case FroxelGpuStage::Injection: return "Media and light injection";
+    case FroxelGpuStage::History: return "Volume history";
+    case FroxelGpuStage::Integration: return "Depth integration";
+    case FroxelGpuStage::Composite: return "Froxel fog composite";
+    default: return "";
+    }
+}
+
+struct FroxelGpuSample {
+    double milliseconds = 0.0;
+    std::uint64_t framesAgo = 0; // 同一视图中，从记录到读回之间的帧数。
+};
+
+struct FroxelGpuStats {
+    bool available = false;
+    std::array<std::optional<FroxelGpuSample>, static_cast<std::size_t>(FroxelGpuStage::Count)> stages;
+};
+
 struct FroxelFogStats {
     glm::uvec3 extent{0}; // 成功合成时的实际体素尺寸。
     std::uint64_t imageBytes = 0;
@@ -339,6 +367,8 @@ struct FroxelFogStats {
     FroxelLocalLightingStatus localLighting = FroxelLocalLightingStatus::Disabled;
     std::uint32_t localShadowProjections = 0; // 本帧体积注入所用图集的有效瓦片数。
     FroxelTemporalStatus temporal = FroxelTemporalStatus::Disabled;
+    FroxelGpuStats gpu;
+    std::optional<std::uint32_t> debugSlice; // 成功绘出诊断时的实际切片。
 };
 
 struct RenderFrameOptions {

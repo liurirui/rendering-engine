@@ -20,6 +20,7 @@ class VulkanRenderContext : public RenderContext {
 public:
     RenderBackend backend() const override { return RenderBackend::Vulkan; }
     std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override;
+    std::unique_ptr<FrameGpuTimer> createPassGpuTimer() override;
     VulkanRenderContext();
     ~VulkanRenderContext() override;
     std::optional<RenderDeviceInfo> deviceInfo() const override;
@@ -97,6 +98,7 @@ public:
 private:
     struct State;
     class TimestampTimer;
+    std::unique_ptr<FrameGpuTimer> createTimestampTimer(bool isolatePass);
     class FsrUpscaler;
     class XessUpscaler;
     class DlssUpscaler;

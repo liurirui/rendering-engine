@@ -179,6 +179,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             frameOptions.analyticFog.extinction = .3f;
             frameOptions.analyticFog.maxDistance = 12.f;
         }
+        else if (argument == "--froxel-fog-timing") {
+            frameOptions.froxelFog.enabled = true;
+            frameOptions.froxelFog.measureGpu = true;
+        }
         else if (argument == "--froxel-fog-history") {
             frameOptions.froxelFog.enabled = true;
             frameOptions.froxelFog.temporal.enabled = true;
@@ -549,11 +553,12 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             screenShader = assetManager.getShaderLibrary().getPassStrict(
                 ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
         }
-        const bool displayedFrame = frame.displayColor && screenShader && screenQuad && display_w > 0 && display_h > 0;
+        const auto* presentedColor = frame.froxelDebugColor ? frame.froxelDebugColor : frame.displayColor;
+        const bool displayedFrame = presentedColor && screenShader && screenQuad && display_w > 0 && display_h > 0;
         if (displayedFrame) {
             screenShader->use();
             screenShader->setInt("screenTexture", 0);
-            openGLRenderContext.bindTexture2D(0, frame.displayColor);
+            openGLRenderContext.bindTexture2D(0, presentedColor);
             openGLRenderContext.draw(*screenQuad, 0, 6);
         }
         editorUI.draw(renderer, scene, assetManager, frame, displayedFrame, flyCamera.isLooking(), frameOptions, textureAction);

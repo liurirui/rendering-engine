@@ -14,6 +14,7 @@ public:
     void beginViewParameters() override;
     RenderBackend backend() const override { return RenderBackend::OpenGL; }
     std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override;
+    std::unique_ptr<FrameGpuTimer> createPassGpuTimer() override { return createFrameGpuTimer(); }
     std::optional<RenderDeviceInfo> deviceInfo() const override;
     std::optional<ComputeCapabilities> computeCapabilities() const override;
     std::uint32_t maxFragmentStorageBuffers() const override;

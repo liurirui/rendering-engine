@@ -29,6 +29,9 @@ struct FroxelFogGrid {
     std::uint32_t localTileReferences = 0;
 };
 
+RenderGraphResourceHandle addFroxelDebugSlice(RenderGraph& graph, ShaderLibrary& shaders, const Geometry& quad,
+    const FroxelFogGrid& grid, FroxelDebugView mode, std::uint32_t slice, FroxelFogStats& stats);
+
 class FroxelFog {
 public:
     void trimImagesToBudget(std::uint64_t budgetBytes);
