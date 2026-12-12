@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AnalyticFog.h"
+#include "FroxelDirectionalLighting.h"
 #include <Renderer/RenderFrameInput.h>
 #include <RHI/RenderContext.h>
 
@@ -23,7 +24,7 @@ public:
     void trimImagesToBudget(std::uint64_t budgetBytes);
     FroxelFogGrid schedule(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, const CameraView& view,
         glm::ivec2 sceneExtent, const AnalyticFog* fog, float maxDistance, const std::vector<RenderFogMedium>& localMedia,
-        const FroxelFogOptions& options, FroxelFogFallback& fallback);
+        const FroxelFogOptions& options, const FroxelDirectionalInput& directionalInput, FroxelFogStats& stats);
 
 private:
     bool prepareImages(RenderContext& context, glm::uvec3 extent, std::uint64_t imageBytes);
@@ -35,6 +36,8 @@ private:
     std::unique_ptr<Buffer> parameters_;
     std::unique_ptr<Buffer> localMedia_;
     std::unique_ptr<Buffer> localTileTable_;
+    std::unique_ptr<Buffer> directionalParameters_;
+    std::unique_ptr<Buffer> directionalCascadeParameters_;
 };
 
 NAMESPACE_END

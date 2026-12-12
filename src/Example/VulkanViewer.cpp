@@ -83,6 +83,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         AssetManager assets(context, rootPath);
         Scene scene("Vulkan viewer");
         ViewerTemporalDemo demo;
+        SceneNode* fogShadowCaster = nullptr;
         const bool temporalDemo = sceneKind == ViewerSceneKind::Temporal;
         Camera camera(temporalDemo ? glm::vec3(0, 0, 3.f) : glm::vec3(0, 1.75f, 2.f),
             glm::vec3(0, 1, 0), -90.0f, temporalDemo ? 0.f : -26.f);
@@ -92,6 +93,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         } else if (sceneKind == ViewerSceneKind::Shadow) {
             const auto shadowDemo = addViewerShadowDemo(scene, assets, viewerShadowDemoOrigin, shadowOptions);
             if (!shadowDemo.caster) throw std::runtime_error("Directional shadow demo geometry unavailable.");
+            if (initialOptions.froxelFog.directionalLighting.enabled) fogShadowCaster = shadowDemo.caster;
             camera.setPosition(shadowDemo.cameraPosition);
             camera.setOrientation(-90.f, 0.f);
         } else if (sceneKind == ViewerSceneKind::SpotShadow) {
@@ -157,7 +159,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, UpscalerMode, UpscalerMode, UpscalerAvailability,
             UpscalerFallback> displayedSampleStatus{};
         glm::ivec2 shownSceneExtent{0}, shownDisplayExtent{0};
-        std::optional<std::pair<SceneFogStatus, FroxelFogFallback>> loggedFogStatus;
+        std::optional<std::tuple<SceneFogStatus, FroxelFogFallback, FroxelDirectionalLightingStatus, std::uint32_t>> loggedFogStatus;
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
@@ -190,6 +192,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 options.sceneSamples = frames == 0 || frames == 5 ? 1 : (frames == 6 ? 2 : 4);
                 options.display.antiAliasing = frames % 2 == 0 ? DisplayAntiAliasing::None : DisplayAntiAliasing::FXAA;
                 options.display.enabled = frames != 1;
+                if (fogShadowCaster && frames == 5) {
+                    auto& transform = fogShadowCaster->getTransform();
+                    transform.setLocalPosition(transform.localPosition() + glm::vec3(-5.f, 0.f, 0.f));
+                    Logger::Info("Vulkan Viewer moved the directional fog occluder.");
+                }
             }
             options.time = static_cast<float>(glfwGetTime());
             if (temporalDemo) options.resetMotionHistory = temporalInput.update(window.get(), demo, scene, camera, true);
@@ -239,7 +246,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 if (!lastFrameCleared) Logger::Warn("Vulkan Viewer presented a clear frame while display output was unavailable.");
             }
             lastFrameCleared = cleared;
-            const auto fogStatus = std::pair(frame.sceneFog, frame.froxelFog.fallback);
+            const auto fogStatus = std::tuple(frame.sceneFog, frame.froxelFog.fallback, frame.froxelFog.directionalLighting,
+                frame.froxelFog.directionalShadowProjections);
             if ((options.analyticFog.enabled || options.froxelFog.enabled) && frame.color && fogStatus != loggedFogStatus) {
                 loggedFogStatus = fogStatus;
                 auto label = std::string("Vulkan Viewer scene fog: ") + sceneFogStatusText(frame.sceneFog);
@@ -250,6 +258,9 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                         ", image bytes=" + std::to_string(frame.froxelFog.imageBytes) +
                         ", local media=" + std::to_string(frame.froxelFog.localMediaCount) +
                         ", tile references=" + std::to_string(frame.froxelFog.localTileReferences);
+                    if (options.froxelFog.directionalLighting.enabled)
+                        label += std::string(", ") + froxelDirectionalLightingText(frame.froxelFog.directionalLighting) +
+                            ", shadow projections=" + std::to_string(frame.froxelFog.directionalShadowProjections);
                 }
                 Logger::Info(label);
             }

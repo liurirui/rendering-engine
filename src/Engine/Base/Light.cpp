@@ -55,6 +55,13 @@ glm::vec3 DirectionLight::getDirection() const {
     return direction; 
 }
 
+bool DirectionLight::isActive() const {
+    const float directionLength = glm::length(direction);
+    return Switch && std::isfinite(directionLength) && directionLength >= 1e-6f &&
+        std::isfinite(intensity) && intensity > 0.f && !glm::any(glm::isnan(color)) &&
+        !glm::any(glm::isinf(color)) && glm::all(glm::greaterThanEqual(color, glm::vec3(0.f)));
+}
+
 void DirectionLight::setDirection(const glm::vec3& direction) { 
     this->direction = direction; 
 }

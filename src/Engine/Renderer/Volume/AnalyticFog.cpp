@@ -104,7 +104,13 @@ void addSceneFogPass(RenderGraph& graph, ShaderLibrary& shaders, const Geometry&
             if (!context->checkErrors(name) || !ended) return RenderGraphPassResult::Failed;
             if (!drawn) return RenderGraphPassResult::Skipped;
             status = useVolume ? SceneFogStatus::Froxel : SceneFogStatus::Analytic;
-            if (useVolume) stats = {grid.extent, grid.imageBytes, FroxelFogFallback::None, grid.localMediaCount, grid.localTileReferences};
+            if (useVolume) {
+                stats.extent = grid.extent;
+                stats.imageBytes = grid.imageBytes;
+                stats.fallback = FroxelFogFallback::None;
+                stats.localMediaCount = grid.localMediaCount;
+                stats.localTileReferences = grid.localTileReferences;
+            }
             return RenderGraphPassResult::Success;
         });
 }

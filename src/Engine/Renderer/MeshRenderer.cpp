@@ -473,7 +473,8 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
         desc.depth.enabled = true;
         desc.depth.format = TextureFormat::D24_UNorm;
         desc.depth.useStencil = false;
-        // 阴影贴图边缘按无遮挡处理。
+        // PCF 显式按纹素比较深度，边缘按无遮挡处理。
+        desc.depth.sampler.minFilter = desc.depth.sampler.magFilter = TexelFilter::Nearest;
         desc.depth.sampler.addressMode = SamplerAddressMode::ClampToBorder;
         shadowTarget_.reset(new RenderTarget(renderContext_, desc));
         if (!shadowTarget_->isValid()) return {};
@@ -736,6 +737,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     screenSpaceReflectionApplied_ = false;
     sceneFogStatus_ = SceneFogStatus::Disabled;
     froxelFogStats_ = {};
+    if (options.froxelFog.enabled && options.froxelFog.directionalLighting.enabled)
+        froxelFogStats_.directionalLighting = FroxelDirectionalLightingStatus::Unavailable;
     transparentTransmissionDraws_ = 0;
     weightedTransparencyDraws_ = 0;
     localLightStats_.requested = options.localLighting.mode;
@@ -759,7 +762,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         hasLoggedRenderStats_ = true;
     }
     lastRenderStats_ = renderQueue->stats;
-    const auto* mainLight = input.directionalLight;
+    const auto* mainLight = input.directionalLight && input.directionalLight->isActive() ? input.directionalLight : nullptr;
     glm::mat4 lightSpaceMatrix(1.0f);
     const auto& shadowView = stableView ? *stableView : view;
     const auto shadowTarget = addShadowPass(mainLight, shadowView, renderQueue, rg, lightSpaceMatrix);
@@ -1003,7 +1006,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (wantsFroxelFog) {
         if (!froxelFog_) froxelFog_ = std::make_unique<FroxelFog>();
         fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), fog ? &*fog : nullptr,
-            requestedFog.maxDistance, input.fogMedia, options.froxelFog, froxelFogStats_.fallback);
+            requestedFog.maxDistance, input.fogMedia, options.froxelFog,
+            {mainLight, shadowTarget, shadowAtlas, lightSpaceMatrix, cascades ? &*cascades : nullptr}, froxelFogStats_);
     }
     if (fog || fogGrid.composite) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);

@@ -74,6 +74,8 @@ public:
 
     void setDirection(const glm::vec3& direction);
     glm::vec3 getDirection() const;
+    // 表面和介质渲染共用的启用条件。开关可在保留原强度时临时停止发光。
+    bool isActive() const;
 
     DirectionalShadowSettings shadowSettings;
 

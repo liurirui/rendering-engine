@@ -19,6 +19,8 @@ NAMESPACE_START
 class Shader;
 class RenderContext;
 
+enum class FroxelFogInjection { Medium, Directional, DirectionalShadowed };
+
 struct FroxelFogPrograms {
     std::shared_ptr<const ComputePipeline> inject;
     std::shared_ptr<const ComputePipeline> integrate;
@@ -65,6 +67,7 @@ struct ComputeShaderPassDesc {
     std::string sourcePath;
     std::vector<ComputeBufferSlot> storageBuffers;
     std::vector<ComputeStorageImageSlot> storageImages;
+    std::vector<std::uint32_t> sampledTextureSlots;
 };
 
 struct ShaderTechniqueDesc {
@@ -142,7 +145,7 @@ public:
     // 按请求顺序返回同一份展开源码派生的快照。任一管线缺失或编译版本不一致时返回空列表。
     std::vector<std::shared_ptr<const ComputePipeline>> getComputePassesWithSharedSource(const std::vector<ShaderHandle>& handles);
     // 注入、积分和合成必须使用同一版深度、介质和重建约定。任一阶段不可配对时返回空值。
-    std::optional<FroxelFogPrograms> getFroxelFogPrograms();
+    std::optional<FroxelFogPrograms> getFroxelFogPrograms(FroxelFogInjection injection = FroxelFogInjection::Medium);
     // 自定义材质技术继续使用原始前向程序。内建材质变体必须匹配当前固定光照程序的源码和存储布局。
     std::shared_ptr<Shader> getClusteredLightingVariant(const ShaderHandle& handle);
     std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered);

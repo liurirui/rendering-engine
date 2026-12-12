@@ -84,9 +84,11 @@ bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragm
 constexpr auto clusterLayoutPath = "resources/shaders/lighting/cluster_data.glsl";
 constexpr auto fogContractPath = "resources/shaders/froxel_fog_depth.glsl";
 constexpr auto fogStoragePath = "resources/shaders/froxel_fog_storage.glsl";
+constexpr auto fogDirectionalInject = "engine/scene/fog-inject-directional";
+constexpr auto fogShadowedInject = "engine/scene/fog-inject-directional-shadowed";
 // 修改独立的存储声明时须同步核对 C++ 的矩阵主序、成员偏移、记录步长和绑定，再更新其指纹。
 constexpr std::uint64_t clusterStorageHash = 0x37b3a7795d3386c4ull;
-constexpr std::uint64_t fogStorageHash = 0x42833f259e967886ull;
+constexpr std::uint64_t fogStorageHash = 0x899cf93e3dea7f03ull;
 
 bool matchesStorageContract(const std::vector<std::string>& declarations, std::uint64_t expected) {
     return declarations.size() == 1 && sourceHash(declarations.front()) == expected;
@@ -241,9 +243,14 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {{0, BufferAccess::StorageWrite}}, {{1, TextureFormat::RGBA32_Float, TextureAccess::StorageRead}}});
     registerPass(AnalyticFogShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/analytic_fog.frag", ""});
-    registerComputePass(FroxelFogInjectShaderName(), {"resources/shaders/froxel_fog.comp",
+    ComputeShaderPassDesc fogInject{"resources/shaders/froxel_fog.comp",
         {{0, BufferAccess::StorageRead}, {3, BufferAccess::StorageRead}, {4, BufferAccess::StorageRead}},
-        {{1, TextureFormat::RGBA16_Float, TextureAccess::StorageWrite, TextureKind::ThreeD}}});
+        {{1, TextureFormat::RGBA16_Float, TextureAccess::StorageWrite, TextureKind::ThreeD}}};
+    registerComputePass(FroxelFogInjectShaderName(), fogInject);
+    fogInject.storageBuffers.push_back({5, BufferAccess::StorageRead});
+    registerComputePass(fogDirectionalInject, fogInject);
+    fogInject.sampledTextureSlots.push_back(6);
+    registerComputePass(fogShadowedInject, std::move(fogInject));
     registerComputePass(FroxelFogIntegrateShaderName(), {"resources/shaders/froxel_fog.comp", {{0, BufferAccess::StorageRead}},
         {{1, TextureFormat::RGBA16_Float, TextureAccess::StorageRead, TextureKind::ThreeD},
             {2, TextureFormat::RGBA16_Float, TextureAccess::StorageWrite, TextureKind::ThreeD}}});
@@ -298,12 +305,21 @@ std::vector<std::shared_ptr<const ComputePipeline>> ShaderLibrary::getComputePas
     return pipelines;
 }
 
-std::optional<FroxelFogPrograms> ShaderLibrary::getFroxelFogPrograms() {
+std::optional<FroxelFogPrograms> ShaderLibrary::getFroxelFogPrograms(FroxelFogInjection injection) {
     const ShaderHandle compositeHandle(AnalyticFogShaderName(), {"ENGINE_FROXEL_FOG"});
     const auto composite = getPassStrict(compositeHandle, ShaderPassType::Forward);
     if (!composite) return {};
     const auto& graphics = programs_.at(buildProgramKey(compositeHandle.name, ShaderPassType::Forward, compositeHandle.defines));
-    const auto* inject = resolveComputeProgram(ShaderHandle(FroxelFogInjectShaderName(), {"ENGINE_FOG_INJECT"}));
+    ShaderHandle injectHandle(FroxelFogInjectShaderName(), {"ENGINE_FOG_INJECT"});
+    if (injection == FroxelFogInjection::Directional) {
+        injectHandle.name = fogDirectionalInject;
+        injectHandle.defines.emplace_back("ENGINE_FOG_DIRECTIONAL");
+    } else if (injection == FroxelFogInjection::DirectionalShadowed) {
+        injectHandle.name = fogShadowedInject;
+        injectHandle.defines.emplace_back("ENGINE_FOG_DIRECTIONAL");
+        injectHandle.defines.emplace_back("ENGINE_FOG_DIRECTIONAL_SHADOWS");
+    }
+    const auto* inject = resolveComputeProgram(injectHandle);
     const auto* integrate = resolveComputeProgram(ShaderHandle(FroxelFogIntegrateShaderName(), {"ENGINE_FOG_INTEGRATE"}));
     if (!inject || !inject->pipeline || !integrate || !integrate->pipeline ||
         inject->compiledSource != integrate->compiledSource || graphics.fogContract.empty() ||
@@ -573,7 +589,8 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
 
     const bool clusterBuild = name == ClusterLightCountShaderName() || name == ClusterLightPrefixShaderName() ||
         name == ClusterLightFillShaderName();
-    const bool fogCompute = name == FroxelFogInjectShaderName() || name == FroxelFogIntegrateShaderName();
+    const bool fogCompute = name == FroxelFogInjectShaderName() || name == FroxelFogIntegrateShaderName() ||
+        name == fogDirectionalInject || name == fogShadowedInject;
     const std::filesystem::path fogContract = resolvePath(fogContractPath);
     const std::filesystem::path fogStorage = resolvePath(fogStoragePath);
     const std::filesystem::path clusterStorage = resolvePath(clusterLayoutPath);
@@ -594,7 +611,8 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
         Logger::Warn("Froxel compute shader rejected incompatible storage layout. name=" + name);
         return;
     }
-    auto candidate = renderContext_.createComputePipeline({name, injectDefines(source.text, defines), desc.storageBuffers, desc.storageImages});
+    auto candidate = renderContext_.createComputePipeline(
+        {name, injectDefines(source.text, defines), desc.storageBuffers, desc.storageImages, desc.sampledTextureSlots});
     if (!candidate) {
         logSourceDiagnostics(source, name, "compute");
         Logger::Error(std::string(record.pipeline ? "Compute shader reload rejected; previous pipeline remains active. name=" :

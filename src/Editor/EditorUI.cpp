@@ -616,6 +616,14 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             if (volume.enabled) {
                 ImGui::InputScalar("Tile Size (px)", ImGuiDataType_U32, &volume.tileSize);
                 ImGui::InputScalar("Depth Slices", ImGuiDataType_U32, &volume.depthSlices);
+                ImGui::Checkbox("Directional Scattering", &volume.directionalLighting.enabled);
+                if (volume.directionalLighting.enabled) {
+                    ImGui::ColorEdit3("Global Scattering Albedo", &volume.directionalLighting.scatteringAlbedo.x, ImGuiColorEditFlags_Float);
+                    ImGui::SliderFloat("Anisotropy", &volume.directionalLighting.anisotropy, -.95f, .95f);
+                    if (frame.color) ImGui::TextUnformatted(froxelDirectionalLightingText(frame.froxelFog.directionalLighting));
+                    if (frame.froxelFog.directionalShadowProjections)
+                        ImGui::Text("Shadow Projections %u", frame.froxelFog.directionalShadowProjections);
+                }
             }
             if (fog.enabled || volume.enabled) {
                 ImGui::ColorEdit3("Fog Color (linear)", &fog.color.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);

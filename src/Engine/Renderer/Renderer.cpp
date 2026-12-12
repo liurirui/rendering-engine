@@ -444,7 +444,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.screenSpaceReflectionApplied = meshRenderer_->screenSpaceReflectionApplied();
     frame.sceneFog = meshRenderer_->sceneFogStatus();
     frame.froxelFog = meshRenderer_->froxelFogStats();
-    if (frame.sceneFog == SceneFogStatus::Froxel) frame.integratedFogVolume = frameGraph_.exportedTexture(fogVolumeExport);
+    if (frame.sceneFog == SceneFogStatus::Froxel) {
+        frame.integratedFogVolume = frameGraph_.exportedTexture(fogVolumeExport);
+    } else if (options.froxelFog.enabled && options.froxelFog.directionalLighting.enabled) {
+        frame.froxelFog.directionalLighting = FroxelDirectionalLightingStatus::Unavailable;
+        frame.froxelFog.directionalShadowProjections = 0;
+    }
     frame.transparentTransmissionDraws = meshRenderer_->transparentTransmissionDraws();
     frame.weightedTransparencyDraws = meshRenderer_->weightedTransparencyDraws();
     frame.opaqueColor = frameGraph_.exportedTexture(frame.screenSpaceReflectionApplied ? reflectedOpaqueExport : opaqueExport);

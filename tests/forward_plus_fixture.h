@@ -244,23 +244,23 @@ void verifyForwardPlus(RenderContext& context, const char* backend, bool expectC
     shader_test::IncludeSources altered(backend);
     constexpr auto fragmentPath = "resources/shaders/default_lit.frag";
     constexpr auto layoutPath = "resources/shaders/lighting/cluster_data.glsl";
-    std::string standardLayout, standardFragment;
-    for (const auto* path : {"resources/shaders/default_lit.vert", fragmentPath, "resources/shaders/default_lit_blocks.glsl",
-            "resources/shaders/depth_only.vert", "resources/shaders/depth_only.frag", layoutPath,
-            "resources/shaders/lighting/cluster_common.glsl", "resources/shaders/lighting/cluster_lists.comp"}) {
-        std::ifstream file(path, std::ios::binary);
+    // 保留 PBR 与簇构建实际使用的传递 include，本用例只变更指定的存储声明。
+    const auto shaderRoot = altered.root / "resources/shaders";
+    std::filesystem::create_directories(shaderRoot);
+    std::filesystem::copy("resources/shaders", shaderRoot, std::filesystem::copy_options::recursive);
+    const auto readSource = [&](const char* path) {
+        std::ifstream file(altered.root / path, std::ios::binary);
         require(static_cast<bool>(file), "could not open the Forward+ layout fixture source");
-        std::string source(std::istreambuf_iterator<char>(file), {});
-        if (std::string_view(path) == fragmentPath) standardFragment = source;
-        if (std::string_view(path) == layoutPath) {
-            standardLayout = source;
-            const std::string_view declaration = "buffer ClusterIndices { uint values[];";
-            const auto offset = source.find(declaration);
-            require(offset != std::string::npos, "could not locate the cluster index declaration");
-            source.replace(offset, declaration.size(), "buffer ClusterIndices { uvec4 extra[2]; uint values[];");
-        }
-        altered.write(path, source);
-    }
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const auto standardLayout = readSource(layoutPath);
+    auto standardFragment = readSource(fragmentPath);
+    auto source = standardLayout;
+    const std::string_view declaration = "buffer ClusterIndices { uint values[];";
+    const auto offset = source.find(declaration);
+    require(offset != std::string::npos, "could not locate the cluster index declaration");
+    source.replace(offset, declaration.size(), "buffer ClusterIndices { uvec4 extra[2]; uint values[];");
+    altered.write(layoutPath, source);
     assets.getShaderLibrary().setRootPath(altered.root.generic_string());
     for (const std::uint32_t capacity : {7u, 32768u}) {
         const auto [frame, pixels] = capture(LocalLightingMode::Clustered, capacity);

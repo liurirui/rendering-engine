@@ -11,6 +11,7 @@
 #include "display_test_scene.h"
 #include "forward_plus_fixture.h"
 #include "froxel_fog_fixture.h"
+#include "froxel_directional_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "opaque_color_fixture.h"
@@ -231,6 +232,25 @@ private:
     bool fail_ = false;
     GLuint mediumName_ = 0;
     GLuint integratedName_ = 0;
+};
+
+class DirectionalFogFailureContext final : public OpenGLRenderContext {
+public:
+    void skipAtlas(bool skip) { skip_ = skip; }
+    bool atlasSkipped() const { return skipped_; }
+
+    bool beginRendering(FrameBufferInfo& target) override {
+        const auto* depth = target.depthStencilAttachment.texture;
+        if (skip_ && depth && depth->desc().debugName == "shadow/directional-atlas:depth") {
+            skipped_ = true;
+            return false;
+        }
+        return OpenGLRenderContext::beginRendering(target);
+    }
+
+private:
+    bool skip_ = false;
+    bool skipped_ = false;
 };
 
 class WeightedTransparencyFailureContext final : public FullscreenFailureContext {
@@ -564,6 +584,15 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (testMode == "--verify-directional-fog") {
+            if (context.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD)) {
+                DirectionalFogFailureContext fogContext;
+                const auto noop = [] {};
+                volume_test::verifyFroxelDirectionalLighting(fogContext, "OpenGL", noop, noop,
+                    [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); },
+                    [&](bool skip) { fogContext.skipAtlas(skip); });
+                require(fogContext.atlasSkipped(), "directional fog regression did not skip the atlas write");
+            } else result = 77;
         } else if (rasterFroxelFog || testMode == "--verify-froxel-fog") {
             FroxelFogFailureContext fogContext;
             const auto noop = [] {};

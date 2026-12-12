@@ -26,6 +26,7 @@ static_assert(sizeof(FogGridParameters) == 176 && offsetof(FogGridParameters, in
     offsetof(FogGridParameters, worldFromView) == 64 && offsetof(FogGridParameters, extinction) == 128 &&
     offsetof(FogGridParameters, fogColor) == 144 && offsetof(FogGridParameters, raster) == 160);
 constexpr BufferRange parameterRange{0, sizeof(FogGridParameters)};
+constexpr BufferRange directionalRange{0, sizeof(FroxelDirectionalParameters)};
 constexpr TextureSubresourceRange baseLevel{0, 1, 0, 1};
 
 std::array<std::uint32_t, 3> fogGroups(glm::uvec3 extent, const ComputePipeline& pipeline) {
@@ -69,7 +70,9 @@ bool FroxelFog::prepareImages(RenderContext& context, glm::uvec3 extent, std::ui
 
 FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
     const CameraView& view, glm::ivec2 sceneExtent, const AnalyticFog* fog, float maxDistance,
-    const std::vector<RenderFogMedium>& localMedia, const FroxelFogOptions& options, FroxelFogFallback& fallback) {
+    const std::vector<RenderFogMedium>& localMedia, const FroxelFogOptions& options,
+    const FroxelDirectionalInput& directionalInput, FroxelFogStats& stats) {
+    auto& fallback = stats.fallback;
     fallback = FroxelFogFallback::ComputeUnavailable;
     const auto caps = context.computeCapabilities();
     if (!caps || !context.supportsStorageImageFormat(fogFormat, TextureKind::ThreeD)) return {};
@@ -123,14 +126,70 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
     const auto tileTable = graph.importBuffer("froxel local tiles", *localTileTable_, tileRange, BufferAccess::Undefined);
     const auto medium = graph.importTexture("froxel medium", *medium_);
     const auto integrated = graph.importTexture("froxel integrated scattering", *integrated_);
-    graph.addPass("inject fog media", {{parameters, BufferAccess::StorageRead, parameterRange},
+    std::shared_ptr<const ComputePipeline> lit, shadowed;
+    RenderGraphResourceHandle directionalBuffer, cascadeBuffer, singleShadow, cascadeAtlas;
+    std::uint32_t cascadeCount = 0;
+    std::vector<RenderGraphResourceAccess> injectionAccesses{{parameters, BufferAccess::StorageRead, parameterRange},
         {media, BufferAccess::StorageRead, mediaRange}, {tileTable, BufferAccess::StorageRead, tileRange},
-        {medium, TextureAccess::StorageWrite, baseLevel}},
-        [inject, parameters, medium, media, tileTable, mediaRange, tileRange, groups = fogGroups(extent, *inject)](
-            RenderContext* rhi, const RenderGraphPassInputs& inputs) {
-            return rhi->dispatch(*inject, {{0, inputs.buffer(parameters, parameterRange), parameterRange},
-                {3, inputs.buffer(media, mediaRange), mediaRange}, {4, inputs.buffer(tileTable, tileRange), tileRange}},
-                groups, {{1, inputs.storageImage(medium), {}}}) ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+        {medium, TextureAccess::StorageWrite, baseLevel}};
+
+    directionalParameters_.reset();
+    directionalCascadeParameters_.reset();
+    if (const auto directional = prepareFroxelDirectionalLighting(directionalInput, options.directionalLighting)) {
+        const auto lightPrograms = shaders.getFroxelFogPrograms(FroxelFogInjection::Directional);
+        const auto shadowPrograms = (directional->singleDepth.isValid() || directional->cascadeAtlas.isValid())
+            ? shaders.getFroxelFogPrograms(FroxelFogInjection::DirectionalShadowed) : std::nullopt;
+        if (lightPrograms || shadowPrograms) {
+            directionalParameters_ = context.createBuffer({directionalRange.byteSize, BufferUsage::Storage, BufferHostAccess::None,
+                "fog/directional-parameters"}, &directional->parameters);
+        }
+        if (directionalParameters_) {
+            directionalBuffer = graph.importBuffer("froxel directional parameters", *directionalParameters_, directionalRange, BufferAccess::Undefined);
+            injectionAccesses.emplace_back(directionalBuffer, BufferAccess::StorageRead, directionalRange);
+            if (lightPrograms) lit = lightPrograms->inject;
+            if (shadowPrograms) {
+                shadowed = shadowPrograms->inject;
+                singleShadow = directional->singleDepth;
+                if (singleShadow.isValid()) injectionAccesses.push_back(RenderGraphResourceAccess::sampleIfWritten(singleShadow));
+                if (directional->cascadeParameters) {
+                    directionalCascadeParameters_ = context.createBuffer({directionalRange.byteSize, BufferUsage::Storage,
+                        BufferHostAccess::None, "fog/directional-cascade-parameters"}, &*directional->cascadeParameters);
+                    if (directionalCascadeParameters_) {
+                        cascadeCount = directional->cascadeParameters->shadow.x;
+                        cascadeAtlas = directional->cascadeAtlas;
+                        cascadeBuffer = graph.importBuffer("froxel cascade parameters", *directionalCascadeParameters_,
+                            directionalRange, BufferAccess::Undefined);
+                        injectionAccesses.emplace_back(cascadeBuffer, BufferAccess::StorageRead, directionalRange);
+                        injectionAccesses.push_back(RenderGraphResourceAccess::sampleIfWritten(cascadeAtlas));
+                    }
+                }
+            }
+        }
+    }
+
+    graph.addPass("inject fog media", std::move(injectionAccesses),
+        [inject, lit, shadowed, parameters, medium, media, tileTable, mediaRange, tileRange, directionalBuffer, cascadeBuffer,
+            singleShadow, cascadeAtlas, cascadeCount, extent, &stats](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+            const auto* atlas = inputs.sampledTexture(cascadeAtlas);
+            const auto* depth = atlas ? atlas : inputs.sampledTexture(singleShadow);
+            const auto& unshadowed = lit ? lit : inject;
+            const auto& pipeline = depth ? shadowed : unshadowed;
+            const auto groups = fogGroups(extent, *pipeline);
+            std::vector<ComputeBufferBinding> buffers{{0, inputs.buffer(parameters, parameterRange), parameterRange},
+                {3, inputs.buffer(media, mediaRange), mediaRange}, {4, inputs.buffer(tileTable, tileRange), tileRange}};
+            const std::vector<ComputeImageBinding> images{{1, inputs.storageImage(medium), {}}};
+            if (depth || lit)
+                buffers.push_back({5, inputs.buffer(atlas ? cascadeBuffer : directionalBuffer, directionalRange), directionalRange});
+            const bool dispatched = depth ? rhi->dispatch(*pipeline, buffers, groups, images, {{6, depth}})
+                : rhi->dispatch(*pipeline, buffers, groups, images);
+            if (!dispatched) return RenderGraphPassResult::Failed;
+            if (depth) {
+                stats.directionalLighting = FroxelDirectionalLightingStatus::Shadowed;
+                stats.directionalShadowProjections = atlas ? cascadeCount : 1;
+            } else if (lit) {
+                stats.directionalLighting = FroxelDirectionalLightingStatus::Unshadowed;
+            }
+            return RenderGraphPassResult::Success;
         });
     graph.addPass("integrate fog along Z", {{parameters, BufferAccess::StorageRead, parameterRange},
         {medium, TextureAccess::StorageRead, baseLevel}, {integrated, TextureAccess::StorageWrite, baseLevel}},
