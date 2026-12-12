@@ -379,6 +379,32 @@ void main() {
         scene.detach(node);
         std::cout << backend << " UV sampling: red, blue, cutout, transformed green, cutout after undo\n";
     }
+    {
+        const auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
+        require(model && !model->meshes.empty(), "sampler fixture failed");
+        auto& source = model->meshes.front()->material->material;
+        require(source.hasDiffuseMap() && source.hasAoMap() && source.hasEmissiveMap() &&
+            source.diffuseMap != source.emissiveMap && source.emissiveMap != source.aoMap &&
+            source.aoMap->desc().format == TextureFormat::RGBA8_UNorm &&
+            source.emissiveMap->desc().format == TextureFormat::RGBA8_SRGB, "texture variant cache collision");
+        source.ambientColor = glm::vec3(1);
+        source.emissiveColor = glm::vec3(0);
+        source.occlusionStrength = 0;
+        Scene preview("Imported sampler");
+        require(preview.attach(Scene::instantiateModel(*model)), "sampler scene missing");
+        const auto sample = [&] {
+            beginFrame();
+            const auto frame = renderer.renderFrame(preview, camera, options);
+            endFrame();
+            require(frame.opaqueColor != nullptr, "missing sampler HDR");
+            return glm::vec3(readPixels(*frame.opaqueColor).at(pixelIndex(frame.sceneExtent, frame.sceneExtent / 2)));
+        };
+        // 2×2 图片源行依次为红绿、蓝白。UV1 为 (0.625,0.75)。U 钳制，V 重复。
+        require(sample() == glm::vec3(1), "imported UV or nearest filtering failed");
+        source.baseColorUV.offset = {.5f, .5f};
+        require(sample() == glm::vec3(0, 1, 0), "independent wrap modes failed");
+        std::cout << backend << " imported UV1 nearest: white, clamp U repeat V: green\n";
+    }
     sources.write("slot_zero.vert", R"glsl(#version 420 core
 layout(location = 0) in vec3 position;
 uniform mat4 model;

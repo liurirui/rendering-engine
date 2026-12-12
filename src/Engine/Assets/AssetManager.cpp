@@ -17,12 +17,32 @@
 NAMESPACE_START
 
 namespace {
+SamplerInfo defaultImageSampler() {
+    SamplerInfo sampler;
+    sampler.mipmapMode = MipmapMode::Linear;
+    return sampler;
+}
+
+// 图片变体在上传时确定采样器。解码仍按源文件共享，纹理缓存按有效采样设置区分。
+std::string imageKey(const std::string& source, bool srgb, const SamplerInfo& sampler) {
+    return source + (srgb ? "#srgb" : "#linear") +
+        "/" + std::to_string(static_cast<int>(sampler.minFilter)) +
+        "/" + std::to_string(static_cast<int>(sampler.magFilter)) +
+        "/" + std::to_string(static_cast<int>(sampler.mipmapMode)) +
+        "/" + std::to_string(static_cast<int>(sampler.addressMode)) +
+        "/" + std::to_string(static_cast<int>(sampler.wrapV()));
+}
+
+std::string imageKey(const ModelTextureBinding& binding) {
+    return imageKey(binding.source, binding.srgb, binding.sampler);
+}
+
 struct ImageUpload {
     TextureDesc desc;
     TextureUpload2D data;
 };
 
-ImageUpload describeUpload(const ImagePixels<unsigned char>& image, bool useSrgb, const std::string& source) {
+ImageUpload describeUpload(const ImagePixels<unsigned char>& image, bool useSrgb, const std::string& source, const SamplerInfo& sampler) {
     const auto width = image.width, height = image.height;
     constexpr std::size_t components = 4;
     TextureDesc desc;
@@ -30,7 +50,7 @@ ImageUpload describeUpload(const ImagePixels<unsigned char>& image, bool useSrgb
     desc.width = static_cast<std::uint32_t>(width);
     desc.height = static_cast<std::uint32_t>(height);
     desc.format = useSrgb ? TextureFormat::RGBA8_SRGB : TextureFormat::RGBA8_UNorm;
-    desc.sampler.mipmapMode = MipmapMode::Linear;
+    desc.sampler = sampler;
 
     TextureUpload2D upload;
     upload.pixels = image.pixels.get();
@@ -40,12 +60,12 @@ ImageUpload describeUpload(const ImagePixels<unsigned char>& image, bool useSrgb
 }
 
 std::shared_ptr<Texture2D> uploadDecodedTexture(RenderContext& context, const ImagePixels<unsigned char>& image,
-    bool useSrgb, const std::string& source) {
+    bool useSrgb, const std::string& source, const SamplerInfo& sampler) {
     if (!image.pixels) {
         Logger::Error("Texture decode failed. source=" + source + ", reason=" + image.error);
         return nullptr;
     }
-    const auto [desc, upload] = describeUpload(image, useSrgb, source);
+    const auto [desc, upload] = describeUpload(image, useSrgb, source, sampler);
     auto texture = context.createTexture2D(desc, &upload);
     if (!texture) {
         Logger::Error("Texture upload failed. source=" + source);
@@ -177,44 +197,60 @@ std::unique_ptr<Texture2D> AssetManager::loadEnvironmentTexture(const Environmen
 std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, bool useSrgb) {
     // 纹理缓存返回 shared_ptr，材质和 IBL 等多个消费者可以安全共享同一 Texture2D。
     std::string resolvedPath = resolvePath(path);
-    const std::string key = resolvedPath + (useSrgb ? "#srgb" : "#linear");
-    if (auto cached = textureCache_.find(key); cached != textureCache_.end() && cached->second.texture) {
-        Logger::Info("Texture cache hit. path=" + resolvedPath);
-        return cached->second.texture;
+    const std::string key = imageKey(resolvedPath, useSrgb, defaultImageSampler());
+    if (auto cached = textureCache_.find(resolvedPath); cached != textureCache_.end()) {
+        if (auto texture = cached->second.find(key)) {
+            Logger::Info("Texture cache hit. key=" + key);
+            return texture;
+        }
     }
 
     Logger::Info("Loading texture. path=" + resolvedPath);
     const auto bytes = readImageBytes(resolvedPath);
-    return uploadImage(key, bytes.data(), static_cast<int>(bytes.size()), useSrgb);
+    return uploadImage(resolvedPath, bytes.data(), static_cast<int>(bytes.size()), useSrgb);
 }
 
 
-std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string& imageKey, const unsigned char* encodedData,
+std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string& source, const unsigned char* encodedData,
     int dataSize, bool useSrgb) {
-    const std::string key = imageKey + (useSrgb ? "#srgb" : "#linear");
-    if (auto cached = textureCache_.find(key); cached != textureCache_.end() && cached->second.texture) {
-        Logger::Info("Embedded texture cache hit. key=" + key);
-        return cached->second.texture;
+    const std::string key = imageKey(source, useSrgb, defaultImageSampler());
+    if (auto cached = textureCache_.find(source); cached != textureCache_.end()) {
+        if (auto texture = cached->second.find(key)) {
+            Logger::Info("Texture cache hit. key=" + key);
+            return texture;
+        }
     }
 
     Logger::Info("Loading embedded texture. key=" + key + ", bytes=" + std::to_string(dataSize));
-    return uploadImage(key, encodedData, dataSize, useSrgb);
+    return uploadImage(source, encodedData, dataSize, useSrgb);
 }
 
-std::shared_ptr<Texture2D> AssetManager::uploadImage(const std::string& key, const unsigned char* data, int size, bool srgb) {
+bool AssetManager::CachedImage::reconcile(const CachedImage& published) {
+    if (digest != published.digest) return revision > published.revision;
+    revision = std::max(revision, published.revision);
+    for (const auto& [key, texture] : published.variants)
+        variants[key] = texture;
+    return true;
+}
+
+std::shared_ptr<Texture2D> AssetManager::uploadImage(const std::string& source, const unsigned char* data, int size, bool srgb) {
+    const auto key = imageKey(source, srgb, defaultImageSampler());
     if (!data || size <= 0) {
         Logger::Error("Invalid image bytes. key=" + key);
         return {};
     }
     const auto revision = ++nextRevision_;
     const auto digest = contentDigest(data, size);
-    auto texture = uploadDecodedTexture(renderContext_, decodeImage(data, size), srgb, key);
+    auto texture = uploadDecodedTexture(renderContext_, decodeImage(data, size), srgb, key, defaultImageSampler());
     if (!texture) return {};
     // 设备调用期间可能已重入发布。相同字节复用赢家，旧内容不得越过较新的发布。
-    const auto entry = textureCache_.try_emplace(key, CachedImage{digest, revision, texture}).first;
-    if (!entry->second.texture && revision > entry->second.revision)
-        entry->second = CachedImage{digest, revision, texture};
-    return entry->second.digest == digest ? entry->second.texture : nullptr;
+    CachedImage candidate{digest, revision, {{key, texture}}};
+    auto [entry, inserted] = textureCache_.try_emplace(source, std::move(candidate));
+    if (!inserted) {
+        if (!candidate.reconcile(entry->second)) return {};
+        std::swap(entry->second, candidate);
+    }
+    return entry->second.find(key);
 }
 
 
@@ -269,9 +305,9 @@ bool AssetManager::Upload::retire(AssetManager& assets, UploadFrame& stats, bool
     const auto bytes = transfer->stagingBytes();
     if (!closing && !failure && assets.revisions_.at(imported.model->version.key) == revision) {
         const auto& slot = imported.bindings.at(binding);
-        auto& image = pendingTextures.at(slot.source + (slot.srgb ? "#srgb" : "#linear"));
-        image.texture = transfer->take();
-        if (!image.texture) throw std::runtime_error("Model texture unavailable after upload");
+        auto& image = pendingTextures.at(slot.source).variants.at(imageKey(slot));
+        image = transfer->take();
+        if (!image) throw std::runtime_error("Model texture unavailable after upload");
         ++binding;
     }
     transfer.reset();
@@ -315,21 +351,24 @@ bool AssetManager::Upload::advance(AssetManager& assets, UploadFrame* stats, Upl
     while (binding < imported.bindings.size()) {
         if (!current()) return true;
         const auto& slot = imported.bindings[binding];
-        const auto key = slot.source + (slot.srgb ? "#srgb" : "#linear");
+        const auto key = imageKey(slot);
         const auto& image = imported.images.at(slot.source);
-        if (pendingTextures.count(key)) {
+        auto& variants = pendingTextures.try_emplace(slot.source, CachedImage{image.digest, revision, {}}).first->second.variants;
+        if (variants.count(key)) {
             ++binding;
             continue;
         }
-        const auto cached = assets.textureCache_.find(key);
-        if (cached != assets.textureCache_.end() && cached->second.texture && cached->second.digest == image.digest) {
-            pendingTextures.emplace(key, CachedImage{image.digest, revision, cached->second.texture});
-            ++binding;
-            continue;
+        const auto cached = assets.textureCache_.find(slot.source);
+        if (cached != assets.textureCache_.end() && cached->second.digest == image.digest) {
+            if (auto texture = cached->second.find(key)) {
+                variants.emplace(key, texture);
+                ++binding;
+                continue;
+            }
         }
-        const auto [desc, data] = describeUpload(image.decoded, slot.srgb, key);
+        const auto [desc, data] = describeUpload(image.decoded, slot.srgb, key, slot.sampler);
         if (!allowed(data.sizeBytes)) return false;
-        auto& pending = pendingTextures.emplace(key, CachedImage{image.digest, revision, {}}).first->second;
+        auto& pending = variants[key];
         if (stats) {
             if (!submit(data.sizeBytes, [&] {
                 transfer = assets.renderContext_.submitTexture(desc, data);
@@ -337,8 +376,8 @@ bool AssetManager::Upload::advance(AssetManager& assets, UploadFrame* stats, Upl
             })) return true;
             if (!retire(assets, *stats, false)) return false;
         } else {
-            pending.texture = assets.renderContext_.createTexture(desc, &data);
-            if (!pending.texture) return true;
+            pending = assets.renderContext_.createTexture(desc, &data);
+            if (!pending) return true;
             ++binding;
         }
     }
@@ -374,11 +413,11 @@ std::shared_ptr<ModelAsset> AssetManager::reuseMatching(const ModelImport& impor
     // 任何差异都回到完整候选流程，由发布阶段裁决新旧，不能提前更新部分修订号。
     std::vector<CachedImage*> matched;
     for (const auto& binding : imported.bindings) {
-        const auto entry = textureCache_.find(binding.source + (binding.srgb ? "#srgb" : "#linear"));
+        const auto entry = textureCache_.find(binding.source);
         const auto& material = cached->second->materials.at(binding.materialIndex)->material;
-        if (entry == textureCache_.end() || !entry->second.texture ||
+        if (entry == textureCache_.end() || !entry->second.variants.count(imageKey(binding)) ||
             entry->second.digest != imported.images.at(binding.source).digest ||
-            entry->second.texture != material.*binding.slot) return {};
+            entry->second.find(imageKey(binding)) != material.*binding.slot) return {};
         matched.push_back(&entry->second);
     }
     for (auto* image : matched) image->revision = std::max(image->revision, revision);
@@ -389,22 +428,16 @@ std::shared_ptr<ModelAsset> AssetManager::reuseMatching(const ModelImport& impor
 std::shared_ptr<ModelAsset> AssetManager::publish(Upload& upload) {
     auto& imported = upload.imported;
     auto& pendingTextures = upload.pendingTextures;
-    const auto revision = upload.revision;
     auto modelAsset = std::move(imported.model);
     const auto& resolvedPath = modelAsset->sourcePath;
     // 同一张图片可由不同模型或导入选项发布。相同内容统一引用，冲突时禁止旧候选回写。
-    for (auto& [key, image] : pendingTextures) {
-        const auto cached = textureCache_.find(key);
-        if (cached == textureCache_.end()) continue;
-        if (cached->second.digest == image.digest) {
-            if (cached->second.texture) image.texture = cached->second.texture;
-            image.revision = std::max(image.revision, cached->second.revision);
-        } else if (cached->second.revision > revision) return {};
+    for (auto& [source, image] : pendingTextures) {
+        const auto cached = textureCache_.find(source);
+        if (cached != textureCache_.end() && !image.reconcile(cached->second)) return {};
     }
     for (const auto& binding : imported.bindings) {
         auto& slot = modelAsset->materials.at(binding.materialIndex)->material.*binding.slot;
-        const auto texture = pendingTextures.find(binding.source + (binding.srgb ? "#srgb" : "#linear"));
-        if (!slot && texture != pendingTextures.end()) slot = texture->second.texture;
+        if (!slot) slot = pendingTextures.at(binding.source).variants.at(imageKey(binding));
     }
     for (auto& asset : modelAsset->materials) {
         auto& material = asset->material;
@@ -490,8 +523,12 @@ void AssetManager::releaseUnusedModels() {
         else ++it;
     }
     // 保留摘要和发布顺序，防止清理期间尚未返回的旧候选回写共享图片。
-    for (auto& entry : textureCache_)
-        if (entry.second.texture.use_count() == 1) entry.second.texture.reset();
+    for (auto& [source, image] : textureCache_) {
+        for (auto it = image.variants.begin(); it != image.variants.end();) {
+            if (it->second.use_count() == 1) it = image.variants.erase(it);
+            else ++it;
+        }
+    }
 }
 
 void AssetManager::logMeshResourceStats() const {

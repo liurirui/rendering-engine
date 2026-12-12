@@ -640,7 +640,8 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTextureImpl(const TextureD
             sampler.minFilter = filter(desc.sampler.minFilter);
             sampler.mipmapMode = desc.sampler.mipmapMode == MipmapMode::Linear ?
                 VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-            sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = addressMode(desc.sampler.addressMode);
+            sampler.addressModeU = sampler.addressModeW = addressMode(desc.sampler.addressMode);
+            sampler.addressModeV = addressMode(desc.sampler.wrapV());
             sampler.borderColor = desc.sampler.borderColor.a == 0.0f ? VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK :
                 (desc.sampler.borderColor.r > 0.5f ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE : VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK);
             // 禁用 mip 时保留正 LOD 以选择缩小过滤。最近 mip 仍将 0.25 舍入到基础级。

@@ -82,9 +82,16 @@ private:
     struct CachedImage {
         std::uint64_t digest;
         std::uint64_t revision;
-        std::shared_ptr<Texture2D> texture;
+        std::unordered_map<std::string, std::shared_ptr<Texture2D>> variants;
+
+        std::shared_ptr<Texture2D> find(const std::string& key) const {
+            const auto it = variants.find(key);
+            return it == variants.end() ? nullptr : it->second;
+        }
+        // 在候选中合并同版本的已发布变体。不同内容只能由更新的请求整组替换。
+        bool reconcile(const CachedImage& published);
     };
-    std::shared_ptr<Texture2D> uploadImage(const std::string& key, const unsigned char* data, int size, bool srgb);
+    std::shared_ptr<Texture2D> uploadImage(const std::string& source, const unsigned char* data, int size, bool srgb);
     using TextureCache = std::unordered_map<std::string, CachedImage>;
     struct Upload;
     // 仅在设备所有者线程消费候选，全部上传成功后才对外发布。
@@ -107,7 +114,7 @@ private:
     };
     std::list<EnvironmentSourceEntry> environmentSources_;
     IBLCache iblCache_;
-    // 缓存键包含按 Windows 路径规则规范化的绝对路径及颜色空间。大小写或符号链接产生的别名仍分别处理。
+    // 按图源保存内容版本，变体区分颜色空间和采样设置。大小写或符号链接产生的别名仍分别处理。
     TextureCache textureCache_;
     std::unordered_map<std::string, std::shared_ptr<ModelAsset>> modelCache_;
     // MeshResource 的生命周期由缓存和 Mesh 实例共同持有，多个实例共享 GPU buffer。

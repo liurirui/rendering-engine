@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <optional>
 
 NAMESPACE_START
 
@@ -51,10 +52,15 @@ struct SamplerInfo {
     SamplerAddressMode addressMode = SamplerAddressMode::Repeat;
     glm::vec4 borderColor{1.0f};
 
+    // 缺省时 V 跟随 U，保留原有单一寻址设置。立方体和三维纹理的 W 仍用 addressMode。
+    std::optional<SamplerAddressMode> addressModeV;
+    SamplerAddressMode wrapV() const { return addressModeV.value_or(addressMode); }
+
     bool operator==(const SamplerInfo& rhs) const {
         return minFilter == rhs.minFilter && magFilter == rhs.magFilter &&
-            mipmapMode == rhs.mipmapMode && addressMode == rhs.addressMode &&
-            (addressMode != SamplerAddressMode::ClampToBorder || borderColor == rhs.borderColor);
+            mipmapMode == rhs.mipmapMode && addressMode == rhs.addressMode && wrapV() == rhs.wrapV() &&
+            ((addressMode != SamplerAddressMode::ClampToBorder && wrapV() != SamplerAddressMode::ClampToBorder) ||
+                borderColor == rhs.borderColor);
     }
     bool operator!=(const SamplerInfo& rhs) const { return !(*this == rhs); }
 };

@@ -42,6 +42,9 @@ struct MaterialParameter {
 const std::vector<MaterialParameter>& materialSchema();
 const MaterialParameter* materialParameter(std::string_view id);
 
+// 从贴图成员找到对应坐标。自定义高度图没有内置采样通路。
+MaterialUV Material::* materialUVSlot(MaterialTexture Material::* slot);
+
 enum class LegacyMaterialMode { Differences, PreserveSnapshot };
 
 class MaterialOverrides {

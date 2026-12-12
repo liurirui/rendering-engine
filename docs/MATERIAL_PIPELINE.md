@@ -26,7 +26,7 @@
 - 旧示例 `map_Bump` 中伪装成高度图的 normal、`map_Ka` 中的反射图不再自动启用。应在资产中声明正确语义；真实高度图没有被当成法线读取。旧 Phong specular/shininess 到 PBR 的转换仍是近似，不保证与 DCC 的旧光照模型一致。
 - BaseColor/Emissive/Specular 以 sRGB 方式加载。手动给 Material 赋图时，应使用 `AssetManager::loadTexture2D(path, true)`；数据图使用默认 false。
 - MaterialInstance 增删法线贴图后，Renderer 自动重新选择正常/法线贴图变体；没有 UV/切线基的 Mesh 不选择法线贴图变体。ShaderHandle 内的其他宏保留，`getPass` 的额外宏与 Handle 宏合并去重。
-- UV0 以外的索引和非恒等 UV 变换暂不支持，会警告并跳过；未压缩 embedded、蒙皮、transmission 与部分 glTF 扩展仍属规划。模型导入含同步纹理 GPU 上传，尚不能直接移至后台线程。
+- 支持逐图选择 UV0 或 UV1，保留 glTF 过滤与 U/V 寻址。超出范围的索引和 Assimp 返回的非恒等 UV 变换会警告并跳过对应贴图。随库 Assimp 未返回 KHR_texture_transform。未压缩 embedded、蒙皮、transmission 与部分 glTF 扩展仍属规划。异步请求在后台导入、解码，在设备线程上传并发布。
 - 运行时读取 `resources/shaders`，主仓库通过子模块指针固定配套的 Shader 版本。
 
 ## 可重复验收

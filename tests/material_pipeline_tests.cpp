@@ -1786,7 +1786,7 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
         std::string base = "retry-model-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         std::string root = "logs/material-regression/" + base;
         ~Files() {
-            for (auto ext : {".obj", ".mtl", ".ppm"}) std::remove((root + ext).c_str());
+            for (auto ext : {".obj", ".mtl", ".ppm", ".gltf"}) std::remove((root + ext).c_str());
         }
 
         void write(bool replacement) const {
@@ -1855,6 +1855,49 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
             if (material->material.diffuseMap) return material->material.diffuseMap;
         return std::shared_ptr<Texture2D>{};
     };
+    {
+        // 同一外部图从默认采样切到最近邻。新查询必须看到新字节，旧实例仍持有红图。
+        AssetManager variants(context, ".");
+        const ModelSource gltf{files.root + ".gltf"};
+        const auto writeModel = [&](bool nearest) {
+            std::ifstream input("tests/fixtures/red.gltf");
+            std::string text((std::istreambuf_iterator<char>(input)), {});
+            const auto uri = text.find("data:image");
+            text.replace(uri, text.find('"', uri) - uri, files.base + ".ppm");
+            if (nearest) {
+                text.insert(text.find("\"source\": 0"), "\"sampler\": 0, ");
+                text.insert(text.find("\"textures\""), R"("samplers":[{"magFilter":9728,"minFilter":9728}],)");
+            }
+            std::ofstream(gltf.path) << text;
+        };
+        files.write(false);
+        writeModel(false);
+        auto original = variants.loadModelAsset(gltf);
+        require(original && diffuse(*original) && diffuse(*original) == variants.loadTexture2D(path, true),
+            "default sampler fixture failed");
+        auto linearRed = variants.loadTexture2D(path, false);
+        replaceImageOnly();
+        writeModel(true);
+        auto nearest = variants.reimportModelAsset(gltf);
+        auto defaultBlue = variants.loadTexture2D(path, true);
+        require(nearest && diffuse(*nearest) && diffuse(*nearest)->desc().sampler.magFilter == TexelFilter::Nearest &&
+            defaultBlue && defaultBlue != diffuse(*nearest) && defaultBlue != diffuse(*original) &&
+            variants.loadTexture2D(path, false) != linearRed, "old image survived sampler change");
+        context.bindTexture2D(0, defaultBlue.get());
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        require(pixel[2] == 255 && !pixel[0], "default sampler did not acquire blue");
+        context.bindTexture2D(0, diffuse(*original).get());
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        require(pixel[0] == 255 && !pixel[2], "old red material changed");
+        files.write(false);
+        std::shared_ptr<ModelAsset> green;
+        context.afterGeometry = [&] {
+            files.write(true);
+            green = variants.reimportModelAsset(gltf);
+        };
+        require(!variants.reimportModelAsset(outer) && green && diffuse(*green),
+            "late default sampler overwrote newer nearest upload");
+    }
     // 外层已上传红图，内层以另一组选项发布绿图。红图必须随失败候选释放。
     files.write(false);
     std::shared_ptr<ModelAsset> newer;

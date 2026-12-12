@@ -62,6 +62,16 @@ const MaterialParameter* materialParameter(std::string_view id) {
     return nullptr;
 }
 
+MaterialUV Material::* materialUVSlot(MaterialTexture Material::* slot) {
+    for (const auto& parameter : materialSchema()) {
+        const auto* field = std::get_if<MaterialTexture Material::*>(&parameter.member);
+        if (!field || *field != slot) continue;
+        const auto* uv = materialParameter("uv." + std::string(parameter.id.substr(4)));
+        return uv ? std::get<MaterialUV Material::*>(uv->member) : nullptr;
+    }
+    return nullptr;
+}
+
 bool MaterialParameter::appliesTo(const Material& material) const {
     if (technique == MaterialTechnique::Common) return true;
     if (material.shadingModel != ShadingModel::Lit) return false;

@@ -267,9 +267,10 @@ bool OpenGLRenderContext::Texture::initialize(const TextureUpload2D* upload) {
         glTexParameteri(target, GL_TEXTURE_MIN_FILTER, minFilter(sampler));
         glTexParameteri(target, GL_TEXTURE_MAG_FILTER, sampler.magFilter == TexelFilter::Linear ? GL_LINEAR : GL_NEAREST);
         glTexParameteri(target, GL_TEXTURE_WRAP_S, addressMode(sampler.addressMode));
-        glTexParameteri(target, GL_TEXTURE_WRAP_T, addressMode(sampler.addressMode));
+        glTexParameteri(target, GL_TEXTURE_WRAP_T, addressMode(sampler.wrapV()));
         if (cube || volume) glTexParameteri(target, GL_TEXTURE_WRAP_R, addressMode(sampler.addressMode));
-        if (sampler.addressMode == SamplerAddressMode::ClampToBorder) {
+        if (sampler.addressMode == SamplerAddressMode::ClampToBorder ||
+            sampler.wrapV() == SamplerAddressMode::ClampToBorder) {
             glTexParameterfv(target, GL_TEXTURE_BORDER_COLOR, &sampler.borderColor.x);
         }
         if (upload && levelCount > 1) glGenerateMipmap(target);

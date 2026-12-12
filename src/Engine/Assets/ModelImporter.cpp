@@ -1,6 +1,7 @@
 #include "ModelImporter.h"
 
 #include "AssetTypes.h"
+#include "MaterialSchema.h"
 #include <Base/Logger.h>
 #include <assimp/Importer.hpp>
 #include <assimp/DefaultIOSystem.h>
@@ -119,15 +120,44 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
     return meshAsset;
 }
 
+static SamplerInfo importSampler(const aiMaterial& material, aiTextureType type, unsigned index) {
+    SamplerInfo sampler;
+    sampler.mipmapMode = MipmapMode::Linear;
+    const auto address = [](aiTextureMapMode mode) {
+        if (mode == aiTextureMapMode_Clamp) return SamplerAddressMode::ClampToEdge;
+        if (mode == aiTextureMapMode_Mirror) return SamplerAddressMode::MirroredRepeat;
+        return SamplerAddressMode::Repeat;
+    };
+    aiTextureMapMode u = aiTextureMapMode_Wrap, v = aiTextureMapMode_Wrap;
+    material.Get(AI_MATKEY_MAPPINGMODE_U(type, index), u);
+    material.Get(AI_MATKEY_MAPPINGMODE_V(type, index), v);
+    sampler.addressMode = address(u);
+    sampler.addressModeV = address(v);
+
+    // 随库 Assimp 将 glTF 采样枚举存为四字节缓冲。未指定时沿用引擎线性过滤并生成 mip。
+    unsigned mag = 0, min = 0;
+    material.Get(AI_MATKEY_GLTF_MAPPINGFILTER_MAG(type, index), mag);
+    material.Get(AI_MATKEY_GLTF_MAPPINGFILTER_MIN(type, index), min);
+    if (mag == 9728) sampler.magFilter = TexelFilter::Nearest;
+    switch (min) {
+    case 9728: case 9729: sampler.mipmapMode = MipmapMode::None; break;
+    case 9984: case 9985: sampler.mipmapMode = MipmapMode::Nearest; break;
+    default: break;
+    }
+    if (min == 9728 || min == 9984 || min == 9986) sampler.minFilter = TexelFilter::Nearest;
+    return sampler;
+}
+
 static void collectTexture(ModelImport& result, aiMaterial* mat, const aiScene* scene,
     TextureSlot slot, aiTextureType type, unsigned int index, const std::string& semanticName) {
     const auto& sourcePath = result.model->sourcePath;
     const auto materialIndex = result.model->materials.size();
+    MaterialUV uv;
     const auto bind = [&](const std::string& source, bool srgb) {
         // Assimp 的格式别名可能重复指向同一个槽位与源图。
         for (auto it = result.bindings.rbegin(); it != result.bindings.rend() && it->materialIndex == materialIndex; ++it)
             if (it->slot == slot && it->source == source) return;
-        result.bindings.push_back({materialIndex, slot, source, srgb});
+        result.bindings.push_back({materialIndex, slot, source, srgb, importSampler(*mat, type, index), uv});
     };
     const std::string directory = sourcePath.substr(0, sourcePath.find_last_of("/\\") + 1);
     const bool useSrgb = semanticName == "baseColor" || semanticName == "diffuse" ||
@@ -138,8 +168,11 @@ static void collectTexture(ModelImport& result, aiMaterial* mat, const aiScene* 
         return;
     }
 
-    if (uvIndex != 0) {
-        Logger::Warn("Skipping unsupported non-UV0 texture. model=" + sourcePath + ", semantic=" + semanticName);
+    // glTF 的专用属性不一定同步到 GetTexture 的通用 UV 索引。
+    mat->Get(AI_MATKEY_GLTF_TEXTURE_TEXCOORD(type, index), uvIndex);
+    uv.set = uvIndex;
+    if (uvIndex > 1) {
+        Logger::Warn("Skipping unsupported texture UV" + std::to_string(uvIndex) + ". model=" + sourcePath + ", semantic=" + semanticName);
         return;
     }
     aiUVTransform transform;
@@ -463,7 +496,11 @@ std::unique_ptr<ModelImport> ImportSteps::decode() {
         bool taken = false;
         for (auto it = selected.rbegin(); it != selected.rend() && it->materialIndex == binding.materialIndex; ++it)
             if (it->slot == binding.slot) taken = true;
-        if (!taken) selected.push_back(binding);
+        if (!taken) {
+            if (auto uv = materialUVSlot(binding.slot))
+                result->model->materials.at(binding.materialIndex)->material.*uv = binding.uv;
+            selected.push_back(binding);
+        }
     }
     result->bindings = std::move(selected);
     describeVersion(*result, source, files);

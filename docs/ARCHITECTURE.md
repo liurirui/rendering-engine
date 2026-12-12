@@ -333,7 +333,7 @@ Scene::createModel(path, assets)
   -> Mesh::source 保留共享 MeshAsset，AssetManager 缓存模型版本
 ```
 
-同步入口命中同一模型身份时不会重复 Assimp 导入，同一路径、字节内容及色彩空间的贴图共享 `Texture2D`。模型首次加载时，`AssetManager` 为每个 `MeshAsset` 创建并缓存 `MeshResource`。实例共享 `Geometry`，持有独立的 Transform 与材质覆盖。CPU 顶点和索引由 `MeshAsset` 持有，场景 `Mesh` 保存局部 `Bounds`、材质与几何资源引用。
+同步入口命中同一模型身份时不会重复 Assimp 导入，同一路径、字节内容、采样设置及色彩空间的贴图共享 `Texture2D`。模型首次加载时，`AssetManager` 为每个 `MeshAsset` 创建并缓存 `MeshResource`。实例共享 `Geometry`，持有独立的 Transform 与材质覆盖。CPU 顶点和索引由 `MeshAsset` 持有，场景 `Mesh` 保存局部 `Bounds`、材质与几何资源引用。
 
 Viewer 创建的默认地板经同一个 `Scene::attach` 入树。Example 用 `MeshAsset` 描述几何，经 AssetManager 创建 `MeshResource` 并加载 sRGB 木纹。换图时 Editor 将成功加载的贴图应用到地板的 `MaterialInstance`。
 
@@ -345,7 +345,7 @@ Scene 独占根节点，并与提取结果共享灯光集合的生命周期。�
 
 项目可以通过 `AssetManifest` 注册根目录内的相对 URI。清单用 `assets-v1` 头、条目数和逐行的 32 位十六进制 ID 与带引号路径保存。宿主负责持久化流和实际文件操作，移动后调用 `relocate`，复制后为新 URI 注册新 ID。读取过程中发现重复 ID、重复路径或越出根目录的相对路径会拒绝整份候选。路径只做词法规范化，不合并大小写或符号链接。无清单时继续使用绝对路径。
 
-`ModelSource` 的身份键由 Assimp 版本、导入 schema、UV 翻转选项和 ID 或路径组成。模型的内容版本另行计算。Assimp 每次导入从本次持有的文件快照读取主文件及伴随文件，贴图解码复用相同快照。按相对 URI 排序后将文件和内嵌图的可用状态、原始字节 FNV-1a 摘要汇总；该摘要仅用于发现变化。网格和材质按各自唯一源名生成子资源键，缺名或重名时报告歧义，不按数组顺序继承。glTF 中符合 Assimp 自动命名形式的 `meshes_数字`、`materials_数字` 和带 `-数字` 后缀的名称也保守地视为歧义。普通加载命中已发布身份时直接复用。显式 `reimportModelAsset` 重读依赖并重新构造模型，只有图片键、颜色空间和内容摘要相符才复用已上传的图片。原实例仍持有旧资源。
+`ModelSource` 的身份键由 Assimp 版本、导入 schema、UV 翻转选项和 ID 或路径组成。模型的内容版本另行计算。Assimp 每次导入从本次持有的文件快照读取主文件及伴随文件，贴图解码复用相同快照。按相对 URI 排序后将文件和内嵌图的可用状态、原始字节 FNV-1a 摘要汇总；该摘要仅用于发现变化。网格和材质按各自唯一源名生成子资源键，缺名或重名时报告歧义，不按数组顺序继承。glTF 中符合 Assimp 自动命名形式的 `meshes_数字`、`materials_数字` 和带 `-数字` 后缀的名称也保守地视为歧义。普通加载命中已发布身份时直接复用。显式 `reimportModelAsset` 重读依赖并重新构造模型，只有图片键、颜色空间、采样设置和内容摘要相符才复用已上传的图片。原实例仍持有旧资源。
 
 场景实例各自保留共享的源网格，脱离树后仍可使用。主线程可在帧间将最新发布的资产传给 `Scene::refreshModel`。该命令先收集当前场景中模型、网格和材质身份均匹配的实例，随后统一换用新几何与基础材质并仅让更换几何的槽位失去前姿态。节点层级、变换、网格槽位和已有的显式材质覆盖保持不变，未覆盖参数立即继承新基础值。缺名、重名或无法匹配的项继续持有旧版本；此命令不增删层级。
 
@@ -414,7 +414,7 @@ MeshRenderer
 
 ### 当前材质导入与绑定契约
 
-- 外部图片缓存键为 Windows 绝对词法路径加 sRGB/Linear；内嵌图片键包含完整模型路径和图片引用，避免同目录 GLB 的 `*0` 串图。大小写和符号链接别名尚未合并。
+- 外部图片按 Windows 绝对词法路径管理图源。图源统一裁决内容摘要和修订号，内容更新时整体替换各颜色域和采样变体，旧实例继续持有原图。内嵌图片键包含完整模型路径和图片引用，避免同目录 GLB 的 `*0` 串图。大小写和符号链接别名尚未合并。
 - 图片加载失败返回不可用结果；AssetManager 不缓存失败项。`Material::has*Map()` 检查资源有效性，不能用失败黑图开启通道。
 - BaseColor、Emissive、旧式 Specular 图片使用 sRGB storage，硬件解码与过滤；Normal、Metallic、Roughness、AO 保持 Linear。Shader 不重复 gamma 解码。
 - 通道固定槽位：BaseColor=2、Normal=3、Specular=4、Reflection=5、Metallic=6、Roughness=7、CombinedMR=8、AO=9、Emissive=10、Height=11；缺图解绑并更新 sampler/hasMap。Shadow=1，IBL=12/13/14（禁用时仍初始化 sampler）。
@@ -423,7 +423,8 @@ MeshRenderer
 - Renderer 根据材质设置剔除和混合，并根据世界矩阵设置镜像网格的正面绕序。即使关闭剔除，OpenGL 后端也更新绕序，以便双面 Shader 正确判断正反面。法线贴图仅在 Mesh 具有 UV 与切线基时启用。
 - 内置 PBR 用 `diffuseMap` 采样基础色。MaterialSystem 继续为自定义 Technique 绑定 `baseTexture` 别名和 Height 槽。内置 PBR 的高度贴图效果仍待设计。
 - Renderer 通过 MaterialSystem 从最终 MaterialInstance/MaterialAsset 和 Mesh 能力计算 ShaderHandle，法线变体随实例贴图增删变化；ShaderLibrary 的 get/getPass 都使用 Handle 宏，额外宏合并去重。导入阶段记录的宏不是实例渲染的唯一依据。
-- 网格导入 schema2 保留 UV0、UV1，清单 AssetId 不变，派生模型键随导入版本更新。MeshVertex 末尾新增两个浮点分量，原有位置 0–4 不变，第二套坐标使用位置 5。MeshResource::hasUV 查询上传时启用的属性。内置着色器支持按贴图选择 UV0 或 UV1。当前导入器遇到指定非 UV0 或非恒等变换的纹理仍会记录警告并跳过该图。未接入的功能包括未压缩内嵌图片、蒙皮与标准 glTF specular-glossiness 扩展。旧 Phong→PBR 仍是近似转换。
+- 每次模型导入按图源共享解码，按源、颜色域、放大缩小过滤、mip 过滤、U 和 V 寻址区分设备纹理。导入支持重复、镜像重复和边缘钳制。SamplerInfo 的 V 未指定时跟随 U，W 仍与 U 一致。
+- 网格导入 schema2 保留 UV0、UV1，清单 AssetId 不变，派生模型键随导入版本更新。MeshVertex 末尾新增两个浮点分量，原有位置 0–4 不变，第二套坐标使用位置 5。MeshResource::hasUV 查询上传时启用的属性。内置着色器支持按贴图选择 UV0 或 UV1。导入器按贴图读取 UV0 或 UV1 和采样设置，解码成功并选定槽位来源后写入坐标集。超出范围的坐标集和 Assimp 报告的非恒等变换会记录警告并跳过该图。当前随库 Assimp 不返回 KHR_texture_transform，该扩展暂未导入。未接入的功能包括未压缩内嵌图片、蒙皮与标准 glTF specular-glossiness 扩展。旧 Phong→PBR 仍是近似转换。
 
 实现说明、兼容性变化和回归方式见 [MATERIAL_PIPELINE.md](MATERIAL_PIPELINE.md)。
 
@@ -566,7 +567,7 @@ GPU 烘焙结果可在同一录制批次使用，后续批次须确认命令提�
 3. Technique 当前由 C++ 注册文件路径，JSON/YAML 资产描述仍在规划中。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
 5. 方向光阴影已使用相机单区拟合或三至四级 CSM，支持颜色诊断、世界纹素偏置和三档滤波。聚光灯透视阴影和点光六面阴影共用局部图集，并按瓦片复用已提交的深度内容。
-6. glTF alpha mode 和 double-sided 已接入。网格可导入两套 UV，内置材质支持逐槽坐标变换。glTF 贴图坐标选择与变换、transmission 和 skin animation 导入待接入。
+6. glTF alpha mode 和 double-sided 已接入。网格可导入两套 UV，内置材质支持逐槽坐标变换。glTF 已支持贴图坐标集选择。KHR_texture_transform、transmission 和 skin animation 导入待接入。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
 8. 尚无 draw call、显存、GPU timestamp 等完整渲染统计。
 9. CMake 仍使用全局 include 和 GLOB，已接入材质链路 CTest GPU 回归，通用 CPU 测试与 CI 仍待建立。

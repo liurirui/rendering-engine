@@ -123,6 +123,28 @@ void verifyUVs(const fs::path& fixtures) {
     }
 }
 
+void verifySamplers(const fs::path& fixtures) {
+    const auto file = (fixtures / "uv_sampler.gltf").generic_string();
+    const auto data = importModelAsset(file);
+    require(data && data->bindings.size() == 3 && data->images.size() == 1, "texture aliases lost or decoded twice");
+    const auto& material = data->model->meshes.front()->material->material;
+    require(material.baseColorUV.set == 1 && material.emissiveUV.set == 0, "import ignored per-slot UV selection");
+    for (const auto& binding : data->bindings) {
+        const auto& sampler = binding.sampler;
+        if (binding.slot == &Material::diffuseMap) {
+            require(binding.srgb && sampler.minFilter == TexelFilter::Nearest &&
+                sampler.magFilter == TexelFilter::Nearest && sampler.mipmapMode == MipmapMode::None &&
+                sampler.addressMode == SamplerAddressMode::ClampToEdge && sampler.wrapV() == SamplerAddressMode::Repeat,
+                "wrong base sampler");
+        } else {
+            require(binding.srgb == (binding.slot == &Material::emissiveMap) &&
+                sampler.minFilter == TexelFilter::Linear && sampler.magFilter == TexelFilter::Linear &&
+                sampler.mipmapMode == MipmapMode::Linear && sampler.addressMode == SamplerAddressMode::Repeat &&
+                sampler.wrapV() == SamplerAddressMode::MirroredRepeat, "wrong emissive or occlusion sampler");
+        }
+    }
+}
+
 void verifyEmbedded(const fs::path& fixtures) {
     auto data = importModelAsset((fixtures / "packed.gltf").generic_string());
     require(data && data->model->root && data->model->transformedNodeCount &&
@@ -235,6 +257,7 @@ int main(int argc, char** argv) try {
     verifyVersions();
     verifyImportedKeys(argv[1]);
     verifyUVs(argv[1]);
+    verifySamplers(argv[1]);
     verifyEmbedded(argv[1]);
     verifyCompanions(argv[1]);
     verifyScheduledImport(argv[1]);
