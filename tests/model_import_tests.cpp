@@ -1,4 +1,5 @@
 #include <Assets/ModelImporter.h>
+#include "animation_accessors_fixture.h"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -123,12 +124,47 @@ void verifyPackedWeights() {
         vertex.weights == std::array<std::uint8_t, 4>{170, 85, 0, 0}, "duplicate influence overflowed or truncated");
 }
 
+void verifyGltfClips(const ModelAsset& model) {
+    require(model.animations.size() == 4, "glTF animation clip count changed");
+    const auto& example = model.animations[0];
+    require(example.name == "Example" && example.durationSeconds == 1.0 && example.tracks.size() == 2,
+        "glTF one-second clip lost its source timeline or channels");
+    const auto& step = example.tracks[0];
+    require(model.nodes.at(step.node)->gltfNodeIndex == 3 && step.property == AnimationProperty::Translation &&
+        step.interpolation == AnimationInterpolation::Step && step.components == 3 &&
+        step.seconds == std::vector<double>{0., 1.} && step.values == std::vector<float>{1, 0, 0, 2, 0, 0},
+        "glTF STEP joint channel lost its source node, mode or keys");
+    const auto& weights = example.tracks[1];
+    require(model.nodes.at(weights.node)->gltfNodeIndex == 1 && weights.property == AnimationProperty::MorphWeights &&
+        weights.interpolation == AnimationInterpolation::Linear && weights.components == 1 &&
+        weights.seconds == std::vector<double>{0., 1.} && weights.values == std::vector<float>{0, 1},
+        "glTF normalized weight channel lost its values or node");
+
+    const auto& linear = model.animations[1].tracks.at(0);
+    require(model.nodes.at(linear.node)->gltfNodeIndex == 5 && model.nodes.at(linear.node)->name == "SameJoint" &&
+        linear.node != step.node && linear.interpolation == AnimationInterpolation::Linear &&
+        linear.seconds == step.seconds && linear.values == step.values,
+        "glTF default LINEAR track did not bind the other same-name joint");
+    const auto& curve = model.animations[2];
+    const auto& spline = curve.tracks.at(0);
+    require(curve.name == "曲线" && curve.durationSeconds == 1.25 && spline.seconds == std::vector<double>{.25, 1.25} &&
+        spline.property == AnimationProperty::Scale && spline.interpolation == AnimationInterpolation::CubicSpline &&
+        spline.components == 3 && spline.values == std::vector<float>{0, 0, 0, 1, 1, 1, 2, 0, 0, -1, 0, 0, 2, 1, 1, 0, 0, 0},
+        "glTF cubic keys lost tangents, source seconds or clip name");
+    const auto& rotation = model.animations[3].tracks.at(0);
+    require(rotation.property == AnimationProperty::Rotation && rotation.components == 4 &&
+        model.nodes.at(rotation.node)->gltfNodeIndex == 5 &&
+        rotation.values == std::vector<float>{0, 0, 0, 1, 0, 0, 0, -1}, "glTF signed normalized quaternion decoded incorrectly");
+}
+
 void verifyImportedDeformation(const fs::path& fixtures) {
     const auto file = (fixtures / "two_joints_morph.gltf").generic_string();
     const auto first = importModelAsset(file);
     const auto second = importModelAsset(file);
     require(first && second, "could not import the two-joint morph fixture");
     const auto& model = *first->model;
+    verifyGltfClips(model);
+    verifyGltfClips(*second->model);
     require(model.version.projectSourceVersion == deformedModelProjectVersion() &&
         model.version.content == second->model->version.content && model.meshes.size() == 1,
         "deformed import version or mesh count differs on reload");
@@ -205,6 +241,19 @@ void verifyImportedDeformation(const fs::path& fixtures) {
     output.close();
     require(bool(output), "could not write the conflicting-skins fixture");
     require(!importModelAsset(conflict.generic_string()), "incompatible skin attachments shared one imported binding");
+
+    std::string unknownMode(sourceBytes.begin(), sourceBytes.end());
+    const auto configured = unknownMode.find("\"STEP\"");
+    require(configured != std::string::npos, "could not locate fixture STEP sampler");
+    unknownMode.replace(configured, 6, "\"ELASTIC\"");
+    const auto unsupported = conflict.parent_path() / "unsupported_interpolation.gltf";
+    std::ofstream invalid(unsupported, std::ios::binary);
+    invalid << unknownMode;
+    invalid.close();
+    require(bool(invalid), "could not write the unsupported-interpolation fixture");
+    require(!importModelAsset(unsupported.generic_string()), "unknown glTF interpolation silently imported");
+    for (const auto& path : animation_test::writeRejectedAccessors(conflict.parent_path(), file))
+        require(!importModelAsset(path.generic_string()), "out-of-range or oversized glTF animation imported");
 }
 
 // 保留真实的 accessor 和缓冲布局，让随库 Assimp 自行生成匿名网格及 primitive 的名称。

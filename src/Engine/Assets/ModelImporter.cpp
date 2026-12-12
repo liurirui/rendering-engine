@@ -640,13 +640,13 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
         nullptr, 0, *modelAsset, io->gltf, names);
     if (!validateGltfSkinAttachments(*modelAsset, io->gltf)) return false;
     std::vector<std::vector<MeshMorphTarget>> gltfTargets;
+    const auto directory = std::filesystem::path(path).parent_path();
+    const auto readBuffer = [&](const std::string& uri) -> const EncodedImage& {
+        return files.read((directory / std::filesystem::u8path(uri)).generic_string());
+    };
     if (sourceIsGltf) {
         std::vector<std::size_t> vertexCounts;
         for (unsigned i = 0; i < scene->mNumMeshes; ++i) vertexCounts.push_back(scene->mMeshes[i]->mNumVertices);
-        const auto directory = std::filesystem::path(path).parent_path();
-        const auto readBuffer = [&](const std::string& uri) -> const EncodedImage& {
-            return files.read((directory / std::filesystem::u8path(uri)).generic_string());
-        };
         if (!io->gltf.readMorphTargets(*modelAsset, files.read(path), vertexCounts, readBuffer, gltfTargets)) return false;
     }
     modelAsset->materials.reserve(scene->mNumMaterials);
@@ -676,10 +676,12 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
         if (!mesh) return false;
         modelAsset->meshes.push_back(std::move(mesh));
     }
+    if (sourceIsGltf && !io->gltf.readAnimations(*modelAsset, files.read(path), readBuffer)) return false;
     Logger::Info("Model imported. path=" + modelAsset->sourcePath +
         ", meshes=" + std::to_string(modelAsset->meshes.size()) +
         ", materials=" + std::to_string(modelAsset->materials.size()) +
-        ", transformedNodes=" + std::to_string(modelAsset->transformedNodeCount));
+        ", transformedNodes=" + std::to_string(modelAsset->transformedNodeCount) +
+        ", animations=" + std::to_string(modelAsset->animations.size()));
     return true;
 }
 

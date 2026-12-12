@@ -108,6 +108,7 @@ set(Assets_SOURCES
     "${CURRENT_DIR}/Assets/ImageDecode.h"
     "${CURRENT_DIR}/Assets/GltfTextureTransform.cpp"
     "${CURRENT_DIR}/Assets/GltfTextureTransform.h"
+    "${CURRENT_DIR}/Assets/ModelAnimation.h"
     "${CURRENT_DIR}/Assets/ModelDeformation.cpp"
     "${CURRENT_DIR}/Assets/ModelDeformation.h"
     "${CURRENT_DIR}/Assets/ModelImporter.cpp"

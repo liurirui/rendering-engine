@@ -8,6 +8,7 @@
 #include "MeshRange.h"
 #include "AssetIdentity.h"
 #include "Material.h"
+#include "ModelAnimation.h"
 #include "ModelDeformation.h"
 #include <map>
 #include <memory>
@@ -93,6 +94,8 @@ struct ModelAsset : std::enable_shared_from_this<ModelAsset> {
     std::shared_ptr<ModelNodeAsset> root;
     // 与 root 指向同一批节点。父节点位于子节点之前，供姿态求值按顺序遍历。
     std::vector<std::shared_ptr<const ModelNodeAsset>> nodes;
+    // 导入的局部动画轨由模型版本持有，实例播放时钟归场景管理。
+    std::vector<ModelAnimationClip> animations;
 };
 
 NAMESPACE_END

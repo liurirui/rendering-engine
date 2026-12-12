@@ -7,6 +7,7 @@
 #include <Engine/RHI/RenderContext.h>
 #include <Engine/RHI/Shader.h>
 #include <Engine/RHI/ShaderLayout.h>
+#include "animation_accessors_fixture.h"
 #include "compute_buffer_fixture.h"
 #include <algorithm>
 #include <array>
@@ -354,7 +355,14 @@ void verifyImportedJointInputs(realtimerenderingengine::RenderContext& context, 
     using namespace realtimerenderingengine;
     using compute_test::require;
     AssetManager assets(context, ".");
-    const auto model = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
+    const auto fixture = "tests/fixtures/two_joints_morph.gltf";
+    const auto uploads = assets.getMeshResourceStats().uploadCount;
+    const auto invalid = animation_test::writeRejectedAccessors(std::filesystem::path("logs/shader-layout") / newPersistentId(), fixture);
+    for (const auto& path : invalid) {
+        require(!assets.loadModelAsset(path.generic_string()) && assets.getMeshResourceStats().uploadCount == uploads,
+            "rejected animation reached mesh upload or asset publication");
+    }
+    const auto model = assets.loadModelAsset(fixture);
     require(model && model->meshes.size() == 1 && model->meshes[0]->resource,
         "imported deformation mesh did not upload");
     const auto& mesh = *model->meshes[0]->resource;

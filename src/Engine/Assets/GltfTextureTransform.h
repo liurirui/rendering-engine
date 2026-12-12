@@ -27,6 +27,7 @@ struct GltfInput {
     std::vector<GltfNodeSource> sourceNodes;
     std::vector<std::string_view> sourceMeshes;
     bool hasMorphs = false;
+    bool hasAnimations = false;
 
     bool prepare(const EncodedImage& bytes);
     bool applyTransforms(ModelImport& model, bool flipUVs) const;
@@ -34,6 +35,8 @@ struct GltfInput {
     bool readMorphTargets(const ModelAsset& model, const EncodedImage& bytes, const std::vector<std::size_t>& vertexCounts,
         const std::function<const EncodedImage&(const std::string&)>& readBuffer,
         std::vector<std::vector<MeshMorphTarget>>& targets) const;
+    bool readAnimations(ModelAsset& model, const EncodedImage& bytes,
+        const std::function<const EncodedImage&(const std::string&)>& readBuffer) const;
 };
 
 NAMESPACE_END

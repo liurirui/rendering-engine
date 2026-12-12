@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 
@@ -42,8 +43,8 @@ using View = std::string_view;
 constexpr View nodeTag = "gltf-node:";
 std::string bufferUri(View quoted);
 
-void check(bool valid) {
-    if (!valid) throw std::invalid_argument("Invalid glTF source data");
+void check(bool valid, const char* reason = "Invalid glTF source data") {
+    if (!valid) throw std::invalid_argument(reason);
 }
 
 // 只定位需要的对象和数组切片，不建立第二棵文档树。
@@ -196,6 +197,64 @@ float number(View text) {
     return value;
 }
 
+void appendUtf8(std::string& result, std::uint32_t point) {
+    if (point < 128) {
+        result += static_cast<char>(point);
+        return;
+    }
+    const unsigned tails = point < 0x800 ? 1u : point < 0x10000 ? 2u : 3u;
+    constexpr unsigned prefixes[] = {0, 0xc0, 0xe0, 0xf0};
+    result += static_cast<char>(prefixes[tails] | (point >> (6 * tails)));
+    for (unsigned i = tails; i > 0; --i)
+        result += static_cast<char>(0x80 | ((point >> (6 * (i - 1))) & 63));
+}
+
+std::string jsonString(View quoted) {
+    check(quoted.size() >= 2 && quoted.front() == '"' && quoted.back() == '"');
+    quoted.remove_prefix(1);
+    quoted.remove_suffix(1);
+    std::string result;
+    const auto unicode = [&] {
+        check(quoted.size() >= 4);
+        std::uint32_t point = 0;
+        const auto end = quoted.data() + 4;
+        const auto hex = std::from_chars(quoted.data(), end, point, 16);
+        check(hex.ec == std::errc{} && hex.ptr == end);
+        quoted.remove_prefix(4);
+        return point;
+    };
+    while (!quoted.empty()) {
+        const auto c = quoted.front();
+        quoted.remove_prefix(1);
+        if (c != '\\') {
+            check(static_cast<unsigned char>(c) >= 32);
+            result += c;
+            continue;
+        }
+        check(!quoted.empty());
+        const auto escape = quoted.front();
+        quoted.remove_prefix(1);
+        if (escape != 'u') {
+            constexpr View encoded = "\"\\/bfnrt";
+            constexpr View decoded = "\"\\/\b\f\n\r\t";
+            const auto slot = encoded.find(escape);
+            check(slot != View::npos);
+            result += decoded[slot];
+            continue;
+        }
+        auto point = unicode();
+        if (point >= 0xd800 && point <= 0xdbff) {
+            check(quoted.substr(0, 2) == "\\u");
+            quoted.remove_prefix(2);
+            const auto low = unicode();
+            check(low >= 0xdc00 && low <= 0xdfff);
+            point = 0x10000 + (point - 0xd800) * 1024 + low - 0xdc00;
+        } else check(point < 0xdc00 || point > 0xdfff);
+        appendUtf8(result, point);
+    }
+    return result;
+}
+
 glm::vec2 pairOfFloats(View text) {
     Cursor cursor(text);
     check(cursor.consume('['));
@@ -246,15 +305,17 @@ bool GltfInput::prepare(const EncodedImage& bytes) {
             materials = array(field(json, "materials"));
 
         std::vector<View> nodes;
+        bool hasSkins = false;
         if (escapedKeys || json.find("\"targets\"") != View::npos || json.find("\"skins\"") != View::npos ||
             json.find("\"animations\"") != View::npos) {
+            hasSkins = hasArrayItems(json, "skins");
+            hasAnimations = hasArrayItems(json, "animations");
             sourceMeshes = array(field(json, "meshes"));
             for (const auto mesh : sourceMeshes) for (const auto primitive : array(field(mesh, "primitives")))
                 hasMorphs |= hasArrayItems(primitive, "targets");
         }
         // 随库 Assimp 用名称连接节点、关节与动画。先把 glTF 的节点索引写入解析副本，保住同名节点身份。
-        if (hasMorphs || ((escapedKeys || json.find("\"skins\"") != View::npos || json.find("\"animations\"") != View::npos) &&
-            (hasArrayItems(json, "skins") || hasArrayItems(json, "animations")))) {
+        if (hasMorphs || hasSkins || hasAnimations) {
             nodes = array(field(json, "nodes"));
             const auto skinCount = array(field(json, "skins")).size();
             std::vector<bool> extraJointSets;
@@ -317,8 +378,12 @@ bool GltfInput::prepare(const EncodedImage& bytes) {
                 for (const auto primitive : array(field(mesh, "primitives"))) replace(field(primitive, "targets"), "[]");
             }
             for (const auto node : nodes) replace(field(node, "weights"), "[]");
-            // 动画由源通道读取，避免随库解析器把 morph 权重通道当成节点通道。
+        }
+        if (hasAnimations) {
+            // 源采样器提供秒数、插值和权重轨，避免随库解析器重写已有通道。
             replace(field(json, "animations"), "[]");
+        }
+        if (hasMorphs || hasAnimations) {
             for (const auto buffer : array(field(json, "buffers"))) {
                 const auto uri = field(buffer, "uri");
                 if (uri.substr(0, 6) == "\"data:" || uri.find('%') == View::npos) continue;
@@ -389,8 +454,7 @@ std::uint32_t littleEndian(View bytes) {
 }
 
 std::string bufferUri(View quoted) {
-    check(quoted.size() >= 2 && quoted.front() == '"' && quoted.back() == '"');
-    const auto text = quoted.substr(1, quoted.size() - 2);
+    const auto text = jsonString(quoted);
     std::string result;
     for (std::size_t i = 0; i < text.size(); ++i) {
         if (text[i] == '%') {
@@ -401,10 +465,10 @@ std::string bufferUri(View quoted) {
             check(hex.ec == std::errc{} && hex.ptr == end && value != 0);
             result.push_back(static_cast<char>(value));
             i += 2;
-        } else if (text[i] == '\\') {
-            check(text.size() - i >= 2 && text[i + 1] == '/');
-            result.push_back(text[++i]);
-        } else result.push_back(text[i]);
+        } else {
+            check(static_cast<unsigned char>(text[i]) >= 32);
+            result.push_back(text[i]);
+        }
     }
     return result;
 }
@@ -432,10 +496,20 @@ EncodedImage decodeBufferUri(View uri) {
     return bytes;
 }
 
+struct AnimationDecodeBudget {
+    // 单个模型内累计计入轨道、片段和解码后的时间及浮点值。稀疏展开按最终大小计费。
+    std::size_t remaining = 64 * 1024 * 1024;
+
+    void charge(std::size_t count, std::size_t bytesPerItem) {
+        check(count <= remaining / bytesPerItem, "glTF animation decode budget exceeded (64 MiB)");
+        remaining -= count * bytesPerItem;
+    }
+};
+
 // 本次导入借用主文件和外部缓冲的快照，内嵌 data URI 由读取器解码并持有。
-class MorphAccessorReader {
+class GltfAccessorReader {
 public:
-    MorphAccessorReader(const EncodedImage& source, const std::function<const EncodedImage&(const std::string&)>& read)
+    GltfAccessorReader(const EncodedImage& source, const std::function<const EncodedImage&(const std::string&)>& read)
         : read_(read) {
         bool jsonOnly = false;
         const auto json = gltfJson(source, jsonOnly);
@@ -449,33 +523,49 @@ public:
         }
     }
 
-    std::vector<glm::vec3> read(View target, View key, std::size_t count) {
+    std::vector<glm::vec3> readMorph(View target, View key, std::size_t count) {
         const auto index = indexField(target, key, accessors_.size());
         if (!index) return {};
         const auto accessor = accessors_[*index];
         check(field(accessor, "type") == "\"VEC3\"" && byteCount(accessor, "componentType") == 5126 &&
             byteCount(accessor, "count") == count);
+        const auto storage = validateStorage(accessor, count, 12);
         std::vector<glm::vec3> result(count, glm::vec3(0));
-        if (indexField(accessor, "bufferView", views_.size())) {
-            const auto items = itemsIn(accessor, count, 12, true);
-            for (std::size_t i = 0; i < count; ++i) result[i] = readVector(items.item(i));
+        readItems(storage, count, [&](std::size_t i, View entry) {
+            for (int j = 0; j < 3; ++j) result[i][j] = scalar(entry.substr(j * 4, 4), 5126);
+        });
+        return result;
+    }
+
+    std::size_t elementCount(View sampler, View key) const {
+        const auto index = indexField(sampler, key, accessors_.size());
+        check(bool(index));
+        return byteCount(accessors_[*index], "count");
+    }
+
+    template<class Value>
+    std::vector<Value> readTrack(View sampler, View key, View type, std::size_t count, std::size_t width,
+        bool allowNormalized, AnimationDecodeBudget& budget) {
+        const auto index = indexField(sampler, key, accessors_.size());
+        check(bool(index));
+        const auto accessor = accessors_[*index];
+        const auto component = byteCount(accessor, "componentType");
+        const auto normalized = field(accessor, "normalized") == "true";
+        std::size_t componentSize = 0;
+        if (component == 5126 && !normalized) componentSize = 4;
+        else if (allowNormalized && normalized) {
+            if (component == 5120 || component == 5121) componentSize = 1;
+            if (component == 5122 || component == 5123) componentSize = 2;
         }
-        if (const auto sparse = field(accessor, "sparse"); !sparse.empty()) {
-            const auto entries = byteCount(sparse, "count");
-            const auto indices = field(sparse, "indices");
-            const auto component = byteCount(indices, "componentType");
-            const auto indexBytes = component == 5121 ? 1u : component == 5123 ? 2u : component == 5125 ? 4u : 0u;
-            check(entries > 0 && entries <= count && indexBytes != 0);
-            const auto slot = itemsIn(indices, entries, indexBytes, false);
-            const auto values = itemsIn(field(sparse, "values"), entries, 12, false);
-            std::size_t previous = 0;
-            for (std::size_t i = 0; i < entries; ++i) {
-                const auto vertex = littleEndian(slot.item(i));
-                check(vertex < count && (i == 0 || vertex > previous));
-                result[vertex] = readVector(values.item(i));
-                previous = vertex;
-            }
-        }
+        check(componentSize != 0 && field(accessor, "type") == type && byteCount(accessor, "count") == count &&
+            width > 0 && count <= std::vector<Value>{}.max_size() / width);
+        const auto storage = validateStorage(accessor, count, componentSize * width);
+        budget.charge(count * width, sizeof(Value));
+        std::vector<Value> result(count * width, Value{});
+        readItems(storage, count, [&](std::size_t i, View entry) {
+            for (std::size_t j = 0; j < width; ++j)
+                result[i * width + j] = scalar(entry.substr(j * componentSize, componentSize), component);
+        });
         return result;
     }
 
@@ -486,6 +576,51 @@ private:
         std::size_t size;
         View item(std::size_t index) const { return bytes.substr(index * stride, size); }
     };
+
+    struct SparseItems {
+        std::size_t count;
+        Items indices;
+        Items values;
+    };
+
+    struct Storage {
+        std::optional<Items> dense;
+        std::optional<SparseItems> sparse;
+    };
+
+    Storage validateStorage(View accessor, std::size_t count, std::size_t elementSize) {
+        Storage result;
+        if (indexField(accessor, "bufferView", views_.size()))
+            result.dense = itemsIn(accessor, count, elementSize, true);
+        if (const auto sparse = field(accessor, "sparse"); !sparse.empty()) {
+            const auto entries = byteCount(sparse, "count");
+            const auto indices = field(sparse, "indices");
+            const auto component = byteCount(indices, "componentType");
+            const auto indexBytes = component == 5121 ? 1u : component == 5123 ? 2u : component == 5125 ? 4u : 0u;
+            check(entries > 0 && entries <= count && indexBytes != 0, "Invalid glTF sparse accessor count or index type");
+            const auto indexItems = itemsIn(indices, entries, indexBytes, false);
+            const auto values = itemsIn(field(sparse, "values"), entries, elementSize, false);
+            std::size_t previous = 0;
+            for (std::size_t i = 0; i < entries; ++i) {
+                const auto index = littleEndian(indexItems.item(i));
+                check(index < count && (i == 0 || index > previous), "Invalid glTF sparse accessor index");
+                previous = index;
+            }
+            result.sparse = SparseItems{entries, indexItems, values};
+        }
+        return result;
+    }
+
+    template<class ReadItem>
+    void readItems(const Storage& storage, std::size_t count, ReadItem readItem) {
+        if (storage.dense)
+            for (std::size_t i = 0; i < count; ++i) readItem(i, storage.dense->item(i));
+        if (storage.sparse) {
+            const auto& sparse = *storage.sparse;
+            for (std::size_t i = 0; i < sparse.count; ++i)
+                readItem(littleEndian(sparse.indices.item(i)), sparse.values.item(i));
+        }
+    }
 
     Items itemsIn(View accessor, std::size_t count, std::size_t size, bool allowStride) {
         const auto index = indexField(accessor, "bufferView", views_.size());
@@ -498,9 +633,11 @@ private:
         const auto length = byteCount(view, "byteLength");
         const auto offset = byteCount(accessor, "byteOffset");
         const auto stride = allowStride ? byteCount(view, "byteStride", size) : size;
-        check(begin <= bytes.size() && length <= bytes.size() - begin && offset <= length && stride >= size);
+        check(begin <= bytes.size() && length <= bytes.size() - begin && offset <= length && stride >= size,
+            "Invalid glTF accessor buffer view or stride");
         const auto span = bytes.substr(begin + offset, length - offset);
-        check(count == 0 || (span.size() >= size && count - 1 <= (span.size() - size) / stride));
+        check(count == 0 || (span.size() >= size && count - 1 <= (span.size() - size) / stride),
+            "glTF accessor exceeds its buffer view");
         return {span, stride, size};
     }
 
@@ -528,15 +665,20 @@ private:
         return cached->second;
     }
 
-    static glm::vec3 readVector(View bytes) {
-        glm::vec3 result;
-        for (int i = 0; i < 3; ++i) {
-            const auto bits = littleEndian(bytes.substr(i * 4, 4));
-            static_assert(sizeof(result[i]) == sizeof(bits), "glTF accessor values must use binary32");
-            std::memcpy(&result[i], &bits, sizeof(bits));
-            check(std::isfinite(result[i]));
+    static float scalar(View bytes, std::size_t component) {
+        const auto bits = littleEndian(bytes);
+        switch (component) {
+        case 5120: return (std::max)((bits > 127 ? int(bits) - 256 : int(bits)) / 127.f, -1.f);
+        case 5121: return bits / 255.f;
+        case 5122: return (std::max)((bits > 32767 ? int(bits) - 65536 : int(bits)) / 32767.f, -1.f);
+        case 5123: return bits / 65535.f;
+        default:
+            float result;
+            static_assert(sizeof(result) == sizeof(bits), "glTF accessor values must use binary32");
+            std::memcpy(&result, &bits, sizeof(bits));
+            check(std::isfinite(result));
+            return result;
         }
-        return result;
     }
 
     const std::function<const EncodedImage&(const std::string&)>& read_;
@@ -555,7 +697,7 @@ bool GltfInput::readMorphTargets(const ModelAsset& model, const EncodedImage& by
     targets.resize(vertexCounts.size());
     if (!hasMorphs) return true;
     try {
-        MorphAccessorReader reader(bytes, readBuffer);
+        GltfAccessorReader reader(bytes, readBuffer);
         std::map<std::size_t, std::pair<std::size_t, std::size_t>> sourcePrimitives;
         for (const auto& node : model.nodes) {
             if (!node->gltfNodeIndex) continue;
@@ -578,9 +720,9 @@ bool GltfInput::readMorphTargets(const ModelAsset& model, const EncodedImage& by
                 for (std::size_t i = 0; i < authored.size(); ++i) {
                     MeshMorphTarget target;
                     target.defaultWeight = defaults.empty() ? 0.f : number(defaults[i]);
-                    target.positionDeltas = reader.read(authored[i], "POSITION", vertexCounts[index]);
-                    target.normalDeltas = reader.read(authored[i], "NORMAL", vertexCounts[index]);
-                    target.tangentDeltas = reader.read(authored[i], "TANGENT", vertexCounts[index]);
+                    target.positionDeltas = reader.readMorph(authored[i], "POSITION", vertexCounts[index]);
+                    target.normalDeltas = reader.readMorph(authored[i], "NORMAL", vertexCounts[index]);
+                    target.tangentDeltas = reader.readMorph(authored[i], "TANGENT", vertexCounts[index]);
                     targets[index].push_back(std::move(target));
                 }
             }
@@ -588,6 +730,117 @@ bool GltfInput::readMorphTargets(const ModelAsset& model, const EncodedImage& by
         return true;
     } catch (const std::invalid_argument&) {
         Logger::Error("Invalid or unsupported glTF morph accessor or primitive mapping. path=" + model.sourcePath);
+        return false;
+    }
+}
+
+namespace {
+AnimationProperty animatedProperty(View path) {
+    check(path.size() > 1 && path.front() == '"' && path.back() == '"');
+    path = path.substr(1, path.size() - 2);
+    if (matches(path, "translation")) return AnimationProperty::Translation;
+    if (matches(path, "rotation")) return AnimationProperty::Rotation;
+    if (matches(path, "scale")) return AnimationProperty::Scale;
+    if (matches(path, "weights")) return AnimationProperty::MorphWeights;
+    throw std::invalid_argument("Unsupported glTF animation target path");
+}
+
+AnimationInterpolation interpolationOf(View sampler) {
+    const auto encoded = field(sampler, "interpolation");
+    const auto name = encoded.empty() ? std::string("LINEAR") : jsonString(encoded);
+    if (name == "STEP") return AnimationInterpolation::Step;
+    if (name == "LINEAR") return AnimationInterpolation::Linear;
+    if (name == "CUBICSPLINE") return AnimationInterpolation::CubicSpline;
+    throw std::invalid_argument("Unsupported glTF animation interpolation");
+}
+
+std::size_t morphWeightCount(const ModelAsset& model, const ModelNodeAsset& node) {
+    std::size_t count = 0;
+    for (const auto index : node.meshIndices) {
+        const auto& shape = model.meshes.at(index)->deformation;
+        check(shape && !shape->morphTargets.empty() && (count == 0 || count == shape->morphTargets.size()));
+        count = shape->morphTargets.size();
+    }
+    check(count != 0);
+    return count;
+}
+
+ModelAnimationTrack readAnimationTrack(GltfAccessorReader& reader, const ModelAsset& model,
+    const ModelNodeAsset& node, View sampler, AnimationProperty property, AnimationDecodeBudget& budget) {
+    budget.charge(1, sizeof(ModelAnimationTrack));
+    ModelAnimationTrack track;
+    track.node = node.index;
+    track.property = property;
+    track.interpolation = interpolationOf(sampler);
+    const bool weights = property == AnimationProperty::MorphWeights;
+    const bool rotation = property == AnimationProperty::Rotation;
+    track.components = weights ? morphWeightCount(model, node) : rotation ? 4 : 3;
+    const auto inputCount = reader.elementCount(sampler, "input");
+    const auto entriesPerKey = track.interpolation == AnimationInterpolation::CubicSpline ? 3u : 1u;
+    check(inputCount > 0 && (entriesPerKey == 1 || inputCount >= 2));
+    track.seconds = reader.readTrack<double>(sampler, "input", "\"SCALAR\"", inputCount, 1, false, budget);
+    check(track.seconds.front() >= 0. && std::adjacent_find(track.seconds.begin(), track.seconds.end(),
+        std::greater_equal<double>{}) == track.seconds.end(), "glTF animation times must be increasing and non-negative");
+
+    // 权重轨每个键对每个目标各存一个标量，其他属性每键存一个向量。样条额外存入、出切线。
+    const auto countFactor = weights ? track.components : 1;
+    check(inputCount <= (std::numeric_limits<std::size_t>::max)() / entriesPerKey / countFactor);
+    const auto outputCount = inputCount * entriesPerKey * countFactor;
+    const View type = weights ? "\"SCALAR\"" : rotation ? "\"VEC4\"" : "\"VEC3\"";
+    track.values = reader.readTrack<float>(sampler, "output", type, outputCount, weights ? 1 : track.components,
+        weights || rotation, budget);
+    return track;
+}
+}
+
+bool GltfInput::readAnimations(ModelAsset& model, const EncodedImage& bytes,
+    const std::function<const EncodedImage&(const std::string&)>& readBuffer) const {
+    if (!hasAnimations) return true;
+    try {
+        bool jsonOnly = false;
+        const auto json = gltfJson(bytes, jsonOnly);
+        GltfAccessorReader reader(bytes, readBuffer);
+        AnimationDecodeBudget budget;
+        std::vector<const ModelNodeAsset*> activeNodes(sourceNodes.size());
+        for (const auto& node : model.nodes) {
+            if (node->gltfNodeIndex) {
+                const auto index = *node->gltfNodeIndex;
+                check(!activeNodes.at(index));
+                activeNodes[index] = node.get();
+            }
+        }
+        for (const auto animation : array(field(json, "animations"))) {
+            ModelAnimationClip clip;
+            if (const auto name = field(animation, "name"); !name.empty()) clip.name = jsonString(name);
+            const auto samplers = array(field(animation, "samplers"));
+            std::set<std::pair<ModelNodeIndex, AnimationProperty>> used;
+            for (const auto channel : array(field(animation, "channels"))) {
+                const auto target = field(channel, "target");
+                const auto targetIndex = indexField(target, "node", activeNodes.size());
+                if (!targetIndex) {
+                    if (!field(target, "extensions").empty())
+                        Logger::Warn("Unsupported glTF animation target extension. path=" + model.sourcePath);
+                    continue;
+                }
+                const auto* node = activeNodes[*targetIndex];
+                if (!node) continue;
+                const auto property = animatedProperty(field(target, "path"));
+                check(used.emplace(node->index, property).second);
+                const auto sampler = indexField(channel, "sampler", samplers.size());
+                check(bool(sampler));
+                auto track = readAnimationTrack(reader, model, *node, samplers[*sampler], property, budget);
+                clip.durationSeconds = (std::max)(clip.durationSeconds, track.seconds.back());
+                clip.tracks.push_back(std::move(track));
+            }
+            if (!clip.tracks.empty()) {
+                budget.charge(1, sizeof(ModelAnimationClip));
+                budget.charge(clip.name.size(), sizeof(char));
+                model.animations.push_back(std::move(clip));
+            }
+        }
+        return true;
+    } catch (const std::invalid_argument& error) {
+        Logger::Error("Cannot import glTF animation. path=" + model.sourcePath + ", reason=" + error.what());
         return false;
     }
 }
