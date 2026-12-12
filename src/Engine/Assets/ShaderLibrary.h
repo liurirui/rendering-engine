@@ -28,6 +28,11 @@ struct ClusterLightBuildPrograms {
     std::string addressContract; // 三个已编译程序共用的簇坐标约定。
 };
 
+struct FroxelTemporalPrograms {
+    std::shared_ptr<const ComputePipeline> seed;
+    std::shared_ptr<const ComputePipeline> reproject;
+};
+
 struct FroxelFogPrograms {
     std::shared_ptr<const ComputePipeline> inject;
     std::shared_ptr<const ComputePipeline> integrate;
@@ -154,6 +159,7 @@ public:
     // 注入、积分和合成必须使用同一版雾深度约定。传入灯表地址约定时，局部光注入须与生产端匹配。
     std::optional<FroxelFogPrograms> getFroxelFogPrograms(FroxelFogInjection injection = FroxelFogInjection::Medium,
         const std::string& clusterAddressContract = {}, bool sampleLocalShadows = false);
+    FroxelTemporalPrograms getFroxelTemporalPrograms();
     // 自定义材质技术继续使用原始前向程序。内建材质变体必须匹配当前固定光照程序的源码和存储布局。
     std::shared_ptr<Shader> getClusteredLightingVariant(const ShaderHandle& handle, const std::string& clusterAddressContract);
     std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered,

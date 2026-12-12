@@ -220,7 +220,7 @@ bool RenderGraph::validate() const {
             auto range = use.range;
             const bool valid = resource.buffer ? supportsBufferAccess(*resource.buffer, use) :
                 (!use.buffer && resolveRange(resource.textureDesc, range) && supportsAccess(resource.textureDesc, use) &&
-                    (!use.optional || use.textureAccess == TextureAccess::ShaderSample));
+                    (!use.optional || use.textureAccess == TextureAccess::ShaderSample || use.textureAccess == TextureAccess::StorageRead));
             if (!valid) {
                 Logger::Error("RenderGraph invalid resource range or access. pass=" + pass->name() +
                     ", resource=" + resource.name);
@@ -747,7 +747,7 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
         }
         if (!context || !context->transitionTexture(*resource.texture, use->textureAccess, use->range)) {
             if (context && use->optional) {
-                Logger::Warn("RenderGraph optional sample transition failed. pass=" + pass->name() +
+                Logger::Warn("RenderGraph optional texture transition failed. pass=" + pass->name() +
                     ", resource=" + resource.name);
                 continue;
             }

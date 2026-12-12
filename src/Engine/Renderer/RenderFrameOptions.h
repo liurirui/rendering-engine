@@ -283,14 +283,34 @@ inline const char* froxelLocalLightingText(FroxelLocalLightingStatus status) {
     return "unknown";
 }
 
+struct FroxelTemporalOptions {
+    bool enabled = false;
+    bool jitter = true;
+    float feedback = .85f; // 历史源项的基础权重。零关闭历史与子格抖动。
+    bool requested() const { return enabled && std::isfinite(feedback) && feedback > 0.f; }
+};
+
+enum class FroxelTemporalStatus { Disabled, Unavailable, Seeded, Reprojected };
+
+inline const char* froxelTemporalStatusText(FroxelTemporalStatus status) {
+    switch (status) {
+    case FroxelTemporalStatus::Disabled: return "fog history disabled";
+    case FroxelTemporalStatus::Unavailable: return "fog history unavailable";
+    case FroxelTemporalStatus::Seeded: return "fog history seeded";
+    case FroxelTemporalStatus::Reprojected: return "fog history reprojected";
+    }
+    return "unknown";
+}
+
 struct FroxelFogOptions {
     bool enabled = false; // 注入全局及场景局部介质。体积路径不可用时沿用全局解析雾。
     std::uint32_t tileSize = 8; // 场景像素，横纵使用同一瓦片宽度。
     std::uint32_t depthSlices = 64;
-    std::uint64_t imageBudgetBytes = 128ull * 1024 * 1024; // 介质与累计散射纹理的合计预算。
+    std::uint64_t imageBudgetBytes = 128ull * 1024 * 1024; // 当前视图的介质、累计散射和双历史纹理合计预算。
     bool exportIntegrated = false;
     FroxelDirectionalLightingOptions directionalLighting;
     FroxelLocalLightingOptions localLighting;
+    FroxelTemporalOptions temporal;
 };
 
 enum class FroxelFogFallback { None, ComputeUnavailable, InvalidGrid, ImageBudgetExceeded, Unavailable, ShaderUnavailable, LocalMediumBudgetExceeded };
@@ -318,6 +338,7 @@ struct FroxelFogStats {
     std::uint32_t directionalShadowProjections = 0; // 单区为 1，级联为实际投影数。
     FroxelLocalLightingStatus localLighting = FroxelLocalLightingStatus::Disabled;
     std::uint32_t localShadowProjections = 0; // 本帧体积注入所用图集的有效瓦片数。
+    FroxelTemporalStatus temporal = FroxelTemporalStatus::Disabled;
 };
 
 struct RenderFrameOptions {

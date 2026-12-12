@@ -179,6 +179,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             frameOptions.analyticFog.extinction = .3f;
             frameOptions.analyticFog.maxDistance = 12.f;
         }
+        else if (argument == "--froxel-fog-history") {
+            frameOptions.froxelFog.enabled = true;
+            frameOptions.froxelFog.temporal.enabled = true;
+        }
         else if (argument == "--spot-shadow-demo") sceneKind = ViewerSceneKind::SpotShadow;
         else if (argument == "--local-light-fog-demo") {
             sceneKind = ViewerSceneKind::SpotShadow;

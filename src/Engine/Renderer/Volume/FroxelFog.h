@@ -9,6 +9,7 @@ NAMESPACE_START
 
 struct ClusterLightGrid;
 struct LocalShadowPlan;
+class FroxelTemporalHistory;
 
 struct FroxelLocalShadowInput {
     RenderGraphResourceHandle atlas;
@@ -35,7 +36,7 @@ public:
         glm::ivec2 sceneExtent, const AnalyticFog* fog, float maxDistance, const std::vector<RenderFogMedium>& localMedia,
         const FroxelFogOptions& options, const FroxelDirectionalInput& directionalInput,
         const std::shared_ptr<const ClusterLightGrid>& clusterGrid, const FroxelLocalShadowInput& localShadowInput,
-        FroxelFogStats& stats);
+        FroxelTemporalHistory* history, FroxelFogStats& stats);
 
 private:
     bool prepareImages(RenderContext& context, glm::uvec3 extent, std::uint64_t imageBytes);

@@ -61,6 +61,7 @@ void addSceneFogPass(RenderGraph& graph, ShaderLibrary& shaders, const Geometry&
             worldFromView = glm::inverse(view.view), name](RenderContext* context, const RenderGraphPassInputs& inputs) {
             const auto* sceneDepth = inputs.sampledTexture(depth);
             const auto* integrated = grid.composite ? inputs.sampledTexture(grid.integrated) : nullptr;
+            const bool usedHistory = stats.temporal == FroxelTemporalStatus::Seeded || stats.temporal == FroxelTemporalStatus::Reprojected;
             const auto* medium = grid.composite ? inputs.sampledTexture(grid.medium) : nullptr;
             if (!sceneDepth || ((!integrated || !medium) && !analytic) || !context->beginRendering(target))
                 return RenderGraphPassResult::Skipped;
@@ -88,6 +89,7 @@ void addSceneFogPass(RenderGraph& graph, ShaderLibrary& shaders, const Geometry&
                 if (useVolume) {
                     shader->setInt("integratedFog", 1);
                     shader->setInt("fogMedium", 2);
+                    shader->setBool("interpolateIntegratedFog", usedHistory);
                     shader->setFloat("nearDistance", Camera::nearPlane);
                     shader->setInt("tileSize", static_cast<int>(grid.tileSize));
                 } else {

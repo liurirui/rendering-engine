@@ -84,6 +84,14 @@ struct RenderGraphResourceAccess {
         return use;
     }
 
+    // 可选的图像生产阶段失败时，读者可以使用备用输入。
+    static RenderGraphResourceAccess readStorageImageIfWritten(RenderGraphResourceHandle handle,
+        realtimerenderingengine::TextureSubresourceRange range) {
+        RenderGraphResourceAccess use(handle, realtimerenderingengine::TextureAccess::StorageRead, range);
+        use.optional = true;
+        return use;
+    }
+
     // Compute 可在整段灯表写入后借用，也可在可选生产阶段失败时继续使用基础路径。
     static RenderGraphResourceAccess readComputeStorageIfAvailable(RenderGraphResourceHandle handle,
         realtimerenderingengine::BufferRange range, bool allowInitializedImport = false) {

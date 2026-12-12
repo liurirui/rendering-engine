@@ -18,6 +18,7 @@ NAMESPACE_START
 class AssetManager;
 class DisplayRenderer;
 class FrameGpuTimer;
+class FroxelTemporalHistory;
 class MeshRenderer;
 class PostProcessRenderer;
 class RenderContext;
@@ -210,6 +211,7 @@ private:
         bool hasSubmittedHistory() const { return !submission || submission->submitted; }
         SceneHistoryTargets gpu;
         SceneHistoryTargets feedback;
+        std::unique_ptr<FroxelTemporalHistory> fogHistory;
         TemporalUvBounds transparentBounds;
         std::size_t nextJitterSample = 0;
         ViewHistoryStatus match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const;

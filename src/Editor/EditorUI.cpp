@@ -624,6 +624,12 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                     if (frame.froxelFog.directionalShadowProjections)
                         ImGui::Text("Shadow Projections %u", frame.froxelFog.directionalShadowProjections);
                 }
+                ImGui::Checkbox("Fog History", &volume.temporal.enabled);
+                if (volume.temporal.enabled) {
+                    ImGui::Checkbox("Subcell Jitter", &volume.temporal.jitter);
+                    ImGui::SliderFloat("Fog History Feedback", &volume.temporal.feedback, 0.f, .98f);
+                    if (frame.color) ImGui::TextUnformatted(froxelTemporalStatusText(frame.froxelFog.temporal));
+                }
                 ImGui::Checkbox("Local Light Scattering", &volume.localLighting.enabled);
                 if (volume.localLighting.enabled) {
                     ImGui::InputScalar("Lights per Voxel", ImGuiDataType_U32, &volume.localLighting.maxLightsPerVoxel);

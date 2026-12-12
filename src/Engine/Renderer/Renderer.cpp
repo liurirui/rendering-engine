@@ -7,6 +7,7 @@
 #include "Surface/SceneVelocityPass.h"
 #include "Surface/ScreenSpaceReflection.h"
 #include "RenderGraph/RenderGraph.h"
+#include "Volume/FroxelTemporalHistory.h"
 #include <Assets/AssetManager.h>
 #include <Base/Logger.h>
 #include <array>
@@ -285,7 +286,18 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         shift[3].y = 2.f * upscaleInput.jitterUV.y;
         rasterView.projection = shift * frame.view.projection;
     }
-    const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options, materialMipBias, &frame.view);
+    FroxelTemporalHistory* fogHistory = nullptr;
+    if (history && options.froxelFog.enabled && options.froxelFog.temporal.requested()) {
+        if (!history->fogHistory) history->fogHistory = std::make_unique<FroxelTemporalHistory>();
+        fogHistory = history->fogHistory.get();
+        // 未填写时钟的帧仍可依靠视图连续性。显式的时间倒退或长暂停清空介质历史。
+        const bool timeContinuous = options.time == history->timeSeconds ||
+            (upscaleInput.deltaSeconds > 0.0 && upscaleInput.deltaSeconds <= .5);
+        fogHistory->beginFrame(continuousScene && timeContinuous, options.froxelFog.imageBudgetBytes);
+    } else if (history) {
+        history->fogHistory.reset();
+    }
+    const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options, materialMipBias, &frame.view, fogHistory);
     upscaleInput.hdr = sceneOutput.hdr;
     upscaleInput.depth = sceneOutput.singleSampleDepth;
     // 快门在未抖动的单采样网格工作，让颜色、深度和速度对齐。
@@ -447,6 +459,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     if (frame.sceneFog == SceneFogStatus::Froxel) {
         frame.integratedFogVolume = frameGraph_.exportedTexture(fogVolumeExport);
     } else {
+        if (options.froxelFog.enabled && options.froxelFog.temporal.requested())
+            frame.froxelFog.temporal = FroxelTemporalStatus::Unavailable;
         // 投影计数只描述最终参与画面合成的体积阴影。
         frame.froxelFog.directionalShadowProjections = 0;
         frame.froxelFog.localShadowProjections = 0;
@@ -454,6 +468,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             frame.froxelFog.directionalLighting = FroxelDirectionalLightingStatus::Unavailable;
         if (options.froxelFog.enabled && options.froxelFog.localLighting.enabled && options.froxelFog.localLighting.maxLightsPerVoxel)
             frame.froxelFog.localLighting = FroxelLocalLightingStatus::Unavailable;
+    }
+    if (fogHistory) {
+        fogHistory->finishFrame(frame.sceneFog == SceneFogStatus::Froxel &&
+            (frame.froxelFog.temporal == FroxelTemporalStatus::Seeded || frame.froxelFog.temporal == FroxelTemporalStatus::Reprojected));
     }
     frame.transparentTransmissionDraws = meshRenderer_->transparentTransmissionDraws();
     frame.weightedTransparencyDraws = meshRenderer_->weightedTransparencyDraws();

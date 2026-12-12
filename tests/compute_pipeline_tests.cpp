@@ -14,6 +14,7 @@
 #include "froxel_directional_fixture.h"
 #include "froxel_local_lighting_fixture.h"
 #include "froxel_local_shadow_fixture.h"
+#include "froxel_temporal_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "opaque_color_fixture.h"
@@ -55,6 +56,26 @@ public:
     using OpenGLRenderContext::dispatch;
 
     void failNextIntegration() { failIntegration_ = true; }
+    void failNextFogHistory() { failHistory_ = true; }
+    void rejectNextFilteredRead() {
+        rejectFilteredRead_ = true;
+        historyOutput_ = nullptr;
+    }
+    unsigned historySampleRequests() const { return historySampleRequests_; }
+    bool filteredReadRejected() const { return filteredReadRejected_; }
+
+    bool transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange& range) override {
+        if (access == TextureAccess::ShaderSample && texture.desc().debugName.rfind("fog/history-", 0) == 0) {
+            ++historySampleRequests_;
+            return false;
+        }
+        if (rejectFilteredRead_ && &texture == historyOutput_ && access == TextureAccess::StorageRead) {
+            rejectFilteredRead_ = false;
+            filteredReadRejected_ = true;
+            return false;
+        }
+        return OpenGLRenderContext::transitionTexture(texture, access, range);
+    }
 
     bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
         const std::array<std::uint32_t, 3>& groups, const std::vector<ComputeImageBinding>& images) override {
@@ -63,11 +84,24 @@ public:
             failIntegration_ = false;
             return false;
         }
-        return OpenGLRenderContext::dispatch(pipeline, buffers, groups, images);
+        const bool history = images.size() == 3 && images[1].texture &&
+            images[1].texture->desc().debugName.rfind("fog/history-", 0) == 0;
+        if (failHistory_ && history) {
+            failHistory_ = false;
+            return false;
+        }
+        const bool dispatched = OpenGLRenderContext::dispatch(pipeline, buffers, groups, images);
+        if (dispatched && history) historyOutput_ = images[1].texture;
+        return dispatched;
     }
 
 private:
+    const Texture2D* historyOutput_ = nullptr;
     bool failIntegration_ = false;
+    bool failHistory_ = false;
+    bool rejectFilteredRead_ = false;
+    bool filteredReadRejected_ = false;
+    unsigned historySampleRequests_ = 0;
 };
 
 class ClusterFailureContext final : public FogIntegrationFailureContext {
@@ -595,6 +629,18 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (testMode == "--verify-froxel-history") {
+            FogIntegrationFailureContext fogContext;
+            const auto caps = fogContext.computeCapabilities();
+            if (caps && caps->maxStorageImagesPerStage >= 3 && caps->maxStorageImageBindings >= 4 &&
+                fogContext.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD)) {
+                const auto noop = [] {};
+                volume_test::verifyFroxelHistory(fogContext, "OpenGL", noop, noop,
+                    [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); },
+                    [&] { fogContext.failNextFogHistory(); }, [&] { fogContext.rejectNextFilteredRead(); });
+                require(fogContext.filteredReadRejected() && fogContext.historySampleRequests() == 0,
+                    "fog history requested sampling or did not exercise the filtered storage fallback");
+            } else result = 77;
         } else if (testMode == "--verify-local-light-fog") {
             ClusterFailureContext fogContext;
             const auto caps = fogContext.computeCapabilities();

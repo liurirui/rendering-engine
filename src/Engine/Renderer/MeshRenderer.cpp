@@ -731,13 +731,16 @@ bool MeshRenderer::addOpaqueReflectionCopy(RenderGraph& graph, RenderGraphResour
 }
 
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
-    RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView) {
+    RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView,
+    FroxelTemporalHistory* fogHistory) {
     localShadowStats_ = {};
     localLightStats_ = {};
     ambientOcclusionApplied_ = false;
     screenSpaceReflectionApplied_ = false;
     sceneFogStatus_ = SceneFogStatus::Disabled;
     froxelFogStats_ = {};
+    if (options.froxelFog.enabled && options.froxelFog.temporal.requested())
+        froxelFogStats_.temporal = FroxelTemporalStatus::Unavailable;
     if (options.froxelFog.enabled && options.froxelFog.directionalLighting.enabled)
         froxelFogStats_.directionalLighting = FroxelDirectionalLightingStatus::Unavailable;
     if (options.froxelFog.enabled && options.froxelFog.localLighting.enabled && options.froxelFog.localLighting.maxLightsPerVoxel)
@@ -1032,7 +1035,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), fog ? &*fog : nullptr,
             requestedFog.maxDistance, input.fogMedia, options.froxelFog,
             {mainLight, shadowTarget, shadowAtlas, lightSpaceMatrix, cascades ? &*cascades : nullptr},
-            volumeGrid, {local.handle, localShadowPlan.get(), local.tilesToRender != 0}, froxelFogStats_);
+            volumeGrid, {local.handle, localShadowPlan.get(), local.tilesToRender != 0}, fogHistory, froxelFogStats_);
     }
     if (fog || fogGrid.composite) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);

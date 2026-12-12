@@ -35,6 +35,8 @@ list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Volume/AnalyticFog.h"
     "${CURRENT_DIR}/Renderer/Volume/FroxelFog.cpp"
     "${CURRENT_DIR}/Renderer/Volume/FroxelFog.h"
+    "${CURRENT_DIR}/Renderer/Volume/FroxelTemporalHistory.cpp"
+    "${CURRENT_DIR}/Renderer/Volume/FroxelTemporalHistory.h"
     "${CURRENT_DIR}/Renderer/Volume/FroxelDirectionalLighting.cpp"
     "${CURRENT_DIR}/Renderer/Volume/FroxelDirectionalLighting.h"
     "${CURRENT_DIR}/Renderer/Volume/FroxelLocalMedia.cpp"

@@ -1,5 +1,6 @@
 #include "FroxelFog.h"
 #include "FroxelLocalMedia.h"
+#include "FroxelTemporalHistory.h"
 
 #include <Assets/ShaderLibrary.h>
 #include <Base/Camera.h>
@@ -21,12 +22,14 @@ struct alignas(16) FogGridParameters {
     glm::vec4 extinction; // 相机处消光的自然对数、高度衰减、近距、最大雾距。
     glm::vec4 fogColor; // RGB 为全局雾色，A 为全局介质启用标记。
     glm::uvec4 raster; // 场景宽高、瓦片宽度、局部介质数量。
+    glm::vec4 sampleOffset; // XYZ 在各自子格内的采样偏移，零为格中心。
 };
 
 // 与 froxel_fog_storage.glsl 中的 std430 列主序声明配对。
-static_assert(sizeof(FogGridParameters) == 176 && offsetof(FogGridParameters, inverseProjection) == 0 &&
+static_assert(sizeof(FogGridParameters) == 192 && offsetof(FogGridParameters, inverseProjection) == 0 &&
     offsetof(FogGridParameters, worldFromView) == 64 && offsetof(FogGridParameters, extinction) == 128 &&
-    offsetof(FogGridParameters, fogColor) == 144 && offsetof(FogGridParameters, raster) == 160);
+    offsetof(FogGridParameters, fogColor) == 144 && offsetof(FogGridParameters, raster) == 160 &&
+    offsetof(FogGridParameters, sampleOffset) == 176);
 constexpr BufferRange parameterRange{0, sizeof(FogGridParameters)};
 constexpr BufferRange directionalRange{0, sizeof(FroxelDirectionalParameters)};
 struct alignas(16) FogLocalLightParameters {
@@ -93,7 +96,7 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
     const CameraView& view, glm::ivec2 sceneExtent, const AnalyticFog* fog, float maxDistance,
     const std::vector<RenderFogMedium>& localMedia, const FroxelFogOptions& options,
     const FroxelDirectionalInput& directionalInput, const std::shared_ptr<const ClusterLightGrid>& clusterGrid,
-    const FroxelLocalShadowInput& localShadowInput, FroxelFogStats& stats) {
+    const FroxelLocalShadowInput& localShadowInput, FroxelTemporalHistory* history, FroxelFogStats& stats) {
     auto& fallback = stats.fallback;
     fallback = FroxelFogFallback::ComputeUnavailable;
     const auto caps = context.computeCapabilities();
@@ -127,9 +130,14 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
     const auto& integrate = programs->integrate;
     fallback = FroxelFogFallback::Unavailable;
     if (!prepareImages(context, extent, columns * extent.z * pairedBytesPerVoxel)) return {};
+    const auto temporalPrograms = history ? shaders.getFroxelTemporalPrograms() : FroxelTemporalPrograms{};
+    const bool historyReady = temporalPrograms.seed && temporalPrograms.reproject &&
+        history->prepare(context, {extent, glm::uvec2(sceneExtent), tileSize, maxDistance},
+            imageBytes_, options.imageBudgetBytes - imageBytes_, temporalPrograms);
+    const glm::vec3 jitter = historyReady && options.temporal.jitter ? history->sampleOffset() : glm::vec3(0.f);
     const FogGridParameters gridParameters{glm::inverse(view.projection), glm::inverse(view.view),
         {fog ? fog->logEyeExtinction : 0.f, fog ? fog->heightFalloff : 0.f, Camera::nearPlane, maxDistance},
-        fog ? glm::vec4(fog->color, 1.f) : glm::vec4(0.f), {glm::uvec2(sceneExtent), tileSize, localCount}};
+        fog ? glm::vec4(fog->color, 1.f) : glm::vec4(0.f), {glm::uvec2(sceneExtent), tileSize, localCount}, {jitter, 0.f}};
     parameters_ = context.createBuffer({parameterRange.byteSize, BufferUsage::Storage, BufferHostAccess::None,
         "fog/grid-parameters"}, &gridParameters);
     // 即使帧中只有全局介质，带局部介质接口的程序也需要绑定有效的最小范围。
@@ -309,15 +317,25 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
             }
             return RenderGraphPassResult::Success;
         });
-    graph.addPass("integrate fog along Z", {{parameters, BufferAccess::StorageRead, parameterRange},
-        {medium, TextureAccess::StorageRead, baseLevel}, {integrated, TextureAccess::StorageWrite, baseLevel}},
-        [integrate, parameters, medium, integrated, groups = fogGroups(glm::uvec3(extent.x, extent.y, 1), *integrate)](
-            RenderContext* rhi, const RenderGraphPassInputs& inputs) {
-            return rhi->dispatch(*integrate, {{0, inputs.buffer(parameters, parameterRange), parameterRange}}, groups,
-                {{1, inputs.storageImage(medium), {}}, {2, inputs.storageImage(integrated), {}}})
-                ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+    const auto filtered = historyReady
+        ? history->schedule(graph, context, temporalPrograms, medium, parameters, parameterRange, view,
+            std::clamp(options.temporal.feedback, 0.f, .98f)) : FroxelTemporalOutput{{}, FroxelTemporalStatus::Unavailable};
+    std::vector<RenderGraphResourceAccess> integrationUses{{parameters, BufferAccess::StorageRead, parameterRange},
+        {medium, TextureAccess::StorageRead, baseLevel}, {integrated, TextureAccess::StorageWrite, baseLevel}};
+    if (filtered.medium.isValid())
+        integrationUses.push_back(RenderGraphResourceAccess::readStorageImageIfWritten(filtered.medium, baseLevel));
+    graph.addPass("integrate fog along Z", std::move(integrationUses),
+        [integrate, parameters, medium, filtered, integrated, groups = fogGroups(glm::uvec3(extent.x, extent.y, 1), *integrate),
+            &stats](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+            const auto* filteredSource = inputs.storageImage(filtered.medium);
+            const auto* source = filteredSource ? filteredSource : inputs.storageImage(medium);
+            if (!rhi->dispatch(*integrate, {{0, inputs.buffer(parameters, parameterRange), parameterRange}}, groups,
+                {{1, source, {}}, {2, inputs.storageImage(integrated), {}}})) return RenderGraphPassResult::Failed;
+            if (filteredSource) stats.temporal = filtered.status;
+            return RenderGraphPassResult::Success;
         });
-    return {integrated, medium, programs->composite, extent, tileSize, imageBytes_, maxDistance, localCount, localReferences};
+    return {integrated, medium, programs->composite, extent, tileSize, imageBytes_ * (historyReady ? 2u : 1u), maxDistance,
+        localCount, localReferences};
 }
 
 NAMESPACE_END

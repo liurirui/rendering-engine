@@ -25,6 +25,7 @@ class SceneTextureHierarchy;
 class ScreenSpaceReflection;
 struct ScreenSpaceReflectionMeasurement;
 class FroxelFog;
+class FroxelTemporalHistory;
 
 struct ScenePassOutput {
     RenderGraphResourceHandle hdr;
@@ -51,7 +52,8 @@ public:
     ~MeshRenderer();
     // 当场景投影带抖动时，以 stableView 拟合阴影。省略时复用 view。
     ScenePassOutput render(const RenderFrameInput& input, const CameraView& view, RenderGraph& rg,
-        const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView = nullptr);
+        const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView = nullptr,
+        FroxelTemporalHistory* fogHistory = nullptr);
     void handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output);
     bool resize(int width, int height);
     bool hasValidTarget() const;
