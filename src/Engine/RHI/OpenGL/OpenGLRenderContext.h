@@ -18,6 +18,7 @@ public:
     std::optional<RenderDeviceInfo> deviceInfo() const override;
     std::optional<ComputeCapabilities> computeCapabilities() const override;
     std::uint32_t maxFragmentStorageBuffers() const override;
+    std::size_t maxUniformBlockBytes() const override;
     bool supportsStorageImageFormat(TextureFormat format) const override;
     bool supportsStorageImageFormat(TextureFormat format, TextureKind kind) const override;
     std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc, const void* initialData = nullptr) override;

@@ -10,6 +10,7 @@
 #include <Engine/Renderer/RenderTarget.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/RenderQueue.h>
+#include <Engine/Renderer/DeformationDraw.h>
 #include <Engine/Renderer/Shadow/DirectionalShadow.h>
 #include <RHI/OpenGL/OpenGLRenderContext.h>
 #include <RHI/Shader.h>
@@ -1545,6 +1546,153 @@ void verifyNormalRoughness(const char* backend, RenderContext& context, const Fr
     options.sceneSamples = 4;
     const auto msaa = draw();
     require((msaa.sceneNormalRoughness != nullptr) == (msaa.sceneSamples == 1), "normal output disagrees with actual samples");
+}
+
+void verifyDeviceDeformation(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    RenderFrameOptions options;
+    options.exportNormalRoughness = true;
+    options.exportSceneDepth = true;
+    auto material = std::make_shared<MaterialAsset>();
+    material->material.emissiveColor = {.5f, .25f, 0.f};
+    const glm::dmat4 identity(1.);
+    const auto move = [&identity](double x) { return glm::translate(identity, glm::dvec3(x, 0., 0.)); };
+    const auto quarter = glm::rotate(identity, glm::radians(90.), glm::dvec3(0., 0., 1.));
+    const auto geometry = [](const std::vector<glm::vec3>& points, glm::vec3 normal, glm::vec3 tangent) {
+        auto mesh = std::make_shared<MeshAsset>();
+        mesh->hasNormals = mesh->hasTangents = mesh->hasTexCoords = mesh->hasSkin = true;
+        for (const auto& point : points) {
+            MeshVertex vertex{point, normal, {.5f, .5f}, tangent, glm::cross(normal, tangent)};
+            vertex.weights[0] = 255;
+            mesh->indices.push_back(static_cast<std::uint32_t>(mesh->vertices.size()));
+            mesh->vertices.push_back(vertex);
+            mesh->localBounds.encapsulate(point);
+        }
+        return mesh;
+    };
+    const auto draw = [&](const char* key, const std::shared_ptr<MeshAsset>& mesh, MeshPose pose,
+        const glm::mat4& world, const Camera& camera, glm::vec2 expectedNormal) {
+        mesh->resource = assets.loadMeshResource(key, *mesh);
+        require(bool(mesh->resource), "could not upload device deformation fixture");
+        RenderFrameInput input;
+        DirectionLight light({-.3f, -.4f, -1.f}, {1.f, 1.f, 1.f}, .2f);
+        light.shadowSettings.width = light.shadowSettings.height = 128;
+        light.shadowSettings.maxDistance = 10.f;
+        input.directionalLight = &light;
+        auto& instance = input.instances.emplace_back();
+        instance.meshResource = mesh->resource;
+        instance.materialAsset = material;
+        instance.worldMatrix = world;
+        instance.localBounds = mesh->localBounds;
+        instance.deformation = std::make_shared<const MeshDeformationFrame>(MeshDeformationFrame{mesh, std::move(pose)});
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.color && frame.sceneNormalRoughness && frame.sceneDepth &&
+            renderer.getLastRenderGraphStats().failedPassCount == 0, "device deformation lost a surface pass");
+        const auto color = readPixel(*frame.color, extent / 2, extent / 2);
+        const auto normal = readPixel(*frame.sceneNormalRoughness, extent / 2, extent / 2);
+        const auto [depth, clear] = sampleSceneDepth(context, assets, *frame.sceneDepth, {extent / 2, extent / 2},
+            beginFrame, endFrame, readPixel);
+        std::cout << backend << " " << key << ": color " << color.r << ", packed normal "
+                  << normal.r << ',' << normal.g << ", depth " << depth << '\n';
+        const auto clip = frame.view.projection * glm::vec4(0.f, 0.f, -3.f, 1.f);
+        const auto expectedDepth = .5f * (clip.z / clip.w + 1.f);
+        require(color.r > .45f && normal.a == 1.f && std::abs(depth - expectedDepth) < 2e-5f &&
+            glm::length(glm::vec2(normal) - expectedNormal) < .006f && clear == 1.f,
+            "device deformation geometry, signed normal or depth did not match the known surface");
+    };
+
+    const std::vector<glm::vec3> points{{2.f, 0.f, 0.f}, {2.6f, 0.f, 0.f}, {2.f, .6f, 0.f}};
+    const glm::vec3 z(0.f, 0.f, 1.f);
+    auto shapeMesh = geometry(points, z, {1, 0, 0});
+    auto shape = std::make_shared<MeshDeformation>();
+    shape->joints = {{0, glm::mat4(move(-1.))}};
+    shape->morphTargets.resize(1);
+    shape->morphTargets[0].positionDeltas.assign(points.size(), {1.f, 0.f, 0.f});
+    shapeMesh->deformation = shape;
+    const auto posed = makeMeshPose(*shape, identity, {move(1.) * quarter}, {1.f}).value();
+    // 三角形的形变后世界顶点为 (11,2)、(11,2.6)、(10.4,2)。相机中心落在重心。
+    draw("tests:gpu-morph-before-skin", shapeMesh, posed, glm::mat4(move(10.)), Camera({10.8f, 2.2f, 3.f}), {.5f, .5f});
+
+    auto nonUnitMesh = geometry(points, z, {1, 0, 0});
+    auto nonUnit = std::make_shared<MeshDeformation>();
+    nonUnit->joints = shape->joints;
+    nonUnitMesh->deformation = nonUnit;
+    // 当前网格空间 T5，关节空间 T4 Rz90。世界三角形从 (14,1) 开始，重心 (13.8,1.2)。
+    const auto moved = makeMeshPose(*nonUnit, move(5.), {move(4.) * quarter}, {}).value();
+    draw("tests:gpu-non-unit-mesh", nonUnitMesh, moved, glm::mat4(move(15.)), Camera({13.8f, 1.2f, 3.f}), {.5f, .5f});
+
+    const glm::vec3 u(0, 0, 1), v(1, -1, 0);
+    auto normalMesh = geometry({glm::vec3(0), u, v}, glm::normalize(glm::cross(u, v)), u);
+    auto normalDeformation = std::make_shared<MeshDeformation>();
+    normalDeformation->joints = {{0, glm::mat4(1.f)}};
+    normalMesh->deformation = normalDeformation;
+    const auto scaled = makeMeshPose(*normalDeformation, identity, {glm::scale(identity, {3., 1., 2.})}, {}).value();
+    const auto expected = glm::normalize(glm::vec3(1, 3, 0));
+    Camera normalCamera(glm::vec3(1.f, -1.f / 3.f, 2.f / 3.f) + expected * 3.f);
+    normalCamera.setOrientation(180.f, -glm::degrees(std::atan(3.f)));
+    // (1,3,0) 的两分量八面体编码为 (0.625,0.875)，符号参与比较。
+    draw("tests:gpu-signed-skin-normal", normalMesh, scaled, glm::mat4(1.f), normalCamera, {.625f, .875f});
+    // 关节统一缩小 1e-12，实例再放大 1e12。几何和方向应与上面的法线夹具一致。
+    auto tinyNormalMesh = geometry({glm::vec3(0), u, v}, glm::normalize(glm::cross(u, v)), u);
+    tinyNormalMesh->deformation = normalDeformation;
+    const auto tiny = makeMeshPose(*normalDeformation, identity, {glm::scale(identity, {3e-12, 1e-12, 2e-12})}, {}).value();
+    draw("tests:gpu-small-skin-normal", tinyNormalMesh, tiny, glm::scale(glm::mat4(1.f), glm::vec3(1e12f)),
+        normalCamera, {.625f, .875f});
+
+    std::vector<glm::vec3> splitPoints;
+    for (std::size_t i = 0; i < 129; ++i) {
+        const float x = i == 128 ? 0.f : 20.f;
+        splitPoints.insert(splitPoints.end(), {{x - .5f, -.5f, 0.f}, {x + .5f, -.5f, 0.f}, {x, .5f, 0.f}});
+    }
+    auto splitMesh = geometry(splitPoints, z, {1, 0, 0});
+    auto split = std::make_shared<MeshDeformation>();
+    split->joints.resize(129);
+    splitMesh->deformation = split;
+    MeshPose splitPose;
+    splitPose.joints.resize(129, glm::mat4(1.f));
+    splitPose.joints.back() = glm::mat4(move(1.));
+    for (std::size_t i = 0; i < splitMesh->vertices.size(); ++i)
+        splitMesh->vertices[i].joints[0] = static_cast<std::uint16_t>(i / 3);
+    // 非零索引起点仍应映射到来源面号。第 128 面在设备批次中改用局部关节索引。
+    const auto batches = splitSkinTriangles(*splitMesh, {3, 128 * 3}, 64).value();
+    require(batches.size() == 2 && batches[0].sourceFaces.front() == 1 && batches[1].sourceFaces.back() == 128 &&
+        batches[1].sourceJoints.back() == 128, "palette partition lost original face or joint identity");
+    draw("tests:gpu-split-joints", splitMesh, std::move(splitPose), glm::mat4(1.f), Camera({1.f, 0.f, 3.f}), {.5f, .5f});
+
+    const auto imported = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
+    Scene scene("imported deformation");
+    require(imported && scene.attachModel(*imported, scene.getInstanceId()), "could not attach imported deformation fixture");
+    const auto root = scene.getRootChildren().front()->getId();
+    const auto meshIndex = imported->animations.at(0).tracks.at(1).node;
+    const auto* attachment = scene.findModelNode(root, meshIndex);
+    require(attachment, "could not locate the intended glTF attachment");
+    for (auto* node : scene.getMeshNodes())
+        if (node != attachment) node->setVisible(false);
+    ModelPlaybackState playback;
+    playback.sample.first = ModelClipSample{0, 0.};
+    playback.looping = false;
+    require(scene.setModelPlayback(root, playback), "could not set glTF animation start");
+    const Camera importedCamera({7.f + 1.f / 3.f, 1.f / 3.f, -3.f}, {0, 1, 0}, 90.f);
+    const auto sample = [&]() {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, importedCamera, options);
+        endFrame();
+        require(frame.sceneNormalRoughness, "imported glTF lost the surface output");
+        return readPixel(*frame.sceneNormalRoughness, extent / 2, extent / 2);
+    };
+    const auto start = sample();
+    require(scene.stepModelPlayback(root, 1.), "could not advance imported glTF to its final key");
+    const auto end = sample();
+    std::cout << backend << " imported glTF: normal coverage " << start.a << " -> " << end.a
+              << ", packed normal " << end.r << ',' << end.g << '\n';
+    // 末键的关节位移与 morph 位移各沿 X 增加 1。法线 (0,0.25,-1) 的八面体编码为 (0.9,1)。
+    require(start.a == 0.f && end.a == 1.f && glm::length(glm::vec2(end) - glm::vec2(.9f, 1.f)) < .006f,
+        "normal scene rendering did not follow the imported joint and morph animation");
 }
 
 void verifyRigidVelocity(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
@@ -6406,6 +6554,8 @@ void main() { outputData.value = 1.0lf; }
         verifyRigidVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyNormalRoughness("OpenGL", gl, noop, noop, readGL);
         verifyNormalRoughness("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyDeviceDeformation("OpenGL", gl, noop, noop, readGL);
+        verifyDeviceDeformation("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyBloomHalo(gl, noop, noop, readGL);
         verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyRectangularBloom(gl, noop, noop, readGL);

@@ -19,6 +19,8 @@ file(GLOB Renderer_SOURCES
         )
 
 list(APPEND Renderer_SOURCES
+    "${CURRENT_DIR}/Renderer/DeformationDraw.cpp"
+    "${CURRENT_DIR}/Renderer/DeformationDraw.h"
     "${CURRENT_DIR}/Renderer/Lighting/ClusteredLights.cpp"
     "${CURRENT_DIR}/Renderer/Lighting/ClusteredLights.h"
     "${CURRENT_DIR}/Renderer/Lighting/LocalLights.cpp"

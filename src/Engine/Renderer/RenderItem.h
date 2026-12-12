@@ -15,6 +15,7 @@ class Material;
 class MeshResource;
 struct MaterialAsset;
 struct MaterialInstance;
+struct DeformationDraw;
 
 // 队列项保存共享资源，以及从帧输入计算出的世界包围盒和排序信息。
 struct RenderItem {
@@ -36,6 +37,7 @@ struct RenderItem {
     // 入队时已校验的非空索引范围，所有绘制阶段使用同一段。
     MeshRange range;
     std::uint64_t geometryRevision = 0;
+    std::shared_ptr<const DeformationDraw> deformation;
 };
 
 NAMESPACE_END

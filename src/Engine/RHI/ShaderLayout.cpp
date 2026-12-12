@@ -34,7 +34,7 @@ bool compatibleVertexInputs(const ShaderProgramLayout& program, const VertexLayo
 ShaderParameterScope shaderParameterScope(std::string_view blockName) {
     if (blockName == "View" || blockName == "TransparentFog") return ShaderParameterScope::View;
     if (blockName == "Material") return ShaderParameterScope::Material;
-    if (blockName == "Draw") return ShaderParameterScope::Draw;
+    if (blockName == "Draw" || blockName == "Skin") return ShaderParameterScope::Draw;
     return ShaderParameterScope::Legacy;
 }
 

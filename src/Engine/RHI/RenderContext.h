@@ -269,6 +269,7 @@ public:
     virtual std::unique_ptr<FrameGpuTimer> createPassGpuTimer() { return {}; }
     virtual std::optional<ComputeCapabilities> computeCapabilities() const { return std::nullopt; }
     virtual std::uint32_t maxFragmentStorageBuffers() const { return 0; }
+    virtual std::size_t maxUniformBlockBytes() const { return 0; }
     virtual bool supportsStorageImageFormat(TextureFormat) const { return false; }
     virtual bool supportsStorageImageFormat(TextureFormat format, TextureKind kind) const {
         return kind == TextureKind::TwoD && supportsStorageImageFormat(format);

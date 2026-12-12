@@ -1,11 +1,15 @@
 #include "RenderQueueBuilder.h"
 
 #include "RenderQueue.h"
+#include "DeformationDraw.h"
 #include "RenderFrameInput.h"
 #include "MaterialSystem.h"
 #include <Base/Camera.h>
+#include <Base/Logger.h>
+#include <Assets/AssetTypes.h>
 #include <Assets/MaterialSchema.h>
 #include <Assets/MeshResource.h>
+#include <Scene/MeshPose.h>
 #include <cmath>
 #include <map>
 
@@ -78,7 +82,7 @@ bool Frustum::intersects(const Bounds& bounds) const {
     return true;
 }
 
-void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output) const {
+void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output, RenderContext* context) const {
     output.clear();
     const Frustum frustum(view.viewProjection());
     // 同一实例也可能通过直接提交配合不同的基础资产，缓存键必须同时包含两者。
@@ -115,9 +119,14 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         const auto& snapshot = entry.value;
         item.supportsNormalMapping = instance.supportsNormalMapping;
         item.transparent = snapshot->isTransparent();
-
-        if (instance.localBounds.isValid()) {
-            item.worldBounds = instance.localBounds.transformed(instance.worldMatrix);
+        auto bounds = instance.localBounds;
+        const bool prepareShape = bool(instance.deformation) && context;
+        if (prepareShape) {
+            item.previousWorldMatrix.reset();
+            bounds = deformationBounds(*instance.deformation, bounds);
+        }
+        if (bounds.isValid()) {
+            item.worldBounds = bounds.transformed(instance.worldMatrix);
             item.cameraDistance = glm::length(item.worldBounds.center() - view.position);
         }
         else {
@@ -130,6 +139,20 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         if (visible || castsOpaqueShadow) {
             item.material = snapshot;
             item.shader = MaterialSystem::resolveShaderHandle(item.materialAsset.get(), *snapshot, item.supportsNormalMapping);
+            if (prepareShape) {
+                if (item.shader.name != ShaderLibrary::DefaultLitShaderName()) {
+                    Logger::Error("Shape and skin draws require a supported engine material. shader=" + item.shader.name);
+                    continue;
+                }
+                const auto& source = instance.deformation->geometry;
+                if (source && source->resource == instance.meshResource)
+                    item.deformation = prepareDeformationDraw(*context, *instance.deformation, range);
+                if (!item.deformation) {
+                    Logger::Error("Cannot prepare shape or skin draw for the current mesh slot.");
+                    continue;
+                }
+                useDeformationDefines(item.shader, *item.deformation);
+            }
         }
         // 相机视野外的物体仍可能向画面内投影。
         if (castsOpaqueShadow) output.shadowCasters.push_back(item);

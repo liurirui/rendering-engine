@@ -354,6 +354,10 @@ std::uint32_t VulkanRenderContext::maxFragmentStorageBuffers() const {
     return state_->compute ? state_->compute->maxStorageBuffersPerStage : 0;
 }
 
+std::size_t VulkanRenderContext::maxUniformBlockBytes() const {
+    return static_cast<std::size_t>(state_->uniformRange);
+}
+
 bool VulkanRenderContext::bindFragmentStorageBuffers(const std::vector<StorageBufferBinding>& bindings) {
     auto& s = *state_;
     if (!s.rendering || !s.compute || !validStorageBufferBindings(*s.compute, bindings)) return false;

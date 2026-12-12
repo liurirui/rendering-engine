@@ -9,6 +9,7 @@ NAMESPACE_START
 struct CameraView;
 struct RenderFrameInput;
 class RenderQueue;
+class RenderContext;
 
 class Frustum {
 public:
@@ -21,7 +22,7 @@ private:
 
 class RenderQueueBuilder {
 public:
-    void build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output) const;
+    void build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output, RenderContext* context = nullptr) const;
 };
 
 NAMESPACE_END

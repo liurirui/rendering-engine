@@ -115,6 +115,7 @@ bool matchesStorageContract(const std::vector<std::string>& declarations, std::u
 
 const char* ShaderLibrary::DefaultLitShaderName() { return "engine/default-lit"; }
 const char* ShaderLibrary::DepthOnlyShaderName() { return "engine/depth-only"; }
+const char* ShaderLibrary::DeformedDepthShaderName() { return "engine/deformed-depth"; }
 const char* ShaderLibrary::LightDebugShaderName() { return "engine/light-debug"; }
 const char* ShaderLibrary::ScreenShaderName() { return "engine/screen"; }
 const char* ShaderLibrary::OpaqueColorCopyShaderName() { return "engine/scene/opaque-color-copy"; }
@@ -186,6 +187,11 @@ void ShaderLibrary::registerBuiltinTechniques() {
     depthOnly.passes[passKey(ShaderPassType::Shadow)] = {
         "resources/shaders/depth_only.vert", "resources/shaders/depth_only.frag", "" };
     registerTechnique(depthOnly);
+    ShaderTechniqueDesc deformedDepth;
+    deformedDepth.name = DeformedDepthShaderName();
+    deformedDepth.passes[passKey(ShaderPassType::Shadow)] = {
+        "resources/shaders/deformed_depth.vert", "resources/shaders/depth_only.frag", "" };
+    registerTechnique(deformedDepth);
 
     ShaderTechniqueDesc lightDebug;
     lightDebug.name = LightDebugShaderName();

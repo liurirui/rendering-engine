@@ -108,6 +108,7 @@ public:
     explicit ShaderLibrary(RenderContext& context) : renderContext_(context) {}
     static const char* DefaultLitShaderName();
     static const char* DepthOnlyShaderName();
+    static const char* DeformedDepthShaderName();
     static const char* LightDebugShaderName();
     static const char* ScreenShaderName();
     static const char* OpaqueColorCopyShaderName();

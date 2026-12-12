@@ -255,6 +255,12 @@ std::uint32_t OpenGLRenderContext::maxFragmentStorageBuffers() const {
     return static_cast<std::uint32_t>((std::max)(blocks, 0));
 }
 
+std::size_t OpenGLRenderContext::maxUniformBlockBytes() const {
+    GLint bytes = 0;
+    glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &bytes);
+    return static_cast<std::size_t>((std::max)(bytes, 0));
+}
+
 bool OpenGLRenderContext::prepareFramebuffer(FrameBufferInfo& fbo) {
     if (fbo.resource) {
         const auto* existing = dynamic_cast<const OpenGLFramebuffer*>(fbo.resource.get());

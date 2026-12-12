@@ -1,4 +1,5 @@
 #include "MeshRenderer.h"
+#include "DeformationDraw.h"
 #include "Shadow/DirectionalShadow.h"
 #include <RHI/Shader.h>
 #include <RHI/ShaderLayout.h>
@@ -38,13 +39,12 @@
 
 NAMESPACE_START
 
-static void drawMesh(RenderContext& context, const RenderItem& item) {
-    if (const Geometry* geometry = item.meshResource->geometry()) {
-        context.drawIndexed(*geometry, item.range.firstIndex, item.range.indexCount);
-    }
-}
-
 static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderItem& item, const std::shared_ptr<Shader>& fallbackShader) {
+    if (item.deformation) {
+        const auto program = assetManager.getShaderLibrary().getPassStrict(item.shader, ShaderPassType::Forward);
+        if (!program) throw std::runtime_error("Cannot load forward deformation shader.");
+        return program.get();
+    }
     // 材质只保存 ShaderHandle。绘制时从 ShaderLibrary 查找着色器程序，找不到时使用默认光照着色器。
     if (std::shared_ptr<Shader> shader = assetManager.getShaderLibrary().get(item.shader))
         return shader.get();
@@ -332,7 +332,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             shader->setBool("hasEngineTransmissionInput", transmission.bound());
             shader->setInt(screenInputUniform, screenSpaceAo || transmission.bound() ? screenSpaceInputSlot : 2);
         }
-        drawMesh(*renderContext, item);
+        drawRenderItem(*renderContext, *shader, item);
         if (transmission.bound()) ++transmissionDraws;
     }
     return transmissionDraws;
@@ -533,20 +533,31 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
         graphicsPipeline_DepthMap.rasterizationState.depthBiasConstant = 4.0f;
         graphicsPipeline_DepthMap.rasterizationState.cullMode = CullMode::Back;
         graphicsPipeline_DepthMap.rasterizationState.frontFaceDir = FrontFaceDir::CCW;
+        graphicsPipeline_DepthMap.shader = depthMapShader.get();
         context.bindPipeline(graphicsPipeline_DepthMap);
         depthMapShader->setMat4("lightSpaceMatrix", clipFromWorld);
         const Frustum frustum(clipFromWorld);
         MaterialSystem::PassBindings materialBindings;
         for (const RenderItem& item : queue.shadowCasters) {
             if (!item.meshResource || !item.material || !frustum.intersects(item.worldBounds)) continue;
+            auto* shader = depthMapShader.get();
+            if (item.deformation) {
+                ShaderHandle handle(ShaderLibrary::DeformedDepthShaderName());
+                useDeformationDefines(handle, *item.deformation);
+                const auto program = assetManager_.getShaderLibrary().getPassStrict(handle, ShaderPassType::Shadow);
+                if (!program) throw std::runtime_error("Cannot load deformation depth shader.");
+                shader = program.get();
+            }
+            graphicsPipeline_DepthMap.shader = shader;
             const Material& material = *item.material;
             graphicsPipeline_DepthMap.rasterizationState.cullMode = material.doubleSided ? CullMode::None : CullMode::Back;
             graphicsPipeline_DepthMap.rasterizationState.frontFaceDir =
                 glm::determinant(glm::mat3(item.worldMatrix)) < 0.0f ? FrontFaceDir::CW : FrontFaceDir::CCW;
             context.bindPipeline(graphicsPipeline_DepthMap);
-            materialBindings.bind(context, item.material, *depthMapShader);
-            depthMapShader->setMat4("model", item.worldMatrix);
-            drawMesh(context, item);
+            shader->setMat4("lightSpaceMatrix", clipFromWorld);
+            materialBindings.bind(context, item.material, *shader);
+            shader->setMat4("model", item.worldMatrix);
+            drawRenderItem(context, *shader, item);
         }
     });
     const bool ended = runRenderCommand("shadow end", [&] { context.endRendering(); });
@@ -605,7 +616,9 @@ MeshRenderer::LocalShadowAtlasInput MeshRenderer::addLocalShadowPass(const Local
         localShadowCache_.clear();
         return {};
     }
-    const auto programRevision = assetManager_.getShaderLibrary().standardShadowRevision(*depthMapShader);
+    const bool usesDeformation = std::any_of(queue->shadowCasters.begin(), queue->shadowCasters.end(),
+        [](const auto& item) { return bool(item.deformation); });
+    const auto programRevision = usesDeformation ? 0 : assetManager_.getShaderLibrary().standardShadowRevision(*depthMapShader);
     const bool preserve = localShadowCache_.canPreserve(plan.tileResolution, plan.tilesPerRow, programRevision);
     if (!preserve) localShadowCache_.clear();
     std::vector<LocalShadowTileContent> refreshed;
@@ -781,7 +794,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
     updateEnvironment(input.environmentHdrPath);
     std::shared_ptr<RenderQueue> renderQueue(new RenderQueue());
-    RenderQueueBuilder().build(input, view, *renderQueue);
+    RenderQueueBuilder().build(input, view, *renderQueue, &renderContext_);
     if (!hasLoggedRenderStats_ ||
         lastRenderStats_.submittedItems != renderQueue->stats.submittedItems ||
         lastRenderStats_.visibleItems != renderQueue->stats.visibleItems ||
