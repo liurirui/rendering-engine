@@ -109,6 +109,20 @@ void verifyImportedKeys(const fs::path& fixtures) {
     }
 }
 
+void verifyUVs(const fs::path& fixtures) {
+    const auto file = (fixtures / "two_uv.gltf").generic_string();
+    for (bool flip : {true, false}) {
+        auto data = importModelAsset(ModelSource{file, {}, {flip}});
+        require(data && data->model->meshes.size() == 1, "missing two-UV fixture");
+        const auto& mesh = *data->model->meshes.front();
+        require(mesh.hasTexCoords && mesh.hasTexCoords1 && mesh.vertices.size() == 3, "UV sets lost during import");
+        // Assimp 读取 glTF 时先翻转 V，默认导入选项再次翻转，两套坐标必须一致处理。
+        for (const auto& vertex : mesh.vertices)
+            require(vertex.texCoords == glm::vec2(.125f, flip ? .25f : .75f) &&
+                vertex.texCoords1 == glm::vec2(.625f, flip ? .75f : .25f), "wrong UV set or orientation");
+    }
+}
+
 void verifyEmbedded(const fs::path& fixtures) {
     auto data = importModelAsset((fixtures / "packed.gltf").generic_string());
     require(data && data->model->root && data->model->transformedNodeCount &&
@@ -122,6 +136,7 @@ void verifyEmbedded(const fs::path& fixtures) {
             dependency.digest == contentDigest(data->images.begin()->second.embedded);
     require(embeddedDependency, "embedded image digest missing");
     const auto& mesh = *data->model->meshes.front();
+    require(!mesh.hasTexCoords1, "single UV mesh advertised UV1");
     require(mesh.vertices.front().texCoords.y != alias->model->meshes.front()->vertices.front().texCoords.y,
         "import option did not reach Assimp");
     require(!mesh.resource && mesh.vertices.size() == 3 && mesh.indices.size() == 3 &&
@@ -219,6 +234,7 @@ int main(int argc, char** argv) try {
     verifyManifest();
     verifyVersions();
     verifyImportedKeys(argv[1]);
+    verifyUVs(argv[1]);
     verifyEmbedded(argv[1]);
     verifyCompanions(argv[1]);
     verifyScheduledImport(argv[1]);

@@ -82,6 +82,7 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
     meshAsset->name = mesh->mName.C_Str();
     meshAsset->hasNormals = (mesh->mNormals != nullptr);
     meshAsset->hasTexCoords = (mesh->mTextureCoords[0] != nullptr);
+    meshAsset->hasTexCoords1 = mesh->HasTextureCoords(1);
     meshAsset->hasTangents = (mesh->mTangents != nullptr && mesh->mBitangents != nullptr);
 
     for (unsigned int i = 0; i < mesh->mNumVertices; i++) {
@@ -89,6 +90,10 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
         vertex.position = glm::vec3(mesh->mVertices[i].x, mesh->mVertices[i].y, mesh->mVertices[i].z);
         vertex.normal = meshAsset->hasNormals ? glm::vec3(mesh->mNormals[i].x, mesh->mNormals[i].y, mesh->mNormals[i].z) : glm::vec3(0.0f, 1.0f, 0.0f);
         vertex.texCoords = meshAsset->hasTexCoords ? glm::vec2(mesh->mTextureCoords[0][i].x, mesh->mTextureCoords[0][i].y) : glm::vec2(0.0f);
+        if (meshAsset->hasTexCoords1) {
+            const auto& uv = mesh->mTextureCoords[1][i];
+            vertex.texCoords1 = {uv.x, uv.y};
+        }
         if (meshAsset->hasTangents) {
             vertex.tangent = glm::vec3(mesh->mTangents[i].x, mesh->mTangents[i].y, mesh->mTangents[i].z);
             vertex.bitangent = glm::vec3(mesh->mBitangents[i].x, mesh->mBitangents[i].y, mesh->mBitangents[i].z);

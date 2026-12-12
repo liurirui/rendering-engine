@@ -421,7 +421,7 @@ MeshRenderer
 - Renderer 根据材质设置剔除和混合，并根据世界矩阵设置镜像网格的正面绕序。即使关闭剔除，OpenGL 后端也更新绕序，以便双面 Shader 正确判断正反面。法线贴图仅在 Mesh 具有 UV 与切线基时启用。
 - 内置 PBR 用 `diffuseMap` 采样基础色。MaterialSystem 继续为自定义 Technique 绑定 `baseTexture` 别名和 Height 槽。内置 PBR 的高度贴图效果仍待设计。
 - Renderer 通过 MaterialSystem 从最终 MaterialInstance/MaterialAsset 和 Mesh 能力计算 ShaderHandle，法线变体随实例贴图增删变化；ShaderLibrary 的 get/getPass 都使用 Handle 宏，额外宏合并去重。导入阶段记录的宏不是实例渲染的唯一依据。
-- 当前仅支持 UV0；非 UV0 和非恒等纹理 UV 变换会记录警告并跳过该图。多 UV、纹理 UV 变换、未压缩内嵌图片、蒙皮与标准 glTF specular-glossiness 扩展仍未实现。旧 Phong→PBR 仍是近似转换。
+- 网格导入 schema2 保留 UV0、UV1，清单 AssetId 不变，派生模型键随导入版本更新。MeshVertex 末尾新增两个浮点分量，原有位置 0–4 不变，第二套坐标使用位置 5。MeshResource::hasUV 查询上传时启用的属性。内置材质当前只采样 UV0，非 UV0 和非恒等纹理 UV 变换会记录警告并跳过该图。材质多 UV 选择、纹理 UV 变换、未压缩内嵌图片、蒙皮与标准 glTF specular-glossiness 扩展仍未实现。旧 Phong→PBR 仍是近似转换。
 
 实现说明、兼容性变化和回归方式见 [MATERIAL_PIPELINE.md](MATERIAL_PIPELINE.md)。
 

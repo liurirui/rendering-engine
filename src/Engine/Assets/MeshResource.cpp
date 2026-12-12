@@ -11,8 +11,8 @@ MeshResource::MeshResource(RenderContext& renderContext,
     const std::vector<unsigned int>& indices,
     bool hasNormals,
     bool hasTexCoords,
-    bool hasTangents)
-    : vertexCount_(vertices.size()), indexCount_(indices.size()) {
+    bool hasTangents, bool hasTexCoords1)
+    : vertexCount_(vertices.size()), indexCount_(indices.size()), uv0_(hasTexCoords), uv1_(hasTexCoords1) {
     if (vertices.empty() || indices.empty()) {
         Logger::Error("MeshResource creation rejected empty geometry. vertices=" +
             std::to_string(vertices.size()) + ", indices=" + std::to_string(indices.size()));
@@ -39,6 +39,9 @@ MeshResource::MeshResource(RenderContext& renderContext,
     if (hasTangents) {
         desc.layout.attributes.push_back({3, 3, offsetof(MeshVertex, tangent)});
         desc.layout.attributes.push_back({4, 3, offsetof(MeshVertex, bitangent)});
+    }
+    if (hasTexCoords1) {
+        desc.layout.attributes.push_back({5, 2, offsetof(MeshVertex, texCoords1)});
     }
     geometry_ = renderContext.createGeometry(desc, vertices.data(), indices.data());
 }

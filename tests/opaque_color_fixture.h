@@ -208,6 +208,48 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
               << ", direct red=" << (direct - emission).r << ", ambient red=" << (ambient - emission).r << '\n';
 
     shader_test::IncludeSources sources(backend);
+    // 导入三角形的每个顶点均持有两套常量 UV。直接读回插值结果，排除采样器、贴图和光照的干扰。
+    sources.write("uv.vert", R"glsl(#version 420 core
+layout(location = 0) in vec3 position;
+layout(location = 2) in vec2 uv0;
+layout(location = 5) in vec2 uv1;
+layout(location = 0) out vec4 coords;
+void main() {
+    coords = vec4(uv0, uv1);
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+)glsl");
+    sources.write("uv.frag", R"glsl(#version 420 core
+layout(location = 0) in vec4 coords;
+layout(location = 0) out vec4 color;
+layout(location = 1) out vec4 bloomMask;
+void main() {
+    color = coords;
+    bloomMask = vec4(0.0);
+}
+)glsl");
+    {
+        const auto model = assets.loadModelAsset("tests/fixtures/two_uv.gltf");
+        require(model && model->meshes.size() == 1, "two-UV mesh upload failed");
+        auto resource = model->meshes.front()->resource;
+        require(resource && resource->hasUV(0) && resource->hasUV(1) && !resource->hasUV(2) &&
+            !geometry->hasUV(0) && !geometry->hasUV(1), "wrong uploaded UV capabilities");
+        const ShaderHandle probe("tests/uv-input");
+        assets.getShaderLibrary().registerPass(probe.name, ShaderPassType::Forward,
+            {(sources.root / "uv.vert").generic_string(), (sources.root / "uv.frag").generic_string(), ""});
+        auto& materialAsset = *model->meshes.front()->material;
+        materialAsset.shader = probe;
+        materialAsset.material.doubleSided = true;
+        Scene uvScene("UV inputs");
+        require(uvScene.attach(Scene::instantiateModel(*model)), "missing UV scene");
+        beginFrame();
+        const auto frame = renderer.renderFrame(uvScene, camera, options);
+        endFrame();
+        require(frame.color && frame.opaqueColor, "UV readback failed");
+        const auto uv = readPixels(*frame.opaqueColor).at(pixelIndex(frame.sceneExtent, frame.sceneExtent / 2));
+        std::cout << backend << " UV0/UV1=" << uv.x << '/' << uv.y << '/' << uv.z << '/' << uv.w << '\n';
+        require(close(uv, glm::vec4(.125f, .25f, .625f, .75f)), "vertex layout lost a UV channel");
+    }
     sources.write("slot_zero.vert", R"glsl(#version 420 core
 layout(location = 0) in vec3 position;
 uniform mat4 model;

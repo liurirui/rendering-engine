@@ -18,6 +18,8 @@ struct MeshVertex {
     glm::vec2 texCoords;
     glm::vec3 tangent;
     glm::vec3 bitangent;
+    // 保留原有属性位置，第二套纹理坐标使用 location 5。缺失时不启用该属性。
+    glm::vec2 texCoords1{0.f};
 };
 
 // 一个 MeshAsset 对应的 GPU 几何资源。多个场景 Mesh 实例共享它；Transform 属于实例，
@@ -29,7 +31,7 @@ public:
         const std::vector<unsigned int>& indices,
         bool hasNormals,
         bool hasTexCoords,
-        bool hasTangents);
+        bool hasTangents, bool hasTexCoords1 = false);
     ~MeshResource();
 
     MeshResource(const MeshResource&) = delete;
@@ -37,6 +39,7 @@ public:
 
     const Geometry* geometry() const { return geometry_.get(); }
     bool isValid() const { return geometry_ != nullptr; }
+    bool hasUV(unsigned set) const { return set == 0 ? uv0_ : set == 1 && uv1_; }
     size_t vertexCount() const { return vertexCount_; }
     size_t indexCount() const { return indexCount_; }
 
@@ -44,6 +47,8 @@ private:
     std::unique_ptr<Geometry> geometry_;
     size_t vertexCount_ = 0;
     size_t indexCount_ = 0;
+    bool uv0_ = false;
+    bool uv1_ = false;
 };
 
 NAMESPACE_END

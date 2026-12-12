@@ -89,7 +89,7 @@ std::string ModelSource::key() const {
         std::to_string(aiGetVersionMinor()) + "." + std::to_string(aiGetVersionRevision());
     const auto identity = id.empty() ? "path/" + field(std::filesystem::absolute(path).lexically_normal().generic_string())
                                      : "id/" + field(id);
-    return importer + "/schema1/" + (options.flipUVs ? "flip/" : "native/") + identity;
+    return importer + "/schema2/" + (options.flipUVs ? "flip/" : "native/") + identity;
 }
 
 // FNV-1a 只判断缓存内容变化，不作为可信性或签名校验。

@@ -26,6 +26,7 @@ struct MeshAsset {
     // 只用于跨版本匹配，缺名或重复名称保留空键。
     std::string meshKey;
     std::string materialKey;
+    bool hasTexCoords1 = false;
 };
 
 struct ModelNodeAsset {
