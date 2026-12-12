@@ -1,22 +1,34 @@
 #pragma once
 
-#include <Base/Constants.h>
-#include <functional>
-#include <memory>
-#include <string>
+#include "AssetTypes.h"
+#include "ImageDecode.h"
+#include <unordered_map>
 
 NAMESPACE_START
 
-class Texture2D;
-struct ModelAsset;
-
-struct ModelTextureRequests {
-    std::function<std::shared_ptr<Texture2D>(const std::string& path, bool useSrgb)> file;
-    // 同步请求期间，编码后的字节数据由导入器持有。
-    std::function<std::shared_ptr<Texture2D>(const std::string& key, const unsigned char* data,
-        int size, bool useSrgb)> embedded;
+struct ModelImage {
+    // 外部依赖为规范化路径，内嵌图为模型限定的键。编码数据不再借用 Assimp 内存。
+    bool isEmbedded = false;
+    EncodedImage embedded;
+    ImagePixels<unsigned char> decoded;
 };
 
-std::shared_ptr<ModelAsset> importModelAsset(const std::string& path, const ModelTextureRequests& textures);
+using TextureSlot = std::shared_ptr<Texture2D> Material::*;
+struct ModelTextureBinding {
+    std::size_t materialIndex;
+    TextureSlot slot;
+    std::string source;
+    bool srgb;
+};
+
+// 仅包含 CPU 数据。绑定按源格式的回退优先级排列，同一图片只解码一次。
+struct ModelImport {
+    std::shared_ptr<ModelAsset> model = std::make_shared<ModelAsset>();
+    std::unordered_map<std::string, ModelImage> images;
+    std::vector<ModelTextureBinding> bindings;
+};
+
+// 保留文件上下文供 Assimp 解析伴随文件。失败返回空，缺图在对应图片中保留诊断。
+std::unique_ptr<ModelImport> importModelAsset(const std::string& path);
 
 NAMESPACE_END

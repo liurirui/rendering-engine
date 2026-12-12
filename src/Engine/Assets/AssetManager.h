@@ -12,6 +12,7 @@
 NAMESPACE_START
 
 struct ModelAsset;
+struct ModelImport;
 struct MeshAsset;
 class RenderContext;
 class Texture2D;
@@ -51,9 +52,8 @@ public:
 private:
     using TextureCache = std::unordered_map<std::string, std::shared_ptr<Texture2D>>;
     std::shared_ptr<Texture2D> findCachedTexture(const TextureCache& target, const std::string& key) const;
-    std::shared_ptr<Texture2D> loadTexture2D(const std::string& path, bool useSrgb, TextureCache& target);
-    std::shared_ptr<Texture2D> loadEmbeddedTexture2D(const std::string& key, const unsigned char* encodedData,
-        int dataSize, bool useSrgb, TextureCache& target);
+    // 仅在设备所有者线程消费候选，全部上传成功后才对外发布。
+    std::shared_ptr<ModelAsset> uploadModel(ModelImport&& imported);
     std::shared_ptr<MeshResource> createMeshResource(const std::string& key, const MeshAsset& mesh);
     void recordMeshUpload(const MeshAsset& mesh);
 

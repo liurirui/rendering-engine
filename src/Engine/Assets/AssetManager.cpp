@@ -10,28 +10,19 @@
 #include <fstream>
 #include <limits>
 #include <string_view>
-#include <StbImageDecode.h>
-#include <stb_image.h>
+#include "ImageDecode.h"
 
 NAMESPACE_START
 
 namespace {
-std::shared_ptr<Texture2D> uploadDecodedTexture(RenderContext& context, stbi_uc* decoded,
-    int width, int height, bool useSrgb, const std::string& source) {
-    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(decoded, stbi_image_free);
-    if (!pixels) {
-        const char* reason = stbi_failure_reason();
-        Logger::Error("Texture decode failed. source=" + source + ", reason=" + (reason ? reason : "unknown"));
+std::shared_ptr<Texture2D> uploadDecodedTexture(RenderContext& context, const ImagePixels<unsigned char>& image,
+    bool useSrgb, const std::string& source) {
+    if (!image.pixels) {
+        Logger::Error("Texture decode failed. source=" + source + ", reason=" + image.error);
         return nullptr;
     }
-
+    const auto width = image.width, height = image.height;
     constexpr std::size_t components = 4;
-    constexpr auto maxBytes = (std::numeric_limits<std::size_t>::max)();
-    if (width <= 0 || height <= 0 || static_cast<std::size_t>(width) > maxBytes / components / height) {
-        Logger::Error("Invalid decoded texture dimensions. source=" + source);
-        return nullptr;
-    }
-
     TextureDesc desc;
     desc.debugName = source;
     desc.width = static_cast<std::uint32_t>(width);
@@ -40,7 +31,7 @@ std::shared_ptr<Texture2D> uploadDecodedTexture(RenderContext& context, stbi_uc*
     desc.sampler.mipmapMode = MipmapMode::Linear;
 
     TextureUpload2D upload;
-    upload.pixels = pixels.get();
+    upload.pixels = image.pixels.get();
     upload.rowPitchBytes = desc.width * components;
     upload.sizeBytes = upload.rowPitchBytes * desc.height;
     auto texture = context.createTexture2D(desc, &upload);
@@ -85,9 +76,6 @@ std::shared_ptr<Texture2D> AssetManager::findCachedTexture(const TextureCache& t
     return staged == target.end() ? nullptr : staged->second;
 }
 
-std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, bool useSrgb) {
-    return loadTexture2D(path, useSrgb, textureCache_);
-}
 
 std::unique_ptr<Texture2D> AssetManager::loadEnvironmentTexture(const std::string& path) {
     const auto source = readEnvironmentSource(path);
@@ -135,14 +123,12 @@ std::unique_ptr<Texture2D> AssetManager::loadEnvironmentTexture(const Environmen
         return entry.source.bytes == source.bytes;
     });
     if (snapshot != environmentSources_.end() && snapshot->source.decodeRejected) return {};
-    const auto decoded = decodeStbRgbaFloat(source.bytes->data(), static_cast<int>(source.bytes->size()));
+    const auto decoded = decodeHdrImage(source.bytes->data(), static_cast<int>(source.bytes->size()));
     const auto width = decoded.width, height = decoded.height;
-    std::unique_ptr<float, decltype(&stbi_image_free)> pixels(decoded.pixels, stbi_image_free);
+    const auto& pixels = decoded.pixels;
     constexpr std::size_t pixelBytes = 4 * sizeof(float);
-    if (!pixels || width <= 0 || height <= 0 ||
-        static_cast<std::size_t>(width) > (std::numeric_limits<std::size_t>::max)() / pixelBytes / height) {
-        const char* message = pixels ? "invalid decoded dimensions" : stbi_failure_reason();
-        const std::string_view reason(message ? message : "");
+    if (!pixels) {
+        const std::string_view reason(decoded.error);
         // 兼容路径可能覆盖分配错误文本。只对已明确诊断且没有分配失败的快照保留失败状态。
         const bool rejectedContent = !decoded.allocationFailed && !reason.empty() && reason != "outofmem" && reason != "Out of memory";
         if (rejectedContent && snapshot != environmentSources_.end()) snapshot->source.decodeRejected = true;
@@ -172,35 +158,28 @@ std::unique_ptr<Texture2D> AssetManager::loadEnvironmentTexture(const Environmen
     return renderContext_.createTexture2D(desc, &upload);
 }
 
-std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, bool useSrgb, TextureCache& target) {
+std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, bool useSrgb) {
     // 纹理缓存返回 shared_ptr，材质和 IBL 等多个消费者可以安全共享同一 Texture2D。
     std::string resolvedPath = resolvePath(path);
     const std::string key = resolvedPath + (useSrgb ? "#srgb" : "#linear");
-    if (auto texture = findCachedTexture(target, key)) {
+    if (auto texture = findCachedTexture(textureCache_, key)) {
         Logger::Info("Texture cache hit. path=" + resolvedPath);
         return texture;
     }
 
     Logger::Info("Loading texture. path=" + resolvedPath);
-    int width = 0;
-    int height = 0;
-    // 随附的 PNM 解码器总是按源图像的通道数写入。
-    int channels = 0;
-    auto* decoded = stbi_load(resolvedPath.c_str(), &width, &height, &channels, STBI_rgb_alpha);
-    auto texture = uploadDecodedTexture(renderContext_, decoded, width, height, useSrgb, key);
+    const auto bytes = readImageBytes(resolvedPath);
+    auto texture = uploadDecodedTexture(renderContext_, decodeImage(bytes.data(), static_cast<int>(bytes.size())), useSrgb, key);
     if (!texture) return nullptr;
-    target.emplace(key, texture);
+    textureCache_.emplace(key, texture);
     return texture;
 }
 
-std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string& imageKey, const unsigned char* encodedData, int dataSize, bool useSrgb) {
-    return loadEmbeddedTexture2D(imageKey, encodedData, dataSize, useSrgb, textureCache_);
-}
 
 std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string& imageKey, const unsigned char* encodedData,
-    int dataSize, bool useSrgb, TextureCache& target) {
+    int dataSize, bool useSrgb) {
     const std::string key = imageKey + (useSrgb ? "#srgb" : "#linear");
-    if (auto texture = findCachedTexture(target, key)) {
+    if (auto texture = findCachedTexture(textureCache_, key)) {
         Logger::Info("Embedded texture cache hit. key=" + key);
         return texture;
     }
@@ -210,13 +189,9 @@ std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string
         Logger::Error("Invalid embedded texture data. key=" + key);
         return nullptr;
     }
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-    auto* decoded = stbi_load_from_memory(encodedData, dataSize, &width, &height, &channels, STBI_rgb_alpha);
-    auto texture = uploadDecodedTexture(renderContext_, decoded, width, height, useSrgb, key);
+    auto texture = uploadDecodedTexture(renderContext_, decodeImage(encodedData, dataSize), useSrgb, key);
     if (!texture) return nullptr;
-    target.emplace(key, texture);
+    textureCache_.emplace(key, texture);
     return texture;
 }
 
@@ -237,19 +212,36 @@ std::shared_ptr<ModelAsset> AssetManager::loadModelAsset(const std::string& path
     }
 
     Logger::Info("Loading model asset. path=" + resolvedPath);
-    TextureCache pendingTextures;
-    const ModelTextureRequests textures{
-        [this, &pendingTextures](const std::string& texturePath, bool useSrgb) {
-            return loadTexture2D(texturePath, useSrgb, pendingTextures);
-        },
-        [this, &pendingTextures](const std::string& key, const unsigned char* data, int size, bool useSrgb) {
-            return loadEmbeddedTexture2D(key, data, size, useSrgb, pendingTextures);
-        },
-    };
-    auto modelAsset = importModelAsset(resolvedPath, textures);
-    if (!modelAsset) {
+    auto imported = importModelAsset(resolvedPath);
+    if (!imported) {
         Logger::Error("Model asset load returned null. path=" + resolvedPath);
         return nullptr;
+    }
+    return uploadModel(std::move(*imported));
+}
+
+std::shared_ptr<ModelAsset> AssetManager::uploadModel(ModelImport&& imported) {
+    auto modelAsset = std::move(imported.model);
+    const auto& resolvedPath = modelAsset->sourcePath;
+    TextureCache pendingTextures;
+    for (const auto& binding : imported.bindings) {
+        auto& material = modelAsset->materials.at(binding.materialIndex)->material;
+        auto& slot = material.*binding.slot;
+        if (slot) continue;
+        const auto key = binding.source + (binding.srgb ? "#srgb" : "#linear");
+        slot = findCachedTexture(pendingTextures, key);
+        if (slot) continue;
+        const auto& image = imported.images.at(binding.source).decoded;
+        if (!image.pixels) continue;
+        slot = uploadDecodedTexture(renderContext_, image, binding.srgb, key);
+        if (!slot) return {};
+        pendingTextures.emplace(key, slot);
+    }
+    for (auto& asset : modelAsset->materials) {
+        auto& material = asset->material;
+        if (material.workflow == MaterialWorkflow::EngineDefault && material.hasSpecularMap())
+            material.workflow = MaterialWorkflow::SpecularGlossiness;
+        if (material.hasNormalMap()) asset->shader.defines.emplace_back("MATERIAL_NORMAL_MAP");
     }
 
     // 导入的网格由 ModelAsset 持有。导入中止时，网格和纹理均不对外发布。

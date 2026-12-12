@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cmath>
 #include <limits>
+#include <filesystem>
 
 NAMESPACE_START
 
@@ -110,19 +111,28 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
     return meshAsset;
 }
 
-static std::shared_ptr<Texture2D> loadMaterialTexture(aiMaterial* mat, const aiScene* scene, const ModelTextureRequests& textures, const std::string& sourcePath, aiTextureType type, unsigned int index, const std::string& semanticName) {
+static void collectTexture(ModelImport& result, aiMaterial* mat, const aiScene* scene,
+    TextureSlot slot, aiTextureType type, unsigned int index, const std::string& semanticName) {
+    const auto& sourcePath = result.model->sourcePath;
+    const auto materialIndex = result.model->materials.size();
+    const auto bind = [&](const std::string& source, bool srgb) {
+        // Assimp 的格式别名可能重复指向同一个槽位与源图。
+        for (auto it = result.bindings.rbegin(); it != result.bindings.rend() && it->materialIndex == materialIndex; ++it)
+            if (it->slot == slot && it->source == source) return;
+        result.bindings.push_back({materialIndex, slot, source, srgb});
+    };
     const std::string directory = sourcePath.substr(0, sourcePath.find_last_of("/\\") + 1);
     const bool useSrgb = semanticName == "baseColor" || semanticName == "diffuse" ||
         semanticName == "emissive" || semanticName == "specular";
     aiString texturePath;
     unsigned int uvIndex = 0;
     if (mat->GetTexture(type, index, &texturePath, nullptr, &uvIndex) != AI_SUCCESS) {
-        return nullptr;
+        return;
     }
 
     if (uvIndex != 0) {
         Logger::Warn("Skipping unsupported non-UV0 texture. model=" + sourcePath + ", semantic=" + semanticName);
-        return nullptr;
+        return;
     }
     aiUVTransform transform;
     if (mat->Get(AI_MATKEY_UVTRANSFORM(type, index), transform) == AI_SUCCESS &&
@@ -130,11 +140,11 @@ static std::shared_ptr<Texture2D> loadMaterialTexture(aiMaterial* mat, const aiS
          std::abs(transform.mScaling.x - 1.0f) > 1e-6f || std::abs(transform.mScaling.y - 1.0f) > 1e-6f ||
          std::abs(transform.mRotation) > 1e-6f)) {
         Logger::Warn("Skipping unsupported UV transform. model=" + sourcePath + ", semantic=" + semanticName);
-        return nullptr;
+        return;
     }
     std::string rawPath = normalizePath(texturePath.C_Str());
     if (rawPath.empty()) {
-        return nullptr;
+        return;
     }
 
     if (const aiTexture* embeddedTexture = scene->GetEmbeddedTexture(rawPath.c_str())) {
@@ -143,24 +153,29 @@ static std::shared_ptr<Texture2D> loadMaterialTexture(aiMaterial* mat, const aiS
             const std::string key = "embedded:" + sourcePath + ":" + rawPath;
             if (embeddedTexture->mWidth > static_cast<unsigned int>((std::numeric_limits<int>::max)())) {
                 Logger::Error("Embedded texture exceeds decoder input limits. key=" + key);
-                return nullptr;
+                return;
             }
-            return textures.embedded(key, data, static_cast<int>(embeddedTexture->mWidth), useSrgb);
+            auto [entry, added] = result.images.try_emplace(key);
+            entry->second.isEmbedded = true;
+            if (added && data && embeddedTexture->mWidth)
+                entry->second.embedded.assign(data, data + embeddedTexture->mWidth);
+            bind(key, useSrgb);
+            return;
         }
         Logger::Warn("Unsupported uncompressed embedded texture. path=" + rawPath);
-        return nullptr;
+        return;
     }
 
     std::string filename = rawPath;
     if (!filename.empty() && filename.front() != '/' && !(filename.size() > 1 && filename[1] == ':') && !directory.empty()) {
         filename = directory + filename;
     }
-    filename = normalizePath(filename);
-
-    return textures.file(filename, useSrgb);
+    filename = std::filesystem::path(filename).lexically_normal().generic_string();
+    result.images.try_emplace(filename);
+    bind(filename, useSrgb);
 }
 
-static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScene* scene, const ModelTextureRequests& textures, const std::string& sourcePath, bool sourceIsGltf) {
+static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScene* scene, ModelImport& result, bool sourceIsGltf) {
     std::shared_ptr<MaterialAsset> materialAsset(new MaterialAsset());
     materialAsset->name = mat->GetName().C_Str();
     Material& material = materialAsset->material;
@@ -186,38 +201,25 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
         mat->Get(AI_MATKEY_GLTF_TEXTURE_SCALE(aiTextureType_NORMALS, 0), material.normalScale);
         mat->Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_AMBIENT_OCCLUSION, 0), material.occlusionStrength);
     }
-    // 仅对 glTF 来源识别旧版 glTF 属性别名。
+    const auto collect = [&](TextureSlot slot, aiTextureType type, unsigned int index, const char* semantic) {
+        collectTexture(result, mat, scene, slot, type, index, semantic);
+    };
+    // 仅对 glTF 来源识别旧版属性别名，解码失败时可继续尝试下一来源。
     if (sourceIsGltf)
-        material.setDiffuseMap(loadMaterialTexture(mat, scene, textures, sourcePath,
-            AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_BASE_COLOR_TEXTURE, "baseColor"));
-    if (!material.hasDiffuseMap()) {
-        material.setDiffuseMap(loadMaterialTexture(mat, scene, textures, sourcePath,
-            aiTextureType_BASE_COLOR, 0, "baseColor"));
-        if (!material.hasDiffuseMap())
-            material.setDiffuseMap(loadMaterialTexture(mat, scene, textures, sourcePath,
-                aiTextureType_DIFFUSE, 0, "diffuse"));
-    }
-
-    if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_NORMALS, 0, "normal")) {
-        material.setNormalMap(texture);
-    }
+        collect(&Material::diffuseMap, AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_BASE_COLOR_TEXTURE, "baseColor");
+    collect(&Material::diffuseMap, aiTextureType_BASE_COLOR, 0, "baseColor");
+    collect(&Material::diffuseMap, aiTextureType_DIFFUSE, 0, "diffuse");
+    collect(&Material::normalMap, aiTextureType_NORMALS, 0, "normal");
     if (mat->GetTextureCount(aiTextureType_HEIGHT) || mat->GetTextureCount(aiTextureType_AMBIENT))
         Logger::Warn("Legacy HEIGHT/AMBIENT maps are not reinterpreted as normal/reflection. material=" + material.name);
-    if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_SPECULAR, 0, "specular")) {
-        material.setSpecularMap(texture);
+    collect(&Material::specularMap, aiTextureType_SPECULAR, 0, "specular");
+    collect(&Material::aoMap, aiTextureType_AMBIENT_OCCLUSION, 0, "ao");
+    if (sourceIsGltf) {
+        collect(&Material::aoMap, aiTextureType_LIGHTMAP, 0, "ao");
+        if (!mat->GetTextureCount(aiTextureType_AMBIENT_OCCLUSION))
+            mat->Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_LIGHTMAP, 0), material.occlusionStrength);
     }
-    if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_AMBIENT_OCCLUSION, 0, "ao")) {
-        material.setAoMap(texture);
-    }
-    // 随附版本的 Assimp 通过 LIGHTMAP 提供 glTF 遮蔽贴图。
-    if (sourceIsGltf && !material.hasAoMap()) {
-        material.setAoMap(loadMaterialTexture(mat, scene, textures, sourcePath,
-            aiTextureType_LIGHTMAP, 0, "ao"));
-        mat->Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_LIGHTMAP, 0), material.occlusionStrength);
-    }
-    if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_EMISSIVE, 0, "emissive")) {
-        material.setEmissiveMap(texture);
-    }
+    collect(&Material::emissiveMap, aiTextureType_EMISSIVE, 0, "emissive");
 
     // 只有源材质明确声明了金属度与粗糙度工作流时才启用它。
     // OBJ/MTL、DAE 和任意 FBX 属性都无法可靠地转换成 PBR 参数，因此沿用引擎默认值。
@@ -246,15 +248,10 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
         if (!hasRoughnessFactor) {
             material.roughness = 1.0f;
         }
-        if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_METALNESS, 0, "metallic")) {
-            material.setMetallicMap(texture);
-        }
-        if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, aiTextureType_DIFFUSE_ROUGHNESS, 0, "roughness")) {
-            material.setRoughnessMap(texture);
-        }
-        if (sourceIsGltf) if (auto texture = loadMaterialTexture(mat, scene, textures, sourcePath, AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_METALLICROUGHNESS_TEXTURE, "metallicRoughness")) {
-            material.setMetallicRoughnessMap(texture);
-        }
+        collect(&Material::metallicMap, aiTextureType_METALNESS, 0, "metallic");
+        collect(&Material::roughnessMap, aiTextureType_DIFFUSE_ROUGHNESS, 0, "roughness");
+        if (sourceIsGltf)
+            collect(&Material::metallicRoughnessMap, AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_METALLICROUGHNESS_TEXTURE, "metallicRoughness");
 
         aiColor4D baseColorFactor(1.0f, 1.0f, 1.0f, 1.0f);
         if (mat->Get(AI_MATKEY_GLTF_PBRMETALLICROUGHNESS_BASE_COLOR_FACTOR, baseColorFactor) == AI_SUCCESS) {
@@ -267,8 +264,8 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
         // 这样既能保留旧资产的 PBR 外观，也能让只有漫反射信息的 OBJ 或 DAE 材质走默认路径。
         float shininess = 0.0f;
         const bool hasShininess = mat->Get(AI_MATKEY_SHININESS, shininess) == AI_SUCCESS;
-        if (material.hasSpecularMap() || material.hasReflectionMap() || hasShininess) {
-            material.workflow = MaterialWorkflow::SpecularGlossiness;
+        if (hasShininess || mat->GetTextureCount(aiTextureType_SPECULAR)) {
+            if (hasShininess) material.workflow = MaterialWorkflow::SpecularGlossiness;
             material.metallic = 0.0f;
 
             if (hasShininess) {
@@ -286,27 +283,10 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
         }
     }
 
-    const char* workflowName = material.workflow == MaterialWorkflow::MetallicRoughness ? "metallicRoughness" :
-        material.workflow == MaterialWorkflow::SpecularGlossiness ? "specularGlossiness" : "engineDefault";
-    Logger::Info("Material imported. name=" + material.name +
-        ", workflow=" + workflowName +
-        ", diffuse=" + std::to_string(material.hasDiffuseMap()) +
-        ", normal=" + std::to_string(material.hasNormalMap()) +
-        ", specular=" + std::to_string(material.hasSpecularMap()) +
-        ", reflection=" + std::to_string(material.hasReflectionMap()) +
-        ", metallic=" + std::to_string(material.metallic) +
-        ", roughness=" + std::to_string(material.roughness));
-
-    // 变体宏是着色器资源引用的一部分。法线贴图分支编译为独立的着色器程序，
-    // 无法线贴图材质不再携带切线空间采样代码；后续可继续扩展 Alpha/Skinned 等关键字。
-    if (material.hasNormalMap()) {
-        materialAsset->shader.defines.emplace_back("MATERIAL_NORMAL_MAP");
-    }
-
     return materialAsset;
 }
 
-std::shared_ptr<ModelAsset> importModelAsset(const std::string& path, const ModelTextureRequests& textures) {
+static bool parseModel(const std::string& path, ModelImport& result) {
     // 这里先生成可缓存的 CPU ModelAsset；GPU MeshResource 由 AssetManager 随后创建。
     Assimp::Importer importer;
     const unsigned int importFlags = aiProcess_Triangulate |
@@ -320,15 +300,15 @@ std::shared_ptr<ModelAsset> importModelAsset(const std::string& path, const Mode
     const aiScene* scene = importer.ReadFile(path, importFlags);
     if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
         Logger::Error("Assimp model import failed. path=" + path + ", error=" + importer.GetErrorString());
-        return nullptr;
+        return false;
     }
 
-    std::shared_ptr<ModelAsset> modelAsset(new ModelAsset());
+    auto& modelAsset = result.model;
     modelAsset->sourcePath = normalizePath(path);
     const bool sourceIsGltf = isGltfPath(path);
     modelAsset->materials.reserve(scene->mNumMaterials);
     for (unsigned int materialIndex = 0; materialIndex < scene->mNumMaterials; ++materialIndex) {
-        modelAsset->materials.push_back(loadMaterial(scene->mMaterials[materialIndex], scene, textures, modelAsset->sourcePath, sourceIsGltf));
+        modelAsset->materials.push_back(loadMaterial(scene->mMaterials[materialIndex], scene, result, sourceIsGltf));
     }
     for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
         modelAsset->meshes.push_back(processMesh(scene->mMeshes[i], *modelAsset));
@@ -337,7 +317,22 @@ std::shared_ptr<ModelAsset> importModelAsset(const std::string& path, const Mode
         ", meshes=" + std::to_string(modelAsset->meshes.size()) +
         ", materials=" + std::to_string(modelAsset->materials.size()) +
         ", transformedNodes=" + std::to_string(modelAsset->transformedNodeCount));
-    return modelAsset;
+    return true;
+}
+
+std::unique_ptr<ModelImport> importModelAsset(const std::string& path) {
+    auto result = std::make_unique<ModelImport>();
+    if (!parseModel(path, *result)) return {};
+    // 此处 importer 已析构。外部和内嵌图都从私有字节解码，缺图沿用无贴图材质。
+    for (auto& [source, image] : result->images) {
+        EncodedImage external;
+        if (!image.isEmbedded) external = readImageBytes(source);
+        const auto& bytes = image.isEmbedded ? image.embedded : external;
+        image.decoded = decodeImage(bytes.data(), static_cast<int>(bytes.size()));
+        if (!image.decoded.pixels)
+            Logger::Warn("Model texture unavailable. source=" + source + ", reason=" + image.decoded.error);
+    }
+    return result;
 }
 
 NAMESPACE_END

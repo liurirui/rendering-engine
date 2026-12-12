@@ -29,8 +29,8 @@ Scene（可选）
   └─ ModelAsset 实例化与 Scene 到 RenderFrameInput 的适配
 
 Assets
-  ├─ ModelImporter：Assimp 模型解析与纹理请求
-  ├─ AssetManager：路径解析、图片解码、资源上传与缓存发布
+  ├─ ModelImporter：Assimp 模型解析、贴图依赖与自持有的 CPU 产物
+  ├─ AssetManager：路径解析、设备上传与缓存发布
   └─ MeshResource、MaterialAsset、ShaderLibrary
 
 RHI
@@ -319,12 +319,12 @@ RenderFrameInput
 Scene::createModel(path, assets)
   -> AssetManager::loadModelAsset(path)
       -> 路径规范化与 model cache
-      -> importModelAsset(path, textureRequests)
+      -> importModelAsset(path) → ModelImport
           -> ModelNodeAsset：节点矩阵与层级
           -> MeshAsset：CPU 顶点/索引与材质引用
-          -> MaterialAsset：ShaderHandle、参数与共享贴图
-          -> 通过回调请求文件或压缩内嵌贴图
-      -> AssetManager 上传共享 Geometry，成功后发布缓存
+          -> MaterialAsset：ShaderHandle 和材质参数
+          -> 材质槽、颜色空间与独立解码的图片
+      -> AssetManager::uploadModel 绑定贴图、上传共享 Geometry，成功后发布缓存
   -> Scene::instantiateModel(asset)
       -> SceneNode / Mesh 运行时树
       -> Mesh 实例引用共享 MeshResource 和材质
@@ -343,7 +343,9 @@ Scene 独占根节点，并与提取结果共享灯光集合的生命周期。�
 
 节点只保存自身的可见开关。生成绘制、阴影候选和拾取时统一遍历可见网格，隐藏父节点会跳过整棵子树。恢复父节点时仍遵守子节点自己的开关。Editor 的场景树始终列出隐藏节点。Editor 跨帧保存场景 ID、节点 ID 和可选的 Mesh 下标。Mesh 集合只允许追加，节点 ID 在换父节点后保持有效。Scene 的 ID 索引借用根节点和全部已挂载后代。attach 登记整棵子树，detach 移除其所有条目，场景内改父保留条目。`Scene::findNode` 通过该索引解析 ID，切换场景或子树已摘除时，Editor 清除失效选择。
 
-模型导入器使用两个同步回调请求外部文件与压缩内嵌图片。AssetManager 负责解码和上传图片、准备共享几何，并在全部必需网格上传成功后发布模型和新贴图缓存。失败的候选资源随本次导入释放，重试仍可复用此前成功发布的贴图。Scene 实例化已准备的 ModelAsset，节点保留相应资源引用。
+当前同步入口先在 CPU 上构造 `ModelImport`。每个模型独立使用 Assimp importer，保留文件上下文解析 OBJ/MTL、glTF 外部缓冲和相对图片。压缩内嵌图片在解析期间深拷贝。解析器销毁后，图片按源解码为紧排 RGBA，材质索引、槽位和颜色空间决定上传时的绑定。同源图在 CPU 只解码一次，sRGB 和线性纹理分别缓存。随库 stb 的错误状态为共享数据，普通图和 HDR 解码与错误复制采用同一把锁，锁外进行文件读取和设备操作。
+
+AssetManager 在设备所有者线程消费候选。缺失或不可解码的图片保留诊断，继续尝试同槽的备用来源，均不可用时沿用无贴图材质。已解码图片上传失败或必需网格上传失败时放弃整批候选。全部成功后才发布模型和新贴图缓存。失败的候选资源随本次导入释放，重试仍可复用此前成功发布的贴图。Scene 实例化已准备的 ModelAsset，节点保留相应资源引用。
 
 模型导入阶段同时为每个 `MeshAsset` 计算局部轴对齐包围盒。运行时可通过 `localBounds.transformed(worldMatrix)` 得到世界空间 AABB，为 RenderItem、视锥裁剪、透明排序和包围盒调试提供统一数据来源。
 
