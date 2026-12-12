@@ -1,4 +1,5 @@
 #include "SceneNode.h"
+#include "ModelPlayback.h"
 
 #include <algorithm>
 #include <atomic>
@@ -14,6 +15,7 @@ SceneNode::Id nextNodeId() {
 }
 
 SceneNode::SceneNode(const std::string& name) : id_(nextNodeId()), name_(name) {}
+SceneNode::~SceneNode() = default;
 
 void SceneNode::markMotionDiscontinuity() {
     ++motionGeneration_;

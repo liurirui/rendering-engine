@@ -82,6 +82,7 @@ bool Scene::attach(std::unique_ptr<SceneNode>&& node, SceneNode* parent) {
 		throw;
 	}
 	subtree.transform_.dirty_ = true;
+	visitSubtree(subtree, [this](SceneNode& entry) { syncSampledLocal(entry); });
 	return true;
 }
 
@@ -99,6 +100,8 @@ bool Scene::reparent(SceneNode* node, SceneNode* parent) {
 		destination = previousParent->unlinkChild(node);
 		node->parent_ = parent;
 		node->transform_.dirty_ = true;
+		visitSubtree(*node, [this](SceneNode& entry) { syncSampledLocal(entry); });
+		if (node->modelRoot_) node->markMotionDiscontinuity();
 	}
 	return true;
 }
@@ -107,6 +110,7 @@ std::unique_ptr<SceneNode> Scene::detach(SceneNode* node) {
 	if (!node || node == root_.get() || !owns(node)) return {};
 	auto detached = node->getParent()->unlinkChild(node);
 	unindexSubtree(*detached);
+	visitSubtree(*detached, [](SceneNode& entry) { entry.transform_.setSampledLocal(nullptr); });
 	return detached;
 }
 
@@ -120,7 +124,103 @@ SceneNode* Scene::findNode(SceneNode::Id id) const {
 }
 
 std::unique_ptr<SceneNode> Scene::instantiateModel(const ModelAsset& asset) {
-    return asset.root ? instantiateModelNode(*asset.root, asset) : nullptr;
+    if (!asset.root) return {};
+    const auto owned = asset.weak_from_this().lock();
+    const bool canDeform = !asset.animations.empty() || std::any_of(asset.meshes.begin(), asset.meshes.end(),
+        [](const auto& mesh) { return mesh && bool(mesh->deformation); });
+    if (!owned || !canDeform) return instantiateModelNode(*asset.root, asset, nullptr);
+
+    auto pose = sampleModelPose(asset);
+    if (!pose || pose->nodes.empty()) {
+        Logger::Error("Cannot initialize imported model pose. path=" + asset.sourcePath);
+        return instantiateModelNode(*asset.root, asset, nullptr);
+    }
+    std::vector<SceneNode*> playbackNodes(pose->nodes.size(), nullptr);
+    auto root = instantiateModelNode(*asset.root, asset, &playbackNodes);
+    std::vector<SceneNode::Id> ids;
+    ids.reserve(playbackNodes.size());
+    for (auto* node : playbackNodes) {
+        if (!node) {
+            Logger::Error("Cannot bind model pose to runtime nodes. path=" + asset.sourcePath);
+            return root;
+        }
+        ids.push_back(node->getId());
+    }
+    root->modelPlayback_ = std::unique_ptr<ModelPlayback>(new ModelPlayback(owned,
+        std::make_shared<const ModelPose>(std::move(*pose)), std::move(ids)));
+    for (std::size_t i = 0; i < playbackNodes.size(); ++i) {
+        playbackNodes[i]->modelRoot_ = root->getId();
+        playbackNodes[i]->modelNode_ = i;
+    }
+    return root;
+}
+
+const SceneNode* Scene::modelPlaybackRoot(const SceneNode& node) const {
+    if (!node.modelRoot_) return nullptr;
+    for (const auto* parent = &node; parent; parent = parent->getParent())
+        if (parent->getId() == node.modelRoot_) return parent;
+    return nullptr;
+}
+
+const ModelPlayback* Scene::modelPlayback(SceneNode::Id id) const {
+    const auto* node = findNode(id);
+    const auto* root = node ? modelPlaybackRoot(*node) : nullptr;
+    return root ? root->modelPlayback_.get() : nullptr;
+}
+
+SceneNode* Scene::findModelNode(SceneNode::Id root, std::size_t sourceIndex) const {
+    const auto* owner = findNode(root);
+    const auto* playback = owner ? owner->modelPlayback_.get() : nullptr;
+    if (!playback || sourceIndex >= playback->nodes_.size()) return nullptr;
+    auto* node = findNode(playback->nodes_[sourceIndex]);
+    return node && modelPlaybackRoot(*node) == owner ? node : nullptr;
+}
+
+void Scene::syncSampledLocal(SceneNode& node) {
+    const auto* root = modelPlaybackRoot(node);
+    const auto* matrix = root ? &root->modelPlayback_->pose_->nodes[node.modelNode_].local : nullptr;
+    node.transform_.setSampledLocal(matrix);
+}
+
+void Scene::applyModelPose(SceneNode& root) {
+    for (auto id : root.modelPlayback_->nodes_)
+        if (auto* node = findNode(id)) syncSampledLocal(*node);
+}
+
+bool Scene::setModelPlayback(SceneNode::Id id, ModelPlaybackState next) {
+    auto* node = findNode(id);
+    auto* playback = node ? node->modelPlayback_.get() : nullptr;
+    if (!playback) return false;
+    const auto previous = playback->pose();
+    if (!playback->publish(std::move(next))) return false;
+    if (previous != playback->pose()) {
+        applyModelPose(*node);
+        node->markMotionDiscontinuity();
+    }
+    return true;
+}
+
+bool Scene::stepModelPlayback(SceneNode::Id id, double elapsedSeconds) {
+    auto* node = findNode(id);
+    auto* playback = node ? node->modelPlayback_.get() : nullptr;
+    if (!playback) return false;
+    const auto previous = playback->pose();
+    bool wrapped = false;
+    if (!playback->step(elapsedSeconds, wrapped)) return false;
+    if (previous != playback->pose()) applyModelPose(*node);
+    if (wrapped) node->markMotionDiscontinuity();
+    return true;
+}
+
+std::size_t Scene::advanceModelPlaybacks(double elapsedSeconds) {
+    std::size_t advanced = 0;
+    for (const auto& [id, node] : nodesById_) {
+        const auto* playback = node->modelPlayback_.get();
+        if (!playback || !playback->state().playing) continue;
+        const auto previous = playback->pose();
+        if (stepModelPlayback(id, elapsedSeconds) && previous != playback->pose()) ++advanced;
+    }
+    return advanced;
 }
 
 bool Mesh::matchesGeometryRange() const {
@@ -230,6 +330,12 @@ std::size_t Scene::refreshModel(const ModelAsset& asset) {
             if (!mesh->source || mesh->source->meshKey.empty()) continue;
             const auto next = replacements.find(mesh->source->meshKey);
             if (next == replacements.end() || !next->second || next->second == mesh->source) continue;
+            if (mesh->source->deformation || (mesh->sourceModel && !mesh->sourceModel->animations.empty()) ||
+                next->second->deformation || !asset.animations.empty()) {
+                // 单个网格无法跨版本更新完整的节点、关节及形变目标绑定。
+                Logger::Warn("Retaining mesh until the model pose and geometry can be rebound together. node=" + node->GetName());
+                continue;
+            }
             if (mesh->hasMaterialBindingOverride()) {
                 Logger::Warn("Retaining manually bound material. node=" + node->GetName() +
                     ", slot=" + std::to_string(mesh->slotId()));
@@ -273,10 +379,12 @@ std::size_t Scene::refreshModel(const ModelAsset& asset) {
     return changes.size();
 }
 
-std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset) {
+std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset,
+    std::vector<SceneNode*>* playbackNodes) {
     // 实例化只创建场景树和实例状态。不同实例通过 shared_ptr 共享 MeshAsset 的 GPU 资源。
     auto go = std::make_unique<SceneNode>(node.name);
     go->getTransform().SetSourceLocalMatrix(node.localTransform);
+    if (playbackNodes && node.index < playbackNodes->size()) (*playbackNodes)[node.index] = go.get();
 
     for (size_t meshIndex : node.meshIndices) {
         if (meshIndex >= asset.meshes.size() || !asset.meshes[meshIndex]) {
@@ -307,7 +415,7 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
 
     for (const auto& child : node.children) {
         if (!child) continue;
-        go->linkChild(instantiateModelNode(*child, asset));
+        go->linkChild(instantiateModelNode(*child, asset, playbackNodes));
     }
 
     return go;

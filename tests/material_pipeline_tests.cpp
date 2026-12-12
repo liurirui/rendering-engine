@@ -2143,6 +2143,138 @@ static void verifyLegacyMaterialSection(FaultInjectingContext& context) {
         "legacy correction or metadata lost");
 }
 
+static void verifyPlaybackBlendEndpoints(Scene& scene, SceneNode::Id root, const SceneNode& joint) {
+    const auto state = [&](float blend, bool looping, ModelClipSample first, ModelClipSample second) {
+        require(scene.setModelPlayback(root, {{first, second, blend}, 1., true, looping}),
+            "could not configure the blend boundary fixture");
+    };
+    const auto current = [&]() -> const ModelPlaybackState& { return scene.modelPlayback(root)->state(); };
+
+    for (const auto blend : {0.f, 1.f}) {
+        const bool selectsFirst = blend == 0.f;
+        state(blend, false, {1, selectsFirst ? .875 : .25}, {1, selectsFirst ? .25 : .875});
+        require(scene.advanceModelPlaybacks(.25) == 1 && !current().playing &&
+            current().sample.first->seconds == (selectsFirst ? 1. : .25) &&
+            current().sample.second->seconds == (selectsFirst ? .25 : 1.),
+            "non-contributing clip prevented stopping at the selected last key");
+
+        state(blend, true, {1, selectsFirst ? .25 : .875}, {1, selectsFirst ? .875 : .25});
+        const auto generation = joint.motionGeneration();
+        require(scene.advanceModelPlaybacks(.25) == 1 && current().playing && joint.motionGeneration() == generation &&
+            current().sample.first->seconds == (selectsFirst ? .5 : .875) &&
+            current().sample.second->seconds == (selectsFirst ? .875 : .5),
+            "non-contributing clip invalidated history during continuous visible playback");
+        auto hiddenSeek = current();
+        auto& inactive = selectsFirst ? hiddenSeek.sample.second : hiddenSeek.sample.first;
+        inactive->seconds = .125;
+        const auto pose = scene.modelPlayback(root)->pose();
+        require(scene.setModelPlayback(root, hiddenSeek) && scene.modelPlayback(root)->pose() == pose &&
+            joint.motionGeneration() == generation, "seeking a non-contributing clip invalidated the current pose");
+    }
+
+    state(.5f, false, {1, .875}, {2, .25});
+    require(scene.advanceModelPlaybacks(.25) == 1 && current().playing &&
+        current().sample.first->seconds == 1. && current().sample.second->seconds == .5 &&
+        scene.advanceModelPlaybacks(.75) == 1 && !current().playing && current().sample.second->seconds == 1.25,
+        "two contributing clips did not continue until both timelines reached their end");
+    state(.5f, true, {1, .25}, {1, .875});
+    const auto generation = joint.motionGeneration();
+    require(scene.advanceModelPlaybacks(.25) == 1 && current().sample.first->seconds == .5 &&
+        current().sample.second->seconds == .125 && joint.motionGeneration() != generation,
+        "the second contributing clip looped without invalidating the prior mixed pose");
+}
+
+static void verifyModelPlayback(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    const auto model = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
+    Scene scene("model playback");
+    require(model && scene.attachModel(*model, scene.getInstanceId()) && scene.attachModel(*model, scene.getInstanceId()),
+        "could not attach two imported animation instances");
+    auto& a = *scene.getRootChildren()[0];
+    auto& b = *scene.getRootChildren()[1];
+    const auto left = a.getId();
+    const auto right = b.getId();
+    a.getTransform().setLocalPosition({10.f, 0.f, 0.f});
+    b.getTransform().setLocalPosition({20.f, 0.f, 0.f});
+    const auto jointIndex = model->animations.at(1).tracks.at(0).node;
+    auto* jointA = scene.findModelNode(left, jointIndex);
+    auto* jointB = scene.findModelNode(right, jointIndex);
+    require(jointA && jointB && jointA != jointB, "independent scene nodes were not instantiated");
+    const auto* playbackA = scene.modelPlayback(jointA->getId());
+    const auto* playbackB = scene.modelPlayback(jointB->getId());
+    require(playbackA && playbackB && &playbackA->asset() == &playbackB->asset(), "instance nodes could not resolve a shared source");
+    const auto meshIndex = model->animations.at(0).tracks.at(1).node;
+    const auto* meshNodeA = scene.findModelNode(left, meshIndex);
+    const auto* meshNodeB = scene.findModelNode(right, meshIndex);
+    require(meshNodeA && meshNodeB && !meshNodeA->getMeshes().empty() && !meshNodeB->getMeshes().empty(),
+        "animated mesh nodes did not retain their uploaded geometry slots");
+    const auto& meshA = *meshNodeA->getMeshes().front();
+    const auto& meshB = *meshNodeB->getMeshes().front();
+    require(meshA.resource && meshA.resource == meshB.resource, "animation instances duplicated their source geometry");
+
+    ModelPlaybackState first;
+    first.sample.first = ModelClipSample{1, 0.};
+    first.playing = true;
+    auto second = first;
+    second.looping = false;
+    second.sample.first->seconds = .5;
+    require(scene.setModelPlayback(left, first) && scene.setModelPlayback(right, second), "could not select source clips");
+    require(scene.advanceModelPlaybacks(.25) == 2, "animation instances did not both advance");
+    const auto frame = extractRenderFrameInput(scene);
+    // 局部 X 各为 1.25 和 1.75，加各自父级 3 及实例放置 10 或 20。
+    require(jointA->getTransform().worldMatrix()[3].x == 14.25f && jointB->getTransform().worldMatrix()[3].x == 24.75f &&
+        frame.instances.size() == 6, "per-instance time or composed world transform was shared or misplaced");
+    const auto retained = scene.modelPlayback(left)->pose();
+    first = scene.modelPlayback(left)->state();
+    first.playing = false;
+    first.rate = 2.;
+    require(scene.setModelPlayback(left, first) && scene.modelPlayback(left)->pose() == retained,
+        "pausing resampled the current pose");
+    require(scene.advanceModelPlaybacks(.5) == 1 && !scene.modelPlayback(right)->state().playing &&
+        scene.modelPlayback(right)->state().sample.first->seconds == 1. &&
+        scene.modelPlayback(left)->state().sample.first->seconds == .25,
+        "paused instance moved or non-looping playback skipped its last key");
+    require(scene.stepModelPlayback(left, .125) && scene.modelPlayback(left)->state().sample.first->seconds == .5 &&
+        !scene.modelPlayback(left)->state().playing && retained->nodes[jointIndex].local[3].x == 1.25f,
+        "single step, playback speed or retained pose changed incorrectly");
+
+    first = scene.modelPlayback(left)->state();
+    first.sample.first->seconds = .875;
+    first.rate = 1.;
+    first.playing = true;
+    const auto beforeSeek = jointA->motionGeneration();
+    require(scene.setModelPlayback(left, first) && jointA->motionGeneration() != beforeSeek,
+        "seeking did not invalidate old motion");
+    const auto beforeWrap = jointA->motionGeneration();
+    require(scene.advanceModelPlaybacks(.25) == 1 && scene.modelPlayback(left)->state().sample.first->seconds == .125 &&
+        jointA->motionGeneration() != beforeWrap, "looping did not preserve elapsed time and mark the jump");
+
+    first.sample = {ModelClipSample{0, .5}, ModelClipSample{1, .5}, .5f};
+    first.playing = false;
+    require(scene.setModelPlayback(left, first), "could not blend local clips on the instance");
+    const auto mixed = scene.modelPlayback(left)->pose();
+    require(mixed->nodes[meshIndex].morphWeights.at(0).at(0) == .375f &&
+        jointA->getTransform().getLocalMatrix()[3].x == 1.75f && jointB->getTransform().getLocalMatrix()[3].x == 2.f,
+        "clip blend was applied to the wrong pose or instance");
+    auto bad = first;
+    bad.sample.blend = 2.f;
+    require(!scene.setModelPlayback(left, bad) && !scene.stepModelPlayback(left, -.25) &&
+        scene.modelPlayback(left)->pose() == mixed && scene.modelPlayback(left)->state().sample.blend == .5f,
+        "rejected playback command updated pose or state");
+
+    const auto jointParent = jointA->getParent();
+    require(scene.reparent(jointA) && !scene.modelPlayback(jointA->getId()) && !scene.findModelNode(left, jointIndex) &&
+        jointA->getTransform().getLocalMatrix()[3].x == 2.f &&
+        scene.reparent(jointA, jointParent) && scene.findModelNode(left, jointIndex) == jointA &&
+        jointA->getTransform().getLocalMatrix()[3].x == 1.75f, "moved source node kept a stale animated overlay");
+    auto detached = scene.detach(&a);
+    Scene other("reattached model playback");
+    require(detached && !scene.modelPlayback(left) && other.attach(std::move(detached)) &&
+        other.modelPlayback(left)->pose() == mixed && other.findModelNode(left, jointIndex) == jointA &&
+        jointA->getTransform().getLocalMatrix()[3].x == 1.75f, "moving an entire instance changed its playback state");
+    verifyPlaybackBlendEndpoints(scene, right, *jointB);
+}
+
 static void verifyProjectMaterials(FaultInjectingContext& context) {
     const ModelSource source{"tests/fixtures/uv_sampler.gltf"};
     std::string bytes;
@@ -3275,6 +3407,7 @@ static void run() {
     verifyMeshProject(context);
     verifyLegacyMaterialSection(context);
     verifyProjectMaterials(context);
+    verifyModelPlayback(context);
     checkModelImportRetry(context, assets);
     verifyModelPublication(context);
     verifyTexturePriority(context);

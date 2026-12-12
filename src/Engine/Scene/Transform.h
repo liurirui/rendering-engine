@@ -2,6 +2,7 @@
 #include <Base/Constants.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <optional>
 
 NAMESPACE_START
 class Transform
@@ -11,6 +12,7 @@ public:
     Transform(const Transform&) = default;
     Transform& operator=(const Transform& other) {
         local_ = other.local_;
+        sampledLocal_ = other.sampledLocal_;
         dirty_ = true;
         return *this;
     }
@@ -35,7 +37,7 @@ public:
         modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.z), glm::vec3(0, 0, 1)); // 滚转
         modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.y), glm::vec3(0, 1, 0)); // 偏航
         modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.x), glm::vec3(1, 0, 0)); // 俯仰
-        return modelMatrix * local_.source;
+        return modelMatrix * (sampledLocal_ ? *sampledLocal_ : local_.source);
     }
 
     const glm::mat4& worldMatrix() const { return world_; }
@@ -48,6 +50,14 @@ private:
         glm::vec3 scale{1.0f};
         glm::mat4 source{1.0f};
     } local_;
+    // 当前实例姿态覆盖导入局部矩阵。撤下姿态后仍使用原导入矩阵。
+    void setSampledLocal(const glm::mat4* matrix) {
+        const auto& current = sampledLocal_ ? *sampledLocal_ : local_.source;
+        if (current != (matrix ? *matrix : local_.source)) dirty_ = true;
+        if (matrix) sampledLocal_ = *matrix;
+        else sampledLocal_.reset();
+    }
+    std::optional<glm::mat4> sampledLocal_;
     glm::mat4 world_{1.0f};
     bool dirty_ = true;
 };

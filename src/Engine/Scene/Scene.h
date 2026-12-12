@@ -1,5 +1,6 @@
 #pragma once
 #include "SceneNode.h"
+#include "ModelPlayback.h"
 #include <Base/Light.h>
 #include <cstdint>
 #include <memory>
@@ -36,6 +37,13 @@ public:
 	void setEnvironmentHdrPath(const std::string& path) { environmentHdrPath_ = path; }
 	const std::string& getEnvironmentHdrPath() const { return environmentHdrPath_; }
 	static std::unique_ptr<SceneNode> instantiateModel(const ModelAsset& asset);
+	// 借用当前实例的播放状态。参数可为实例根或仍挂在该实例内的导入节点。
+	const ModelPlayback* modelPlayback(SceneNode::Id node) const;
+	SceneNode* findModelNode(SceneNode::Id root, std::size_t sourceIndex) const;
+	// 播放命令以秒计时。跳转和切片会标记运动不连续；无效候选保留当前状态及姿态。
+	bool setModelPlayback(SceneNode::Id root, ModelPlaybackState next);
+	bool stepModelPlayback(SceneNode::Id root, double elapsedSeconds);
+	std::size_t advanceModelPlaybacks(double elapsedSeconds);
 	// 延迟挂接时重新查找父节点。父标识为零表示场景根，场景更换或父节点移除时拒绝。
 	bool attachModel(const ModelAsset& asset, std::uint64_t sceneId, SceneNode::Id parentId = 0);
 	// 主线程在版本发布后调用。仅替换能可靠匹配的网格和材质，返回更新的实例网格数。
@@ -87,7 +95,11 @@ private:
 	std::shared_ptr<LightCollection> lights_ = std::make_shared<LightCollection>();
 	DirectionLight* mainDirectionalLight = nullptr;
 
-	static std::unique_ptr<SceneNode> instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset);
+	static std::unique_ptr<SceneNode> instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset,
+		std::vector<SceneNode*>* playbackNodes);
+	const SceneNode* modelPlaybackRoot(const SceneNode& node) const;
+	void syncSampledLocal(SceneNode& node);
+	void applyModelPose(SceneNode& root);
 	std::size_t updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged);
 	static void collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeFog);
 	std::string environmentHdrPath_;

@@ -12,12 +12,14 @@
 NAMESPACE_START
 
 class Scene;
+class ModelPlayback;
 
 class SceneNode final {
 public:
     using Id = std::uint64_t;
 
     explicit SceneNode(const std::string& name = "SceneNode");
+    ~SceneNode();
 
     SceneNode(const SceneNode&) = delete;
     SceneNode& operator=(const SceneNode&) = delete;
@@ -54,6 +56,10 @@ private:
     std::uint64_t motionGeneration_ = 0;
     std::string name_;
     Transform transform_;
+    // 模型源节点的归属随实例化确定。只有模型实例根持有播放器。
+    Id modelRoot_ = 0;
+    std::size_t modelNode_ = 0;
+    std::unique_ptr<ModelPlayback> modelPlayback_;
     Mesh::SlotId nextSlot_ = 0;
     std::vector<std::unique_ptr<Mesh>> meshes_;
     std::vector<std::unique_ptr<SceneNode>> children_;
