@@ -83,6 +83,8 @@ struct ModelNodeAsset {
     std::optional<std::size_t> gltfNodeIndex;
     // 节点级初始权重按 morph 目标顺序保存。缺省时继承挂接网格的默认权重。
     std::optional<std::vector<float>> morphWeightOverrides;
+    // glTF 的原始局部 TRS 保留带符号和零轴缩放，也供缺轨时补入原始分量。
+    std::optional<ModelNodeTrs> sourceRestTrs;
 };
 
 struct ModelAsset : std::enable_shared_from_this<ModelAsset> {

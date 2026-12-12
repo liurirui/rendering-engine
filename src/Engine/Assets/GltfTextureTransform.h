@@ -17,6 +17,7 @@ struct GltfNodeSource {
     std::optional<std::size_t> skinIndex;
     std::optional<std::size_t> meshIndex;
     std::optional<std::vector<float>> morphWeightOverrides;
+    std::optional<ModelNodeTrs> restTrs;
 };
 
 struct GltfSkinVertex {

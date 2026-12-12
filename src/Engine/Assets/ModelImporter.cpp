@@ -69,8 +69,11 @@ static std::shared_ptr<ModelNodeAsset> processNode(const aiNode* node, GltfNodeN
     nodeAsset->index = modelAsset.nodes.size();
     nodeAsset->parentIndex = parent ? parent->index : noModelNode;
     nodeAsset->gltfNodeIndex = sourceName.sourceIndex;
-    if (sourceName.sourceIndex)
-        nodeAsset->morphWeightOverrides = gltf.sourceNodes.at(*sourceName.sourceIndex).morphWeightOverrides;
+    if (sourceName.sourceIndex) {
+        const auto& source = gltf.sourceNodes.at(*sourceName.sourceIndex);
+        nodeAsset->morphWeightOverrides = source.morphWeightOverrides;
+        nodeAsset->sourceRestTrs = source.restTrs;
+    }
     nodeAsset->sourceNodePath = (parent ? parent->sourceNodePath : std::string{}) + "/" +
         std::to_string(sourceName.name.size()) + ":" + nodeAsset->name + ":" + std::to_string(siblingOccurrence);
     modelAsset.nodes.push_back(nodeAsset);

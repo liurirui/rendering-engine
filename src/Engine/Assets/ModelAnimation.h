@@ -1,12 +1,19 @@
 #pragma once
 
 #include "ModelDeformation.h"
+#include <glm/gtc/quaternion.hpp>
 
 NAMESPACE_START
 
 enum class AnimationProperty { Translation, Rotation, Scale, MorphWeights };
 enum class AnimationInterpolation { Step, Linear, CubicSpline, ImportedSamples };
 enum class AnimationBoundary { Rest, Clamp, Extrapolate, Repeat };
+
+struct ModelNodeTrs {
+    glm::vec3 translation{0.f};
+    glm::quat rotation{1.f, 0.f, 0.f, 0.f};
+    glm::vec3 scale{1.f};
+};
 
 struct ModelAnimationTrack {
     ModelNodeIndex node = noModelNode;

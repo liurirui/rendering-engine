@@ -297,6 +297,28 @@ glm::vec2 pairOfFloats(View text) {
     return {x, y};
 }
 
+template<glm::length_t Count>
+glm::vec<Count, float> nodeComponents(View text) {
+    const auto entries = array(text);
+    check(entries.size() == Count, "Invalid glTF node TRS component count");
+    glm::vec<Count, float> result;
+    for (glm::length_t i = 0; i < Count; ++i) result[i] = number(entries[i]);
+    return result;
+}
+
+ModelNodeTrs readRestTrs(View node) {
+    ModelNodeTrs rest;
+    if (const auto translation = field(node, "translation"); !translation.empty())
+        rest.translation = nodeComponents<3>(translation);
+    if (const auto rotation = field(node, "rotation"); !rotation.empty()) {
+        const auto q = nodeComponents<4>(rotation);
+        check(glm::length(glm::dvec4(q)) > 0., "Zero glTF node rotation");
+        rest.rotation = glm::quat(q.w, q.x, q.y, q.z);
+    }
+    if (const auto scale = field(node, "scale"); !scale.empty()) rest.scale = nodeComponents<3>(scale);
+    return rest;
+}
+
 View textureInfo(View material, TextureSlot slot) {
     if (slot == &Material::normalMap) return field(material, "normalTexture");
     if (slot == &Material::aoMap) return field(material, "occlusionTexture");
@@ -354,6 +376,7 @@ bool GltfInput::prepare(const EncodedImage& bytes) {
                 const auto skin = indexField(node, "skin", skinCount);
                 const auto mesh = indexField(node, "mesh", sourceMeshes.size());
                 GltfNodeSource source{skin, mesh};
+                if (hasAnimations && field(node, "matrix").empty()) source.restTrs = readRestTrs(node);
                 if (const auto weights = field(node, "weights"); !weights.empty()) {
                     check(hasMorphs && bool(mesh));
                     auto& values = source.morphWeightOverrides.emplace();
@@ -1018,6 +1041,7 @@ bool GltfInput::readAnimations(ModelAsset& model, const EncodedImage& bytes,
                 }
                 const auto* node = activeNodes[*targetIndex];
                 if (!node) continue;
+                check(bool(node->sourceRestTrs), "Animated glTF node must use TRS instead of matrix");
                 const auto property = animatedProperty(field(target, "path"));
                 check(used.emplace(node->index, property).second);
                 const auto sampler = indexField(channel, "sampler", samplers.size());

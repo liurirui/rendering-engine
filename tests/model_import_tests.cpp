@@ -1,4 +1,5 @@
 #include <Assets/ModelImporter.h>
+#include <Scene/ModelPose.h>
 #include "animation_accessors_fixture.h"
 #include <algorithm>
 #include <cmath>
@@ -206,6 +207,130 @@ void verifyGltfClips(const ModelAsset& model) {
         rotation.values == std::vector<float>{0, 0, 0, 1, 0, 0, 0, -1}, "glTF signed normalized quaternion decoded incorrectly");
 }
 
+ModelNodeIndex sourceNodeAt(const ModelAsset& model, std::size_t sourceIndex) {
+    const auto node = std::find_if(model.nodes.begin(), model.nodes.end(), [sourceIndex](const auto& entry) {
+        return entry->gltfNodeIndex == sourceIndex;
+    });
+    require(node != model.nodes.end(), "pose fixture source node missing");
+    return (*node)->index;
+}
+
+void verifyGltfPoses(const ModelAsset& model) {
+    const auto a = sourceNodeAt(model, 3);
+    const auto b = sourceNodeAt(model, 5);
+    const auto mesh = sourceNodeAt(model, 1);
+    const auto step = sampleModelPose(model, {ModelClipSample{0, .5}}).value();
+    const auto linear = sampleModelPose(model, {ModelClipSample{1, .5}}).value();
+    const auto mixed = sampleModelPose(model, {ModelClipSample{0, .5}, ModelClipSample{1, .5}, .5f}).value();
+    // 两个同名关节分别求值。第一个关节的父节点仍偏移 3，第二个关节缺轨时 X 为 2。
+    require(step.nodes[a].local[3].x == 1.f && step.nodes[a].model[3].x == 4.f &&
+        linear.nodes[b].local[3].x == 1.5f && mixed.nodes[b].local[3].x == 1.75f &&
+        step.nodes[mesh].morphWeights.at(0).at(0) == .5f && mixed.nodes[mesh].morphWeights.at(0).at(0) == .375f &&
+        mixed.nodes[sourceNodeAt(model, 6)].morphWeights.at(0).at(0) == 0.f &&
+        mixed.nodes[sourceNodeAt(model, 7)].morphWeights.at(0).at(0) == 1.f,
+        "pose lost source interpolation, parent transform, rest weights or attachment overrides");
+
+    const auto curve = sampleModelPose(model, {ModelClipSample{2, .75}}).value();
+    const auto rotation = sampleModelPose(model, {ModelClipSample{3, .5}}).value();
+    require(curve.nodes[a].local[0].x == 1.875f && glm::vec3(rotation.nodes[b].local[0]) == glm::vec3(1.f, 0.f, 0.f),
+        "cubic scale or shortest rotation arc differs from authored samples");
+}
+
+void verifyOffsetPoses(const fs::path& fixtures) {
+    const auto imported = importModelAsset((fixtures / "pose_source_seconds.gltf").generic_string());
+    require(bool(imported), "offset pose fixture did not import");
+    const auto& model = *imported->model;
+    const auto a = sourceNodeAt(model, 3);
+    const auto b = sourceNodeAt(model, 5);
+    const auto mesh = sourceNodeAt(model, 1);
+    const auto beginning = sampleModelPose(model, {ModelClipSample{0, 0.}}).value();
+    const auto middle = sampleModelPose(model, {ModelClipSample{0, 1.25}}).value();
+    const auto end = sampleModelPose(model, {ModelClipSample{0, 2.25}}).value();
+    const auto linear = sampleModelPose(model, {ModelClipSample{1, 1.25}}).value();
+    const auto linearEnd = sampleModelPose(model, {ModelClipSample{1, 2.25}}).value();
+    const auto scale = sampleModelPose(model, {ModelClipSample{2, 1.25}}).value();
+    // 键在 0.25 和 2.25 秒，不能把 1.25 秒当作从首键开始计时。
+    require(model.animations[0].durationSeconds == 2.25 && model.animations[1].durationSeconds == 2.25 &&
+        beginning.nodes[a].local[3].x == 1.f && beginning.nodes[mesh].morphWeights.at(0).at(0) == 0.f &&
+        middle.nodes[a].local[3].x == 1.f && middle.nodes[mesh].morphWeights.at(0).at(0) == .5f &&
+        end.nodes[a].local[3].x == 2.f && end.nodes[mesh].morphWeights.at(0).at(0) == 1.f &&
+        linear.nodes[b].local[3].x == 1.5f && linearEnd.nodes[b].local[3].x == 2.f,
+        "offset source seconds, STEP, LINEAR or last key sampled incorrectly");
+    // 局部 X 缩放 -2，再绕 +Z 转 90° 得 (0,-2,0)。此时局部 Y 轴全零。
+    require(glm::length(glm::vec3(linear.nodes[b].local[0]) - glm::vec3(0.f, -2.f, 0.f)) < 1e-6f &&
+        glm::vec3(linear.nodes[b].local[1]) == glm::vec3(0.f),
+        "translation replaced a signed or singular rest basis");
+    require(glm::length(glm::vec3(scale.nodes[b].local[0]) - glm::vec3(0.f, 1.5f, 0.f)) < 1e-6f,
+        "scale animation could not recover source rotation from a singular rest basis");
+    const auto bytes = readModelSnapshot((fixtures / "pose_source_seconds.gltf").generic_string());
+    std::string invalid(bytes.begin(), bytes.end());
+    const auto node = invalid.find("\"name\": \"SecondJoint\"");
+    const auto components = invalid.find("\"translation\"", node);
+    const auto close = invalid.find("\n    }", components);
+    require(node != std::string::npos && components != std::string::npos && close != std::string::npos,
+        "could not locate the animated fixture node");
+    invalid.replace(components, close - components, R"("matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 2,0,0,1])");
+    const auto path = fs::path("model-import-test") / "animated_matrix.gltf";
+    std::ofstream(path) << invalid;
+    require(!importModelAsset(path.generic_string()), "glTF animated matrix node silently lost source TRS semantics");
+}
+
+void verifyPoseKeyLimits() {
+    ModelAsset model;
+    auto node = std::make_shared<ModelNodeAsset>();
+    node->index = 0;
+    node->localTransform[3].x = 7.f;
+    model.nodes.push_back(node);
+    ModelAnimationTrack tracks;
+    tracks.node = 0;
+    tracks.components = 3;
+    tracks.interpolation = AnimationInterpolation::ImportedSamples;
+    tracks.seconds = {1., 1., 3., 3., 5.};
+    tracks.values = {100, 0, 0, 2, 0, 0, 99, 0, 0, 6, 0, 0, 10, 0, 0};
+    tracks.before = AnimationBoundary::Rest;
+    tracks.after = AnimationBoundary::Extrapolate;
+    model.animations.push_back({"重合键", 5., {tracks}});
+    const auto x = [&model](double seconds) {
+        return sampleModelPose(model, {ModelClipSample{0, seconds}}).value().nodes[0].local[3].x;
+    };
+    require(x(0.) == 7.f && x(1.) == 2.f && x(2.) == 4.f && x(3.) == 6.f && x(5.) == 10.f && x(6.) == 12.f,
+        "duplicate key, extrapolation or rest boundary sampled incorrectly");
+    auto& track = model.animations[0].tracks[0];
+    track.before = track.after = AnimationBoundary::Repeat;
+    require(x(0.) == 8.f && x(6.) == 4.f, "repeat did not use track start and duration");
+    track.seconds = {1., 1.};
+    track.values = {100, 0, 0, 2, 0, 0};
+    require(x(0.) == 2.f && x(6.) == 2.f, "zero-length track sampled a zero interval");
+
+    // 源旋转为 identity 和反号的 +90°。在 2 秒区间的中点，出切线还贡献 0.25 到 Z。
+    track.property = AnimationProperty::Rotation;
+    track.interpolation = AnimationInterpolation::CubicSpline;
+    track.components = 4;
+    track.seconds = {.25, 2.25};
+    const auto halfSqrt2 = std::sqrt(.5f);
+    track.values = {0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0,
+        0, 0, 0, 0, 0, 0, -halfSqrt2, -halfSqrt2, 0, 0, 0, 0};
+    const auto cubic = sampleModelPose(model, {ModelClipSample{0, 1.25}}).value();
+    const double z = .25 - .5 * halfSqrt2;
+    const double w = .5 - .5 * halfSqrt2;
+    const glm::vec3 expected((w * w - z * z) / (w * w + z * z), 2. * w * z / (w * w + z * z), 0.);
+    require(glm::length(glm::vec3(cubic.nodes[0].local[0]) - expected) < 1e-6f,
+        "cubic rotation lost signed control data, duration or normalization");
+    const auto endpointMix = sampleModelPose(model, {ModelClipSample{0, .25}, ModelClipSample{0, 2.25}, .5f}).value();
+    require(glm::length(glm::vec3(endpointMix.nodes[0].local[0]) - glm::vec3(halfSqrt2, halfSqrt2, 0.f)) < 1e-6f,
+        "local clip blend did not mix rotations along the normalized shortest arc");
+    require(!sampleModelPose(model, {ModelClipSample{1, 0.}}) &&
+        !sampleModelPose(model, {ModelClipSample{0, std::numeric_limits<double>::quiet_NaN()}}),
+        "invalid pose sample request was accepted");
+    // 分解旧来源的缺轨矩阵时，改变尺度不会掩盖剪切或零轴。
+    node->localTransform[0] = glm::vec4(1e-8f, 0.f, 0.f, 0.f);
+    node->localTransform[1] = glm::vec4(.25f, 1.f, 0.f, 0.f);
+    require(!sampleModelPose(model, {ModelClipSample{0, .25}}), "sheared rest basis was treated as TRS");
+    node->localTransform[0] = glm::vec4(0.f);
+    node->localTransform[1] = glm::vec4(0.f, 1.f, 0.f, 0.f);
+    require(!sampleModelPose(model, {ModelClipSample{0, .25}}), "singular rest basis was treated as TRS");
+}
+
 void verifyColladaClip(const fs::path& fixtures) {
     const auto file = (fixtures / "animated_node.dae").generic_string();
     const auto first = importModelAsset(file);
@@ -226,7 +351,42 @@ void verifyColladaClip(const fs::path& fixtures) {
             "Collada samples lost their local values, units or node identity");
         require(translation.before == AnimationBoundary::Rest && translation.after == AnimationBoundary::Rest,
             "Assimp default boundary no longer returns the node rest value");
+        const auto mid = sampleModelPose(*model, {ModelClipSample{0, 1.}}).value();
+        const auto after = sampleModelPose(*model, {ModelClipSample{0, 3.}}).value();
+        // 中点局部 X 为 2，加上非关节父节点 2，末端再由模型根转为米。
+        require(std::abs(mid.nodes[translation.node].model[3].x - .04f) < 1e-6f &&
+            std::abs(after.nodes[translation.node].model[3].x - .03f) < 1e-6f,
+            "imported sample or rest lost its non-joint ancestor and source units");
     }
+}
+
+void verifySmallColladaRestScale(const fs::path& fixtures) {
+    const auto bytes = readModelSnapshot((fixtures / "animated_node.dae").generic_string());
+    std::string source(bytes.begin(), bytes.end());
+    const auto replace = [&source](std::string_view from, std::string_view to) {
+        const auto offset = source.find(from);
+        require(offset != std::string::npos, "could not locate the Collada rest scale fixture input");
+        source.replace(offset, from.size(), to);
+    };
+    replace("count=\"2\">1 3</float_array>", "count=\"2\">0 90</float_array>");
+    replace("Mover/location.X", "Mover/turn.ANGLE");
+    replace("<translate sid=\"location\">1 0 0</translate>",
+        "<rotate sid=\"turn\">0 0 1 0</rotate><scale>0.001 0.001 0.001</scale>");
+    const auto path = fs::path("model-import-test") / "small_rest_scale.dae";
+    std::ofstream(path) << source;
+    const auto imported = importModelAsset(path.generic_string());
+    require(imported && imported->model->animations.size() == 1, "small Collada scale fixture did not import");
+    const auto& model = *imported->model;
+    const auto node = model.animations[0].tracks.at(0).node;
+    const auto end = sampleModelPose(model, {ModelClipSample{0, 2.}}).value();
+    require(glm::length(glm::vec3(end.nodes[node].local[0]) - glm::vec3(0.f, .001f, 0.f)) < 1e-7f,
+        "small Collada source key is not a positive quarter turn");
+    const auto mixed = sampleModelPose(model, {{}, ModelClipSample{0, 2.}, .5f});
+    require(bool(mixed), "finite small Collada rest scale was rejected during a missing-track blend");
+    // 两端的缩放均为 0.001。静止朝向和 +90° 半权混合后仍保留原尺度。
+    const auto axis = .001f / std::sqrt(2.f);
+    require(glm::length(glm::vec3(mixed->nodes[node].local[0]) - glm::vec3(axis, axis, 0.f)) < 1e-7f,
+        "missing-track rotation blend changed the rest scale or rotation direction");
 }
 
 void verifyNonUnitAnimationTickRate(const fs::path& fixtures) {
@@ -285,6 +445,7 @@ void verifyImportedDeformation(const fs::path& fixtures) {
     const auto& model = *first->model;
     verifyGltfClips(model);
     verifyGltfClips(*second->model);
+    verifyGltfPoses(model);
     require(model.version.projectSourceVersion == deformedModelProjectVersion() &&
         model.version.content == second->model->version.content && model.meshes.size() == 1,
         "deformed import version or mesh count differs on reload");
@@ -671,7 +832,10 @@ int main(int argc, char** argv) try {
     verifyPackedWeights();
     verifyMultipleGltfJointSets(argv[1]);
     verifyImportedDeformation(argv[1]);
+    verifyOffsetPoses(argv[1]);
+    verifyPoseKeyLimits();
     verifyColladaClip(argv[1]);
+    verifySmallColladaRestScale(argv[1]);
     verifyNonUnitAnimationTickRate(argv[1]);
     verifyImportedKeys(argv[1]);
     verifyUVs(argv[1]);
