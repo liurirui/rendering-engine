@@ -3,12 +3,23 @@
 #include <Assets/ShaderLibrary.h>
 #include <Renderer/FullscreenQuad.h>
 #include <RHI/Shader.h>
+#include <algorithm>
+#include <cmath>
 #include <limits>
 
 NAMESPACE_START
 
 namespace {
+struct alignas(16) PercentileWindow {
+    std::uint32_t firstSample;
+    std::uint32_t endSample;
+    float firstWeight;
+    float lastWeight;
+};
+static_assert(sizeof(PercentileWindow) == 16);
+
 constexpr BufferRange histogramRange{0, LuminanceMeter::binCount * sizeof(std::uint32_t)};
+constexpr BufferRange percentileBytes{0, sizeof(PercentileWindow)};
 constexpr TextureSubresourceRange baseLevel{0, 1, 0, 1};
 
 const std::vector<std::string>& meterDefines() {
@@ -19,6 +30,36 @@ const std::vector<std::string>& meterDefines() {
         "ENGINE_METER_MID_GRAY " + std::to_string(LuminanceMeter::middleGray)
     };
     return defines;
+}
+
+PercentileWindow percentileWindow(std::uint32_t samples, glm::vec2 range) {
+    struct SamplePosition {
+        std::uint32_t index;
+        double fraction;
+    };
+    const auto samplePosition = [samples](float percentile) {
+        const auto count = static_cast<double>(samples);
+        const auto endpoint = static_cast<double>(percentile);
+        double index = std::floor(endpoint * count);
+        // 融合乘加保留乘积靠近整数时的余数，即使像素数接近 uint32 上限。
+        double fraction = std::fma(endpoint, count, -index);
+        if (fraction < 0.0) {
+            --index;
+            fraction += 1.0;
+        }
+        return SamplePosition{static_cast<std::uint32_t>(index), fraction};
+    };
+    const auto first = samplePosition(range.x);
+    const auto last = samplePosition(range.y);
+    const auto end = last.index + static_cast<std::uint32_t>(last.fraction > 0.0);
+    const double width = static_cast<double>(last.index - first.index) + last.fraction - first.fraction;
+    // 不足一个样本的区间没有完整样本。将边缘权重归一化，避免转换到 float 后丢失窄区间。
+    const double unit = (std::min)(width, 1.0);
+    const bool oneSample = end - first.index == 1;
+    const double firstWeight = oneSample ? width : 1.0 - first.fraction;
+    const double lastWeight = last.fraction > 0.0 ? last.fraction : 1.0;
+    return {first.index, end, static_cast<float>(firstWeight / unit),
+        oneSample ? 0.f : static_cast<float>(lastWeight / unit)};
 }
 
 std::uint32_t ceilDivide(std::uint32_t value, std::uint32_t divisor) {
@@ -51,52 +92,84 @@ bool LuminanceMeter::prepareOutput(bool storage) {
 }
 
 LuminanceMeterResult LuminanceMeter::schedule(RenderGraph& graph, RenderGraphResourceHandle source) {
+    return schedule(graph, source, {});
+}
+
+LuminanceMeterResult LuminanceMeter::schedule(RenderGraph& graph, RenderGraphResourceHandle source,
+    const LuminanceMeterOptions& options) {
     const auto description = graph.textureDescription(source);
     if (!description) return {};
     const auto& desc = *description;
     constexpr auto maxExtent = static_cast<std::uint32_t>((std::numeric_limits<int>::max)());
     if (!desc.width || !desc.height || desc.width > maxExtent || desc.height > maxExtent ||
         desc.kind != TextureKind::TwoD || desc.samples != 1 || !isLinearColorFormat(desc.format)) return {};
-    if (validStorageImageDesc(desc) && desc.format == TextureFormat::RGBA32_Float &&
-        std::uint64_t{desc.width} * desc.height <= (std::numeric_limits<std::uint32_t>::max)() &&
-        context_.supportsStorageImageFormat(desc.format)) {
-        auto result = scheduleHistogram(graph, source, desc);
+    const bool sampled = options.histogramInput == LuminanceHistogramInput::Sampled;
+    const bool canReadHistogram = sampled ? hasUsage(desc.usage, TextureUsage::Sampled) :
+        validStorageImageDesc(desc) && desc.format == TextureFormat::RGBA32_Float;
+    if (canReadHistogram && std::uint64_t{desc.width} * desc.height <= (std::numeric_limits<std::uint32_t>::max)() &&
+        context_.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
+        auto result = scheduleHistogram(graph, source, desc, options);
         if (result.measurement.isValid()) return result;
     }
     if (hasUsage(desc.usage, TextureUsage::Sampled)) return scheduleRaster(graph, source, desc);
     return {};
 }
 
-LuminanceMeterResult LuminanceMeter::scheduleHistogram(RenderGraph& graph, RenderGraphResourceHandle source, const TextureDesc& desc) {
+LuminanceMeterResult LuminanceMeter::scheduleHistogram(RenderGraph& graph, RenderGraphResourceHandle source, const TextureDesc& desc,
+    const LuminanceMeterOptions& options) {
     const auto clear = shaders_.getComputePass(ShaderHandle(ShaderLibrary::LuminanceClearShaderName(), meterDefines()));
-    const auto accumulate = shaders_.getComputePass(ShaderHandle(ShaderLibrary::LuminanceHistogramShaderName(), meterDefines()));
+    const bool sampled = options.histogramInput == LuminanceHistogramInput::Sampled;
+    auto accumulateDefines = meterDefines();
+    if (sampled) accumulateDefines.emplace_back("ENGINE_METER_SAMPLED_INPUT");
+    const auto accumulate = shaders_.getComputePass(ShaderHandle(sampled ? ShaderLibrary::LuminanceSampledHistogramShaderName() :
+        ShaderLibrary::LuminanceHistogramShaderName(), std::move(accumulateDefines)));
     const auto reduce = shaders_.getComputePass(ShaderHandle(ShaderLibrary::LuminanceReduceShaderName(), meterDefines()));
     if (!clear || !accumulate || !reduce) return {};
     if (!histogram_) {
         histogram_ = context_.createBuffer({histogramRange.byteSize, BufferUsage::Storage, BufferHostAccess::Readback, "luminance/histogram"});
+    }
+    auto range = options.includedPercentiles;
+    if (!(range.x >= 0.f && range.x < range.y && range.y <= 1.f)) range = glm::vec2(0.f, 1.f);
+    const auto pixels = static_cast<std::uint32_t>(std::uint64_t{desc.width} * desc.height);
+    if (!percentileBuffer_ || pixels != percentilePixels_ || range != percentileRange_) {
+        const auto params = percentileWindow(pixels, range);
+        auto buffer = context_.createBuffer({percentileBytes.byteSize, BufferUsage::Storage, BufferHostAccess::None,
+            "luminance/percentiles"}, &params);
+        if (!buffer) return {};
+        percentileBuffer_ = std::move(buffer);
+        percentileRange_ = range;
+        percentilePixels_ = pixels;
     }
     if (!histogram_ || !prepareOutput(true)) return {};
 
     // 清零前覆盖上一批次的直方图访问，当前帧不依赖旧的桶值。
     const auto bins = graph.importBuffer("luminance bins", *histogram_, histogramRange, BufferAccess::StorageReadWrite, false);
     const auto measurement = graph.importTexture("luminance measurement", *output_);
+    const auto percentiles = graph.importBuffer("luminance percentiles", *percentileBuffer_, percentileBytes,
+        BufferAccess::Undefined);
     graph.addPass("clear luminance histogram", {{bins, BufferAccess::StorageWrite, histogramRange}},
         [clear, bins](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
             return passResult(rhi->dispatch(*clear, {{0, inputs.buffer(bins, histogramRange), histogramRange}}, {1, 1, 1}));
         });
     const auto local = accumulate->layout().localSize;
     const std::array<std::uint32_t, 3> groups{ceilDivide(desc.width, local[0]), ceilDivide(desc.height, local[1]), 1};
-    graph.addPass("accumulate luminance histogram", {{source, TextureAccess::StorageRead, baseLevel},
-        {bins, BufferAccess::StorageReadWrite, histogramRange}}, [accumulate, source, bins, groups](RenderContext* rhi,
+    const auto sourceAccess = sampled ? TextureAccess::ShaderSample : TextureAccess::StorageRead;
+    // 采样器绑定完整视图，着色器从该视图显式读取 mip 0。存储读取只转换单层。
+    const auto sourceRange = sampled ? TextureSubresourceRange{} : baseLevel;
+    graph.addPass("accumulate luminance histogram", {{source, sourceAccess, sourceRange},
+        {bins, BufferAccess::StorageReadWrite, histogramRange}}, [accumulate, source, bins, groups, sampled](RenderContext* rhi,
         const RenderGraphPassInputs& inputs) {
-            return passResult(rhi->dispatch(*accumulate, {{0, inputs.buffer(bins, histogramRange), histogramRange}}, groups,
-                {{1, inputs.storageImage(source), {}}}));
+            const ComputeBufferBinding buckets{0, inputs.buffer(bins, histogramRange), histogramRange};
+            if (sampled)
+                return passResult(rhi->dispatch(*accumulate, {buckets}, groups, {}, {{1, inputs.sampledTexture(source)}}));
+            return passResult(rhi->dispatch(*accumulate, {buckets}, groups, {{1, inputs.storageImage(source), {}}}));
         });
     graph.addPass("reduce luminance histogram", {{bins, BufferAccess::StorageRead, histogramRange},
-        {measurement, TextureAccess::StorageWrite, baseLevel}}, [reduce, bins, measurement](RenderContext* rhi,
-        const RenderGraphPassInputs& inputs) {
-            return passResult(rhi->dispatch(*reduce, {{0, inputs.buffer(bins, histogramRange), histogramRange}}, {1, 1, 1},
-                {{1, inputs.storageImage(measurement), {}}}));
+        {percentiles, BufferAccess::StorageRead, percentileBytes}, {measurement, TextureAccess::StorageWrite, baseLevel}},
+        [reduce, bins, percentiles, measurement](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+            const std::vector<ComputeBufferBinding> buffers{{0, inputs.buffer(bins, histogramRange), histogramRange},
+                {2, inputs.buffer(percentiles, percentileBytes), percentileBytes}};
+            return passResult(rhi->dispatch(*reduce, buffers, {1, 1, 1}, {{1, inputs.storageImage(measurement), {}}}));
         });
     return {LuminanceMeterPath::Histogram, measurement, bins, histogram_.get()};
 }

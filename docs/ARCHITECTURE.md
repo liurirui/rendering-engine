@@ -69,7 +69,7 @@ Compute 读取二维颜色或深度时，RenderGraph 使用原有 `ShaderSample`
 
 同一缓冲区可声明 `Storage | Indirect`。图形阶段开始前将命令区段转换为 `IndirectRead`，Vulkan 以 DRAW_INDIRECT 和 INDIRECT_COMMAND_READ 同步，OpenGL 以 `GL_COMMAND_BARRIER_BIT` 同步。`drawIndirect` 在图形阶段从四字节对齐的偏移读取一条 `DrawIndirectCommand`。生成方负责有效的顶点范围与实例数，`firstInstance` 固定为零以兼容两个后端。 [OpenGL command 屏障](https://wikis.khronos.org/opengl/GLAPI/glMemoryBarrier) · [Vulkan 管线同步与访问范围](https://docs.vulkan.org/spec/latest/chapters/synchronization.html)
 
-`LuminanceMeter` 为视图的 HDR 输入安排测光阶段。Compute 路径接收支持存储读取的 RGBA32F 视图，清零后由各组对 32 个 log2 亮度桶做局部原子累加，再合并并归约。仅采样或低配输入走逐级光栅降采样，每级携带亮度总和与有效计数以覆盖奇数边缘。两条路径发布一个 RGBA32F 像素，通道依次为 `log2` 亮度均值、像素数量、瞬时曝光与有效标志。直方图的均值按桶中心加权，OpenGL 数值夹具在 `glGetTexImage` 前用 texture update 屏障同步测光纹理。完整显示链的百分位裁剪、时域适应和工作台控制规划在后续曝光功能中。
+`LuminanceMeter` 为视图的 HDR 输入安排测光阶段。默认 Compute 路径接收支持存储读取的 RGBA32F 视图，场景测光可显式选用单采样线性 HDR 的 `sampler2D` 输入。两者共用 32 桶的局部直方图和合并归约。归约按输入的分位范围切去暗端和亮端，按桶中心和保留样本数加权，默认保留全部样本。CPU 由纹理尺寸算出整数样本区间和两端的部分权重，GPU 与实际桶计数求交。不具备 Compute 时逐级光栅降采样测全帧，每级携带亮度总和与有效计数，覆盖奇数边缘。两条路径发布一个 RGBA32F 像素，依次为 `log2` 亮度均值、原始像素数量、瞬时曝光与有效标志。测光的时域适应和显示链接入按后续切片实施。
 
 `ShaderLibrary` 用 `ComputeShaderPassDesc` 登记计算源码与资源绑定，通过 `getComputePass` 按名称与宏集合取出 RHI 管线。计算阶段共用库的根目录、宏注入和文件热重载。成功重载后新查询获得新管线，已借出的不可变快照由调用方持有到本次使用完成。文件读取或编译失败时保留最近一次成功的变体，修复文件或触发手动刷新后可重新编译。计算与图形阶段各自调用对应的 RHI 创建接口。
 

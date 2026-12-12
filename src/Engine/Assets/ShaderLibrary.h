@@ -123,6 +123,7 @@ public:
     static const char* ClusterLightPrefixShaderName();
     static const char* ClusterLightFillShaderName();
     static const char* LuminanceHistogramShaderName();
+    static const char* LuminanceSampledHistogramShaderName();
     static const char* LuminanceReduceShaderName();
     static const char* LuminanceRasterShaderName();
     static const char* FxaaShaderName();

@@ -131,6 +131,7 @@ const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighti
 const char* ShaderLibrary::ClusterLightPrefixShaderName() { return "engine/lighting/cluster-prefix"; }
 const char* ShaderLibrary::ClusterLightFillShaderName() { return "engine/lighting/cluster-fill"; }
 const char* ShaderLibrary::LuminanceHistogramShaderName() { return "engine/luminance/histogram-accumulate"; }
+const char* ShaderLibrary::LuminanceSampledHistogramShaderName() { return "engine/luminance/histogram-accumulate-sampled"; }
 const char* ShaderLibrary::LuminanceReduceShaderName() { return "engine/luminance/histogram-reduce"; }
 const char* ShaderLibrary::LuminanceRasterShaderName() { return "engine/luminance/raster-reduce"; }
 const char* ShaderLibrary::FxaaShaderName() { return "engine/display/fxaa"; }
@@ -220,8 +221,10 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/luminance_histogram_clear.comp", {{0, BufferAccess::StorageWrite}}, {}});
     registerComputePass(LuminanceHistogramShaderName(), {"resources/shaders/luminance_histogram_accumulate.comp",
         {{0, BufferAccess::StorageReadWrite}}, {{1, TextureFormat::RGBA32_Float, TextureAccess::StorageRead}}});
+    registerComputePass(LuminanceSampledHistogramShaderName(), {"resources/shaders/luminance_histogram_accumulate.comp",
+        {{0, BufferAccess::StorageReadWrite}}, {}, {1}});
     registerComputePass(LuminanceReduceShaderName(), {"resources/shaders/luminance_histogram_reduce.comp",
-        {{0, BufferAccess::StorageRead}}, {{1, TextureFormat::RGBA32_Float, TextureAccess::StorageWrite}}});
+        {{0, BufferAccess::StorageRead}, {2, BufferAccess::StorageRead}}, {{1, TextureFormat::RGBA32_Float, TextureAccess::StorageWrite}}});
     registerPass(LuminanceRasterShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/luminance_raster_reduce.frag", ""});
     registerPass(FxaaShaderName(), ShaderPassType::Forward,
