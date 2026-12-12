@@ -120,6 +120,8 @@ struct MaterialAsset {
     std::string name;
     ShaderHandle shader = ShaderHandle(ShaderLibrary::DefaultLitShaderName());
     Material material;
+    // 已发布模型的只读导入值。共享编辑仅修改 material，程序化材质可不提供导入值。
+    std::shared_ptr<const Material> imported;
 };
 
 NAMESPACE_END

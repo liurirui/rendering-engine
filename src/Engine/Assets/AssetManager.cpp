@@ -414,10 +414,11 @@ std::shared_ptr<ModelAsset> AssetManager::reuseMatching(const ModelImport& impor
     std::vector<CachedImage*> matched;
     for (const auto& binding : imported.bindings) {
         const auto entry = textureCache_.find(binding.source);
-        const auto& material = cached->second->materials.at(binding.materialIndex)->material;
-        if (entry == textureCache_.end() || !entry->second.variants.count(imageKey(binding)) ||
+        // 以发布时的导入值核对图片身份。共享编辑可能替换或清空当前槽，不能因此丢弃编辑。
+        const auto& original = cached->second->materials.at(binding.materialIndex)->imported;
+        if (!original || entry == textureCache_.end() || !entry->second.variants.count(imageKey(binding)) ||
             entry->second.digest != imported.images.at(binding.source).digest ||
-            entry->second.find(imageKey(binding)) != material.*binding.slot) return {};
+            entry->second.find(imageKey(binding)) != (*original).*binding.slot) return {};
         matched.push_back(&entry->second);
     }
     for (auto* image : matched) image->revision = std::max(image->revision, revision);
@@ -444,6 +445,7 @@ std::shared_ptr<ModelAsset> AssetManager::publish(Upload& upload) {
         if (material.workflow == MaterialWorkflow::EngineDefault && material.hasSpecularMap())
             material.workflow = MaterialWorkflow::SpecularGlossiness;
         if (material.hasNormalMap()) asset->shader.defines.emplace_back("MATERIAL_NORMAL_MAP");
+        asset->imported = std::make_shared<const Material>(material);
     }
 
     decltype(modelCache_) pendingModel{{modelAsset->version.key, modelAsset}};

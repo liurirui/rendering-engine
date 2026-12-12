@@ -10,6 +10,7 @@ NAMESPACE_START
 
 class MeshResource;
 struct MeshAsset;
+struct ModelAsset;
 
     class Mesh
     {
@@ -59,6 +60,9 @@ struct MeshAsset;
         }
         // 导入实例保留其来源网格，脱离场景树后仍可使用；程序化网格可留空。
         std::shared_ptr<const MeshAsset> source;
+        // 持有已发布的完整版本，使缓存清理后新实例仍能复用场景中正在编辑的共享材质。
+        // 临时构造且不由 shared_ptr 托管的模型只保留 source。
+        std::shared_ptr<const ModelAsset> sourceModel;
         // 多个实例共用同一份几何资源。
         std::shared_ptr<MeshResource> resource;
         bool castShadows = true;

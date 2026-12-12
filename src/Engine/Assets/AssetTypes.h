@@ -37,7 +37,7 @@ struct ModelNodeAsset {
     std::vector<std::shared_ptr<ModelNodeAsset>> children;
 };
 
-struct ModelAsset {
+struct ModelAsset : std::enable_shared_from_this<ModelAsset> {
     ModelVersion version;
     std::string sourcePath;
     size_t transformedNodeCount = 0;

@@ -158,7 +158,8 @@ std::unique_ptr<SceneNode> Scene::instantiateModel(const ModelAsset& asset) {
     return asset.root ? instantiateModelNode(*asset.root, asset) : nullptr;
 }
 
-static void assignMeshAsset(Mesh& mesh, const std::shared_ptr<MeshAsset>& meshAsset) {
+static void assignMeshAsset(Mesh& mesh, const ModelAsset& model, const std::shared_ptr<MeshAsset>& meshAsset) {
+    mesh.sourceModel = model.weak_from_this().lock();
     mesh.source = meshAsset;
     mesh.localBounds = meshAsset->localBounds;
     mesh.hasNormals = meshAsset->hasNormals;
@@ -197,7 +198,7 @@ std::size_t Scene::refreshModel(const ModelAsset& asset) {
         }
     }
     for (const auto& change : changes) {
-        assignMeshAsset(*change.mesh, change.source);
+        assignMeshAsset(*change.mesh, asset, change.source);
     }
     return changes.size();
 }
@@ -214,7 +215,7 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
         const std::shared_ptr<MeshAsset>& meshAsset = asset.meshes[meshIndex];
         auto mesh = std::make_unique<Mesh>();
         mesh->name = meshAsset->name;
-        assignMeshAsset(*mesh, meshAsset);
+        assignMeshAsset(*mesh, asset, meshAsset);
         if (!mesh->resource) {
             Logger::Error("Skipping mesh without a shared resource. mesh=" + meshAsset->name);
             continue;

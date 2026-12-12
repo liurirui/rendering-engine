@@ -1943,6 +1943,37 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
         require(original && event && event->model && event->model->version.content != original->version.content &&
             diffuse(*event->model) != diffuse(*original), "ordinary load ignored changed dependency");
     }
+    {
+        AssetManager edited(context, ".");
+        files.write(false);
+        Scene scene("Edited source");
+        auto original = edited.loadModelAsset(outer);
+        require(original && diffuse(*original) && scene.attach(Scene::instantiateModel(*original)),
+            "editable model unavailable");
+        std::weak_ptr<ModelAsset> live = original;
+        for (const auto& asset : original->materials) {
+            if (!asset->material.diffuseMap) continue;
+            asset->material.diffuseMap.reset();
+            asset->material.roughness = .125f;
+        }
+        original.reset();
+        edited.releaseUnusedModels();
+        require(!live.expired() && edited.loadModelAsset(outer) == live.lock(), "trim split a live model version");
+        auto manual = std::make_unique<ManualModelExecutor>();
+        auto& tasks = *manual;
+        ModelLoadQueue queue(edited, 1, 1, std::move(manual));
+        const UploadBudget whole{1024 * 1024, 10000.0};
+        require(queue.request(outer, 1, ModelLoadMode::ReuseMatching).has_value(), "ordinary reuse rejected");
+        tasks.finish(0);
+        const auto reused = queue.poll(whole).value().model;
+        require(reused && reused == live.lock() && !diffuse(*reused) && queue.lastFrame().submittedCount == 0,
+            "edited shared texture triggered an unintended reload");
+        require(queue.request(outer, 2, ModelLoadMode::Reimport).has_value(), "explicit reload rejected");
+        tasks.finish(1);
+        const auto reloaded = queue.poll(whole).value().model;
+        require(reloaded && reloaded != reused && diffuse(*reloaded) && !diffuse(*reused),
+            "explicit reload lost the source texture or mutated a live instance");
+    }
     // 两个导入选项共享图片，调换请求顺序验证命中缓存也受修订号保护。
     for (bool reuseFirst : {true, false}) {
         AssetManager shared(context, ".");
