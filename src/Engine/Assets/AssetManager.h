@@ -20,6 +20,9 @@ class Texture2D;
 class MeshResource;
 
 struct MeshResourceStats {
+    // 既有计数累计已发布的几何。以下两项按对象寿命计数，包含已创建的候选。
+    size_t liveResources = 0;
+    size_t retiredResources = 0;
     size_t resourceCount = 0;
     size_t uploadCount = 0;
     size_t cacheHitCount = 0;
@@ -50,6 +53,8 @@ public:
     // 设备线程撤销此身份正在准备的候选，不影响已发布版本。
     void cancelModelImport(ModelSource source);
     std::shared_ptr<MeshResource> loadMeshResource(const std::string& key, const MeshAsset& meshAsset);
+    // 主线程主动清除仅由缓存持有的模型和图片。实例仍然持有其引用的网格与材质。
+    void releaseUnusedModels();
     MeshResourceStats getMeshResourceStats() const;
     void logMeshResourceStats() const;
     ShaderLibrary& getShaderLibrary() { return shaderLibrary_; }
@@ -64,8 +69,10 @@ private:
     };
     std::shared_ptr<Texture2D> uploadImage(const std::string& key, const unsigned char* data, int size, bool srgb);
     using TextureCache = std::unordered_map<std::string, CachedImage>;
+    struct Upload;
     // 仅在设备所有者线程消费候选，全部上传成功后才对外发布。
     std::shared_ptr<ModelAsset> uploadModel(ModelImport&& imported, std::uint64_t revision);
+    std::shared_ptr<ModelAsset> publish(Upload& upload);
     // 模型与独立图片共用设备线程的顺序号，跨模型共享依赖也可比较新旧。
     std::uint64_t nextRevision_ = 0;
     std::unordered_map<std::string, std::uint64_t> revisions_;
@@ -88,6 +95,8 @@ private:
     // MeshResource 的生命周期由缓存和 Mesh 实例共同持有，多个实例共享 GPU buffer。
     std::unordered_map<std::string, std::shared_ptr<MeshResource>> meshResourceCache_;
     MeshResourceStats meshResourceStats_;
+    struct Residency { std::size_t live = 0, retired = 0; };
+    std::shared_ptr<Residency> residency_ = std::make_shared<Residency>();
 };
 
 NAMESPACE_END

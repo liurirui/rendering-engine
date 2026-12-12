@@ -1,5 +1,6 @@
 #include <glad.h>
 #include <Engine/Assets/AssetManager.h>
+#include <Engine/Assets/ModelLoadQueue.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Camera.h>
 #include <Engine/Base/Logger.h>
@@ -975,6 +976,39 @@ void verifyUploadRetirement(VulkanRenderContext& context, const FrameCallback& b
     }
 }
 
+void verifyBudgetedModel(RenderContext& context) {
+    AssetManager assets(context, ".");
+    ModelLoadQueue queue(assets, 1);
+    const ModelSource source{"tests/fixtures/packed.gltf"};
+    const auto first = queue.request(source, 1).value();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    const auto next = [&] {
+        require(std::chrono::steady_clock::now() < deadline, "budgeted model timed out");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        auto event = queue.poll({1, 1000.0});
+        const auto& frame = queue.lastFrame();
+        require(frame.submittedCount <= 1 && frame.oversized == frame.submittedCount &&
+            frame.queueDepth == queue.pending(), "oversized resource shared budget");
+        return event;
+    };
+    while (!queue.lastFrame().submittedCount) require(!next(), "published before cancellation");
+    require(queue.cancel(first), "failed to cancel split upload");
+    std::optional<ModelCompletion> event;
+    while (!(event = next())) {}
+    require(event->status == ModelStatus::Cancelled && !assets.getMeshResourceStats().uploadCount &&
+        !queue.lastFrame().inFlightBytes, "cancelled split upload leaked or published");
+    require(queue.request(source, 2).has_value(), "retry rejected");
+    std::size_t submitted = 0, retired = 0;
+    do {
+        event = next();
+        submitted += queue.lastFrame().submittedCount;
+        retired += queue.lastFrame().retiredBytes;
+    } while (!event);
+    require(submitted == 3 && event->status == ModelStatus::Ready && event->model &&
+        assets.loadModelAsset(source) == event->model && !queue.lastFrame().inFlightBytes &&
+        retired == (context.backend() == RenderBackend::Vulkan ? 8u : 0u), "budgeted publication mismatch");
+}
+
 void verifyTextureSubmission(RenderContext& context, const ReadPixel& readPixel) {
     TextureDesc desc;
     desc.debugName = "upload/independent";
@@ -1004,6 +1038,7 @@ std::array<glm::vec4, 3> captureDirect(RenderContext& context, const FrameCallba
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     context.windowsWidth = context.windowsHeight = extent;
     verifyTextureSubmission(context, readPixel);
+    verifyBudgetedModel(context);
     AssetManager assets(context, ".");
     const auto model = assets.loadModelAsset("tests/fixtures/packed.gltf");
     require(model && !model->meshes.empty(), "host could not prepare the model asset");

@@ -249,8 +249,10 @@ public:
     virtual ~TextureUpload() = default;
     // 就绪表示同一设备后续命令可采样，查询设备错误时抛出异常。
     virtual bool ready() const { return true; }
+    // 查询抛错后，仅确认设备丢失时允许直接销毁仍在途的凭据。
+    virtual bool deviceLost() const noexcept { return false; }
     // 紧排像素有效字节，不包含行尾填充和设备分配对齐。
-    virtual std::size_t stagingBytes() const { return 0; }
+    virtual std::size_t stagingBytes() const noexcept { return 0; }
     // 未就绪或已领取时返回空，查询错误与 ready 相同。
     std::unique_ptr<Texture2D> take() { return ready() ? std::move(texture_) : nullptr; }
 protected:

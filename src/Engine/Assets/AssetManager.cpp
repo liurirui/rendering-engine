@@ -1,6 +1,6 @@
 ﻿#include "AssetManager.h"
 
-#include "ModelImporter.h"
+#include "ModelUpload.h"
 #include <Base/Logger.h>
 #include "AssetTypes.h"
 #include <RHI/RenderContext.h>
@@ -11,17 +11,18 @@
 #include <fstream>
 #include <limits>
 #include <string_view>
+#include <stdexcept>
 #include "ImageDecode.h"
 
 NAMESPACE_START
 
 namespace {
-std::shared_ptr<Texture2D> uploadDecodedTexture(RenderContext& context, const ImagePixels<unsigned char>& image,
-    bool useSrgb, const std::string& source) {
-    if (!image.pixels) {
-        Logger::Error("Texture decode failed. source=" + source + ", reason=" + image.error);
-        return nullptr;
-    }
+struct ImageUpload {
+    TextureDesc desc;
+    TextureUpload2D data;
+};
+
+ImageUpload describeUpload(const ImagePixels<unsigned char>& image, bool useSrgb, const std::string& source) {
     const auto width = image.width, height = image.height;
     constexpr std::size_t components = 4;
     TextureDesc desc;
@@ -35,6 +36,16 @@ std::shared_ptr<Texture2D> uploadDecodedTexture(RenderContext& context, const Im
     upload.pixels = image.pixels.get();
     upload.rowPitchBytes = desc.width * components;
     upload.sizeBytes = upload.rowPitchBytes * desc.height;
+    return {desc, upload};
+}
+
+std::shared_ptr<Texture2D> uploadDecodedTexture(RenderContext& context, const ImagePixels<unsigned char>& image,
+    bool useSrgb, const std::string& source) {
+    if (!image.pixels) {
+        Logger::Error("Texture decode failed. source=" + source + ", reason=" + image.error);
+        return nullptr;
+    }
+    const auto [desc, upload] = describeUpload(image, useSrgb, source);
     auto texture = context.createTexture2D(desc, &upload);
     if (!texture) {
         Logger::Error("Texture upload failed. source=" + source);
@@ -154,7 +165,7 @@ std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, 
     // 纹理缓存返回 shared_ptr，材质和 IBL 等多个消费者可以安全共享同一 Texture2D。
     std::string resolvedPath = resolvePath(path);
     const std::string key = resolvedPath + (useSrgb ? "#srgb" : "#linear");
-    if (auto cached = textureCache_.find(key); cached != textureCache_.end()) {
+    if (auto cached = textureCache_.find(key); cached != textureCache_.end() && cached->second.texture) {
         Logger::Info("Texture cache hit. path=" + resolvedPath);
         return cached->second.texture;
     }
@@ -168,7 +179,7 @@ std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, 
 std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string& imageKey, const unsigned char* encodedData,
     int dataSize, bool useSrgb) {
     const std::string key = imageKey + (useSrgb ? "#srgb" : "#linear");
-    if (auto cached = textureCache_.find(key); cached != textureCache_.end()) {
+    if (auto cached = textureCache_.find(key); cached != textureCache_.end() && cached->second.texture) {
         Logger::Info("Embedded texture cache hit. key=" + key);
         return cached->second.texture;
     }
@@ -188,6 +199,8 @@ std::shared_ptr<Texture2D> AssetManager::uploadImage(const std::string& key, con
     if (!texture) return {};
     // 设备调用期间可能已重入发布。相同字节复用赢家，旧内容不得越过较新的发布。
     const auto entry = textureCache_.try_emplace(key, CachedImage{digest, revision, texture}).first;
+    if (!entry->second.texture && revision > entry->second.revision)
+        entry->second = CachedImage{digest, revision, texture};
     return entry->second.digest == digest ? entry->second.texture : nullptr;
 }
 
@@ -232,43 +245,123 @@ std::shared_ptr<ModelAsset> AssetManager::reimportModelAsset(ModelSource source)
 }
 
 std::shared_ptr<ModelAsset> AssetManager::uploadModel(ModelImport&& imported, std::uint64_t revision) {
-    auto modelAsset = std::move(imported.model);
-    const auto& resolvedPath = modelAsset->sourcePath;
-    const auto current = [&] { return revisions_.at(modelAsset->version.key) == revision; };
-    TextureCache pendingTextures;
-    for (const auto& binding : imported.bindings) {
-        if (!current()) return {};
-        const auto key = binding.source + (binding.srgb ? "#srgb" : "#linear");
-        const auto& image = imported.images.at(binding.source);
-        if (!image.decoded.pixels || pendingTextures.count(key)) continue;
-        const auto cached = textureCache_.find(key);
-        std::shared_ptr<Texture2D> texture;
-        if (cached != textureCache_.end() && cached->second.digest == image.digest)
-            texture = cached->second.texture;
-        else texture = uploadDecodedTexture(renderContext_, image.decoded, binding.srgb, key);
-        if (!texture) return {};
-        pendingTextures.emplace(key, CachedImage{image.digest, revision, std::move(texture)});
-    }
+    Upload candidate{std::move(imported), revision};
+    candidate.advance(*this);
+    return candidate.published;
+}
 
-    // 导入的网格由 ModelAsset 持有。导入中止时，网格和纹理均不对外发布。
-    for (std::size_t i = 0; i < modelAsset->meshes.size(); ++i) {
-        if (!current()) return {};
-        auto& mesh = modelAsset->meshes[i];
-        const std::string key = resolvedPath + "#mesh:" + std::to_string(i);
-        if (!mesh || !(mesh->resource = createMeshResource(key, *mesh))) {
-            Logger::Error("Model asset could not upload geometry. key=" + key);
-            return nullptr;
+bool AssetManager::Upload::retire(AssetManager& assets, UploadFrame& stats, bool closing) {
+    if (!transfer) return true;
+    if (!closing && !transfer->ready()) return false;
+    const auto bytes = transfer->stagingBytes();
+    if (!closing && !failure && assets.revisions_.at(imported.model->version.key) == revision) {
+        const auto& slot = imported.bindings.at(binding);
+        auto& image = pendingTextures.at(slot.source + (slot.srgb ? "#srgb" : "#linear"));
+        image.texture = transfer->take();
+        if (!image.texture) throw std::runtime_error("Model texture unavailable after upload");
+        ++binding;
+    }
+    transfer.reset();
+    stats.retiredBytes += bytes;
+    return true;
+}
+
+bool AssetManager::Upload::advance(AssetManager& assets, UploadFrame* stats, UploadBudget budget,
+    std::chrono::steady_clock::time_point start) {
+    using Clock = std::chrono::steady_clock;
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    const auto& model = *imported.model;
+    const auto current = [&] { return assets.revisions_.at(model.version.key) == revision; };
+    const auto allowed = [&](std::size_t bytes) {
+        if (!stats) return true;
+        if (!budget.bytes || !(Milliseconds(Clock::now() - start).count() < budget.milliseconds)) return false;
+        if (!stats->submittedCount) return true;
+        return stats->submittedBytes < budget.bytes && bytes <= budget.bytes - stats->submittedBytes;
+    };
+    const auto submit = [&](std::size_t bytes, auto operation) {
+        const auto before = Clock::now();
+        const auto checkDuration = [&] {
+            if (stats && Milliseconds(Clock::now() - before).count() > budget.milliseconds) ++stats->slowUploads;
+        };
+        bool success;
+        try {
+            success = operation();
+        } catch (...) {
+            checkDuration();
+            throw;
+        }
+        checkDuration();
+        if (success && stats) {
+            ++stats->submittedCount;
+            stats->submittedBytes += bytes;
+            if (bytes > budget.bytes) ++stats->oversized;
+        }
+        return success;
+    };
+
+    while (binding < imported.bindings.size()) {
+        if (!current()) return true;
+        const auto& slot = imported.bindings[binding];
+        const auto key = slot.source + (slot.srgb ? "#srgb" : "#linear");
+        const auto& image = imported.images.at(slot.source);
+        if (pendingTextures.count(key)) {
+            ++binding;
+            continue;
+        }
+        const auto cached = assets.textureCache_.find(key);
+        if (cached != assets.textureCache_.end() && cached->second.texture && cached->second.digest == image.digest) {
+            pendingTextures.emplace(key, CachedImage{image.digest, revision, cached->second.texture});
+            ++binding;
+            continue;
+        }
+        const auto [desc, data] = describeUpload(image.decoded, slot.srgb, key);
+        if (!allowed(data.sizeBytes)) return false;
+        auto& pending = pendingTextures.emplace(key, CachedImage{image.digest, revision, {}}).first->second;
+        if (stats) {
+            if (!submit(data.sizeBytes, [&] {
+                transfer = assets.renderContext_.submitTexture(desc, data);
+                return bool(transfer);
+            })) return true;
+            if (!retire(assets, *stats, false)) return false;
+        } else {
+            pending.texture = assets.renderContext_.createTexture(desc, &data);
+            if (!pending.texture) return true;
+            ++binding;
         }
     }
 
-    // 最后一次设备调用期间也可能撤销或被新版本超越。预留桶与节点后再整体切换，旧引用在切换完成后释放。
-    if (!current()) return {};
+    while (meshIndex < model.meshes.size()) {
+        if (!current()) return true;
+        auto& mesh = model.meshes[meshIndex];
+        if (!mesh) return true;
+        const auto bytes = mesh->vertices.size() * sizeof(MeshVertex) + mesh->indices.size() * sizeof(unsigned int);
+        if (!allowed(bytes)) return false;
+        const auto key = model.sourcePath + "#mesh:" + std::to_string(meshIndex);
+        if (!submit(bytes, [&] {
+            mesh->resource = assets.createMeshResource(key, *mesh);
+            return bool(mesh->resource);
+        })) {
+            Logger::Error("Model asset could not upload geometry. key=" + key);
+            return true;
+        }
+        ++meshIndex;
+    }
+    if (current()) published = assets.publish(*this);
+    return true;
+}
+
+std::shared_ptr<ModelAsset> AssetManager::publish(Upload& upload) {
+    auto& imported = upload.imported;
+    auto& pendingTextures = upload.pendingTextures;
+    const auto revision = upload.revision;
+    auto modelAsset = std::move(imported.model);
+    const auto& resolvedPath = modelAsset->sourcePath;
     // 同一张图片可由不同模型或导入选项发布。相同内容统一引用，冲突时禁止旧候选回写。
     for (auto& [key, image] : pendingTextures) {
         const auto cached = textureCache_.find(key);
         if (cached == textureCache_.end()) continue;
         if (cached->second.digest == image.digest) {
-            image.texture = cached->second.texture;
+            if (cached->second.texture) image.texture = cached->second.texture;
             image.revision = std::max(image.revision, cached->second.revision);
         } else if (cached->second.revision > revision) return {};
     }
@@ -321,9 +414,17 @@ std::shared_ptr<MeshResource> AssetManager::createMeshResource(const std::string
     Logger::Info("Uploading mesh resource. key=" + key +
         ", vertices=" + std::to_string(meshAsset.vertices.size()) +
         ", indices=" + std::to_string(meshAsset.indices.size()));
-    std::shared_ptr<MeshResource> resource(new MeshResource(renderContext_,
+    auto created = std::make_unique<MeshResource>(renderContext_,
         meshAsset.vertices, meshAsset.indices, meshAsset.hasNormals,
-        meshAsset.hasTexCoords, meshAsset.hasTangents));
+        meshAsset.hasTexCoords, meshAsset.hasTangents);
+    if (created->isValid()) ++residency_->live;
+    std::shared_ptr<MeshResource> resource(created.release(), [counts = residency_](MeshResource* mesh) {
+        if (mesh->isValid()) {
+            --counts->live;
+            ++counts->retired;
+        }
+        delete mesh;
+    });
     if (!resource->isValid()) {
         Logger::Error("Mesh resource upload failed. key=" + key);
         return nullptr;
@@ -341,7 +442,20 @@ void AssetManager::recordMeshUpload(const MeshAsset& meshAsset) {
 }
 
 MeshResourceStats AssetManager::getMeshResourceStats() const {
-    return meshResourceStats_;
+    auto stats = meshResourceStats_;
+    stats.liveResources = residency_->live;
+    stats.retiredResources = residency_->retired;
+    return stats;
+}
+
+void AssetManager::releaseUnusedModels() {
+    for (auto it = modelCache_.begin(); it != modelCache_.end();) {
+        if (it->second.use_count() == 1) it = modelCache_.erase(it);
+        else ++it;
+    }
+    // 保留摘要和发布顺序，防止清理期间尚未返回的旧候选回写共享图片。
+    for (auto& entry : textureCache_)
+        if (entry.second.texture.use_count() == 1) entry.second.texture.reset();
 }
 
 void AssetManager::logMeshResourceStats() const {

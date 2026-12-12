@@ -36,6 +36,23 @@ struct ModelCompletion {
     std::exception_ptr error;
 };
 
+struct UploadBudget {
+    std::size_t bytes = 8 * 1024 * 1024;
+    double milliseconds = 2.0;
+};
+
+struct UploadFrame {
+    std::uint64_t frame = 0;
+    std::size_t submittedBytes = 0;
+    std::size_t submittedCount = 0;
+    std::size_t oversized = 0;
+    std::size_t slowUploads = 0;
+    double elapsedMilliseconds = 0;
+    std::size_t queueDepth = 0;
+    std::size_t inFlightBytes = 0;
+    std::size_t retiredBytes = 0;
+};
+
 // 设备线程独占。每个项目使用独立的 AssetManager，队列须先于它关闭并析构。
 // 每次请求显式重读文件，同身份只允许最新接受的版本发布。
 class ModelLoadQueue {
@@ -51,7 +68,9 @@ public:
     std::optional<ModelRequest> request(ModelSource source, std::uint64_t consumerId);
     bool cancel(ModelRequest request);
     // 宿主按世代和消费者标识复核挂接目标。调用期间禁止递归轮询。
-    std::optional<ModelCompletion> poll();
+    // 每帧调用一次。零预算只回收和处理终态，单个超大资源独占一次提交机会。
+    std::optional<ModelCompletion> poll(UploadBudget budget = {});
+    const UploadFrame& lastFrame() const { return lastFrame_; }
     // 停止接收、撤销未交付请求并等待后台退出。仍可轮询取走取消事件。
     void close();
     std::size_t pending() const;
@@ -63,6 +82,7 @@ private:
     const std::size_t capacity_;
     std::unique_ptr<ModelExecutor> executor_;
     std::list<Job> jobs_;
+    UploadFrame lastFrame_;
     bool submitting_ = false;
     bool closed_ = false;
     bool polling_ = false;

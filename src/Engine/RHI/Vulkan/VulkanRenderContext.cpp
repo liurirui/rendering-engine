@@ -497,7 +497,7 @@ class VulkanRenderContext::PendingTexture final : public TextureUpload {
 public:
     explicit PendingTexture(State& owner) : TextureUpload(nullptr), state(owner) {}
     ~PendingTexture() override {
-        if (submitted && !completed) {
+        if (submitted && !completed && !lost) {
             const auto status = waitForUploadRetirement(
                 [&] { return vkWaitForFences(state.device, 1, &fence, VK_TRUE, UINT64_MAX); },
                 [&] { return vkGetFenceStatus(state.device, fence); });
@@ -515,11 +515,13 @@ public:
         if (completed) return true;
         const auto status = vkGetFenceStatus(state.device, fence);
         if (status == VK_NOT_READY) return false;
+        lost = status == VK_ERROR_DEVICE_LOST;
         requireVulkan(status, "Poll Vulkan texture upload");
         completed = true;
         return true;
     }
-    std::size_t stagingBytes() const override { return bytes; }
+    bool deviceLost() const noexcept override { return lost; }
+    std::size_t stagingBytes() const noexcept override { return bytes; }
 
     void begin(VulkanBuffer buffer, std::size_t size) {
         staging = buffer;
@@ -558,6 +560,7 @@ private:
     std::size_t bytes = 0;
     bool submitted = false;
     mutable bool completed = false;
+    mutable bool lost = false;
 };
 
 std::size_t VulkanRenderContext::uploadStagingBytes() const { return state_->uploadStagingBytes; }

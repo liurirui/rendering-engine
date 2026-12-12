@@ -1,6 +1,6 @@
 #include "ModelLoadQueue.h"
 #include "AssetManager.h"
-#include "ModelImporter.h"
+#include "ModelUpload.h"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -72,6 +72,7 @@ struct ModelLoadQueue::Job {
     ModelRequest request;
     std::string key;
     std::shared_ptr<ImportResult> result;
+    std::optional<AssetManager::Upload> upload;
 };
 
 ModelLoadQueue::ModelLoadQueue(AssetManager& assets, std::uint64_t generation,
@@ -93,7 +94,8 @@ std::optional<ModelRequest> ModelLoadQueue::request(ModelSource source, std::uin
     const auto key = source.key();
     auto& revision = assets_.revisions_[key];
     // 提交完成前不进入可轮询列表。提前分配节点，受理后只转移所有权。
-    std::list<Job> candidate{{id, key, result}};
+    std::list<Job> candidate;
+    candidate.push_back({id, key, result, {}});
     submitting_ = true;
     bool accepted = false;
     try {
@@ -137,8 +139,12 @@ bool ModelLoadQueue::cancel(ModelRequest id) {
     return false;
 }
 
-std::optional<ModelCompletion> ModelLoadQueue::poll() {
-    if (polling_) return {};
+std::optional<ModelCompletion> ModelLoadQueue::poll(UploadBudget budget) {
+    if (polling_ || submitting_) return {};
+    polling_ = true;
+    const auto start = std::chrono::steady_clock::now();
+    UploadFrame stats{lastFrame_.frame + 1};
+    std::optional<ModelCompletion> event;
     for (auto it = jobs_.begin(); it != jobs_.end(); ++it) {
         const auto id = it->request;
         auto& result = *it->result;
@@ -146,23 +152,45 @@ std::optional<ModelCompletion> ModelLoadQueue::poll() {
             return id.projectGeneration == generation_ && assets_.revisions_.at(it->key) == id.assetRevision;
         };
         if (current() && !result.complete.load(std::memory_order_acquire)) continue;
-        ModelCompletion event{id, ModelStatus::Cancelled, {}, {}};
-        if (current()) {
-            event.error = result.error;
-            polling_ = true;
-            try {
-                if (result.imported) event.model = assets_.uploadModel(std::move(*result.imported), id.assetRevision);
-            } catch (...) {
-                event.error = std::current_exception();
+        ModelCompletion completion{id, ModelStatus::Cancelled, {}, {}};
+        try {
+            // 即使撤销也须保留已提交的纹理和暂存，正常帧只查询围栏。
+            if (it->upload && !it->upload->retire(assets_, stats, closed_)) continue;
+            if (it->upload && it->upload->failure) completion.error = it->upload->failure;
+            else if (current()) {
+                completion.error = result.error;
+                if (!it->upload && result.imported)
+                    it->upload.emplace(AssetManager::Upload{std::move(*result.imported), id.assetRevision});
+                if (it->upload) {
+                    if (!it->upload->advance(assets_, &stats, budget, start)) continue;
+                    completion.model = std::move(it->upload->published);
+                }
+            } else result.cancelled = true;
+        } catch (...) {
+            completion.error = std::current_exception();
+            if (it->upload && it->upload->transfer) {
+                // 查询失败不代表 GPU 已完成。保留首个异常，后续帧只查询退休，不再领取或发布。
+                auto& upload = *it->upload;
+                if (!upload.failure) upload.failure = completion.error;
+                if (!upload.transfer->deviceLost() && !closed_) continue;
+                upload.retire(assets_, stats, true);
+                completion.error = upload.failure;
             }
-            polling_ = false;
-            if (event.model) event.status = ModelStatus::Ready;
-            else if (current()) event.status = ModelStatus::Failed;
-        } else result.cancelled = true;
+        }
+        if (completion.model) completion.status = ModelStatus::Ready;
+        else if (current()) completion.status = ModelStatus::Failed;
+        event = std::move(completion);
         jobs_.erase(it);
-        return event;
+        break;
     }
-    return {};
+    stats.queueDepth = pending();
+    for (const auto& job : jobs_)
+        if (job.upload && job.upload->transfer) stats.inFlightBytes += job.upload->transfer->stagingBytes();
+    stats.elapsedMilliseconds = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+    lastFrame_ = stats;
+    polling_ = false;
+    return event;
 }
 
 void ModelLoadQueue::close() {

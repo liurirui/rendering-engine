@@ -13,6 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <filesystem>
+#include <fstream>
 
 NAMESPACE_START
 
@@ -296,7 +297,19 @@ struct ModelFiles {
     const EncodedImage& read(const std::string& name) {
         const auto path = std::filesystem::absolute(name).lexically_normal().generic_string();
         auto [entry, added] = files.try_emplace(path);
-        if (added) entry->second = readImageBytes(path);
+        if (added) {
+            // 模型与外部缓冲不受 stb 的 int 输入限制，按流和容器可表示的尺寸检查。
+            std::ifstream input(path, std::ios::binary | std::ios::ate);
+            const std::streamoff size = input.tellg();
+            auto& bytes = entry->second;
+            if (size > 0 && static_cast<std::uintmax_t>(size) <= bytes.max_size() &&
+                size <= (std::numeric_limits<std::streamsize>::max)()) {
+                bytes.resize(static_cast<std::size_t>(size));
+                if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)) bytes.clear();
+            } else if (size > 0) {
+                Logger::Error("Model dependency exceeds snapshot limits. path=" + path);
+            }
+        }
         return entry->second;
     }
 };
@@ -406,7 +419,9 @@ std::unique_ptr<ModelImport> importModelAsset(const ModelSource& source) {
     for (auto& [name, image] : result->images) {
         const auto& bytes = image.embeddedName.empty() ? files.read(name) : image.embedded;
         image.digest = contentDigest(bytes);
-        image.decoded = decodeImage(bytes.data(), static_cast<int>(bytes.size()));
+        if (bytes.size() > (std::numeric_limits<int>::max)())
+            image.decoded.error = "encoded image exceeds decoder input limit";
+        else image.decoded = decodeImage(bytes.data(), static_cast<int>(bytes.size()));
         if (image.decoded.allocationFailed && !image.decoded.pixels) {
             Logger::Error("Model texture allocation failed. source=" + name);
             return {};

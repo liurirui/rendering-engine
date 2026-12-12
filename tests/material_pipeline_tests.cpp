@@ -53,6 +53,34 @@ private:
     std::optional<FrameGpuTime> completed_;
 };
 
+struct UploadProbe {
+    bool complete = false;
+    bool failQuery = false;
+    bool lost = false;
+    bool delay = false;
+    bool claimed = false;
+    int destroyed = 0;
+};
+
+class ControlledUpload final : public TextureUpload {
+public:
+    ControlledUpload(std::unique_ptr<Texture2D> texture, UploadProbe& probe)
+        : TextureUpload(std::move(texture)), probe_(probe) {}
+    ~ControlledUpload() override {
+        ++probe_.destroyed;
+        probe_.claimed = !texture_;
+    }
+    bool ready() const override {
+        if (std::exchange(probe_.delay, false)) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (std::exchange(probe_.failQuery, false)) throw std::runtime_error("injected query failure");
+        return probe_.complete;
+    }
+    bool deviceLost() const noexcept override { return probe_.lost; }
+    std::size_t stagingBytes() const noexcept override { return 4; }
+private:
+    UploadProbe& probe_;
+};
+
 class FaultInjectingContext : public OpenGLRenderContext {
 public:
     std::shared_ptr<FrameSubmission> batch;
@@ -65,6 +93,17 @@ public:
     int geometryUploadsBeforeFailure = -1;
     int textureUploadsBeforeFailure = -1;
     std::function<void()> afterGeometry, afterTexture;
+    UploadProbe* nextProbe = nullptr;
+    bool slowFailure = false;
+    std::unique_ptr<TextureUpload> submitTexture(const TextureDesc& desc, const TextureUpload2D& data) override {
+        if (std::exchange(slowFailure, false)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            return {};
+        }
+        if (auto* probe = std::exchange(nextProbe, nullptr))
+            return std::make_unique<ControlledUpload>(createTexture(desc, &data), *probe);
+        return OpenGLRenderContext::submitTexture(desc, data);
+    }
     unsigned int beginCount = 0;
     unsigned int failedTextureCount = 0;
     unsigned int resolveAttempts = 0;
@@ -1791,6 +1830,18 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
     auto same = assets.reimportModelAsset(outer);
     require(same && newer && diffuse(*same) == diffuse(*newer) && diffuse(*same) == assets.loadTexture2D(path, true),
         "equivalent uploads published different textures");
+    {
+        AssetManager trimmed(context, ".");
+        files.write(false);
+        bool innerPublished = false;
+        context.afterGeometry = [&] {
+            files.write(true);
+            innerPublished = bool(trimmed.reimportModelAsset(inner));
+            trimmed.releaseUnusedModels();
+        };
+        require(!trimmed.reimportModelAsset(outer) && innerPublished && trimmed.loadTexture2D(path, true),
+            "cache trim removed the newer image revision");
+    }
     for (bool change : {false, true}) {
         AssetManager independent(context, ".");
         files.write(false);
@@ -1948,30 +1999,77 @@ public:
     void shutdown() override { tasks.clear(); }
 };
 
+static void verifyTransferRetirement(FaultInjectingContext& context) {
+    enum class Case { QueryFailure, Cancel, Lost, SlowQuery, SlowFailure };
+    for (auto mode : {Case::QueryFailure, Case::Cancel, Case::Lost, Case::SlowQuery, Case::SlowFailure}) {
+        AssetManager assets(context, ".");
+        UploadProbe probe;
+        auto controlled = std::make_unique<ManualModelExecutor>();
+        auto& tasks = *controlled;
+        ModelLoadQueue queue(assets, 9, 1, std::move(controlled));
+        auto id = queue.request(ModelSource{"tests/fixtures/packed.gltf"}, 1).value();
+        tasks.finish(0);
+        if (mode == Case::SlowFailure) {
+            context.slowFailure = true;
+            require(queue.poll({1024, 1.0}).value().status == ModelStatus::Failed &&
+                queue.lastFrame().slowUploads == 1 && !queue.lastFrame().submittedCount, "failed upload time missing");
+            continue;
+        }
+        context.nextProbe = &probe;
+        const UploadBudget whole{1024, 10000.0};
+        require(!queue.poll(whole) && queue.lastFrame().inFlightBytes == 4, "test upload not pending");
+        auto expected = ModelStatus::Failed;
+        if (mode == Case::QueryFailure) {
+            probe.failQuery = true;
+            require(!queue.poll(whole) && !queue.poll(whole) && !probe.destroyed &&
+                queue.lastFrame().inFlightBytes == 4, "failed query destroyed an active upload");
+        } else if (mode == Case::Cancel) {
+            require(queue.cancel(id) && !queue.poll(whole) && !probe.destroyed, "cancellation blocked retirement");
+            expected = ModelStatus::Cancelled;
+        } else if (mode == Case::Lost) {
+            probe.lost = probe.failQuery = true;
+        } else {
+            probe.complete = probe.delay = true;
+            require(!queue.poll({1024, 1.0}) && !queue.lastFrame().submittedCount &&
+                queue.lastFrame().retiredBytes == 4 && probe.claimed, "slow query allowed another upload");
+            expected = ModelStatus::Ready;
+        }
+        probe.complete = mode != Case::Lost;
+        auto event = queue.poll(whole).value();
+        require(event.status == expected && bool(event.error) == (expected == ModelStatus::Failed) &&
+            probe.destroyed == 1 && probe.claimed == (expected == ModelStatus::Ready) &&
+            queue.lastFrame().retiredBytes == (expected == ModelStatus::Ready ? 0 : 4) &&
+            !queue.lastFrame().inFlightBytes && !queue.poll(), "invalid texture retirement or duplicate event");
+    }
+}
+
 static void verifyModelQueue(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     const ModelSource red{"tests/fixtures/red.gltf"};
     auto executor = std::make_unique<ManualModelExecutor>();
     auto& manual = *executor;
     ModelLoadQueue queue(assets, 7, 2, std::move(executor));
+    const UploadBudget wholeModel{1024 * 1024, 10000.0};
     auto first = queue.request(red, 10).value();
     manual.reject = true;
     bool guarded = false;
     manual.onSubmit = [&] {
-        guarded = !queue.request(red, 100) && !queue.poll() && queue.pending() == 1;
+        guarded = !queue.request(red, 100) && !queue.poll(wholeModel) && queue.pending() == 1;
     };
-    require(!queue.request(red, 11) && guarded && !queue.poll(), "rejection invalidated accepted request");
+    require(!queue.request(red, 11) && guarded && !queue.poll(wholeModel), "rejection invalidated accepted request");
     manual.reject = false;
     auto second = queue.request(red, 12).value();
     manual.finish(1);
     require(!queue.request(red, 13) && !assets.getMeshResourceStats().uploadCount, "capacity or worker ownership");
-    auto stale = queue.poll().value();
+    auto stale = queue.poll(wholeModel).value();
     require(stale.status == ModelStatus::Cancelled && stale.request.assetRevision == first.assetRevision,
         "older request survived supersession");
     manual.finish(0);
-    auto ready = queue.poll().value();
+    require(!queue.poll({0, 0}) && !queue.lastFrame().submittedCount && queue.pending() == 1,
+        "zero budget started a transfer");
+    auto ready = queue.poll(wholeModel).value();
     require(ready.status == ModelStatus::Ready && ready.request.assetRevision == second.assetRevision &&
-        ready.request.consumerId == 12 && ready.request.projectGeneration == 7 && !queue.poll() &&
+        ready.request.consumerId == 12 && ready.request.projectGeneration == 7 && !queue.poll(wholeModel) &&
         ready.model == assets.loadModelAsset(red), "wrong completion or repeated event");
 
     Scene scene("destination");
@@ -1982,7 +2080,7 @@ static void verifyModelQueue(FaultInjectingContext& context) {
     require(queue.request(red, 14).has_value(), "model request rejected");
     auto removed = scene.detach(scene.findNode(parentId));
     manual.finish(2);
-    auto model = queue.poll().value().model;
+    auto model = queue.poll(wholeModel).value().model;
     require(model && removed && !scene.attachModel(*model, scene.getInstanceId(), parentId) &&
         !other.attachModel(*model, scene.getInstanceId()) && scene.getRootChildren().empty() &&
         scene.attachModel(*model, scene.getInstanceId()), "late completion attached to wrong destination");
@@ -1990,41 +2088,67 @@ static void verifyModelQueue(FaultInjectingContext& context) {
     auto cancelled = queue.request(red, 15).value();
     manual.finish(3);
     bool nestedCancelled = false;
-    context.afterGeometry = [&] { nestedCancelled = queue.cancel(cancelled) && !queue.poll(); };
-    require(queue.poll().value().status == ModelStatus::Cancelled && nestedCancelled && !queue.cancel(cancelled) &&
+    context.afterGeometry = [&] { nestedCancelled = queue.cancel(cancelled) && !queue.poll(wholeModel); };
+    require(queue.poll(wholeModel).value().status == ModelStatus::Cancelled && nestedCancelled && !queue.cancel(cancelled) &&
         assets.loadModelAsset(red) == model, "cancel during upload published");
     require(queue.request(ModelSource{"tests/fixtures/absent.gltf"}, 16).has_value(), "model request rejected");
     manual.finish(4);
-    require(queue.poll().value().status == ModelStatus::Failed && !queue.poll(), "failure terminal event");
+    require(queue.poll(wholeModel).value().status == ModelStatus::Failed && !queue.poll(wholeModel), "failure terminal event");
     require(queue.request(red, 21).has_value(), "exception request rejected");
     manual.finish(5);
     context.afterGeometry = [] { throw std::runtime_error("injected geometry failure"); };
-    auto failure = queue.poll().value();
+    auto failure = queue.poll(wholeModel).value();
     require(failure.status == ModelStatus::Failed && failure.error && !failure.model &&
-        assets.loadModelAsset(red) == model && !queue.poll(), "upload exception changed cache or lost diagnosis");
+        assets.loadModelAsset(red) == model && !queue.poll(wholeModel), "upload exception changed cache or lost diagnosis");
     auto old = queue.request(red, 22).value();
     bool cancelledOld = false;
     manual.onSubmit = [&] { cancelledOld = queue.cancel(old); };
     auto newer = queue.request(red, 23).value();
     manual.finish(7);
     manual.finish(6);
-    auto cancelledEvent = queue.poll().value();
-    auto newerEvent = queue.poll().value();
+    auto cancelledEvent = queue.poll(wholeModel).value();
+    auto newerEvent = queue.poll(wholeModel).value();
     require(cancelledOld && cancelledEvent.status == ModelStatus::Cancelled &&
         cancelledEvent.request.assetRevision == old.assetRevision && newerEvent.status == ModelStatus::Ready &&
         newerEvent.request.assetRevision == newer.assetRevision && assets.loadModelAsset(red) == newerEvent.model &&
-        !queue.pending() && !queue.poll(), "cancelling previous request invalidated incoming revision");
+        !queue.pending() && !queue.poll(wholeModel), "cancelling previous request invalidated incoming revision");
     std::shared_ptr<ModelAsset> synchronous;
     manual.onSubmit = [&] { synchronous = assets.reimportModelAsset(red); };
     require(queue.request(red, 24).has_value(), "superseded request rejected");
     manual.finish(8);
-    require(synchronous && queue.poll().value().status == ModelStatus::Cancelled &&
-        !queue.poll() && synchronous == assets.loadModelAsset(red), "submission overwrote synchronous reload");
+    require(synchronous && queue.poll(wholeModel).value().status == ModelStatus::Cancelled &&
+        !queue.poll(wholeModel) && synchronous == assets.loadModelAsset(red), "submission overwrote synchronous reload");
     require(queue.request(red, 17).has_value(), "model request rejected");
     queue.close();
     queue.close();
-    require(!queue.request(red, 18) && queue.poll().value().status == ModelStatus::Cancelled &&
-        !queue.poll() && manual.tasks.empty(), "close did not drain");
+    require(!queue.request(red, 18) && queue.poll(wholeModel).value().status == ModelStatus::Cancelled &&
+        !queue.poll(wholeModel) && manual.tasks.empty(), "close did not drain");
+
+    {
+        AssetManager transient(context, ".");
+        auto held = transient.loadModelAsset(red);
+        auto mesh = held->meshes.front();
+        held.reset();
+        transient.releaseUnusedModels();
+        require(transient.getMeshResourceStats().liveResources == 1 && !mesh->vertices.empty(),
+            "trimming evicted live CPU geometry");
+        mesh.reset();
+        require(!transient.getMeshResourceStats().liveResources &&
+            transient.getMeshResourceStats().retiredResources == 1, "last geometry reference not retired");
+    }
+
+    {
+        AssetManager limited(context, ".");
+        auto controlled = std::make_unique<ManualModelExecutor>();
+        auto& tasks = *controlled;
+        ModelLoadQueue split(limited, 8, 1, std::move(controlled));
+        require(split.request(ModelSource{"tests/fixtures/packed.gltf"}, 25).has_value(), "slow upload rejected");
+        tasks.finish(0);
+        context.afterTexture = [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); };
+        require(!split.poll({1024, 1.0}) && split.lastFrame().slowUploads == 1 &&
+            split.lastFrame().submittedCount == 1 && split.lastFrame().elapsedMilliseconds >= 1.0 &&
+            split.poll(wholeModel).value().status == ModelStatus::Ready, "slow upload did not stop the frame");
+    }
 
     ModelLoadQueue worker(assets, 8);
     const auto owner = std::this_thread::get_id();
@@ -2067,6 +2191,7 @@ static void run() {
     verifyModelPublication(context);
     verifyTexturePriority(context);
     verifyModelQueue(context);
+    verifyTransferRetirement(context);
     auto red = assets.loadModelAsset("tests/fixtures/red.gltf");
     auto green = assets.loadModelAsset("tests/fixtures/green.gltf");
     require(red && green && red->meshes.size() == 1, "shared source mesh import failed");
