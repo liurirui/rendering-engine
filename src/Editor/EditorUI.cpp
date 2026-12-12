@@ -506,14 +506,17 @@ void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& fra
 }
 
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
-    const RenderedFrame& frame, bool presented, bool cameraIsLooking,
-    RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction, EditorPresentation presentation) {
+    const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
+    RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction) {
     if (!initialized_) return;
     if (frameOptions.screenSpaceReflection.measureTrace) {
         reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
         frameOptions.screenSpaceReflection.measureTrace = false;
     }
-    const auto* displayedView = presented ? &frame.view : nullptr;
+    // 诊断画面和镜头重采样不再与场景投影对齐，视口工具共用这一呈现条件。
+    const bool presented = presentation.content != EditorDisplayContent::None;
+    const bool scenePresented = presentation.content == EditorDisplayContent::Scene;
+    const bool viewportToolsEnabled = scenePresented && !frame.displayLensRemapsCoordinates;
     const auto sceneSamples = frame.color ? frame.sceneSamples : 0;
     const auto sampleFallback = frame.sceneSampleFallback;
 
@@ -535,15 +538,15 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     }
 
     const glm::vec2 viewportSize(io.DisplaySize.x, io.DisplaySize.y);
-    if (displayedView && viewportSize.x > 0.0f && viewportSize.y > 0.0f) {
+    if (viewportToolsEnabled && viewportSize.x > 0.0f && viewportSize.y > 0.0f) {
         const bool selectedNodeVisible = scene.isVisibleInHierarchy(selectedObject);
         if (!selectedNodeVisible) activeGizmoAxis_ = -1;
         const bool gizmoCapturedMouse = selectedNodeVisible &&
-            drawTransformGizmo(*selectedObject, selectedMesh, *displayedView, viewportSize);
+            drawTransformGizmo(*selectedObject, selectedMesh, frame.view, viewportSize);
         const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoCapturedMouse &&
             mouse.x >= 0.0f && mouse.x < viewportSize.x && mouse.y >= 0.0f && mouse.y < viewportSize.y) {
-            selectedObject = scene.pickObject(*displayedView, mouse, viewportSize, &selectedMesh);
+            selectedObject = scene.pickObject(frame.view, mouse, viewportSize, &selectedMesh);
         }
     }
     else {
@@ -559,6 +562,10 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::Checkbox("Auxiliary Window", &showAuxiliaryWindow_);
 
         ImGui::Text("Gizmo");
+        if (presented && !viewportToolsEnabled) {
+            ImGui::TextWrapped(scenePresented ? "Viewport tools paused during lens preview."
+                : "Viewport tools paused during diagnostic preview.");
+        }
         if (ImGui::RadioButton("Select (Q)", gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
         ImGui::SameLine();
         if (ImGui::RadioButton("Move (W)", gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
@@ -1091,7 +1098,6 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
     }
 
-    if (!presented) presentation = {EditorDisplayContent::None, false};
     if (showVolumes_) drawVolumes(frameOptions, frame, presentation);
     if (showAuxiliaryWindow_) {
         ImGui::Begin("Auxiliary Window", &showAuxiliaryWindow_);

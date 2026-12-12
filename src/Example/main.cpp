@@ -594,11 +594,15 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             openGLRenderContext.bindTexture2D(0, presentedColor);
             openGLRenderContext.draw(*screenQuad, 0, 6);
         }
-        EditorDisplayContent content = EditorDisplayContent::Scene;
-        if (showsFogSlice) content = EditorDisplayContent::FroxelSlice;
-        else if (frame.exposure == ExposureStatus::DisplayDiagnostic) content = EditorDisplayContent::TemporalDiagnostic;
-        editorUI.draw(renderer, scene, assetManager, frame, displayedFrame, flyCamera.isLooking(), frameOptions,
-            textureAction, {content, shaderDither});
+        EditorPresentation presentation;
+        if (displayedFrame) {
+            presentation.content = EditorDisplayContent::Scene;
+            if (showsFogSlice) presentation.content = EditorDisplayContent::FroxelSlice;
+            else if (frame.exposure == ExposureStatus::DisplayDiagnostic)
+                presentation.content = EditorDisplayContent::TemporalDiagnostic;
+            presentation.dither = shaderDither;
+        }
+        editorUI.draw(renderer, scene, assetManager, frame, presentation, flyCamera.isLooking(), frameOptions, textureAction);
         editorUI.render();
 
         glfwSwapBuffers(window);

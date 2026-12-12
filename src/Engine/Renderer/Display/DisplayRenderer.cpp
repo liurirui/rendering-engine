@@ -25,6 +25,7 @@ FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColo
     sampledExposureState_ = false;
     gradeInputs_ = {};
     lensOutput_ = {};
+    lensRemapsCoordinates_ = false;
     appliedSceneGrade_ = options.enabled && options.grade.enabled ? SceneGradeStatus::Unavailable : SceneGradeStatus::Off;
     if (!options.enabled || hdr.empty() || !hdr.front().isValid()) return {};
     if (!quad_) quad_ = createFullscreenQuad(context_);
@@ -62,7 +63,8 @@ FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColo
             finiteRange(lens.chromaticAberration, 0.f, .1f, 0.f), finiteRange(lens.zoom, 1.f, 2.f, 1.f)};
         const glm::vec3 finish{finiteRange(lens.vignette, 0.f, 1.f, 0.f),
             finiteRange(lens.vignetteRadius, 0.f, 8.f, .65f), finiteRange(lens.grain, 0.f, .25f, 0.f)};
-        if (optics != glm::vec3(0.f, 0.f, 1.f) || finish.x > 0.f || finish.z > 0.f) {
+        lensRemapsCoordinates_ = optics != glm::vec3(0.f, 0.f, 1.f);
+        if (lensRemapsCoordinates_ || finish.x > 0.f || finish.z > 0.f) {
             const int seed = static_cast<int>(std::floor(finiteRange(timeSeconds, 0.f, 1e7f, 0.f) * 60.f));
             lensOutput_ = addPass(graph, outputs, width, height, "display/lens", ShaderHandle(ShaderLibrary::DisplayLensShaderName()),
                 [optics, finish, seed, aspect = float(width) / float(height)]

@@ -138,6 +138,9 @@ struct RenderedFrame {
     SceneGradeStatus sceneGrade = SceneGradeStatus::Off;
     DepthOfFieldStatus depthOfField = DepthOfFieldStatus::Off;
     bool displayLensApplied = false;
+    // 常规显示颜色实际通过畸变、径向色差或裁边缩放后置为真。
+    // 此时显示像素与 CameraView 的线性投影不再一一对应。
+    bool displayLensRemapsCoordinates = false;
     std::optional<ToneCurve> appliedToneCurve;
     // 已解析视口配置。宿主仍按最终窗口位深判断量化抖动是否可用。
     bool presentationDither = false;

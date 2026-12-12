@@ -29,7 +29,7 @@ struct MaterialTextureAction {
 enum class EditorDisplayContent { Scene, TemporalDiagnostic, FroxelSlice, None };
 
 struct EditorPresentation {
-    EditorDisplayContent content = EditorDisplayContent::Scene;
+    EditorDisplayContent content = EditorDisplayContent::None;
     bool dither = false;
 };
 
@@ -45,8 +45,8 @@ public:
     bool initialize(GLFWwindow* window, const char* glslVersion);
     void beginFrame();
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
-        const RenderedFrame& frame, bool presented, bool cameraIsLooking,
-        RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction = {}, EditorPresentation presentation = {});
+        const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
+        RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction = {});
     void render();
     void shutdown();
 

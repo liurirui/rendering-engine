@@ -22,11 +22,17 @@ public:
         bloomInputRejected_ = false;
     }
     bool bloomInputRejected() const { return bloomInputRejected_; }
+    void rejectLensOutput() { rejectLensOutput_ = true; }
+    bool lensOutputRejectionPending() const { return rejectLensOutput_; }
 
     bool transitionTexture(const realtimerenderingengine::Texture2D& texture, realtimerenderingengine::TextureAccess access,
         const realtimerenderingengine::TextureSubresourceRange& range) override {
         using realtimerenderingengine::TextureAccess;
         const auto& name = texture.desc().debugName;
+        if (rejectLensOutput_ && access == TextureAccess::ColorAttachment && name.rfind("display/lens:color0", 0) == 0) {
+            rejectLensOutput_ = false;
+            return false;
+        }
         if (rejectBloomInput_ && access == TextureAccess::ColorAttachment)
             preparingBloom_ = name.rfind("post/bloom:color0", 0) == 0;
         if (rejectBloomInput_ && preparingBloom_ && access == TextureAccess::ShaderSample &&
@@ -42,6 +48,7 @@ private:
     bool rejectBloomInput_ = false;
     bool preparingBloom_ = false;
     bool bloomInputRejected_ = false;
+    bool rejectLensOutput_ = false;
 };
 
 template<class Context, class BeginFrame, class SubmitFrame, class ReadPixels>
@@ -334,17 +341,19 @@ void verifyDepthOfFieldAndLens(Context& context, const char* backend,
     const auto plainColors = readPixels(*plain.displayColor);
     lens.enabled = true;
     const auto neutral = capture(lensScene, DepthOfFieldStatus::Off);
-    require(!neutral.displayLensApplied && plainColors == readPixels(*neutral.displayColor), "neutral lens changed the display");
+    require(!neutral.displayLensApplied && !neutral.displayLensRemapsCoordinates &&
+        plainColors == readPixels(*neutral.displayColor), "neutral lens changed the display");
     lens.vignette = .6f;
     const auto vignette = capture(lensScene, DepthOfFieldStatus::Off);
     const auto vignetteColors = readPixels(*vignette.displayColor);
     const auto center = pixelIndex(extent.x / 2, row());
     const auto corner = pixelIndex(1, 1);
-    require(vignette.displayLensApplied && vignetteColors[center] == plainColors[center] &&
+    require(vignette.displayLensApplied && !vignette.displayLensRemapsCoordinates && vignetteColors[center] == plainColors[center] &&
         vignetteColors[corner].r < plainColors[corner].r * .5f, "vignette changed the center or failed to darken the corner");
     lens.grain = .2f;
     const auto sampleLens = [&] {
         const auto frame = capture(lensScene, DepthOfFieldStatus::Off);
+        require(frame.displayLensApplied && !frame.displayLensRemapsCoordinates, "grain does not remap the view");
         return readPixels(*frame.displayColor);
     };
     options.time = 0.f;
@@ -364,7 +373,8 @@ void verifyDepthOfFieldAndLens(Context& context, const char* backend,
         lens.zoom = zoom;
         const auto warped = capture(scene, DepthOfFieldStatus::Off);
         const auto distorted = readPixels(*warped.displayColor);
-        require(warped.displayLensApplied && source != distorted, "inverse warp did not move the reference panels");
+        require(warped.displayLensApplied && warped.displayLensRemapsCoordinates && source != distorted,
+            "inverse warp did not move the reference panels or report remapped coordinates");
         const auto reference = [&](glm::vec2 uv, int component) {
             auto coordinate = glm::clamp(uv * glm::vec2(extent) - .5f, glm::vec2(0.f), glm::vec2(extent - 1));
             const auto first = glm::ivec2(coordinate);
@@ -406,6 +416,18 @@ void verifyDepthOfFieldAndLens(Context& context, const char* backend,
     extent = {160, 90};
     renderer.resize(extent.x, extent.y);
     checkWarp(-.25f, 0.f, 1.f);
+    checkWarp(0.f, 0.f, 1.4f);
+    checkWarp(0.f, .08f, 1.f);
+
+    // 镜头失败应回到未移动的显示候选，此时拾取坐标可以继续使用。
+    context.rejectLensOutput();
+    beginFrame();
+    const auto fallback = renderer.renderFrame(scene, camera, options);
+    submitFrame();
+    require(!context.lensOutputRejectionPending() && fallback.displayColor && !fallback.displayLensApplied &&
+        !fallback.displayLensRemapsCoordinates, "failed lens output changed the fallback display coordinates");
+    const auto recovered = capture(scene, DepthOfFieldStatus::Off);
+    require(recovered.displayLensRemapsCoordinates, "successful lens output did not recover its remap status");
 }
 
 } // 命名空间 compute_test 结束

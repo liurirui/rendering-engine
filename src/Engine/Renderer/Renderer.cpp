@@ -543,6 +543,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         frame.sceneGrade = displayRenderer_->appliedSceneGrade();
         if (frame.displayColor) frame.appliedToneCurve = options.display.toneCurve;
         frame.displayLensApplied = displayRenderer_->appliedLens(frameGraph_);
+        frame.displayLensRemapsCoordinates = frame.displayLensApplied && displayRenderer_->lensRemapsCoordinates();
     }
     if (options.depthOfField.enabled) {
         if (dof.color.isValid() && frameGraph_.wasWritten(dof.color)) {

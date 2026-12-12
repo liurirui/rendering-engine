@@ -30,6 +30,7 @@ void verifyProfileRendering(realtimerenderingengine::RenderContext& context, con
     global.exposure.settings.manual = .4f;
     global.lens.settings.enabled = true;
     global.lens.settings.vignette = .6f;
+    global.lens.settings.zoom = 1.2f;
     global.tone.settings.dither = true;
 
     VolumeProfile local;
@@ -48,7 +49,8 @@ void verifyProfileRendering(realtimerenderingengine::RenderContext& context, con
         const auto frame = renderer.renderFrame(scene, camera, settings);
         submitFrame();
         const bool lensActive = sample.x > 3.f;
-        require(frame.displayColor && frame.displayLensApplied == lensActive && frame.presentationDither == lensActive &&
+        require(frame.displayColor && frame.displayLensApplied == lensActive &&
+            frame.displayLensRemapsCoordinates == lensActive && frame.presentationDither == lensActive &&
             frame.appliedToneCurve == ToneCurve::Exponential &&
             frame.sceneFog == (lensActive ? SceneFogStatus::Analytic : SceneFogStatus::Disabled),
             "volume fog, lens or dither did not reach the display result");
