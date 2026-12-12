@@ -1,0 +1,62 @@
+#pragma once
+
+#include <Base/Constants.h>
+#include <cstdint>
+#include <iosfwd>
+#include <map>
+#include <string>
+#include <vector>
+
+NAMESPACE_START
+
+// 空 ID 仅用于未纳入项目的路径请求。清单持有相对 URI，项目迁移不改变 ID。
+using AssetId = std::string;
+
+class AssetManifest {
+public:
+    AssetId registerSource(const std::string& uri);
+    // 只移动清单映射，文件操作成功后由宿主调用。复制文件后注册新 URI 即产生新 ID。
+    bool relocate(const AssetId& id, const std::string& uri);
+    std::string source(const AssetId& id) const;
+    bool save(std::ostream& output) const;
+    bool load(std::istream& input);
+private:
+    std::map<AssetId, std::string> sources_;
+};
+
+struct ModelImportOptions {
+    bool flipUVs = true;
+};
+
+struct ModelSource {
+    std::string path;
+    AssetId id;
+    ModelImportOptions options;
+    // 路径模式须先由 AssetManager 解析成绝对路径。内容版本独立于缓存身份。
+    std::string key() const;
+};
+
+struct SourceDependency {
+    std::string uri;
+    std::uint64_t digest;
+    bool available;
+};
+
+struct ModelVersion {
+    std::string key;
+    std::uint64_t content = 0;
+    std::vector<SourceDependency> dependencies;
+    // 与当前版本的网格、材质数组一一对应。空键表示源名缺失或重复，不允许按下标继承编辑。
+    std::vector<std::string> meshKeys;
+    std::vector<std::string> materialKeys;
+};
+
+std::uint64_t contentDigest(const unsigned char* bytes, std::size_t size);
+inline std::uint64_t contentDigest(const std::vector<unsigned char>& bytes) {
+    return contentDigest(bytes.data(), bytes.size());
+}
+std::uint64_t dependencyDigest(std::vector<SourceDependency>& dependencies);
+std::vector<std::string> subresourceKeys(const std::string& modelKey, const std::string& kind,
+    const std::vector<std::string>& names);
+
+NAMESPACE_END

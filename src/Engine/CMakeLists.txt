@@ -86,6 +86,8 @@ set(Scene_SOURCES
 )
 FilterFolder("${Scene_SOURCES}")
 set(Assets_SOURCES
+    "${CURRENT_DIR}/Assets/AssetIdentity.cpp"
+    "${CURRENT_DIR}/Assets/AssetIdentity.h"
     "${CURRENT_DIR}/Assets/AssetManager.cpp"
     "${CURRENT_DIR}/Assets/AssetManager.h"
     "${CURRENT_DIR}/Assets/AssetTypes.h"

@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <iostream>
@@ -1733,6 +1734,27 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
     unsigned char pixel[4] = {};
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
     require(pixel[0] == 0 && pixel[1] == 255, "model retry reused stale decoded pixels");
+
+    // 只改贴图，保持长度和时间戳相同。显式重导入必须读取新字节，旧引用仍然可读。
+    const auto path = files.root + ".ppm";
+    const auto stamp = std::filesystem::last_write_time(path);
+    {
+        std::ofstream image(path, std::ios::binary);
+        const char blue[] = {0, 0, static_cast<char>(255)};
+        image << "P6\n1 1\n255\n";
+        image.write(blue, sizeof(blue));
+    }
+    std::filesystem::last_write_time(path, stamp);
+    auto updated = assets.reimportModelAsset(ModelSource{files.root + ".obj"});
+    require(updated && updated->version.content != model->version.content, "texture-only reload missed new bytes");
+    auto blue = assets.loadTexture2D(path, true);
+    require(blue && blue.get() != texture, "reload reused stale cached texture");
+    context.bindTexture2D(0, blue.get());
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    require(pixel[2] == 255 && pixel[1] == 0, "reloaded texture had stale bytes");
+    context.bindTexture2D(0, texture);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    require(pixel[1] == 255 && pixel[2] == 0, "reload modified an existing instance");
 }
 
 static void verifyCascadeAtlasFallback(FaultInjectingContext& context) {
@@ -1788,6 +1810,19 @@ static void run() {
     auto red = assets.loadModelAsset("tests/fixtures/red.gltf");
     auto green = assets.loadModelAsset("tests/fixtures/green.gltf");
     require(red && green && red->meshes.size() == 1, "shared source mesh import failed");
+    require(red == assets.loadModelAsset("tests/fixtures/../fixtures/red.gltf"), "model path alias duplicated import");
+    const auto nativeUV = assets.loadModelAsset(ModelSource{"tests/fixtures/red.gltf", {}, {false}});
+    require(nativeUV && nativeUV != red && nativeUV->version.key != red->version.key,
+        "import options collided in model cache");
+    AssetManifest manifest;
+    const auto id = manifest.registerSource("tests/fixtures/red.gltf");
+    const auto initial = assets.loadModelAsset(ModelSource{manifest.source(id), id});
+    require(initial && manifest.relocate(id, "tests/fixtures/green.gltf"), "manifest relocation failed");
+    const ModelSource moved{manifest.source(id), id};
+    const auto replacement = assets.reimportModelAsset(moved);
+    require(replacement && replacement != initial && initial->version.key == replacement->version.key &&
+        initial->version.content != replacement->version.content && assets.loadModelAsset(moved) == replacement,
+        "explicit reload did not update the stable asset");
     verifyExtractedInstanceKeys(red->meshes.front()->resource);
     verifyMaterialSnapshots(red->meshes.front()->resource);
     Material& r = red->meshes[0]->material->material;

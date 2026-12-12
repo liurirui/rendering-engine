@@ -3,6 +3,8 @@
 #include "AssetTypes.h"
 #include <Base/Logger.h>
 #include <assimp/Importer.hpp>
+#include <assimp/DefaultIOSystem.h>
+#include <assimp/MemoryIOWrapper.h>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
 #include <assimp/pbrmaterial.h>
@@ -156,7 +158,7 @@ static void collectTexture(ModelImport& result, aiMaterial* mat, const aiScene* 
                 return;
             }
             auto [entry, added] = result.images.try_emplace(key);
-            entry->second.isEmbedded = true;
+            entry->second.embeddedName = rawPath;
             if (added && data && embeddedTexture->mWidth)
                 entry->second.embedded.assign(data, data + embeddedTexture->mWidth);
             bind(key, useSrgb);
@@ -286,12 +288,80 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
     return materialAsset;
 }
 
-static bool parseModel(const std::string& path, ModelImport& result) {
-    // 这里先生成可缓存的 CPU ModelAsset；GPU MeshResource 由 AssetManager 随后创建。
+namespace {
+// 单次导入内同一文件只读一次。Assimp 可重开主文件、MTL 和外部缓冲，流借用的字节到导入结束仍有效。
+struct ModelFiles {
+    std::map<std::string, EncodedImage> files;
+
+    const EncodedImage& read(const std::string& name) {
+        const auto path = std::filesystem::absolute(name).lexically_normal().generic_string();
+        auto [entry, added] = files.try_emplace(path);
+        if (added) entry->second = readImageBytes(path);
+        return entry->second;
+    }
+};
+
+class ModelIO final : public Assimp::DefaultIOSystem {
+public:
+    explicit ModelIO(ModelFiles& files) : files_(files) {}
+    Assimp::IOStream* Open(const char* path, const char* mode) override {
+        if (!path || !mode || mode[0] != 'r') return nullptr;
+        const auto& bytes = files_.read(path);
+        return bytes.empty() ? nullptr : new Assimp::MemoryIOStream(bytes.data(), bytes.size());
+    }
+    void Close(Assimp::IOStream* stream) override { delete stream; }
+private:
+    ModelFiles& files_;
+};
+
+// 随库 Assimp 会给匿名 glTF 对象及拆分的 primitive 生成序号。即使唯一也不能跨版本匹配。
+// 真正的源名称若恰好具有相同形式，也保守地按歧义处理，原显示名称仍保留。
+std::string stableGltfName(const std::string& name, const std::string& generatedPrefix) {
+    const auto numericSuffix = [&](std::size_t start) {
+        return start < name.size() && name.find_first_not_of("0123456789", start) == std::string::npos;
+    };
+    if (name.compare(0, generatedPrefix.size(), generatedPrefix) == 0 && numericSuffix(generatedPrefix.size())) return {};
+    const auto dash = name.rfind('-');
+    if (dash != std::string::npos && numericSuffix(dash + 1)) return {};
+    return name;
+}
+
+void describeVersion(ModelImport& result, const ModelSource& source, const ModelFiles& files) {
+    auto& model = *result.model;
+    auto& version = model.version;
+    version.key = source.key();
+    const auto path = std::filesystem::absolute(source.path).lexically_normal();
+    for (const auto& [filename, bytes] : files.files) {
+        const std::filesystem::path file(filename);
+        const auto relative = file.lexically_relative(path.parent_path());
+        const auto uri = file == path ? "source" : "file:" + (relative.empty() ? filename : relative.generic_string());
+        version.dependencies.push_back({uri, contentDigest(bytes), !bytes.empty()});
+    }
+    for (const auto& [name, image] : result.images) {
+        if (!image.embeddedName.empty()) {
+            const auto uri = "embedded:" + image.embeddedName;
+            version.dependencies.push_back({uri, image.digest, !image.embedded.empty()});
+        }
+    }
+    version.content = dependencyDigest(version.dependencies);
+    std::vector<std::string> meshes, materials;
+    const bool gltf = isGltfPath(source.path);
+    for (const auto& mesh : model.meshes)
+        meshes.push_back(gltf ? stableGltfName(mesh->name, "meshes_") : mesh->name);
+    for (const auto& material : model.materials)
+        materials.push_back(gltf ? stableGltfName(material->name, "materials_") : material->name);
+    version.meshKeys = subresourceKeys(version.key, "mesh", meshes);
+    version.materialKeys = subresourceKeys(version.key, "material", materials);
+}
+}
+
+static bool parseModel(const ModelSource& source, ModelImport& result, ModelFiles& files) {
+    const auto& path = source.path;
     Assimp::Importer importer;
+    importer.SetIOHandler(new ModelIO(files));
     const unsigned int importFlags = aiProcess_Triangulate |
         aiProcess_GenSmoothNormals |
-        aiProcess_FlipUVs |
+        (source.options.flipUVs ? aiProcess_FlipUVs : 0u) |
         aiProcess_CalcTangentSpace |
         aiProcess_JoinIdenticalVertices |
         aiProcess_ImproveCacheLocality |
@@ -320,18 +390,19 @@ static bool parseModel(const std::string& path, ModelImport& result) {
     return true;
 }
 
-std::unique_ptr<ModelImport> importModelAsset(const std::string& path) {
+std::unique_ptr<ModelImport> importModelAsset(const ModelSource& source) {
     auto result = std::make_unique<ModelImport>();
-    if (!parseModel(path, *result)) return {};
+    ModelFiles files;
+    if (!parseModel(source, *result, files)) return {};
     // 此处 importer 已析构。外部和内嵌图都从私有字节解码，缺图沿用无贴图材质。
-    for (auto& [source, image] : result->images) {
-        EncodedImage external;
-        if (!image.isEmbedded) external = readImageBytes(source);
-        const auto& bytes = image.isEmbedded ? image.embedded : external;
+    for (auto& [name, image] : result->images) {
+        const auto& bytes = image.embeddedName.empty() ? files.read(name) : image.embedded;
+        image.digest = contentDigest(bytes);
         image.decoded = decodeImage(bytes.data(), static_cast<int>(bytes.size()));
         if (!image.decoded.pixels)
-            Logger::Warn("Model texture unavailable. source=" + source + ", reason=" + image.decoded.error);
+            Logger::Warn("Model texture unavailable. source=" + name + ", reason=" + image.decoded.error);
     }
+    describeVersion(*result, source, files);
     return result;
 }
 

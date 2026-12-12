@@ -2,6 +2,7 @@
 
 #include <Base/Constants.h>
 #include "IBLCache.h"
+#include "AssetIdentity.h"
 #include "ShaderLibrary.h"
 #include <filesystem>
 #include <list>
@@ -43,6 +44,9 @@ public:
     IBLCache& iblCache() { return iblCache_; }
     std::shared_ptr<Texture2D> loadEmbeddedTexture2D(const std::string& key, const unsigned char* encodedData, int dataSize, bool useSrgb = false);
     std::shared_ptr<ModelAsset> loadModelAsset(const std::string& path);
+    std::shared_ptr<ModelAsset> loadModelAsset(ModelSource source);
+    // 显式重读源和依赖。失败时返回空，先前发布的版本与实例仍可用。
+    std::shared_ptr<ModelAsset> reimportModelAsset(ModelSource source);
     std::shared_ptr<MeshResource> loadMeshResource(const std::string& key, const MeshAsset& meshAsset);
     MeshResourceStats getMeshResourceStats() const;
     void logMeshResourceStats() const;
@@ -50,8 +54,11 @@ public:
     const ShaderLibrary& getShaderLibrary() const { return shaderLibrary_; }
 
 private:
-    using TextureCache = std::unordered_map<std::string, std::shared_ptr<Texture2D>>;
-    std::shared_ptr<Texture2D> findCachedTexture(const TextureCache& target, const std::string& key) const;
+    struct CachedImage {
+        std::uint64_t digest;
+        std::shared_ptr<Texture2D> texture;
+    };
+    using TextureCache = std::unordered_map<std::string, CachedImage>;
     // 仅在设备所有者线程消费候选，全部上传成功后才对外发布。
     std::shared_ptr<ModelAsset> uploadModel(ModelImport&& imported);
     std::shared_ptr<MeshResource> createMeshResource(const std::string& key, const MeshAsset& mesh);

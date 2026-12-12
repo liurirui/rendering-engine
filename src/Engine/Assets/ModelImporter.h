@@ -8,8 +8,9 @@ NAMESPACE_START
 
 struct ModelImage {
     // 外部依赖为规范化路径，内嵌图为模型限定的键。编码数据不再借用 Assimp 内存。
-    bool isEmbedded = false;
+    std::string embeddedName;
     EncodedImage embedded;
+    std::uint64_t digest = 0;
     ImagePixels<unsigned char> decoded;
 };
 
@@ -29,6 +30,9 @@ struct ModelImport {
 };
 
 // 保留文件上下文供 Assimp 解析伴随文件。失败返回空，缺图在对应图片中保留诊断。
-std::unique_ptr<ModelImport> importModelAsset(const std::string& path);
+std::unique_ptr<ModelImport> importModelAsset(const ModelSource& source);
+inline std::unique_ptr<ModelImport> importModelAsset(const std::string& path) {
+    return importModelAsset(ModelSource{path});
+}
 
 NAMESPACE_END

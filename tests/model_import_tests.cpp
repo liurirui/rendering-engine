@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 
 using namespace realtimerenderingengine;
@@ -12,16 +13,120 @@ void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+void verifyManifest() {
+    AssetManifest manifest;
+    const auto id = manifest.registerSource("models/./box.obj");
+    require(!id.empty() && id == manifest.registerSource("models\\box.obj") &&
+        manifest.registerSource("../outside.obj").empty(), "manifest alias or root mismatch");
+    require(manifest.relocate(id, "models/new box.obj"), "move lost asset ID");
+    const auto copy = manifest.registerSource("models/box.obj");
+    require(!copy.empty() && copy != id && !manifest.relocate(copy, "models/new box.obj"), "copy ID collision");
+    std::stringstream stream;
+    AssetManifest migrated;
+    require(manifest.save(stream) && migrated.load(stream) && migrated.source(id) == "models/new box.obj",
+        "manifest migration lost identity");
+    std::istringstream broken("assets-v1 1\ninvalid x");
+    require(!migrated.load(broken) && migrated.source(copy) == "models/box.obj", "failed load corrupted manifest");
+    for (const auto* path : {"C:/outside.obj", "a/../C:/outside.obj", "a/../D:local.obj", "./D:/x.obj"}) {
+        require(manifest.registerSource(path).empty() && !manifest.relocate(id, path),
+            "drive name survived manifest normalization");
+        std::istringstream invalid(std::string("assets-v1 1\n") + id + " " + path);
+        require(!migrated.load(invalid) && migrated.source(id) == "models/new box.obj",
+            "invalid path replaced a valid manifest");
+    }
+    const auto original = subresourceKeys("model", "mesh", {"A","B"});
+    const auto reordered = subresourceKeys("model", "mesh", {"B","A","C","C",""});
+    require(original[0] == reordered[1] && original[1] == reordered[0] && reordered[2].empty() &&
+        reordered[3].empty() && reordered[4].empty(), "ambiguous mesh matched by array index");
+}
+
+void verifyVersions() {
+    const fs::path dir = "model-import-test";
+    AssetManifest manifest;
+    const auto id = manifest.registerSource("test.obj");
+    const auto create = [](const fs::path& folder, char factor, char red) {
+        fs::create_directories(folder);
+        std::ofstream(folder / "test.obj") << "mtllib test.mtl\no Stable\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n";
+        std::ofstream(folder / "test.mtl") << "newmtl M\nKd 0." << factor << " 0 0\nmap_Kd test.ppm\n";
+        std::ofstream(folder / "test.ppm", std::ios::binary) << "P6\n1 1\n255\n" << red << "ab";
+    };
+    const auto load = [&](const fs::path& folder) {
+        auto data = importModelAsset(ModelSource{(folder / manifest.source(id)).generic_string(), id});
+        require(data && data->model->version.dependencies.size() == 3, "missing OBJ, MTL or texture snapshot");
+        return data->model->version;
+    };
+    create(dir, '5', 'a');
+    const auto original = load(dir);
+    create(dir / "migrated", '5', 'a');
+    const auto moved = load(dir / "migrated");
+    require(original.key == moved.key && original.content == moved.content, "project root changed version");
+    create(dir, '6', 'a');
+    const auto material = load(dir);
+    create(dir, '6', 'b');
+    const auto texture = load(dir);
+    require(original.content != material.content && material.content != texture.content &&
+        original.key == texture.key, "same-length dependency edit missed");
+}
+
+// 保留真实的 accessor 和缓冲布局，让随库 Assimp 自行生成匿名网格及 primitive 的名称。
+void verifyImportedKeys(const fs::path& fixtures) {
+    const auto bytes = readImageBytes((fixtures / "packed.gltf").string());
+    std::string prefix(bytes.begin(), bytes.end());
+    prefix.resize(prefix.find(R"("materials":)"));
+    prefix += R"("materials":[{"name":"Packed"},{"name":"Other"}],"meshes":[)";
+    const auto primitive = [](int material) {
+        return R"({"attributes":{"POSITION":0},"indices":1,"material":)" + std::to_string(material) + "}";
+    };
+    const auto mesh = [&](int material, bool named) {
+        const std::string name = named ? (material ? R"("name":"Right",)" : R"("name":"Left",)") : "";
+        return "{" + name + R"("primitives":[)" + primitive(material) + "]}";
+    };
+    const auto path = fs::path("model-import-test") / "reorder.gltf";
+    for (bool reverse : {false, true}) for (int mode = 0; mode < 3; ++mode) {
+        std::string json = prefix;
+        if (mode == 1) {
+            json += R"({"name":"Named","primitives":[)" + primitive(reverse) + "," + primitive(!reverse) +
+                R"(]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0})";
+        } else {
+            json += mesh(reverse, mode == 2) + "," + mesh(!reverse, mode == 2) +
+                R"(],"nodes":[{"mesh":0},{"mesh":1}],"scenes":[{"nodes":[0,1]}],"scene":0})";
+        }
+        std::ofstream(path) << json;
+        const auto data = importModelAsset(path.generic_string());
+        require(data && data->model->meshes.size() == 2, "missing reordered primitives");
+        const auto& model = *data->model;
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto& key = model.version.meshKeys.at(i);
+            if (mode != 2) require(key.empty(), "generated Assimp index became a stable ID");
+            else {
+                const auto expected = model.meshes[i]->material->name == "Packed" ? "Left" : "Right";
+                require(key == subresourceKeys(model.version.key, "mesh", {expected}).front(),
+                    "named mesh key followed array index");
+            }
+        }
+    }
+}
+
 void verifyEmbedded(const fs::path& fixtures) {
     auto data = importModelAsset((fixtures / "packed.gltf").generic_string());
     require(data && data->model->root && data->model->transformedNodeCount &&
         data->model->meshes.size() == 1 && data->images.size() == 1, "incomplete CPU model");
+    const auto alias = importModelAsset(ModelSource{(fixtures / "./packed.gltf").generic_string(), {}, {false}});
+    require(alias && alias->model->version.key != data->model->version.key &&
+        alias->model->version.content == data->model->version.content, "UV option contaminated content identity");
+    bool embeddedDependency = false;
+    for (const auto& dependency : data->model->version.dependencies)
+        embeddedDependency |= dependency.uri.find("embedded:") == 0 && dependency.available &&
+            dependency.digest == contentDigest(data->images.begin()->second.embedded);
+    require(embeddedDependency, "embedded image digest missing");
     const auto& mesh = *data->model->meshes.front();
+    require(mesh.vertices.front().texCoords.y != alias->model->meshes.front()->vertices.front().texCoords.y,
+        "import option did not reach Assimp");
     require(!mesh.resource && mesh.vertices.size() == 3 && mesh.indices.size() == 3 &&
         mesh.material && !mesh.material->material.normalMap, "unexpected device resource or missing geometry");
     // glTF 复用同一个 PNG 作为颜色、法线和金属粗糙度。解码产物共享，上传编码由槽位决定。
     const auto& [source, image] = *data->images.begin();
-    require(image.isEmbedded && !image.embedded.empty() && image.decoded.pixels &&
+    require(!image.embeddedName.empty() && !image.embedded.empty() && image.decoded.pixels &&
         image.decoded.width == 1 && image.decoded.height == 1, "embedded image missing after importer destruction");
     const auto again = decodeImage(image.embedded.data(), static_cast<int>(image.embedded.size()));
     require(again.pixels && again.pixels.get()[1] == 128 && image.decoded.pixels.get()[1] == 128,
@@ -70,6 +175,9 @@ void verifyCompanions(const fs::path& fixtures) {
 
 int main(int argc, char** argv) try {
     require(argc == 2, "expected fixture directory");
+    verifyManifest();
+    verifyVersions();
+    verifyImportedKeys(argv[1]);
     verifyEmbedded(argv[1]);
     verifyCompanions(argv[1]);
     return 0;

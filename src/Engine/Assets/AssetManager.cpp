@@ -68,15 +68,6 @@ std::string AssetManager::resolvePath(const std::string& relativePath) const {
 
 }
 
-std::shared_ptr<Texture2D> AssetManager::findCachedTexture(const TextureCache& target, const std::string& key) const {
-    const auto cached = textureCache_.find(key);
-    if (cached != textureCache_.end()) return cached->second;
-    if (&target == &textureCache_) return nullptr;
-    const auto staged = target.find(key);
-    return staged == target.end() ? nullptr : staged->second;
-}
-
-
 std::unique_ptr<Texture2D> AssetManager::loadEnvironmentTexture(const std::string& path) {
     const auto source = readEnvironmentSource(path);
     if (!source.bytes) {
@@ -162,16 +153,16 @@ std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, 
     // 纹理缓存返回 shared_ptr，材质和 IBL 等多个消费者可以安全共享同一 Texture2D。
     std::string resolvedPath = resolvePath(path);
     const std::string key = resolvedPath + (useSrgb ? "#srgb" : "#linear");
-    if (auto texture = findCachedTexture(textureCache_, key)) {
+    if (auto cached = textureCache_.find(key); cached != textureCache_.end()) {
         Logger::Info("Texture cache hit. path=" + resolvedPath);
-        return texture;
+        return cached->second.texture;
     }
 
     Logger::Info("Loading texture. path=" + resolvedPath);
     const auto bytes = readImageBytes(resolvedPath);
     auto texture = uploadDecodedTexture(renderContext_, decodeImage(bytes.data(), static_cast<int>(bytes.size())), useSrgb, key);
     if (!texture) return nullptr;
-    textureCache_.emplace(key, texture);
+    textureCache_.emplace(key, CachedImage{contentDigest(bytes), texture});
     return texture;
 }
 
@@ -179,9 +170,9 @@ std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, 
 std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string& imageKey, const unsigned char* encodedData,
     int dataSize, bool useSrgb) {
     const std::string key = imageKey + (useSrgb ? "#srgb" : "#linear");
-    if (auto texture = findCachedTexture(textureCache_, key)) {
+    if (auto cached = textureCache_.find(key); cached != textureCache_.end()) {
         Logger::Info("Embedded texture cache hit. key=" + key);
-        return texture;
+        return cached->second.texture;
     }
 
     Logger::Info("Loading embedded texture. key=" + key + ", bytes=" + std::to_string(dataSize));
@@ -191,15 +182,21 @@ std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string
     }
     auto texture = uploadDecodedTexture(renderContext_, decodeImage(encodedData, dataSize), useSrgb, key);
     if (!texture) return nullptr;
-    textureCache_.emplace(key, texture);
+    textureCache_.emplace(key, CachedImage{contentDigest(encodedData, dataSize), texture});
     return texture;
 }
 
 
 std::shared_ptr<ModelAsset> AssetManager::loadModelAsset(const std::string& path) {
     // 模型缓存命中后直接返回导入资产；实例化阶段只创建场景对象，避免再次运行 Assimp。
-    std::string resolvedPath = resolvePath(path);
-    auto it = modelCache_.find(resolvedPath);
+    return loadModelAsset(ModelSource{path});
+}
+
+std::shared_ptr<ModelAsset> AssetManager::loadModelAsset(ModelSource source) {
+    if (source.path.empty()) return {};
+    source.path = resolvePath(source.path);
+    const auto& resolvedPath = source.path;
+    auto it = modelCache_.find(source.key());
     if (it != modelCache_.end()) {
         // 统计模型级复用：这里不会再次进入 loadMeshResource，因此需要单独记录命中。
         for (const std::shared_ptr<MeshAsset>& meshAsset : it->second->meshes) {
@@ -212,12 +209,19 @@ std::shared_ptr<ModelAsset> AssetManager::loadModelAsset(const std::string& path
     }
 
     Logger::Info("Loading model asset. path=" + resolvedPath);
-    auto imported = importModelAsset(resolvedPath);
+    auto imported = importModelAsset(source);
     if (!imported) {
         Logger::Error("Model asset load returned null. path=" + resolvedPath);
         return nullptr;
     }
     return uploadModel(std::move(*imported));
+}
+
+std::shared_ptr<ModelAsset> AssetManager::reimportModelAsset(ModelSource source) {
+    if (source.path.empty()) return {};
+    source.path = resolvePath(source.path);
+    auto imported = importModelAsset(source);
+    return imported ? uploadModel(std::move(*imported)) : nullptr;
 }
 
 std::shared_ptr<ModelAsset> AssetManager::uploadModel(ModelImport&& imported) {
@@ -229,13 +233,19 @@ std::shared_ptr<ModelAsset> AssetManager::uploadModel(ModelImport&& imported) {
         auto& slot = material.*binding.slot;
         if (slot) continue;
         const auto key = binding.source + (binding.srgb ? "#srgb" : "#linear");
-        slot = findCachedTexture(pendingTextures, key);
-        if (slot) continue;
-        const auto& image = imported.images.at(binding.source).decoded;
-        if (!image.pixels) continue;
-        slot = uploadDecodedTexture(renderContext_, image, binding.srgb, key);
-        if (!slot) return {};
-        pendingTextures.emplace(key, slot);
+        const auto& image = imported.images.at(binding.source);
+        if (!image.decoded.pixels) continue;
+        // 另一个模型或导入选项可能读到同一路径的新内容，不能套用旧的 GPU 图片。
+        const auto staged = pendingTextures.find(key);
+        const auto cached = textureCache_.find(key);
+        if (staged != pendingTextures.end()) slot = staged->second.texture;
+        else if (cached != textureCache_.end() && cached->second.digest == image.digest)
+            slot = cached->second.texture;
+        else {
+            slot = uploadDecodedTexture(renderContext_, image.decoded, binding.srgb, key);
+            if (!slot) return {};
+            pendingTextures.emplace(key, CachedImage{image.digest, slot});
+        }
     }
     for (auto& asset : modelAsset->materials) {
         auto& material = asset->material;
@@ -254,8 +264,8 @@ std::shared_ptr<ModelAsset> AssetManager::uploadModel(ModelImport&& imported) {
         }
     }
 
-    textureCache_.insert(pendingTextures.begin(), pendingTextures.end());
-    modelCache_.emplace(resolvedPath, modelAsset);
+    for (auto& [key, texture] : pendingTextures) textureCache_.insert_or_assign(key, std::move(texture));
+    modelCache_.insert_or_assign(modelAsset->version.key, modelAsset);
     for (const auto& mesh : modelAsset->meshes) recordMeshUpload(*mesh);
     Logger::Info("Model GPU resources ready. path=" + resolvedPath +
         ", resources=" + std::to_string(modelAsset->meshes.size()));

@@ -3,6 +3,7 @@
 #include <Base/Constants.h>
 #include <Base/Bounds.h>
 #include "MeshResource.h"
+#include "AssetIdentity.h"
 #include "Material.h"
 #include <memory>
 #include <string>
@@ -33,6 +34,7 @@ struct ModelNodeAsset {
 };
 
 struct ModelAsset {
+    ModelVersion version;
     std::string sourcePath;
     size_t transformedNodeCount = 0;
     std::vector<std::shared_ptr<MeshAsset>> meshes;
