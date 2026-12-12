@@ -1880,9 +1880,13 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
         writeModel(true);
         auto nearest = variants.reimportModelAsset(gltf);
         auto defaultBlue = variants.loadTexture2D(path, true);
+        auto linearBlue = variants.loadTexture2D(path, false);
         require(nearest && diffuse(*nearest) && diffuse(*nearest)->desc().sampler.magFilter == TexelFilter::Nearest &&
             defaultBlue && defaultBlue != diffuse(*nearest) && defaultBlue != diffuse(*original) &&
-            variants.loadTexture2D(path, false) != linearRed, "old image survived sampler change");
+            linearBlue && linearBlue != linearRed, "old image survived sampler change");
+        context.bindTexture2D(0, linearBlue.get());
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        require(pixel[2] == 255 && !pixel[0], "linear sampler did not acquire blue");
         context.bindTexture2D(0, defaultBlue.get());
         glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
         require(pixel[2] == 255 && !pixel[0], "default sampler did not acquire blue");
@@ -1995,10 +1999,11 @@ static void verifyTexturePriority(FaultInjectingContext& context) {
     const auto last = json.find(R"("meshes":)");
     require(first < last && last != std::string::npos, "bad priority fixture template");
     json.replace(first, last - first, R"(
-        "extensionsUsed":["KHR_materials_pbrSpecularGlossiness"],
+        "extensionsUsed":["KHR_materials_pbrSpecularGlossiness","KHR_texture_transform"],
         "images":[{"uri":"primary.ppm"},{"uri":"second.ppm"}],
         "textures":[{"source":0},{"source":1}],
-        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,
+          "extensions":{"KHR_texture_transform":{"offset":[0.5,0]}}}},
           "extensions":{"KHR_materials_pbrSpecularGlossiness":{"diffuseTexture":{"index":1}}}}],
     )");
     const auto path = folder + "priority.gltf";
@@ -2013,6 +2018,8 @@ static void verifyTexturePriority(FaultInjectingContext& context) {
         require(loaded && context.textureUploadsBeforeFailure == 0, "unused backup texture was uploaded");
         context.textureUploadsBeforeFailure = -1;
         const auto& map = loaded->meshes.at(0)->material->material.diffuseMap;
+        require(loaded->meshes.at(0)->material->material.baseColorUV.offset.x == (missing ? 0.f : .5f),
+            "backup texture inherited the primary transform");
         require(map && map == assets.loadTexture2D(folder + (missing ? "second.ppm" : "primary.ppm"), true),
             "wrong diffuse source selected");
     }

@@ -123,6 +123,109 @@ void verifyUVs(const fs::path& fixtures) {
     }
 }
 
+void verifyTextureTransforms(const fs::path& fixtures) {
+    const auto bytes = readImageBytes((fixtures / "uv_sampler.gltf").string());
+    std::string json(bytes.begin(), bytes.end());
+    json.insert(1, R"("extensionsUsed":["KHR_texture_transform"],)");
+    const auto at = json.find(R"("texCoord": 1)");
+    json.replace(at, std::string(R"("texCoord": 1)").size(), R"(
+        "texCoord": 0, "extensions":{"KHR_texture_transform":{
+            "texCoord":1, "scale":[-2,3], "rotation":1.57079632679, "offset":[0.25,0.5]}})");
+    while (json.size() % 4) json.push_back(' ');
+    const fs::path directory("model-import-test");
+    const auto text = directory / "transform.gltf";
+    const auto binary = directory / "transform.glb";
+    const auto inlineData = directory / "inline.glb";
+    std::ofstream(text, std::ios::binary) << json;
+    {
+        std::ofstream out(inlineData, std::ios::binary);
+        const auto word = [&](unsigned value) {
+            for (unsigned i = 0; i < 32; i += 8) out.put(static_cast<char>(value >> i));
+        };
+        out << "glTF";
+        word(2);
+        word(20 + static_cast<unsigned>(json.size()));
+        word(static_cast<unsigned>(json.size()));
+        out << "JSON" << json;
+        out.close();
+        out.open(binary, std::ios::binary);
+        // 二进制容器把网格放在第一个 BIN 块，布局与 uv_sampler.gltf 的三个 accessor 一致。
+        const float vertices[] = {-1,-1,0, 1,-1,0, 0,1,0, .125f,.25f, .125f,.25f, .125f,.25f,
+            .625f,.75f, .625f,.75f, .625f,.75f};
+        auto chunk = json;
+        const auto uri = chunk.find("\"uri\"");
+        chunk.erase(uri, chunk.find(',', chunk.find(',', uri) + 1) + 1 - uri);
+        while (chunk.size() % 4) chunk.push_back(' ');
+        out << "glTF";
+        word(2);
+        word(28 + static_cast<unsigned>(chunk.size() + sizeof(vertices)));
+        word(static_cast<unsigned>(chunk.size()));
+        out << "JSON" << chunk;
+        word(sizeof(vertices));
+        word(0x004e4942);
+        out.write(reinterpret_cast<const char*>(vertices), sizeof(vertices));
+    }
+    for (const auto& path : {text, binary, inlineData}) for (bool flip : {true, false}) {
+        const auto data = importModelAsset(ModelSource{path.generic_string(), {}, {flip}});
+        require(data && data->bindings.size() == 3, "texture transform import failed");
+        const auto& material = data->model->meshes.front()->material->material;
+        const auto& uv = material.baseColorUV;
+        // 旋转四分之一圈，F T F 的水平偏移为 0.25 - 3，垂直偏移为 1 - 0.5。
+        require(uv.set == 1 && uv.scale == glm::vec2(-2, 3) &&
+            glm::length(uv.offset - glm::vec2(flip ? .25f : -2.75f, .5f)) < 1e-5f &&
+            std::abs(uv.rotation - (flip ? 1.5707963f : -1.5707963f)) < 1e-5f &&
+            material.emissiveUV == MaterialUV{}, "wrong texture transform or slot");
+    }
+    fs::resize_file(binary, fs::file_size(binary) - 1);
+    require(!importModelAsset(binary.generic_string()), "truncated BIN accepted");
+    json.replace(json.find(R"("texCoord":1)"), 12, R"("texCoord":2)");
+    std::ofstream(text, std::ios::binary) << json;
+    require(!importModelAsset(text.generic_string()), "invalid texture transform selected another UV set");
+}
+
+void verifyTextureMapping(const fs::path& fixtures) {
+    const auto bytes = readImageBytes((fixtures / "uv_sampler.gltf").string());
+    std::string json(bytes.begin(), bytes.end());
+    const auto path = fs::path("model-import-test") / "mapping.gltf";
+    const auto load = [&](const std::string& materials, const std::string& primitives) {
+        const auto prefix = json.substr(0, json.find(R"("materials":)"));
+        const auto suffix = json.substr(json.find(R"("nodes":)"));
+        std::ofstream(path) << prefix <<
+            R"("extensionsUsed":["KHR_materials_pbrSpecularGlossiness","KHR_texture_transform"],"materials":[)" << materials <<
+            R"(],"meshes":[{"primitives":[)" << primitives << "]}]," << suffix;
+        return importModelAsset(path.generic_string());
+    };
+    const auto primitive = [](unsigned index) {
+        return R"({"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":)" + std::to_string(index) + "}";
+    };
+    for (bool anonymous : {false, true}) {
+        const auto material = [&](int offset) {
+            const std::string name = anonymous ? "" : R"("name":"2:Same",)";
+            return "{" + name + R"("pbrMetallicRoughness":{"baseColorTexture":{"index":0,
+                "extensions":{"KHR_texture_transform":{"offset":[)" + std::to_string(offset) + ",0]}}}}}";
+        };
+        const auto materials = material(1) + "," + material(2) + "," + material(3);
+        for (bool single : {true, false}) {
+            // 场景先引用源索引 2，随后可选地引用 0。不能依赖材质名称或连续的源索引。
+            auto data = load(materials, single ? primitive(2) : primitive(2) + "," + primitive(0));
+            require(data && data->model->meshes.size() == (single ? 1 : 2), "reordered material fixture failed");
+            for (size_t i = 0; i < data->model->meshes.size(); ++i) {
+                const auto& asset = *data->model->meshes.at(i)->material;
+                require(asset.material.baseColorUV.offset.x == (i ? 1 : 3) &&
+                    asset.name == (anonymous ? "" : "2:Same") && asset.material.name == asset.name,
+                    "source material index or name lost");
+            }
+        }
+    }
+    // 同图源、同一材质槽，主图 UV2 无效。备用图仍能选用 UV0 和独立的偏移与过滤。
+    const auto fallback = load(R"({"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":2}},
+        "extensions":{"KHR_materials_pbrSpecularGlossiness":{"diffuseTexture":{"index":1,"texCoord":0,
+        "extensions":{"KHR_texture_transform":{"offset":[0.25,0]}}}}}})", primitive(0));
+    require(fallback && fallback->images.size() == 1 && fallback->bindings.size() == 1 &&
+        fallback->bindings[0].uv.set == 0 && fallback->bindings[0].uv.offset.x == .25f &&
+        fallback->bindings[0].sampler.magFilter == TexelFilter::Linear, "same-source backup binding lost");
+}
+
 void verifySamplers(const fs::path& fixtures) {
     const auto file = (fixtures / "uv_sampler.gltf").generic_string();
     const auto data = importModelAsset(file);
@@ -258,6 +361,8 @@ int main(int argc, char** argv) try {
     verifyImportedKeys(argv[1]);
     verifyUVs(argv[1]);
     verifySamplers(argv[1]);
+    verifyTextureTransforms(argv[1]);
+    verifyTextureMapping(argv[1]);
     verifyEmbedded(argv[1]);
     verifyCompanions(argv[1]);
     verifyScheduledImport(argv[1]);

@@ -424,7 +424,7 @@ MeshRenderer
 - 内置 PBR 用 `diffuseMap` 采样基础色。MaterialSystem 继续为自定义 Technique 绑定 `baseTexture` 别名和 Height 槽。内置 PBR 的高度贴图效果仍待设计。
 - Renderer 通过 MaterialSystem 从最终 MaterialInstance/MaterialAsset 和 Mesh 能力计算 ShaderHandle，法线变体随实例贴图增删变化；ShaderLibrary 的 get/getPass 都使用 Handle 宏，额外宏合并去重。导入阶段记录的宏不是实例渲染的唯一依据。
 - 每次模型导入按图源共享解码，按源、颜色域、放大缩小过滤、mip 过滤、U 和 V 寻址区分设备纹理。导入支持重复、镜像重复和边缘钳制。SamplerInfo 的 V 未指定时跟随 U，W 仍与 U 一致。
-- 网格导入 schema2 保留 UV0、UV1，清单 AssetId 不变，派生模型键随导入版本更新。MeshVertex 末尾新增两个浮点分量，原有位置 0–4 不变，第二套坐标使用位置 5。MeshResource::hasUV 查询上传时启用的属性。内置着色器支持按贴图选择 UV0 或 UV1。导入器按贴图读取 UV0 或 UV1 和采样设置，解码成功并选定槽位来源后写入坐标集。超出范围的坐标集和 Assimp 报告的非恒等变换会记录警告并跳过该图。当前随库 Assimp 不返回 KHR_texture_transform，该扩展暂未导入。未接入的功能包括未压缩内嵌图片、蒙皮与标准 glTF specular-glossiness 扩展。旧 Phong→PBR 仍是近似转换。
+- 网格导入 schema2 保留 UV0、UV1，清单 AssetId 不变，派生模型键随导入版本更新。MeshVertex 末尾新增两个浮点分量，原有位置 0–4 不变，第二套坐标使用位置 5。MeshResource::hasUV 查询上传时启用的属性。内置着色器支持按贴图选择 UV0 或 UV1。导入器按贴图读取 UV0 或 UV1 和采样设置，解码成功并选定槽位来源后写入坐标集。超出范围的坐标集和 Assimp 报告的非恒等变换会记录警告并跳过该图。随库 Assimp 不返回 KHR_texture_transform，导入器从同一份 glTF 2.0 或 GLB 2.0 快照补读该扩展。随库导入器按引用重排且忽略未引用材质，因此在解析副本的材质名中临时附加源索引。关联变换后移除前缀，原名可能截断时拒绝发布。同图源的主图与回退图独立保留至坐标校验和解码结束。GLB 在解析前检查块边界，无 BIN 时通过同目录虚拟 glTF 入口读取 JSON，保留原路径和版本。未接入的功能包括未压缩内嵌图片、蒙皮与标准 glTF specular-glossiness 扩展。旧 Phong→PBR 仍是近似转换。
 
 实现说明、兼容性变化和回归方式见 [MATERIAL_PIPELINE.md](MATERIAL_PIPELINE.md)。
 
@@ -567,7 +567,7 @@ GPU 烘焙结果可在同一录制批次使用，后续批次须确认命令提�
 3. Technique 当前由 C++ 注册文件路径，JSON/YAML 资产描述仍在规划中。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
 5. 方向光阴影已使用相机单区拟合或三至四级 CSM，支持颜色诊断、世界纹素偏置和三档滤波。聚光灯透视阴影和点光六面阴影共用局部图集，并按瓦片复用已提交的深度内容。
-6. glTF alpha mode 和 double-sided 已接入。网格可导入两套 UV，内置材质支持逐槽坐标变换。glTF 已支持贴图坐标集选择。KHR_texture_transform、transmission 和 skin animation 导入待接入。
+6. glTF alpha mode 和 double-sided 已接入。网格可导入两套 UV，内置材质支持逐槽坐标变换。glTF 已支持贴图坐标集选择与 KHR_texture_transform。transmission 和 skin animation 导入待接入。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
 8. 尚无 draw call、显存、GPU timestamp 等完整渲染统计。
 9. CMake 仍使用全局 include 和 GLOB，已接入材质链路 CTest GPU 回归，通用 CPU 测试与 CI 仍待建立。

@@ -100,6 +100,8 @@ set(Assets_SOURCES
     "${CURRENT_DIR}/Assets/MeshResource.h"
     "${CURRENT_DIR}/Assets/ImageDecode.cpp"
     "${CURRENT_DIR}/Assets/ImageDecode.h"
+    "${CURRENT_DIR}/Assets/GltfTextureTransform.cpp"
+    "${CURRENT_DIR}/Assets/GltfTextureTransform.h"
     "${CURRENT_DIR}/Assets/ModelImporter.cpp"
     "${CURRENT_DIR}/Assets/ModelLoadQueue.cpp"
     "${CURRENT_DIR}/Assets/ModelLoadQueue.h"

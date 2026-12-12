@@ -1,6 +1,7 @@
 #include "ModelImporter.h"
 
 #include "AssetTypes.h"
+#include "GltfTextureTransform.h"
 #include "MaterialSchema.h"
 #include <Base/Logger.h>
 #include <assimp/Importer.hpp>
@@ -154,10 +155,9 @@ static void collectTexture(ModelImport& result, aiMaterial* mat, const aiScene* 
     const auto materialIndex = result.model->materials.size();
     MaterialUV uv;
     const auto bind = [&](const std::string& source, bool srgb) {
-        // Assimp 的格式别名可能重复指向同一个槽位与源图。
-        for (auto it = result.bindings.rbegin(); it != result.bindings.rend() && it->materialIndex == materialIndex; ++it)
-            if (it->slot == slot && it->source == source) return;
-        result.bindings.push_back({materialIndex, slot, source, srgb, importSampler(*mat, type, index), uv});
+        // 同图源的备用绑定可能使用不同的 UV 和采样器，保留到变换校验与解码结束。
+        result.bindings.push_back({materialIndex, slot, source, srgb, importSampler(*mat, type, index), uv,
+            semanticName == "diffuse"});
     };
     const std::string directory = sourcePath.substr(0, sourcePath.find_last_of("/\\") + 1);
     const bool useSrgb = semanticName == "baseColor" || semanticName == "diffuse" ||
@@ -171,10 +171,6 @@ static void collectTexture(ModelImport& result, aiMaterial* mat, const aiScene* 
     // glTF 的专用属性不一定同步到 GetTexture 的通用 UV 索引。
     mat->Get(AI_MATKEY_GLTF_TEXTURE_TEXCOORD(type, index), uvIndex);
     uv.set = uvIndex;
-    if (uvIndex > 1) {
-        Logger::Warn("Skipping unsupported texture UV" + std::to_string(uvIndex) + ". model=" + sourcePath + ", semantic=" + semanticName);
-        return;
-    }
     aiUVTransform transform;
     if (mat->Get(AI_MATKEY_UVTRANSFORM(type, index), transform) == AI_SUCCESS &&
         (std::abs(transform.mTranslation.x) > 1e-6f || std::abs(transform.mTranslation.y) > 1e-6f ||
@@ -355,8 +351,16 @@ struct ModelFiles {
 class ModelIO final : public Assimp::DefaultIOSystem {
 public:
     explicit ModelIO(ModelFiles& files) : files_(files) {}
+    GltfInput gltf;
+    std::string parserPath;
+    bool Exists(const char* path) const override {
+        return path && ((!parserPath.empty() && parserPath == path) || Assimp::DefaultIOSystem::Exists(path));
+    }
     Assimp::IOStream* Open(const char* path, const char* mode) override {
         if (!path || !mode || mode[0] != 'r') return nullptr;
+        if (!parserPath.empty() && parserPath == path)
+            return new Assimp::MemoryIOStream(reinterpret_cast<const unsigned char*>(gltf.parserBytes.data()),
+                gltf.parserBytes.size());
         const auto& bytes = files_.read(path);
         return bytes.empty() ? nullptr : new Assimp::MemoryIOStream(bytes.data(), bytes.size());
     }
@@ -417,7 +421,17 @@ void describeVersion(ModelImport& result, const ModelSource& source, const Model
 static bool parseModel(const ModelSource& source, ModelImport& result, ModelFiles& files) {
     const auto& path = source.path;
     Assimp::Importer importer;
-    importer.SetIOHandler(new ModelIO(files));
+    auto* io = new ModelIO(files);
+    importer.SetIOHandler(io);
+    const bool sourceIsGltf = isGltfPath(path);
+    if (sourceIsGltf) {
+        if (!io->gltf.prepare(files.read(path))) {
+            Logger::Error("Invalid glTF container or material. path=" + path);
+            return false;
+        }
+        // 无 BIN 的 GLB 走同目录文本入口，避免随库 Assimp 假定存在 BIN。
+        if (!io->gltf.parserBytes.empty()) io->parserPath = io->gltf.useTextEntry ? path + ".gltf" : path;
+    }
     const unsigned int importFlags = aiProcess_Triangulate |
         aiProcess_GenSmoothNormals |
         (source.options.flipUVs ? aiProcess_FlipUVs : 0u) |
@@ -426,7 +440,7 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
         aiProcess_ImproveCacheLocality |
         aiProcess_OptimizeMeshes;
 
-    const aiScene* scene = importer.ReadFile(path, importFlags);
+    const aiScene* scene = importer.ReadFile(io->parserPath.empty() ? path : io->parserPath, importFlags);
     if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
         Logger::Error("Assimp model import failed. path=" + path + ", error=" + importer.GetErrorString());
         return false;
@@ -434,11 +448,28 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
 
     auto& modelAsset = result.model;
     modelAsset->sourcePath = normalizePath(path);
-    const bool sourceIsGltf = isGltfPath(path);
     modelAsset->materials.reserve(scene->mNumMaterials);
     for (unsigned int materialIndex = 0; materialIndex < scene->mNumMaterials; ++materialIndex) {
+        if (!io->gltf.materials.empty()) {
+            // 前缀占用 aiString 的固定容量。若可能被截断，不能把短名当成稳定身份发布。
+            const auto name = scene->mMaterials[materialIndex]->GetName();
+            if (name.length >= sizeof(name.data) - 1) {
+                Logger::Error("Tagged glTF material name too long. path=" + path);
+                return false;
+            }
+        }
         modelAsset->materials.push_back(loadMaterial(scene->mMaterials[materialIndex], scene, result, sourceIsGltf));
     }
+    if (sourceIsGltf && !io->gltf.applyTransforms(result, source.options.flipUVs))
+        return false;
+    // 扩展可覆盖原始坐标集，所以最后才判定是否可用。
+    auto& bindings = result.bindings;
+    bindings.erase(std::remove_if(bindings.begin(), bindings.end(), [&](const auto& binding) {
+        if (binding.uv.set <= 1) return false;
+        Logger::Warn("Skipping unsupported texture UV" + std::to_string(binding.uv.set) +
+            ". model=" + path + ", material=" + std::to_string(binding.materialIndex) + ", image=" + binding.source);
+        return true;
+    }), bindings.end());
     for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
         modelAsset->meshes.push_back(processMesh(scene->mMeshes[i], *modelAsset));
     modelAsset->root = processNode(scene->mRootNode, *modelAsset);

@@ -23,6 +23,7 @@ struct ModelTextureBinding {
     bool srgb;
     SamplerInfo sampler;
     MaterialUV uv;
+    bool legacyDiffuse = false;
 };
 
 // 仅包含 CPU 数据。绑定按源格式的回退优先级排列，同一图片只解码一次。
