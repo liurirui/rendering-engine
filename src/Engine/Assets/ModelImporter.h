@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AssetTypes.h"
+#include <Base/JobSystem.h>
 #include "ImageDecode.h"
 #include <unordered_map>
 
@@ -28,6 +29,20 @@ struct ModelImport {
     std::unordered_map<std::string, ModelImage> images;
     std::vector<ModelTextureBinding> bindings;
 };
+
+enum class ModelPhase { Queued, Reading, Decoding, WaitingForUpload, InFlight };
+
+// 工作线程只写入本次请求的 CPU 结果，complete 发布后移交给设备线程。
+struct ModelImportResult {
+    CancellationToken cancellation;
+    std::atomic<ModelPhase> phase{ModelPhase::Queued};
+    std::atomic<bool> complete{false};
+    std::unique_ptr<ModelImport> imported;
+    std::exception_ptr error;
+};
+
+JobGroup modelImportJobs(ModelSource source, std::uint64_t generation, JobPriority priority,
+    const std::shared_ptr<ModelImportResult>& result);
 
 // 保留文件上下文供 Assimp 解析伴随文件。失败返回空，缺图在对应图片中保留诊断。
 std::unique_ptr<ModelImport> importModelAsset(const ModelSource& source);

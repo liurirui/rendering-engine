@@ -18,7 +18,8 @@ struct ViewerImportOptions {
 class ViewerModelImport {
 public:
     ViewerModelImport(AssetManager& assets, Scene& scene, const ViewerImportOptions& options)
-        : queue_(assets, scene.getInstanceId()), smoke_(options.smoke), closeDuringUpload_(options.closeDuringUpload) {
+        : queue_(assets, scene.getInstanceId(), 8, makeModelExecutor({8, 1, 2})),
+          smoke_(options.smoke), closeDuringUpload_(options.closeDuringUpload) {
         if (smoke_) start(scene, "tests/fixtures/packed.gltf");
         else if (!options.path.empty()) start(scene, options.path);
     }

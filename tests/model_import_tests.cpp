@@ -1,5 +1,7 @@
 #include <Assets/ModelImporter.h>
 #include <filesystem>
+#include <chrono>
+#include <thread>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -142,6 +144,45 @@ void verifyEmbedded(const fs::path& fixtures) {
     require(color && normal && packed, "missing color or linear slot");
 }
 
+void verifyScheduledImport(const fs::path& fixtures) {
+    const ModelSource source{(fixtures / "packed.gltf").generic_string()};
+    auto expected = importModelAsset(source);
+    require(expected != nullptr, "missing import reference");
+    auto result = std::make_shared<ModelImportResult>();
+    JobSystem manual({1, 0, 0});
+    auto group = modelImportJobs(source, 42, JobPriority::Interactive, result);
+    require(group.context.projectGeneration == 42 && group.priority == JobPriority::Interactive &&
+        manual.submit(std::move(group)) && !manual.runOne(JobLane::CPU), "CPU work escaped I/O dependency");
+    require(manual.runOne(JobLane::IO) && result->phase == ModelPhase::Reading &&
+        manual.runOne(JobLane::CPU) && result->phase == ModelPhase::Decoding &&
+        !manual.runOne(JobLane::CPU) && manual.runOne(JobLane::IO) && !result->complete &&
+        manual.runOne(JobLane::CPU) && result->complete && result->phase == ModelPhase::WaitingForUpload &&
+        result->imported && result->imported->model->version.content == expected->model->version.content,
+        "incorrect import stage order");
+    auto cancelled = std::make_shared<ModelImportResult>();
+    require(manual.submit(modelImportJobs(source, 43, JobPriority::Background, cancelled)) &&
+        manual.runOne(JobLane::IO), "initial read rejected");
+    cancelled->cancellation.cancel();
+    require(manual.runOne(JobLane::CPU) && cancelled->complete && !cancelled->imported &&
+        !manual.runOne(JobLane::IO), "cancelled dependency continued");
+
+    JobSystem pool({4, 2, 2});
+    std::vector<std::shared_ptr<ModelImportResult>> results;
+    for (int i = 0; i < 4; ++i) {
+        results.push_back(std::make_shared<ModelImportResult>());
+        require(pool.submit(modelImportJobs(source, 44, JobPriority::Background, results.back())),
+            "parallel model rejected");
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (const auto& item : results) {
+        while (!item->complete && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        require(item->complete && !item->error && item->imported &&
+            item->imported->model->version.content == expected->model->version.content &&
+            item->imported->model != expected->model, "parallel import mismatch");
+    }
+}
+
 void verifyCompanions(const fs::path& fixtures) {
     const auto obj = importModelAsset((fixtures / "legacy.obj").generic_string());
     require(obj && !obj->model->meshes.empty() && obj->model->meshes.front()->material &&
@@ -180,6 +221,7 @@ int main(int argc, char** argv) try {
     verifyImportedKeys(argv[1]);
     verifyEmbedded(argv[1]);
     verifyCompanions(argv[1]);
+    verifyScheduledImport(argv[1]);
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

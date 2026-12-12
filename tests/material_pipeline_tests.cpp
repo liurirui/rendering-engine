@@ -1749,10 +1749,14 @@ public:
     bool reject = false;
     std::function<void()> onSubmit;
     std::vector<std::function<void()>> tasks;
-    bool submit(std::function<void()> work) override {
+    bool submit(JobGroup group) override {
         if (onSubmit) std::exchange(onSubmit, {})();
         if (reject) return false;
-        tasks.push_back(std::move(work));
+        tasks.push_back([group = std::move(group)]() mutable {
+            JobSystem manual({1, 0, 0});
+            require(manual.submit(std::move(group)), "invalid import graph");
+            while (manual.runOne(JobLane::IO) || manual.runOne(JobLane::CPU)) {}
+        });
         return true;
     }
     void finish(std::size_t index) { std::exchange(tasks.at(index), {})(); }

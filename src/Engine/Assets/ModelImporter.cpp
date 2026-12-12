@@ -411,10 +411,32 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
     return true;
 }
 
-std::unique_ptr<ModelImport> importModelAsset(const ModelSource& source) {
-    auto result = std::make_unique<ModelImport>();
+namespace {
+struct ImportSteps {
+    explicit ImportSteps(ModelSource input) : source(std::move(input)) {}
+    ModelSource source;
     ModelFiles files;
-    if (!parseModel(source, *result, files)) return {};
+    std::unique_ptr<ModelImport> result;
+
+    void readSource() { files.read(source.path); }
+
+    void parse() {
+        result = std::make_unique<ModelImport>();
+        // Assimp 解析时临时发现的 MTL 与外部缓冲仍由其同步 I/O 回调按需读入。
+        if (!parseModel(source, *result, files)) result.reset();
+    }
+
+    void readImages() {
+        if (!result) return;
+        for (const auto& [path, image] : result->images)
+            if (image.embeddedName.empty()) files.read(path);
+    }
+
+    std::unique_ptr<ModelImport> decode();
+};
+
+std::unique_ptr<ModelImport> ImportSteps::decode() {
+    if (!result) return {};
     // 此处 importer 已析构。外部和内嵌图都从私有字节解码，缺图沿用无贴图材质。
     for (auto& [name, image] : result->images) {
         const auto& bytes = image.embeddedName.empty() ? files.read(name) : image.embedded;
@@ -440,7 +462,42 @@ std::unique_ptr<ModelImport> importModelAsset(const ModelSource& source) {
     }
     result->bindings = std::move(selected);
     describeVersion(*result, source, files);
-    return result;
+    return std::move(result);
+}
+}
+
+std::unique_ptr<ModelImport> importModelAsset(const ModelSource& source) {
+    ImportSteps steps(source);
+    steps.readSource();
+    steps.parse();
+    steps.readImages();
+    return steps.decode();
+}
+
+JobGroup modelImportJobs(ModelSource source, std::uint64_t generation, JobPriority priority,
+    const std::shared_ptr<ModelImportResult>& result) {
+    auto steps = std::make_shared<ImportSteps>(std::move(source));
+    JobGroup group;
+    group.context = {generation, result->cancellation};
+    group.priority = priority;
+    group.tasks = {
+        {JobLane::IO, {}, [steps, result](const auto&) {
+            result->phase = ModelPhase::Reading;
+            steps->readSource();
+        }},
+        {JobLane::CPU, {0}, [steps, result](const auto&) {
+            result->phase = ModelPhase::Decoding;
+            steps->parse();
+        }},
+        {JobLane::IO, {1}, [steps](const auto&) { steps->readImages(); }},
+        {JobLane::CPU, {2}, [steps, result](const auto&) { result->imported = steps->decode(); }}
+    };
+    group.completed = [result](const JobContext&, std::exception_ptr error) {
+        result->error = error;
+        if (result->imported) result->phase = ModelPhase::WaitingForUpload;
+        result->complete.store(true, std::memory_order_release);
+    };
+    return group;
 }
 
 NAMESPACE_END

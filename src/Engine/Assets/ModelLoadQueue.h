@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AssetIdentity.h"
+#include <Base/JobSystem.h>
 #include <exception>
 #include <functional>
 #include <list>
@@ -15,10 +16,13 @@ struct ModelAsset;
 class ModelExecutor {
 public:
     virtual ~ModelExecutor() = default;
-    // 接受后至多执行一次。拒绝时不得保留任务，关闭返回前须停止并释放全部任务。
-    virtual bool submit(std::function<void()> work) = 0;
+    // 受理后按依赖运行并完成一次，拒绝时不保留任务。关闭返回前须停止并释放全部任务。
+    virtual bool submit(JobGroup group) = 0;
     virtual void shutdown() = 0;
 };
+
+// 生产执行器必须具备两种线程，手动调度通过测试执行器注入。
+std::unique_ptr<ModelExecutor> makeModelExecutor(JobSystemOptions options);
 
 struct ModelRequest {
     std::uint64_t projectGeneration;
@@ -69,7 +73,7 @@ public:
     // 执行器提交期间拒绝重入请求，延迟关闭执行器至提交返回。
     // 已完成但尚未领取的事件也占容量。拒绝不产生事件，也不撤销旧版本。
     std::optional<ModelRequest> request(ModelSource source, std::uint64_t consumerId,
-        ModelLoadMode mode = ModelLoadMode::Reimport);
+        ModelLoadMode mode = ModelLoadMode::Reimport, JobPriority priority = JobPriority::Interactive);
     bool cancel(ModelRequest request);
     // 宿主按世代和消费者标识复核挂接目标。调用期间禁止递归轮询。
     // 每帧调用一次。零预算只回收和处理终态，单个超大资源独占一次提交机会。

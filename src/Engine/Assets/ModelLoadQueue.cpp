@@ -1,95 +1,49 @@
 #include "ModelLoadQueue.h"
 #include "AssetManager.h"
 #include "ModelUpload.h"
-#include <atomic>
-#include <condition_variable>
-#include <deque>
-#include <mutex>
-#include <thread>
+#include <stdexcept>
+#include <utility>
 
 NAMESPACE_START
 namespace {
-
-class ImportWorker final : public ModelExecutor {
+class ModelPool final : public ModelExecutor {
 public:
-    explicit ImportWorker(std::size_t capacity) : capacity_(capacity), worker_([this] { run(); }) {}
-    ~ImportWorker() override { shutdown(); }
-
-    bool submit(std::function<void()> work) override {
-        {
-            std::lock_guard lock(mutex_);
-            if (stopping_ || tasks_.size() >= capacity_) return false;
-            tasks_.push_back(std::move(work));
-        }
-        wake_.notify_one();
-        return true;
-    }
-
-    void shutdown() override {
-        if (!worker_.joinable()) return;
-        std::deque<std::function<void()>> abandoned;
-        {
-            std::lock_guard lock(mutex_);
-            stopping_ = true;
-            abandoned.swap(tasks_);
-        }
-        wake_.notify_one();
-        worker_.join();
-    }
-
+    explicit ModelPool(JobSystemOptions options) : jobs_(options) {}
+    bool submit(JobGroup group) override { return jobs_.submit(std::move(group)); }
+    void shutdown() override { jobs_.shutdown(); }
 private:
-    void run() {
-        for (;;) {
-            std::function<void()> work;
-            {
-                std::unique_lock lock(mutex_);
-                wake_.wait(lock, [&] { return stopping_ || !tasks_.empty(); });
-                if (stopping_) return;
-                work = std::move(tasks_.front());
-                tasks_.pop_front();
-            }
-            work();
-        }
-    }
-
-    const std::size_t capacity_;
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    std::deque<std::function<void()>> tasks_;
-    bool stopping_ = false;
-    std::thread worker_;
+    JobSystem jobs_;
 };
+}
 
-struct ImportResult {
-    std::atomic<bool> cancelled{false};
-    std::atomic<bool> complete{false};
-    std::unique_ptr<ModelImport> imported;
-    std::exception_ptr error;
-};
+std::unique_ptr<ModelExecutor> makeModelExecutor(JobSystemOptions options) {
+    if (!options.ioThreads || !options.cpuThreads)
+        throw std::invalid_argument("Model executor requires I/O and CPU workers");
+    return std::make_unique<ModelPool>(options);
 }
 
 struct ModelLoadQueue::Job {
     ModelRequest request;
     ModelLoadMode mode;
     std::string key;
-    std::shared_ptr<ImportResult> result;
+    std::shared_ptr<ModelImportResult> result;
     std::optional<AssetManager::Upload> upload;
 };
 
 ModelLoadQueue::ModelLoadQueue(AssetManager& assets, std::uint64_t generation,
     std::size_t capacity, std::unique_ptr<ModelExecutor> executor)
     : assets_(assets), generation_(generation), capacity_(capacity),
-      executor_(executor ? std::move(executor) : std::make_unique<ImportWorker>(capacity)) {}
+      executor_(executor ? std::move(executor) : makeModelExecutor({capacity})) {}
 
 ModelLoadQueue::~ModelLoadQueue() { close(); }
 
 std::size_t ModelLoadQueue::pending() const { return jobs_.size(); }
 
 std::optional<ModelRequest> ModelLoadQueue::request(ModelSource source, std::uint64_t consumerId,
-    ModelLoadMode mode) {
+    ModelLoadMode mode, JobPriority priority) {
     if (closed_ || submitting_ || source.path.empty() || pending() >= capacity_) return {};
     source.path = assets_.resolvePath(source.path);
-    auto result = std::make_shared<ImportResult>();
+    auto result = std::make_shared<ModelImportResult>();
     const ModelRequest id{generation_, ++assets_.nextRevision_, consumerId};
     // 紧邻的下一号只用于撤销本请求。即使提交期间重入撤销旧请求，也不会越过更新的候选。
     ++assets_.nextRevision_;
@@ -101,16 +55,7 @@ std::optional<ModelRequest> ModelLoadQueue::request(ModelSource source, std::uin
     submitting_ = true;
     bool accepted = false;
     try {
-        accepted = executor_->submit([source = std::move(source), result] {
-            if (result->cancelled.load()) return;
-            try {
-                result->imported = importModelAsset(source);
-            } catch (...) {
-                result->error = std::current_exception();
-            }
-            // 发布后工作线程不再访问产物。设备线程取得独占所有权才开始上传。
-            result->complete.store(true, std::memory_order_release);
-        });
+        accepted = executor_->submit(modelImportJobs(std::move(source), generation_, priority, result));
     } catch (...) {
         submitting_ = false;
         if (closed_) executor_->shutdown();
@@ -118,7 +63,7 @@ std::optional<ModelRequest> ModelLoadQueue::request(ModelSource source, std::uin
     }
     submitting_ = false;
     if (closed_) {
-        result->cancelled = true;
+        result->cancellation.cancel();
         executor_->shutdown();
         return {};
     }
@@ -133,7 +78,8 @@ bool ModelLoadQueue::cancel(ModelRequest id) {
     for (auto& job : jobs_) {
         if (job.request.projectGeneration != id.projectGeneration ||
             job.request.consumerId != id.consumerId || job.request.assetRevision != id.assetRevision) continue;
-        if (job.result->cancelled.exchange(true)) return false;
+        if (job.result->cancellation.cancelled()) return false;
+        job.result->cancellation.cancel();
         auto& revision = assets_.revisions_.at(job.key);
         if (revision == id.assetRevision) revision = id.assetRevision + 1;
         return true;
@@ -171,7 +117,7 @@ std::optional<ModelCompletion> ModelLoadQueue::poll(UploadBudget budget) {
                     if (!it->upload->advance(assets_, &stats, budget, start)) continue;
                     completion.model = std::move(it->upload->published);
                 }
-            } else result.cancelled = true;
+            } else result.cancellation.cancel();
         } catch (...) {
             completion.error = std::current_exception();
             if (it->upload && it->upload->transfer) {
