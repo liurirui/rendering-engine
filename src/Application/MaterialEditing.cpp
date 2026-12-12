@@ -16,13 +16,11 @@ std::optional<MaterialTarget> MaterialTarget::capture(const Scene& scene, const 
     if (!mesh.effectiveMaterialAsset() || (scope != MaterialScope::Instance && scope != MaterialScope::Shared))
         return std::nullopt;
     for (const auto* node : scene.getMeshNodes()) {
-        const auto& slots = node->getMeshes();
-        for (std::size_t i = 0; i < slots.size(); ++i) {
-            if (slots[i].get() != &mesh) continue;
+        if (node->findMesh(mesh.slotId()) == &mesh) {
             MaterialTarget result;
             result.sceneId_ = scene.getInstanceId();
             result.nodeId_ = node->getId();
-            result.slot_ = i;
+            result.slot_ = mesh.slotId();
             result.asset_ = mesh.effectiveMaterialAsset();
             result.assetKey_ = materialKey(mesh);
             result.scope_ = scope;
@@ -41,8 +39,8 @@ bool MaterialTarget::sameTarget(const MaterialTarget& other) const {
 Mesh* MaterialTarget::resolve(Scene& scene) const {
     if (scene.getInstanceId() != sceneId_) return nullptr;
     const auto* node = scene.findNode(nodeId_);
-    if (!node || slot_ >= node->getMeshes().size()) return nullptr;
-    auto* mesh = node->getMeshes()[slot_].get();
+    auto* mesh = node ? node->findMesh(slot_) : nullptr;
+    if (!mesh) return nullptr;
     const auto asset = mesh->effectiveMaterialAsset();
     if (!asset || asset_.lock() != asset || materialKey(*mesh) != assetKey_) return nullptr;
     return mesh;

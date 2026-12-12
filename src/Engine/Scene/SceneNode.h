@@ -36,8 +36,11 @@ public:
     SceneNode* getParent() const { return parent_; }
     const std::optional<FogMedium>& getFogMedium() const { return fogMedium_; }
     void setFogMedium(std::optional<FogMedium> medium) { fogMedium_ = medium; }
-    // 网格槽位只在末尾追加，提取出的实例键依赖槽位在节点内的位置。
+    // 槽号按挂入顺序分配，在节点存活期间不复用。移除后旧目标立即失效。
     void addMesh(std::unique_ptr<Mesh> mesh);
+    Mesh* findMesh(Mesh::SlotId id) const;
+    bool swapMeshes(Mesh::SlotId a, Mesh::SlotId b);
+    bool removeMesh(Mesh::SlotId id);
 
     bool isVisibleSelf() const { return visible_; }
     void setVisible(bool visible) { visible_ = visible; }
@@ -51,6 +54,7 @@ private:
     std::uint64_t motionGeneration_ = 0;
     std::string name_;
     Transform transform_;
+    Mesh::SlotId nextSlot_ = 0;
     std::vector<std::unique_ptr<Mesh>> meshes_;
     std::vector<std::unique_ptr<SceneNode>> children_;
     std::optional<FogMedium> fogMedium_;

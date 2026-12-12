@@ -94,7 +94,7 @@ private:
     std::optional<ReflectionSample> reflectionSample_;
     std::uint64_t selectionSceneId_ = 0;
     std::uint64_t selectedNodeId_ = 0;
-    std::optional<std::size_t> selectedMeshIndex_;
+    std::optional<Mesh::SlotId> selectedMeshSlot_;
     GizmoOperation gizmoOperation_ = GizmoOperation::Select;
     int activeGizmoAxis_ = -1;
     glm::vec2 gizmoDragStartMouse_ = glm::vec2(0.0f);

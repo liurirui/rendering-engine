@@ -524,10 +524,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
 
     const auto sceneId = scene.getInstanceId();
     SceneNode* selectedObject = sceneId == selectionSceneId_ ? scene.findNode(selectedNodeId_) : nullptr;
-    Mesh* selectedMesh = nullptr;
-    if (selectedObject && selectedMeshIndex_ && *selectedMeshIndex_ < selectedObject->getMeshes().size()) {
-        selectedMesh = selectedObject->getMeshes()[*selectedMeshIndex_].get();
-    }
+    Mesh* selectedMesh = selectedObject && selectedMeshSlot_ ? selectedObject->findMesh(*selectedMeshSlot_) : nullptr;
 
     // 当鼠标没有被 ImGui 控件占用时，点击场景背景即可进行 Bounds 拾取。
     ImGuiIO& io = ImGui::GetIO();
@@ -1081,16 +1078,8 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     if (sceneId != selectionSceneId_ || nodeId != selectedNodeId_) activeGizmoAxis_ = -1;
     selectionSceneId_ = sceneId;
     selectedNodeId_ = nodeId;
-    selectedMeshIndex_.reset();
-    if (selectedObject && selectedMesh) {
-        const auto& meshes = selectedObject->getMeshes();
-        for (std::size_t index = 0; index < meshes.size(); ++index) {
-            if (meshes[index].get() == selectedMesh) {
-                selectedMeshIndex_ = index;
-                break;
-            }
-        }
-    }
+    selectedMeshSlot_.reset();
+    if (selectedMesh) selectedMeshSlot_ = selectedMesh->slotId();
 
     if (showVolumes_) drawVolumes(frameOptions, frame, presentation);
     if (showAuxiliaryWindow_) {
@@ -1114,7 +1103,7 @@ void EditorUI::shutdown() {
     initialized_ = false;
     selectionSceneId_ = 0;
     selectedNodeId_ = 0;
-    selectedMeshIndex_.reset();
+    selectedMeshSlot_.reset();
     activeGizmoAxis_ = -1;
 }
 

@@ -23,7 +23,7 @@ private:
     MaterialTarget() = default;
     std::uint64_t sceneId_ = 0;
     SceneNode::Id nodeId_ = 0;
-    std::size_t slot_ = 0;
+    Mesh::SlotId slot_ = 0;
     std::string assetKey_;
     MaterialScope scope_ = MaterialScope::Instance;
     std::weak_ptr<MaterialAsset> asset_;

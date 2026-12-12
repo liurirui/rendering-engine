@@ -85,6 +85,16 @@ void run() {
     auto instance = MaterialTarget::capture(scene, mesh, MaterialScope::Instance).value();
     require(shared.assetKey() == source->materialKey && shared.affectedNodes(scene).size() == 2 &&
         instance.affectedNodes(scene) == std::vector<SceneNode::Id>{a->getId()}, "wrong affected objects");
+    auto& oldSlot = *b->getMeshes().back();
+    auto removed = MaterialTarget::capture(scene, oldSlot, MaterialScope::Instance).value();
+    require(editMaterial(history, scene, removed, {{"opacity", .4f}}), "slot edit failed");
+    auto replacement = std::make_unique<Mesh>(oldSlot);
+    require(b->removeMesh(oldSlot.slotId()), "could not remove edited slot");
+    b->addMesh(std::move(replacement));
+    require(!removed.resolve(scene) && !history.undo(scene) && history.canUndo() &&
+        b->getMeshes().back()->resolvedMaterial().opacity == .4f, "undo edited replacement slot");
+    b->getMeshes().back()->resetMaterialInstance();
+    history.clear();
     const glm::vec3 red(1, 0, 0);
     require(editMaterial(history, scene, instance, {{"baseColor", red}, {"map.normal", MaterialTexture{}},
         {"opacity", 1.f}}), "batch failed");

@@ -578,6 +578,11 @@ static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshResource>& geo
     otherWorld.historyKey = Scene("another world").getInstanceId();
     require(!extractRenderFrameInput(scene, otherWorld).instances[2].previousWorldMatrix,
         "an instance inherited a pose from another world");
+    require(first->swapMeshes(0, 1) && keys() == std::vector<InstanceKey>{b, a, sibling} &&
+        !first->swapMeshes(1, 3) && !first->swapMeshes(0, 0), "mesh reorder changed keys");
+    const auto swapped = extractRenderFrameInput(scene, previous);
+    require(swapped.instances[1].previousWorldMatrix == previous.instances[0].worldMatrix &&
+        !swapped.instances[2].previousWorldMatrix, "reordered slot inherited sibling motion");
     scene.detach(first).reset();
     auto* replacement = addNode();
     require(replacement->getId() != a.node && keys() == std::vector<InstanceKey>{b, {replacement->getId(), 1}},
@@ -2070,6 +2075,24 @@ static void verifyTextureEditing(FaultInjectingContext& context) {
         require(!textures.busy(), "image action left pending");
         return applied;
     };
+    // 两槽来源、材质和原图都相同，必须靠目标身份区分。返回和撤销时顺序各变更一次。
+    node->addMesh(std::make_unique<Mesh>(mesh));
+    auto& copy = *node->getMeshes().back();
+    const auto copyId = copy.slotId();
+    start(local, "map.baseColor");
+    require(node->swapMeshes(mesh.slotId(), copyId) && node->getMeshes().front().get() == &copy &&
+        finish() && mesh.hasMaterialOverrides() && !copy.hasMaterialOverrides() &&
+        node->swapMeshes(copyId, mesh.slotId()) && history.undo(scene) && !mesh.hasMaterialOverrides() &&
+        history.redo(scene) && node->swapMeshes(mesh.slotId(), copyId) && history.undo(scene) &&
+        !copy.hasMaterialOverrides() && !mesh.hasMaterialOverrides(), "texture edit followed slot position");
+    const auto removedSlot = MaterialTarget::capture(scene, copy, MaterialScope::Instance).value();
+    start(removedSlot, "map.normal");
+    require(node->removeMesh(copyId) && !node->removeMesh(copyId), "slot removal failed");
+    node->addMesh(std::make_unique<Mesh>(mesh));
+    const auto addedId = node->getMeshes().back()->slotId();
+    require(addedId != copyId && node->swapMeshes(addedId, mesh.slotId()) && !finish() &&
+        !removedSlot.resolve(scene) && !mesh.hasMaterialOverrides() && !node->findMesh(addedId)->hasMaterialOverrides() &&
+        node->removeMesh(addedId), "late texture edited a replacement slot");
     start(local, "map.baseColor");
     require(finish() && mesh.resolvedMaterial().diffuseMap->desc().format == TextureFormat::RGBA8_SRGB &&
         mesh.resolvedMaterial().diffuseMap != original.diffuseMap && sibling.resolvedMaterial().diffuseMap == original.diffuseMap &&

@@ -22,7 +22,36 @@ void SceneNode::markMotionDiscontinuity() {
 
 void SceneNode::addMesh(std::unique_ptr<Mesh> mesh) {
     if (!mesh) return;
+    mesh->slotId_ = nextSlot_++;
     meshes_.push_back(std::move(mesh));
+}
+
+namespace {
+template<typename Slots>
+auto locateMesh(Slots& slots, Mesh::SlotId id) {
+    return std::find_if(slots.begin(), slots.end(),
+        [id](const auto& mesh) { return mesh->slotId() == id; });
+}
+}
+
+Mesh* SceneNode::findMesh(Mesh::SlotId id) const {
+    const auto found = locateMesh(meshes_, id);
+    return found == meshes_.end() ? nullptr : found->get();
+}
+
+bool SceneNode::swapMeshes(Mesh::SlotId a, Mesh::SlotId b) {
+    auto first = locateMesh(meshes_, a);
+    auto second = locateMesh(meshes_, b);
+    if (first == meshes_.end() || second == meshes_.end() || first == second) return false;
+    std::iter_swap(first, second);
+    return true;
+}
+
+bool SceneNode::removeMesh(Mesh::SlotId id) {
+    auto found = locateMesh(meshes_, id);
+    if (found == meshes_.end()) return false;
+    meshes_.erase(found);
+    return true;
 }
 
 void SceneNode::linkChild(std::unique_ptr<SceneNode>&& child) {

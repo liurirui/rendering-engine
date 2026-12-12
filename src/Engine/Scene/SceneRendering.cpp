@@ -23,12 +23,10 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
     for (const SceneNode* node : scene.getVisibleRenderNodes()) {
         const auto& world = node->getTransform().worldMatrix();
         if (const auto& medium = node->getFogMedium()) input.fogMedia.push_back({*medium, world});
-        const auto& meshes = node->getMeshes();
-        for (std::size_t slot = 0; slot < meshes.size(); ++slot) {
-            const auto& mesh = meshes[slot];
+        for (const auto& mesh : node->getMeshes()) {
             if (!mesh || !mesh->resource) continue;
             RenderInstance instance;
-            instance.key = InstanceKey{node->getId(), slot};
+            instance.key = InstanceKey{node->getId(), mesh->slotId()};
             instance.motionGeneration = node->motionGeneration();
             instance.meshResource = mesh->resource;
             instance.materialAsset = mesh->materialAsset;

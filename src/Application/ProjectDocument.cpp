@@ -77,8 +77,9 @@ ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string
     : scene_(scene), assets_(assets), preset_(std::move(preset)) {
     // 预设由宿主确定性构造，名称只在创建时取一次，作为该预设定义中的对象键。
     for (auto* node : scene.getMeshNodes()) {
-        for (size_t slot = 0; slot < node->getMeshes().size(); ++slot) {
-            auto& mesh = *node->getMeshes()[slot];
+        for (const auto& entry : node->getMeshes()) {
+            auto& mesh = *entry;
+            const auto slot = mesh.slotId();
             const auto asset = mesh.effectiveMaterialAsset();
             const auto id = "preset/" + field(node->GetName()) + "/" + std::to_string(slot);
             if (!asset || mesh.sourceModel || node->GetName().empty() ||
@@ -120,8 +121,11 @@ bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& insta
         if (node.GetName() != original.name || node.getMeshes().size() != original.meshIndices.size() ||
             node.getChildren().size() != original.children.size()) return false;
         ambiguous = ambiguous || original.generatedName || original.name.empty();
-        for (size_t i = 0; i < node.getMeshes().size(); ++i) {
-            auto& mesh = *node.getMeshes()[i];
+        for (const auto& entry : node.getMeshes()) {
+            auto& mesh = *entry;
+            // v1 中的原始槽位是实例化顺序。重排不改此键，删除后补位不能冒充原槽。
+            const auto i = mesh.slotId();
+            if (i >= original.meshIndices.size()) return false;
             const auto& source = mesh.source;
             const auto& model = mesh.sourceModel;
             const auto asset = mesh.effectiveMaterialAsset();

@@ -3,7 +3,8 @@
 #include <Base/Constants.h>
 #include <Base/Bounds.h>
 #include <Assets/MaterialSchema.h>
-#include<string>
+#include <cstdint>
+#include <string>
 #include<memory>
 
 NAMESPACE_START
@@ -15,6 +16,13 @@ struct ModelAsset;
     class Mesh
     {
     public:
+        using SlotId = std::uint64_t;
+        Mesh() = default;
+        Mesh(const Mesh&) = default;
+        Mesh& operator=(const Mesh&) = delete;
+        // 仅挂入节点后有效。复制的网格再次挂入时取得新槽，槽号不随显示顺序变化。
+        SlotId slotId() const { return slotId_; }
+
         Bounds localBounds;
         bool hasNormals = false;
         bool hasTexCoords = false;
@@ -67,7 +75,10 @@ struct ModelAsset;
         std::shared_ptr<MeshResource> resource;
         bool castShadows = true;
         bool receiveShadows = true;
-         
+
+    private:
+        friend class SceneNode;
+        SlotId slotId_ = 0;
     };
 
 
