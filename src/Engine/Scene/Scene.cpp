@@ -123,16 +123,68 @@ std::unique_ptr<SceneNode> Scene::instantiateModel(const ModelAsset& asset) {
     return asset.root ? instantiateModelNode(*asset.root, asset) : nullptr;
 }
 
-static void assignMeshAsset(Mesh& mesh, const ModelAsset& model, const std::shared_ptr<MeshAsset>& meshAsset) {
-    mesh.sourceModel = model.weak_from_this().lock();
-    mesh.source = meshAsset;
-    mesh.localBounds = meshAsset->localBounds;
-    mesh.hasNormals = meshAsset->hasNormals;
-    mesh.hasTexCoords = meshAsset->hasTexCoords;
-    mesh.hasTangents = meshAsset->hasTangents;
-    mesh.materialAsset = meshAsset->material;
-    mesh.resource = meshAsset->resource;
-    if (mesh.materialInstance) mesh.materialInstance->baseMaterial = mesh.materialAsset;
+bool Mesh::selectLod(std::size_t level) {
+    if (!source || !resource) return false;
+    if (primitiveId.empty()) return level == 0 && !range;
+    const auto* primitive = source->primitive(primitiveId);
+    if (!primitive || primitive->materialSlot != materialSlot || level >= primitive->levels.size()) return false;
+    const auto& next = primitive->levels[level];
+    if (!next.range.valid(resource->indexCount())) return false;
+    lod = level;
+    range = next.range;
+    localBounds = next.bounds;
+    return true;
+}
+
+namespace {
+// 先检查每个稳定段及其材质绑定，所有分配完成后再更新场景中的引用。
+struct MeshBinding {
+    std::shared_ptr<MeshAsset> source;
+    std::shared_ptr<MaterialAsset> material;
+    std::shared_ptr<MaterialInstance> instance;
+    std::optional<MeshRange> range;
+    Bounds bounds;
+
+    void publish(Mesh& mesh, const ModelAsset& model) const {
+        mesh.sourceModel = model.weak_from_this().lock();
+        mesh.source = source;
+        mesh.resource = source->resource;
+        mesh.hasNormals = source->hasNormals;
+        mesh.hasTexCoords = source->hasTexCoords;
+        mesh.hasTangents = source->hasTangents;
+        mesh.range = range;
+        mesh.localBounds = bounds;
+        mesh.materialAsset = material;
+        mesh.materialInstance = instance;
+    }
+};
+
+std::optional<MeshBinding> prepareMesh(const Mesh& mesh, const std::shared_ptr<MeshAsset>& source) {
+    if (!source->resource || !source->resource->isValid()) return std::nullopt;
+    MeshBinding result;
+    result.source = source;
+    if (mesh.primitiveId.empty()) {
+        if (!source->primitives.empty() || mesh.range || mesh.lod) return std::nullopt;
+        result.material = source->material;
+        result.bounds = source->localBounds;
+    } else {
+        const auto* primitive = source->primitive(mesh.primitiveId);
+        const auto material = source->materials.find(mesh.materialSlot);
+        if (!source->bvh || !primitive || primitive->materialSlot != mesh.materialSlot ||
+            material == source->materials.end() || !material->second || mesh.lod >= primitive->levels.size())
+            return std::nullopt;
+        const auto& level = primitive->levels[mesh.lod];
+        if (!level.range.valid(source->resource->indexCount())) return std::nullopt;
+        result.material = material->second;
+        result.bounds = level.bounds;
+        result.range = level.range;
+    }
+    if (mesh.materialInstance) {
+        result.instance = std::make_shared<MaterialInstance>(result.material);
+        result.instance->overrides = mesh.materialInstance->overrides;
+    }
+    return result;
+}
 }
 
 bool Scene::attachModel(const ModelAsset& asset, std::uint64_t sceneId, SceneNode::Id parentId) {
@@ -144,33 +196,49 @@ bool Scene::attachModel(const ModelAsset& asset, std::uint64_t sceneId, SceneNod
 
 std::size_t Scene::refreshModel(const ModelAsset& asset) {
     std::unordered_map<std::string, std::shared_ptr<MeshAsset>> replacements;
-    for (const auto& mesh : asset.meshes)
-        if (mesh && mesh->resource && !mesh->meshKey.empty()) replacements.emplace(mesh->meshKey, mesh);
+    for (const auto& mesh : asset.meshes) {
+        if (!mesh || mesh->meshKey.empty()) continue;
+        const auto entry = replacements.emplace(mesh->meshKey, mesh);
+        if (!entry.second) entry.first->second.reset();
+    }
 
-    // 先收集再应用，保持节点、槽位、变换以及各实例的显式材质覆盖不变。
-    struct Change { Mesh* mesh; std::shared_ptr<MeshAsset> source; };
+    struct Change { Mesh* mesh; MeshBinding binding; };
     std::vector<Change> changes;
     for (auto* node : getMeshNodes()) {
         for (const auto& mesh : node->getMeshes()) {
             if (!mesh->source || mesh->source->meshKey.empty()) continue;
             const auto next = replacements.find(mesh->source->meshKey);
-            if (next == replacements.end() || next->second == mesh->source) continue;
-            if (mesh->source->materialKey.empty() || mesh->source->materialKey != next->second->materialKey) {
-                Logger::Warn("Retaining mesh with unmatched material. mesh=" + mesh->name);
+            if (next == replacements.end() || !next->second || next->second == mesh->source) continue;
+            if (mesh->primitiveId.empty()) {
+                if (mesh->source->materialKey.empty() || mesh->source->materialKey != next->second->materialKey) {
+                    Logger::Warn("Retaining mesh with unmatched material. mesh=" + mesh->name);
+                    continue;
+                }
+                // 手工范围没有跨版本身份，即使仍在界内也可能指向另一组面。
+                if (mesh->range) {
+                    Logger::Warn("Retaining mesh with untracked index range. node=" + node->GetName() +
+                        ", slot=" + std::to_string(mesh->slotId()) + ", mesh=" + mesh->name);
+                    continue;
+                }
+            } else {
+                const auto* original = mesh->source->primitive(mesh->primitiveId);
+                if (!original || original->materialSlot != mesh->materialSlot ||
+                    mesh->lod >= original->levels.size() || mesh->range != original->levels[mesh->lod].range) {
+                    Logger::Warn("Retaining mesh with a custom primitive range. node=" + node->GetName() +
+                        ", primitive=" + mesh->primitiveId + ", slot=" + mesh->materialSlot);
+                    continue;
+                }
+            }
+            auto binding = prepareMesh(*mesh, next->second);
+            if (!binding) {
+                Logger::Warn("Retaining mesh without matching primitive, material slot or LOD. node=" +
+                    node->GetName() + ", primitive=" + mesh->primitiveId + ", slot=" + mesh->materialSlot);
                 continue;
             }
-            // 手工指定的索引段没有跨版本身份。即使仍在界内，重导后也可能指向另一组面。
-            if (mesh->range) {
-                Logger::Warn("Retaining mesh with untracked index range. node=" + node->GetName() +
-                    ", slot=" + std::to_string(mesh->slotId()) + ", mesh=" + mesh->name);
-                continue;
-            }
-            changes.push_back({mesh.get(), next->second});
+            changes.push_back({mesh.get(), std::move(*binding)});
         }
     }
-    for (const auto& change : changes) {
-        assignMeshAsset(*change.mesh, asset, change.source);
-    }
+    for (const auto& change : changes) change.binding.publish(*change.mesh, asset);
     return changes.size();
 }
 
@@ -184,14 +252,26 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
             continue;
         }
         const std::shared_ptr<MeshAsset>& meshAsset = asset.meshes[meshIndex];
-        auto mesh = std::make_unique<Mesh>();
-        mesh->name = meshAsset->name;
-        assignMeshAsset(*mesh, asset, meshAsset);
-        if (!mesh->resource) {
-            Logger::Error("Skipping mesh without a shared resource. mesh=" + meshAsset->name);
-            continue;
-        }
-        go->addMesh(std::move(mesh));
+        const auto add = [&](const MeshPrimitive* primitive) {
+            auto mesh = std::make_unique<Mesh>();
+            mesh->name = meshAsset->name;
+            if (primitive) {
+                mesh->primitiveId = primitive->id;
+                mesh->materialSlot = primitive->materialSlot;
+                mesh->name += " / " + primitive->id;
+            } else {
+                mesh->materialSlot = meshAsset->materialKey;
+            }
+            const auto binding = prepareMesh(*mesh, meshAsset);
+            if (!binding) {
+                Logger::Error("Skipping mesh with invalid geometry binding. mesh=" + mesh->name);
+                return;
+            }
+            binding->publish(*mesh, asset);
+            go->addMesh(std::move(mesh));
+        };
+        if (meshAsset->primitives.empty()) add(nullptr);
+        for (const auto& primitive : meshAsset->primitives) add(&primitive);
     }
 
     for (const auto& child : node.children) {

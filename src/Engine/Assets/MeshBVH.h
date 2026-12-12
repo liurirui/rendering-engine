@@ -26,6 +26,8 @@ public:
     // 只保留局部包围盒、树结构和面序号。输入非法时保持原树，空网格和全退化网格得到空树。
     bool build(const MeshAsset& mesh);
     const Bounds& bounds() const;
+    // 借用非退化面序号，顺序由建树决定，重建后失效。
+    const std::vector<std::uint32_t>& activeFaces() const { return faces_; }
 
     // 查询须使用建树时的几何版本。位置或索引改变后应重建。局部射线无需归一化，
     // 双面命中取射线正向最近点，包含原点，等距时取整个索引缓冲中序号较小的面。

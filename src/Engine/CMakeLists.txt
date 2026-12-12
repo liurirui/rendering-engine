@@ -96,6 +96,7 @@ set(Assets_SOURCES
     "${CURRENT_DIR}/Assets/Material.h"
     "${CURRENT_DIR}/Assets/MaterialSchema.h"
     "${CURRENT_DIR}/Assets/MaterialSchema.cpp"
+    "${CURRENT_DIR}/Assets/MeshAsset.cpp"
     "${CURRENT_DIR}/Assets/MeshBVH.cpp"
     "${CURRENT_DIR}/Assets/MeshBVH.h"
     "${CURRENT_DIR}/Assets/MeshRange.h"

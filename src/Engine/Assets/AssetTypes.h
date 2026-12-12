@@ -4,14 +4,30 @@
 #include <Base/Bounds.h>
 #include "MeshResource.h"
 #include "MeshBVH.h"
+#include "MeshRange.h"
 #include "AssetIdentity.h"
 #include "Material.h"
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 #include <glm/glm.hpp>
 
 NAMESPACE_START
+
+struct MeshLevel {
+    MeshRange range;
+    // 仅包围该级有效三角形的局部坐标。空段和全退化段没有有效包围盒。
+    Bounds bounds;
+    std::size_t degenerateFaces = 0;
+};
+
+struct MeshPrimitive {
+    // 在同一网格内按稳定 ID 区分子网格，多个子网格可以共用一个材质槽。
+    std::string id;
+    std::string materialSlot;
+    std::vector<MeshLevel> levels; // 从 LOD 0 开始，各级共用网格的顶点和索引缓冲。
+};
 
 struct MeshAsset {
     // MeshAsset 只描述导入后的共享 CPU 几何、局部包围盒和材质引用；resource 是可共享的 GPU 表示。
@@ -30,19 +46,15 @@ struct MeshAsset {
     bool hasTexCoords1 = false;
     IndexType indexType = IndexType::UInt32;
     bool hasSkin = false;
-    // 发布后几何只读。变更顶点或索引时在候选副本上重建，成功后才能整体交给场景。
     std::shared_ptr<const MeshBVH> bvh;
-    bool rebuildGeometry() {
-        auto candidate = std::make_shared<MeshBVH>();
-        if (!candidate->build(*this)) {
-            bvh.reset();
-            localBounds = {};
-            return false;
-        }
-        localBounds = candidate->bounds();
-        bvh = std::move(candidate);
-        return true;
-    }
+    // 未声明子网格时沿用整网格与原有 material。
+    std::vector<MeshPrimitive> primitives;
+    std::map<std::string, std::shared_ptr<MaterialAsset>> materials;
+    std::size_t degenerateFaces = 0; // 按索引缓冲计数，重叠范围不会重复统计。
+    // 返回值借用自 primitives，修改容器后应按 ID 重新查询。
+    const MeshPrimitive* primitive(const std::string& id) const;
+    // 发布后几何只读。在候选副本上重建 BVH、包围盒和统计，校验失败时丢弃候选。
+    bool rebuildGeometry();
     std::size_t uploadBytes() const {
         return vertices.size() * sizeof(MeshVertex) + indices.size() * indexSize(indexType);
     }

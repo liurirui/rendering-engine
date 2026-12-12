@@ -3,6 +3,7 @@
 #include <glfw3.h>
 #include <Engine/Assets/AssetManager.h>
 #include <Application/MaterialTextures.h>
+#include "mesh_primitives_fixture.h"
 #include <Application/ProjectDocument.h>
 #include <sstream>
 #include <Engine/Assets/AssetTypes.h>
@@ -3122,6 +3123,10 @@ static void run() {
         initial->version.content != replacement->version.content && assets.loadModelAsset(moved) == replacement,
         "explicit reload did not update the stable asset");
     verifyMeshRanges(context);
+    {
+        AssetManager primitiveAssets(context, ".");
+        verifyMeshPrimitives(primitiveAssets);
+    }
     verifyExtractedInstanceKeys(red->meshes.front()->resource);
     verifyMaterialSnapshots(red->meshes.front()->resource);
     Material& r = red->meshes[0]->material->material;

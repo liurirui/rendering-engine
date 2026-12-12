@@ -25,6 +25,9 @@ private:
     SceneNode::Id nodeId_ = 0;
     Mesh::SlotId slot_ = 0;
     std::string assetKey_;
+    std::string primitiveId_;
+    std::string materialSlot_;
+    std::weak_ptr<const MeshAsset> source_;
     MaterialScope scope_ = MaterialScope::Instance;
     std::weak_ptr<MaterialAsset> asset_;
 };

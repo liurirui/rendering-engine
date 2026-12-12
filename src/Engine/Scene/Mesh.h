@@ -7,7 +7,7 @@
 #include <optional>
 #include <cstdint>
 #include <string>
-#include<memory>
+#include <memory>
 
 NAMESPACE_START
 
@@ -25,6 +25,11 @@ struct ModelAsset;
         // 仅挂入节点后有效。复制的网格再次挂入时取得新槽，槽号不随显示顺序变化。
         SlotId slotId() const { return slotId_; }
 
+        // 空 primitiveId 表示旧整网格。稳定名称在同一来源网格内有效，LOD 不改变材质槽。
+        std::string primitiveId;
+        std::string materialSlot;
+        std::size_t lod = 0;
+        bool selectLod(std::size_t level);
         // 缺省范围绘制整个网格。显式范围的 localBounds 须包住该段全部顶点。
         std::optional<MeshRange> range;
         bool visible = true;
