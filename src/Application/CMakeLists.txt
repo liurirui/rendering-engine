@@ -1,5 +1,6 @@
 # 应用命令不依赖窗口或图形后端，测试和宿主共用。
 add_library(editing STATIC EditHistory.h MaterialEditing.h MaterialEditing.cpp MaterialTextures.h MaterialTextures.cpp
+    MeshEditing.h MeshEditing.cpp
     ProjectMaterials.h ProjectMaterials.cpp ProjectDocument.h ProjectDocument.cpp)
 target_link_libraries(editing PUBLIC engine)
 set_property(TARGET editing PROPERTY FOLDER "Application")

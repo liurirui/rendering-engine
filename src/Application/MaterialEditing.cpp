@@ -6,12 +6,6 @@
 NAMESPACE_START
 
 namespace {
-// 同一批资产可能共用所有权，仍须按所指对象区分版本。空来源也不能与失效弱引用混淆。
-template<class T>
-bool sameVersion(const std::weak_ptr<T>& captured, const std::weak_ptr<T>& current) {
-    return captured.lock() == current.lock() && !captured.owner_before(current) && !current.owner_before(captured);
-}
-
 std::string materialKey(const Mesh& mesh) {
     if (!mesh.source) return {};
     if (!mesh.primitiveId.empty()) {
@@ -28,47 +22,33 @@ std::string materialKey(const Mesh& mesh) {
 std::optional<MaterialTarget> MaterialTarget::capture(const Scene& scene, const Mesh& mesh, MaterialScope scope) {
     if (!mesh.effectiveMaterialAsset() || (scope != MaterialScope::Instance && scope != MaterialScope::Shared))
         return std::nullopt;
-    for (const auto* node : scene.getMeshNodes()) {
-        if (node->findMesh(mesh.slotId()) == &mesh) {
-            MaterialTarget result;
-            result.sceneId_ = scene.getInstanceId();
-            result.nodeId_ = node->getId();
-            result.slot_ = mesh.slotId();
-            result.asset_ = mesh.effectiveMaterialAsset();
-            result.primitiveId_ = mesh.primitiveId;
-            result.materialSlot_ = mesh.materialSlot;
-            result.source_ = mesh.source;
-            result.assetKey_ = materialKey(mesh);
-            result.scope_ = scope;
-            return result;
-        }
-    }
-    return std::nullopt;
+    const auto target = MeshTarget::capture(scene, mesh);
+    if (!target) return std::nullopt;
+    MaterialTarget result;
+    result.mesh_ = *target;
+    result.asset_ = mesh.effectiveMaterialAsset();
+    result.assetKey_ = materialKey(mesh);
+    result.scope_ = scope;
+    return result;
 }
 
 bool MaterialTarget::sameTarget(const MaterialTarget& other) const {
-    return sceneId_ == other.sceneId_ && nodeId_ == other.nodeId_ && slot_ == other.slot_ &&
-        primitiveId_ == other.primitiveId_ && materialSlot_ == other.materialSlot_ &&
-        sameVersion(source_, other.source_) &&
-        scope_ == other.scope_ && assetKey_ == other.assetKey_ &&
-        sameVersion(asset_, other.asset_);
+    return mesh_.sameTarget(other.mesh_) && scope_ == other.scope_ && assetKey_ == other.assetKey_ &&
+        sameAssetVersion(asset_, other.asset_);
 }
 
 Mesh* MaterialTarget::resolve(Scene& scene) const {
-    if (scene.getInstanceId() != sceneId_) return nullptr;
-    const auto* node = scene.findNode(nodeId_);
-    auto* mesh = node ? node->findMesh(slot_) : nullptr;
-    if (!mesh || mesh->primitiveId != primitiveId_ || mesh->materialSlot != materialSlot_ ||
-        !sameVersion(source_, std::weak_ptr{mesh->source})) return nullptr;
+    auto* mesh = mesh_.resolve(scene);
+    if (!mesh) return nullptr;
     const auto asset = mesh->effectiveMaterialAsset();
-    if (!asset || !sameVersion(asset_, std::weak_ptr{asset}) || materialKey(*mesh) != assetKey_) return nullptr;
+    if (!asset || !sameAssetVersion(asset_, std::weak_ptr{asset}) || materialKey(*mesh) != assetKey_) return nullptr;
     return mesh;
 }
 
 std::vector<SceneNode::Id> MaterialTarget::affectedNodes(Scene& scene) const {
     const auto* mesh = resolve(scene);
     if (!mesh) return {};
-    if (scope_ == MaterialScope::Instance) return {nodeId_};
+    if (scope_ == MaterialScope::Instance) return {mesh_.nodeId()};
     const auto asset = mesh->effectiveMaterialAsset();
     std::vector<SceneNode::Id> nodes;
     for (const auto* node : scene.getMeshNodes()) {

@@ -123,10 +123,32 @@ std::unique_ptr<SceneNode> Scene::instantiateModel(const ModelAsset& asset) {
     return asset.root ? instantiateModelNode(*asset.root, asset) : nullptr;
 }
 
+bool Mesh::matchesGeometryRange() const {
+    const auto& geometry = geometryAsset();
+    if (!geometry || (range && !range->valid(geometry->indices.size()))) return false;
+    if (primitiveId.empty()) return lod == 0 && geometry->primitives.empty();
+    const auto* part = geometry->primitive(primitiveId);
+    return part && part->materialSlot == materialSlot && lod < part->levels.size() &&
+        range == part->levels[lod].range;
+}
+
+void Mesh::publishGeometry(const std::shared_ptr<const MeshAsset>& version) {
+    editedGeometry_ = version == source ? nullptr : version;
+    const auto& geometry = geometryAsset();
+    resource = geometry->resource;
+    hasNormals = geometry->hasNormals;
+    hasTexCoords = geometry->hasTexCoords;
+    hasTangents = geometry->hasTangents;
+    if (!primitiveId.empty()) selectLod(lod);
+    else if (!range) localBounds = geometry->localBounds;
+    ++geometryRevision;
+}
+
 bool Mesh::selectLod(std::size_t level) {
-    if (!source || !resource) return false;
+    const auto& geometry = geometryAsset();
+    if (!geometry || !resource) return false;
     if (primitiveId.empty()) return level == 0 && !range;
-    const auto* primitive = source->primitive(primitiveId);
+    const auto* primitive = geometry->primitive(primitiveId);
     if (!primitive || primitive->materialSlot != materialSlot || level >= primitive->levels.size()) return false;
     const auto& next = primitive->levels[level];
     if (!next.range.valid(resource->indexCount())) return false;
@@ -209,6 +231,11 @@ std::size_t Scene::refreshModel(const ModelAsset& asset) {
             if (!mesh->source || mesh->source->meshKey.empty()) continue;
             const auto next = replacements.find(mesh->source->meshKey);
             if (next == replacements.end() || !next->second || next->second == mesh->source) continue;
+            if (mesh->geometryAsset() != mesh->source) {
+                Logger::Warn("Retaining edited geometry. node=" + node->GetName() +
+                    ", slot=" + std::to_string(mesh->slotId()));
+                continue;
+            }
             if (mesh->primitiveId.empty()) {
                 if (mesh->source->materialKey.empty() || mesh->source->materialKey != next->second->materialKey) {
                     Logger::Warn("Retaining mesh with unmatched material. mesh=" + mesh->name);
@@ -221,18 +248,18 @@ std::size_t Scene::refreshModel(const ModelAsset& asset) {
                     continue;
                 }
             } else {
-                const auto* original = mesh->source->primitive(mesh->primitiveId);
-                if (!original || original->materialSlot != mesh->materialSlot ||
-                    mesh->lod >= original->levels.size() || mesh->range != original->levels[mesh->lod].range) {
+                if (!mesh->matchesGeometryRange()) {
                     Logger::Warn("Retaining mesh with a custom primitive range. node=" + node->GetName() +
-                        ", primitive=" + mesh->primitiveId + ", slot=" + mesh->materialSlot);
+                        ", slot=" + std::to_string(mesh->slotId()) + ", primitive=" + mesh->primitiveId +
+                        ", materialSlot=" + mesh->materialSlot);
                     continue;
                 }
             }
             auto binding = prepareMesh(*mesh, next->second);
             if (!binding) {
                 Logger::Warn("Retaining mesh without matching primitive, material slot or LOD. node=" +
-                    node->GetName() + ", primitive=" + mesh->primitiveId + ", slot=" + mesh->materialSlot);
+                    node->GetName() + ", slot=" + std::to_string(mesh->slotId()) + ", primitive=" + mesh->primitiveId +
+                    ", materialSlot=" + mesh->materialSlot);
                 continue;
             }
             changes.push_back({mesh.get(), std::move(*binding)});
@@ -384,7 +411,7 @@ std::optional<MeshHit> Scene::pickRay(const glm::dvec3& origin, const glm::dvec3
         const glm::dvec3 localOrigin(inverse * glm::dvec4(origin, 1));
         const glm::dvec3 localDirection(inverse * glm::dvec4(direction / scale, 0));
         for (const auto& mesh : node->getMeshes()) {
-            const auto& asset = mesh->source;
+            const auto& asset = mesh->geometryAsset();
             if (!mesh->visible || !asset || !asset->bvh ||
                 !intersectsBounds(mesh->localBounds, localOrigin, localDirection)) continue;
             const auto range = mesh->range.value_or(MeshRange{0, static_cast<std::uint32_t>(asset->indices.size())});

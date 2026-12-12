@@ -1,7 +1,6 @@
 #pragma once
 
-#include "EditHistory.h"
-#include <Scene/Scene.h>
+#include "MeshEditing.h"
 
 NAMESPACE_START
 
@@ -21,13 +20,8 @@ public:
 
 private:
     MaterialTarget() = default;
-    std::uint64_t sceneId_ = 0;
-    SceneNode::Id nodeId_ = 0;
-    Mesh::SlotId slot_ = 0;
+    MeshTarget mesh_;
     std::string assetKey_;
-    std::string primitiveId_;
-    std::string materialSlot_;
-    std::weak_ptr<const MeshAsset> source_;
     MaterialScope scope_ = MaterialScope::Instance;
     std::weak_ptr<MaterialAsset> asset_;
 };

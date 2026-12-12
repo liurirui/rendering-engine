@@ -5,12 +5,14 @@
 #include "AssetIdentity.h"
 #include "TextureSource.h"
 #include "ModelLoadQueue.h"
+#include "MeshBasis.h"
 #include "ShaderLibrary.h"
 #include <filesystem>
 #include <list>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 NAMESPACE_START
 
@@ -32,7 +34,11 @@ struct MeshResourceStats {
     size_t cacheHitCount = 0;
     size_t vertexCount = 0;
     size_t indexCount = 0;
+    // 按每个上传版本的完整顶点与索引逻辑大小累计，共享的索引也计入各版本。
     size_t gpuBufferBytes = 0;
+    // 几何编辑实际从 CPU 上传的合并段数与字节数，不含设备内复制。
+    size_t patchCount = 0;
+    size_t patchBytes = 0;
 };
 
 class AssetManager {
@@ -78,6 +84,9 @@ public:
     // 程序化几何键由调用方保证唯一。缓存共享 CPU 与 GPU 几何，名称和材质仍由各实例指定。
     std::shared_ptr<const MeshAsset> loadProceduralMesh(const std::string& key, const MeshAsset& asset);
     std::shared_ptr<MeshResource> loadMeshResource(const std::string& key, const MeshAsset& meshAsset);
+    // 设备线程同步调用。源顶点和索引须与已发布的 BVH、GPU 几何对应且保持只读。
+    // 返回独立版本，不改写来源缓存。失败或没有实际修改时返回空。
+    std::shared_ptr<const MeshAsset> editMesh(const MeshAsset& source, const std::vector<MeshBasisEdit>& edits);
     // 主线程主动清除仅由缓存持有的模型和图片。实例仍然持有其引用的网格与材质。
     void releaseUnusedModels();
     MeshResourceStats getMeshResourceStats() const;
@@ -121,6 +130,7 @@ private:
     std::uint64_t nextRevision_ = 0;
     std::unordered_map<std::string, std::uint64_t> revisions_;
     std::shared_ptr<MeshResource> createMeshResource(const std::string& key, const MeshAsset& mesh);
+    std::shared_ptr<MeshResource> trackMeshResource(std::unique_ptr<MeshResource> resource);
     void recordMeshUpload(const MeshAsset& mesh);
 
     RenderContext& renderContext_;

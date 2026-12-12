@@ -1,3 +1,4 @@
+#include "mesh_basis_fixture.h"
 #include <Assets/AssetTypes.h>
 #include <Scene/Scene.h>
 #include <Base/Camera.h>
@@ -261,6 +262,7 @@ void verifyTree() {
 }
 
 int main() try {
+    realtimerenderingengine::verifyMeshBasis();
     verifyHoleAndRebuild();
     verifyWorldDistance();
     verifyTieAndRange();

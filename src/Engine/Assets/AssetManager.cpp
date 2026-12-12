@@ -5,6 +5,7 @@
 #include "AssetTypes.h"
 #include <RHI/RenderContext.h>
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <cstdlib>
 #include <cstdio>
@@ -561,19 +562,90 @@ std::shared_ptr<MeshResource> AssetManager::createMeshResource(const std::string
     auto created = std::make_unique<MeshResource>(renderContext_,
         meshAsset.vertices, meshAsset.indices, meshAsset.hasNormals,
         meshAsset.hasTexCoords, meshAsset.hasTangents, meshAsset.hasTexCoords1, meshAsset.indexType, meshAsset.hasSkin);
-    if (created->isValid()) ++residency_->live;
-    std::shared_ptr<MeshResource> resource(created.release(), [counts = residency_](MeshResource* mesh) {
-        if (mesh->isValid()) {
-            --counts->live;
-            ++counts->retired;
-        }
-        delete mesh;
-    });
-    if (!resource->isValid()) {
-        Logger::Error("Mesh resource upload failed. key=" + key);
-        return nullptr;
-    }
+    auto resource = trackMeshResource(std::move(created));
+    if (!resource) Logger::Error("Mesh resource upload failed. key=" + key);
     return resource;
+}
+
+std::shared_ptr<MeshResource> AssetManager::trackMeshResource(std::unique_ptr<MeshResource> resource) {
+    if (!resource || !resource->isValid()) return {};
+    ++residency_->live;
+    return {resource.release(), [counts = residency_](MeshResource* mesh) {
+        --counts->live;
+        ++counts->retired;
+        delete mesh;
+    }};
+}
+
+namespace {
+bool sameBasisVector(const glm::vec3& a, const glm::vec3& b) {
+    // 未选中的旧数据可能带有 NaN。原样保留的分量不能引入额外的上传段。
+    for (int k = 0; k < 3; ++k)
+        if (a[k] != b[k] && !(std::isnan(a[k]) && std::isnan(b[k]))) return false;
+    return true;
+}
+
+bool basisChanged(const MeshAsset& source, const MeshAsset& candidate, std::size_t i) {
+    // 新增属性对整条顶点流生效，不能读取旧版尚未启用的字段。
+    if (source.hasNormals != candidate.hasNormals || source.hasTangents != candidate.hasTangents) return true;
+    const auto& before = source.vertices[i];
+    const auto& after = candidate.vertices[i];
+    if (candidate.hasNormals && !sameBasisVector(before.normal, after.normal)) return true;
+    return candidate.hasTangents && (!sameBasisVector(before.tangent, after.tangent) ||
+        !sameBasisVector(before.bitangent, after.bitangent));
+}
+
+std::vector<VertexPatch> basisPatches(const MeshAsset& source, const MeshAsset& candidate) {
+    std::vector<VertexPatch> patches;
+    for (std::size_t i = 0; i < candidate.vertices.size(); ++i) {
+        if (!basisChanged(source, candidate, i)) continue;
+        if (!patches.empty() && patches.back().firstVertex + patches.back().vertexCount == i)
+            ++patches.back().vertexCount;
+        else
+            patches.push_back({static_cast<std::uint32_t>(i), 1, &candidate.vertices[i]});
+    }
+    return patches;
+}
+}
+
+std::shared_ptr<const MeshAsset> AssetManager::editMesh(const MeshAsset& source,
+    const std::vector<MeshBasisEdit>& edits) try {
+    if (edits.empty() || !source.bvh || !source.resource || !source.resource->matches(renderContext_, source)) return {};
+    auto candidate = std::make_shared<MeshAsset>(source);
+    // 法线与切线不改变位置和拓扑。先重建各级包围盒和 BVH，后续操作共用已校验的面号。
+    if (!candidate->rebuildGeometry()) return {};
+    bool changedDuringReplay = false;
+    for (std::size_t i = 0; i < edits.size(); ++i) {
+        if (!rebuildMeshBasis(*candidate, edits[i])) return {};
+        if (i + 1 < edits.size()) {
+            for (std::size_t v = 0; !changedDuringReplay && v < candidate->vertices.size(); ++v)
+                changedDuringReplay = basisChanged(source, *candidate, v);
+        }
+    }
+    candidate->basisEdits.insert(candidate->basisEdits.end(), edits.begin(), edits.end());
+    const auto patches = basisPatches(source, *candidate);
+    if (patches.empty()) {
+        // 多步回放可能回到初始基底。独立的 CPU 版本保留副本关系，GPU 几何仍可只读共享。
+        return changedDuringReplay ? candidate : nullptr;
+    }
+
+    std::unique_ptr<MeshResource> created(new MeshResource(*source.resource, candidate->hasNormals,
+        candidate->hasTangents, patches));
+    candidate->resource = trackMeshResource(std::move(created));
+    if (!candidate->resource) {
+        Logger::Error("Mesh vertex patch upload failed. key=" + source.meshKey);
+        return {};
+    }
+    recordMeshUpload(*candidate);
+    meshResourceStats_.patchCount += patches.size();
+    for (const auto& patch : patches) meshResourceStats_.patchBytes += patch.vertexCount * sizeof(MeshVertex);
+    return candidate;
+} catch (const std::exception& error) {
+    Logger::Error("Mesh edit failed. key=" + source.meshKey + ", reason=" + error.what());
+    return {};
+} catch (...) {
+    Logger::Error("Mesh edit failed with unknown exception. key=" + source.meshKey);
+    return {};
 }
 
 void AssetManager::recordMeshUpload(const MeshAsset& meshAsset) {

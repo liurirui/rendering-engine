@@ -10,6 +10,7 @@
 #include "shader_include_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
+#include <Engine/Assets/MeshBasis.h>
 #include <Engine/Assets/MeshRange.h>
 #include <Engine/Base/Camera.h>
 #include <Engine/Renderer/Renderer.h>
@@ -277,6 +278,85 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         std::cout << backend << " shorter mesh: refreshed whole and retained segment visible\n";
         std::cout << backend << " index ranges " << (type == IndexType::UInt16 ? "UInt16" : "UInt32")
                   << ": first=0/3 red/green, hidden separately, restored, blended left, surface and depth verified\n";
+    }
+    {
+        // 沿对角线断开共享顶点，使面 1 的修改只覆盖左侧。交换 U、V 后切线指向 +Y，副切线指向 +X。
+        MeshAsset splitQuad;
+        splitQuad.hasNormals = splitQuad.hasTexCoords = true;
+        for (auto index : quad.indices) {
+            auto vertex = quad.vertices[index];
+            vertex.normal = {0, -.6f, .8f};
+            vertex.texCoords = {vertex.position.y, vertex.position.x};
+            splitQuad.indices.push_back(static_cast<unsigned>(splitQuad.vertices.size()));
+            splitQuad.vertices.push_back(vertex);
+        }
+        const auto source = assets.loadProceduralMesh("opaque-color:editable-basis", splitQuad);
+        require(source != nullptr, "editable basis mesh unavailable");
+        const auto mapped = [&](glm::vec4 pixel) {
+            TextureDesc desc;
+            desc.width = desc.height = 1;
+            desc.format = TextureFormat::RGBA32_Float;
+            const TextureUpload2D upload{&pixel, sizeof(pixel)};
+            auto asset = std::make_shared<MaterialAsset>();
+            asset->material.normalMap = context.createTexture2D(desc, &upload);
+            require(asset->material.hasNormalMap(), "basis probe texture unavailable");
+            return asset;
+        };
+        const auto plain = std::make_shared<MaterialAsset>();
+        const auto tangent = mapped({1, .5f, .5f, 1});
+        const auto bitangent = mapped({.5f, 1, .5f, 1});
+        const auto snapshot = [](const MeshAsset& asset, const std::shared_ptr<MaterialAsset>& material) {
+            RenderFrameInput input;
+            auto& item = input.instances.emplace_back();
+            item.meshResource = asset.resource;
+            item.materialAsset = material;
+            item.localBounds = asset.localBounds;
+            item.supportsNormalMapping = asset.hasNormals && asset.hasTexCoords && asset.hasTangents;
+            item.castShadows = false;
+            return input;
+        };
+        const auto check = [&](const RenderFrameInput& input, glm::vec2 right, glm::vec2 left) {
+            RenderFrameOptions probe;
+            probe.exportNormalRoughness = true;
+            beginFrame();
+            const auto frame = renderer.renderFrame(input, camera, probe);
+            endFrame();
+            require(frame.sceneNormalRoughness && !renderer.getLastRenderGraphStats().failedPassCount,
+                "edited basis surface not rendered");
+            const auto pixels = readPixels(*frame.sceneNormalRoughness);
+            const auto matches = [&](float x, glm::vec2 expected) {
+                const auto i = pixelIndex(frame.sceneExtent, projectPixel(frame.sceneExtent, {x, 0, 0}));
+                const auto actual = pixels.at(i);
+                return actual.a == 1.f && glm::all(glm::lessThanEqual(glm::abs(glm::vec2(actual) - expected),
+                    glm::vec2(.51f / 255.f)));
+            };
+            require(matches(.5f, right) && matches(-.5f, left), "edited basis changed the wrong face or direction");
+        };
+        // 旧法线 (0,-.6,.8) 上正交化的 +Y 为 (0,.8,.6)。八面体编码时两者的 L1 范数均为 1.4。
+        const glm::vec2 oldNormal(.5f, 2.f / 7.f), oldTangent(.5f, 11.f / 14.f);
+        const auto original = snapshot(*source, plain);
+        check(original, oldNormal, oldNormal);
+        const auto initialStats = assets.getMeshResourceStats();
+        const auto generated = assets.editMesh(*source, {{{0, 6}, std::nullopt, MeshBasisMode::Tangents}});
+        const auto fullStats = assets.getMeshResourceStats();
+        require(generated && generated->hasTangents && fullStats.patchCount == initialStats.patchCount + 1 &&
+            fullStats.patchBytes == initialStats.patchBytes + 6 * sizeof(MeshVertex), "expected six tangent updates");
+        const auto beforeNormals = snapshot(*generated, plain);
+        const auto beforeTangents = snapshot(*generated, tangent);
+        check(beforeNormals, oldNormal, oldNormal);
+        check(beforeTangents, oldTangent, oldTangent);
+        const auto edited = assets.editMesh(*generated, {{{0, 6}, 1u, MeshBasisMode::NormalsAndTangents}});
+        const auto localStats = assets.getMeshResourceStats();
+        require(edited && edited->resource != generated->resource && localStats.patchCount == fullStats.patchCount + 1 &&
+            localStats.patchBytes == fullStats.patchBytes + 3 * sizeof(MeshVertex), "expected three local vertex updates");
+        check(snapshot(*edited, plain), oldNormal, {.5f, .5f});
+        check(snapshot(*edited, tangent), oldTangent, {.5f, 1});
+        check(snapshot(*edited, bitangent), {1, .5f}, {1, .5f});
+        check(original, oldNormal, oldNormal);
+        check(beforeNormals, oldNormal, oldNormal);
+        check(beforeTangents, oldTangent, oldTangent);
+        std::cout << backend << " edited basis: left N +Z, T +Y, B +X, right and previous versions unchanged, bytes "
+                  << fullStats.patchBytes - initialStats.patchBytes << '/' << localStats.patchBytes - fullStats.patchBytes << '\n';
     }
     const glm::vec4 expectedBlend(glm::mix(glm::mix(baseColor, farColor, .5f), nearColor, .25f), 1.f);
     // 无直射与环境贴图时，单位环境色使线性 HDR 等于基础色。左右两块共用几何和基础资产。

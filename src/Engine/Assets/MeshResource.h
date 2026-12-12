@@ -12,6 +12,7 @@
 NAMESPACE_START
 
 class RenderContext;
+struct MeshAsset;
 
 struct MeshVertex {
     glm::vec3 position;
@@ -51,6 +52,11 @@ public:
     size_t indexCount() const { return indexCount_; }
 
 private:
+    friend class AssetManager;
+    MeshResource(const MeshResource& source, bool hasNormals, bool hasTangents, const std::vector<VertexPatch>& patches);
+    bool matches(const RenderContext& context, const MeshAsset& source) const;
+
+    RenderContext& context_; // 借用创建设备，所有几何版本都必须在设备之前释放。
     VertexLayout layout_;
     std::unique_ptr<Geometry> geometry_;
     size_t vertexCount_ = 0;
@@ -58,6 +64,9 @@ private:
     IndexType indexType_;
     bool uv0_ = false;
     bool uv1_ = false;
+    bool normals_ = false;
+    bool tangents_ = false;
+    bool skin_ = false;
 };
 
 NAMESPACE_END

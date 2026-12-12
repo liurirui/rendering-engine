@@ -11,6 +11,7 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
     scene.updateWorldTransforms();
     RenderFrameInput input;
     input.historyKey = scene.getInstanceId();
+    input.meshEditRevision = scene.meshEditRevision();
     input.environmentHdrPath = scene.getEnvironmentHdrPath();
     input.lightLifetime = scene.retainLights();
     input.directionalLight = scene.GetMainDirectionalLight();

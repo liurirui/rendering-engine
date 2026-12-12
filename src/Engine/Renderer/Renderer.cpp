@@ -253,6 +253,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         }
         frame.viewHistoryStatus = options.resetMotionHistory ? ViewHistoryStatus::ExplicitReset :
             history->match(options.viewId, input.historyKey, sceneInput, frame.view.cameraId);
+        if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous && history->meshEditRevision != input.meshEditRevision)
+            frame.viewHistoryStatus = ViewHistoryStatus::ExplicitReset;
         if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous && history->reconstruction != reconstruction)
             frame.viewHistoryStatus = ViewHistoryStatus::ReconstructionChanged;
         if (history->reconstruction == UpscalerMode::Taau && reconstruction != UpscalerMode::Taau) {
@@ -645,6 +647,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         history->submission = renderContext_.recordingSubmission();
         history->sampling = {frame.jitterPixels, upscaleInput.sceneExtent, upscaleInput.displayExposure};
         history->worldKey = input.historyKey;
+        history->meshEditRevision = input.meshEditRevision;
         history->sceneInput = sceneInput;
         history->status = ViewHistoryStatus::Continuous;
         history->nextJitterSample = options.needsHaltonJitter() ? (jitterIndex + 1) % jitterPhaseCount : 0;

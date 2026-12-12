@@ -69,6 +69,8 @@ struct RenderFrameInput {
     std::shared_ptr<const LightCollection> lightLifetime;
     std::vector<const SpotLight*> spotLights;
     std::vector<RenderFogMedium> fogMedia;
+    // 同一世界内发布网格编辑后递增，避免时域累积混合修改前的画面。
+    std::uint64_t meshEditRevision = 0;
 };
 
 NAMESPACE_END

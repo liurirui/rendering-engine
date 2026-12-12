@@ -232,6 +232,7 @@ private:
         CameraView view;
         ViewSamplingHistory sampling;
         std::uint64_t worldKey = 0;
+        std::uint64_t meshEditRevision = 0;
         RenderViewId viewId;
         bool sceneInput = false;
         UpscalerMode reconstruction = UpscalerMode::Spatial;

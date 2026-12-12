@@ -30,6 +30,8 @@ struct ModelAsset;
         std::string materialSlot;
         std::size_t lod = 0;
         bool selectLod(std::size_t level);
+        // 具名段须与当前级别声明一致。无名的手工范围只需有效。
+        bool matchesGeometryRange() const;
         // 缺省范围绘制整个网格。显式范围的 localBounds 须包住该段全部顶点。
         std::optional<MeshRange> range;
         bool visible = true;
@@ -80,6 +82,12 @@ struct ModelAsset;
         }
         // 导入实例保留其来源网格，脱离场景树后仍可使用；程序化网格可留空。
         std::shared_ptr<const MeshAsset> source;
+        // 编辑版与原始来源分开保存。材质目标和文件绑定仍按 source 识别，绘制与拾取使用当前版。
+        const std::shared_ptr<const MeshAsset>& geometryAsset() const {
+            return editedGeometry_ ? editedGeometry_ : source;
+        }
+        // 仅用于已验证的同拓扑版本切换。传原始来源恢复继承，不改变材质或手工范围。
+        void publishGeometry(const std::shared_ptr<const MeshAsset>& version);
         // 持有已发布的完整版本，使缓存清理后新实例仍能复用场景中正在编辑的共享材质。
         // 临时构造且不由 shared_ptr 托管的模型只保留 source。
         std::shared_ptr<const ModelAsset> sourceModel;
@@ -91,6 +99,7 @@ struct ModelAsset;
     private:
         friend class SceneNode;
         SlotId slotId_ = 0;
+        std::shared_ptr<const MeshAsset> editedGeometry_;
     };
 
 

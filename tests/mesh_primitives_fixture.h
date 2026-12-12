@@ -150,6 +150,15 @@ inline void verifyMeshPrimitives(AssetManager& assets) {
     source.primitives.erase(source.primitives.begin() + 1);
     source.primitives[0].materialSlot = "paint";
     const auto changed = publish(source, "test:primitives-v3");
+    EditHistory geometryHistory;
+    check(editMeshBasis(geometryHistory, scene, assets, panel, MeshEditScope::Shared, MeshBasisMode::Normals, 0) &&
+        panel.geometryAsset() == window.geometryAsset() && panel.geometryAsset() == spare.geometryAsset() &&
+        panel.geometryAsset() != panel.source && panel.geometryAsset()->bvh != panel.source->bvh &&
+        panel.geometryAsset()->primitive("panel")->levels[0].degenerateFaces == 1 &&
+        panel.lod == 1 && panel.range == MeshRange{0, 3} && panel.localBounds.min.x == -.125f &&
+        window.localBounds.min.x == .5f && !spare.localBounds.isValid() && pick(0, panel, 0) &&
+        scene.refreshModel(*changed) == 0 && geometryHistory.undo(scene) && panel.geometryAsset() == panel.source,
+        "basis edit lost LOD metadata, allowed a conflicting reimport or failed to restore the source");
     check(scene.refreshModel(*changed) == 1 && scene.refreshModel(*changed) == 0 &&
         spare.source == changed->meshes[0] && panel.source == reordered->meshes[0] &&
         window.source == reordered->meshes[0] && window.effectiveMaterialAsset() == newGlass &&

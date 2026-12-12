@@ -4,6 +4,7 @@
 #include <Engine/Assets/AssetManager.h>
 #include <Application/MaterialTextures.h>
 #include "mesh_primitives_fixture.h"
+#include "mesh_editing_fixture.h"
 #include <Application/ProjectDocument.h>
 #include <sstream>
 #include <Engine/Assets/AssetTypes.h>
@@ -190,6 +191,15 @@ public:
         }
         if (geometryUploadsBeforeFailure > 0) --geometryUploadsBeforeFailure;
         auto geometry = OpenGLRenderContext::createGeometry(desc, vertices, indices);
+        if (afterGeometry) std::exchange(afterGeometry, {})();
+        return geometry;
+    }
+
+    bool rejectClone = false;
+    std::unique_ptr<Geometry> cloneGeometry(const Geometry& source, const VertexLayout& layout,
+        const std::vector<VertexPatch>& patches) override {
+        if (std::exchange(rejectClone, false)) return {};
+        auto geometry = OpenGLRenderContext::cloneGeometry(source, layout, patches);
         if (afterGeometry) std::exchange(afterGeometry, {})();
         return geometry;
     }
@@ -3126,6 +3136,7 @@ static void run() {
     {
         AssetManager primitiveAssets(context, ".");
         verifyMeshPrimitives(primitiveAssets);
+        verifyMeshEditing(context, primitiveAssets);
     }
     verifyExtractedInstanceKeys(red->meshes.front()->resource);
     verifyMaterialSnapshots(red->meshes.front()->resource);

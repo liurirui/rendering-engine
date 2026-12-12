@@ -44,6 +44,9 @@ public:
 	// 返回重新计算的世界矩阵数量，包含受影响的后代节点。
 	std::size_t updateWorldTransforms();
 	std::uint64_t getInstanceId() const { return instanceId_; }
+	// 文档在整批网格修改发布后通知一次。各视图独立识别编辑前的历史，撤销也视为一次修改。
+	void notifyMeshEdit() { ++meshEditRevision_; }
+	std::uint64_t meshEditRevision() const { return meshEditRevision_; }
 	// 双面几何拾取，忽略贴图透明度。射线起点和方向均在世界空间，方向不必归一化。
 	std::optional<MeshHit> pickRay(const glm::dvec3& origin, const glm::dvec3& direction);
 	// 视口左上角为原点，距离从近裁剪面量起。无 CPU 几何的实例不参与精确拾取。
@@ -77,6 +80,7 @@ public:
 private:
 	std::unique_ptr<SceneNode> root_;
 	const std::uint64_t instanceId_;
+	std::uint64_t meshEditRevision_ = 0;
 	std::unordered_map<SceneNode::Id, SceneNode*> nodesById_;
 	void unindexSubtree(SceneNode& node);
 	bool owns(const SceneNode* node) const;

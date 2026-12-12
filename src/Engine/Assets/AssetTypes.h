@@ -4,6 +4,7 @@
 #include <Base/Bounds.h>
 #include "MeshResource.h"
 #include "MeshBVH.h"
+#include "MeshBasis.h"
 #include "MeshRange.h"
 #include "AssetIdentity.h"
 #include "Material.h"
@@ -51,6 +52,8 @@ struct MeshAsset {
     std::vector<MeshPrimitive> primitives;
     std::map<std::string, std::shared_ptr<MaterialAsset>> materials;
     std::size_t degenerateFaces = 0; // 按索引缓冲计数，重叠范围不会重复统计。
+    // 从同一来源版本开始按顺序回放。面号和范围不跨来源版本复用。
+    std::vector<MeshBasisEdit> basisEdits;
     // 返回值借用自 primitives，修改容器后应按 ID 重新查询。
     const MeshPrimitive* primitive(const std::string& id) const;
     // 发布后几何只读。在候选副本上重建 BVH、包围盒和统计，校验失败时丢弃候选。
