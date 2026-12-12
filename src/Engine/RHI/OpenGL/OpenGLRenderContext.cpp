@@ -199,7 +199,7 @@ std::optional<RenderDeviceInfo> OpenGLRenderContext::deviceInfo() const {
     return RenderDeviceInfo{reinterpret_cast<const char*>(renderer), static_cast<std::uint32_t>(major),
         static_cast<std::uint32_t>(minor), reinterpret_cast<const char*>(version),
         static_cast<std::uint32_t>(textureDimension), static_cast<std::uint32_t>((std::min)(colorAttachments, drawBuffers)),
-        queryComputeWorkGroupLimits(major, minor)};
+        queryComputeWorkGroupLimits(major, minor), glColorMaski != nullptr};
 }
 
 std::optional<ComputeCapabilities> OpenGLRenderContext::computeCapabilities() const {
@@ -387,6 +387,8 @@ bool OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
         return false;
     }
     PassState pass;
+    pass.maskedColorWrites = maskedColorWrites_;
+    restoreColorWrites();
     pass.area = area;
     if (GLAD_GL_VERSION_4_3 && glInvalidateSubFramebuffer) {
         for (const auto& color : fbo.colorAttachments) {
@@ -455,6 +457,10 @@ bool OpenGLRenderContext::beginRendering(FrameBufferInfo& fbo) {
 void OpenGLRenderContext::endRendering() {
     if (passStates_.empty()) return;
     const auto& state = passStates_.back();
+    restoreColorWrites();
+    for (auto slot : state.maskedColorWrites)
+        glColorMaski(slot, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    maskedColorWrites_ = state.maskedColorWrites;
     restoreFragmentStorageBindings(state.fragmentStorage);
     if (!state.textures.empty()) {
         GLint activeUnit = GL_TEXTURE0;
@@ -554,6 +560,11 @@ GLenum getBlendFactor(BlendFactor & factor) {
     return GL_ONE;
 }
 
+void OpenGLRenderContext::restoreColorWrites() {
+    for (auto slot : maskedColorWrites_) glColorMaski(slot, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    maskedColorWrites_.clear();
+}
+
 void OpenGLRenderContext::bindPipeline(GraphicsPipeline& pipeline) {
 
     if (!pipeline.shader) {
@@ -586,7 +597,12 @@ void OpenGLRenderContext::bindPipeline(GraphicsPipeline& pipeline) {
         default: return GL_FUNC_ADD;
         }
     };
+    restoreColorWrites();
     for (auto& attachment : pipeline.rasterizationState.blendState.attachmentsBlendState) {
+        if (!attachment.writeColor) {
+            glColorMaski(attachment.attachment, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            maskedColorWrites_.push_back(attachment.attachment);
+        }
         auto& state = attachment.blendState;
         if (!state.enabled) { glDisablei(GL_BLEND, attachment.attachment); continue; }
         glEnablei(GL_BLEND, attachment.attachment);

@@ -2002,6 +2002,7 @@ void verifyToonLighting(const char* backend, RenderContext& context, const Frame
     auto& material = geometry->material->material;
     material.shadingModel = ShadingModel::Toon;
     material.ambientColor = glm::vec3(0.f);
+    material.toonOutlineWidth = 0.f;
     material.toonLightColor = glm::vec3(.8f);
     material.toonShadowColor = glm::vec3(.2f);
     material.toonHighlightColor = glm::vec3(0.f);
@@ -2129,6 +2130,220 @@ void verifyToonLighting(const char* backend, RenderContext& context, const Frame
     require(caster.setMaterialOverride("alphaMode", MaterialAlphaMode::Mask) &&
         caster.setMaterialOverride("opacity", 0.f), "could not mask the Toon shadow caster");
     require(equals(capture("shadow mask"), {.8f, .8f}), "Toon alpha mask cast an opaque shadow");
+}
+
+void verifyToonOutline(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixels& readPixels) {
+    AssetManager assets(context, ".");
+    auto geometry = std::make_shared<MeshAsset>();
+    geometry->hasNormals = geometry->hasTexCoords = true;
+    geometry->material = std::make_shared<MaterialAsset>();
+    for (const auto uv : {glm::vec2(0.f), glm::vec2(1.f, 0.f), glm::vec2(1.f), glm::vec2(0.f, 1.f)}) {
+        const glm::vec3 position(1.1f * (uv.x - .5f), 1.44f * (uv.y - .5f), 0.f);
+        MeshVertex vertex{position, {0.f, 0.f, 1.f}};
+        vertex.texCoords = uv;
+        geometry->vertices.push_back(vertex);
+        geometry->localBounds.encapsulate(position);
+    }
+    geometry->indices = {0, 1, 2, 0, 2, 3};
+    geometry->resource = assets.loadMeshResource("tests:toon-outline-quad", *geometry);
+    auto model = std::make_shared<ModelAsset>();
+    model->meshes.push_back(geometry);
+    model->root = std::make_shared<ModelNodeAsset>();
+    model->root->index = 0;
+    model->root->meshIndices = {0};
+    model->nodes = {model->root};
+    Scene scene("Toon outline");
+    require(geometry->resource && scene.attachModel(*model, scene.getInstanceId()), "could not attach outline plane");
+
+    auto& material = geometry->material->material;
+    material.shadingModel = ShadingModel::Toon;
+    material.ambientColor = glm::vec3(.8f);
+    const glm::vec3 ink{.9f, .03f, .85f};
+    material.toonOutlineColor = ink;
+    TextureDesc desc;
+    desc.width = desc.height = 16;
+    desc.sampler.minFilter = desc.sampler.magFilter = TexelFilter::Nearest;
+    std::array<unsigned char, 16 * 16 * 4> texels;
+    texels.fill(255);
+    // 在共面纹理上画 H 与 T。没有透明孔洞，笔画都不参与几何描线。
+    for (int y = 3; y < 13; ++y) {
+        for (int x = 2; x < 14; ++x) {
+            const bool letter = x == 2 || x == 6 || (x < 6 && y == 8) || x == 11 || (x > 8 && y == 12);
+            if (!letter) continue;
+            const auto i = 4 * (y * 16 + x);
+            texels[i] = texels[i + 1] = texels[i + 2] = 16;
+        }
+    }
+    const TextureUpload2D upload{texels.data(), texels.size()};
+    material.diffuseMap = context.createTexture2D(desc, &upload);
+    require(bool(material.diffuseMap), "could not upload Toon text texture");
+    Renderer renderer(context, assets);
+    RenderFrameOptions options;
+    options.clearColor = {.06f, .08f, .11f, 1.f};
+    const auto capture = [&](Scene& drawn, const Camera& camera, int size) {
+        renderer.resize(size, size);
+        beginFrame();
+        const auto frame = renderer.renderFrame(drawn, camera, options);
+        endFrame();
+        require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == 0, "Toon outline did not render");
+        auto pixels = readPixels(*frame.color);
+        require(pixels.size() == static_cast<std::size_t>(size * size), "incorrect Toon outline extent");
+        return pixels;
+    };
+    const auto isOutline = [](const glm::vec4& rgb) { return rgb.b - rgb.g > .3f; };
+    const auto isBackground = [&](const glm::vec4& rgb) {
+        return glm::length(glm::vec3(rgb) - glm::vec3(options.clearColor)) < .008f;
+    };
+    int edgeAt64 = 0;
+    for (const auto [size, cameraDistance] : {std::pair{64, 3.f}, std::pair{128, 5.f}}) {
+        const int row = size / 2;
+        const Camera camera({0.f, 0.f, cameraDistance});
+        material.toonOutlineWidth = 0.f;
+        const auto plain = capture(scene, camera, size);
+        int lastCovered = row;
+        while (lastCovered + 1 < size && !isBackground(plain[row * size + lastCovered + 1])) ++lastCovered;
+        require(lastCovered > row + 6 && lastCovered < size - 5, "outline plane edge missed the measured row");
+        if (size == 64) edgeAt64 = lastCovered;
+        material.toonOutlineWidth = 3.f;
+        const auto pixels = capture(scene, camera, size);
+        require(lastCovered + 4 < size, "outline fixture ran out of background");
+        int exterior = 0;
+        for (int x = lastCovered + 1; x < size; ++x)
+            exterior += isOutline(pixels[row * size + x]) ? 1 : 0;
+        int letters = 0;
+        for (int y = row - 5; y <= row + 5; ++y)
+            for (int x = row - 5; x <= row + 5; ++x) {
+                const auto index = y * size + x;
+                letters += plain[index].r < .1f ? 1 : 0;
+                require(glm::length(pixels[index] - plain[index]) < .005f, "a letter acquired a geometry outline");
+            }
+        std::cout << backend << " Toon outline " << size << " px, distance " << cameraDistance
+                  << ": " << exterior << " exterior pixels, text " << letters << '\n';
+        require(letters > 3 && exterior == 3 && !isOutline(pixels[row * size + lastCovered + 4]),
+            "Toon outline did not keep the authored width in display pixels");
+    }
+
+    require(scene.attachModel(*model, scene.getInstanceId()), "could not attach the foreground occluder");
+    auto& occluder = *scene.getRootChildren().back();
+    occluder.getTransform().setLocalPosition({.45f, 0.f, .7f});
+    occluder.getTransform().setLocalScale({.45f, .35f, 1.f});
+    auto& foreground = *occluder.getMeshes().front();
+    require(foreground.setMaterialOverride("shadingModel", ShadingModel::Lit) &&
+        foreground.setMaterialOverride("baseColor", glm::vec3(0.f, 1.f, 0.f)) &&
+        foreground.setMaterialOverride("map.baseColor", MaterialTexture{}), "could not set opaque foreground");
+    const auto overlap = capture(scene, Camera({0.f, 0.f, 3.f}), 64);
+    const auto front = overlap[32 * 64 + edgeAt64 + 1];
+    const auto beyond = overlap[44 * 64 + edgeAt64 + 1];
+    std::cout << backend << " Toon outline occlusion: foreground " << front.g << ", exposed outline " << beyond.b << '\n';
+    require(front.g > .7f && !isOutline(front) && isOutline(beyond), "Toon outline bled over opaque foreground");
+
+    // 深度虽只相隔 .002 世界单位，设备深度仍可分辨。膨胀的边缘必须停在前景之外。
+    occluder.getTransform().setLocalPosition({.707f, 0.f, .002f});
+    occluder.getTransform().setLocalScale({.23f, .35f, 1.f});
+    const auto closeOverlap = capture(scene, Camera({0.f, 0.f, 3.f}), 64);
+    const auto closeFront = closeOverlap[32 * 64 + edgeAt64 + 2];
+    std::cout << backend << " Toon outline close occlusion: foreground " << closeFront.g << '\n';
+    require(closeFront.g > .7f && !isOutline(closeFront), "a small depth separation let Toon outline cover the foreground");
+
+    // 相距 30 与 30.001 的前后平面在 D24 中可分辨，屏幕覆盖相同。
+    scene.getRootChildren().front()->getTransform().setLocalScale({10.f, 10.f, 1.f});
+    occluder.getTransform().setLocalScale({10.f, 10.f, 1.f});
+    occluder.getTransform().setLocalPosition({0.f, 0.f, .001f});
+    const Camera farCamera({0.f, 0.f, 30.001f});
+    material.toonOutlineWidth = 0.f;
+    const auto withoutOutline = capture(scene, farCamera, 64);
+    material.toonOutlineWidth = 3.f;
+    const auto occluded = capture(scene, farCamera, 64);
+    const auto difference = [](const auto& first, const auto& second) {
+        float largest = 0.f;
+        for (std::size_t i = 0; i < first.size(); ++i)
+            largest = (std::max)(largest, glm::length(first[i] - second[i]));
+        return largest;
+    };
+    const auto hiddenDifference = difference(withoutOutline, occluded);
+    std::cout << backend << " Toon outline fully occluded at D24 separation: difference " << hiddenDifference << '\n';
+    require(hiddenDifference < .005f, "a fully hidden Toon mesh supplied foreground outline parameters");
+    occluder.getTransform().setLocalPosition({0.f, 0.f, 0.f});
+    const auto depthTie = capture(scene, farCamera, 64);
+    require(difference(withoutOutline, depthTie) < .005f, "Toon outline did not respect the winning draw at equal depth");
+
+    // 自定义技术按键名先绘制，在同样的设备深度胜出。其前向程序只写颜色和泛光。
+    auto& library = assets.getShaderLibrary();
+    const ShaderHandle custom("custom/front");
+    library.registerPass(custom.name, ShaderPassType::Forward,
+        {"resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", ""});
+    require(bool(library.getPassStrict(custom, ShaderPassType::Forward)), "could not compile the custom occluder");
+    auto customFront = std::make_shared<MaterialAsset>();
+    customFront->shader = custom;
+    customFront->material = foreground.resolvedMaterial();
+    foreground.publishMaterialBinding(std::move(customFront), {});
+    material.toonOutlineWidth = 0.f;
+    const auto customPlain = capture(scene, farCamera, 64);
+    require(customPlain[32 * 64 + 32].g > .7f && customPlain[32 * 64 + 32].r < .02f,
+        "the custom draw did not actually win the equal-depth test");
+    material.toonOutlineWidth = 3.f;
+    const auto customOccluded = capture(scene, farCamera, 64);
+    const float customDifference = difference(customPlain, customOccluded);
+    std::cout << backend << " Toon outline fully occluded by custom draw at equal depth: difference "
+              << customDifference << '\n';
+    require(customDifference < .005f, "a fully hidden Toon mesh outlined the custom foreground");
+
+    // 自定义程序也可能在 Toon 之后写入更近的颜色与深度，此时必须舍弃旧的轮廓参数。
+    const ShaderHandle late("zz/custom/front");
+    library.registerPass(late.name, ShaderPassType::Forward,
+        {"resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", ""});
+    require(bool(library.getPassStrict(late, ShaderPassType::Forward)), "could not compile the late custom occluder");
+    foreground.effectiveMaterialAsset()->shader = late;
+    occluder.getTransform().setLocalPosition({0.f, 0.f, .08f});
+    material.toonOutlineWidth = 0.f;
+    const auto latePlain = capture(scene, farCamera, 64);
+    require(latePlain[32 * 64 + 32].g > .7f && latePlain[32 * 64 + 32].r < .02f,
+        "the later custom draw did not actually write the nearer color");
+    material.toonOutlineWidth = 3.f;
+    const auto lateOccluded = capture(scene, farCamera, 64);
+    const float lateDifference = difference(latePlain, lateOccluded);
+    std::cout << backend << " Toon outline fully occluded by a later nearer draw: difference " << lateDifference << '\n';
+    require(lateDifference < .005f, "a nearer draw did not suppress obsolete outline parameters");
+    occluder.setVisible(false);
+    const auto revealed = capture(scene, farCamera, 64);
+    require(std::count_if(revealed.begin(), revealed.end(), isOutline) > 30,
+        "Toon outline did not recover after moving the fully overlapping foreground away");
+
+    const auto imported = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
+    Scene animated("Toon outline animation");
+    require(imported && animated.attachModel(*imported, animated.getInstanceId()), "could not attach animated Toon fixture");
+    const auto root = animated.getRootChildren().front()->getId();
+    const auto sourceNode = imported->animations.at(0).tracks.at(1).node;
+    const auto* selected = animated.findModelNode(root, sourceNode);
+    require(selected && !selected->getMeshes().empty(), "could not locate the animated outline mesh");
+    for (auto* node : animated.getMeshNodes())
+        if (node != selected) node->setVisible(false);
+    auto& animatedMesh = *selected->getMeshes().front();
+    require(animatedMesh.setMaterialOverride("shadingModel", ShadingModel::Toon) &&
+        animatedMesh.setMaterialOverride("toon.outlineColor", ink) &&
+        animatedMesh.setMaterialOverride("toon.outlineWidth", 3.f), "could not assign animated outline material");
+    ModelPlaybackState playback;
+    playback.sample.first = ModelClipSample{0, 0.};
+    playback.looping = false;
+    require(animated.setModelPlayback(root, playback), "could not set first outline pose");
+    const Camera animatedCamera({6.f + 1.f / 3.f, 1.f / 3.f, -5.f}, {0, 1, 0}, 90.f);
+    const auto measure = [&](const auto& pixels) {
+        double sum = 0.;
+        int count = 0;
+        for (std::size_t i = 0; i < pixels.size(); ++i) {
+            if (!isOutline(pixels[i])) continue;
+            sum += double(i % 128);
+            ++count;
+        }
+        require(count > 30, "a posed frame lost its outline");
+        return sum / count;
+    };
+    const auto start = measure(capture(animated, animatedCamera, 128));
+    require(animated.stepModelPlayback(root, 1.), "could not advance outline pose");
+    const auto end = measure(capture(animated, animatedCamera, 128));
+    std::cout << backend << " Toon outline deformation: centroid " << start << " -> " << end << '\n';
+    require(std::abs(end - start) > 35., "Toon outline remained near the bind pose");
 }
 
 void verifyRigidVelocity(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
@@ -6990,6 +7205,9 @@ void main() { outputData.value = 1.0lf; }
         verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyToonLighting("OpenGL", gl, noop, noop, readGL);
         verifyToonLighting("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyToonOutline("OpenGL", gl, noop, noop, readGLPixels);
+        verifyToonOutline("Vulkan", vulkan, beginVulkan, endVulkan,
+            [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
         verifyRigidVelocity("OpenGL", gl, noop, noop, readGL);
         verifyRigidVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyNormalRoughness("OpenGL", gl, noop, noop, readGL);

@@ -1051,6 +1051,10 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 if (previousFace != selectedFace_) rememberFace();
             }
             if (selectedMesh && ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
+                const auto material = selectedMesh->resolvedMaterial();
+                if (material.shadingModel == ShadingModel::Toon && material.toonOutlineWidth > 0.f &&
+                    !material.isTransparent() && frame.sceneSamples > 1)
+                    ImGui::TextDisabled("Toon outline requires single-sample scene depth");
                 if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures))
                     frameOptions.resetMotionHistory = true;
             }

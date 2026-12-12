@@ -54,7 +54,7 @@ public:
     // 当场景投影带抖动时，以 stableView 拟合阴影。省略时复用 view。
     ScenePassOutput render(const RenderFrameInput& input, const CameraView& view, RenderGraph& rg,
         const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView = nullptr,
-        FroxelTemporalHistory* fogHistory = nullptr);
+        FroxelTemporalHistory* fogHistory = nullptr, glm::vec2 displayPixelsPerScenePixel = glm::vec2(1.f));
     void handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output);
     bool resize(int width, int height);
     bool hasValidTarget() const;
@@ -119,6 +119,7 @@ private:
     FrameBufferInfo transparentFramebuffer_;
     FrameBufferInfo opaqueReflectionFramebuffer_;
     FrameBufferInfo fogFramebuffer_;
+    FrameBufferInfo toonOutlineFramebuffer_;
     std::unique_ptr<Geometry> fullscreenQuad_;
     bool ambientOcclusionApplied_ = false;
     bool screenSpaceReflectionApplied_ = false;

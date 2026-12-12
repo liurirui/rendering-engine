@@ -32,7 +32,7 @@ struct GraphicsPipelineKey {
     std::uint32_t depthBiasSlope = 0;
     VkBool32 depthTest = VK_FALSE;
     VkBool32 depthWrite = VK_FALSE;
-    std::vector<std::array<std::uint32_t, 7>> blends;
+    std::vector<std::array<std::uint32_t, 8>> blends;
 
     auto fields() const {
         return std::tie(layoutSignature, stages, topology, vertexStride, vertexAttributes, colorFormats, depthFormat,
@@ -985,7 +985,7 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
         if (color.attachment >= blends.size()) continue;
         auto& target = blends[color.attachment];
         const auto& source = color.blendState;
-        const auto writeMask = target.colorWriteMask;
+        const auto writeMask = color.writeColor ? target.colorWriteMask : VkColorComponentFlags{};
         target = {};
         target.colorWriteMask = writeMask;
         if (!source.enabled) continue;
@@ -1023,7 +1023,7 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
     for (const auto& blend : blends) key.blends.push_back({blend.blendEnable, static_cast<std::uint32_t>(blend.srcColorBlendFactor),
         static_cast<std::uint32_t>(blend.dstColorBlendFactor), static_cast<std::uint32_t>(blend.colorBlendOp),
         static_cast<std::uint32_t>(blend.srcAlphaBlendFactor), static_cast<std::uint32_t>(blend.dstAlphaBlendFactor),
-        static_cast<std::uint32_t>(blend.alphaBlendOp)});
+        static_cast<std::uint32_t>(blend.alphaBlendOp), blend.colorWriteMask});
     const auto cached = pipelines.find(key);
     if (cached != pipelines.end()) {
         ++owner.graphicsPipelineStats.reused;

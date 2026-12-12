@@ -22,6 +22,7 @@
 #include "Renderer/Surface/ScreenSpaceReflection.h"
 #include "Renderer/Surface/SceneTransmission.h"
 #include "Renderer/Surface/WeightedTransparency.h"
+#include "Renderer/Surface/ToonOutline.h"
 #include "Renderer/Volume/AnalyticFog.h"
 #include "Renderer/Volume/FroxelFog.h"
 #include "Renderer/Volume/TransparentFog.h"
@@ -183,11 +184,12 @@ static void setupLitShaderCommon(RenderContext& context, Shader& shader, const C
     IBLSystem::bindToShader(context, shader, iblSystem);
 }
 
-struct TransparentDrawEffects {
+struct ForwardDrawEffects {
     const Texture2D* transmission = nullptr;
     const TransparentFogBindings* fog = nullptr;
     const std::string* clusterAddress = nullptr;
     std::uint32_t* fogDraws = nullptr;
+    bool captureToonOutline = false;
 };
 
 static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, AssetManager& assetManager,
@@ -195,7 +197,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
     GraphicsPipeline basePipeline, const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
     const std::vector<RenderItem>& items, const Texture2D* shadowDepth, const Texture2D* cascadeAtlas,
     const DirectionalShadowCascades* cascades, const LocalLights& localLights, const LocalShadowPlan& localShadows,
-    const Texture2D* localAtlas, float materialMipBias, bool screenSpaceAo, const TransparentDrawEffects& effects,
+    const Texture2D* localAtlas, float materialMipBias, bool screenSpaceAo, const ForwardDrawEffects& effects,
     const ClusteredMaterialShaders* clusteredShaders, LocalLightStats& lightStats,
     const ClusteredMaterialShaders* weightedShaders = nullptr) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
@@ -221,6 +223,19 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         if (!shader) shader = weightedShaders ? weightedShaders->at(item.shader.defines).get() :
             resolveMaterialShader(assetManager, item, fallbackShader);
         if (!shader) continue;
+        std::shared_ptr<Shader> outlineProgram;
+        if (effects.captureToonOutline && item.material->shadingModel == ShadingModel::Toon &&
+            item.material->toonOutlineWidth > 0.f) {
+            auto handle = item.shader;
+            handle.defines.emplace_back("ENGINE_TOON_OUTLINE_CAPTURE");
+            auto& library = assetManager.getShaderLibrary();
+            if (clustered) outlineProgram = library.getClusteredLightingVariant(handle, clusterAddress);
+            if (!outlineProgram) {
+                outlineProgram = library.getPassStrict(handle, ShaderPassType::Forward);
+                if (outlineProgram) clustered = nullptr;
+            }
+            if (outlineProgram) shader = outlineProgram.get();
+        }
         Shader* foggedShader = nullptr;
         if (effects.fog && effects.fog->active() && item.shader.name == ShaderLibrary::DefaultLitShaderName()) {
             const bool glass = effects.transmission && item.material->hasTransmission();
@@ -316,8 +331,17 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             }
             basePipeline.rasterizationState.blendState.attachmentsBlendState.push_back(blend);
         }
+        if (effects.captureToonOutline) {
+            auto& blend = basePipeline.rasterizationState.blendState.attachmentsBlendState;
+            blend.push_back({2, {}, bool(outlineProgram)});
+            blend.push_back({3, {}, bool(outlineProgram)});
+        }
         renderContext->bindPipeline(basePipeline);
         materialBindings.bind(*renderContext, item.material, *shader);
+        if (outlineProgram) {
+            shader->setVec3("toonOutlineColor", material.toonOutlineColor);
+            shader->setFloat("toonOutlineWidth", std::min(material.toonOutlineWidth, Material::maxToonOutlineWidth));
+        }
         shader->setBool("hasNormalMap", material.hasNormalMap() && item.supportsNormalMapping);
         ShaderObjectParameters object;
         object.model = item.worldMatrix;
@@ -461,6 +485,7 @@ bool MeshRenderer::resize(int width, int height) {
     transparentFramebuffer_ = {};
     opaqueReflectionFramebuffer_ = {};
     fogFramebuffer_ = {};
+    toonOutlineFramebuffer_ = {};
     if (!sceneTarget_) {
         const auto format = sceneBlendFormat(renderContext_);
         if (!format) {
@@ -768,7 +793,7 @@ bool MeshRenderer::addOpaqueReflectionCopy(RenderGraph& graph, RenderGraphResour
 
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
     RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView,
-    FroxelTemporalHistory* fogHistory) {
+    FroxelTemporalHistory* fogHistory, glm::vec2 displayPixelsPerScenePixel) {
     localShadowStats_ = {};
     localLightStats_ = {};
     ambientOcclusionApplied_ = false;
@@ -948,6 +973,18 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     }
     const auto weighted = multisampled || (mainLight && mainLight->shadowSettings.visualizeCascades) ? nullptr :
         prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, clusteredShaders, grid.get());
+    float maxToonWidth = 0.f;
+    if (!multisampled && !shadowDebug) {
+        for (const auto& item : renderQueue->opaqueItems) {
+            if (item.material->shadingModel == ShadingModel::Toon && item.material->toonOutlineWidth > 0.f)
+                maxToonWidth = std::max(maxToonWidth, std::min(item.material->toonOutlineWidth, Material::maxToonOutlineWidth));
+        }
+    }
+    if (maxToonWidth > 0.f && !fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
+    const auto toonCapture = maxToonWidth > 0.f && fullscreenQuad_
+        ? createToonOutlineCapture(rg, renderContext_, targetExtent()) : RenderGraphFramebufferViews{};
+    const bool wantsToonOutline = !toonCapture.colors.empty();
+
     enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
     auto drawForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
         localLights = std::move(localLights), localShadows = localShadowPlan, grid,
@@ -994,7 +1031,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
                 graphicsPipeline, defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
                 cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, useAo,
-                {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_}, activeClusters, localLightStats_);
+                {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_,
+                    writeDepth && target.colorAttachments.size() == 4}, activeClusters, localLightStats_);
         };
         if (queue != ForwardQueue::Transparent) {
             const auto* occlusion = inputs.sampledTexture(ao.full);
@@ -1034,9 +1072,24 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         if (ao.full.isValid() && queue != ForwardQueue::Transparent) resources.push_back(Access::sampleIfWritten(ao.full));
         if (transmission.isValid()) resources.push_back(Access::sampleIfWritten(transmission));
         declareTransparentFogInputs(resources, fogInputs);
+        const auto capture = queue != ForwardQueue::Transparent ? toonCapture : RenderGraphFramebufferViews{};
+        for (const auto color : capture.colors) resources.emplace_back(color, TextureAccess::ColorAttachment);
         return rg.addPass(name, std::move(resources),
-            [forward, &target, queue, transmission, fogInputs = std::move(fogInputs)](RenderContext* context,
+            [forward, &rg, &target, queue, transmission, capture, fogInputs = std::move(fogInputs)](RenderContext* context,
                 const RenderGraphPassInputs& inputs) {
+                if (!capture.colors.empty()) {
+                    if (const auto* outlineTarget = rg.framebufferTarget(capture.framebuffer)) {
+                        FrameBufferInfo combined;
+                        combined.colorAttachments = target.colorAttachments;
+                        combined.depthStencilAttachment = target.depthStencilAttachment;
+                        combined.area = target.area;
+                        for (auto attachment : outlineTarget->framebuffer().colorAttachments) {
+                            attachment.attachment = static_cast<unsigned>(combined.colorAttachments.size());
+                            combined.colorAttachments.push_back(attachment);
+                        }
+                        return (*forward)(context, inputs, combined, queue, transmission, fogInputs);
+                    }
+                }
                 return (*forward)(context, inputs, target, queue, transmission, fogInputs);
             });
     };
@@ -1045,8 +1098,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         renderQueue->transparentItems.end(), [](const RenderItem& item) {
             return item.material && item.material->hasTransmission() && item.shader.name == ShaderLibrary::DefaultLitShaderName();
         });
-    const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted || fog || wantsFroxelFog) &&
-        !renderQueue->transparentItems.empty();
+    const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted || fog ||
+        wantsFroxelFog || wantsToonOutline) && !renderQueue->transparentItems.empty();
     auto& framebuffer = drawTarget.framebuffer();
     const auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", framebuffer,
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
@@ -1080,6 +1133,14 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         screenSpaceReflection_.reset();
     }
     // 屏幕空间反射和折射背景都取原不透明辐亮度，雾随后合成到主颜色和自发光遮罩。
+    if (wantsToonOutline) {
+        if (toonOutlineFramebuffer_.colorAttachments.empty()) {
+            toonOutlineFramebuffer_.colorAttachments = {framebuffer.colorAttachments.front()};
+            toonOutlineFramebuffer_.colorAttachments.front().action = AttachmentAction::Load;
+        }
+        addToonOutline(rg, shaders, *fullscreenQuad_, toonCapture, view, displayPixelsPerScenePixel,
+            maxToonWidth, sceneTarget, depth, toonOutlineFramebuffer_);
+    }
     RenderGraphResourceHandle transmission;
     if (wantsTransmission) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);

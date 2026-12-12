@@ -479,9 +479,12 @@ std::optional<RenderDeviceInfo> VulkanRenderContext::deviceInfo() const {
         compute.maxGroupSize[axis] = properties.limits.maxComputeWorkGroupSize[axis];
     }
     compute.maxInvocationsPerGroup = properties.limits.maxComputeWorkGroupInvocations;
+    VkPhysicalDeviceFeatures features{};
+    vkGetPhysicalDeviceFeatures(state.physical, &features);
     return RenderDeviceInfo{properties.deviceName, VK_API_VERSION_MAJOR(properties.apiVersion),
         VK_API_VERSION_MINOR(properties.apiVersion), description, properties.limits.maxImageDimension2D,
-        (std::min)(properties.limits.maxColorAttachments, properties.limits.maxFragmentOutputAttachments), compute};
+        (std::min)(properties.limits.maxColorAttachments, properties.limits.maxFragmentOutputAttachments), compute,
+        features.independentBlend == VK_TRUE};
 }
 
 bool VulkanRenderContext::supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const {

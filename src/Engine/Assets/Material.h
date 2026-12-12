@@ -102,6 +102,10 @@ public:
     std::shared_ptr<Texture2D> toonRamp;
     std::shared_ptr<Texture2D> toonFaceMask;
     MaterialUV toonFaceUV;
+    // 轮廓宽度按显示像素计，取 0 可关闭。只描不透明和遮罩表面。
+    static constexpr float maxToonOutlineWidth = 8.f;
+    float toonOutlineWidth = 2.f;
+    glm::vec3 toonOutlineColor{.02f, .02f, .03f};
 
     static bool isSampledTexture(const Texture2D* texture) {
         return texture && hasUsage(texture->desc().usage, TextureUsage::Sampled);

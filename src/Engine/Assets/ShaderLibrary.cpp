@@ -158,6 +158,8 @@ const char* ShaderLibrary::ExternalReactiveMaskShaderName() { return "engine/tem
 const char* ShaderLibrary::TemporalDebugShaderName() { return "engine/temporal/debug"; }
 const char* ShaderLibrary::ForegroundMotionShaderName() { return "engine/temporal/foreground-motion"; }
 const char* ShaderLibrary::PostProcessShaderName() { return "engine/post-process"; }
+const char* ShaderLibrary::ToonOutlineEdgeShaderName() { return "engine/toon-outline-edge"; }
+const char* ShaderLibrary::ToonOutlineCompositeShaderName() { return "engine/toon-outline-composite"; }
 const char* ShaderLibrary::IBLShaderName() { return "engine/ibl"; }
 
 void ShaderLibrary::setRootPath(std::string rootPath) {
@@ -181,6 +183,10 @@ void ShaderLibrary::registerBuiltinTechniques() {
     defaultLit.passes[passKey(ShaderPassType::Forward)] = {
         "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true, {"MATERIAL_NORMAL_MAP", "MATERIAL_TOON"}, true, true };
     registerTechnique(defaultLit);
+    registerPass(ToonOutlineEdgeShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/toon_outline_edge.frag", ""});
+    registerPass(ToonOutlineCompositeShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/toon_outline_composite.frag", ""});
 
     ShaderTechniqueDesc depthOnly;
     depthOnly.name = DepthOnlyShaderName();

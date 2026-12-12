@@ -114,7 +114,11 @@ private:
     bool bindPassTexture(std::uint32_t slot, const Texture2D& texture, TextureKind kind);
     void restorePassTexture(std::uint32_t slot, TextureKind kind) noexcept;
 
+    void restoreColorWrites();
+    std::vector<unsigned int> maskedColorWrites_;
+
     struct PassState {
+        std::vector<unsigned int> maskedColorWrites;
         RenderArea area;
         std::vector<unsigned int> discardAttachments;
         std::vector<FragmentStorageBinding> fragmentStorage;

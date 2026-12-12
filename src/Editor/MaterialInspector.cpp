@@ -24,6 +24,8 @@ const char* label(std::string_view id) {
     if (id == "toon.highlightThreshold") return "Highlight Threshold";
     if (id == "toon.rimThreshold") return "Rim Threshold";
     if (id == "toon.halfLambert") return "Half-Lambert";
+    if (id == "toon.outlineWidth") return "Outline Width (display px)";
+    if (id == "toon.outlineColor") return "Outline Color";
     if (id == "map.toonRamp") return "Light Ramp";
     if (id == "map.toonFace") return "Face Mask";
     if (id == "uv.toonFace") return "Face Mask UV";
@@ -52,6 +54,7 @@ bool activeField(const MaterialParameter& parameter, const Material& material) {
     if (parameter.id == "ior" || parameter.id == "thickness" || parameter.id == "absorption")
         return material.hasTransmission();
     if (parameter.id == "weightedTransparency") return material.isTransparent() && !material.hasTransmission();
+    if (parameter.id == "toon.outlineWidth" || parameter.id == "toon.outlineColor") return !material.isTransparent();
     return true;
 }
 

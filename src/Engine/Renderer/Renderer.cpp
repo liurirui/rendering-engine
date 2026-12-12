@@ -343,7 +343,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     } else if (history) {
         history->fogHistory.reset();
     }
-    const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options, materialMipBias, &frame.view, fogHistory);
+    const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options, materialMipBias, &frame.view,
+        fogHistory, glm::vec2(displayExtent_) / glm::vec2(extent));
     upscaleInput.hdr = sceneOutput.hdr;
     upscaleInput.depth = sceneOutput.singleSampleDepth;
     // 快门在未抖动的单采样网格工作，让颜色、深度和速度对齐。

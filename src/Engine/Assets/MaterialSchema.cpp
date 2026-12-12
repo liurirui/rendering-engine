@@ -40,6 +40,8 @@ const std::vector<MaterialParameter>& materialSchema() {
         {"toon.highlightThreshold", &Material::toonHighlightThreshold, 0, 1, Domain::Data, Slot::None, Technique::Toon},
         {"toon.rimThreshold", &Material::toonRimThreshold, 0, 1, Domain::Data, Slot::None, Technique::Toon},
         {"toon.halfLambert", &Material::toonHalfLambert, 0, 1, Domain::Data, Slot::None, Technique::Toon},
+        {"toon.outlineWidth", &Material::toonOutlineWidth, 0, Material::maxToonOutlineWidth, Domain::Data, Slot::None, Technique::Toon},
+        {"toon.outlineColor", &Material::toonOutlineColor, 0, hdr, Domain::LinearRGB, Slot::None, Technique::Toon},
         {"map.toonRamp", &Material::toonRamp, 0, 1, Domain::Data, Slot::ToonRamp, Technique::Toon},
         {"map.toonFace", &Material::toonFaceMask, 0, 1, Domain::Data, Slot::ToonFace, Technique::Toon},
         {"uv.toonFace", &Material::toonFaceUV, 0, 1, Domain::Data, Slot::None, Technique::Toon},

@@ -110,6 +110,7 @@ struct BlendState {
 struct PipelineColorBlendAttachment {
     uint32_t attachment = 0;
     BlendState blendState;
+    bool writeColor = true;
 };
 
 struct PipelineColorBlendState {
@@ -200,6 +201,7 @@ struct RenderDeviceInfo {
     std::uint32_t maxSimultaneousColorOutputs = 0;
     // 设备原生诊断数据，缺值表示无法查询相应上限。
     std::optional<ComputeWorkGroupLimits> computeWorkGroups;
+    bool independentColorWrites = false;
 };
 
 // 在渲染线程读取。后端仅在该批命令成功进入队列时置位，GPU 完成由 fence 单独跟踪。

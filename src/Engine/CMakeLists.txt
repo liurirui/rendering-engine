@@ -61,6 +61,8 @@ list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceAo.h"
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceReflection.cpp"
     "${CURRENT_DIR}/Renderer/Surface/ScreenSpaceReflection.h"
+    "${CURRENT_DIR}/Renderer/Surface/ToonOutline.cpp"
+    "${CURRENT_DIR}/Renderer/Surface/ToonOutline.h"
     "${CURRENT_DIR}/Renderer/Surface/WeightedTransparency.cpp"
     "${CURRENT_DIR}/Renderer/Surface/WeightedTransparency.h"
     "${CURRENT_DIR}/Renderer/Temporal/SceneHistory.cpp"
