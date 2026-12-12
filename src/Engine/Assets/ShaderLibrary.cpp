@@ -461,11 +461,12 @@ std::shared_ptr<Shader> ShaderLibrary::getWeightedTransparencyVariant(const Shad
 }
 
 std::shared_ptr<Shader> ShaderLibrary::getFoggedForwardVariant(const ShaderHandle& handle, bool weighted, bool clustered,
-    const std::string& clusterAddressContract, const Shader* froxelComposite) {
+    const std::string& clusterAddressContract, const Shader* froxelComposite, bool glass) {
     constexpr auto pass = ShaderPassType::Forward;
     if (handle.name != DefaultLitShaderName() || !getPassStrict(handle, pass)) return {};
     auto variant = handle;
     variant.defines.emplace_back(froxelComposite ? "ENGINE_TRANSPARENT_FROXEL_FOG" : "ENGINE_TRANSPARENT_ANALYTIC_FOG");
+    if (glass) variant.defines.emplace_back("ENGINE_TRANSPARENT_GLASS_FOG");
     std::shared_ptr<Shader> shader;
     if (weighted) shader = getWeightedTransparencyVariant(variant, clustered, clusterAddressContract);
     else if (clustered) shader = getClusteredLightingVariant(variant, clusterAddressContract);
@@ -489,11 +490,11 @@ std::shared_ptr<Shader> ShaderLibrary::getFoggedForwardVariant(const ShaderHandl
     };
     using Scalar = ShaderScalarType;
     if (!hasMember("fragmentFogMaxDistance", Scalar::Float)) return {};
+    if ((froxelComposite || glass) && (!hasMember("fragmentFogExtent", Scalar::Float, 2) ||
+        !hasMember("fragmentFogInverseProjection", Scalar::Float, 4, 4))) return {};
     if (froxelComposite) {
-        if (!hasMember("fragmentFogExtent", Scalar::Float, 2) ||
-            !hasMember("fragmentFogTileSize", Scalar::Int) ||
+        if (!hasMember("fragmentFogTileSize", Scalar::Int) ||
             !hasMember("fragmentFogNearDistance", Scalar::Float) ||
-            !hasMember("fragmentFogInverseProjection", Scalar::Float, 4, 4) ||
             !hasMember("fragmentFogInterpolateIntegrated", Scalar::Int)) return {};
         const auto readsVolume = [&](std::string_view name) {
             return std::any_of(layout->samplers.begin(), layout->samplers.end(), [&](const auto& sampler) {

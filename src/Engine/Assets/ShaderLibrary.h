@@ -165,7 +165,7 @@ public:
     std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered,
         const std::string& clusterAddressContract = {});
     std::shared_ptr<Shader> getFoggedForwardVariant(const ShaderHandle& handle, bool weighted, bool clustered,
-        const std::string& clusterAddressContract, const Shader* froxelComposite);
+        const std::string& clusterAddressContract, const Shader* froxelComposite, bool glass = false);
     // 计数变体必须与当前追踪程序使用同一版展开源码。
     std::shared_ptr<Shader> getScreenSpaceReflectionCountVariant(std::uint32_t tileSize);
     std::shared_ptr<Shader> getRigidVelocityVariant(const ShaderHandle& forward);

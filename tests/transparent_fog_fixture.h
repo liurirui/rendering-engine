@@ -53,7 +53,7 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
     const glm::vec3 background{.4f, .15f, .5f}, farColor{.2f, .75f, 1.4f}, nearColor{1.2f, .3f, .08f};
     constexpr float backgroundDepth = 4.f, farDepth = 2.8f, nearDepth = 1.6f;
     constexpr float farAlpha = .35f, nearAlpha = .62f;
-    addLayer("Fog backdrop", backgroundDepth, background, 1.f);
+    const auto backdrop = addLayer("Fog backdrop", backgroundDepth, background, 1.f);
     const auto farLayer = addLayer("Far transparent layer", farDepth, farColor, farAlpha);
     const auto nearLayer = addLayer("Near transparent layer", nearDepth, nearColor, nearAlpha);
     RenderFrameOptions options;
@@ -63,11 +63,12 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
     options.analyticFog.maxDistance = 6.f;
     options.froxelFog.tileSize = 1;
     const auto invProjection = glm::inverse(camera.getView(float(extent.x) / extent.y).projection);
-    const auto rayLength = [&](glm::ivec2 pixel) {
+    const auto viewRay = [&](glm::ivec2 pixel) {
         const auto ndc = 2.f * (glm::vec2(pixel) + .5f) / glm::vec2(extent) - 1.f;
         const auto point = invProjection * glm::vec4(ndc, 0.f, 1.f);
-        return glm::length(glm::vec3(point) / -point.z);
+        return glm::vec3(point) / -point.z;
     };
+    const auto rayLength = [&](glm::ivec2 pixel) { return glm::length(viewRay(pixel)); };
     const auto reference = [&](glm::ivec2 pixel, bool fog, bool weighted, bool fogTransparent) {
         const auto fogAtDepth = [&](glm::vec3 color, float depth) {
             if (!fog) return color;
@@ -137,6 +138,164 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
     std::cout << backend << " transparent fog CPU RGB errors, raw/sorted analytic/sorted volume/weighted="
         << raw << '/' << sortedAnalytic << '/' << sortedVolume << '/' << weightedError << ", weighted=" << weightedSupported << '\n';
 
+    // 近层改成带吸收的玻璃，远处粒子仍沿直视射线参与覆盖率混合。
+    const auto preservedOptions = options;
+    const auto preservedFar = farLayer->material;
+    const auto preservedNear = nearLayer->material;
+    options.exportOpaqueColor = true;
+    options.analyticFog.enabled = true;
+    options.froxelFog.temporal.enabled = false;
+    farLayer->material.weightedTransparency = weightedSupported;
+    auto& glass = nearLayer->material;
+    glass.weightedTransparency = false;
+    glass.transmission = 1.f;
+    glass.refractiveIndex = 1.f;
+    glass.transmissionThickness = .35f;
+    glass.transmissionAbsorption = {.2f, .6f, .85f};
+    const auto foggedGlassReference = [&](glm::ivec2 pixel, bool fog) {
+        const auto ray = viewRay(pixel);
+        const double length = glm::length(ray);
+        const auto applyFog = [&](glm::vec3 color, float beginDepth, float endDepth) {
+            if (!fog) return color;
+            const double start = (std::min)(beginDepth * length, double(options.analyticFog.maxDistance));
+            const double end = (std::min)(endDepth * length, double(options.analyticFog.maxDistance));
+            const double gradient = options.analyticFog.heightFalloff * ray.y / length;
+            const double eyeExtinction = options.analyticFog.extinction *
+                std::exp(-options.analyticFog.heightFalloff * (camera.position().y - options.analyticFog.referenceHeight));
+            // 用双精度直接计算两个距离端点间的密度积分，再合成各层。
+            const double integral = std::abs(gradient) < 1e-9 ? end - start :
+                (std::exp(-gradient * start) - std::exp(-gradient * end)) / gradient;
+            const float transmission = static_cast<float>(std::exp(-eyeExtinction * integral));
+            return glm::mix(options.analyticFog.color, color, transmission);
+        };
+        const auto opaque = applyFog(background, 0.f, backgroundDepth);
+        const auto particles = glm::mix(opaque, applyFog(farColor, 0.f, farDepth), farAlpha);
+        const auto back = applyFog(background, nearDepth + glass.transmissionThickness, backgroundDepth);
+        const auto absorption = glm::exp(-glass.transmissionAbsorption * (glass.transmissionThickness * float(length)));
+        return glm::mix(particles, applyFog(nearColor + back * absorption, 0.f, nearDepth), nearAlpha);
+    };
+    const auto glassFrame = [&](SceneFogStatus status, std::uint32_t foggedDraws) {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        submitFrame();
+        require(frame.color && frame.opaqueColor && frame.sceneFog == status &&
+            frame.transparentTransmissionDraws == 1 && frame.transparentFogDraws == foggedDraws &&
+            renderer.getLastRenderGraphStats().failedPassCount == 0, "glass and particles did not publish the expected fog stages");
+        const auto snapshot = readPixels(*frame.opaqueColor);
+        for (const auto pixel : probes)
+            require(glm::length(glm::vec3(snapshot[pixel.y * extent.x + pixel.x]) - backdrop->material.emissiveColor) < .00002f,
+                "fogged glass changed the opaque refraction snapshot");
+        return readPixels(*frame.color);
+    };
+    const auto checkGlass = [&](SceneFogStatus status) {
+        const bool fog = status != SceneFogStatus::Disabled;
+        const auto pixels = glassFrame(status, fog ? 2u : 0u);
+        float error = 0.f;
+        for (const auto pixel : probes)
+            error = (std::max)(error, glm::length(glm::vec3(pixels[pixel.y * extent.x + pixel.x]) - foggedGlassReference(pixel, fog)));
+        require(error < (status == SceneFogStatus::Froxel ? .004f : .0006f),
+            "glass mixed foreground fog, slab absorption, or background fog twice");
+        return error;
+    };
+    options.analyticFog.enabled = false;
+    options.froxelFog.enabled = false;
+    const float clearGlass = checkGlass(SceneFogStatus::Disabled);
+    options.analyticFog.enabled = true;
+    const float analyticGlass = checkGlass(SceneFogStatus::Analytic);
+    options.froxelFog.enabled = true;
+    const float froxelGlass = checkGlass(volumeStatus);
+    options.froxelFog.enabled = false;
+    const auto uniformGlassFog = options.analyticFog;
+    options.analyticFog.heightFalloff = .55f;
+    options.analyticFog.referenceHeight = .25f;
+    options.analyticFog.maxDistance = 3.1f;
+    const float clippedHeightGlass = checkGlass(SceneFogStatus::Analytic);
+    options.analyticFog = uniformGlassFog;
+    options.froxelFog.enabled = true;
+    std::cout << backend << " fogged glass and particles CPU RGB errors, clear/analytic/volume/clipped height="
+        << clearGlass << '/' << analyticGlass << '/' << froxelGlass << '/' << clippedHeightGlass << '\n';
+
+    if (volumeAvailable) {
+        // 雾盒完整落在厚玻璃内部。正视积分透射会下溢，但出射点之后仍能收到未着雾的背景光。
+        options.analyticFog.extinction = 0.f;
+        glass.opacity = 1.f;
+        glass.emissiveColor = glm::vec3(0.f);
+        glass.transmissionThickness = .8f;
+        farLayer->material.opacity = 0.f;
+        const auto addFogBox = [&](const char* name, float firstDepth, float lastDepth, float extinction, float albedo) {
+            auto node = std::make_unique<SceneNode>(name);
+            auto* box = node.get();
+            box->getTransform().setLocalPosition({0.f, 0.f, camera.position().z - .5f * (firstDepth + lastDepth)});
+            box->getTransform().setLocalScale({4.f, 4.f, .5f * (lastDepth - firstDepth)});
+            box->setFogMedium(FogMedium{FogMediumShape::Box, extinction, glm::vec3(albedo)});
+            require(scene.attach(std::move(node)), "glass fixture fog box did not attach");
+            return box;
+        };
+        auto* denseBox = addFogBox("Dense fog inside the glass slab", 1.87f, 2.13f, 150.f, 0.f);
+        const auto dense = glassFrame(SceneFogStatus::Froxel, 2);
+        const auto pixel = probes.front();
+        const auto center = pixel.y * extent.x + pixel.x;
+        const auto expected = background * glm::exp(-glass.transmissionAbsorption * glass.transmissionThickness);
+        const float denseError = glm::length(glm::vec3(dense[center]) - expected);
+        require(denseError < .002f, "near-zero fog transmittance at the exit lost background behind thick glass");
+
+        // 在中心射线上按网格中心判定介质归属，随后以双精度积满这些离散区间。
+        const auto boxLength = [&](double firstDepth, double lastDepth) {
+            double distance = 0.0;
+            double start = 0.0;
+            for (std::uint32_t layer = 1; layer <= options.froxelFog.depthSlices; ++layer) {
+                const auto end = Camera::nearPlane * std::pow(double(options.analyticFog.maxDistance) / Camera::nearPlane,
+                    double(layer) / options.froxelFog.depthSlices);
+                const auto midpoint = .5 * (start + end);
+                if (firstDepth < midpoint && midpoint < lastDepth) distance += end - start;
+                start = end;
+            }
+            return distance;
+        };
+        const auto internalLength = boxLength(1.8, 2.12);
+        const auto tailLength = boxLength(2.55, 3.5);
+        const float interiorExtinction = float(-std::log(.02) / internalLength);
+        const float tailAlbedo = .015f;
+        constexpr float isotropicSource = 101.f;
+        auto* sun = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction,
+            {0.f, 0.f, 1.f}, glm::vec3(1.f), isotropicSource * 12.5663706f));
+        sun->shadowSettings.width = 0;
+        auto* brightInterior = addFogBox("Bright fog inside the glass slab", 1.8f, 2.12f, interiorExtinction, 1.f);
+        auto* tail = addFogBox("Scattering behind the bright slab", 2.55f, 3.5f, 1.f, tailAlbedo);
+        denseBox->setVisible(false);
+        glass.transmissionAbsorption = glm::vec3(0.f);
+        options.froxelFog.directionalLighting.enabled = true;
+        const auto afterBrightSlab = glassFrame(SceneFogStatus::Froxel, 2);
+        const auto tailTransmission = float(std::exp(-tailLength));
+        // 局部雾自带反照率源项，再叠加各向同性方向散射。
+        const float tailSource = (1.f + isotropicSource) * tailAlbedo;
+        const auto expectedTail = background * tailTransmission + glm::vec3(tailSource * (1.f - tailTransmission));
+        const float cancellationError = glm::length(glm::vec3(afterBrightSlab[center]) - expectedTail);
+        brightInterior->setVisible(false);
+        tail->setVisible(false);
+        sun->Switch = false;
+        denseBox->setVisible(true);
+        options.froxelFog.directionalLighting.enabled = false;
+
+        // 出口后的深度覆盖多个体素。高亮背景能放大任一漏积区间的透射误差。
+        const auto absorbingLength = boxLength(2.55, 3.6);
+        auto* absorbingTail = addFogBox("Absorption after the glass exit", 2.55f, 3.6f, float(30.0 / absorbingLength), 0.f);
+        backdrop->material.emissiveColor = glm::vec3(1000000.f);
+        const auto afterAbsorption = glassFrame(SceneFogStatus::Froxel, 2);
+        const float expectedBright = 1000000.f * float(std::exp(-30.0));
+        const float earlyExitError = glm::length(glm::vec3(afterAbsorption[center]) - glm::vec3(expectedBright));
+        std::cout << backend << " glass HDR fog RGB errors, dense slab/cancellation/bright background="
+            << denseError << '/' << cancellationError << '/' << earlyExitError
+            << ", bright background actual/reference=" << afterAbsorption[center].r << '/' << expectedBright << '\n';
+        require(cancellationError < .004f && earlyExitError < .0001f, "glass interval lost scattering or skipped HDR absorption");
+        backdrop->material.emissiveColor = background;
+        denseBox->setVisible(false);
+        absorbingTail->setVisible(false);
+    }
+    options = preservedOptions;
+    farLayer->material = preservedFar;
+    nearLayer->material = preservedNear;
+
     shader_test::IncludeSources sources(backend);
     const auto shaderRoot = sources.root / "resources/shaders";
     std::filesystem::create_directories(shaderRoot);
@@ -197,11 +356,17 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
     // 名称相同但写入形状不同同样应当降级，修改表达式以保证该程序可以成功链接。
     auto wrongTypeFog = originalFogSource;
     const auto declaration = wrongTypeFog.find("vec3 fragmentFogColor;");
-    const auto colorRead = wrongTypeFog.find("fragmentFogColor * opacity");
-    require(declaration != std::string::npos && colorRead != std::string::npos,
-        "transparent analytic fog color declaration and read could not be located");
-    wrongTypeFog.insert(colorRead + std::string_view("fragmentFogColor").size(), ".rgb");
+    require(declaration != std::string::npos, "transparent analytic fog color declaration could not be located");
     wrongTypeFog.replace(declaration, 4, "vec4");
+    constexpr std::string_view colorRead = "fragmentFogColor *";
+    constexpr std::string_view widenedColorRead = "fragmentFogColor.rgb *";
+    std::size_t colorReads = 0;
+    for (auto position = wrongTypeFog.find(colorRead); position != std::string::npos;
+         position = wrongTypeFog.find(colorRead, position + widenedColorRead.size())) {
+        wrongTypeFog.replace(position, colorRead.size(), widenedColorRead);
+        ++colorReads;
+    }
+    require(colorReads == 2, "transparent analytic fog foreground and background reads could not be located");
     sources.write(fogInclude, wrongTypeFog);
     shaders.requestReload();
     const float analyticTypeError = checkStage(SceneFogStatus::Analytic, weightedSupported, false);

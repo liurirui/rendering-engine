@@ -33,6 +33,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <tuple>
 #include <stdexcept>
 
 NAMESPACE_START
@@ -203,7 +204,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
     bool shadowReady = false;
     std::uint32_t transmissionDraws = 0;
     MaterialSystem::PassBindings materialBindings(materialMipBias);
-    std::map<std::pair<std::vector<std::string>, bool>, std::shared_ptr<Shader>> foggedPrograms;
+    std::map<std::tuple<std::vector<std::string>, bool, bool>, std::shared_ptr<Shader>> foggedPrograms;
     const std::string emptyAddress;
     const auto& clusterAddress = effects.clusterAddress ? *effects.clusterAddress : emptyAddress;
     for (const RenderItem& item : items) {
@@ -221,11 +222,11 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             resolveMaterialShader(assetManager, item, fallbackShader);
         if (!shader) continue;
         Shader* foggedShader = nullptr;
-        if (effects.fog && effects.fog->active() && item.shader.name == ShaderLibrary::DefaultLitShaderName() &&
-            !(effects.transmission && item.material->hasTransmission())) {
-            const auto [program, inserted] = foggedPrograms.try_emplace(std::pair(item.shader.defines, clustered != nullptr));
+        if (effects.fog && effects.fog->active() && item.shader.name == ShaderLibrary::DefaultLitShaderName()) {
+            const bool glass = effects.transmission && item.material->hasTransmission();
+            const auto [program, inserted] = foggedPrograms.try_emplace(std::tuple(item.shader.defines, clustered != nullptr, glass));
             if (inserted) program->second = assetManager.getShaderLibrary().getFoggedForwardVariant(item.shader,
-                weightedShaders != nullptr, clustered != nullptr, clusterAddress, effects.fog->froxelComposite);
+                weightedShaders != nullptr, clustered != nullptr, clusterAddress, effects.fog->froxelComposite, glass);
             foggedShader = program->second.get();
         }
         const ScopedTransparentFogTextures fogTextures(*renderContext, foggedShader ? effects.fog : nullptr);

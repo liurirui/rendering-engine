@@ -30,11 +30,13 @@ TransparentFogBindings prepareTransparentFog(const RenderGraphPassInputs& inputs
         bindings.medium = inputs.sampledTexture(fog.froxel.medium);
         if (!bindings.integrated || !bindings.medium) return bindings;
         bindings.froxelComposite = fog.froxel.composite.get();
-        bindings.raster = fog.raster;
         bindings.tileSize = fog.froxel.tileSize;
         bindings.maxDistance = fog.froxel.maxDistance;
-        bindings.inverseProjection = glm::inverse(view.projection);
         bindings.interpolateIntegrated = stats.temporal == FroxelTemporalStatus::Seeded || stats.temporal == FroxelTemporalStatus::Reprojected;
+    }
+    if (bindings.active()) {
+        bindings.raster = fog.raster;
+        bindings.inverseProjection = glm::inverse(view.projection);
     }
     return bindings;
 }
@@ -62,6 +64,8 @@ ScopedTransparentFogTextures::~ScopedTransparentFogTextures() {
 
 void TransparentFogBindings::setParameters(Shader& shader) const {
     shader.setFloat("fragmentFogMaxDistance", maxDistance);
+    shader.setVec2("fragmentFogExtent", static_cast<float>(raster.x), static_cast<float>(raster.y));
+    shader.setMat4("fragmentFogInverseProjection", inverseProjection);
     if (analytic) {
         shader.setVec3("fragmentFogColor", analytic->color);
         shader.setFloat("fragmentFogLogEyeExtinction", analytic->logEyeExtinction);
@@ -70,10 +74,8 @@ void TransparentFogBindings::setParameters(Shader& shader) const {
     if (froxelComposite) {
         shader.setInt("fragmentIntegratedFog", integrationSlot);
         shader.setInt("fragmentFogMedium", mediumSlot);
-        shader.setVec2("fragmentFogExtent", static_cast<float>(raster.x), static_cast<float>(raster.y));
         shader.setInt("fragmentFogTileSize", static_cast<int>(tileSize));
         shader.setFloat("fragmentFogNearDistance", Camera::nearPlane);
-        shader.setMat4("fragmentFogInverseProjection", inverseProjection);
         shader.setInt("fragmentFogInterpolateIntegrated", interpolateIntegrated ? 1 : 0);
     }
 }
