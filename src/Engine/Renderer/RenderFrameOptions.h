@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <vector>
 
 NAMESPACE_START
 
@@ -462,6 +464,52 @@ struct DepthOfFieldOptions {
     bool exportCircleOfConfusion = false;
 };
 
+enum class VolumeOverride { Inherit, Blend, Bypass };
+
+template<class Options>
+struct VolumeSetting {
+    VolumeOverride mode = VolumeOverride::Inherit;
+    Options settings;
+};
+
+struct VolumeFogSettings {
+    AnalyticFogOptions analytic;
+    bool froxel = false;
+    FroxelDirectionalLightingOptions directional;
+    bool localLighting = false;
+    glm::vec3 localScatteringAlbedo{1.f};
+    float localAnisotropy = 0.f;
+};
+
+struct VolumeExposureSettings {
+    float manual = DisplayOptions{}.exposure;
+    AutoExposureOptions automatic;
+};
+
+struct VolumeToneSettings {
+    ToneCurve curve = ToneCurve::Exponential;
+    float filmicWhite = DisplayOptions{}.filmicWhitePoint;
+    bool dither = false;
+};
+
+struct VolumeProfile {
+    std::string name = "Volume";
+    bool enabled = true;
+    int priority = 0;
+    bool global = true;
+    glm::vec3 center{0.f}; // 球形范围以世界坐标米为单位。
+    float radius = 5.f;
+    float falloff = 2.f; // 从完全影响区到外边界的厚度，单位为米。
+    float weight = 1.f;
+
+    VolumeSetting<VolumeFogSettings> fog;
+    VolumeSetting<VolumeExposureSettings> exposure;
+    VolumeSetting<VolumeToneSettings> tone;
+    VolumeSetting<SceneGradeOptions> grade;
+    VolumeSetting<DepthOfFieldOptions> depthOfField;
+    VolumeSetting<DisplayLensOptions> lens;
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -516,6 +564,7 @@ struct RenderFrameOptions {
     AnalyticFogOptions analyticFog;
     FroxelFogOptions froxelFog;
     DepthOfFieldOptions depthOfField;
+    std::vector<VolumeProfile> volumeProfiles;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

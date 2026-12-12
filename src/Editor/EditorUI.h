@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <glm/glm.hpp>
 
 struct GLFWwindow;
@@ -25,6 +26,13 @@ struct MaterialTextureAction {
     Mesh* mesh = nullptr;
 };
 
+enum class EditorDisplayContent { Scene, TemporalDiagnostic, FroxelSlice, None };
+
+struct EditorPresentation {
+    EditorDisplayContent content = EditorDisplayContent::Scene;
+    bool dither = false;
+};
+
 // 编辑器 UI 负责开发期控制和操作，但不拥有 Engine 资源或渲染对象的生命周期；
 // 资源和渲染对象仍由 AssetManager、Scene 和 Renderer 管理。
 class EditorUI {
@@ -38,7 +46,7 @@ public:
     void beginFrame();
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
         const RenderedFrame& frame, bool presented, bool cameraIsLooking,
-        RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction = {});
+        RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction = {}, EditorPresentation presentation = {});
     void render();
     void shutdown();
 
@@ -50,6 +58,7 @@ private:
         Scale
     };
 
+    void drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
     void drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh);
     bool drawTransformGizmo(SceneNode& object, const Mesh* mesh, const CameraView& view,
         const glm::vec2& viewportSize);
@@ -59,6 +68,10 @@ private:
     bool initialized_ = false;
     bool showDemoWindow_ = false;
     bool showAuxiliaryWindow_ = false;
+    bool showVolumes_ = false;
+    std::size_t selectedVolume_ = 0;
+    char volumePath_[260] = "volume.profile";
+    std::string volumeFileStatus_;
     bool openModelDialog_ = false;
     bool openTextureDialog_ = false;
     std::optional<ClusterLightMetrics> clusterLightSample_;

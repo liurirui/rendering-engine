@@ -41,6 +41,7 @@
 #include "filmic_fixture.h"
 #include "scene_grade_fixture.h"
 #include "depth_of_field_fixture.h"
+#include "volume_profile_render_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
 #include "../src/Example/ViewerScene.h"
@@ -5980,6 +5981,12 @@ void main() { outputData.value = 1.0lf; }
             verifyShutterSampleBudget(vulkan, beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan shutter validation reported errors");
+            return;
+        }
+        if (testMode == "--verify-volume-profiles") {
+            volume_test::verifyProfileRendering(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan volume profile validation reported errors");
             return;
         }
         if (testMode == "--verify-optics") {

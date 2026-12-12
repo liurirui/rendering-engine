@@ -14,12 +14,17 @@
 #include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/RenderQueue.h>
 #include <Engine/Renderer/Renderer.h>
+#include <Engine/Renderer/Volume/VolumeProfile.h>
 
 #include <glm/gtc/matrix_inverse.hpp>
 
 #include <array>
 #include <cfloat>
 #include <cmath>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -390,9 +395,119 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Mesh* mesh, const Cam
     return hoveredAxis >= 0;
 }
 
+void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation) {
+    ImGui::SetNextWindowSize(ImVec2(420.f, 520.f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Volumes", &showVolumes_)) {
+        ImGui::End();
+        return;
+    }
+    auto& volumes = options.volumeProfiles;
+    ImGui::InputText("Profile file", volumePath_, sizeof(volumePath_));
+    if (ImGui::Button("Load profiles")) {
+        std::ifstream input(std::filesystem::u8path(volumePath_), std::ios::binary);
+        if (readVolumeProfiles(input, volumes)) {
+            selectedVolume_ = 0;
+            volumeFileStatus_ = "Profiles loaded";
+        } else {
+            volumeFileStatus_ = "Could not load profiles";
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Save profiles")) {
+        const auto path = std::filesystem::u8path(volumePath_);
+        std::ostringstream data;
+        if (path.empty() || !writeVolumeProfiles(data, volumes)) {
+            volumeFileStatus_ = "Provide a valid profile path and settings";
+        } else {
+            auto temporary = path;
+            temporary += ".tmp-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+            std::ofstream output(temporary, std::ios::binary);
+            output << data.str();
+            output.close();
+            std::error_code error;
+            if (output) std::filesystem::rename(temporary, path, error);
+            volumeFileStatus_ = output && !error ? "Profiles saved" : "Could not save profiles";
+            if (!output || error) {
+                std::error_code ignored;
+                std::filesystem::remove(temporary, ignored);
+            }
+        }
+    }
+    if (!volumeFileStatus_.empty()) ImGui::TextUnformatted(volumeFileStatus_.c_str());
+    if (ImGui::Button("Add volume")) {
+        VolumeProfile added;
+        added.name += " " + std::to_string(volumes.size() + 1);
+        captureVolumeProfile(added, options);
+        volumes.push_back(std::move(added));
+        selectedVolume_ = volumes.size() - 1;
+    }
+    if (!volumes.empty()) {
+        selectedVolume_ = (std::min)(selectedVolume_, volumes.size() - 1);
+        if (ImGui::BeginCombo("Volume", volumes[selectedVolume_].name.c_str())) {
+            for (std::size_t i = 0; i < volumes.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::Selectable(volumes[i].name.c_str(), i == selectedVolume_)) selectedVolume_ = i;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        auto& volume = volumes[selectedVolume_];
+        char name[129]{};
+        volume.name.copy(name, sizeof(name) - 1);
+        if (ImGui::InputText("Name", name, sizeof(name))) volume.name = name;
+        ImGui::Checkbox("Enabled", &volume.enabled);
+        ImGui::SameLine();
+        ImGui::Checkbox("Global", &volume.global);
+        ImGui::DragInt("Priority", &volume.priority);
+        ImGui::SliderFloat("Weight", &volume.weight, 0.f, 1.f);
+        if (!volume.global) {
+            ImGui::DragFloat3("Center (m)", &volume.center.x, .05f);
+            ImGui::DragFloat("Radius (m)", &volume.radius, .05f, .01f, 10000.f);
+            ImGui::DragFloat("Falloff (m)", &volume.falloff, .05f, 0.f, volume.radius);
+        }
+        if (ImGui::Button("Capture scene and display settings")) captureVolumeProfile(volume, options);
+        const auto mode = [](const char* label, VolumeOverride& overrideMode) {
+            int choice = static_cast<int>(overrideMode);
+            if (ImGui::Combo(label, &choice, "Inherit\0Blend\0Bypass\0")) overrideMode = static_cast<VolumeOverride>(choice);
+        };
+        mode("Fog", volume.fog.mode);
+        mode("Auto Exposure", volume.exposure.mode);
+        mode("Tone Curve and Dither", volume.tone.mode);
+        mode("Scene Grade", volume.grade.mode);
+        mode("Depth of Field", volume.depthOfField.mode);
+        mode("Display Lens", volume.lens.mode);
+        if (ImGui::Button("Remove volume")) volumes.erase(volumes.begin() + selectedVolume_);
+    }
+    if (frame.color) {
+        ImGui::Separator();
+        ImGui::Text("Fog  %s", sceneFogStatusText(frame.sceneFog));
+        if (presentation.content == EditorDisplayContent::Scene) {
+            ImGui::Text("Exposure  %s", exposureStatusText(frame.exposure));
+            if (frame.appliedToneCurve)
+                ImGui::Text("Tone curve  %s", *frame.appliedToneCurve == ToneCurve::Filmic ? "Filmic" : "Exponential");
+            ImGui::Text("Grade  %s", sceneGradeStatusText(frame.sceneGrade));
+            ImGui::Text("Depth of field  %s", depthOfFieldStatusText(frame.depthOfField));
+            ImGui::Text("Lens  %s", frame.displayLensApplied ? "active" : "bypassed");
+        } else {
+            switch (presentation.content) {
+            case EditorDisplayContent::FroxelSlice:
+                if (frame.froxelFog.debugSlice) ImGui::Text("Presented fog slice  %u", *frame.froxelFog.debugSlice);
+                else ImGui::TextUnformatted("Presented fog slice");
+                break;
+            case EditorDisplayContent::TemporalDiagnostic: ImGui::TextUnformatted("Presented temporal diagnostic"); break;
+            case EditorDisplayContent::None: ImGui::TextUnformatted("No image presented"); break;
+            default: break;
+            }
+            ImGui::TextUnformatted("Scene display stages bypassed");
+        }
+        ImGui::Text("Output dither  %s", presentation.dither ? "active" : "bypassed");
+    }
+    ImGui::End();
+}
+
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     const RenderedFrame& frame, bool presented, bool cameraIsLooking,
-    RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction) {
+    RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction, EditorPresentation presentation) {
     if (!initialized_) return;
     if (frameOptions.screenSpaceReflection.measureTrace) {
         reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
@@ -439,6 +554,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
 
     ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Render Engine Editor")) {
+        ImGui::Checkbox("Volumes", &showVolumes_);
         ImGui::Checkbox("ImGui Demo", &showDemoWindow_);
         ImGui::Checkbox("Auxiliary Window", &showAuxiliaryWindow_);
 
@@ -975,6 +1091,8 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
     }
 
+    if (!presented) presentation = {EditorDisplayContent::None, false};
+    if (showVolumes_) drawVolumes(frameOptions, frame, presentation);
     if (showAuxiliaryWindow_) {
         ImGui::Begin("Auxiliary Window", &showAuxiliaryWindow_);
         ImGui::Text("Editor tool window.");

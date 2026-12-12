@@ -22,6 +22,7 @@
 #include "filmic_fixture.h"
 #include "scene_grade_fixture.h"
 #include "depth_of_field_fixture.h"
+#include "volume_profile_render_fixture.h"
 #include "opaque_color_fixture.h"
 #include "screen_space_ao_fixture.h"
 #include "screen_space_reflection_fixture.h"
@@ -624,6 +625,7 @@ int main(int argc, char** argv) {
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
         testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" ||
         testMode == "--verify-filmic" || testMode == "--verify-scene-grade-atlas" || testMode == "--verify-optics" ||
+        testMode == "--verify-volume-profiles" ||
         fixedLights || hierarchyRaster || reflectionRaster || gtao || transmission || analyticFog || rasterFroxelFog || weightedRaster;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || exposureRaster || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -800,6 +802,10 @@ int main(int argc, char** argv) {
         } else if (testMode == "--verify-shader-includes") {
             const auto noop = [] {};
             shader_test::verifyIncludes(context, "OpenGL", noop, noop,
+                [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
+        } else if (testMode == "--verify-volume-profiles") {
+            const auto noop = [] {};
+            volume_test::verifyProfileRendering(context, "OpenGL", noop, noop,
                 [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
         } else if (testMode == "--verify-optics") {
             const auto noop = [] {};

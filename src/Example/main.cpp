@@ -581,10 +581,11 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             screenShader = assetManager.getShaderLibrary().getPassStrict(
                 ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
         }
-        const auto* presentedColor = frame.froxelDebugColor ? frame.froxelDebugColor : frame.displayColor;
+        const bool showsFogSlice = frame.froxelDebugColor != nullptr;
+        const auto* presentedColor = showsFogSlice ? frame.froxelDebugColor : frame.displayColor;
         const bool displayedFrame = presentedColor && screenShader && screenQuad && display_w > 0 && display_h > 0;
+        const bool shaderDither = displayedFrame && frame.presentationDither && !showsFogSlice && outputLevels != glm::vec3(0.f);
         if (displayedFrame) {
-            const bool shaderDither = frameOptions.display.dither && !frame.froxelDebugColor && outputLevels != glm::vec3(0.f);
             const ScopedOpenGLShaderDither dither(shaderDither);
             screenShader->use();
             screenShader->setInt("screenTexture", 0);
@@ -593,7 +594,11 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             openGLRenderContext.bindTexture2D(0, presentedColor);
             openGLRenderContext.draw(*screenQuad, 0, 6);
         }
-        editorUI.draw(renderer, scene, assetManager, frame, displayedFrame, flyCamera.isLooking(), frameOptions, textureAction);
+        EditorDisplayContent content = EditorDisplayContent::Scene;
+        if (showsFogSlice) content = EditorDisplayContent::FroxelSlice;
+        else if (frame.exposure == ExposureStatus::DisplayDiagnostic) content = EditorDisplayContent::TemporalDiagnostic;
+        editorUI.draw(renderer, scene, assetManager, frame, displayedFrame, flyCamera.isLooking(), frameOptions,
+            textureAction, {content, shaderDither});
         editorUI.render();
 
         glfwSwapBuffers(window);

@@ -138,6 +138,9 @@ struct RenderedFrame {
     SceneGradeStatus sceneGrade = SceneGradeStatus::Off;
     DepthOfFieldStatus depthOfField = DepthOfFieldStatus::Off;
     bool displayLensApplied = false;
+    std::optional<ToneCurve> appliedToneCurve;
+    // 已解析视口配置。宿主仍按最终窗口位深判断量化抖动是否可用。
+    bool presentationDither = false;
     // 按请求导出景深的正负半径 R（显示像素）和正向视深 G（米）。借用期限与 color 相同。
     const Texture2D* circleOfConfusion = nullptr;
     // 显式请求且显示采样 GPU 曝光状态时，R 是实际倍率（含手动回退），G 为目标 EV，

@@ -246,7 +246,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 glfwSetWindowTitle(window.get(), title.c_str());
             }
             const auto presentation = presentFrame(context, frame.displayColor,
-                smoke && frames == 4 ? nullptr : screenShader.get(), *quad, options.display.dither, frames);
+                smoke && frames == 4 ? nullptr : screenShader.get(), *quad, frame.presentationDither, frames);
             const bool cleared = presentation == Presentation::Clear;
             if (cleared) {
                 ++clearFrames;

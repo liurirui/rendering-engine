@@ -1,4 +1,5 @@
 #include "Renderer.h"
+#include "Volume/VolumeProfile.h"
 
 #include "Display/DisplayRenderer.h"
 #include "Display/ViewExposure.h"
@@ -207,6 +208,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
 
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
     RenderFrameOptions options, bool sceneInput) {
+    applyVolumeProfiles(options, camera.position());
     lastClusterLights_.reset();
     lastReflectionMeasurement_.reset();
     const bool targetsReady = updateResolution(options);
@@ -533,11 +535,13 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         return {};
     }
     frame.displayColor = frameGraph_.exportedTexture(displayExport);
+    frame.presentationDither = frame.displayColor && options.display.dither;
     // 时域诊断是最后一个显示候选，写出时优先于常规色调映射。
     const bool diagnosticSelected = displayDiagnostic.isValid() && frameGraph_.wasWritten(displayDiagnostic);
     displayRenderer_->finish(frameGraph_);
     if (!diagnosticSelected) {
         frame.sceneGrade = displayRenderer_->appliedSceneGrade();
+        if (frame.displayColor) frame.appliedToneCurve = options.display.toneCurve;
         frame.displayLensApplied = displayRenderer_->appliedLens(frameGraph_);
     }
     if (options.depthOfField.enabled) {

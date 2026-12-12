@@ -14,6 +14,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include "volume_profile_cpu_fixture.h"
 
 namespace {
 using namespace realtimerenderingengine;
@@ -1008,6 +1009,7 @@ void verifyOptionalSampleTransition() {
 
 int main() {
     try {
+        volume_test::verifyProfiles();
         verifyWorldTransformUpdates();
         verifyDynamicResolutionPolicy();
         verifyDirectionalShadowFit();
