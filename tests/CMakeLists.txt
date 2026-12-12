@@ -39,6 +39,20 @@ if(MSVC)
 endif()
 add_test(NAME material_edit COMMAND material_edit_tests)
 
+if(BUILD_VIEWER)
+    add_executable(material_inspector_tests material_inspector_tests.cpp)
+    set_property(TARGET material_inspector_tests PROPERTY FOLDER "Tests")
+    target_link_libraries(material_inspector_tests PRIVATE editor_ui)
+    if(MSVC)
+        target_compile_options(material_inspector_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME material_inspector COMMAND material_inspector_tests)
+    add_custom_command(TARGET material_inspector_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll"
+            $<TARGET_FILE_DIR:material_inspector_tests>)
+endif()
+
 find_package(glfw REQUIRED)
 add_executable(material_pipeline_tests material_pipeline_tests.cpp
     ../src/Example/ViewerScene.cpp ../src/Example/FlyCameraController.cpp)
@@ -61,7 +75,7 @@ set_tests_properties(material_pipeline PROPERTIES WORKING_DIRECTORY "${CMAKE_SOU
 add_executable(compute_pipeline_tests compute_pipeline_tests.cpp)
 set_property(TARGET compute_pipeline_tests PROPERTY FOLDER "Tests")
 target_include_directories(compute_pipeline_tests PRIVATE ${glfw_INCLUDE_DIRS})
-target_link_libraries(compute_pipeline_tests PRIVATE engine_opengl ${glfw_LIBRARIES})
+target_link_libraries(compute_pipeline_tests PRIVATE editing engine_opengl ${glfw_LIBRARIES})
 if(MSVC)
     target_link_libraries(compute_pipeline_tests PRIVATE legacy_stdio_definitions)
     target_compile_options(compute_pipeline_tests PRIVATE /utf-8)
@@ -143,7 +157,7 @@ if(BUILD_VULKAN)
     set_property(TARGET backend_render_parity PROPERTY FOLDER "Tests")
     target_compile_definitions(backend_render_parity PRIVATE AA_BUILD_CONFIG="$<CONFIG>")
     target_include_directories(backend_render_parity PRIVATE ${glfw_INCLUDE_DIRS})
-    target_link_libraries(backend_render_parity PRIVATE engine_opengl engine_vulkan ${glfw_LIBRARIES})
+    target_link_libraries(backend_render_parity PRIVATE editing engine_opengl engine_vulkan ${glfw_LIBRARIES})
     if(MSVC)
         target_link_libraries(backend_render_parity PRIVATE legacy_stdio_definitions)
         target_compile_options(backend_render_parity PRIVATE /utf-8)

@@ -1,0 +1,175 @@
+#include "MaterialInspector.h"
+#include <imgui.h>
+
+namespace realtimerenderingengine {
+namespace {
+const char* label(std::string_view id) {
+    if (id == "baseColor") return "Base Color";
+    if (id == "emissive") return "Emissive Color";
+    if (id == "alphaMode") return "Alpha Mode";
+    if (id == "alphaCutoff") return "Alpha Cutoff";
+    if (id == "doubleSided") return "Double Sided";
+    if (id == "ior") return "Index of Refraction";
+    if (id == "thickness") return "Glass Thickness (world units)";
+    if (id == "absorption") return "Absorption (per world unit)";
+    if (id == "weightedTransparency") return "Weighted Transparency";
+    if (id == "shadingModel") return "Shading Model";
+    if (id == "normalScale") return "Normal Scale";
+    if (id == "occlusionStrength") return "Occlusion Strength";
+    if (id == "roughness") return "Roughness";
+    if (id == "metallic") return "Metallic";
+    if (id == "opacity") return "Opacity";
+    if (id == "transmission") return "Transmission";
+    return id.data();
+}
+
+template<class T, std::size_t N>
+bool choose(const char* name, T& selected, const char* const (&items)[N]) {
+    int index = static_cast<int>(selected);
+    if (!ImGui::Combo(name, &index, items, static_cast<int>(N))) return false;
+    selected = static_cast<T>(index);
+    return true;
+}
+
+bool activeField(const MaterialParameter& parameter, const Material& material) {
+    if (!parameter.appliesTo(material)) return false;
+    if (parameter.id == "alphaCutoff") return material.alphaMode == MaterialAlphaMode::Mask;
+    if (parameter.id == "transmission")
+        return material.alphaMode == MaterialAlphaMode::Auto || material.alphaMode == MaterialAlphaMode::Blend;
+    if (parameter.id == "ior" || parameter.id == "thickness" || parameter.id == "absorption")
+        return material.hasTransmission();
+    if (parameter.id == "weightedTransparency") return material.isTransparent() && !material.hasTransmission();
+    return true;
+}
+
+bool drawValue(const MaterialParameter& parameter, MaterialValue& value) {
+    const auto* name = label(parameter.id);
+    if (auto* scalar = std::get_if<float>(&value)) {
+        if (parameter.maximum <= 3.f)
+            return ImGui::SliderFloat(name, scalar, parameter.minimum, parameter.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+        return ImGui::DragFloat(name, scalar, .01f, parameter.minimum, parameter.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+    }
+    if (auto* rgb = std::get_if<glm::vec3>(&value)) {
+        if (parameter.domain == MaterialDomain::LinearRGB)
+            return ImGui::ColorEdit3(name, &rgb->x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+        return ImGui::DragFloat3(name, &rgb->x, .01f, parameter.minimum, parameter.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+    }
+    if (auto* flag = std::get_if<bool>(&value)) return ImGui::Checkbox(name, flag);
+    if (auto* mode = std::get_if<MaterialAlphaMode>(&value))
+        return choose(name, *mode, {"Auto", "Opaque", "Mask", "Blend"});
+    if (auto* workflow = std::get_if<MaterialWorkflow>(&value))
+        return choose(name, *workflow, {"Default", "Metallic Roughness", "Specular Glossiness"});
+    if (auto* model = std::get_if<ShadingModel>(&value))
+        return choose(name, *model, {"Lit", "Toon (Lit preview)"});
+    const auto& texture = std::get<MaterialTexture>(value);
+    ImGui::Text("%s  %s", name, parameter.domain == MaterialDomain::SRGB ? "sRGB" : "Linear");
+    if (texture) ImGui::TextWrapped("%s  %u x %u", texture->desc().debugName.c_str(), texture->width(), texture->height());
+    else ImGui::TextDisabled("No texture");
+    return false;
+}
+}
+
+bool MaterialInspector::drawHistory(Scene& scene, EditHistory& history) {
+    ImGui::BeginDisabled(!history.canUndo());
+    const bool undo = ImGui::Button("Undo");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!history.canRedo());
+    const bool redo = ImGui::Button("Redo");
+    ImGui::EndDisabled();
+    bool changed = false;
+    if (undo || redo) {
+        activeId_.clear();
+        changed = undo ? history.undo(scene) : history.redo(scene);
+        status_ = changed ? "" : "Target or value changed. History was not applied.";
+    }
+    if (!status_.empty()) ImGui::TextWrapped("%s", status_.c_str());
+    return changed;
+}
+
+bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented) {
+    const auto asset = mesh.effectiveMaterialAsset();
+    if (!asset) {
+        ImGui::TextDisabled("No material asset");
+        return false;
+    }
+    if (ImGui::RadioButton("Only this instance", scope_ == MaterialScope::Instance)) scope_ = MaterialScope::Instance;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Shared asset", scope_ == MaterialScope::Shared)) scope_ = MaterialScope::Shared;
+    const auto target = MaterialTarget::capture(scene, mesh, scope_);
+    if (!target) return false;
+    const bool local = scope_ == MaterialScope::Instance;
+    const auto nodes = target->affectedNodes(scene);
+    ImGui::TextWrapped("Source  %s", asset->name.c_str());
+    ImGui::TextWrapped("%s", target->assetKey().empty() ? "Session material" : target->assetKey().c_str());
+    if (ImGui::TreeNode("references", "Referenced objects in scene (%zu)", nodes.size())) {
+        for (auto id : nodes) {
+            auto* node = scene.findNode(id);
+            ImGui::Text("%s [%llu]%s", node->GetName().c_str(), static_cast<unsigned long long>(id),
+                scene.isVisibleInHierarchy(node) ? "" : " (hidden)");
+        }
+        ImGui::TreePop();
+    }
+    ImGui::TextWrapped("%s", scenePresented ? "Live scene preview" : "Scene preview unavailable");
+    if (local && !nodes.empty() && !scene.isVisibleInHierarchy(scene.findNode(nodes.front())))
+        ImGui::TextDisabled("Selected object is hidden");
+    if (!local) ImGui::TextWrapped("Shared edits affect inheriting fields, including references in other scenes.");
+    const Material material = local ? mesh.resolvedMaterial() : asset->material;
+    if (material.shadingModel == ShadingModel::Toon) ImGui::TextWrapped("Toon uses Lit rendering in this build.");
+    bool changed = false;
+    if (local && mesh.hasMaterialOverrides() && ImGui::Button("Reset Material to Asset")) {
+        changed = resetMaterialOverrides(history, scene, *target);
+        status_ = changed ? "" : "Reset rejected";
+        return changed;
+    }
+
+    ImGui::PushID(&mesh);
+    ImGui::PushID(static_cast<int>(scope_));
+    for (const auto& parameter : materialSchema()) {
+        const bool overridden = mesh.materialInstance && mesh.materialInstance->overrides.find(parameter.id);
+        const bool applicable = activeField(parameter, material);
+        // 切换工作流后仍可单独移除不再生效的覆盖。
+        if (!applicable && !(local && overridden)) continue;
+        ImGui::PushID(parameter.id.data());
+        auto value = parameter.read(material);
+        ImGui::Separator();
+        ImGui::TextDisabled("%s", local ? (overridden ? "Override" : "Inherited") :
+            (overridden ? "Shared (selected instance overrides this)" : "Shared"));
+        const auto submit = [&](std::optional<MaterialValue> next, bool continuation = false) {
+            const bool applied = editMaterial(history, scene, *target, {{std::string(parameter.id), next}}, continuation);
+            status_ = applied ? "" : "No change. Check value range and target.";
+            changed |= applied;
+            return applied;
+        };
+        if (local) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(overridden ? "Reset" : "Override")) {
+                if (overridden) submit(std::nullopt);
+                else submit(value);
+            }
+        }
+        if (!applicable) {
+            ImGui::TextDisabled("%s (inactive)", parameter.id.data());
+        } else if (parameter.semantic != TextureSemantic::None) {
+            drawValue(parameter, value);
+            if (std::get<MaterialTexture>(value) && ImGui::SmallButton("Clear")) submit(MaterialTexture{});
+        } else {
+            const bool edited = drawValue(parameter, value);
+            const int frame = ImGui::GetFrameCount();
+            const bool continuing = activeId_ == parameter.id && lastActiveFrame_ == frame - 1 && !ImGui::IsItemActivated();
+            // 被拒绝的首个拖动值没有建立命令，不能把后面的合法输入合并到上次点击。
+            const bool applied = edited && submit(value, continuing);
+            if (ImGui::IsItemActive()) {
+                if (applied || continuing) activeId_ = parameter.id;
+                else activeId_.clear();
+                lastActiveFrame_ = frame;
+            }
+        }
+        ImGui::PopID();
+    }
+    ImGui::PopID();
+    ImGui::PopID();
+    return changed;
+}
+
+} // 命名空间 realtimerenderingengine 结束

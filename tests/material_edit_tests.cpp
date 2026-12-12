@@ -154,6 +154,14 @@ void run() {
     require(!history.redo(scene), "NaN hid a different component change");
 
     history.clear();
+    require(editMaterial(history, scene, shared, {{"roughness", .7f}}) &&
+        editMaterial(history, scene, shared, {{"roughness", .8f}}, true) &&
+        history.undo(scene) && asset->material.roughness == .5f && !history.canUndo() &&
+        history.redo(scene) && asset->material.roughness == .8f, "drag was not one undo step");
+    asset->material.roughness = .4f;
+    require(editMaterial(history, scene, shared, {{"roughness", .6f}}, true) &&
+        history.undo(scene) && asset->material.roughness == .4f, "gesture absorbed external change");
+    history.clear();
     for (int i = 1; i <= 257; ++i)
         require(editMaterial(history, scene, shared, {{"thickness", float(i)}}), "history fill failed");
     for (int i = 0; i < 256; ++i) require(history.undo(scene), "bounded undo failed");

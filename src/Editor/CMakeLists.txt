@@ -1,4 +1,6 @@
 set(EDITOR_UI_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/MaterialInspector.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/MaterialInspector.h"
     "${CMAKE_CURRENT_LIST_DIR}/EditorUI.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EditorUI.h"
     "${CMAKE_SOURCE_DIR}/src/3rdparty/imgui/backends/imgui_impl_glfw.cpp"
@@ -38,7 +40,7 @@ target_include_directories(editor_ui
 target_compile_definitions(editor_ui PRIVATE IMGUI_IMPL_OPENGL_LOADER_GLAD)
 target_link_libraries(editor_ui
     PUBLIC
-        engine
+        editing
         imgui
         ImGuiFileDialog
         ${glfw_LIBRARIES}

@@ -33,6 +33,12 @@ std::optional<MaterialTarget> MaterialTarget::capture(const Scene& scene, const 
     return std::nullopt;
 }
 
+bool MaterialTarget::sameTarget(const MaterialTarget& other) const {
+    return sceneId_ == other.sceneId_ && nodeId_ == other.nodeId_ && slot_ == other.slot_ &&
+        scope_ == other.scope_ && assetKey_ == other.assetKey_ &&
+        !asset_.owner_before(other.asset_) && !other.asset_.owner_before(asset_);
+}
+
 Mesh* MaterialTarget::resolve(Scene& scene) const {
     if (scene.getInstanceId() != sceneId_) return nullptr;
     const auto* node = scene.findNode(nodeId_);
@@ -86,11 +92,23 @@ bool matches(const Mesh& mesh, MaterialScope scope, const MaterialParameter& par
 
 class MaterialCommand final : public EditCommand {
 public:
-    MaterialCommand(const MaterialTarget& target, MaterialPatch patch)
-        : target_(target), patch_(std::move(patch)) {}
+    MaterialCommand(const MaterialTarget& target, MaterialPatch patch, bool continuation)
+        : target_(target), patch_(std::move(patch)), continuation_(continuation) {}
 
     bool apply(Scene& scene) override { return transition(scene, patch_.before, patch_.after); }
     bool revert(Scene& scene) override { return transition(scene, patch_.after, patch_.before); }
+
+    bool absorb(EditCommand& next) noexcept override {
+        auto* edit = dynamic_cast<MaterialCommand*>(&next);
+        if (!edit || !edit->continuation_ || !target_.sameTarget(edit->target_) ||
+            patch_.ids.size() != 1 || patch_.ids != edit->patch_.ids) return false;
+        const auto id = patch_.ids.front();
+        const auto* last = patch_.after.find(id);
+        const auto* before = edit->patch_.before.find(id);
+        if (!last || !before || !sameValue(*last, *before) || !edit->patch_.after.find(id)) return false;
+        patch_.after = std::move(edit->patch_.after);
+        return true;
+    }
 
 private:
     bool transition(Scene& scene, const MaterialOverrides& expected, const MaterialOverrides& replacement) {
@@ -114,11 +132,12 @@ private:
 
     MaterialTarget target_;
     MaterialPatch patch_;
+    bool continuation_;
 };
 }
 
 bool editMaterial(EditHistory& history, Scene& scene, const MaterialTarget& target,
-    const std::vector<MaterialEdit>& edits) {
+    const std::vector<MaterialEdit>& edits, bool continueGesture) {
     auto* mesh = target.resolve(scene);
     if (!mesh) return false;
     MaterialPatch patch;
@@ -141,7 +160,7 @@ bool editMaterial(EditHistory& history, Scene& scene, const MaterialTarget& targ
         else if (mesh->materialInstance)
             patch.before.copyFrom(parameter->id, mesh->materialInstance->overrides);
     }
-    return !patch.ids.empty() && history.execute(scene, std::make_unique<MaterialCommand>(target, std::move(patch)));
+    return !patch.ids.empty() && history.execute(scene, std::make_unique<MaterialCommand>(target, std::move(patch), continueGesture));
 }
 
 bool resetMaterialOverrides(EditHistory& history, Scene& scene, const MaterialTarget& target) {

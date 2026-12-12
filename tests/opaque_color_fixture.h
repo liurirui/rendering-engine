@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compute_buffer_fixture.h"
+#include <Application/MaterialEditing.h>
 #include "shader_include_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
@@ -92,6 +93,41 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
     const auto pixelIndex = [](glm::ivec2 extent, glm::ivec2 pixel) { return pixel.y * extent.x + pixel.x; };
     const auto close = [](const glm::vec4& actual, const glm::vec4& expected) { return glm::length(actual - expected) < .0002f; };
     const glm::vec4 expectedBlend(glm::mix(glm::mix(baseColor, farColor, .5f), nearColor, .25f), 1.f);
+    // 无直射与环境贴图时，单位环境色使线性 HDR 等于基础色。左右两块共用几何和基础资产。
+    {
+        auto* left = addSurface("Left", {-1.2f, 0, 0}, {.24f, .24f}, {}, 1.f);
+        auto* right = addSurface("Right", {1.2f, 0, 0}, {.24f, .24f}, {}, 1.f);
+        auto& a = *left->getMeshes().front();
+        auto& b = *right->getMeshes().front();
+        b.materialAsset = a.materialAsset;
+        a.materialAsset->material.ambientColor = glm::vec3(1);
+        a.materialAsset->material.diffuseColor = glm::vec3(1);
+        EditHistory history;
+        const auto local = MaterialTarget::capture(scene, a, MaterialScope::Instance).value();
+        const auto shared = MaterialTarget::capture(scene, b, MaterialScope::Shared).value();
+        auto verify = [&](glm::vec3 leftColor, glm::vec3 rightColor) {
+            const auto frame = capture();
+            const auto pixels = readPixels(*frame.color);
+            auto sample = [&](float x) {
+                const auto xy = projectPixel(frame.sceneExtent, {x, 0, 0});
+                return pixels.at(pixelIndex(frame.sceneExtent, xy));
+            };
+            require(close(sample(-1.2f), glm::vec4(leftColor, 1)) && close(sample(1.2f), glm::vec4(rightColor, 1)),
+                "material preview did not match edited colors");
+        };
+        const glm::vec3 red(1, 0, 0), green(0, 1, 0), white(1);
+        require(editMaterial(history, scene, local, {{"baseColor", red}}), "preview instance edit failed");
+        verify(red, white);
+        require(editMaterial(history, scene, shared, {{"baseColor", green}, {"roughness", .25f}}) &&
+            a.resolvedMaterial().roughness == .25f && b.resolvedMaterial().roughness == .25f,
+            "preview failed to inherit shared roughness");
+        verify(red, green);
+        require(history.undo(scene) && history.undo(scene), "preview undo failed");
+        verify(white, white);
+        std::cout << backend << " material preview: red/white, red/green, white/white after undo\n";
+        scene.detach(left);
+        scene.detach(right);
+    }
     const auto regular = capture();
     const auto reference = readPixels(*regular.color);
     const auto center = pixelIndex(regular.sceneExtent, regular.sceneExtent / 2);

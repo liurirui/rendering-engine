@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Engine/Renderer/RenderFrameOptions.h>
+#include "MaterialInspector.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -32,8 +33,7 @@ struct ModelImportAction {
 
 struct MaterialTextureAction {
     const char* label = nullptr;
-    // 仅在 EditorUI::draw() 调用期间借用。
-    Mesh* mesh = nullptr;
+    std::optional<MaterialTarget> target;
 };
 
 enum class EditorDisplayContent { Scene, TemporalDiagnostic, FroxelSlice, None };
@@ -56,7 +56,8 @@ public:
     void beginFrame();
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
         const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
-        RenderFrameOptions& frameOptions, ModelImportAction& modelAction, const MaterialTextureAction& textureAction = {});
+        RenderFrameOptions& frameOptions, ModelImportAction& modelAction, EditHistory& history,
+        const MaterialTextureAction& textureAction = {});
     void render();
     void shutdown();
 
@@ -84,6 +85,8 @@ private:
     std::string volumeFileStatus_;
     bool openModelDialog_ = false;
     bool openTextureDialog_ = false;
+    MaterialInspector inspector_;
+    std::optional<MaterialTarget> floorTarget_;
     std::optional<ClusterLightMetrics> clusterLightSample_;
     struct ReflectionSample {
         std::optional<ScreenSpaceReflectionMetrics> counts;

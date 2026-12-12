@@ -13,6 +13,8 @@ struct EditCommand {
     virtual ~EditCommand() = default;
     virtual bool apply(Scene& scene) = 0;
     virtual bool revert(Scene& scene) = 0;
+    // 后一条已执行成功。同一次手势的连续编辑可合并，只保留第一次的旧状态。
+    virtual bool absorb(EditCommand& next) noexcept { return false; }
 };
 
 // 由应用文档持有。历史可能保留贴图，关闭项目时须在设备销毁之前清空。
@@ -22,6 +24,7 @@ public:
         // 在执行之前保证有空间记录命令，失败仍可重做原分支。
         if (entries_.capacity() < limit_ + 1) entries_.reserve(limit_ + 1);
         if (!command || !command->apply(scene)) return false;
+        if (cursor_ && !canRedo() && entries_.back()->absorb(*command)) return true;
         entries_.resize(cursor_);
         entries_.push_back(std::move(command));
         if (entries_.size() > limit_) entries_.erase(entries_.begin());

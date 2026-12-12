@@ -507,7 +507,8 @@ void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& fra
 
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
-    RenderFrameOptions& frameOptions, ModelImportAction& modelAction, const MaterialTextureAction& textureAction) {
+    RenderFrameOptions& frameOptions, ModelImportAction& modelAction, EditHistory& history,
+    const MaterialTextureAction& textureAction) {
     if (!initialized_) return;
     if (frameOptions.screenSpaceReflection.measureTrace) {
         reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
@@ -915,7 +916,12 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
 
         pushActionButtonStyle();
-        if (textureAction.mesh && textureAction.label && ImGui::Button(textureAction.label, ImVec2(160, 30))) openTextureDialog_ = true;
+        if (inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;
+        if (textureAction.target && textureAction.target->resolve(scene) && textureAction.label &&
+            ImGui::Button(textureAction.label, ImVec2(160, 30))) {
+            floorTarget_ = textureAction.target;
+            openTextureDialog_ = floorTarget_.has_value();
+        }
         ImGui::PopStyleColor(3);
         if (openTextureDialog_) {
             IGFD::FileDialogConfig config;
@@ -925,12 +931,13 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             openTextureDialog_ = false;
         }
         if (ImGuiFileDialog::Instance()->Display("ChooseTextureDlgKey")) {
-            if (textureAction.mesh && ImGuiFileDialog::Instance()->IsOk()) {
+            if (floorTarget_ && floorTarget_->resolve(scene) && ImGuiFileDialog::Instance()->IsOk()) {
                 auto texture = assetManager.loadTexture2D(ImGuiFileDialog::Instance()->GetFilePathName(), true);
-                if (texture && textureAction.mesh->setMaterialOverride("map.baseColor", texture)) {
+                if (texture && editMaterial(history, scene, *floorTarget_, {{"map.baseColor", texture}})) {
                     frameOptions.resetMotionHistory = true;
                 }
             }
+            floorTarget_.reset();
             ImGuiFileDialog::Instance()->Close();
         }
 
@@ -946,64 +953,9 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             bool visible = selectedObject->isVisibleSelf();
             if (ImGui::Checkbox("Visible", &visible)) selectedObject->setVisible(visible);
             ImGui::Text("Selected Mesh: %s", selectedMesh ? selectedMesh->name.c_str() : "None");
-            if (selectedMesh && selectedMesh->materialAsset) {
-                ImGui::Text("Material: %s", selectedMesh->materialAsset->name.c_str());
-            }
             if (selectedMesh && ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
-                Material editableMaterial = selectedMesh->resolvedMaterial();
-                // 只提交触发控件的参数。同值也可成为覆盖，其余参数继续继承。
-                const auto edit = [&](std::string_view id, const MaterialValue& value) {
-                    if (selectedMesh->setMaterialOverride(id, value))
-                        frameOptions.resetMotionHistory = true;
-                };
-                if (ImGui::ColorEdit3("Base Color", &editableMaterial.diffuseColor.x))
-                    edit("baseColor", editableMaterial.diffuseColor);
-                if (ImGui::ColorEdit3("Emissive Color", &editableMaterial.emissiveColor.x))
-                    edit("emissive", editableMaterial.emissiveColor);
-                if (ImGui::SliderFloat("Metallic", &editableMaterial.metallic, 0.0f, 1.0f))
-                    edit("metallic", editableMaterial.metallic);
-                if (ImGui::SliderFloat("Roughness", &editableMaterial.roughness, 0.0f, 1.0f))
-                    edit("roughness", editableMaterial.roughness);
-                int alphaMode = static_cast<int>(editableMaterial.alphaMode);
-                if (ImGui::Combo("Alpha Mode", &alphaMode, "Auto\0Opaque\0Mask\0Blend\0")) {
-                    editableMaterial.alphaMode = static_cast<MaterialAlphaMode>(alphaMode);
-                    edit("alphaMode", editableMaterial.alphaMode);
-                }
-                if (editableMaterial.alphaMode == MaterialAlphaMode::Mask &&
-                    ImGui::SliderFloat("Alpha Cutoff", &editableMaterial.alphaCutoff, 0.0f, 1.0f))
-                    edit("alphaCutoff", editableMaterial.alphaCutoff);
-                if (ImGui::Checkbox("Double Sided", &editableMaterial.doubleSided))
-                    edit("doubleSided", editableMaterial.doubleSided);
-                if (ImGui::SliderFloat("Opacity", &editableMaterial.opacity, 0.0f, 1.0f))
-                    edit("opacity", editableMaterial.opacity);
-                if (editableMaterial.alphaMode == MaterialAlphaMode::Auto || editableMaterial.alphaMode == MaterialAlphaMode::Blend) {
-                    if (ImGui::SliderFloat("Transmission", &editableMaterial.transmission, 0.f, 1.f))
-                        edit("transmission", editableMaterial.transmission);
-                    if (editableMaterial.transmission > 0.f) {
-                        if (ImGui::SliderFloat("Index of Refraction", &editableMaterial.refractiveIndex, 1.f, 3.f))
-                            edit("ior", editableMaterial.refractiveIndex);
-                        if (ImGui::DragFloat("Glass Thickness (world units)", &editableMaterial.transmissionThickness,
-                            .01f, 0.f, 1000.f, "%.3f"))
-                            edit("thickness", editableMaterial.transmissionThickness);
-                        if (ImGui::DragFloat3("Absorption (per world unit)", &editableMaterial.transmissionAbsorption.x,
-                            .01f, 0.f, 1000.f, "%.3f"))
-                            edit("absorption", editableMaterial.transmissionAbsorption);
-                    }
-                }
-                if (editableMaterial.isTransparent() && !editableMaterial.hasTransmission() &&
-                    ImGui::Checkbox("Weighted Transparency", &editableMaterial.weightedTransparency))
-                    edit("weightedTransparency", editableMaterial.weightedTransparency);
-
-                if (selectedMesh->hasMaterialOverrides()) {
-                    ImGui::TextUnformatted("Instance override active");
-                    if (ImGui::Button("Reset Material to Asset")) {
-                        selectedMesh->resetMaterialInstance();
-                        frameOptions.resetMotionHistory = true;
-                    }
-                }
-                else {
-                    ImGui::TextUnformatted("Using shared imported material");
-                }
+                if (inspector_.draw(scene, *selectedMesh, history, scenePresented))
+                    frameOptions.resetMotionHistory = true;
             }
             if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
                 Transform& transform = selectedObject->getTransform();

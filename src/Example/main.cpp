@@ -430,6 +430,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 
     Scene scene("scene");
     ViewerModelImport loader(assetManager, scene, imports);
+    EditHistory history;
     MaterialTextureAction textureAction;
     ViewerTemporalInput temporalInput;
     std::string shownDemoLabel;
@@ -504,7 +505,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     } else {
         textureAction.label = "Change Floor Texture";
         scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
-        textureAction.mesh = createViewerFloor(scene, assetManager);
+        if (auto* floor = createViewerFloor(scene, assetManager))
+            textureAction.target = MaterialTarget::capture(scene, *floor, MaterialScope::Instance);
         if (!addViewerBloomSample(scene, assetManager)) Logger::Warn("Viewer Bloom sample could not be created.");
         scene.AddLight(LightType::Direction, glm::vec3(-0.5f, -0.8f, -0.5f), glm::vec3(1.0f), 2.0f);
         pointLights = {
@@ -611,7 +613,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         }
         ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
         editorUI.draw(renderer, scene, assetManager, frame, presentation, flyCamera.isLooking(),
-            frameOptions, action, textureAction);
+            frameOptions, action, history, textureAction);
         if (action.cancel) loader.cancel();
         else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
         else if (action.retry) loader.retry(scene);
