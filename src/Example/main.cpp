@@ -1,3 +1,4 @@
+#include "ViewerModelImport.h"
 #include "ViewerScene.h"
 #include "FlyCameraController.h"
 #include "OpenGLPresentation.h"
@@ -44,14 +45,14 @@ using std::to_string;
 
 #ifdef RENDER_ENGINE_VULKAN
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
-    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions);
+    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports);
 #endif
 
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 static void processInput(GLFWwindow* window, bool inputAvailable);
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
-    const ViewerShadowOptions& shadowOptions);
+    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports);
 
 // 初始窗口尺寸
 const unsigned int SRC_WIDTH = 800;
@@ -140,6 +141,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 
     bool validation = false;
     bool smoke = false;
+    ViewerImportOptions imports;
     ViewerSceneKind sceneKind = ViewerSceneKind::Default;
     ViewerShadowOptions shadowOptions;
     RenderFrameOptions frameOptions;
@@ -150,6 +152,9 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     std::istringstream arguments(lpCmdLine ? lpCmdLine : "");
     for (std::string argument; arguments >> argument;) {
         if (argument.compare(0, 10, "--backend=") == 0) backend = argument.substr(10);
+        else if (argument == "--model-smoke") imports.smoke = true;
+        else if (argument == "--model-close-smoke") imports.smoke = imports.closeDuringUpload = true;
+        else if (argument.compare(0, 8, "--model=") == 0) imports.path = argument.substr(8);
         else if (argument == "--vk-validation") validation = true;
         else if (argument == "--vulkan-smoke") smoke = true;
         else if (argument == "--fxaa" || argument == "--fxaa-low") {
@@ -314,11 +319,11 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     }
     int result = 1;
     if (backend == "opengl") {
-        result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions);
+        result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports);
     }
     else if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
-        result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions, sceneKind, shadowOptions);
+        result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions, sceneKind, shadowOptions, imports);
 #else
         Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
@@ -333,7 +338,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 }
 
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
-    const ViewerShadowOptions& shadowOptions) {
+    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports) {
     // 选择当前平台的 OpenGL 上下文和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
     // OpenGL ES 2.0 对应 GLSL 100
@@ -424,6 +429,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     std::string texturepath = rootPath + "/resources/textures/background.jpg";
 
     Scene scene("scene");
+    ViewerModelImport loader(assetManager, scene, imports);
     MaterialTextureAction textureAction;
     ViewerTemporalInput temporalInput;
     std::string shownDemoLabel;
@@ -535,6 +541,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             glfwWaitEventsTimeout(0.01);
             continue;
         }
+        loader.advance(scene);
         editorUI.beginFrame();
 
         // 绘制当前帧
@@ -602,15 +609,22 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 presentation.content = EditorDisplayContent::TemporalDiagnostic;
             presentation.dither = shaderDither;
         }
-        editorUI.draw(renderer, scene, assetManager, frame, presentation, flyCamera.isLooking(), frameOptions, textureAction);
+        ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
+        editorUI.draw(renderer, scene, assetManager, frame, presentation, flyCamera.isLooking(),
+            frameOptions, action, textureAction);
+        if (action.cancel) loader.cancel();
+        else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
+        else if (action.retry) loader.retry(scene);
         editorUI.render();
 
         glfwSwapBuffers(window);
+        if (loader.presented(renderer.getRenderStats(), displayedFrame)) break;
     }
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_END;
 #endif
-    return 0;
+    loader.close();
+    return loader.succeeded() ? 0 : 1;
 }
 
 // 查询本帧 GLFW 按键状态并更新输入。

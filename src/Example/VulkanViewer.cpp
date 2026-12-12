@@ -1,3 +1,4 @@
+#include "ViewerModelImport.h"
 #include "ViewerScene.h"
 
 #include <Engine/Assets/AssetManager.h>
@@ -71,7 +72,7 @@ Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, 
 } // 匿名命名空间结束
 
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
-    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions) {
+    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -88,6 +89,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
 
         AssetManager assets(context, rootPath);
         Scene scene("Vulkan viewer");
+        ViewerModelImport loader(assets, scene, imports);
         ViewerTemporalDemo demo;
         SceneNode* fogShadowCaster = nullptr;
         const bool temporalDemo = sceneKind == ViewerSceneKind::Temporal;
@@ -143,6 +145,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 [](const ViewerLightEmitter& light) { return !light.hasEmitter(); }))) {
                 throw std::runtime_error("Vulkan Viewer light emitter failed to load.");
             }
+            // 旧七帧回归固定首帧输入，异步窗口回归由独立的模型冒烟参数驱动。
             if (smoke) scene.createModel("tests/fixtures/packed.gltf", assets);
         }
 
@@ -171,6 +174,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
             glfwPollEvents();
+            loader.advance(scene);
             int width = 0, height = 0;
             glfwGetFramebufferSize(window.get(), &width, &height);
             if (!context.beginFrame(width, height)) {
@@ -386,13 +390,15 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 }
             }
             ++frames;
+            if (loader.presented(renderer.getRenderStats(), !cleared)) break;
             if (smoke && frames == 2) glfwSetWindowSize(window.get(), 640, 360);
             if (smoke && frames == 5) glfwSetWindowSize(window.get(), 481, 321);
             if (smoke && frames == smokeFrames) break;
             if (glfwGetKey(window.get(), GLFW_KEY_ESCAPE) == GLFW_PRESS) break;
         }
+        loader.close();
         context.waitIdle();
-        if (context.validationErrors() || (smoke && (frames != smokeFrames || targetExtents != 3 || clearFrames != 2))) {
+        if (!loader.succeeded() || context.validationErrors() || (smoke && (frames != smokeFrames || targetExtents != 3 || clearFrames != 2))) {
             throw std::runtime_error("Vulkan validation or resize smoke test failed.");
         }
         Logger::Info("Vulkan frames presented. frames=" + std::to_string(frames) +

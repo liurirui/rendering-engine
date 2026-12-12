@@ -10,6 +10,7 @@ set(Main_SOURCES
         "${CURRENT_DIR}/FlyCameraController.h"
         "${CURRENT_DIR}/ViewerScene.cpp"
         "${CURRENT_DIR}/ViewerScene.h"
+        "${CURRENT_DIR}/ViewerModelImport.h"
         )
 
 FilterFolder("${Main_SOURCES}")

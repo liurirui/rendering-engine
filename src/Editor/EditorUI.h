@@ -20,6 +20,16 @@ struct RenderedFrame;
 class SceneNode;
 class Mesh;
 
+// 每帧由宿主提供进度，编辑器只写回本帧操作。
+struct ModelImportAction {
+    std::string status;
+    bool busy = false;
+    bool retryable = false;
+    std::string selectedPath;
+    bool cancel = false;
+    bool retry = false;
+};
+
 struct MaterialTextureAction {
     const char* label = nullptr;
     // 仅在 EditorUI::draw() 调用期间借用。
@@ -46,7 +56,7 @@ public:
     void beginFrame();
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
         const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
-        RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction = {});
+        RenderFrameOptions& frameOptions, ModelImportAction& modelAction, const MaterialTextureAction& textureAction = {});
     void render();
     void shutdown();
 

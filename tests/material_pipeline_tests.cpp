@@ -1744,6 +1744,21 @@ static void checkOpenGLFailureBoundaries(OpenGLRenderContext& context) {
     require(glGetError() == GL_NO_ERROR, "unexpected error after framebuffer retry");
 }
 
+class ManualModelExecutor final : public ModelExecutor {
+public:
+    bool reject = false;
+    std::function<void()> onSubmit;
+    std::vector<std::function<void()>> tasks;
+    bool submit(std::function<void()> work) override {
+        if (onSubmit) std::exchange(onSubmit, {})();
+        if (reject) return false;
+        tasks.push_back(std::move(work));
+        return true;
+    }
+    void finish(std::size_t index) { std::exchange(tasks.at(index), {})(); }
+    void shutdown() override { tasks.clear(); }
+};
+
 static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& assets) {
     struct Files {
         std::string base = "retry-model-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
@@ -1790,14 +1805,17 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
 
     // 只改贴图，保持长度和时间戳相同。显式重导入必须读取新字节，旧引用仍然可读。
     const auto path = files.root + ".ppm";
-    const auto stamp = std::filesystem::last_write_time(path);
-    {
-        std::ofstream image(path, std::ios::binary);
-        const char blue[] = {0, 0, static_cast<char>(255)};
-        image << "P6\n1 1\n255\n";
-        image.write(blue, sizeof(blue));
-    }
-    std::filesystem::last_write_time(path, stamp);
+    const auto replaceImageOnly = [&] {
+        const auto stamp = std::filesystem::last_write_time(path);
+        {
+            std::ofstream image(path, std::ios::binary);
+            const char blue[] = {0, 0, static_cast<char>(255)};
+            image << "P6\n1 1\n255\n";
+            image.write(blue, sizeof(blue));
+        }
+        std::filesystem::last_write_time(path, stamp);
+    };
+    replaceImageOnly();
     auto updated = assets.reimportModelAsset(ModelSource{files.root + ".obj"});
     require(updated && updated->version.content != model->version.content, "texture-only reload missed new bytes");
     auto blue = assets.loadTexture2D(path, true);
@@ -1841,6 +1859,53 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
         };
         require(!trimmed.reimportModelAsset(outer) && innerPublished && trimmed.loadTexture2D(path, true),
             "cache trim removed the newer image revision");
+    }
+    {
+        AssetManager refreshed(context, ".");
+        files.write(false);
+        const auto original = refreshed.loadModelAsset(outer);
+        replaceImageOnly();
+        ModelLoadQueue queue(refreshed, 1);
+        require(queue.request(outer, 1, ModelLoadMode::ReuseMatching).has_value(), "reload rejected");
+        std::optional<ModelCompletion> event;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!(event = queue.poll()) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        require(original && event && event->model && event->model->version.content != original->version.content &&
+            diffuse(*event->model) != diffuse(*original), "ordinary load ignored changed dependency");
+    }
+    // 两个导入选项共享图片，调换请求顺序验证命中缓存也受修订号保护。
+    for (bool reuseFirst : {true, false}) {
+        AssetManager shared(context, ".");
+        files.write(false);
+        auto original = shared.loadModelAsset(outer);
+        require(original && diffuse(*original), "shared dependency fixture failed");
+        auto controlled = std::make_unique<ManualModelExecutor>();
+        auto& tasks = *controlled;
+        ModelLoadQueue queue(shared, 1, 1, std::move(controlled));
+        const UploadBudget whole{1024 * 1024, 10000.0};
+        if (reuseFirst) {
+            require(queue.request(outer, 1, ModelLoadMode::ReuseMatching).has_value(), "reuse rejected");
+            tasks.finish(0);
+            replaceImageOnly();
+            auto newerModel = shared.reimportModelAsset(inner);
+            require(newerModel && queue.poll(whole).value().status == ModelStatus::Failed &&
+                shared.loadTexture2D(path, true) == diffuse(*newerModel) && diffuse(*original) != diffuse(*newerModel),
+                "late cache hit ignored a newer shared image");
+        } else {
+            replaceImageOnly();
+            auto olderExecutor = std::make_unique<ManualModelExecutor>();
+            auto& olderTasks = *olderExecutor;
+            ModelLoadQueue conflict(shared, 1, 1, std::move(olderExecutor));
+            require(conflict.request(inner, 2).has_value(), "conflicting request rejected");
+            olderTasks.finish(0);
+            files.write(false);
+            require(queue.request(outer, 3, ModelLoadMode::ReuseMatching).has_value(), "newer reuse rejected");
+            tasks.finish(0);
+            require(queue.poll(whole).value().model == original && queue.lastFrame().submittedCount == 0 &&
+                conflict.poll(whole).value().status == ModelStatus::Failed &&
+                shared.loadTexture2D(path, true) == diffuse(*original), "cache hit failed to protect shared image");
+        }
     }
     for (bool change : {false, true}) {
         AssetManager independent(context, ".");
@@ -1984,21 +2049,6 @@ static void verifyCascadeAtlasFallback(FaultInjectingContext& context) {
     std::cout << "OpenGL rejected a partial directional atlas, used the single shadow and recovered\n";
 }
 
-class ManualModelExecutor final : public ModelExecutor {
-public:
-    bool reject = false;
-    std::function<void()> onSubmit;
-    std::vector<std::function<void()>> tasks;
-    bool submit(std::function<void()> work) override {
-        if (onSubmit) std::exchange(onSubmit, {})();
-        if (reject) return false;
-        tasks.push_back(std::move(work));
-        return true;
-    }
-    void finish(std::size_t index) { std::exchange(tasks.at(index), {})(); }
-    void shutdown() override { tasks.clear(); }
-};
-
 static void verifyTransferRetirement(FaultInjectingContext& context) {
     enum class Case { QueryFailure, Cancel, Lost, SlowQuery, SlowFailure };
     for (auto mode : {Case::QueryFailure, Case::Cancel, Case::Lost, Case::SlowQuery, Case::SlowFailure}) {
@@ -2058,7 +2108,7 @@ static void verifyModelQueue(FaultInjectingContext& context) {
     };
     require(!queue.request(red, 11) && guarded && !queue.poll(wholeModel), "rejection invalidated accepted request");
     manual.reject = false;
-    auto second = queue.request(red, 12).value();
+    auto second = queue.request(red, 12, ModelLoadMode::ReuseMatching).value();
     manual.finish(1);
     require(!queue.request(red, 13) && !assets.getMeshResourceStats().uploadCount, "capacity or worker ownership");
     auto stale = queue.poll(wholeModel).value();
@@ -2077,13 +2127,25 @@ static void verifyModelQueue(FaultInjectingContext& context) {
     auto parent = std::make_unique<SceneNode>();
     const auto parentId = parent->getId();
     require(scene.attach(std::move(parent)), "parent attach failed");
-    require(queue.request(red, 14).has_value(), "model request rejected");
+    const auto firstUploads = assets.getMeshResourceStats().uploadCount;
+    require(queue.request(red, 14, ModelLoadMode::ReuseMatching).has_value(), "model request rejected");
     auto removed = scene.detach(scene.findNode(parentId));
     manual.finish(2);
     auto model = queue.poll(wholeModel).value().model;
     require(model && removed && !scene.attachModel(*model, scene.getInstanceId(), parentId) &&
         !other.attachModel(*model, scene.getInstanceId()) && scene.getRootChildren().empty() &&
         scene.attachModel(*model, scene.getInstanceId()), "late completion attached to wrong destination");
+
+    require(model == ready.model && queue.lastFrame().submittedCount == 0 &&
+        assets.getMeshResourceStats().uploadCount == firstUploads &&
+        scene.attachModel(*ready.model, scene.getInstanceId()), "repeated load duplicated geometry");
+    const auto instances = scene.getMeshNodes();
+    // red.gltf 每个实例有两个节点，分别比较两次挂接的首节点。
+    require(instances.size() == 4, "repeated load lost an instance");
+    instances[0]->getTransform().setLocalPosition({3, 0, 0});
+    require(instances[2]->getTransform().localPosition().x == 0 &&
+        instances[0]->getMeshes().front()->resource == instances[2]->getMeshes().front()->resource,
+        "shared model instances lost independent transforms");
 
     auto cancelled = queue.request(red, 15).value();
     manual.finish(3);

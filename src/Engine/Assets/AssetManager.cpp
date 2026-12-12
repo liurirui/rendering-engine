@@ -350,6 +350,29 @@ bool AssetManager::Upload::advance(AssetManager& assets, UploadFrame* stats, Upl
     return true;
 }
 
+std::shared_ptr<ModelAsset> AssetManager::reuseMatching(const ModelImport& imported, std::uint64_t revision) {
+    const auto& model = *imported.model;
+    const auto cached = modelCache_.find(model.version.key);
+    // 身份移动后即使内容相同，也需要按新路径解析依赖。
+    if (cached == modelCache_.end() || cached->second->sourcePath != model.sourcePath ||
+        cached->second->version.content != model.version.content) return {};
+
+    // 其他模型可能更新了共享贴图。只有全部仍是同一对象与内容才允许直接复用。
+    // 任何差异都回到完整候选流程，由发布阶段裁决新旧，不能提前更新部分修订号。
+    std::vector<CachedImage*> matched;
+    for (const auto& binding : imported.bindings) {
+        const auto entry = textureCache_.find(binding.source + (binding.srgb ? "#srgb" : "#linear"));
+        const auto& material = cached->second->materials.at(binding.materialIndex)->material;
+        if (entry == textureCache_.end() || !entry->second.texture ||
+            entry->second.digest != imported.images.at(binding.source).digest ||
+            entry->second.texture != material.*binding.slot) return {};
+        matched.push_back(&entry->second);
+    }
+    for (auto* image : matched) image->revision = std::max(image->revision, revision);
+    meshResourceStats_.cacheHitCount += cached->second->meshes.size();
+    return cached->second;
+}
+
 std::shared_ptr<ModelAsset> AssetManager::publish(Upload& upload) {
     auto& imported = upload.imported;
     auto& pendingTextures = upload.pendingTextures;

@@ -130,6 +130,12 @@ OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当�
 
 GPU 查询包围 `renderFrame`，覆盖场景与显示处理。完整窗口输出以毫秒计的中位数和最近秩 P50/P95。如果某个测量帧未能启动查询，输出有效样本数和 `GPU timer unavailable`，省略该档时间统计。已启动的查询若读回失败，或耗时为负数、非有限值，基准会报错退出。对比时记录显卡、驱动和构建配置；逐帧查询读回的离屏耗时不能直接换算为交互式 Viewer 帧率。
 
+### 异步载入模型
+
+OpenGL 工作台通过 **Load Model** 选择文件。读取与解码在后台进行，上传期间显示本次已提交的字节数。可用 **Cancel Import** 取消，取消或失败后用 **Retry Import** 重试。旧实例在新模型挂接后仍保留。两端启动时均可传入不含空格的路径，例如 `example.exe --backend=vulkan --model=tests/fixtures/packed.gltf`。相对路径从项目根解析。
+
+用 `--model-smoke` 在默认场景检查首笔上传后取消、重试及可见项增加。用 `--model-close-smoke` 在上传期间退出并检查取消事件。两者分别独立运行，可配合 `--backend=vulkan --vk-validation`。关闭时会等正在运行的文件解析与已提交的上传结束。
+
 ## 当前能力
 
 - OBJ、FBX、GLB、GLTF、DAE 模型导入。

@@ -73,6 +73,7 @@ private:
     // 仅在设备所有者线程消费候选，全部上传成功后才对外发布。
     std::shared_ptr<ModelAsset> uploadModel(ModelImport&& imported, std::uint64_t revision);
     std::shared_ptr<ModelAsset> publish(Upload& upload);
+    std::shared_ptr<ModelAsset> reuseMatching(const ModelImport& imported, std::uint64_t revision);
     // 模型与独立图片共用设备线程的顺序号，跨模型共享依赖也可比较新旧。
     std::uint64_t nextRevision_ = 0;
     std::unordered_map<std::string, std::uint64_t> revisions_;

@@ -70,6 +70,7 @@ struct ImportResult {
 
 struct ModelLoadQueue::Job {
     ModelRequest request;
+    ModelLoadMode mode;
     std::string key;
     std::shared_ptr<ImportResult> result;
     std::optional<AssetManager::Upload> upload;
@@ -84,7 +85,8 @@ ModelLoadQueue::~ModelLoadQueue() { close(); }
 
 std::size_t ModelLoadQueue::pending() const { return jobs_.size(); }
 
-std::optional<ModelRequest> ModelLoadQueue::request(ModelSource source, std::uint64_t consumerId) {
+std::optional<ModelRequest> ModelLoadQueue::request(ModelSource source, std::uint64_t consumerId,
+    ModelLoadMode mode) {
     if (closed_ || submitting_ || source.path.empty() || pending() >= capacity_) return {};
     source.path = assets_.resolvePath(source.path);
     auto result = std::make_shared<ImportResult>();
@@ -95,7 +97,7 @@ std::optional<ModelRequest> ModelLoadQueue::request(ModelSource source, std::uin
     auto& revision = assets_.revisions_[key];
     // 提交完成前不进入可轮询列表。提前分配节点，受理后只转移所有权。
     std::list<Job> candidate;
-    candidate.push_back({id, key, result, {}});
+    candidate.push_back({id, mode, key, result, {}});
     submitting_ = true;
     bool accepted = false;
     try {
@@ -159,8 +161,12 @@ std::optional<ModelCompletion> ModelLoadQueue::poll(UploadBudget budget) {
             if (it->upload && it->upload->failure) completion.error = it->upload->failure;
             else if (current()) {
                 completion.error = result.error;
-                if (!it->upload && result.imported)
-                    it->upload.emplace(AssetManager::Upload{std::move(*result.imported), id.assetRevision});
+                if (!it->upload && result.imported) {
+                    if (it->mode == ModelLoadMode::ReuseMatching)
+                        completion.model = assets_.reuseMatching(*result.imported, id.assetRevision);
+                    if (!completion.model)
+                        it->upload.emplace(AssetManager::Upload{std::move(*result.imported), id.assetRevision});
+                }
                 if (it->upload) {
                     if (!it->upload->advance(assets_, &stats, budget, start)) continue;
                     completion.model = std::move(it->upload->published);

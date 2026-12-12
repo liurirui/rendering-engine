@@ -507,7 +507,7 @@ void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& fra
 
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
-    RenderFrameOptions& frameOptions, const MaterialTextureAction& textureAction) {
+    RenderFrameOptions& frameOptions, ModelImportAction& modelAction, const MaterialTextureAction& textureAction) {
     if (!initialized_) return;
     if (frameOptions.screenSpaceReflection.measureTrace) {
         reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
@@ -897,8 +897,11 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         };
 
         pushActionButtonStyle();
-        if (ImGui::Button("Load Model", ImVec2(160, 30))) openModelDialog_ = true;
+        if (modelAction.busy) modelAction.cancel = ImGui::Button("Cancel Import", ImVec2(160, 30));
+        else if (ImGui::Button("Load Model", ImVec2(160, 30))) openModelDialog_ = true;
         ImGui::PopStyleColor(3);
+        if (!modelAction.status.empty()) ImGui::TextUnformatted(modelAction.status.c_str());
+        if (modelAction.retryable) modelAction.retry = ImGui::Button("Retry Import");
         if (openModelDialog_) {
             IGFD::FileDialogConfig config;
             config.path = assetManager.resolvePath("resources/objects");
@@ -907,7 +910,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             openModelDialog_ = false;
         }
         if (ImGuiFileDialog::Instance()->Display("ChooseModelDlgKey")) {
-            if (ImGuiFileDialog::Instance()->IsOk()) scene.createModel(ImGuiFileDialog::Instance()->GetFilePathName(), assetManager);
+            if (ImGuiFileDialog::Instance()->IsOk()) modelAction.selectedPath = ImGuiFileDialog::Instance()->GetFilePathName();
             ImGuiFileDialog::Instance()->Close();
         }
 
