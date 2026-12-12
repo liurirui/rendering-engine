@@ -122,6 +122,55 @@ void verifyPackedWeights() {
     packJointInfluences(vertex, extreme, 65537);
     require(vertex.joints == std::array<std::uint16_t, 4>{3, 2, 0, 0} &&
         vertex.weights == std::array<std::uint8_t, 4>{170, 85, 0, 0}, "duplicate influence overflowed or truncated");
+    // 浮点 1/2 略小于 UNorm8 的 128/255，共同尺度应保留差值和排序。
+    auto mixed = std::vector<JointInfluence>{{2, .5f}, {7, 128.f, JointWeightEncoding::UNorm8}};
+    packJointInfluences(vertex, mixed, 8);
+    require(vertex.joints == std::array<std::uint16_t, 4>{7, 2, 0, 0} &&
+        vertex.weights == std::array<std::uint8_t, 4>{128, 127, 0, 0}, "float and normalized integer weights used different scales");
+}
+
+void verifyMultipleGltfJointSets(const fs::path& fixtures) {
+    const auto file = (fixtures / "multi_influence_skin.gltf").generic_string();
+    const auto imported = importModelAsset(file);
+    require(imported && imported->model->meshes.size() == 1, "glTF multiple joint sets did not import");
+    const auto& mesh = *imported->model->meshes[0];
+    require(mesh.hasSkin && mesh.deformation && mesh.deformation->joints.size() == 6 && mesh.vertices.size() == 3,
+        "glTF source joint palette or geometry was lost");
+    for (std::size_t i = 0; i < mesh.deformation->joints.size(); ++i) {
+        const auto& joint = mesh.deformation->joints[i];
+        require(imported->model->nodes.at(joint.node)->gltfNodeIndex == i + 2 && joint.inverseBind == glm::mat4(1),
+            "glTF source palette order or default inverse bind changed");
+    }
+    // 顶点 0 的两个属性集合一共六项，顶点 1 的有效权重完全来自第二组。
+    require(mesh.vertices[0].joints == std::array<std::uint16_t, 4>{3, 0, 1, 2} &&
+        mesh.vertices[0].weights == std::array<std::uint8_t, 4>{127, 43, 43, 42} &&
+        mesh.vertices[1].joints[0] == 5 && mesh.vertices[1].weights[0] == 255 &&
+        mesh.vertices[2].joints[0] == 0 && mesh.vertices[2].weights[0] == 255,
+        "source influence sets were truncated before packing");
+
+    const auto bytes = readModelSnapshot(file);
+    std::string unpaired(bytes.begin(), bytes.end());
+    const auto start = unpaired.find("\"WEIGHTS_1\"");
+    require(start != std::string::npos, "could not locate the secondary skin weight accessor");
+    unpaired.replace(start, std::string("\"WEIGHTS_1\"").size(), "\"_OMITTED_WEIGHT_DATA\"");
+    const auto missing = fs::path("model-import-test") / "unpaired_gltf_influences.gltf";
+    std::ofstream output(missing, std::ios::binary);
+    output << unpaired;
+    output.close();
+    require(bool(output), "could not write unpaired influence test fixture");
+    require(!importModelAsset(missing.generic_string()), "unpaired glTF joint attributes silently loaded");
+
+    const auto normalized = importModelAsset((fixtures / "normalized_influence_sets.gltf").generic_string());
+    require(normalized && normalized->model->meshes.size() == 4, "normalized skin variants did not import");
+    for (const auto& meshAsset : normalized->model->meshes) {
+        require(meshAsset->hasSkin && meshAsset->deformation->joints.size() == 6 && meshAsset->vertices.size() == 3,
+            "normalized variant lost source geometry or joint palette");
+        // 源比例 99:33:33:33 在四项中带来相等余量，依关节号将余量补给 0、1。
+        for (const auto& vertex : meshAsset->vertices)
+            require(vertex.joints == std::array<std::uint16_t, 4>{0, 1, 2, 3} &&
+                vertex.weights == std::array<std::uint8_t, 4>{128, 43, 42, 42},
+                "normalization precision or influence set order changed the remainder ranking");
+    }
 }
 
 void verifyGltfClips(const ModelAsset& model) {
@@ -620,6 +669,7 @@ int main(int argc, char** argv) try {
     verifyManifest();
     verifyVersions();
     verifyPackedWeights();
+    verifyMultipleGltfJointSets(argv[1]);
     verifyImportedDeformation(argv[1]);
     verifyColladaClip(argv[1]);
     verifyNonUnitAnimationTickRate(argv[1]);

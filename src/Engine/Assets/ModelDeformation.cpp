@@ -9,10 +9,20 @@
 NAMESPACE_START
 
 namespace {
-// 将 binary32 权重换算成 2^-149 的整数倍。277 位可容纳单项，再给数组规模和乘 255 各留进位。
+// 共用单位 2^-149 / 65535，精确表示 binary32、UNorm8 和 UNorm16。
+// 277 位覆盖 binary32 量程，16 位留给公分母，再为数组求和和量化留出进位。
 struct ExactWeight {
-    static constexpr std::size_t wordCount = (277 + std::numeric_limits<std::size_t>::digits + 8 + 31) / 32;
+    static constexpr std::size_t wordCount = (277 + 16 + std::numeric_limits<std::size_t>::digits + 8 + 31) / 32;
     std::array<std::uint32_t, wordCount> words{};
+
+    static ExactWeight from(const JointInfluence& influence) {
+        constexpr auto commonDenominator = 65535u;
+        if (influence.encoding != JointWeightEncoding::Float) {
+            const auto factor = influence.encoding == JointWeightEncoding::UNorm8 ? commonDenominator / 255u : 1u;
+            return fromMantissa(static_cast<std::uint32_t>(influence.weight) * factor, 149);
+        }
+        return fromFloat(influence.weight).scaled(commonDenominator);
+    }
 
     static ExactWeight fromFloat(float value) {
         static_assert(sizeof(float) == sizeof(std::uint32_t) && std::numeric_limits<float>::is_iec559 &&
@@ -21,7 +31,10 @@ struct ExactWeight {
         std::memcpy(&bits, &value, sizeof(bits));
         const auto exponent = (bits >> 23) & 255u;
         const auto mantissa = (bits & 0x7fffffu) | (exponent ? 0x800000u : 0u);
-        const auto shift = exponent ? exponent - 1 : 0;
+        return fromMantissa(mantissa, exponent ? exponent - 1 : 0);
+    }
+
+    static ExactWeight fromMantissa(std::uint32_t mantissa, unsigned shift) {
         const auto index = shift / 32;
         const auto shifted = std::uint64_t(mantissa) << (shift % 32);
         ExactWeight result;
@@ -72,6 +85,14 @@ struct RankedInfluence {
     std::size_t joint = 0;
     ExactWeight weight;
 };
+
+bool validWeight(const JointInfluence& influence) {
+    const auto value = influence.weight;
+    if (!std::isfinite(value) || value <= 0.f) return false;
+    if (influence.encoding == JointWeightEncoding::Float) return true;
+    const auto limit = influence.encoding == JointWeightEncoding::UNorm8 ? 255.f : 65535.f;
+    return value <= limit && std::floor(value) == value;
+}
 }
 
 void packJointInfluences(MeshVertex& vertex, std::vector<JointInfluence>& influences, std::size_t jointCount) {
@@ -79,7 +100,7 @@ void packJointInfluences(MeshVertex& vertex, std::vector<JointInfluence>& influe
     vertex.weights.fill(0);
     influences.erase(std::remove_if(influences.begin(), influences.end(), [&](const auto& influence) {
         return influence.joint >= jointCount || influence.joint > (std::numeric_limits<std::uint16_t>::max)() ||
-            !std::isfinite(influence.weight) || influence.weight <= 0.f;
+            !validWeight(influence);
     }), influences.end());
     std::sort(influences.begin(), influences.end(), [](const auto& a, const auto& b) { return a.joint < b.joint; });
 
@@ -90,7 +111,7 @@ void packJointInfluences(MeshVertex& vertex, std::vector<JointInfluence>& influe
         RankedInfluence entry;
         entry.joint = cursor->joint;
         do {
-            entry.weight += ExactWeight::fromFloat(cursor->weight);
+            entry.weight += ExactWeight::from(*cursor);
             ++cursor;
         } while (cursor != influences.end() && cursor->joint == entry.joint);
         strongest[count] = entry;

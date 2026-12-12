@@ -36,9 +36,13 @@ struct MeshDeformation {
     std::vector<MeshMorphTarget> morphTargets;
 };
 
+enum class JointWeightEncoding { Float, UNorm8, UNorm16 };
+
 struct JointInfluence {
     std::size_t joint;
+    // UNorm 分量以源整数传入，合并前不经过浮点归一化。
     float weight;
+    JointWeightEncoding encoding = JointWeightEncoding::Float;
 };
 
 // 使用调用方提供的临时数组工作。写入按权重排序的前四项，同权按关节索引排序。

@@ -9,6 +9,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 
 NAMESPACE_START
 
@@ -125,7 +126,12 @@ bool matches(View name, View key) {
     return removeKeyPrefix(name, key) && name.empty();
 }
 
-View field(View object, View key) {
+struct JsonMember {
+    View name;
+    View value;
+};
+
+JsonMember member(View object, View key) {
     if (object.empty()) return {};
     Cursor cursor(object);
     check(cursor.consume('{'));
@@ -134,10 +140,12 @@ View field(View object, View key) {
         const auto name = cursor.quoted();
         check(cursor.consume(':'));
         const auto value = cursor.value();
-        if (matches(name, key)) return value;
+        if (matches(name, key)) return {name, value};
     } while (cursor.consume(','));
     return {};
 }
+
+View field(View object, View key) { return member(object, key).value; }
 
 std::vector<View> array(View list) {
     std::vector<View> result;
@@ -160,9 +168,7 @@ bool hasArrayItems(View object, View key) {
     return !cursor.consume(']');
 }
 
-std::optional<std::size_t> indexField(View object, View key, std::size_t count) {
-    const auto value = field(object, key);
-    if (value.empty()) return {};
+std::size_t sourceIndex(View value, std::size_t count) {
     std::size_t index = 0;
     const auto end = value.data() + value.size();
     const auto parsed = std::from_chars(value.data(), end, index);
@@ -170,23 +176,10 @@ std::optional<std::size_t> indexField(View object, View key, std::size_t count) 
     return index;
 }
 
-bool hasExtraJointSets(View primitive) {
-    const auto attributes = field(primitive, "attributes");
-    if (attributes.empty()) return false;
-    Cursor cursor(attributes);
-    check(cursor.consume('{'));
-    if (cursor.consume('}')) return false;
-    do {
-        const auto name = cursor.quoted();
-        check(cursor.consume(':'));
-        cursor.value();
-        for (const View prefix : {"JOINTS_", "WEIGHTS_"}) {
-            auto suffix = name;
-            if (removeKeyPrefix(suffix, prefix) && !matches(suffix, "0")) return true;
-        }
-    } while (cursor.consume(','));
-    check(cursor.consume('}'));
-    return false;
+std::optional<std::size_t> indexField(View object, View key, std::size_t count) {
+    const auto value = field(object, key);
+    if (value.empty()) return {};
+    return sourceIndex(value, count);
 }
 
 float number(View text) {
@@ -255,6 +248,45 @@ std::string jsonString(View quoted) {
     return result;
 }
 
+struct InfluenceKey {
+    std::size_t ordinal;
+    bool joints;
+};
+
+std::optional<InfluenceKey> influenceKey(View rawName) {
+    const auto name = jsonString("\"" + std::string(rawName) + "\"");
+    View suffix = name;
+    const bool joints = removeKeyPrefix(suffix, "JOINTS_");
+    if (!joints) {
+        suffix = name;
+        if (!removeKeyPrefix(suffix, "WEIGHTS_")) return {};
+    }
+    check(!suffix.empty() && (suffix.size() == 1 || suffix.front() != '0'), "Invalid glTF influence set number");
+    return InfluenceKey{sourceIndex(suffix, (std::numeric_limits<std::size_t>::max)()), joints};
+}
+
+std::string staticMeshAttributes(View attributes) {
+    Cursor cursor(attributes);
+    check(cursor.consume('{'));
+    std::string result = "{";
+    if (!cursor.consume('}')) {
+        do {
+            const auto name = cursor.quoted();
+            check(cursor.consume(':'));
+            const auto value = cursor.value();
+            if (influenceKey(name)) continue;
+            if (result.size() > 1) result += ',';
+            result += '"';
+            result.append(name);
+            result += "\":";
+            result.append(value);
+        } while (cursor.consume(','));
+        check(cursor.consume('}'));
+    }
+    result += '}';
+    return result;
+}
+
 glm::vec2 pairOfFloats(View text) {
     Cursor cursor(text);
     check(cursor.consume('['));
@@ -318,15 +350,10 @@ bool GltfInput::prepare(const EncodedImage& bytes) {
         if (hasMorphs || hasSkins || hasAnimations) {
             nodes = array(field(json, "nodes"));
             const auto skinCount = array(field(json, "skins")).size();
-            std::vector<bool> extraJointSets;
-            if (skinCount) for (const auto mesh : sourceMeshes) {
-                const auto primitives = array(field(mesh, "primitives"));
-                extraJointSets.push_back(std::any_of(primitives.begin(), primitives.end(), hasExtraJointSets));
-            }
             for (const auto node : nodes) {
                 const auto skin = indexField(node, "skin", skinCount);
                 const auto mesh = indexField(node, "mesh", sourceMeshes.size());
-                GltfNodeSource source{skin, mesh, skin && mesh && extraJointSets[*mesh]};
+                GltfNodeSource source{skin, mesh};
                 if (const auto weights = field(node, "weights"); !weights.empty()) {
                     check(hasMorphs && bool(mesh));
                     auto& values = source.morphWeightOverrides.emplace();
@@ -383,7 +410,16 @@ bool GltfInput::prepare(const EncodedImage& bytes) {
             // 源采样器提供秒数、插值和权重轨，避免随库解析器重写已有通道。
             replace(field(json, "animations"), "[]");
         }
-        if (hasMorphs || hasAnimations) {
+        if (hasSkins) {
+            // 原生读取器需要原始关节集。解析副本只交给 Assimp 主网格属性，避免其覆盖追加权重集。
+            replace(field(json, "skins"), "[]");
+            for (const auto node : nodes) replace(member(node, "skin").name, "_rte_source_skin");
+            for (const auto mesh : sourceMeshes) for (const auto primitive : array(field(mesh, "primitives"))) {
+                const auto attributes = field(primitive, "attributes");
+                if (!attributes.empty()) replace(attributes, staticMeshAttributes(attributes));
+            }
+        }
+        if (hasMorphs || hasAnimations || hasSkins) {
             for (const auto buffer : array(field(json, "buffers"))) {
                 const auto uri = field(buffer, "uri");
                 if (uri.substr(0, 6) == "\"data:" || uri.find('%') == View::npos) continue;
@@ -569,6 +605,63 @@ public:
         return result;
     }
 
+    void appendJointSet(std::size_t jointIndex, std::size_t weightIndex, std::vector<std::vector<JointInfluence>>& vertices) {
+        const auto count = vertices.size();
+        check(jointIndex < accessors_.size() && weightIndex < accessors_.size(), "Invalid glTF skin accessor index");
+        const auto jointAccessor = accessors_[jointIndex];
+        const auto weightAccessor = accessors_[weightIndex];
+        check(field(jointAccessor, "type") == "\"VEC4\"" && field(weightAccessor, "type") == "\"VEC4\"" &&
+            byteCount(jointAccessor, "count") == count && byteCount(weightAccessor, "count") == count,
+            "glTF skin accessors do not match the primitive vertex count");
+        const auto jointType = byteCount(jointAccessor, "componentType");
+        const auto weightType = byteCount(weightAccessor, "componentType");
+        const bool normalized = field(weightAccessor, "normalized") == "true";
+        const auto jointBytes = jointType == 5121 ? 1u : jointType == 5123 ? 2u : 0u;
+        const auto weightBytes = normalized ? (weightType == 5121 ? 1u : weightType == 5123 ? 2u : 0u)
+                                           : (weightType == 5126 ? 4u : 0u);
+        check(jointBytes != 0 && field(jointAccessor, "normalized") != "true" && weightBytes != 0,
+            "Unsupported glTF joint or weight component type");
+        const auto jointStorage = validateStorage(jointAccessor, count, 4 * jointBytes);
+        const auto weightStorage = validateStorage(weightAccessor, count, 4 * weightBytes);
+        const auto encoding = weightType == 5121 ? JointWeightEncoding::UNorm8
+            : weightType == 5123 ? JointWeightEncoding::UNorm16 : JointWeightEncoding::Float;
+        std::vector<std::array<std::uint16_t, 4>> joints(count);
+        std::vector<std::array<float, 4>> weights(count);
+        readItems(jointStorage, count, [&](std::size_t i, View entry) {
+            for (std::size_t j = 0; j < 4; ++j)
+                joints[i][j] = static_cast<std::uint16_t>(littleEndian(entry.substr(j * jointBytes, jointBytes)));
+        });
+        readItems(weightStorage, count, [&](std::size_t i, View entry) {
+            for (std::size_t j = 0; j < 4; ++j) {
+                const auto component = entry.substr(j * weightBytes, weightBytes);
+                weights[i][j] = encoding == JointWeightEncoding::Float
+                    ? scalar(component, weightType, true) : static_cast<float>(littleEndian(component));
+            }
+        });
+        for (std::size_t i = 0; i < count; ++i) for (std::size_t j = 0; j < 4; ++j) {
+            if (std::isfinite(weights[i][j]) && weights[i][j] > 0.f)
+                vertices[i].push_back({joints[i][j], weights[i][j], encoding});
+        }
+    }
+
+    std::vector<glm::mat4> readInverseBinds(View skin, std::size_t count) {
+        const auto index = indexField(skin, "inverseBindMatrices", accessors_.size());
+        if (!index) return std::vector<glm::mat4>(count, glm::mat4(1));
+        const auto accessor = accessors_[*index];
+        check(field(accessor, "type") == "\"MAT4\"" && byteCount(accessor, "componentType") == 5126 &&
+            field(accessor, "normalized") != "true" && byteCount(accessor, "count") >= count,
+            "Invalid glTF inverse-bind accessor");
+        const auto available = byteCount(accessor, "count");
+        const auto storage = validateStorage(accessor, available, 64);
+        std::vector<glm::mat4> matrices(count, glm::mat4(0));
+        readItems(storage, available, [&](std::size_t i, View entry) {
+            if (i >= count) return;
+            for (int column = 0; column < 4; ++column) for (int row = 0; row < 4; ++row)
+                matrices[i][column][row] = scalar(entry.substr((column * 4 + row) * 4, 4), 5126);
+        });
+        return matrices;
+    }
+
 private:
     struct Items {
         View bytes;
@@ -665,7 +758,7 @@ private:
         return cached->second;
     }
 
-    static float scalar(View bytes, std::size_t component) {
+    static float scalar(View bytes, std::size_t component, bool allowNonFinite = false) {
         const auto bits = littleEndian(bytes);
         switch (component) {
         case 5120: return (std::max)((bits > 127 ? int(bits) - 256 : int(bits)) / 127.f, -1.f);
@@ -676,7 +769,7 @@ private:
             float result;
             static_assert(sizeof(result) == sizeof(bits), "glTF accessor values must use binary32");
             std::memcpy(&result, &bits, sizeof(bits));
-            check(std::isfinite(result));
+            check(allowNonFinite || std::isfinite(result));
             return result;
         }
     }
@@ -689,6 +782,114 @@ private:
     std::map<std::size_t, EncodedImage> embedded_;
     std::map<std::size_t, View> loaded_;
 };
+
+std::vector<const ModelNodeAsset*> indexedGltfNodes(const ModelAsset& model, std::size_t sourceCount) {
+    std::vector<const ModelNodeAsset*> activeNodes(sourceCount);
+    for (const auto& node : model.nodes) {
+        if (!node->gltfNodeIndex) continue;
+        const auto index = *node->gltfNodeIndex;
+        check(!activeNodes.at(index), "Duplicate source glTF node in the imported tree");
+        activeNodes[index] = node.get();
+    }
+    return activeNodes;
+}
+
+struct GltfJointSet {
+    std::optional<std::size_t> joints;
+    std::optional<std::size_t> weights;
+};
+
+std::map<std::size_t, GltfJointSet> readJointSets(View primitive) {
+    Cursor cursor(field(primitive, "attributes"));
+    check(cursor.consume('{'));
+    std::map<std::size_t, GltfJointSet> sets;
+    if (cursor.consume('}')) return sets;
+    do {
+        const auto key = influenceKey(cursor.quoted());
+        check(cursor.consume(':'));
+        const auto value = cursor.value();
+        if (!key) continue;
+        auto& set = sets[key->ordinal];
+        auto& accessor = key->joints ? set.joints : set.weights;
+        check(!accessor, "Duplicate glTF joint or weight accessor");
+        accessor = sourceIndex(value, (std::numeric_limits<std::size_t>::max)());
+    } while (cursor.consume(','));
+    check(cursor.consume('}'));
+    return sets;
+}
+
+std::vector<MeshJoint> readSkinPalette(GltfAccessorReader& reader, View skin, const std::vector<const ModelNodeAsset*>& activeNodes) {
+    const auto joints = array(field(skin, "joints"));
+    check(!joints.empty() && joints.size() <= std::size_t((std::numeric_limits<std::uint16_t>::max)()) + 1,
+        "glTF skin joint count exceeds UInt16 vertex attributes or is empty");
+    const auto inverseBinds = reader.readInverseBinds(skin, joints.size());
+    std::set<ModelNodeIndex> used;
+    std::vector<MeshJoint> palette;
+    palette.reserve(joints.size());
+    for (std::size_t i = 0; i < joints.size(); ++i) {
+        const auto* node = activeNodes[sourceIndex(joints[i], activeNodes.size())];
+        check(node && used.insert(node->index).second, "Missing or repeated joint in a glTF skin");
+        palette.push_back({node->index, inverseBinds[i]});
+    }
+    return palette;
+}
+}
+
+bool GltfInput::readSkins(const ModelAsset& model, const EncodedImage& bytes, const std::vector<std::size_t>& vertexCounts,
+    const std::function<const EncodedImage&(const std::string&)>& readBuffer, std::vector<GltfMeshSkin>& skins) const {
+    skins.resize(vertexCounts.size());
+    if (std::none_of(sourceNodes.begin(), sourceNodes.end(), [](const auto& node) { return bool(node.skinIndex); })) return true;
+    try {
+        bool jsonOnly = false;
+        const auto json = gltfJson(bytes, jsonOnly);
+        const auto sourceSkins = array(field(json, "skins"));
+        const auto activeNodes = indexedGltfNodes(model, sourceNodes.size());
+        GltfAccessorReader reader(bytes, readBuffer);
+        std::vector<std::vector<MeshJoint>> palettes(sourceSkins.size());
+        using Attachment = std::tuple<std::size_t, std::size_t, std::optional<std::size_t>>;
+        std::map<std::size_t, Attachment> attachments;
+        for (const auto& node : model.nodes) {
+            if (!node->gltfNodeIndex) continue;
+            const auto& source = sourceNodes[*node->gltfNodeIndex];
+            check(!source.skinIndex || bool(source.meshIndex), "glTF skin has no mesh attachment");
+            if (!source.meshIndex) continue;
+            const auto primitives = array(field(sourceMeshes[*source.meshIndex], "primitives"));
+            check(node->meshIndices.size() == primitives.size(), "Cannot match glTF skin primitives to imported meshes");
+            for (std::size_t i = 0; i < primitives.size(); ++i) {
+                const auto index = node->meshIndices[i];
+                check(index < skins.size());
+                const Attachment sourceAttachment{*source.meshIndex, i, source.skinIndex};
+                const auto [entry, inserted] = attachments.emplace(index, sourceAttachment);
+                if (entry->second != sourceAttachment)
+                    throw std::invalid_argument("Conflicting glTF skin attachments for imported mesh at " + node->sourceNodePath);
+                if (!inserted || !source.skinIndex) continue;
+
+                const auto skinIndex = *source.skinIndex;
+                auto& palette = palettes.at(skinIndex);
+                if (palette.empty()) palette = readSkinPalette(reader, sourceSkins[skinIndex], activeNodes);
+                auto& skin = skins[index];
+                skin.joints = palette;
+                const auto sets = readJointSets(primitives[i]);
+                check(!sets.empty(), "glTF skinned primitive has no influence sets");
+                std::vector<std::vector<JointInfluence>> influences(vertexCounts[index]);
+                std::size_t expected = 0;
+                for (const auto& [ordinal, set] : sets) {
+                    check(ordinal == expected++ && set.joints && set.weights, "Unpaired or non-consecutive glTF influence sets");
+                    reader.appendJointSet(*set.joints, *set.weights, influences);
+                }
+                skin.vertices.reserve(influences.size());
+                for (auto& vertexInfluences : influences) {
+                    MeshVertex vertex{};
+                    packJointInfluences(vertex, vertexInfluences, palette.size());
+                    skin.vertices.push_back({vertex.joints, vertex.weights});
+                }
+            }
+        }
+        return true;
+    } catch (const std::invalid_argument& error) {
+        Logger::Error("Cannot import glTF skin. path=" + model.sourcePath + ", reason=" + error.what());
+        return false;
+    }
 }
 
 bool GltfInput::readMorphTargets(const ModelAsset& model, const EncodedImage& bytes,
@@ -801,14 +1002,7 @@ bool GltfInput::readAnimations(ModelAsset& model, const EncodedImage& bytes,
         const auto json = gltfJson(bytes, jsonOnly);
         GltfAccessorReader reader(bytes, readBuffer);
         AnimationDecodeBudget budget;
-        std::vector<const ModelNodeAsset*> activeNodes(sourceNodes.size());
-        for (const auto& node : model.nodes) {
-            if (node->gltfNodeIndex) {
-                const auto index = *node->gltfNodeIndex;
-                check(!activeNodes.at(index));
-                activeNodes[index] = node.get();
-            }
-        }
+        const auto activeNodes = indexedGltfNodes(model, sourceNodes.size());
         for (const auto animation : array(field(json, "animations"))) {
             ModelAnimationClip clip;
             if (const auto name = field(animation, "name"); !name.empty()) clip.name = jsonString(name);

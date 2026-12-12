@@ -192,31 +192,6 @@ static bool importMorphs(const aiMesh& source, MeshDeformation& deformation) {
     return true;
 }
 
-static bool validateGltfSkinAttachments(const ModelAsset& model, const GltfInput& gltf) {
-    if (gltf.sourceNodes.empty()) return true;
-    // 随库 Assimp 把骨骼附到 aiMesh。不同蒙皮若被折叠为同一个 aiMesh，无法安全复用其关节数据。
-    std::unordered_map<std::size_t, std::optional<std::size_t>> meshSkins;
-    for (const auto& node : model.nodes) {
-        if (!node->gltfNodeIndex) continue;
-        const auto& source = gltf.sourceNodes.at(*node->gltfNodeIndex);
-        if (source.hasExtraJointSets) {
-            // 随库 Assimp 遗失追加的 JOINTS_n/WEIGHTS_n 数据，拒绝发布会漏权重的资产。
-            Logger::Error("Additional glTF joint influence sets are unsupported by this importer. path=" +
-                model.sourcePath + ", node=" + node->sourceNodePath);
-            return false;
-        }
-        for (const auto mesh : node->meshIndices) {
-            const auto [entry, inserted] = meshSkins.emplace(mesh, source.skinIndex);
-            if (!inserted && entry->second != source.skinIndex) {
-                Logger::Error("Conflicting glTF skin attachments for imported mesh. path=" + model.sourcePath +
-                    ", node=" + node->sourceNodePath + ", mesh=" + std::to_string(mesh));
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
 static AnimationBoundary importBoundary(aiAnimBehaviour behaviour) {
     switch (behaviour) {
     case aiAnimBehaviour_CONSTANT: return AnimationBoundary::Clamp;
@@ -247,8 +222,9 @@ static bool appendImportedTrack(ModelAnimationClip& clip, ModelNodeIndex node, A
         if (!std::isfinite(seconds) || (!track.seconds.empty() && seconds < track.seconds.back())) return false;
         const auto value = valueOf(key.mValue);
         for (std::size_t j = 0; j < components; ++j) {
-            if (!std::isfinite(value[j])) return false;
-            track.values.push_back(value[j]);
+            const auto component = value[static_cast<glm::length_t>(j)];
+            if (!std::isfinite(component)) return false;
+            track.values.push_back(component);
         }
         track.seconds.push_back(seconds);
     }
@@ -305,7 +281,7 @@ static void importAssimpAnimations(const aiScene& scene, ModelAsset& model, cons
 }
 
 static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& modelAsset, const ImportedNodeNames& names,
-    std::vector<MeshMorphTarget>* gltfMorphs) {
+    GltfMeshSkin* gltfSkin, std::vector<MeshMorphTarget>* gltfMorphs) {
     // 只提取导入数据，不在 Assimp 遍历阶段创建 OpenGL buffer，保持 CPU 导入逻辑可复用。
     std::shared_ptr<MeshAsset> meshAsset(new MeshAsset());
     meshAsset->name = mesh->mName.C_Str();
@@ -334,9 +310,17 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
         Logger::Error("glTF morph targets cannot be matched to imported mesh. mesh=" + meshAsset->name);
         return nullptr;
     }
-    if (mesh->mNumBones || mesh->mNumAnimMeshes || (gltfMorphs && !gltfMorphs->empty())) {
+    const bool hasSkin = gltfSkin ? !gltfSkin->joints.empty() : mesh->mNumBones != 0;
+    if (hasSkin || mesh->mNumAnimMeshes || (gltfMorphs && !gltfMorphs->empty())) {
         auto deformation = std::make_shared<MeshDeformation>();
-        if (mesh->mNumBones && !importSkin(*mesh, modelAsset, names, *meshAsset, *deformation)) return nullptr;
+        if (hasSkin && gltfSkin) {
+            deformation->joints = std::move(gltfSkin->joints);
+            for (std::size_t i = 0; i < meshAsset->vertices.size(); ++i) {
+                meshAsset->vertices[i].joints = gltfSkin->vertices[i].joints;
+                meshAsset->vertices[i].weights = gltfSkin->vertices[i].weights;
+            }
+            meshAsset->hasSkin = true;
+        } else if (hasSkin && !importSkin(*mesh, modelAsset, names, *meshAsset, *deformation)) return nullptr;
         if (gltfMorphs) {
             for (std::size_t i = 0; i < mesh->mNumAnimMeshes; ++i)
                 (*gltfMorphs)[i].name = mesh->mAnimMeshes[i]->mName.C_Str();
@@ -726,7 +710,7 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
     modelAsset->root = processNode(originalRoot,
         io->gltf.nodeName(std::string_view(originalRoot->mName.C_Str(), originalRoot->mName.length)),
         nullptr, 0, *modelAsset, io->gltf, names);
-    if (!validateGltfSkinAttachments(*modelAsset, io->gltf)) return false;
+    std::vector<GltfMeshSkin> gltfSkins;
     std::vector<std::vector<MeshMorphTarget>> gltfTargets;
     const auto directory = std::filesystem::path(path).parent_path();
     const auto readBuffer = [&](const std::string& uri) -> const EncodedImage& {
@@ -735,6 +719,7 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
     if (sourceIsGltf) {
         std::vector<std::size_t> vertexCounts;
         for (unsigned i = 0; i < scene->mNumMeshes; ++i) vertexCounts.push_back(scene->mMeshes[i]->mNumVertices);
+        if (!io->gltf.readSkins(*modelAsset, files.read(path), vertexCounts, readBuffer, gltfSkins)) return false;
         if (!io->gltf.readMorphTargets(*modelAsset, files.read(path), vertexCounts, readBuffer, gltfTargets)) return false;
     }
     modelAsset->materials.reserve(scene->mNumMaterials);
@@ -760,7 +745,8 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
         return true;
     }), bindings.end());
     for (unsigned int i = 0; i < scene->mNumMeshes; ++i) {
-        auto mesh = processMesh(scene->mMeshes[i], *modelAsset, names, sourceIsGltf ? &gltfTargets[i] : nullptr);
+        auto mesh = processMesh(scene->mMeshes[i], *modelAsset, names, sourceIsGltf ? &gltfSkins[i] : nullptr,
+            sourceIsGltf ? &gltfTargets[i] : nullptr);
         if (!mesh) return false;
         modelAsset->meshes.push_back(std::move(mesh));
     }
