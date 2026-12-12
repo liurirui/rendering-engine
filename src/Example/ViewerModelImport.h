@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Engine/Assets/ModelLoadQueue.h>
+#include <Engine/Assets/AssetManager.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/RenderQueue.h>
@@ -18,7 +18,7 @@ struct ViewerImportOptions {
 class ViewerModelImport {
 public:
     ViewerModelImport(AssetManager& assets, Scene& scene, const ViewerImportOptions& options)
-        : queue_(assets, scene.getInstanceId(), 8, makeModelExecutor({8, 1, 2})),
+        : assets_(assets), queue_(assets.initializeModelRequests(scene.getInstanceId(), 8, makeModelExecutor({8, 1, 2}))),
           smoke_(options.smoke), closeDuringUpload_(options.closeDuringUpload) {
         if (smoke_) start(scene, "tests/fixtures/packed.gltf");
         else if (!options.path.empty()) start(scene, options.path);
@@ -29,7 +29,7 @@ public:
     void close() {
         queue_.close();
         while (auto event = queue_.poll()) {
-            if (active_ && event->request.assetRevision == active_->assetRevision &&
+            if (active_ && event->request.subscriptionId == active_->subscriptionId &&
                 event->status == ModelStatus::Cancelled) {
                 active_.reset();
                 if (closeDuringUpload_ && uploaded_ && !queue_.lastFrame().inFlightBytes) {
@@ -45,12 +45,26 @@ public:
         attached_ = false;
         uploaded_ = 0;
         path_ = std::move(path);
-        active_ = queue_.request(ModelSource{path_}, scene.getInstanceId(), ModelLoadMode::ReuseMatching);
-        status_ = active_ ? "Reading model" : "Request rejected";
+        if (smoke_ && cancelled_) {
+            // 重试时另有九个消费者订阅同一模型，只有最后的场景订阅负责挂接。
+            initialUploads_ = assets_.getMeshResourceStats().uploadCount;
+            initialDecoded_ = queue_.decodedModels();
+            for (std::uint64_t i = 0; i < 9; ++i) {
+                auto ticket = assets_.request(ModelSource{path_}, i);
+                if (!ticket || !ticket->onCompletion([this](const ModelCompletion& event) {
+                    if (!observed_) observed_ = event.model;
+                    if (active_ && event.status == ModelStatus::Ready && observed_ == event.model &&
+                        active_->assetRevision == event.request.assetRevision) ++observedCount_;
+                })) return;
+            }
+        }
+        active_ = assets_.request(ModelSource{path_}, scene.getInstanceId());
+        allowRetry_ = !active_;
+        status_ = active_ ? "Queued" : "Request rejected";
     }
 
     bool busy() const { return active_.has_value(); }
-    bool retryable() const { return !busy() && !path_.empty() && !attached_; }
+    bool retryable() const { return !busy() && allowRetry_; }
     const std::string& status() const { return status_; }
 
     void cancel() {
@@ -61,20 +75,34 @@ public:
     }
 
     void advance(Scene& scene) {
-        if (!active_) return;
-        if (active_->consumerId != scene.getInstanceId()) cancel();
+        if (!queue_.pending()) return;
+        if (active_ && active_->consumerId != scene.getInstanceId()) cancel();
         // 冒烟测试让三个资源分别占一帧，验证取消和重试期间旧场景仍在呈现。
         auto event = queue_.poll(smoke_ ? UploadBudget{1, 100.0} : UploadBudget{});
-        const auto& stats = queue_.lastFrame();
-        if (stats.submittedCount) {
-            uploaded_ += stats.submittedBytes;
+        if (!active_) return;
+        if (uploaded_ != active_->submittedBytes()) {
+            uploaded_ = active_->submittedBytes();
             status_ = "Uploading model (" + std::to_string(uploaded_) + " bytes)";
             if (smoke_ && !closeDuringUpload_ && !cancelled_ && !event) cancel();
         }
-        if (!event) return;
+        if (!event) {
+            switch (active_->phase()) {
+            case ModelPhase::Reading: status_ = "Reading model"; break;
+            case ModelPhase::Decoding: status_ = "Decoding model"; break;
+            case ModelPhase::WaitingForUpload: if (!uploaded_) status_ = "Waiting for upload"; break;
+            case ModelPhase::InFlight: status_ = "GPU upload (" + std::to_string(uploaded_) + " bytes)"; break;
+            case ModelPhase::Cancelling: status_ = "Cancelling"; break;
+            default: break;
+            }
+            return;
+        }
+        // 项目内其他消费者由各自的票据回调接收结果，只有本次场景请求可以改变挂接状态。
+        if (event->request.subscriptionId != active_->subscriptionId) return;
+        allowRetry_ = event->request.retryable();
         const bool matches = event->request.projectGeneration == scene.getInstanceId() &&
             event->request.assetRevision == active_->assetRevision &&
-            event->request.consumerId == active_->consumerId;
+            event->request.consumerId == active_->consumerId &&
+            (!observed_ || observed_ == event->model);
         active_.reset();
         attached_ = matches && event->status == ModelStatus::Ready && event->model &&
             scene.attachModel(*event->model, event->request.consumerId);
@@ -111,10 +139,15 @@ public:
             ++previousFrames_;
         }
         if (displayed && attached_) {
-            passed_ = cancelled_ && previousFrames_ > 0 && stats.visibleItems > previousVisible_;
+            const auto uploads = assets_.getMeshResourceStats().uploadCount - initialUploads_;
+            const auto decoded = queue_.decodedModels() - initialDecoded_;
+            passed_ = cancelled_ && previousFrames_ > 0 && stats.visibleItems > previousVisible_ &&
+                observedCount_ == 9 && decoded == 1 && uploads == 1 && !queue_.pending();
             Logger::Info("Model smoke. oldFrames=" + std::to_string(previousFrames_) +
                 ", visible=" + std::to_string(previousVisible_) + "->" + std::to_string(stats.visibleItems) +
-                ", cancelled=" + std::to_string(cancelled_));
+                ", cancelled=" + std::to_string(cancelled_) + ", subscriptions=" +
+                std::to_string(observedCount_ + 1) + ", decoded=" + std::to_string(decoded) +
+                ", meshUploads=" + std::to_string(uploads));
             return true;
         }
         return !busy() || ++frames_ > 240;
@@ -122,11 +155,15 @@ public:
     bool succeeded() const { return !smoke_ || passed_; }
 
 private:
-    ModelLoadQueue queue_;
+    AssetManager& assets_;
+    ModelLoadQueue& queue_;
+    std::shared_ptr<ModelAsset> observed_;
+    std::size_t initialDecoded_ = 0, initialUploads_ = 0, observedCount_ = 0;
     std::optional<ModelRequest> active_;
     std::string path_, status_;
     std::size_t uploaded_ = 0;
     bool smoke_, closeDuringUpload_;
+    bool allowRetry_ = false;
     bool cancelled_ = false, attached_ = false, passed_ = false;
     unsigned int previousFrames_ = 0, previousVisible_ = 0, frames_ = 0;
 };

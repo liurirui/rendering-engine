@@ -3,6 +3,7 @@
 #include <Base/Constants.h>
 #include "IBLCache.h"
 #include "AssetIdentity.h"
+#include "ModelLoadQueue.h"
 #include "ShaderLibrary.h"
 #include <filesystem>
 #include <list>
@@ -36,6 +37,22 @@ public:
     // AssetManager 是 CPU 资源和 GPU 资源的统一入口；调用者不需要知道
     // Assimp、stb_image 或 OpenGL 对象具体在哪一步创建。
     AssetManager(RenderContext& renderContext, std::string rootPath);
+
+    // 队列借用管理器，项目存续期间两者的地址必须稳定。
+    AssetManager(const AssetManager&) = delete;
+    AssetManager& operator=(const AssetManager&) = delete;
+    AssetManager(AssetManager&&) = delete;
+    AssetManager& operator=(AssetManager&&) = delete;
+
+    // 设备线程为本项目初始化一次。返回的队列由管理器持有，宿主通过它轮询、取消并排空。
+    ModelLoadQueue& initializeModelRequests(std::uint64_t generation, std::size_t capacity,
+        std::unique_ptr<ModelExecutor> executor);
+    // 未初始化、已关闭、输入无效或容量耗尽时不受理。显式重导请传 Reimport。
+    std::optional<ModelRequest> request(ModelSource source, std::uint64_t consumerId,
+        ModelLoadMode mode = ModelLoadMode::ReuseMatching, JobPriority priority = JobPriority::Interactive);
+
+    bool cancel(const ModelRequest& ticket) { return requests_ && requests_->cancel(ticket); }
+    std::size_t pendingRequests() const { return requests_ ? requests_->pending() : 0; }
 
     const std::string& getRootPath() const { return rootPath_; }
     std::string resolvePath(const std::string& relativePath) const;
@@ -98,6 +115,8 @@ private:
     MeshResourceStats meshResourceStats_;
     struct Residency { std::size_t live = 0, retired = 0; };
     std::shared_ptr<Residency> residency_ = std::make_shared<Residency>();
+    // 最后构造、最先析构，关闭期间仍可核对修订号并释放设备候选。
+    std::unique_ptr<ModelLoadQueue> requests_;
 };
 
 NAMESPACE_END

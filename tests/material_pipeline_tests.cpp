@@ -21,6 +21,7 @@
 #include <Engine/Assets/MeshResource.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include "../src/Example/ViewerScene.h"
+#include "../src/Example/ViewerModelImport.h"
 #include "../src/Example/FlyCameraController.h"
 #include "display_test_scene.h"
 #include <algorithm>
@@ -2159,6 +2160,60 @@ static void verifyPendingDeliveries(FaultInjectingContext& context) {
         "cancellation traffic starved shared upload or retirement");
 }
 
+static void verifyViewerDelivery(FaultInjectingContext& context) {
+    for (bool observerFirst : {false, true}) {
+        for (bool cancelObserver : {false, true}) {
+            int delivered = 0;
+            ModelStatus received = ModelStatus::Failed;
+            AssetManager assets(context, ".");
+            Scene scene("shared viewer");
+            ViewerModelImport loader(assets, scene, {});
+            const ModelSource source{"tests/fixtures/red.gltf"};
+            if (!observerFirst) loader.start(scene, source.path);
+            auto observer = assets.request(source, scene.getInstanceId()).value();
+            require(observer.onCompletion([&](const ModelCompletion& event) {
+                ++delivered;
+                received = event.status;
+            }), "observer registration failed");
+            if (observerFirst) loader.start(scene, source.path);
+            if (cancelObserver) require(assets.cancel(observer), "observer cancellation failed");
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (assets.pendingRequests() && std::chrono::steady_clock::now() < deadline) {
+                loader.advance(scene);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            require(!assets.pendingRequests() && !loader.busy() && delivered == 1 &&
+                received == (cancelObserver ? ModelStatus::Cancelled : ModelStatus::Ready) &&
+                scene.getRootChildren().size() == 1 && assets.getMeshResourceStats().uploadCount == 1,
+                "foreign event consumed or duplicated viewer delivery");
+        }
+    }
+}
+
+static void verifyProjectRequests(FaultInjectingContext& context) {
+    const ModelSource source{"tests/fixtures/packed.gltf"};
+    ModelRequest abandoned;
+    {
+        AssetManager assets(context, ".");
+        require(!assets.request(source, 1), "request accepted before executor injection");
+        auto& queue = assets.initializeModelRequests(17, 1, makeModelExecutor({1, 1, 1}));
+        abandoned = assets.request(source, 1).value();
+        auto other = assets.request(source, 2).value();
+        require(other.assetRevision == abandoned.assetRevision && queue.pending() == 2,
+            "manager did not share the project queue");
+        // 故意不轮询，依靠项目析构排空。票据比管理器活得更久。
+    }
+    require(abandoned.phase() == ModelPhase::Cancelled && abandoned.reason() == ModelReason::ProjectClosed,
+        "project shutdown lost outstanding ticket");
+    AssetManager next(context, ".");
+    auto& queue = next.initializeModelRequests(18, 1, makeModelExecutor({1, 1, 1}));
+    auto replacement = next.request(source, 1).value();
+    require(!queue.cancel(abandoned) && replacement.projectGeneration == 18, "old ticket crossed projects");
+    queue.close();
+    require(!next.request(source, 2) && queue.poll().value().status == ModelStatus::Cancelled &&
+        !queue.pending(), "closed project accepted another request");
+}
+
 static void verifySharedRequests(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     const ModelSource source{"tests/fixtures/packed.gltf"};
@@ -2404,6 +2459,8 @@ static void run() {
     verifyTexturePriority(context);
     verifyModelQueue(context);
     verifySharedRequests(context);
+    verifyProjectRequests(context);
+    verifyViewerDelivery(context);
     verifyPendingDeliveries(context);
     verifyTransferRetirement(context);
     auto red = assets.loadModelAsset("tests/fixtures/red.gltf");

@@ -2,6 +2,7 @@
 #include "AssetManager.h"
 #include "ModelUpload.h"
 #include <algorithm>
+#include <cstdio>
 #include <stdexcept>
 #include <utility>
 
@@ -27,6 +28,8 @@ struct ModelRequest::Progress {
     std::weak_ptr<ModelImportResult> result;
     std::optional<ModelPhase> overridePhase;
     ModelReason reason = ModelReason::None;
+    std::size_t submittedBytes = 0;
+    std::function<void(const ModelCompletion&)> callback;
 };
 
 ModelPhase ModelRequest::phase() const {
@@ -44,6 +47,18 @@ ModelReason ModelRequest::reason() const {
 bool ModelRequest::retryable() const {
     return phase() != ModelPhase::Cancelling && (reason() == ModelReason::UserCancelled ||
         reason() == ModelReason::ImportFailed || reason() == ModelReason::UploadFailed);
+}
+
+std::size_t ModelRequest::submittedBytes() const {
+    return progress_ ? progress_->submittedBytes : 0;
+}
+
+bool ModelRequest::onCompletion(std::function<void(const ModelCompletion&)> callback) const {
+    const auto stage = phase();
+    if (!callback || !progress_ || progress_->callback || stage == ModelPhase::Ready ||
+        stage == ModelPhase::Cancelled || stage == ModelPhase::Failed) return false;
+    progress_->callback = std::move(callback);
+    return true;
 }
 
 struct ModelLoadQueue::Job {
@@ -66,6 +81,7 @@ ModelRequest ModelLoadQueue::subscribe(Job& job, std::uint64_t consumerId) {
     id.subscriptionId = ++nextSubscription_;
     id.progress_ = std::make_shared<ModelRequest::Progress>();
     id.progress_->result = job.result;
+    if (!job.subscribers.empty()) id.progress_->submittedBytes = job.subscribers.front().submittedBytes();
     job.subscribers.push_back(id);
     return id;
 }
@@ -170,6 +186,16 @@ std::optional<ModelCompletion> ModelLoadQueue::poll(UploadBudget budget) {
         };
         if (!current()) result.cancellation.cancel();
         if (current() && !result.complete.load(std::memory_order_acquire)) continue;
+        // 每个作业只归集本轮自身的提交量。中途加入的订阅共享同一份累计进度。
+        struct RecordBytes {
+            Job& job;
+            const UploadFrame& stats;
+            std::size_t before;
+            ~RecordBytes() {
+                for (auto& sub : job.subscribers)
+                    sub.progress_->submittedBytes += stats.submittedBytes - before;
+            }
+        } record{*it, stats, stats.submittedBytes};
         ModelCompletion completion{it->subscribers.front(), ModelStatus::Cancelled, {}, {}};
         try {
             // 即使撤销也须保留已提交的纹理和暂存，正常帧只查询围栏。
@@ -178,6 +204,7 @@ std::optional<ModelCompletion> ModelLoadQueue::poll(UploadBudget budget) {
             else if (current()) {
                 completion.error = result.error;
                 if (!it->upload && result.imported) {
+                    ++decodedModels_;
                     if (it->mode == ModelLoadMode::ReuseMatching)
                         completion.model = assets_.reuseMatching(*result.imported, it->revision);
                     if (!completion.model)
@@ -220,6 +247,16 @@ std::optional<ModelCompletion> ModelLoadQueue::poll(UploadBudget budget) {
             if (!sub.progress_->overridePhase) sub.progress_->overridePhase = ModelPhase::AwaitingDelivery;
     }
     auto event = takeCompletion();
+    if (event) {
+        auto callback = std::exchange(event->request.progress_->callback, {});
+        if (callback) {
+            try {
+                callback(*event);
+            } catch (...) {
+                std::fputs("Model subscription callback failed.\n", stderr);
+            }
+        }
+    }
     stats.queueDepth = pending();
     for (const auto& job : jobs_)
         if (job.upload && job.upload->transfer) stats.inFlightBytes += job.upload->transfer->stagingBytes();

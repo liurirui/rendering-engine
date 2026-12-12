@@ -12,6 +12,7 @@ NAMESPACE_START
 
 class AssetManager;
 struct ModelAsset;
+struct ModelCompletion;
 
 class ModelExecutor {
 public:
@@ -35,6 +36,10 @@ struct ModelRequest {
     ModelPhase phase() const;
     ModelReason reason() const;
     bool retryable() const;
+    std::size_t submittedBytes() const;
+    // 可在交付前登记一次。设备线程在轮询或关闭排空时调用，捕获对象须活到交付。
+    // 回调可以提交和取消请求，不得销毁队列、管理器或递归轮询。
+    bool onCompletion(std::function<void(const ModelCompletion&)> callback) const;
 
 private:
     friend class ModelLoadQueue;
@@ -90,6 +95,8 @@ public:
     // 宿主按世代和消费者标识复核挂接目标。调用期间禁止递归轮询。
     // 每帧调用一次。零预算只回收和处理终态，单个超大资源独占一次提交机会。
     std::optional<ModelCompletion> poll(UploadBudget budget = {});
+    // 设备线程已接收的成功解码产物数量，每个作业只计一次，不按订阅重复累计。
+    std::size_t decodedModels() const { return decodedModels_; }
     const UploadFrame& lastFrame() const { return lastFrame_; }
     // 停止接收、撤销未交付请求并等待后台退出。仍可轮询取走取消事件。
     void close();
@@ -102,6 +109,7 @@ private:
     void invalidate(Job& job);
     std::optional<ModelCompletion> takeCompletion();
     std::uint64_t nextSubscription_ = 0;
+    std::size_t decodedModels_ = 0;
     AssetManager& assets_;
     std::uint64_t generation_;
     const std::size_t capacity_;

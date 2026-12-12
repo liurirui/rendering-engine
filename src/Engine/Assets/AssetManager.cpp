@@ -64,6 +64,19 @@ AssetManager::AssetManager(RenderContext& renderContext, std::string rootPath)
     shaderLibrary_.setRootPath(rootPath_);
 }
 
+ModelLoadQueue& AssetManager::initializeModelRequests(std::uint64_t generation, std::size_t capacity,
+    std::unique_ptr<ModelExecutor> executor) {
+    if (requests_) throw std::logic_error("Model requests already initialized for this project");
+    requests_ = std::make_unique<ModelLoadQueue>(*this, generation, capacity, std::move(executor));
+    return *requests_;
+}
+
+std::optional<ModelRequest> AssetManager::request(ModelSource source, std::uint64_t consumerId,
+    ModelLoadMode mode, JobPriority priority) {
+    if (!requests_) return {};
+    return requests_->request(std::move(source), consumerId, mode, priority);
+}
+
 std::string AssetManager::resolvePath(const std::string& relativePath) const {
     std::string normalized = relativePath;
     std::replace(normalized.begin(), normalized.end(), '\\', '/');
