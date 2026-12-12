@@ -431,6 +431,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     Scene scene("scene");
     ViewerModelImport loader(assetManager, scene, imports);
     EditHistory history;
+    MaterialTextures textures(assetManager, loader.queue());
     MaterialTextureAction textureAction;
     ViewerTemporalInput temporalInput;
     std::string shownDemoLabel;
@@ -544,6 +545,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             continue;
         }
         loader.advance(scene);
+        if (textures.poll(scene, history)) frameOptions.resetMotionHistory = true;
         editorUI.beginFrame();
 
         // 绘制当前帧
@@ -613,7 +615,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         }
         ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
         editorUI.draw(renderer, scene, assetManager, frame, presentation, flyCamera.isLooking(),
-            frameOptions, action, history, textureAction);
+            frameOptions, action, history, textures, textureAction);
         if (action.cancel) loader.cancel();
         else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
         else if (action.retry) loader.retry(scene);
@@ -625,7 +627,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_END;
 #endif
+    textures.cancel();
     loader.close();
+    textures.poll(scene, history);
     return loader.succeeded() ? 0 : 1;
 }
 

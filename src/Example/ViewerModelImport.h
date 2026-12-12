@@ -63,6 +63,7 @@ public:
         status_ = active_ ? "Queued" : "Request rejected";
     }
 
+    ModelLoadQueue& queue() { return queue_; }
     bool busy() const { return active_.has_value(); }
     bool retryable() const { return !busy() && allowRetry_; }
     const std::string& status() const { return status_; }

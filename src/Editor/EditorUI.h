@@ -57,7 +57,7 @@ public:
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
         const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
         RenderFrameOptions& frameOptions, ModelImportAction& modelAction, EditHistory& history,
-        const MaterialTextureAction& textureAction = {});
+        MaterialTextures& textures, const MaterialTextureAction& textureAction = {});
     void render();
     void shutdown();
 
@@ -84,9 +84,7 @@ private:
     char volumePath_[260] = "volume.profile";
     std::string volumeFileStatus_;
     bool openModelDialog_ = false;
-    bool openTextureDialog_ = false;
     MaterialInspector inspector_;
-    std::optional<MaterialTarget> floorTarget_;
     std::optional<ClusterLightMetrics> clusterLightSample_;
     struct ReflectionSample {
         std::optional<ScreenSpaceReflectionMetrics> counts;

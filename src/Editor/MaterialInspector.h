@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Application/MaterialEditing.h>
+#include <Application/MaterialTextures.h>
 
 namespace realtimerenderingengine {
 
@@ -8,7 +8,8 @@ namespace realtimerenderingengine {
 class MaterialInspector {
 public:
     bool drawHistory(Scene& scene, EditHistory& history);
-    bool draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented);
+    bool draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented,
+        MaterialTextures* textures = nullptr);
 
 private:
     MaterialScope scope_ = MaterialScope::Instance;

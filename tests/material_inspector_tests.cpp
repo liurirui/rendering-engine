@@ -1,4 +1,5 @@
 #include <Editor/MaterialInspector.h>
+#include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <iostream>
@@ -29,6 +30,11 @@ void run() {
     require(scene.attach(std::move(node)), "fixture setup failed");
     MaterialInspector inspector;
     EditHistory history;
+    // 只验证选择器入口和取消，不创建窗口或提交任何图形命令。
+    OpenGLRenderContext context;
+    AssetManager assets(context, ".");
+    ModelLoadQueue queue(assets, 1);
+    MaterialTextures textures(assets, queue);
 
     // 使用工程内 ImGui 的导航激活接口。下一帧真正执行控件分支，不依赖系统鼠标或固定像素位置。
     bool overRed = false;
@@ -37,7 +43,7 @@ void run() {
         ImGui::SetNextWindowSize(ImVec2(1000, 3200));
         ImGui::Begin("Inspector");
         bool changed = inspector.drawHistory(scene, history);
-        changed |= inspector.draw(scene, mesh, history, true);
+        changed |= inspector.draw(scene, mesh, history, true, &textures);
         if (next) {
             if (id) {
                 ImGui::PushID(&mesh);
@@ -61,6 +67,15 @@ void run() {
         ImGui::Render();
         return changed;
     };
+    require(!frame("Choose image", "map.baseColor") && !frame(nullptr) && textures.choosing(),
+        "image chooser did not bind the texture action");
+    textures.cancel();
+    asset->material.workflow = MaterialWorkflow::MetallicRoughness;
+    require(!frame("Choose ORM", "map.metallicRoughness") && !frame(nullptr) && textures.choosing(),
+        "ORM chooser unavailable");
+    textures.cancel();
+    asset->material.workflow = MaterialWorkflow::EngineDefault;
+    require(!textures.busy() && !history.canUndo(), "cancelled chooser changed history");
     require(!frame("Double Sided", "doubleSided"), "initial draw edited selection");
     require(frame("Undo") && mesh.resolvedMaterial().doubleSided && !other.resolvedMaterial().doubleSided,
         "instance control changed both meshes");

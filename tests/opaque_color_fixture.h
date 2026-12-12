@@ -1,7 +1,7 @@
 #pragma once
 
 #include "compute_buffer_fixture.h"
-#include <Application/MaterialEditing.h>
+#include <Application/MaterialTextures.h>
 #include <Renderer/RenderQueueBuilder.h>
 #include <Renderer/RenderQueue.h>
 #include <Scene/SceneRendering.h>
@@ -424,6 +424,20 @@ void main() {
         require(sample() == glm::vec3(1, 0, 0), "async repeat U did not sample red");
         source.diffuseMap = original;
         require(sample() == glm::vec3(0, 1, 0), "sampler edit changed original");
+        auto& mesh = *preview.getMeshNodes().front()->getMeshes().front();
+        const auto target = MaterialTarget::capture(preview, mesh, MaterialScope::Instance).value();
+        MaterialTextures textures(assets, queue);
+        EditHistory history;
+        require(textures.resample(preview, target, "map.baseColor", variant.sampler), "sampler command rejected");
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (textures.busy() && std::chrono::steady_clock::now() < limit) {
+            textures.poll(preview, history);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        require(!textures.busy() && sample() == glm::vec3(1, 0, 0) && source.diffuseMap == original &&
+            history.undo(preview) && sample() == glm::vec3(0, 1, 0) && !mesh.hasMaterialOverrides(),
+            "sampler command or undo changed the wrong image");
+        std::cout << backend << " sampler command: red, undo: green\n";
         std::cout << backend << " async embedded repeat U: red, original: green\n";
         std::cout << backend << " imported UV1 nearest: white, clamp U repeat V: green\n";
     }

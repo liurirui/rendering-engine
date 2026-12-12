@@ -508,7 +508,7 @@ void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& fra
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
     RenderFrameOptions& frameOptions, ModelImportAction& modelAction, EditHistory& history,
-    const MaterialTextureAction& textureAction) {
+    MaterialTextures& textures, const MaterialTextureAction& textureAction) {
     if (!initialized_) return;
     if (frameOptions.screenSpaceReflection.measureTrace) {
         reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
@@ -918,28 +918,25 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
 
         pushActionButtonStyle();
         if (inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;
+        ImGui::BeginDisabled(textures.busy());
         if (textureAction.target && textureAction.target->resolve(scene) && textureAction.label &&
-            ImGui::Button(textureAction.label, ImVec2(160, 30))) {
-            floorTarget_ = textureAction.target;
-            openTextureDialog_ = floorTarget_.has_value();
-        }
+            ImGui::Button(textureAction.label, ImVec2(160, 30)))
+            textures.choose(scene, *textureAction.target, "map.baseColor");
+        ImGui::EndDisabled();
         ImGui::PopStyleColor(3);
-        if (openTextureDialog_) {
+        if (!textures.status().empty()) ImGui::TextWrapped("%s", textures.status().c_str());
+        if (textures.busy() && !textures.choosing() && ImGui::Button("Cancel image")) textures.cancel();
+        auto* dialog = ImGuiFileDialog::Instance();
+        if (textures.choosing() && !dialog->IsOpened()) {
             IGFD::FileDialogConfig config;
             config.path = assetManager.resolvePath("resources/textures");
             config.countSelectionMax = 1;
-            ImGuiFileDialog::Instance()->OpenDialog("ChooseTextureDlgKey", "Choose Texture", ".png,.jpg,.jpeg,.bmp", config);
-            openTextureDialog_ = false;
+            dialog->OpenDialog("ChooseTextureDlgKey", "Choose Texture", ".png,.jpg,.jpeg,.bmp,.tga,.ppm", config);
         }
-        if (ImGuiFileDialog::Instance()->Display("ChooseTextureDlgKey")) {
-            if (floorTarget_ && floorTarget_->resolve(scene) && ImGuiFileDialog::Instance()->IsOk()) {
-                auto texture = assetManager.loadTexture2D(ImGuiFileDialog::Instance()->GetFilePathName(), true);
-                if (texture && editMaterial(history, scene, *floorTarget_, {{"map.baseColor", texture}})) {
-                    frameOptions.resetMotionHistory = true;
-                }
-            }
-            floorTarget_.reset();
-            ImGuiFileDialog::Instance()->Close();
+        if (dialog->Display("ChooseTextureDlgKey")) {
+            if (dialog->IsOk()) textures.select(scene, dialog->GetFilePathName());
+            else textures.cancel();
+            dialog->Close();
         }
 
         if (ImGui::CollapsingHeader("Scene Hierarchy", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -955,7 +952,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             if (ImGui::Checkbox("Visible", &visible)) selectedObject->setVisible(visible);
             ImGui::Text("Selected Mesh: %s", selectedMesh ? selectedMesh->name.c_str() : "None");
             if (selectedMesh && ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
-                if (inspector_.draw(scene, *selectedMesh, history, scenePresented))
+                if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures))
                     frameOptions.resetMotionHistory = true;
             }
             if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {

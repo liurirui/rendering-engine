@@ -67,6 +67,10 @@ cmake --build build/vulkan --config Release
 
 在 OpenGL 工作台的 Scene Hierarchy 中展开对象并选择网格。Material 面板默认使用 **Only this instance**。调整 Base Color 后，当前实例的变化会在下一帧显示在场景里。用 **Override** 固定当前值，**Reset** 恢复该项继承，**Reset Material to Asset** 清除该网格的全部覆盖。贴图的 **Clear** 表示显式清空。切换 **Shared asset** 可展开引用列表，检查受影响的场景对象后再改 Roughness。共享编辑会影响所有引用该资产且未覆盖对应项的实例，包括其他场景。模式保持到下一次手动切换。
 
+在 Material 的 `map.baseColor` 下点 **Choose image**，选 `resources/textures/background.jpg`，观察当前网格换图，再撤销。基础色和自发光按 sRGB 读取，法线和 ORM 按线性数据读取。法线需要切线，自发光颜色为零时需调高颜色才能看到效果。将 Workflow 设为 Metallic Roughness，在 `map.metallicRoughness` 下点 **Choose ORM**，遮蔽和金属粗糙度会一起更新，分别读取 R 与 G/B。各槽仍使用自己的 UV 和因子。
+
+展开 **Sampler** 可调整 U/V 寻址、放大、缩小和 mip 过滤。用 Viewer Floor 尝试把 U 从 Repeat 改到 Clamp，再撤销检查木纹。该操作需要原文件字节仍与载入时一致。每次只处理一张图，切换选择后仍针对原目标。用 **Cancel image** 取消，目标消失、版本变化或文件加载失败时保留旧值。
+
 glTF 导入保留各贴图的 UV0 或 UV1、放大缩小过滤、mip 过滤及 U/V 寻址。可用 `tests/fixtures/uv_sampler.gltf` 查看基础色的 UV1。glTF 2.0 和 GLB 2.0 支持 `KHR_texture_transform` 的缩放、旋转、偏移和坐标集覆盖。
 
 在 Material 面板的 `uv.baseColor` 等参数中选择 UV0 或 UV1，设置 Scale、Offset 与 Rotation。旋转使用弧度。每个贴图槽的坐标设置可独立覆盖或重置。更改前检查缺失坐标集的提示。重导或挂接后缺少 UV1 的网格将暂时停用对应贴图，日志会列出对象、槽位与缺失坐标集。可在默认场景选择 Viewer Floor，将基础贴图的 Scale 设为 0.5、0.5，观察木纹放大，再撤销。该地板只有 UV0，选择 UV1 会被拒绝。

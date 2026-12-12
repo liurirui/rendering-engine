@@ -360,7 +360,7 @@ int main(int argc, char** argv) try {
     const auto beyondImage = std::uintmax_t((std::numeric_limits<int>::max)()) + 1;
     require(fitsImageDecoder(beyondImage - 1) && !fitsImageDecoder(beyondImage) &&
         fitsModelSnapshot(beyondImage) == (EncodedImage{}.max_size() >= beyondImage &&
-            (std::numeric_limits<std::streamsize>::max)() >= beyondImage), "wrong model or image size limit");
+            static_cast<std::uintmax_t>((std::numeric_limits<std::streamsize>::max)()) >= beyondImage), "wrong model or image size limit");
     verifyManifest();
     verifyVersions();
     verifyImportedKeys(argv[1]);

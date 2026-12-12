@@ -2,6 +2,7 @@
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
 #include <Engine/Assets/AssetManager.h>
+#include <Application/MaterialTextures.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Assets/ModelLoadQueue.h>
 #include <Engine/Assets/ShaderIncludes.h>
@@ -1781,6 +1782,70 @@ public:
     void shutdown() override { tasks.clear(); }
 };
 
+static void verifyTextureEditing(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    auto executor = std::make_unique<ManualModelExecutor>();
+    auto& tasks = *executor;
+    ModelLoadQueue queue(assets, 12, 1, std::move(executor));
+    MaterialTextures textures(assets, queue);
+    EditHistory history;
+    Scene scene("Texture edits");
+    const ModelSource path{"tests/fixtures/uv_sampler.gltf"};
+    auto model = assets.loadModelAsset(path);
+    require(model && scene.attach(Scene::instantiateModel(*model)) && scene.attach(Scene::instantiateModel(*model)),
+        "texture edit fixture failed");
+    auto* node = scene.getMeshNodes().at(0);
+    auto& mesh = *node->getMeshes().front();
+    auto& sibling = *scene.getMeshNodes().at(1)->getMeshes().front();
+    const auto local = MaterialTarget::capture(scene, mesh, MaterialScope::Instance).value();
+    const auto shared = MaterialTarget::capture(scene, mesh, MaterialScope::Shared).value();
+    const auto original = mesh.resolvedMaterial();
+    const auto start = [&](const MaterialTarget& target, const char* id, bool orm = false) {
+        require(textures.choose(scene, target, id, orm) &&
+            textures.select(scene, "resources/textures/wood.png") && !textures.poll(scene, history),
+            "image action not submitted");
+    };
+    const auto finish = [&] {
+        tasks.finish(tasks.tasks.size() - 1);
+        const bool applied = textures.poll(scene, history);
+        require(!textures.busy(), "image action left pending");
+        return applied;
+    };
+    start(local, "map.baseColor");
+    require(finish() && mesh.resolvedMaterial().diffuseMap->desc().format == TextureFormat::RGBA8_SRGB &&
+        mesh.resolvedMaterial().diffuseMap != original.diffuseMap && sibling.resolvedMaterial().diffuseMap == original.diffuseMap &&
+        history.undo(scene) && !mesh.hasMaterialOverrides(), "sRGB instance image edit leaked");
+    start(shared, "map.emissive");
+    require(finish() && sibling.resolvedMaterial().emissiveMap == mesh.resolvedMaterial().emissiveMap &&
+        sibling.resolvedMaterial().emissiveMap != original.emissiveMap &&
+        sibling.resolvedMaterial().emissiveMap->desc().format == TextureFormat::RGBA8_SRGB && history.undo(scene),
+        "shared emissive replacement failed");
+    start(local, "map.normal");
+    require(finish() && mesh.resolvedMaterial().normalMap->desc().format == TextureFormat::RGBA8_UNorm &&
+        history.undo(scene), "normal texture used wrong domain");
+    start(local, "map.metallicRoughness", true);
+    require(finish() && mesh.resolvedMaterial().aoMap == mesh.resolvedMaterial().metallicRoughnessMap &&
+        mesh.resolvedMaterial().aoMap->desc().format == TextureFormat::RGBA8_UNorm &&
+        history.undo(scene) && !mesh.hasMaterialOverrides(), "ORM was not a single linear edit");
+    // 有效值未变，但遮蔽已从继承改成同值显式覆盖。不能只应用 ORM 的另一半。
+    start(local, "map.metallicRoughness", true);
+    require(editMaterial(history, scene, local, {{"map.occlusion", original.aoMap}}) && !finish() &&
+        mesh.resolvedMaterial().metallicRoughnessMap == original.metallicRoughnessMap &&
+        history.undo(scene) && !mesh.hasMaterialOverrides(), "stale ORM overwrote newer intent");
+    require(textures.choose(scene, local, "map.baseColor") &&
+        textures.select(scene, "tests/fixtures/missing.png") && !finish() && !history.canUndo(),
+        "failure changed material history");
+    start(local, "map.normal");
+    auto newer = assets.reimportModelAsset(path);
+    require(newer && scene.refreshModel(*newer) == 2 && !finish() && !mesh.hasMaterialOverrides(),
+        "late image crossed asset versions");
+    const auto replacement = MaterialTarget::capture(scene, mesh, MaterialScope::Instance).value();
+    start(replacement, "map.baseColor");
+    auto removed = scene.detach(node);
+    require(removed && !finish() && !history.canUndo() && !sibling.hasMaterialOverrides(),
+        "late image crossed scene slots");
+}
+
 static void verifyTextureRequests(FaultInjectingContext& context) {
     // 用相同的绝对路径作为内存图名字，两种载入顺序均应读到独立像素和来源。
     for (bool fileFirst : {false, true}) {
@@ -2690,6 +2755,7 @@ static void run() {
     }
     AssetManager assets(context, ".");
     verifyTextureRequests(context);
+    verifyTextureEditing(context);
     checkModelImportRetry(context, assets);
     verifyModelPublication(context);
     verifyTexturePriority(context);

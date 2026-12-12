@@ -43,6 +43,30 @@ bool activeField(const MaterialParameter& parameter, const Material& material) {
     return true;
 }
 
+void drawTextureActions(MaterialTextures& textures, Scene& scene, const MaterialTarget& target,
+    const MaterialParameter& parameter, const MaterialTexture& image) {
+    ImGui::BeginDisabled(textures.busy());
+    if (ImGui::SmallButton("Choose image")) textures.choose(scene, target, parameter.id);
+    if (parameter.semantic == TextureSemantic::MetallicRoughness) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Choose ORM")) textures.choose(scene, target, parameter.id, true);
+        ImGui::TextDisabled("ORM replaces occlusion (R) and roughness / metallic (G / B)");
+    }
+    if (image && ImGui::TreeNode("Sampler")) {
+        auto sampler = image->desc().sampler;
+        auto v = sampler.wrapV();
+        bool changed = choose("U", sampler.addressMode, {"Repeat", "Mirror", "Clamp"});
+        changed |= choose("V", v, {"Repeat", "Mirror", "Clamp"});
+        sampler.addressModeV = v;
+        changed |= choose("Minify", sampler.minFilter, {"Nearest", "Linear"});
+        changed |= choose("Magnify", sampler.magFilter, {"Nearest", "Linear"});
+        changed |= choose("Mip filter", sampler.mipmapMode, {"None", "Nearest", "Linear"});
+        if (changed) textures.resample(scene, target, parameter.id, sampler);
+        ImGui::TreePop();
+    }
+    ImGui::EndDisabled();
+}
+
 bool drawValue(const MaterialParameter& parameter, MaterialValue& value) {
     const auto* name = label(parameter.id);
     if (auto* scalar = std::get_if<float>(&value)) {
@@ -100,7 +124,8 @@ bool MaterialInspector::drawHistory(Scene& scene, EditHistory& history) {
     return changed;
 }
 
-bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented) {
+bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented,
+    MaterialTextures* textures) {
     const auto asset = mesh.effectiveMaterialAsset();
     if (!asset) {
         ImGui::TextDisabled("No material asset");
@@ -170,7 +195,11 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
             ImGui::TextDisabled("%s (inactive)", parameter.id.data());
         } else if (parameter.semantic != TextureSemantic::None) {
             drawValue(parameter, value);
-            if (std::get<MaterialTexture>(value) && ImGui::SmallButton("Clear")) submit(MaterialTexture{});
+            const auto& image = std::get<MaterialTexture>(value);
+            if (parameter.semantic == TextureSemantic::Normal && !mesh.hasTangents)
+                ImGui::TextDisabled("Normal mapping requires tangents on this mesh");
+            if (textures) drawTextureActions(*textures, scene, *target, parameter, image);
+            if (image && ImGui::SmallButton("Clear")) submit(MaterialTexture{});
         } else {
             const bool edited = drawValue(parameter, value);
             const int frame = ImGui::GetFrameCount();

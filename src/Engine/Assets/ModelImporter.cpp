@@ -325,7 +325,7 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
 
 bool fitsModelSnapshot(std::uintmax_t size) {
     return size > 0 && size <= EncodedImage{}.max_size() &&
-        size <= (std::numeric_limits<std::streamsize>::max)();
+        size <= static_cast<std::uintmax_t>((std::numeric_limits<std::streamsize>::max)());
 }
 
 EncodedImage readModelSnapshot(const std::string& path) {
