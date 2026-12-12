@@ -256,6 +256,8 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
     s.uniformAlignment = properties.limits.minUniformBufferOffsetAlignment;
     s.uniformRange = properties.limits.maxUniformBufferRange;
     s.vertexLocationLimit = properties.limits.maxVertexInputAttributes;
+    s.vertexStrideLimit = properties.limits.maxVertexInputBindingStride;
+    s.vertexOffsetLimit = properties.limits.maxVertexInputAttributeOffset;
     s.dynamicUniformBindingLimit = properties.limits.maxDescriptorSetUniformBuffersDynamic;
     s.stageResourceLimit = properties.limits.maxPerStageResources;
     s.uniforms = s.createBuffer(State::uniformCapacity, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, nullptr);

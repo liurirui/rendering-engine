@@ -1309,16 +1309,23 @@ std::unique_ptr<Geometry> VulkanRenderContext::createGeometry(const GeometryDesc
     auto& s = *state_;
     const auto stride = desc.layout.strideBytes;
     const auto maxBytes = (std::numeric_limits<std::size_t>::max)();
-    if (!vertices || !stride || !desc.vertexCount || desc.layout.attributes.empty() ||
-        stride > (std::numeric_limits<std::uint32_t>::max)() || desc.vertexCount > maxBytes / stride ||
+    if (!vertices || !stride || !desc.vertexCount || desc.layout.attributes.size() > s.vertexLocationLimit ||
+        !validVertexLayout(desc.layout) || stride > s.vertexStrideLimit || desc.vertexCount > maxBytes / stride ||
         (desc.indexCount && (!indices || desc.indexCount > maxBytes / indexSize(desc.indexType)))) {
         Logger::Error("Vulkan geometry creation rejected invalid vertex or index data.");
         return nullptr;
     }
     for (const auto& attribute : desc.layout.attributes) {
-        if (attributeFormat(attribute.components) == VK_FORMAT_UNDEFINED || attribute.offsetBytes > stride ||
-            attribute.components * sizeof(float) > stride - attribute.offsetBytes) {
+        const auto format = attributeFormat(attribute.format, attribute.components);
+        if (format == VK_FORMAT_UNDEFINED || attribute.location >= s.vertexLocationLimit ||
+            attribute.offsetBytes > s.vertexOffsetLimit) {
             Logger::Error("Vulkan geometry creation rejected an invalid vertex attribute.");
+            return nullptr;
+        }
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(s.physical, format, &properties);
+        if (!(properties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) {
+            Logger::Error("Vulkan device does not support the requested vertex buffer format.");
             return nullptr;
         }
     }

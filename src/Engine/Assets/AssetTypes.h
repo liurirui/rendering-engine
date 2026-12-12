@@ -28,6 +28,7 @@ struct MeshAsset {
     std::string materialKey;
     bool hasTexCoords1 = false;
     IndexType indexType = IndexType::UInt32;
+    bool hasSkin = false;
     std::size_t uploadBytes() const {
         return vertices.size() * sizeof(MeshVertex) + indices.size() * indexSize(indexType);
     }

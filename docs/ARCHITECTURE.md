@@ -466,7 +466,9 @@ ShaderHandle：Technique 名称 + Variant Defines
 
 图形 `Shader` 在链接成功后发布 `ShaderProgramLayout`。`View`、`Material` 和 `Draw` 是显式 uniform 块名，分别标记视图、材质和逐物参数。布局公布成员在块中的字节偏移、数组与矩阵步长、采样器和顶点输入。后端提供实际分配大小和绑定位置。OpenGL 4.2 的采样器不提供单独阶段信息，Vulkan 反射提供其 SPIR-V 阶段。签名用于同一后端的布局比较，代码替换成功且反射相同时签名保持。布局视图借用自当前程序，成功热重载后重新获取，失败保留上一版。旧命名 setter 仍是现有 technique 的正常绑定路径。[OpenGL 程序反射](https://wikis.khronos.org/opengl/Program_Introspection) · [SPIRV-Cross 反射接口](https://github.com/KhronosGroup/SPIRV-Cross/wiki/Reflection-API-user-guide)
 
-布局记录采样器数组每个元素的初始绑定和顶点属性的实际位置占用。Vulkan 为浮点数组元素和矩阵列分别生成顶点属性绑定，程序替换阶段拒绝当前顶点格式无法提供的整数、双精度和组件级输入。[Vulkan 顶点输入规范](https://docs.vulkan.org/spec/latest/chapters/fxvertex.html)
+VertexAttribute 默认采用 Float32，保留原有一至四分量布局。MeshVertex 的位置 6 和 7 由 hasSkin 成对启用，分别按四个无符号 16 位关节索引和四个除以 255 的 8 位权重读取，原有 0–5 偏移不变。当前为顶点输入通路，尚未导入骨骼或求解蒙皮。MeshResource::layout 返回随资源存活的实际属性列表。两端检查步长、偏移、分量数、格式、自然对齐及位置唯一性，绘制时核对反射。浮点可使用缺省属性，整数必须提供，直接绘制失配抛出 invalid_argument，间接绘制返回 false。Vulkan 管线键包含实际步长、属性位置、绑定、格式和偏移。
+
+布局记录采样器数组每个元素的初始绑定和顶点属性的实际位置占用。程序替换阶段两端仅接受浮点和 uvec4 输入。Vulkan 为数组元素和矩阵列分别生成顶点属性绑定，拒绝非零组件偏移。[Vulkan 顶点输入规范](https://docs.vulkan.org/spec/latest/chapters/fxvertex.html)
 
 Vulkan 图形管线缓存属于已编译程序。键使用反射布局与着色阶段，以及实际提交的顶点布局、图元、附件格式、采样数、光栅、深度和混合状态。未使用的顶点属性、无效附件和关闭混合后的因子不增加管线条目。热重载后新程序从空管线缓存和新描述符布局开始，录制或在途命令使用的旧对象随帧栅栏退休。默认光照 technique 声明刚体速度不使用法线贴图变体，前向着色和法线粗糙度仍按实际法线贴图选择程序。
 

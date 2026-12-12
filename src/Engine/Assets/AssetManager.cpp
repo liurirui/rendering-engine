@@ -542,7 +542,7 @@ std::shared_ptr<MeshResource> AssetManager::createMeshResource(const std::string
         ", indices=" + std::to_string(meshAsset.indices.size()));
     auto created = std::make_unique<MeshResource>(renderContext_,
         meshAsset.vertices, meshAsset.indices, meshAsset.hasNormals,
-        meshAsset.hasTexCoords, meshAsset.hasTangents, meshAsset.hasTexCoords1, meshAsset.indexType);
+        meshAsset.hasTexCoords, meshAsset.hasTangents, meshAsset.hasTexCoords1, meshAsset.indexType, meshAsset.hasSkin);
     if (created->isValid()) ++residency_->live;
     std::shared_ptr<MeshResource> resource(created.release(), [counts = residency_](MeshResource* mesh) {
         if (mesh->isValid()) {

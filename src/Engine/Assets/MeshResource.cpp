@@ -12,7 +12,7 @@ MeshResource::MeshResource(RenderContext& renderContext,
     const std::vector<unsigned int>& indices,
     bool hasNormals,
     bool hasTexCoords,
-    bool hasTangents, bool hasTexCoords1, IndexType indexType)
+    bool hasTangents, bool hasTexCoords1, IndexType indexType, bool hasSkin)
     : vertexCount_(vertices.size()), indexCount_(indices.size()), indexType_(indexType),
       uv0_(hasTexCoords), uv1_(hasTexCoords1) {
     if (vertices.empty() || indices.empty()) {
@@ -69,6 +69,11 @@ MeshResource::MeshResource(RenderContext& renderContext,
     if (hasTexCoords1) {
         desc.layout.attributes.push_back({5, 2, offsetof(MeshVertex, texCoords1)});
     }
+    if (hasSkin) {
+        desc.layout.attributes.push_back({6, 4, offsetof(MeshVertex, joints), VertexFormat::UInt16});
+        desc.layout.attributes.push_back({7, 4, offsetof(MeshVertex, weights), VertexFormat::UNorm8});
+    }
+    layout_ = desc.layout;
     const void* data = compact.empty() ? static_cast<const void*>(indices.data()) : compact.data();
     geometry_ = renderContext.createGeometry(desc, vertices.data(), data);
 }

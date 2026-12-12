@@ -1,9 +1,35 @@
 #include "ShaderLayout.h"
+#include "Geometry.h"
 
 #include <algorithm>
 #include <tuple>
 
 NAMESPACE_START
+
+bool supportedVertexInput(const ShaderValueLayout& type) {
+    if (type.scalar == ShaderScalarType::UInt) return type.components == 4 && type.columns == 1;
+    return type.scalar == ShaderScalarType::Float && type.components >= 1 && type.components <= 4 &&
+        type.columns >= 1 && type.columns <= 4;
+}
+
+bool compatibleVertexInputs(const ShaderProgramLayout& program, const VertexLayout& layout) {
+    for (const auto& input : program.vertexInputs) {
+        const bool integer = input.type.scalar == ShaderScalarType::UInt;
+        if (!supportedVertexInput(input.type)) return false;
+        // 矩阵逐列、数组逐元素校验，避免只检查起始位置。
+        for (std::uint32_t i = 0; i < input.locationCount; ++i) {
+            const auto attribute = std::find_if(layout.attributes.begin(), layout.attributes.end(),
+                [&](const VertexAttribute& value) { return value.location == input.location + i; });
+            if (attribute == layout.attributes.end()) {
+                if (integer) return false;
+                continue;
+            }
+            if ((attribute->format == VertexFormat::UInt16) != integer ||
+                attribute->components != input.type.components) return false;
+        }
+    }
+    return true;
+}
 
 ShaderParameterScope shaderParameterScope(std::string_view blockName) {
     if (blockName == "View" || blockName == "TransparentFog") return ShaderParameterScope::View;

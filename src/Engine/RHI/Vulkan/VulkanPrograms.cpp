@@ -610,9 +610,9 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
             value.name = input.name;
             value.location = spvc_compiler_get_decoration(compiler, input.id, SpvDecorationLocation);
             value.type = spirvValueLayout(nativeType);
-            if (value.type.scalar != ShaderScalarType::Float ||
+            if (!supportedVertexInput(value.type) ||
                 spvc_compiler_get_decoration(compiler, input.id, SpvDecorationComponent) != 0)
-                throw std::runtime_error("Engine vertex data requires whole 32-bit float attributes. input=" + value.name);
+                throw std::runtime_error("Vertex input requires whole 32-bit float or uvec4 locations. input=" + value.name);
             value.locationCount = value.type.columns;
             const auto dimensions = spvc_type_get_num_array_dimensions(nativeType);
             for (std::uint32_t dimension = 0; dimension < dimensions; ++dimension) {
@@ -919,6 +919,8 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
     if (!validVulkanStageResources(reflectedLayout, GraphicsShaderStage::Fragment, owner.stageResourceLimit, extent.colorFormats.size()))
         throw std::runtime_error("Vulkan fragment resources and color attachments exceed the device limit.");
     const auto& layout = mesh.desc.layout;
+    if (!compatibleVertexInputs(reflectedLayout, layout))
+        throw std::invalid_argument("Vulkan vertex layout does not match the active shader inputs.");
     const auto& raster = owner.pipeline.rasterizationState;
     const auto& depth = owner.depth;
     VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
@@ -941,9 +943,11 @@ VkPipeline VulkanRenderContext::State::Program::pipelineFor(const Mesh& mesh, Pr
             const auto found = std::find_if(layout.attributes.begin(), layout.attributes.end(),
                 [location](const VertexAttribute& attr) { return attr.location == location; });
             if (found == layout.attributes.end()) {
-                attributes.push_back({location, 1, attributeFormat(input.type.components), 0});
+                // 缺失的整数输入已在布局校验时拒绝。浮点输入沿用零步长的默认向量。
+                attributes.push_back({location, 1, attributeFormat(VertexFormat::Float32, input.type.components), 0});
             } else {
-                attributes.push_back({location, 0, attributeFormat(found->components), static_cast<std::uint32_t>(found->offsetBytes)});
+                attributes.push_back({location, 0, attributeFormat(found->format, found->components),
+                    static_cast<std::uint32_t>(found->offsetBytes)});
             }
         }
     }

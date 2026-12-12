@@ -61,6 +61,8 @@ struct VulkanRenderContext::State {
     FrameUniformAllocator uniformAllocator;
     VkDeviceSize uniformRange = 0;
     std::uint32_t vertexLocationLimit = 0;
+    std::uint32_t vertexStrideLimit = 0;
+    std::uint32_t vertexOffsetLimit = 0;
     std::uint32_t dynamicUniformBindingLimit = 0;
     std::uint32_t stageResourceLimit = 0;
 
@@ -177,7 +179,10 @@ struct VulkanRenderContext::State::BufferResource final : Buffer {
     VulkanBuffer native;
 };
 
-inline VkFormat attributeFormat(std::uint32_t components) {
+inline VkFormat attributeFormat(VertexFormat format, std::uint32_t components) {
+    if (format == VertexFormat::UInt16) return components == 4 ? VK_FORMAT_R16G16B16A16_UINT : VK_FORMAT_UNDEFINED;
+    if (format == VertexFormat::UNorm8) return components == 4 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_UNDEFINED;
+    if (format != VertexFormat::Float32) return VK_FORMAT_UNDEFINED;
     switch (components) {
     case 1: return VK_FORMAT_R32_SFLOAT;
     case 2: return VK_FORMAT_R32G32_SFLOAT;

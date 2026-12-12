@@ -82,6 +82,12 @@ struct ShaderProgramLayout {
     std::vector<ShaderFragmentStorageLayout> fragmentStorageBuffers;
 };
 
+struct VertexLayout;
+// 反射阶段拒绝任何顶点布局都无法提供的输入，避免热替换后才发现不可绘制。
+bool supportedVertexInput(const ShaderValueLayout& type);
+// 供已通过格式校验的几何使用。浮点属性缺省时仍可用默认值，整数属性必须显式提供。
+bool compatibleVertexInputs(const ShaderProgramLayout& program, const VertexLayout& layout);
+
 ShaderParameterScope shaderParameterScope(std::string_view blockName);
 void finalizeShaderProgramLayout(ShaderProgramLayout& layout);
 // 按 Vulkan 的每阶段资源总量核对布局，片元阶段包含绘制目标的颜色附件。

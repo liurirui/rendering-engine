@@ -3213,7 +3213,8 @@ static void run() {
     GLint expectedBound = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &expectedBound);
     require(expectedBound != 0, "test texture was not bound");
-    const auto numericGeometry = createFullscreenQuad(context);
+    // 零顶点绘制同样核对着色器的实际输入，使用带三维位置的模型布局。
+    const auto* numericGeometry = red->meshes.front()->resource->geometry();
     require(numericGeometry != nullptr, "numeric fixture geometry failed");
     for (const Material* m : {&full, &empty, &single, &empty, &full}) {
         MaterialSystem::bindMaterial(context, *m, *shader);

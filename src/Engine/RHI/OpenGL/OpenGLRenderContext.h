@@ -69,14 +69,15 @@ public:
 
 private:
     friend class OpenGLShader;
-    bool bindDrawParameters();
+    bool bindDrawParameters(const VertexLayout& layout);
     void restoreDrawParameters();
     class Texture;
     unsigned int textureName(const Texture2D* texture, TextureUsage requiredUsage) const;
     static unsigned int imageNativeFormat(TextureFormat format);
     unsigned int bufferName(const Buffer& buffer) const;
 
-    const OpenGLShader* activeParameterShader_ = nullptr;
+    // 借用当前程序做顶点输入和参数校验。着色器销毁时会解除关联。
+    const OpenGLShader* activeShader_ = nullptr;
     unsigned int uniformBuffer_ = 0;
     std::size_t uniformAlignment_ = 0;
     std::size_t uniformCapacity_ = 0;

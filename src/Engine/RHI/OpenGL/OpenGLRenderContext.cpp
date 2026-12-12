@@ -8,6 +8,7 @@
 #include <RHI/Shader.h>
 #include<iostream>
 #include <limits>
+#include <stdexcept>
 #include<string>
 
 
@@ -607,7 +608,42 @@ public:
     std::uint32_t vertexCount = 0;
     std::uint32_t indexCount = 0;
     IndexType indexType = IndexType::UInt32;
+    VertexLayout layout;
 };
+
+bool supportedVertexLayout(const VertexLayout& layout) {
+    if (!validVertexLayout(layout)) return false;
+    GLint attributes = 0;
+    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &attributes);
+    if (attributes <= 0) return false;
+    for (const auto& attribute : layout.attributes) {
+        if (attribute.location >= static_cast<std::uint32_t>(attributes)) return false;
+    }
+    // OpenGL 4.2 和 4.3 没有可查询的顶点步长上限。
+    if (GLAD_GL_VERSION_4_4) {
+        GLint stride = 0;
+        glGetIntegerv(GL_MAX_VERTEX_ATTRIB_STRIDE, &stride);
+        if (stride <= 0 || layout.strideBytes > static_cast<std::size_t>(stride)) return false;
+    }
+    return true;
+}
+
+void bindVertexAttribute(const VertexAttribute& attribute, GLsizei stride) {
+    const auto* offset = reinterpret_cast<const void*>(attribute.offsetBytes);
+    glEnableVertexAttribArray(attribute.location);
+    switch (attribute.format) {
+    case VertexFormat::Float32:
+        glVertexAttribPointer(attribute.location, attribute.components, GL_FLOAT, GL_FALSE, stride, offset);
+        break;
+    case VertexFormat::UInt16:
+        // 关节索引保持无符号整数，避免经过浮点属性转换。
+        glVertexAttribIPointer(attribute.location, attribute.components, GL_UNSIGNED_SHORT, stride, offset);
+        break;
+    case VertexFormat::UNorm8:
+        glVertexAttribPointer(attribute.location, attribute.components, GL_UNSIGNED_BYTE, GL_TRUE, stride, offset);
+        break;
+    }
+}
 
 GLuint uploadBuffer(GLenum target, GLenum binding, const void* data, GLsizeiptr sizeInByte) {
     const std::string operation = "mesh buffer upload";
@@ -636,22 +672,15 @@ std::unique_ptr<Geometry> OpenGLRenderContext::createGeometry(const GeometryDesc
     const auto stride = desc.layout.strideBytes;
     const auto drawLimit = static_cast<std::uint32_t>((std::numeric_limits<GLsizei>::max)());
     const auto bufferLimit = static_cast<std::size_t>((std::numeric_limits<GLsizeiptr>::max)());
-    if (!vertices || !stride || !desc.vertexCount || desc.layout.attributes.empty() ||
+    if (!vertices || !desc.vertexCount || !supportedVertexLayout(desc.layout) ||
         desc.vertexCount > drawLimit || desc.indexCount > drawLimit || stride > drawLimit ||
         desc.vertexCount > bufferLimit / stride ||
         (desc.indexCount && (!indices || desc.indexCount > bufferLimit / indexSize(desc.indexType)))) {
         Logger::Error("OpenGL geometry creation rejected invalid vertex or index data.");
         return nullptr;
     }
-    for (const auto& attribute : desc.layout.attributes) {
-        if (!attribute.components || attribute.components > 4 || attribute.offsetBytes > stride ||
-            attribute.components * sizeof(float) > stride - attribute.offsetBytes) {
-            Logger::Error("OpenGL geometry creation rejected an invalid vertex attribute.");
-            return nullptr;
-        }
-    }
-
     std::unique_ptr<OpenGLGeometry> geometry(new OpenGLGeometry(*this));
+    geometry->layout = desc.layout;
     geometry->vertexCount = desc.vertexCount;
     geometry->indexCount = desc.indexCount;
     geometry->indexType = desc.indexType;
@@ -674,9 +703,7 @@ std::unique_ptr<Geometry> OpenGLRenderContext::createGeometry(const GeometryDesc
         glBindBuffer(GL_ARRAY_BUFFER, geometry->vertices);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, geometry->indices);
         for (const auto& attribute : desc.layout.attributes) {
-            glEnableVertexAttribArray(attribute.location);
-            glVertexAttribPointer(attribute.location, attribute.components, GL_FLOAT, GL_FALSE,
-                static_cast<GLsizei>(stride), reinterpret_cast<const void*>(attribute.offsetBytes));
+            bindVertexAttribute(attribute, static_cast<GLsizei>(stride));
         }
         glBindVertexArray(previousVAO);
         glBindBuffer(GL_ARRAY_BUFFER, previousBuffer);
@@ -693,7 +720,7 @@ void OpenGLRenderContext::draw(const Geometry& resource, std::uint32_t first, st
         Logger::Error("OpenGL draw rejected an invalid geometry range or context.");
         return;
     }
-    if (!bindDrawParameters()) {
+    if (!bindDrawParameters(geometry->layout)) {
         // 直接绘制的调用方在结束阶段后检查错误。
         drawParameterUploadFailed_ = true;
         return;
@@ -712,7 +739,7 @@ void OpenGLRenderContext::drawIndexed(const Geometry& resource, std::uint32_t fi
         Logger::Error("OpenGL indexed draw rejected an invalid geometry range or context.");
         return;
     }
-    if (!bindDrawParameters()) {
+    if (!bindDrawParameters(geometry->layout)) {
         drawParameterUploadFailed_ = true;
         return;
     }
@@ -729,7 +756,12 @@ bool OpenGLRenderContext::drawIndirect(const Geometry& resource, const Buffer& c
     const auto name = bufferName(commands);
     if (!geometry || &geometry->context != this || !name || !glDrawArraysIndirect || passStates_.empty() ||
         !validIndirectDrawBuffer(commands, offset)) return false;
-    if (!bindDrawParameters()) return false;
+    try {
+        if (!bindDrawParameters(geometry->layout)) return false;
+    } catch (const std::invalid_argument& error) {
+        Logger::Error(std::string("OpenGL indirect draw failed. reason=") + error.what());
+        return false;
+    }
     GLint previousArray = 0, previousCommands = 0;
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousArray);
     glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &previousCommands);

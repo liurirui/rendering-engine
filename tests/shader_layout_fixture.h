@@ -1,11 +1,15 @@
 #pragma once
 
+#include <Engine/Assets/MeshResource.h>
 #include <Engine/Renderer/RenderTarget.h>
 #include <Engine/RHI/RenderContext.h>
 #include <Engine/RHI/Shader.h>
 #include <Engine/RHI/ShaderLayout.h>
 #include "compute_buffer_fixture.h"
 #include <algorithm>
+#include <array>
+#include <cstring>
+#include <stdexcept>
 
 namespace shader_test {
 
@@ -137,6 +141,145 @@ void main() { color = texture(albedo, texCoord) * tint * strength * 0.5; }
 }
 
 template<class BeginFrame, class EndFrame, class ReadPixel>
+void verifyVertexFormats(realtimerenderingengine::RenderContext& context, const char* backend, BeginFrame beginFrame,
+    EndFrame endFrame, ReadPixel readPixel) {
+    using namespace realtimerenderingengine;
+    using compute_test::require;
+    auto shader = context.createShader("tests/vertex-formats");
+    const char* vertex = R"glsl(#version 420 core
+layout(location = 0) in vec3 position;
+layout(location = 2) in vec2 uv0;
+layout(location = 5) in vec2 uv1;
+layout(location = 6) in uvec4 joints;
+layout(location = 7) in vec4 weights;
+layout(location = 0) out vec4 coords;
+layout(location = 1) out vec4 jointValues;
+layout(location = 2) out vec4 weightValues;
+void main() {
+    gl_Position = vec4(position, 1);
+    coords = vec4(uv0, uv1);
+    jointValues = vec4(joints);
+    weightValues = weights;
+}
+)glsl";
+    const char* fragment = R"glsl(#version 420 core
+layout(location = 0) in vec4 coords;
+layout(location = 1) in vec4 jointValues;
+layout(location = 2) in vec4 weightValues;
+layout(location = 0) out vec4 readUV;
+layout(location = 1) out vec4 readJoints;
+layout(location = 2) out vec4 readWeights;
+void main() {
+    readUV = coords;
+    readJoints = jointValues;
+    readWeights = weightValues;
+}
+)glsl";
+    require(shader && shader->compileAndReplace(vertex, fragment), "mixed vertex formats could not compile");
+    const auto* layout = shader->programLayout();
+    require(layout && layout->vertexInputs.size() == 5 && layout->vertexInputs[3].location == 6 &&
+        layout->vertexInputs[3].type.scalar == ShaderScalarType::UInt && layout->vertexInputs[3].type.components == 4 &&
+        layout->vertexInputs[4].location == 7 && layout->vertexInputs[4].type.scalar == ShaderScalarType::Float,
+        "joint and weight inputs lost their numeric types");
+
+    std::vector<MeshVertex> vertices(3);
+    vertices[0].position = {-1, -1, 0};
+    vertices[1].position = {3, -1, 0};
+    vertices[2].position = {-1, 3, 0};
+    // 三个顶点的属性相同，中心读数应完全保留 16 位无符号关节，权重按各字节除以 255。
+    for (auto& v : vertices) {
+        v.texCoords = {.125f, .25f};
+        v.texCoords1 = {.625f, .75f};
+        v.joints = {7, 257, 4099, 65535};
+        v.weights = {1, 32, 95, 127};
+    }
+    MeshResource mesh(context, vertices, {0, 1, 2}, false, true, false, true, IndexType::UInt16, true);
+    RenderTargetDesc targetDesc;
+    targetDesc.debugName = "tests/vertex-formats";
+    targetDesc.width = targetDesc.height = 8;
+    targetDesc.colors.resize(3);
+    RenderTarget target(context, targetDesc);
+    require(mesh.isValid() && target.isValid(), "mixed vertex fixture resources unavailable");
+    const auto begin = [&] {
+        beginFrame();
+        require(context.beginRendering(target.framebuffer()), "vertex format test could not begin");
+        DepthStencilState depth;
+        depth.depthTest = depth.depthWrite = false;
+        context.setDepthStencilState(depth);
+        GraphicsPipeline pipeline;
+        pipeline.shader = shader.get();
+        pipeline.rasterizationState.cullMode = CullMode::None;
+        context.bindPipeline(pipeline);
+    };
+    const auto check = [&](const glm::vec4& expectedWeights) {
+        context.endRendering();
+        endFrame();
+        const auto read = [&](size_t i) { return readPixel(*target.colorTexture(i), 4, 4); };
+        require(read(0) == glm::vec4(.125f, .25f, .625f, .75f) && read(1) == glm::vec4(7, 257, 4099, 65535) &&
+            glm::length(read(2) - expectedWeights) < .00001f, "UV, integer joint or normalized weight fetch mismatch");
+    };
+    const auto normalized = glm::vec4(1, 32, 95, 127) / 255.f;
+    begin();
+    context.drawIndexed(*mesh.geometry(), 0, 3);
+    check(normalized);
+
+    // 在相同步长、位置与偏移下只切换权重格式，检验管线缓存是否误用上次的顶点读取方式。
+    struct Probe {
+        MeshVertex vertex;
+        std::array<float, 4> weights;
+    };
+    std::array<Probe, 3> probes{};
+    for (size_t i = 0; i < probes.size(); ++i) {
+        probes[i].vertex = vertices[i];
+        probes[i].weights = {.125f, .25f, .5f, .125f};
+    }
+    GeometryDesc desc;
+    desc.vertexCount = 3;
+    desc.layout.strideBytes = sizeof(Probe);
+    desc.layout.attributes = {{0, 3, offsetof(MeshVertex, position)}, {2, 2, offsetof(MeshVertex, texCoords)},
+        {5, 2, offsetof(MeshVertex, texCoords1)}, {6, 4, offsetof(MeshVertex, joints), VertexFormat::UInt16},
+        {7, 4, offsetof(Probe, weights)}};
+    const auto floats = context.createGeometry(desc, probes.data());
+    desc.layout.attributes.back().format = VertexFormat::UNorm8;
+    for (auto& probe : probes)
+        std::memcpy(probe.weights.data(), probe.vertex.weights.data(), probe.vertex.weights.size());
+    const auto packed = context.createGeometry(desc, probes.data());
+    require(floats && packed, "alternate weight formats rejected");
+    for (const auto* geometry : {floats.get(), packed.get(), floats.get()}) {
+        begin();
+        context.draw(*geometry, 0, 3);
+        check(geometry == packed.get() ? normalized : glm::vec4(.125f, .25f, .5f, .125f));
+    }
+    const auto rejectLayout = [&](VertexAttribute attribute) {
+        auto invalid = desc;
+        invalid.layout.attributes.back() = attribute;
+        require(!context.createGeometry(invalid, probes.data()), "malformed compact attribute accepted");
+    };
+    rejectLayout({7, 3, 0, VertexFormat::UNorm8});
+    rejectLayout({7, 2, 0, VertexFormat::UInt16});
+    rejectLayout({7, 4, sizeof(Probe) - 4, VertexFormat::UInt16});
+    rejectLayout({7, 4, 1, VertexFormat::UInt16});
+    rejectLayout({6, 4, offsetof(Probe, weights), VertexFormat::UNorm8});
+
+    const auto rejectDraw = [&] {
+        const auto geometry = context.createGeometry(desc, probes.data());
+        require(geometry != nullptr, "valid layout rejected before shader binding");
+        begin();
+        bool rejected = false;
+        try { context.draw(*geometry, 0, 3); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        context.endRendering();
+        endFrame();
+        require(rejected, "missing or floating input accepted for unsigned joints");
+    };
+    desc.layout.attributes[3] = {6, 4, offsetof(MeshVertex, tangent)};
+    rejectDraw();
+    desc.layout.attributes.erase(desc.layout.attributes.begin() + 3);
+    rejectDraw();
+    std::cout << backend << " UV0/UV1, UInt16 joints 7/257/4099/65535, weights Float32/UNorm8/Float32 verified\n";
+}
+
+template<class BeginFrame, class EndFrame, class ReadPixel>
 void verifyVertexInputArray(realtimerenderingengine::RenderContext& context, const char* backend, BeginFrame beginFrame,
     EndFrame endFrame, ReadPixel readPixel) {
     using namespace realtimerenderingengine;
@@ -198,17 +341,21 @@ void main() { color = vec4(red, 0, 0, 1); }
     updated.insert(updated.find("coordinates[1].x") + std::string_view("coordinates[1].x").size(), " + coordinates[2].x");
     require(shader->compileAndReplace(updated.c_str(), fragment) && check(3, .625f) != old,
         "changing vertex input array length kept the old signature");
-    if (context.backend() == RenderBackend::Vulkan) {
+    {
+        const auto revision = shader->programRevision();
         const auto valid = shader->programLayout()->signature;
         const char* integerVertex = R"glsl(#version 420 core
 layout(location = 0) in ivec2 position;
 layout(location = 0) out float red;
 void main() { gl_Position = vec4(position, 0, 1); red = float(position.x); }
 )glsl";
-        require(!shader->compileAndReplace(integerVertex, fragment) && shader->programLayout()->signature == valid,
-            "Vulkan published an input format the renderer cannot bind");
+        require(!shader->compileAndReplace(integerVertex, fragment) && shader->programRevision() == revision &&
+            shader->programLayout()->signature == valid && check(3, .625f) == valid,
+            "unsupported signed input replaced the working vertex program");
+        std::cout << backend << " rejected ivec2 replacement, previous revision and red 0.625 retained\n";
     }
     std::cout << backend << " reflected vertex array: locations 2 -> 3, red 0.375 -> 0.625\n";
+    verifyVertexFormats(context, backend, beginFrame, endFrame, readPixel);
 }
 
 template<class BeginFrame, class EndFrame, class ReadPixel>

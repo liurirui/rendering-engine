@@ -10,16 +10,24 @@ NAMESPACE_START
 enum class IndexType { UInt16, UInt32 };
 enum class PrimitiveTopology { Triangles, Lines };
 
+// UInt16 保留无符号整数，UNorm8 在顶点读取时按 255 归一到 [0, 1]。
+// 紧凑格式用于四分量关节和权重。Float32 仍允许一至四个分量。
+enum class VertexFormat { Float32, UInt16, UNorm8 };
+
 struct VertexAttribute {
     std::uint32_t location;
     std::uint32_t components;
     std::size_t offsetBytes;
+    VertexFormat format = VertexFormat::Float32;
 };
 
 struct VertexLayout {
     std::size_t strideBytes = 0;
     std::vector<VertexAttribute> attributes;
 };
+
+// 校验位置唯一性、自然对齐和每条记录内的可读范围。设备上限由后端另行检查。
+bool validVertexLayout(const VertexLayout& layout);
 
 struct GeometryDesc {
     VertexLayout layout;

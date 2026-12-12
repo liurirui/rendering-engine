@@ -197,6 +197,8 @@ ShaderProgramLayout reflectGlProgram(GLuint program, bool geometry) {
         input.name = nameBuffer.substr(0, static_cast<std::size_t>(length));
         input.location = static_cast<std::uint32_t>(location);
         input.type = glValueLayout(type);
+        if (!supportedVertexInput(input.type))
+            throw std::runtime_error("Unsupported OpenGL vertex input type. input=" + input.name);
         const auto count = static_cast<std::uint32_t>(elements);
         if (count > 1) input.arrayDimensions.push_back(count);
         input.locationCount = input.type.columns * count;
@@ -265,7 +267,7 @@ class OpenGLShader final : public Shader {
 public:
     OpenGLShader(OpenGLRenderContext& owner, const std::string& debugName) : owner_(owner), debugName_(debugName) {}
     ~OpenGLShader() override {
-        if (owner_.activeParameterShader_ == this) owner_.activeParameterShader_ = nullptr;
+        if (owner_.activeShader_ == this) owner_.activeShader_ = nullptr;
         releaseProgram(program_);
     }
 
@@ -274,7 +276,7 @@ public:
     const ShaderProgramLayout* programLayout() const override { return isValid() ? &layout_ : nullptr; }
     void use() const override {
         glUseProgram(program_);
-        owner_.activeParameterShader_ = hasDrawParameters() ? this : nullptr;
+        owner_.activeShader_ = isValid() ? this : nullptr;
     }
     GLuint program() const { return program_; }
     bool bindParameters() const;
@@ -306,8 +308,6 @@ public:
     }
 
 private:
-    bool hasDrawParameters() const { return !parameters_.blocks.empty() || !layout_.fragmentStorageBuffers.empty(); }
-
     void writeParameter(const char* name, const void* value, std::size_t bytes, const glm::mat4* matrix = nullptr) const {
         const auto locations = parameters_.members.equal_range(name);
         for (auto current = locations.first; current != locations.second; ++current) {
@@ -425,7 +425,7 @@ bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, c
     program_ = candidate;
     layout_ = std::move(layout);
     parameters_ = std::move(parameters);
-    if (wasBound) owner_.activeParameterShader_ = hasDrawParameters() ? this : nullptr;
+    if (wasBound) owner_.activeShader_ = this;
     markProgramPublished();
     return true;
 }
@@ -519,12 +519,16 @@ void OpenGLRenderContext::beginViewParameters() {
     uniformStorageNeedsRefresh_ = true;
 }
 
-bool OpenGLRenderContext::bindDrawParameters() {
-    if (!activeParameterShader_) return true;
+bool OpenGLRenderContext::bindDrawParameters(const VertexLayout& layout) {
     GLint current = 0;
     glGetIntegerv(GL_CURRENT_PROGRAM, &current);
-    if (static_cast<GLuint>(current) != activeParameterShader_->program()) return true;
-    const auto& required = activeParameterShader_->programLayout()->fragmentStorageBuffers;
+    if (!activeShader_ || static_cast<GLuint>(current) != activeShader_->program())
+        throw std::invalid_argument("OpenGL draw requires a bound graphics program from this context.");
+    // 即使程序没有参数块，也要核对反射中数组元素和矩阵各列占用的属性位置。
+    const auto& program = *activeShader_->programLayout();
+    if (!compatibleVertexInputs(program, layout))
+        throw std::invalid_argument("OpenGL vertex layout is incompatible with the active graphics program.");
+    const auto& required = program.fragmentStorageBuffers;
     if (!required.empty() && (passStates_.empty() || std::any_of(required.begin(), required.end(), [&](const auto& slot) {
         const auto& bindings = passStates_.back().fragmentStorage;
         return std::none_of(bindings.begin(), bindings.end(), [&](const auto& binding) {
@@ -534,7 +538,7 @@ bool OpenGLRenderContext::bindDrawParameters() {
         Logger::Error("OpenGL draw missing a required fragment storage buffer range.");
         return false;
     }
-    if (activeParameterShader_->bindParameters()) return true;
+    if (activeShader_->bindParameters()) return true;
     uniformBindings_.clear();
     return false;
 }
