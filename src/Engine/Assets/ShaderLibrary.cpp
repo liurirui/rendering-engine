@@ -73,12 +73,12 @@ std::uint64_t sourceHash(std::string_view source) {
     return hash;
 }
 
-bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragment) {
-    // 仅认可已核验深度输入的 depth_only.vert 与 depth_only.frag 版本。修改这些文件后，
-    // 先核对网格、投影、模型矩阵、双面、遮罩和基础色 UV 的缓存键，再更新对应源码指纹。
-    constexpr std::uint64_t vertexHash = 0x38eb19c68e022879ull;
+bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragment, bool deformed) {
+    // 修改已核验的深度源码后，先核对投影、几何、形变、双面和遮罩输入，再更新对应源码指纹。
+    constexpr std::uint64_t staticVertexHash = 0x38eb19c68e022879ull;
+    constexpr std::uint64_t deformedVertexHash = 0x11723ac0c17989d0ull;
     constexpr std::uint64_t fragmentHash = 0x9e2ed745f3d4de7eull;
-    return sourceHash(vertex) == vertexHash && sourceHash(fragment) == fragmentHash;
+    return sourceHash(vertex) == (deformed ? deformedVertexHash : staticVertexHash) && sourceHash(fragment) == fragmentHash;
 }
 
 constexpr auto clusterLayoutPath = "resources/shaders/lighting/cluster_data.glsl";
@@ -616,7 +616,14 @@ std::shared_ptr<Shader> ShaderLibrary::getScreenSpaceReflectionCountVariant(std:
 }
 
 std::uint64_t ShaderLibrary::standardShadowRevision(const Shader& program) const {
-    static const auto key = buildProgramKey(DepthOnlyShaderName(), ShaderPassType::Shadow, {});
+    static const ShaderHandle handle(DepthOnlyShaderName());
+    return standardShadowRevision(program, handle);
+}
+
+std::uint64_t ShaderLibrary::standardShadowRevision(const Shader& program, const ShaderHandle& handle) const {
+    auto defines = handle.defines;
+    normalizeDefines(defines);
+    const auto key = buildProgramKey(handle.name, ShaderPassType::Shadow, defines);
     const auto record = programs_.find(key);
     const auto revision = program.programRevision();
     if (record == programs_.end() || record->second.shader.get() != &program ||
@@ -792,8 +799,10 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         record.sharedFragmentSource = compiledShared->front();
         record.sharedFragmentRevision = record.shader->programRevision();
     }
-    const bool standardShadow = record.pass == ShaderPassType::Shadow && record.techniqueName == DepthOnlyShaderName() &&
-        geometryPath.empty() && matchesStandardShadowSource(vertexSource, fragmentSource);
+    const bool deformedShadow = record.techniqueName == DeformedDepthShaderName();
+    const bool standardShadow = record.pass == ShaderPassType::Shadow && geometryPath.empty() &&
+        (record.techniqueName == DepthOnlyShaderName() || deformedShadow) &&
+        matchesStandardShadowSource(deformedShadow ? vertex.text : vertexSource, deformedShadow ? fragment.text : fragmentSource, deformedShadow);
     record.standardShadowRevision = standardShadow ? record.shader->programRevision() : 0;
     if (!hadProgram) {
         ++stats_.programCount;

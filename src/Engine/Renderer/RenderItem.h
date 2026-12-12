@@ -12,6 +12,7 @@
 NAMESPACE_START
 
 class Material;
+class Shader;
 class MeshResource;
 struct MaterialAsset;
 struct MaterialInstance;
@@ -40,6 +41,8 @@ struct RenderItem {
     std::uint64_t geometryRevision = 0;
     std::shared_ptr<const DeformationDraw> deformation;
     std::shared_ptr<const MeshDeformationFrame> deformationFrame;
+    std::shared_ptr<Shader> deformationShadowShader;
+    std::uint64_t deformationShadowRevision = 0;
 };
 
 NAMESPACE_END

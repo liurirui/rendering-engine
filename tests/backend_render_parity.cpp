@@ -693,6 +693,76 @@ void verifyLocalLightUnits(RenderContext& context, const FrameCallback& beginFra
               << ", clipped point/spot " << stats.clippedPointLights << '/' << stats.clippedSpotLights << '\n';
 }
 
+void verifyDeformedLocalShadowCache(RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel, const char* backend) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    Scene scene("deformed local shadow");
+    const auto demo = addViewerPointShadowDemo(scene, assets);
+    require(demo.caster && demo.light, "could not create deformed shadow fixture");
+    auto* spot = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, demo.light->getPosition(), glm::vec3(1.f), 8.f));
+    spot->setDirection(viewerShadowDemoOrigin - demo.light->getPosition());
+    spot->setRange(demo.light->getRange());
+    auto input = extractRenderFrameInput(scene);
+    const auto caster = std::find_if(input.instances.begin(), input.instances.end(), [&](const auto& value) {
+        return value.key && value.key->node == demo.caster->getId();
+    });
+    require(caster != input.instances.end() && !demo.caster->getMeshes().empty(),
+        "could not locate the shadow caster draw");
+    const auto& originalGeometry = demo.caster->getMeshes()[0]->geometryAsset();
+    require(bool(originalGeometry), "could not locate the source caster mesh");
+    auto mesh = std::make_shared<MeshAsset>(*originalGeometry);
+    auto deformation = std::make_shared<MeshDeformation>();
+    deformation->joints = {{0, glm::mat4(1.f)}};
+    deformation->morphTargets.resize(1);
+    const auto localLift = glm::inverse(glm::mat3(caster->worldMatrix)) * glm::vec3(0, 3, 0);
+    deformation->morphTargets[0].positionDeltas.assign(mesh->vertices.size(), localLift);
+    mesh->deformation = deformation;
+    mesh->hasSkin = true;
+    for (auto& vertex : mesh->vertices) vertex.weights[0] = 255;
+    mesh->resource = assets.loadMeshResource("tests:deformed-shadow-caster", *mesh);
+    require(bool(mesh->resource), "could not upload the deformed caster");
+    caster->meshResource = mesh->resource;
+    const auto moved = glm::translate(glm::mat4(1.f), localLift);
+    const Camera camera(demo.cameraPosition);
+    Renderer renderer(context, assets);
+    RenderFrameOptions options;
+    options.localShadows.tileResolution = 128;
+    options.localShadows.tileBudget = 7;
+    const auto capture = [&](const char* step, const glm::mat4& joint, float morph) {
+        caster->deformation = std::make_shared<const MeshDeformationFrame>(MeshDeformationFrame{mesh, MeshPose{{joint}, {morph}}});
+        beginFrame();
+        const auto frame = renderer.renderFrame(input, camera, options);
+        endFrame();
+        require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == 0, "deformed local shadow frame failed");
+        const auto red = readPixel(*frame.color, extent / 2, extent / 2).r;
+        const auto stats = frame.localShadows;
+        std::cout << backend << " deformed shadow " << step << ": drawn/reused " << stats.renderedTiles << '/'
+            << stats.reusedTiles << ", center red " << red << '\n';
+        return std::pair{red, stats};
+    };
+
+    const glm::mat4 bind(1.f);
+    const auto [rest, cold] = capture("rest", bind, 0.f);
+    const auto [restAgain, warm] = capture("rest warm", bind, 0.f);
+    require(cold.renderedTiles == 7 && warm.reusedTiles == 7 && rest < .15f && std::abs(restAgain - rest) < .015f,
+        "an unchanged deformed caster did not retain its submitted atlas");
+    const auto checkLitChange = [&](const auto& stats, float red) {
+        require(stats.renderedTiles > 0 && stats.reusedTiles > 0 && stats.renderedTiles + stats.reusedTiles == 7 &&
+            red - rest > .3f, "a purely local pose change left stale depth or invalidated unrelated tiles");
+    };
+    const auto [boneLight, boneStats] = capture("joint moved", moved, 0.f);
+    checkLitChange(boneStats, boneLight);
+    const auto [boneAgain, boneWarm] = capture("joint paused", moved, 0.f);
+    require(boneWarm.reusedTiles == 7 && std::abs(boneAgain - boneLight) < .015f, "paused joint invalidated its shadow");
+    const auto [back, reset] = capture("joint restored", bind, 0.f);
+    require(reset.renderedTiles > 0 && std::abs(back - rest) < .015f, "restoring the joint did not restore its shadow");
+    const auto [morphLight, morphStats] = capture("morph moved", bind, 1.f);
+    checkLitChange(morphStats, morphLight);
+    const auto [morphAgain, morphWarm] = capture("morph paused", bind, 1.f);
+    require(morphWarm.reusedTiles == 7 && std::abs(morphAgain - morphLight) < .015f, "paused morph invalidated its shadow");
+}
+
 void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
     const ReadPixel& readPixel, const char* backend, ShadowTestOpenGLContext* faultContext = nullptr) {
     context.windowsWidth = context.windowsHeight = extent;
@@ -6342,6 +6412,8 @@ int main(int argc, char** argv) {
         if (testMode == "--verify-local-shadow-cache") {
             verifyLocalShadowCache(gl, noop, noop, readGL, "OpenGL", &gl);
             verifyLocalShadowCache(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
+            verifyDeformedLocalShadowCache(gl, noop, noop, readGL, "OpenGL");
+            verifyDeformedLocalShadowCache(vulkan, beginVulkan, endVulkan, readVulkan, "Vulkan");
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "local shadow cache reported Vulkan errors");
             return;

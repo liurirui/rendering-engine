@@ -1,4 +1,5 @@
 #include "LocalShadow.h"
+#include <Scene/MeshPose.h>
 
 #include <Assets/Material.h>
 #include <Renderer/Lighting/LocalLights.h>
@@ -106,13 +107,21 @@ bool sameResource(const std::weak_ptr<const Resource>& left, const std::weak_ptr
     return !left.owner_before(right) && !right.owner_before(left) && left.lock() == right.lock();
 }
 
+bool sameDeformation(const std::shared_ptr<const MeshDeformationFrame>& left,
+    const std::shared_ptr<const MeshDeformationFrame>& right) {
+    if (left == right) return true;
+    return left && right && left->geometry == right->geometry && left->pose && right->pose &&
+        left->pose->joints == right->pose->joints && left->pose->morphWeights == right->pose->morphWeights;
+}
+
 } // 匿名命名空间结束
 
 bool LocalShadowCasterContent::operator==(const LocalShadowCasterContent& other) const {
     return worldMatrix == other.worldMatrix && doubleSided == other.doubleSided && masked == other.masked &&
         opacity == other.opacity && alphaCutoff == other.alphaCutoff && sameResource(mesh, other.mesh) &&
         range == other.range && geometryRevision == other.geometryRevision &&
-        maskUV == other.maskUV && sameResource(mask, other.mask);
+        maskUV == other.maskUV && sameResource(mask, other.mask) && sameDeformation(deformation, other.deformation) &&
+        sameResource(deformationShader, other.deformationShader) && deformationShaderRevision == other.deformationShaderRevision;
 }
 
 LocalShadowTileContent describeLocalShadowTile(const ShadowAtlasTile& view, const RenderQueue& queue) {
@@ -128,6 +137,10 @@ LocalShadowTileContent describeLocalShadowTile(const ShadowAtlasTile& view, cons
         caster.geometryRevision = item.geometryRevision;
         caster.worldMatrix = item.worldMatrix;
         caster.doubleSided = material.doubleSided;
+        caster.deformation = item.deformationFrame;
+        caster.deformationShader = item.deformationShadowShader;
+        caster.deformationShaderRevision = item.deformationShadowRevision;
+        if (item.deformation && !caster.deformationShaderRevision) content.reusable = false;
         caster.masked = material.alphaMode == MaterialAlphaMode::Mask;
         if (caster.masked) {
             caster.opacity = material.opacity;

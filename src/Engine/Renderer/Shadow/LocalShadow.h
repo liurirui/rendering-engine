@@ -16,8 +16,10 @@ NAMESPACE_START
 class MeshResource;
 class Texture2D;
 class RenderQueue;
+class Shader;
 struct LocalLights;
 struct FrameSubmission;
+struct MeshDeformationFrame;
 
 inline constexpr std::uint32_t maxLocalShadowTiles = 16;
 
@@ -49,6 +51,9 @@ struct LocalShadowCasterContent {
     MaterialUV maskUV;
     MeshRange range;
     std::uint64_t geometryRevision = 0;
+    std::shared_ptr<const MeshDeformationFrame> deformation;
+    std::weak_ptr<const Shader> deformationShader;
+    std::uint64_t deformationShaderRevision = 0;
 
     bool operator==(const LocalShadowCasterContent& other) const;
 };

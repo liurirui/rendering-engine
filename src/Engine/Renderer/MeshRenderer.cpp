@@ -542,11 +542,8 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
             if (!item.meshResource || !item.material || !frustum.intersects(item.worldBounds)) continue;
             auto* shader = depthMapShader.get();
             if (item.deformation) {
-                ShaderHandle handle(ShaderLibrary::DeformedDepthShaderName());
-                useDeformationDefines(handle, *item.deformation);
-                const auto program = assetManager_.getShaderLibrary().getPassStrict(handle, ShaderPassType::Shadow);
-                if (!program) throw std::runtime_error("Cannot load deformation depth shader.");
-                shader = program.get();
+                if (!item.deformationShadowShader) throw std::runtime_error("Cannot load deformation depth shader.");
+                shader = item.deformationShadowShader.get();
             }
             graphicsPipeline_DepthMap.shader = shader;
             const Material& material = *item.material;
@@ -616,9 +613,7 @@ MeshRenderer::LocalShadowAtlasInput MeshRenderer::addLocalShadowPass(const Local
         localShadowCache_.clear();
         return {};
     }
-    const bool usesDeformation = std::any_of(queue->shadowCasters.begin(), queue->shadowCasters.end(),
-        [](const auto& item) { return bool(item.deformation); });
-    const auto programRevision = usesDeformation ? 0 : assetManager_.getShaderLibrary().standardShadowRevision(*depthMapShader);
+    const auto programRevision = assetManager_.getShaderLibrary().standardShadowRevision(*depthMapShader);
     const bool preserve = localShadowCache_.canPreserve(plan.tileResolution, plan.tilesPerRow, programRevision);
     if (!preserve) localShadowCache_.clear();
     std::vector<LocalShadowTileContent> refreshed;
@@ -795,6 +790,15 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     updateEnvironment(input.environmentHdrPath);
     std::shared_ptr<RenderQueue> renderQueue(new RenderQueue());
     RenderQueueBuilder().build(input, view, *renderQueue, &renderContext_);
+    auto& shaders = assetManager_.getShaderLibrary();
+    for (auto& caster : renderQueue->shadowCasters) {
+        if (!caster.deformation) continue;
+        ShaderHandle handle(ShaderLibrary::DeformedDepthShaderName());
+        useDeformationDefines(handle, *caster.deformation);
+        caster.deformationShadowShader = shaders.getPassStrict(handle, ShaderPassType::Shadow);
+        if (caster.deformationShadowShader)
+            caster.deformationShadowRevision = shaders.standardShadowRevision(*caster.deformationShadowShader, handle);
+    }
     if (!hasLoggedRenderStats_ ||
         lastRenderStats_.submittedItems != renderQueue->stats.submittedItems ||
         lastRenderStats_.visibleItems != renderQueue->stats.visibleItems ||
@@ -832,7 +836,6 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const bool clipsFixedLights = localLightStats_.clippedPointLights || localLightStats_.clippedSpotLights;
     const bool wantsClusters = options.localLighting.mode == LocalLightingMode::Clustered ||
         (options.localLighting.mode == LocalLightingMode::Automatic && clipsFixedLights);
-    auto& shaders = assetManager_.getShaderLibrary();
     std::optional<ClusterLightBuildPrograms> clusterPrograms;
     ClusteredMaterialShaders clusteredShaders;
     bool canBuildClusters = false;

@@ -167,6 +167,7 @@ public:
         const std::vector<std::string>& defines = {});
     // 仅返回内建深度阶段由本库发布且遵守标准深度输入约定的当前程序代际。
     std::uint64_t standardShadowRevision(const Shader& program) const;
+    std::uint64_t standardShadowRevision(const Shader& program, const ShaderHandle& handle) const;
     // 返回本次编译的管线快照。成功热重载后，后续查询获得新快照，已借出的管线仍可使用。
     std::shared_ptr<const ComputePipeline> getComputePass(const ShaderHandle& handle);
     // 从同一展开源码取得 Count/Prefix/Fill 及成功编译时的地址约定。
