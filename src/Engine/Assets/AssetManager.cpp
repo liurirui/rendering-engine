@@ -439,7 +439,7 @@ bool AssetManager::Upload::advance(AssetManager& assets, UploadFrame* stats, Upl
         if (!current()) return true;
         auto& mesh = model.meshes[meshIndex];
         if (!mesh) return true;
-        const auto bytes = mesh->vertices.size() * sizeof(MeshVertex) + mesh->indices.size() * sizeof(unsigned int);
+        const auto bytes = mesh->uploadBytes();
         if (!allowed(bytes)) return false;
         const auto key = model.sourcePath + "#mesh:" + std::to_string(meshIndex);
         if (!submit(bytes, [&] {
@@ -542,7 +542,7 @@ std::shared_ptr<MeshResource> AssetManager::createMeshResource(const std::string
         ", indices=" + std::to_string(meshAsset.indices.size()));
     auto created = std::make_unique<MeshResource>(renderContext_,
         meshAsset.vertices, meshAsset.indices, meshAsset.hasNormals,
-        meshAsset.hasTexCoords, meshAsset.hasTangents, meshAsset.hasTexCoords1);
+        meshAsset.hasTexCoords, meshAsset.hasTangents, meshAsset.hasTexCoords1, meshAsset.indexType);
     if (created->isValid()) ++residency_->live;
     std::shared_ptr<MeshResource> resource(created.release(), [counts = residency_](MeshResource* mesh) {
         if (mesh->isValid()) {
@@ -563,8 +563,7 @@ void AssetManager::recordMeshUpload(const MeshAsset& meshAsset) {
     ++meshResourceStats_.uploadCount;
     meshResourceStats_.vertexCount += meshAsset.vertices.size();
     meshResourceStats_.indexCount += meshAsset.indices.size();
-    meshResourceStats_.gpuBufferBytes += meshAsset.vertices.size() * sizeof(MeshVertex) +
-        meshAsset.indices.size() * sizeof(unsigned int);
+    meshResourceStats_.gpuBufferBytes += meshAsset.uploadBytes();
 }
 
 MeshResourceStats AssetManager::getMeshResourceStats() const {

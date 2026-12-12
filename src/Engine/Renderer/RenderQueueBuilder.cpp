@@ -87,10 +87,15 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
 
     for (const RenderInstance& instance : input.instances) {
         if (!instance.meshResource || !instance.meshResource->isValid()) continue;
+        const auto total = instance.meshResource->indexCount();
+        const auto range = instance.range.value_or(MeshRange{0, static_cast<std::uint32_t>(total)});
+        if (!range.indexCount || !range.valid(total)) continue;
 
         ++output.stats.submittedItems;
         RenderItem item;
         item.meshResource = instance.meshResource;
+        item.range = range;
+        item.geometryRevision = instance.geometryRevision;
         item.materialAsset = instance.materialAsset;
         item.materialInstance = instance.materialInstance;
         item.worldMatrix = instance.worldMatrix;
@@ -134,7 +139,7 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         }
 
         ++output.stats.visibleItems;
-        output.stats.visibleTriangles += item.meshResource->indexCount() / 3;
+        output.stats.visibleTriangles += item.range.indexCount / 3;
         if (item.transparent) {
             output.transparentItems.push_back(item);
         }

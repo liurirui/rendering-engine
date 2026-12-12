@@ -38,9 +38,9 @@
 
 NAMESPACE_START
 
-static void drawMesh(RenderContext& context, const MeshResource& mesh) {
-    if (const Geometry* geometry = mesh.geometry()) {
-        context.drawIndexed(*geometry, 0, static_cast<std::uint32_t>(mesh.indexCount()));
+static void drawMesh(RenderContext& context, const RenderItem& item) {
+    if (const Geometry* geometry = item.meshResource->geometry()) {
+        context.drawIndexed(*geometry, item.range.firstIndex, item.range.indexCount);
     }
 }
 
@@ -332,7 +332,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             shader->setBool("hasEngineTransmissionInput", transmission.bound());
             shader->setInt(screenInputUniform, screenSpaceAo || transmission.bound() ? screenSpaceInputSlot : 2);
         }
-        drawMesh(*renderContext, *item.meshResource);
+        drawMesh(*renderContext, item);
         if (transmission.bound()) ++transmissionDraws;
     }
     return transmissionDraws;
@@ -546,7 +546,7 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
             context.bindPipeline(graphicsPipeline_DepthMap);
             materialBindings.bind(context, item.material, *depthMapShader);
             depthMapShader->setMat4("model", item.worldMatrix);
-            drawMesh(context, *item.meshResource);
+            drawMesh(context, item);
         }
     });
     const bool ended = runRenderCommand("shadow end", [&] { context.endRendering(); });

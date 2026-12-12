@@ -51,7 +51,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
             shader.setBool("hasPreviousPose", hasPreviousPose);
             if (hasPreviousPose) shader.setMat4("previousClipFromLocal", *motion->previous * *item.previousWorldMatrix);
         }
-        context.drawIndexed(*item.meshResource->geometry(), 0, static_cast<std::uint32_t>(item.meshResource->indexCount()));
+        context.drawIndexed(*item.meshResource->geometry(), item.range.firstIndex, item.range.indexCount);
     }
 }
 

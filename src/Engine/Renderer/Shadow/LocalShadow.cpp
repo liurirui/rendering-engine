@@ -111,6 +111,7 @@ bool sameResource(const std::weak_ptr<const Resource>& left, const std::weak_ptr
 bool LocalShadowCasterContent::operator==(const LocalShadowCasterContent& other) const {
     return worldMatrix == other.worldMatrix && doubleSided == other.doubleSided && masked == other.masked &&
         opacity == other.opacity && alphaCutoff == other.alphaCutoff && sameResource(mesh, other.mesh) &&
+        range == other.range && geometryRevision == other.geometryRevision &&
         maskUV == other.maskUV && sameResource(mask, other.mask);
 }
 
@@ -123,6 +124,8 @@ LocalShadowTileContent describeLocalShadowTile(const ShadowAtlasTile& view, cons
         const Material& material = *item.material;
         LocalShadowCasterContent caster;
         caster.mesh = item.meshResource;
+        caster.range = item.range;
+        caster.geometryRevision = item.geometryRevision;
         caster.worldMatrix = item.worldMatrix;
         caster.doubleSided = material.doubleSided;
         caster.masked = material.alphaMode == MaterialAlphaMode::Mask;

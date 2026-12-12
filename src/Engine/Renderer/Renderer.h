@@ -214,6 +214,8 @@ private:
         glm::mat4 world;
         std::weak_ptr<const MeshResource> geometry;
         std::uint64_t motionGeneration;
+        std::optional<MeshRange> range;
+        std::uint64_t geometryRevision;
     };
     class FroxelProfile;
     // 诊断计时按视口槽和世代归属，宿主无需提供场景时域历史键。

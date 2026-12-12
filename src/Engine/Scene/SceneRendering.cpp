@@ -1,5 +1,6 @@
 #include "SceneRendering.h"
 #include "Scene.h"
+#include <Assets/MeshResource.h>
 #include <Renderer/Renderer.h>
 #include <map>
 #include <utility>
@@ -24,11 +25,14 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
         const auto& world = node->getTransform().worldMatrix();
         if (const auto& medium = node->getFogMedium()) input.fogMedia.push_back({*medium, world});
         for (const auto& mesh : node->getMeshes()) {
-            if (!mesh || !mesh->resource) continue;
+            if (!mesh || !mesh->visible || !mesh->resource) continue;
+            if (mesh->range && (!mesh->range->indexCount || !mesh->range->valid(mesh->resource->indexCount()))) continue;
             RenderInstance instance;
             instance.key = InstanceKey{node->getId(), mesh->slotId()};
             instance.motionGeneration = node->motionGeneration();
             instance.meshResource = mesh->resource;
+            instance.range = mesh->range;
+            instance.geometryRevision = mesh->geometryRevision;
             instance.materialAsset = mesh->materialAsset;
             instance.materialInstance = mesh->materialInstance;
             instance.worldMatrix = world;
@@ -55,7 +59,8 @@ RenderFrameInput extractRenderFrameInput(Scene& scene, const RenderFrameInput& p
     for (auto& instance : current.instances) {
         const auto pose = poses.find(*instance.key);
         if (pose != poses.end() && pose->second && pose->second->motionGeneration == instance.motionGeneration &&
-            pose->second->meshResource == instance.meshResource) {
+            pose->second->meshResource == instance.meshResource && pose->second->range == instance.range &&
+            pose->second->geometryRevision == instance.geometryRevision) {
             instance.previousWorldMatrix = pose->second->worldMatrix;
         }
     }
@@ -75,7 +80,8 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
         for (auto& instance : input.instances) {
             const auto pose = poses.find(*instance.key);
             if (pose != poses.end() && pose->second.motionGeneration == instance.motionGeneration &&
-                pose->second.geometry.lock() == instance.meshResource) {
+                pose->second.geometry.lock() == instance.meshResource && pose->second.range == instance.range &&
+                pose->second.geometryRevision == instance.geometryRevision) {
                 instance.previousWorldMatrix = pose->second.world;
             }
         }
@@ -83,10 +89,11 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
 
     auto frame = renderFrame(input, camera, options, true);
     if (frame.sceneVelocity || (options.usesShutterBlur() && frame.color)) {
-        // 快门首帧可仅记录姿态，下一帧再生成速度。弱引用区分同槽更换几何。
+        // 快门首帧可仅记录姿态。范围和版本按值保存，避免从同一资源回读到更新后的状态。
         auto& poses = viewHistories_.at(options.viewId.slot).scenePoses.emplace();
         for (const auto& instance : input.instances) {
-            poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration});
+            poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration,
+                instance.range, instance.geometryRevision});
         }
     }
     return frame;

@@ -27,6 +27,10 @@ struct MeshAsset {
     std::string meshKey;
     std::string materialKey;
     bool hasTexCoords1 = false;
+    IndexType indexType = IndexType::UInt32;
+    std::size_t uploadBytes() const {
+        return vertices.size() * sizeof(MeshVertex) + indices.size() * indexSize(indexType);
+    }
 };
 
 struct ModelNodeAsset {

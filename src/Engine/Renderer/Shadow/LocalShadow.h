@@ -2,6 +2,7 @@
 
 #include <Renderer/RenderFrameOptions.h>
 #include <Assets/Material.h>
+#include <Assets/MeshRange.h>
 #include <glm/glm.hpp>
 #include <array>
 #include <cstddef>
@@ -46,6 +47,8 @@ struct LocalShadowCasterContent {
     float opacity = 1.f;
     float alphaCutoff = 0.f;
     MaterialUV maskUV;
+    MeshRange range;
+    std::uint64_t geometryRevision = 0;
 
     bool operator==(const LocalShadowCasterContent& other) const;
 };

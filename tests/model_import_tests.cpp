@@ -59,6 +59,9 @@ void verifyVersions() {
         return data->model->version;
     };
     create(dir, '5', 'a');
+    // 三条线也有六个索引，不能把它们首尾拼成两个三角形。
+    std::ofstream(dir / "lines.obj") << "v 0 0 0\nv 1 0 0\nv 0 1 0\nl 1 2\nl 2 3\nl 3 1\n";
+    require(!importModelAsset((dir / "lines.obj").generic_string()), "lines imported as triangles");
     const auto original = load(dir);
     create(dir / "migrated", '5', 'a');
     const auto moved = load(dir / "migrated");

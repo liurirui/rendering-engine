@@ -3,6 +3,8 @@
 #include <Base/Constants.h>
 #include <Base/Bounds.h>
 #include <Assets/MaterialSchema.h>
+#include <Assets/MeshRange.h>
+#include <optional>
 #include <cstdint>
 #include <string>
 #include<memory>
@@ -23,6 +25,11 @@ struct ModelAsset;
         // 仅挂入节点后有效。复制的网格再次挂入时取得新槽，槽号不随显示顺序变化。
         SlotId slotId() const { return slotId_; }
 
+        // 缺省范围绘制整个网格。显式范围的 localBounds 须包住该段全部顶点。
+        std::optional<MeshRange> range;
+        bool visible = true;
+        // 同一资源的几何内容变化时更新，帧快照按值保存此版本。
+        std::uint64_t geometryRevision = 0;
         Bounds localBounds;
         bool hasNormals = false;
         bool hasTexCoords = false;

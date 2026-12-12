@@ -10,6 +10,7 @@
 #include "shader_include_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
+#include <Engine/Assets/MeshRange.h>
 #include <Engine/Base/Camera.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Scene/Scene.h>
@@ -174,6 +175,109 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
     };
     const auto pixelIndex = [](glm::ivec2 extent, glm::ivec2 pixel) { return pixel.y * extent.x + pixel.x; };
     const auto close = [](const glm::vec4& actual, const glm::vec4& expected) { return glm::length(actual - expected) < .0002f; };
+    // 四边形沿左下到右上的对角线拆分。右侧三角形从第 0 个索引开始，左侧从第 3 个开始。
+    for (const auto type : {IndexType::UInt16, IndexType::UInt32}) {
+        const auto resource = std::make_shared<MeshResource>(context, quad.vertices, quad.indices,
+            true, false, false, false, type);
+        require(resource->isValid() && resource->indexType() == type, "range fixture index format mismatch");
+        RenderFrameInput input;
+        input.historyKey = 20;
+        const auto addTriangle = [&](glm::vec3 color, float roughness) {
+            auto asset = std::make_shared<MaterialAsset>();
+            asset->material.workflow = MaterialWorkflow::MetallicRoughness;
+            asset->material.diffuseColor = glm::vec3(0);
+            asset->material.emissiveColor = color;
+            asset->material.roughness = roughness;
+            auto& instance = input.instances.emplace_back();
+            instance.meshResource = resource;
+            instance.materialAsset = asset;
+            instance.localBounds = quad.localBounds;
+            instance.castShadows = false;
+            return asset;
+        };
+        const auto right = addTriangle({1, 0, 0}, .25f);
+        const auto left = addTriangle({0, 1, 0}, .75f);
+        auto rangeOptions = options;
+        rangeOptions.exportNormalRoughness = true;
+        const auto draw = [&](bool showRight, bool showLeft) {
+            input.instances[0].range = MeshRange{0, showRight ? 3u : 0u};
+            input.instances[1].range = MeshRange{3, showLeft ? 3u : 0u};
+            beginFrame();
+            const auto frame = renderer.renderFrame(input, camera, rangeOptions);
+            endFrame();
+            require(frame.color && frame.currentSceneHistory && frame.sceneNormalRoughness &&
+                !renderer.getLastRenderGraphStats().failedPassCount, "range fixture lost a surface output");
+            const auto& stats = renderer.getRenderStats();
+            const auto count = unsigned(showRight) + unsigned(showLeft);
+            require(stats.visibleItems == count && stats.visibleTriangles == count, "empty or partial range counted as a mesh");
+            const auto colors = readPixels(*frame.color);
+            const auto history = readPixels(*frame.currentSceneHistory);
+            const auto surfaces = readPixels(*frame.sceneNormalRoughness);
+            const auto check = [&](float x, bool shown, const Material& material) {
+                const auto i = pixelIndex(frame.sceneExtent, projectPixel(frame.sceneExtent, {x, 0, 0}));
+                const auto expected = glm::mix(glm::vec3(rangeOptions.clearColor), material.emissiveColor,
+                    shown ? material.opacity : 0.f);
+                require(glm::length(glm::vec3(colors.at(i)) - expected) < .0002f, "range drew the wrong triangle or material");
+                // 平面在相机前方 3 个单位。隐藏和透明段都不应写入不透明表面或深度。
+                const bool covered = shown && !material.isTransparent();
+                require(std::abs(history.at(i).a - (covered ? 3.f : 0.f)) < .0003f, "range depth mismatch");
+                const auto surface = surfaces.at(i);
+                require(covered ? surface.a == 1.f && std::abs(surface.b - material.roughness) < .51f / 255.f :
+                    surface == glm::vec4(0), "range surface coverage or roughness mismatch");
+            };
+            check(.5f, showRight, right->material);
+            check(-.5f, showLeft, left->material);
+        };
+        draw(true, true);
+        draw(false, true);
+        draw(true, false);
+        draw(true, true);
+        left->material.alphaMode = MaterialAlphaMode::Blend;
+        left->material.opacity = .5f;
+        draw(true, true);
+        // 原资源右半段与左半段共享。重导后只剩右侧，手工选择的左侧须保留旧资源。
+        auto source = std::make_shared<MeshAsset>(quad);
+        source->meshKey = "quad";
+        source->materialKey = "paint";
+        source->material = left;
+        source->resource = resource;
+        left->material.alphaMode = MaterialAlphaMode::Opaque;
+        left->material.opacity = 1.f;
+        auto shorter = std::make_shared<MeshAsset>(*source);
+        shorter->indices.resize(3);
+        shorter->resource = std::make_shared<MeshResource>(context, shorter->vertices, shorter->indices,
+            true, false, false, false, type);
+        shorter->material = right;
+        ModelAsset model;
+        model.meshes.push_back(shorter);
+        Scene reload("shorter mesh");
+        auto node = std::make_unique<SceneNode>("two slots");
+        node->addMesh(std::make_unique<Mesh>());
+        auto& part = *node->getMeshes().front();
+        part.resource = resource;
+        part.source = source;
+        part.localBounds = quad.localBounds;
+        part.materialAsset = left;
+        node->addMesh(std::make_unique<Mesh>(part));
+        auto& whole = *node->getMeshes().back();
+        part.range = MeshRange{3, 3};
+        require(shorter->resource->isValid() && reload.attach(std::move(node)) && reload.refreshModel(model) == 1 &&
+            whole.resource == shorter->resource && part.resource == resource && part.source == source &&
+            part.range == MeshRange{3, 3}, "shortened mesh displaced an explicit segment");
+        beginFrame();
+        const auto restored = renderer.renderFrame(reload, camera, rangeOptions);
+        endFrame();
+        require(restored.color && !renderer.getLastRenderGraphStats().failedPassCount, "shortened mesh frame failed");
+        const auto rgb = readPixels(*restored.color);
+        const auto at = [&](float x) {
+            return glm::vec3(rgb.at(pixelIndex(restored.sceneExtent, projectPixel(restored.sceneExtent, {x, 0, 0}))));
+        };
+        require(glm::length(at(.5f) - right->material.emissiveColor) < .0002f &&
+            glm::length(at(-.5f) - left->material.emissiveColor) < .0002f, "retained segment disappeared");
+        std::cout << backend << " shorter mesh: refreshed whole and retained segment visible\n";
+        std::cout << backend << " index ranges " << (type == IndexType::UInt16 ? "UInt16" : "UInt32")
+                  << ": first=0/3 red/green, hidden separately, restored, blended left, surface and depth verified\n";
+    }
     const glm::vec4 expectedBlend(glm::mix(glm::mix(baseColor, farColor, .5f), nearColor, .25f), 1.f);
     // 无直射与环境贴图时，单位环境色使线性 HDR 等于基础色。左右两块共用几何和基础资产。
     {

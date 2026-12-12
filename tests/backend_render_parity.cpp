@@ -725,6 +725,34 @@ void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFr
     const auto [panned, cameraOnly] = capture("camera-only");
     require(cameraOnly.renderedTiles == 0 && cameraOnly.reusedTiles == 7 && std::abs(panned - first) < .015f,
         "camera motion invalidated the local shadow maps");
+
+    // 投影体横跨点光的 +X、-Z 两面，并落在聚光锥内。换段或换版本只应重绘这三块。
+    const auto checkCaster = [&](const char* step, unsigned drawn) {
+        const auto [red, stats] = capture(step);
+        require(stats.renderedTiles == drawn && stats.reusedTiles == 7 - drawn,
+            "changing a caster range or revision reused stale depth or invalidated unrelated tiles");
+        return red;
+    };
+    // 摄像机向上平移后，中心像素到光源的连线穿过四边形左上半边，只命中第二个三角形。
+    const auto pannedPosition = camera.position();
+    camera.setPosition(demo.cameraPosition + glm::vec3(0, .7f, 0));
+    const auto full = checkCaster("full caster", 0);
+    caster.range = MeshRange{0, 3};
+    const auto lower = checkCaster("first triangle", 3);
+    caster.range = MeshRange{3, 3};
+    const auto upper = checkCaster("second triangle", 3);
+    require(full < .15f && lower - full > .3f && std::abs(upper - full) < .015f,
+        "shadow depth did not follow the caster index range");
+    ++caster.geometryRevision;
+    const auto revised = checkCaster("geometry revision", 3);
+    const auto cached = checkCaster("geometry revision warm", 0);
+    require(std::abs(revised - upper) < .015f && std::abs(cached - upper) < .015f,
+        "unchanged caster vertices produced different depth after a revision change");
+    caster.range.reset();
+    camera.setPosition(pannedPosition);
+    require(std::abs(checkCaster("full caster restored", 3) - panned) < .015f,
+        "restoring the complete caster did not restore its shadow");
+
     spot->setDirection(spot->getDirection() + glm::vec3(0, .06f, 0));
     const auto [spotMoved, spotOnly] = capture("spot-only");
     require(spotOnly.renderedTiles == 1 && spotOnly.reusedTiles == 6 && std::abs(spotMoved - first) < .015f,

@@ -4,6 +4,7 @@
 #include <Base/Constants.h>
 #include <Base/FogMedium.h>
 #include <Base/Light.h>
+#include <Assets/MeshRange.h>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -43,6 +44,10 @@ struct RenderInstance {
     std::optional<glm::mat4> previousWorldMatrix;
     // 同一实例的运动世代不同时，快照之间不匹配前姿态。
     std::uint64_t motionGeneration = 0;
+    // 缺省时绘制整个网格。显式范围以索引元素计，空段不绘制，localBounds 应包住该段。
+    std::optional<MeshRange> range;
+    // 原地更新几何后须改变版本。直接提交的宿主也须在换段或内容变化时清空前姿态。
+    std::uint64_t geometryRevision = 0;
 };
 
 struct RenderFogMedium {

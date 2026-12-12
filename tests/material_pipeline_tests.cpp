@@ -527,6 +527,58 @@ static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometr
     std::cout << "Material snapshots: two shared draws, distinct override, edits visible on the next view\n";
 }
 
+static void verifyMeshRanges(FaultInjectingContext& context) {
+    MeshAsset asset;
+    asset.vertices = {{{0, 0, 0}}, {{1, 0, 0}}, {{0, 1, 0}}, {{1, 1, 0}}};
+    asset.indices = {0, 1, 2, 2, 1, 3};
+    asset.indexType = IndexType::UInt16;
+    AssetManager assets(context, ".");
+    auto resource = assets.loadMeshResource("two triangles", asset);
+    require(resource && resource->indexType() == IndexType::UInt16 &&
+        assets.getMeshResourceStats().gpuBufferBytes == 4 * sizeof(MeshVertex) + 12, "wrong compact mesh size");
+    asset.indices.back() = 4;
+    require(!assets.loadMeshResource("bad vertex", asset), "bad index accepted");
+    asset.indices.pop_back();
+    require(!assets.loadMeshResource("incomplete", asset), "incomplete triangle accepted");
+    asset.vertices.resize(65537, asset.vertices.front());
+    asset.indices.push_back(65536);
+    require(!assets.loadMeshResource("overflow", asset), "16-bit index silently truncated");
+
+    Scene scene("mesh ranges");
+    auto node = std::make_unique<SceneNode>();
+    node->addMesh(std::make_unique<Mesh>());
+    auto& mesh = *node->getMeshes().front();
+    mesh.resource = resource;
+    mesh.range = MeshRange{0, 3};
+    mesh.materialAsset = std::make_shared<MaterialAsset>();
+    require(scene.attach(std::move(node)), "range scene attach failed");
+    const auto first = extractRenderFrameInput(scene);
+    mesh.range = MeshRange{3, 3};
+    auto second = extractRenderFrameInput(scene, first);
+    require(!second.instances.at(0).previousWorldMatrix &&
+        extractRenderFrameInput(scene, second).instances.at(0).previousWorldMatrix,
+        "range change reused motion or stable range lost motion");
+    ++mesh.geometryRevision;
+    require(!extractRenderFrameInput(scene, second).instances.at(0).previousWorldMatrix, "stale geometry pose");
+    mesh.visible = false;
+    require(extractRenderFrameInput(scene).instances.empty(), "hidden mesh submitted");
+    mesh.visible = true;
+    const auto maxIndex = (std::numeric_limits<std::uint32_t>::max)();
+    for (MeshRange invalid : {MeshRange{6, 0}, MeshRange{1, 3}, MeshRange{0, 2},
+        MeshRange{3, 6}, MeshRange{maxIndex, 3}, MeshRange{3, maxIndex}}) {
+        mesh.range = invalid;
+        require(extractRenderFrameInput(scene).instances.empty(), "invalid segment extracted");
+        RenderInstance direct = second.instances.front();
+        direct.range = invalid;
+        second.instances.push_back(direct);
+    }
+    RenderQueue queue;
+    RenderQueueBuilder{}.build(second, CameraView{}, queue);
+    require(queue.stats.visibleTriangles == 1 && queue.stats.submittedItems == 1 &&
+        queue.shadowCasters.size() == 1 && queue.opaqueItems.at(0).range == MeshRange{3, 3},
+        "direct segment validation or triangle accounting failed");
+}
+
 static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshResource>& geometry) {
     Scene scene("instance keys");
     const auto addNode = [&] {
@@ -3067,6 +3119,7 @@ static void run() {
     require(replacement && replacement != initial && initial->version.key == replacement->version.key &&
         initial->version.content != replacement->version.content && assets.loadModelAsset(moved) == replacement,
         "explicit reload did not update the stable asset");
+    verifyMeshRanges(context);
     verifyExtractedInstanceKeys(red->meshes.front()->resource);
     verifyMaterialSnapshots(red->meshes.front()->resource);
     Material& r = red->meshes[0]->material->material;

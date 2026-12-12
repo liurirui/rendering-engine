@@ -2,8 +2,10 @@
 
 #include <Base/Bounds.h>
 #include <Base/Constants.h>
+#include <Assets/MeshRange.h>
 #include <Assets/ShaderLibrary.h>
 #include <glm/glm.hpp>
+#include <cstdint>
 #include <memory>
 #include <optional>
 
@@ -31,6 +33,9 @@ struct RenderItem {
     bool receiveShadows = true;
     bool transparent = false;
     std::optional<glm::mat4> previousWorldMatrix;
+    // 入队时已校验的非空索引范围，所有绘制阶段使用同一段。
+    MeshRange range;
+    std::uint64_t geometryRevision = 0;
 };
 
 NAMESPACE_END

@@ -194,6 +194,12 @@ std::size_t Scene::refreshModel(const ModelAsset& asset) {
                 Logger::Warn("Retaining mesh with unmatched material. mesh=" + mesh->name);
                 continue;
             }
+            // 手工指定的索引段没有跨版本身份。即使仍在界内，重导后也可能指向另一组面。
+            if (mesh->range) {
+                Logger::Warn("Retaining mesh with untracked index range. node=" + node->GetName() +
+                    ", slot=" + std::to_string(mesh->slotId()) + ", mesh=" + mesh->name);
+                continue;
+            }
             changes.push_back({mesh.get(), next->second});
         }
     }
@@ -310,7 +316,9 @@ SceneNode* Scene::pickObject(const CameraView& view, const glm::vec2& point,
     updateWorldTransforms();
     for (SceneNode* object : getVisibleMeshNodes()) {
         for (const auto& mesh : object->getMeshes()) {
-            if (!mesh || !mesh->localBounds.isValid()) {
+            if (!mesh || !mesh->visible || !mesh->localBounds.isValid() ||
+                (mesh->range && (!mesh->resource || !mesh->range->valid(mesh->resource->indexCount()) ||
+                    !mesh->range->indexCount))) {
                 continue;
             }
             const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix());

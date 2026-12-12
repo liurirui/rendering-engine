@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Base/Constants.h>
+#include <RHI/Geometry.h>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <cstddef>
@@ -10,7 +11,6 @@
 NAMESPACE_START
 
 class RenderContext;
-class Geometry;
 
 struct MeshVertex {
     glm::vec3 position;
@@ -31,7 +31,8 @@ public:
         const std::vector<unsigned int>& indices,
         bool hasNormals,
         bool hasTexCoords,
-        bool hasTangents, bool hasTexCoords1 = false);
+        bool hasTangents, bool hasTexCoords1 = false,
+        IndexType indexType = IndexType::UInt32);
     ~MeshResource();
 
     MeshResource(const MeshResource&) = delete;
@@ -41,12 +42,14 @@ public:
     bool isValid() const { return geometry_ != nullptr; }
     bool hasUV(unsigned set) const { return set == 0 ? uv0_ : set == 1 && uv1_; }
     size_t vertexCount() const { return vertexCount_; }
+    IndexType indexType() const { return indexType_; }
     size_t indexCount() const { return indexCount_; }
 
 private:
     std::unique_ptr<Geometry> geometry_;
     size_t vertexCount_ = 0;
     size_t indexCount_ = 0;
+    IndexType indexType_;
     bool uv0_ = false;
     bool uv1_ = false;
 };

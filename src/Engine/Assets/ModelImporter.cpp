@@ -105,7 +105,11 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
     }
 
     for (unsigned int i = 0; i < mesh->mNumFaces; i++) {
-        aiFace face = mesh->mFaces[i];
+        const auto& face = mesh->mFaces[i];
+        if (face.mNumIndices != 3) {
+            Logger::Error("Expected triangular faces after triangulation. mesh=" + meshAsset->name);
+            return nullptr;
+        }
         for (unsigned int j = 0; j < face.mNumIndices; j++) {
             meshAsset->indices.push_back(face.mIndices[j]);
         }
@@ -485,8 +489,11 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
             ". model=" + path + ", material=" + std::to_string(binding.materialIndex) + ", image=" + binding.source);
         return true;
     }), bindings.end());
-    for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
-        modelAsset->meshes.push_back(processMesh(scene->mMeshes[i], *modelAsset));
+    for (unsigned int i = 0; i < scene->mNumMeshes; ++i) {
+        auto mesh = processMesh(scene->mMeshes[i], *modelAsset);
+        if (!mesh) return false;
+        modelAsset->meshes.push_back(std::move(mesh));
+    }
     modelAsset->root = processNode(scene->mRootNode, *modelAsset);
     Logger::Info("Model imported. path=" + modelAsset->sourcePath +
         ", meshes=" + std::to_string(modelAsset->meshes.size()) +
