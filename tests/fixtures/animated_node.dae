@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <created>2026-12-13T00:00:00Z</created>
+    <modified>2026-12-13T00:00:00Z</modified>
+    <unit name="centimeter" meter="0.01"/>
+    <up_axis>Y_UP</up_axis>
+  </asset>
+  <library_geometries>
+    <geometry id="Triangle">
+      <mesh>
+        <source id="Positions">
+          <float_array id="Positions-array" count="9">0 0 0 1 0 0 0 1 0</float_array>
+          <technique_common>
+            <accessor source="#Positions-array" count="3" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="Vertices"><input semantic="POSITION" source="#Positions"/></vertices>
+        <triangles count="1"><input semantic="VERTEX" source="#Vertices" offset="0"/><p>0 1 2</p></triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_animations>
+    <animation id="Move" name="Move">
+      <source id="Times">
+        <float_array id="Times-array" count="2">0 2</float_array>
+        <technique_common><accessor source="#Times-array" count="2" stride="1"><param name="TIME" type="float"/></accessor></technique_common>
+      </source>
+      <source id="Locations">
+        <float_array id="Locations-array" count="2">1 3</float_array>
+        <technique_common><accessor source="#Locations-array" count="2" stride="1"><param name="X" type="float"/></accessor></technique_common>
+      </source>
+      <source id="Interpolation">
+        <Name_array id="Interpolation-array" count="2">LINEAR LINEAR</Name_array>
+        <technique_common><accessor source="#Interpolation-array" count="2" stride="1"><param name="INTERPOLATION" type="Name"/></accessor></technique_common>
+      </source>
+      <sampler id="Motion">
+        <input semantic="INPUT" source="#Times"/>
+        <input semantic="OUTPUT" source="#Locations"/>
+        <input semantic="INTERPOLATION" source="#Interpolation"/>
+      </sampler>
+      <channel source="#Motion" target="Mover/location.X"/>
+    </animation>
+  </library_animations>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="Scene">
+      <node id="Parent" name="Parent">
+        <translate>2 0 0</translate>
+        <node id="Mover" name="Mover">
+          <translate sid="location">1 0 0</translate>
+          <instance_geometry url="#Triangle"/>
+        </node>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>

@@ -157,6 +157,77 @@ void verifyGltfClips(const ModelAsset& model) {
         rotation.values == std::vector<float>{0, 0, 0, 1, 0, 0, 0, -1}, "glTF signed normalized quaternion decoded incorrectly");
 }
 
+void verifyColladaClip(const fs::path& fixtures) {
+    const auto file = (fixtures / "animated_node.dae").generic_string();
+    const auto first = importModelAsset(file);
+    const auto second = importModelAsset(file);
+    require(first && second, "Collada animation fixture did not import");
+    for (const auto* model : {first->model.get(), second->model.get()}) {
+        require(model->root->localTransform[0].x == .01f && model->animations.size() == 1 &&
+            model->version.projectSourceVersion == deformedModelProjectVersion(), "Collada clip or source unit was lost");
+        const auto& clip = model->animations[0];
+        require(clip.durationSeconds == 2. && clip.tracks.size() == 3, "Collada clip duration or source TRS tracks changed");
+        const auto& translation = clip.tracks[0];
+        const auto& mover = *model->nodes.at(translation.node);
+        // 两秒内局部 X 从 1 变为 3，父节点仍平移 2，根仍负责厘米到米的缩放。
+        require(mover.name == "Mover" && model->nodes.at(mover.parentIndex)->localTransform[3].x == 2.f &&
+            translation.property == AnimationProperty::Translation && translation.components == 3 &&
+            translation.interpolation == AnimationInterpolation::ImportedSamples &&
+            translation.seconds == std::vector<double>{0., 2.} && translation.values == std::vector<float>{1, 0, 0, 3, 0, 0},
+            "Collada samples lost their local values, units or node identity");
+        require(translation.before == AnimationBoundary::Rest && translation.after == AnimationBoundary::Rest,
+            "Assimp default boundary no longer returns the node rest value");
+    }
+}
+
+void verifyNonUnitAnimationTickRate(const fs::path& fixtures) {
+    const auto file = (fixtures / "animated_ticks.x").generic_string();
+    const auto imported = importModelAsset(file);
+    require(imported && imported->model->animations.size() == 1, "tick-rate animation fixture did not import");
+    const auto& clip = imported->model->animations.front();
+    const auto& track = clip.tracks.at(0);
+    // 文件声明每秒 24 tick，位置键在 0 和 48 tick，秒制时长和末键均为 2。
+    require(clip.durationSeconds == 2. && track.property == AnimationProperty::Translation &&
+        track.seconds == std::vector<double>{0., 2.} && track.values == std::vector<float>{1, 0, 0, 3, 0, 0},
+        "key and clip duration did not independently convert from source ticks");
+
+    const auto bytes = readModelSnapshot(file);
+    std::string missingRate(bytes.begin(), bytes.end());
+    const std::string declaration = "AnimTicksPerSecond { 24; }";
+    const auto start = missingRate.find(declaration);
+    require(start != std::string::npos, "could not locate the authored tick rate");
+    missingRate.erase(start, declaration.size());
+    const auto unresolved = fs::path("model-import-test") / "unspecified-rate.x";
+    std::ofstream output(unresolved, std::ios::binary);
+    output << missingRate;
+    output.close();
+    require(bool(output), "could not write the missing tick-rate fixture");
+    const auto staticAsset = importModelAsset(unresolved.generic_string());
+    require(staticAsset && staticAsset->model->meshes.size() == 1 && staticAsset->model->animations.empty(),
+        "unknown tick rate guessed a clip duration or prevented the base mesh from loading");
+
+    const std::string source(bytes.begin(), bytes.end());
+    const auto last = source.find("AnimationSet Move");
+    require(last != std::string::npos, "could not locate the valid source clip");
+    auto later = source.substr(last);
+    later.replace(0, std::string("AnimationSet Move").size(), "AnimationSet Later");
+    const auto mixed = unresolved.parent_path() / "mixed_animation_clips.x";
+    std::ofstream mixture(mixed, std::ios::binary);
+    // 坏片段先写入一个有效通道，再引用缺失节点，确保部分写入的片段也会整体撤回。
+    mixture << source << R"(AnimationSet Broken {
+  Animation { { Root } AnimationKey { 2; 1; 0;3;1.0,0.0,0.0;;; } }
+  Animation { { MissingNode } AnimationKey { 2; 1; 0;3;1.0,0.0,0.0;;; } }
+}
+)" << later;
+    mixture.close();
+    require(bool(mixture), "could not write mixed animation clips fixture");
+    const auto mixedAsset = importModelAsset(mixed.generic_string());
+    require(mixedAsset && mixedAsset->model->meshes.size() == 1 && mixedAsset->model->animations.size() == 2 &&
+        mixedAsset->model->animations[0].name == "Move" && mixedAsset->model->animations[0].durationSeconds == 2. &&
+        mixedAsset->model->animations[1].name == "Later" && mixedAsset->model->animations[1].durationSeconds == 2.,
+        "invalid clip affected shared geometry or another valid clip");
+}
+
 void verifyImportedDeformation(const fs::path& fixtures) {
     const auto file = (fixtures / "two_joints_morph.gltf").generic_string();
     const auto first = importModelAsset(file);
@@ -550,6 +621,8 @@ int main(int argc, char** argv) try {
     verifyVersions();
     verifyPackedWeights();
     verifyImportedDeformation(argv[1]);
+    verifyColladaClip(argv[1]);
+    verifyNonUnitAnimationTickRate(argv[1]);
     verifyImportedKeys(argv[1]);
     verifyUVs(argv[1]);
     verifySamplers(argv[1]);

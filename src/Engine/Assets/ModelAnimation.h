@@ -5,7 +5,8 @@
 NAMESPACE_START
 
 enum class AnimationProperty { Translation, Rotation, Scale, MorphWeights };
-enum class AnimationInterpolation { Step, Linear, CubicSpline };
+enum class AnimationInterpolation { Step, Linear, CubicSpline, ImportedSamples };
+enum class AnimationBoundary { Rest, Clamp, Extrapolate, Repeat };
 
 struct ModelAnimationTrack {
     ModelNodeIndex node = noModelNode;
@@ -15,6 +16,9 @@ struct ModelAnimationTrack {
     std::size_t components = 0;
     // 每键的分量连续存储。旋转顺序为 XYZW，三次样条每键依次保存入切线、值和出切线。
     std::vector<float> values;
+    // glTF 在输入范围外钳制。其他来源可声明回到绑定节点的静止值、外推或重复。
+    AnimationBoundary before = AnimationBoundary::Clamp;
+    AnimationBoundary after = AnimationBoundary::Clamp;
 };
 
 struct ModelAnimationClip {

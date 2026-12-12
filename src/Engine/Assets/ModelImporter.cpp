@@ -16,6 +16,7 @@
 #include <limits>
 #include <filesystem>
 #include <fstream>
+#include <set>
 
 NAMESPACE_START
 
@@ -214,6 +215,93 @@ static bool validateGltfSkinAttachments(const ModelAsset& model, const GltfInput
         }
     }
     return true;
+}
+
+static AnimationBoundary importBoundary(aiAnimBehaviour behaviour) {
+    switch (behaviour) {
+    case aiAnimBehaviour_CONSTANT: return AnimationBoundary::Clamp;
+    case aiAnimBehaviour_LINEAR: return AnimationBoundary::Extrapolate;
+    case aiAnimBehaviour_REPEAT: return AnimationBoundary::Repeat;
+    default: return AnimationBoundary::Rest;
+    }
+}
+
+template<class Key, class Value>
+static bool appendImportedTrack(ModelAnimationClip& clip, ModelNodeIndex node, AnimationProperty property,
+    std::size_t components, const aiNodeAnim& channel, const Key* keys, unsigned count, double ticksPerSecond, Value valueOf) {
+    if (count == 0) return true;
+    if (!keys || count > std::vector<float>{}.max_size() / components) return false;
+    ModelAnimationTrack track;
+    track.node = node;
+    track.property = property;
+    // Assimp 提供已采样的节点值，没有源通道的插值或切线语义。
+    track.interpolation = AnimationInterpolation::ImportedSamples;
+    track.components = components;
+    track.before = importBoundary(channel.mPreState);
+    track.after = importBoundary(channel.mPostState);
+    track.seconds.reserve(count);
+    track.values.reserve(std::size_t(count) * components);
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& key = keys[i];
+        const auto seconds = key.mTime / ticksPerSecond;
+        if (!std::isfinite(seconds) || (!track.seconds.empty() && seconds < track.seconds.back())) return false;
+        const auto value = valueOf(key.mValue);
+        for (std::size_t j = 0; j < components; ++j) {
+            if (!std::isfinite(value[j])) return false;
+            track.values.push_back(value[j]);
+        }
+        track.seconds.push_back(seconds);
+    }
+    clip.durationSeconds = (std::max)(clip.durationSeconds, track.seconds.back());
+    clip.tracks.push_back(std::move(track));
+    return true;
+}
+
+static void importAssimpAnimations(const aiScene& scene, ModelAsset& model, const ImportedNodeNames& names) {
+    for (unsigned i = 0; i < scene.mNumAnimations; ++i) {
+        const auto& source = *scene.mAnimations[i];
+        const auto label = ", clip=" + std::string(source.mName.C_Str()) + ", path=" + model.sourcePath;
+        const auto ticks = source.mTicksPerSecond;
+        if (!std::isfinite(ticks) || ticks <= 0.0) {
+            Logger::Warn("Animation missing a usable source tick rate" + label);
+            continue;
+        }
+        if (source.mNumMeshChannels || source.mNumMorphMeshChannels) {
+            Logger::Warn("Assimp mesh animation channel cannot be mapped to instance-local weights" + label);
+            continue;
+        }
+
+        ModelAnimationClip clip;
+        clip.name = source.mName.C_Str();
+        const auto duration = source.mDuration / ticks;
+        if (std::isfinite(duration)) clip.durationSeconds = (std::max)(0.0, duration);
+        std::set<ModelNodeIndex> seen;
+        const auto vector = [](const aiVector3D& value) { return toGlmVector(value); };
+        const auto rotation = [](const aiQuaternion& value) { return glm::vec4(value.x, value.y, value.z, value.w); };
+        bool valid = true;
+        for (unsigned j = 0; j < source.mNumChannels; ++j) {
+            const auto& channel = *source.mChannels[j];
+            const auto node = names.find(channel.mNodeName.C_Str());
+            if (node == names.end() || node->second.size() != 1 || !seen.insert(node->second.front()).second) {
+                Logger::Warn("Skipping animation clip with unresolved or duplicate node. node=" +
+                    std::string(channel.mNodeName.C_Str()) + label);
+                valid = false;
+                break;
+            }
+            const auto index = node->second.front();
+            if (!appendImportedTrack(clip, index, AnimationProperty::Translation, 3, channel,
+                channel.mPositionKeys, channel.mNumPositionKeys, ticks, vector) ||
+                !appendImportedTrack(clip, index, AnimationProperty::Rotation, 4, channel,
+                    channel.mRotationKeys, channel.mNumRotationKeys, ticks, rotation) ||
+                !appendImportedTrack(clip, index, AnimationProperty::Scale, 3, channel,
+                    channel.mScalingKeys, channel.mNumScalingKeys, ticks, vector)) {
+                Logger::Warn("Skipping animation clip with invalid Assimp samples. node=" + model.nodes[index]->sourceNodePath + label);
+                valid = false;
+                break;
+            }
+        }
+        if (valid && !clip.tracks.empty()) model.animations.push_back(std::move(clip));
+    }
 }
 
 static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& modelAsset, const ImportedNodeNames& names,
@@ -676,7 +764,9 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
         if (!mesh) return false;
         modelAsset->meshes.push_back(std::move(mesh));
     }
-    if (sourceIsGltf && !io->gltf.readAnimations(*modelAsset, files.read(path), readBuffer)) return false;
+    if (sourceIsGltf) {
+        if (!io->gltf.readAnimations(*modelAsset, files.read(path), readBuffer)) return false;
+    } else importAssimpAnimations(*scene, *modelAsset, names);
     Logger::Info("Model imported. path=" + modelAsset->sourcePath +
         ", meshes=" + std::to_string(modelAsset->meshes.size()) +
         ", materials=" + std::to_string(modelAsset->materials.size()) +
