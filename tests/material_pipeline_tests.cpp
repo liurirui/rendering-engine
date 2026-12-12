@@ -3,6 +3,8 @@
 #include <glfw3.h>
 #include <Engine/Assets/AssetManager.h>
 #include <Application/MaterialTextures.h>
+#include <Application/ProjectMaterials.h>
+#include <sstream>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Assets/ModelLoadQueue.h>
 #include <Engine/Assets/ShaderIncludes.h>
@@ -1782,6 +1784,136 @@ public:
     void shutdown() override { tasks.clear(); }
 };
 
+static void verifyLegacyMaterialSection(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    Scene scene("Legacy material");
+    auto asset = std::make_shared<MaterialAsset>();
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    asset->material.roughness = nan;
+    asset->material.emissiveColor = {nan, .2f, .3f};
+    asset->material.normalUV.rotation = nan;
+    const auto base = asset->material;
+    auto node = std::make_unique<SceneNode>();
+    for (int i = 0; i < 2; ++i) {
+        auto mesh = std::make_unique<Mesh>();
+        mesh->materialAsset = asset;
+        node->addMesh(std::move(mesh));
+    }
+    auto& a = *node->getMeshes()[0];
+    auto& b = *node->getMeshes()[1];
+    require(scene.attach(std::move(node)), "legacy setup failed");
+    ProjectMaterials section;
+    EditHistory history;
+    auto mismatch = base;
+    mismatch.emissiveColor.g = .5f;
+    const auto target = MaterialTarget::capture(scene, a, MaterialScope::Shared).value();
+    require(editMaterial(history, scene, target, {{"roughness", .5f}}) &&
+        section.bind(scene, a, "a", "shared", base) && !section.bind(scene, b, "b", "shared", mismatch) &&
+        section.bind(scene, b, "b", "shared", base), "old NaN confused shared binding");
+    std::stringstream file;
+    require(section.write(file, scene, assets) && file.str().find("emissive") == std::string::npos &&
+        file.str().find("uv.normal") == std::string::npos, "unchanged legacy NaN serialized");
+    asset->material.name = "Current name";
+    require(history.undo(scene) && std::isnan(asset->material.roughness) &&
+        section.restore(file, scene, assets, history) && asset->material.roughness == .5f &&
+        std::isnan(asset->material.emissiveColor.r) && asset->material.name == "Current name",
+        "legacy correction or metadata lost");
+}
+
+static void verifyProjectMaterials(FaultInjectingContext& context) {
+    const ModelSource source{"tests/fixtures/uv_sampler.gltf"};
+    std::string bytes;
+    const glm::vec3 red(1, 0, 0);
+    MaterialUV uv{1, {-2, .75f}, {.125f, -.5f}, .123456789f};
+    {
+        AssetManager assets(context, ".");
+        auto model = assets.loadModelAsset(source);
+        Scene scene("save");
+        require(model && scene.attach(Scene::instantiateModel(*model)) && scene.attach(Scene::instantiateModel(*model)),
+            "save fixture failed");
+        auto nodes = scene.getMeshNodes();
+        auto& left = *nodes[0]->getMeshes().front();
+        auto& right = *nodes[1]->getMeshes().front();
+        auto asset = left.materialAsset;
+        ProjectMaterials section;
+        require(section.bind(scene, left, "left/0", "paint", *asset->imported) &&
+            !section.bind(scene, right, "left/0", "paint", *asset->imported) &&
+            !section.bind(scene, right, "right/0", "duplicate", *asset->imported) &&
+            section.bind(scene, right, "right/0", "paint", *asset->imported), "binding alias accepted");
+        auto embedded = asset->material.diffuseMap;
+        auto sampler = embedded->desc().sampler;
+        sampler.addressModeV = SamplerAddressMode::MirroredRepeat;
+        auto image = assets.loadVariant({assets.textureSource(embedded).value(), true, sampler});
+        auto normal = assets.loadTexture2D("resources/textures/wood.png");
+        require(image && normal, "project images missing");
+        asset->material.roughness = .375f;
+        asset->material.doubleSided = true;
+        asset->material.normalMap = normal;
+        require(left.setMaterialOverride("baseColor", red) && left.setMaterialOverride("map.baseColor", image) &&
+            left.setMaterialOverride("map.emissive", MaterialTexture{}) && left.setMaterialOverride("uv.baseColor", uv) &&
+            left.setMaterialOverride("opacity", asset->material.opacity) &&
+            left.setMaterialOverride("shadingModel", ShadingModel::Toon), "override setup failed");
+        std::ostringstream out;
+        require(section.write(out, scene, assets) && out.str().find("relative") != std::string::npos &&
+            out.str().find("external") == std::string::npos, "project did not save portable references");
+        bytes = out.str();
+    }
+    // 新管理器和新场景，按相反顺序绑定。基础值在两次加载间变化，未编辑项应继续继承。
+    AssetManager assets(context, ".");
+    auto model = assets.loadModelAsset(source);
+    Scene scene("open");
+    require(model && scene.attach(Scene::instantiateModel(*model)) && scene.attach(Scene::instantiateModel(*model)),
+        "open fixture failed");
+    auto nodes = scene.getMeshNodes();
+    auto& left = *nodes[1]->getMeshes().front();
+    auto& right = *nodes[0]->getMeshes().front();
+    auto asset = right.materialAsset;
+    auto base = *asset->imported;
+    base.opacity = .625f;
+    ProjectMaterials section;
+    EditHistory history;
+    require(section.bind(scene, right, "right/0", "paint", base) &&
+        section.bind(scene, left, "left/0", "paint", base), "rebind failed");
+    auto target = MaterialTarget::capture(scene, right, MaterialScope::Shared).value();
+    require(editMaterial(history, scene, target, {{"roughness", .25f}}), "failed to prepare history");
+    const auto reject = [&](std::string text) {
+        std::istringstream in(text);
+        require(!section.restore(in, scene, assets, history) && history.canUndo() && !left.hasMaterialOverrides() &&
+            asset->material.roughness == .25f, "invalid document partially applied");
+    };
+    reject(bytes + "trailing");
+    reject(bytes.substr(0, bytes.size() - 4));
+    for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
+        {"materials 1", "materials 9"}, {"left/0", "other/0"}, {"right/0", "left/0"},
+        {"roughness ", "unknown "}, {"roughness ", "roughness .3 roughness "},
+        {"roughness 0.375", "roughness nan"}, {"opacity 1", "opacity 2"},
+        {"wood.png", "lost.png"}, {"uv.baseColor 1", "uv.baseColor 2"}}) {
+        auto text = bytes;
+        text.replace(text.find(from), from.size(), to);
+        reject(text);
+    }
+    std::istringstream validation(bytes);
+    require(section.validate(validation, scene, assets) && !left.hasMaterialOverrides() &&
+        asset->material.roughness == .25f && history.canUndo(), "validation changed scene or history");
+    std::istringstream in(bytes);
+    require(section.restore(in, scene, assets, history) && !history.canUndo() && !history.canRedo(),
+        "valid material restore failed");
+    const auto value = left.resolvedMaterial();
+    require(value.diffuseColor == red && right.resolvedMaterial().diffuseColor != red &&
+        value.roughness == .375f && value.doubleSided && value.shadingModel == ShadingModel::Toon &&
+        value.opacity == 1.f && right.resolvedMaterial().opacity == .625f && !right.hasMaterialOverrides() &&
+        value.baseColorUV == uv && !value.emissiveMap && left.materialInstance->overrides.find("map.emissive") &&
+        value.diffuseMap->desc().sampler.wrapV() == SamplerAddressMode::MirroredRepeat &&
+        value.normalMap->desc().format == TextureFormat::RGBA8_UNorm, "saved material values lost");
+    require(editMaterial(history, scene, target, {{"roughness", .85f}}) &&
+        left.resolvedMaterial().roughness == .85f && right.resolvedMaterial().roughness == .85f &&
+        history.undo(scene) && left.resolvedMaterial().roughness == .375f, "inheritance broke after open");
+    auto removed = scene.detach(nodes[1]);
+    std::istringstream stale(bytes);
+    require(removed && !section.restore(stale, scene, assets, history) && history.canRedo(),
+        "deleted object restored to another slot");
+}
+
 static void verifyTextureEditing(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     auto executor = std::make_unique<ManualModelExecutor>();
@@ -2756,6 +2888,8 @@ static void run() {
     AssetManager assets(context, ".");
     verifyTextureRequests(context);
     verifyTextureEditing(context);
+    verifyLegacyMaterialSection(context);
+    verifyProjectMaterials(context);
     checkModelImportRetry(context, assets);
     verifyModelPublication(context);
     verifyTexturePriority(context);

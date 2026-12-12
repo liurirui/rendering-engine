@@ -1,0 +1,35 @@
+#pragma once
+
+#include "MaterialEditing.h"
+#include <Assets/AssetManager.h>
+#include <iosfwd>
+#include <map>
+
+NAMESPACE_START
+
+// 项目文档的材质段。调用方提供文档对象槽 ID、共享子资源 ID 和未编辑的基础值。
+// 绑定仅在本次场景版本内有效，重导或重建场景后须以相同的文档 ID 重新绑定。
+class ProjectMaterials {
+public:
+    bool bind(Scene& scene, Mesh& mesh, std::string slotId, std::string assetId, const Material& base);
+    bool write(std::ostream& out, Scene& scene, const AssetManager& assets) const;
+    // 保存时可读回临时文件并校验依赖，不修改场景和历史。验证过程中可能填充图片缓存。
+    bool validate(std::istream& in, Scene& scene, AssetManager& assets) const;
+    // 读取到输入末尾，所有目标复核成功后才整体发布。失败不更改场景与历史。
+    bool restore(std::istream& in, Scene& scene, AssetManager& assets, EditHistory& history) const;
+
+private:
+    bool read(std::istream& in, Scene& scene, AssetManager& assets, EditHistory* history) const;
+    struct Binding {
+        MaterialTarget target;
+        std::string assetId;
+    };
+    struct Base {
+        std::weak_ptr<MaterialAsset> asset;
+        Material value;
+    };
+    std::map<std::string, Binding> slots_;
+    std::map<std::string, Base> bases_;
+};
+
+NAMESPACE_END

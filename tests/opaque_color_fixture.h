@@ -2,6 +2,8 @@
 
 #include "compute_buffer_fixture.h"
 #include <Application/MaterialTextures.h>
+#include <Application/ProjectMaterials.h>
+#include <sstream>
 #include <Renderer/RenderQueueBuilder.h>
 #include <Renderer/RenderQueue.h>
 #include <Scene/SceneRendering.h>
@@ -437,6 +439,13 @@ void main() {
         require(!textures.busy() && sample() == glm::vec3(1, 0, 0) && source.diffuseMap == original &&
             history.undo(preview) && sample() == glm::vec3(0, 1, 0) && !mesh.hasMaterialOverrides(),
             "sampler command or undo changed the wrong image");
+        ProjectMaterials project;
+        std::stringstream file;
+        require(project.bind(preview, mesh, "triangle/0", "paint", source) && history.redo(preview) &&
+            project.write(file, preview, assets) && history.undo(preview) && sample() == glm::vec3(0, 1, 0) &&
+            project.restore(file, preview, assets, history) && sample() == glm::vec3(1, 0, 0) &&
+            !history.canUndo() && !history.canRedo(), "reopened sampler changed the preview");
+        std::cout << backend << " material section: original green, restored red\n";
         std::cout << backend << " sampler command: red, undo: green\n";
         std::cout << backend << " async embedded repeat U: red, original: green\n";
         std::cout << backend << " imported UV1 nearest: white, clamp U repeat V: green\n";

@@ -64,6 +64,23 @@ std::vector<SceneNode::Id> MaterialTarget::affectedNodes(Scene& scene) const {
     return nodes;
 }
 
+bool sameMaterialValue(const MaterialValue& a, const MaterialValue& b) {
+    if (a.index() != b.index()) return false;
+    const auto equal = [](float x, float y) { return x == y || (std::isnan(x) && std::isnan(y)); };
+    if (const auto* x = std::get_if<float>(&a)) return equal(*x, std::get<float>(b));
+    if (const auto* x = std::get_if<glm::vec3>(&a)) {
+        const auto& y = std::get<glm::vec3>(b);
+        return equal(x->r, y.r) && equal(x->g, y.g) && equal(x->b, y.b);
+    }
+    if (const auto* x = std::get_if<MaterialUV>(&a)) {
+        const auto& y = std::get<MaterialUV>(b);
+        return x->set == y.set && equal(x->rotation, y.rotation) &&
+            equal(x->offset.x, y.offset.x) && equal(x->offset.y, y.offset.y) &&
+            equal(x->scale.x, y.scale.x) && equal(x->scale.y, y.scale.y);
+    }
+    return a == b;
+}
+
 namespace {
 // 不允许共享编辑把没有该坐标集的继承对象指向缺失属性。
 bool supportsUV(Scene& scene, const MaterialTarget& target, const Mesh& mesh, std::string_view id, unsigned set) {
@@ -86,23 +103,11 @@ struct MaterialPatch {
     MaterialOverrides after;
 };
 
-// 历史数据可能含 NaN，同一分量的两个 NaN 视为同一旧状态。新值仍由参数表严格校验。
-bool sameValue(const MaterialValue& a, const MaterialValue& b) {
-    if (a.index() != b.index()) return false;
-    const auto equal = [](float x, float y) { return x == y || (std::isnan(x) && std::isnan(y)); };
-    if (const auto* x = std::get_if<float>(&a)) return equal(*x, std::get<float>(b));
-    if (const auto* x = std::get_if<glm::vec3>(&a)) {
-        const auto& y = std::get<glm::vec3>(b);
-        return equal(x->r, y.r) && equal(x->g, y.g) && equal(x->b, y.b);
-    }
-    return a == b;
-}
-
 bool matches(const Mesh& mesh, MaterialScope scope, const MaterialParameter& parameter, const MaterialOverrides& state) {
     const auto* expected = state.find(parameter.id);
-    if (scope == MaterialScope::Shared) return expected && sameValue(parameter.read(mesh.effectiveMaterialAsset()->material), *expected);
+    if (scope == MaterialScope::Shared) return expected && sameMaterialValue(parameter.read(mesh.effectiveMaterialAsset()->material), *expected);
     const auto* actual = mesh.materialInstance ? mesh.materialInstance->overrides.find(parameter.id) : nullptr;
-    return actual && expected ? sameValue(*actual, *expected) : actual == expected;
+    return actual && expected ? sameMaterialValue(*actual, *expected) : actual == expected;
 }
 
 class MaterialCommand final : public EditCommand {
@@ -120,7 +125,7 @@ public:
         const auto id = patch_.ids.front();
         const auto* last = patch_.after.find(id);
         const auto* before = edit->patch_.before.find(id);
-        if (!last || !before || !sameValue(*last, *before) || !edit->patch_.after.find(id)) return false;
+        if (!last || !before || !sameMaterialValue(*last, *before) || !edit->patch_.after.find(id)) return false;
         patch_.after = std::move(edit->patch_.after);
         return true;
     }
