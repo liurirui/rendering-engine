@@ -1,9 +1,12 @@
 #include "ProjectDocument.h"
+#include "ProjectMeshes.h"
+#include "ProjectText.h"
 #include <Assets/AssetTypes.h>
 #include <Assets/ModelImporter.h>
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -75,17 +78,29 @@ struct Attachments {
 
 ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string preset)
     : scene_(scene), assets_(assets), preset_(std::move(preset)) {
-    // 预设由宿主确定性构造，名称只在创建时取一次，作为该预设定义中的对象键。
+    // 预设按唯一节点名和原始槽号配对。共享同一材质时用最小的持久槽键标识，避免依赖显示顺序。
+    std::map<std::string, Mesh*> slots;
     for (auto* node : scene.getMeshNodes()) {
         for (const auto& entry : node->getMeshes()) {
-            auto& mesh = *entry;
-            const auto slot = mesh.slotId();
-            const auto asset = mesh.effectiveMaterialAsset();
-            const auto id = "preset/" + field(node->GetName()) + "/" + std::to_string(slot);
-            if (!asset || mesh.sourceModel || node->GetName().empty() ||
-                !builtins_.bind(scene, mesh, id, id, asset->material)) valid_ = false;
+            const auto id = "preset/" + field(node->GetName()) + "/" + std::to_string(entry->slotId());
+            if (entry->sourceModel || node->GetName().empty() || !slots.emplace(id, entry.get()).second) valid_ = false;
         }
     }
+    std::map<const MaterialAsset*, std::string> originals;
+    for (const auto& [id, mesh] : slots) {
+        const auto asset = mesh->originalMaterialAsset();
+        const auto& key = originals.emplace(asset.get(), id).first->second;
+        if (!asset || !builtins_.bind(scene, *mesh, id, key, asset->material)) valid_ = false;
+    }
+}
+
+ProjectMeshSlots ProjectDocument::meshSlots(const ProjectMaterials& section) const {
+    std::size_t count = 0;
+    for (const auto* node : scene_.getMeshNodes()) count += node->getMeshes().size();
+    if (count != section.slots_.size()) throw std::invalid_argument("Project mesh slot count changed");
+    ProjectMeshSlots result;
+    for (const auto& [id, slot] : section.slots_) result.emplace(id, slot.target);
+    return result;
 }
 
 bool ProjectDocument::attachModel(const ModelAsset& model) {
@@ -123,12 +138,12 @@ bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& insta
         ambiguous = ambiguous || original.generatedName || original.name.empty();
         for (const auto& entry : node.getMeshes()) {
             auto& mesh = *entry;
-            // v1 中的原始槽位是实例化顺序。重排不改此键，删除后补位不能冒充原槽。
+            // 两版文件都按实例化时的原始槽号定位。重排不改此键，删除后补位不能冒充原槽。
             const auto i = mesh.slotId();
             if (i >= original.meshIndices.size()) return false;
             const auto& source = mesh.source;
             const auto& model = mesh.sourceModel;
-            const auto asset = mesh.effectiveMaterialAsset();
+            const auto asset = mesh.originalMaterialAsset();
             const auto index = original.meshIndices[i];
             if (index >= published->meshes.size() || source != published->meshes[index] ||
                 model != published || model->version.key != expected || !source || !asset ||
@@ -165,10 +180,16 @@ bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& insta
 
 bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     std::istringstream in(bytes);
+    in.imbue(std::locale::classic());
     std::string magic, preset;
-    std::size_t count;
-    if (!(in >> magic >> std::quoted(preset) >> count) || magic != "render-project-v1" ||
-        preset != preset_ || count > maxInstances) return false;
+    if (!(in >> magic >> std::quoted(preset)) || preset != preset_) return false;
+    const auto count = project_text::number(in);
+    if (count > maxInstances) return false;
+    const bool withMeshes = magic == "render-project-v2";
+    if (!withMeshes && magic != "render-project-v1") return false;
+    const std::string failure = validateOnly ? "Save failed. " : "Open failed. ";
+    status_ = failure + "Check model instances and registered slots.";
+    const auto revision = scene_.meshEditRevision();
     const bool rebuild = !validateOnly && instances_.empty();
     if (!rebuild && count != instances_.size()) return false;
     Attachments rollback{scene_};
@@ -180,9 +201,9 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     for (size_t i = 0; i < count; ++i) {
         std::string id;
         ModelSource source;
-        unsigned flip;
-        if (!(in >> id >> std::quoted(source.path) >> std::quoted(source.id) >> flip) || flip > 1 ||
-            !validInstance(assets_, id, source.path) || !ids.insert(id).second ||
+        if (!(in >> id >> std::quoted(source.path) >> std::quoted(source.id))) return false;
+        const auto flip = project_text::number<unsigned>(in);
+        if (flip > 1 || !validInstance(assets_, id, source.path) || !ids.insert(id).second ||
             source.id.find_first_of("\r\n") != std::string::npos || source.id.find(char(0)) != std::string::npos)
             return false;
         source.options.flipUVs = flip != 0;
@@ -195,11 +216,21 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
         if (first && !rebuild) {
             auto current = importModelAsset(resolved);
             auto published = assets_.loadModelAsset(resolved);
-            if (!current || !published || current->model->version.content != published->version.content) return false;
+            if (!current || !published) {
+                status_ = failure + "Cannot load model source at " + source.path + ".";
+                return false;
+            }
+            if (current->model->version.content != published->version.content) {
+                status_ = failure + "Model source changed at " + source.path + ". Restore the original file or reimport.";
+                return false;
+            }
         }
         if (rebuild) {
             auto model = first ? assets_.reimportModelAsset(resolved) : assets_.loadModelAsset(resolved);
-            if (!model) return false;
+            if (!model) {
+                status_ = failure + "Cannot load model source at " + source.path + ".";
+                return false;
+            }
             auto root = Scene::instantiateModel(*model);
             if (!root) return false;
             const auto runtimeId = root->getId();
@@ -211,8 +242,29 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
         if (it == candidate.end() || it->source.path != source.path || it->source.id != source.id ||
             it->source.options.flipUVs != source.options.flipUVs || !bindModel(section, *it)) return false;
     }
-    if (validateOnly) return section.validate(in, scene_, assets_);
-    if (!section.restore(in, scene_, assets_, history_)) return false;
+    ProjectMeshes meshes;
+    if (withMeshes) {
+        status_ = failure + "Check registered mesh slots.";
+        if (!meshes.read(in, scene_, assets_, meshSlots(section), validateOnly)) {
+            status_ = failure + meshes.error();
+            return false;
+        }
+    }
+    status_ = failure + "Check material bindings and images.";
+    ProjectMaterials::Prepared materials;
+    const auto format = withMeshes ? ProjectMaterials::Format::WithBindings : ProjectMaterials::Format::Original;
+    if (!section.prepare(in, scene_, assets_, format, materials)) return false;
+    if (revision != scene_.meshEditRevision() || (withMeshes && !meshes.ready(scene_))) {
+        status_ = "Mesh sources or edits changed during project validation.";
+        return false;
+    }
+    if (validateOnly) return true;
+
+    // 先完成上传和目标复核，再交换场景引用，成功后才清除旧历史。
+    materials.publish();
+    if (withMeshes) meshes.publish(scene_);
+    scene_.notifyMeshEdit();
+    history_.clear();
     instances_.swap(candidate);
     rollback.added.clear();
     return true;
@@ -223,13 +275,16 @@ bool ProjectDocument::save(const fs::path& path) try {
     if (!valid_ || path.extension() != ".renderproj" || instances_.size() > maxInstances) return false;
     ProjectMaterials section = builtins_;
     std::ostringstream out;
-    out << "render-project-v1 " << std::quoted(preset_) << ' ' << instances_.size() << '\n';
+    out.imbue(std::locale::classic());
+    out << "render-project-v2 " << std::quoted(preset_) << ' ' << instances_.size() << '\n';
     for (const auto& item : instances_) {
         if (!bindModel(section, item)) return false;
         out << item.id << ' ' << std::quoted(item.source.path) << ' ' << std::quoted(item.source.id)
             << ' ' << item.source.options.flipUVs << '\n';
     }
-    if (!section.write(out, scene_, assets_) || out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;
+    if (!ProjectMeshes::write(out, scene_, meshSlots(section)) ||
+        !section.write(out, scene_, assets_, ProjectMaterials::Format::WithBindings) ||
+        out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;
     TemporaryFile temp{path.parent_path() / (newPersistentId() + ".tmp")};
     const auto bytes = out.str();
     std::ofstream file(temp.path, std::ios::binary);
@@ -238,6 +293,7 @@ bool ProjectDocument::save(const fs::path& path) try {
     if (!file) return false;
     const auto saved = readFile(temp.path);
     if (saved != bytes || !read(saved, true)) return false;
+    status_ = "Save failed. Could not replace the project file.";
     fs::rename(temp.path, path);
     temp.path.clear();
     status_ = "Project saved";

@@ -986,14 +986,14 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             config.path = assetManager.resolvePath(".");
             config.fileName = "scene.renderproj";
             config.flags = ImGuiFileDialogFlags_ConfirmOverwrite | ImGuiFileDialogFlags_Modal;
-            dialog->OpenDialog("SaveProject", "Save materials and model instances", ".renderproj", config);
+            dialog->OpenDialog("SaveProject", "Save meshes, materials and model instances", ".renderproj", config);
         }
         ImGui::SameLine();
         if (ImGui::Button("Open project")) {
             IGFD::FileDialogConfig config;
             config.path = assetManager.resolvePath(".");
             config.flags = ImGuiFileDialogFlags_Modal;
-            dialog->OpenDialog("OpenProject", "Open materials and model instances", ".renderproj", config);
+            dialog->OpenDialog("OpenProject", "Open meshes, materials and model instances", ".renderproj", config);
         }
         ImGui::EndDisabled();
         if (dialog->Display("SaveProject")) {
@@ -1005,7 +1005,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 frameOptions.resetMotionHistory = true;
             dialog->Close();
         }
-        ImGui::TextDisabled("Project v1: materials and imported models only");
+        ImGui::TextDisabled("Project v2 saves mesh edits, materials and imported models");
         if (!document.status().empty()) ImGui::TextWrapped("%s", document.status().c_str());
 
         pushActionButtonStyle();

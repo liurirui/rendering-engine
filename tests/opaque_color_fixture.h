@@ -20,6 +20,7 @@
 #include <cmath>
 #include <chrono>
 #include <thread>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <optional>
@@ -317,22 +318,26 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
             item.castShadows = false;
             return input;
         };
-        const auto check = [&](const RenderFrameInput& input, glm::vec2 right, glm::vec2 left) {
+        const auto checkBasis = [&](Renderer& viewport, const RenderFrameInput& input,
+            glm::vec2 right, glm::vec2 left, float roughness) {
             RenderFrameOptions probe;
             probe.exportNormalRoughness = true;
             beginFrame();
-            const auto frame = renderer.renderFrame(input, camera, probe);
+            const auto frame = viewport.renderFrame(input, camera, probe);
             endFrame();
-            require(frame.sceneNormalRoughness && !renderer.getLastRenderGraphStats().failedPassCount,
+            require(frame.sceneNormalRoughness && !viewport.getLastRenderGraphStats().failedPassCount,
                 "edited basis surface not rendered");
             const auto pixels = readPixels(*frame.sceneNormalRoughness);
             const auto matches = [&](float x, glm::vec2 expected) {
                 const auto i = pixelIndex(frame.sceneExtent, projectPixel(frame.sceneExtent, {x, 0, 0}));
                 const auto actual = pixels.at(i);
-                return actual.a == 1.f && glm::all(glm::lessThanEqual(glm::abs(glm::vec2(actual) - expected),
-                    glm::vec2(.51f / 255.f)));
+                return actual.a == 1.f && std::abs(actual.b - roughness) < .51f / 255.f &&
+                    glm::all(glm::lessThanEqual(glm::abs(glm::vec2(actual) - expected), glm::vec2(.51f / 255.f)));
             };
-            require(matches(.5f, right) && matches(-.5f, left), "edited basis changed the wrong face or direction");
+            require(matches(.5f, right) && matches(-.5f, left), "edited basis face, direction or roughness mismatch");
+        };
+        const auto check = [&](const RenderFrameInput& input, glm::vec2 right, glm::vec2 left) {
+            checkBasis(renderer, input, right, left, 1.f);
         };
         // 旧法线 (0,-.6,.8) 上正交化的 +Y 为 (0,.8,.6)。八面体编码时两者的 L1 范数均为 1.4。
         const glm::vec2 oldNormal(.5f, 2.f / 7.f), oldTangent(.5f, 11.f / 14.f);
@@ -359,6 +364,58 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         check(beforeTangents, oldTangent, oldTangent);
         std::cout << backend << " edited basis: left N +Z, T +Y, B +X, right and previous versions unchanged, bytes "
                   << fullStats.patchBytes - initialStats.patchBytes << '/' << localStats.patchBytes - fullStats.patchBytes << '\n';
+
+        // 两次独立创建同一预设。前景遮挡片隐藏后，射线和渲染都应命中后方的独立副本。
+        const auto file = std::filesystem::temp_directory_path() / (newPersistentId() + ".renderproj");
+        for (bool reopen : {false, true}) {
+            AssetManager projectAssets(context, ".");
+            Scene world("Basis project");
+            const auto initial = projectAssets.loadProceduralMesh("preset:split-quad", splitQuad);
+            require(initial != nullptr, "project geometry unavailable");
+            const auto attach = [&](const char* name, glm::vec3 position) {
+                auto node = std::make_unique<SceneNode>(name);
+                node->getTransform().setLocalPosition(position);
+                auto mesh = std::make_unique<Mesh>();
+                mesh->source = initial;
+                mesh->publishGeometry(initial);
+                mesh->materialAsset = std::make_shared<MaterialAsset>();
+                node->addMesh(std::move(mesh));
+                auto* result = node.get();
+                require(world.attach(std::move(node)), "could not attach preset mesh");
+                return result;
+            };
+            auto* target = attach("Edited", {0, 0, 0});
+            auto& copy = *target->getMeshes().front();
+            auto& front = *attach("Front", {0, 0, 1})->getMeshes().front();
+            auto& peer = *attach("Peer", {4, 0, 0})->getMeshes().front();
+            front.materialAsset->material.roughness = .25f;
+            const auto originalMaterial = copy.materialAsset;
+            ProjectDocument project(world, projectAssets, "basis");
+            if (reopen) {
+                require(project.open(file), "failed to reopen the edited mesh project");
+            } else {
+                auto& history = project.history();
+                require(editMeshBasis(history, world, projectAssets, copy, MeshEditScope::Shared, MeshBasisMode::Tangents) &&
+                    editMeshBasis(history, world, projectAssets, copy, MeshEditScope::Instance, MeshBasisMode::NormalsAndTangents, 1u) &&
+                    setMeshMaterial(history, world, copy, front.materialAsset) && setMeshVisible(history, world, front, false) &&
+                    project.save(file), "could not save mesh edits");
+                std::ifstream saved(file);
+                std::string magic;
+                require((saved >> magic) && magic == "render-project-v2", "mesh project did not use version 2");
+            }
+            const auto hit = world.pickRay({-.5, 0, 3}, {0, 0, -1});
+            require(hit && hit->node == target->getId() && hit->slot == copy.slotId() && hit->face == 1 &&
+                !front.visible && copy.originalMaterialAsset() == originalMaterial &&
+                copy.effectiveMaterialAsset() == front.materialAsset && copy.hasMaterialBindingOverride() &&
+                front.geometryAsset() == peer.geometryAsset() && front.geometryAsset() != initial &&
+                copy.geometryAsset() != front.geometryAsset() && front.hasTangents && copy.hasTangents,
+                "mesh project lost picking, visibility, original material or shared geometry");
+            Renderer viewport(context, projectAssets);
+            viewport.resize(81, 47);
+            checkBasis(viewport, extractRenderFrameInput(world), oldNormal, {.5f, .5f}, .25f);
+        }
+        std::filesystem::remove(file);
+        std::cout << backend << " reopened mesh v2: shared pair, independent face 1 picked, left N +Z, roughness 0.25\n";
     }
     const glm::vec4 expectedBlend(glm::mix(glm::mix(baseColor, farColor, .5f), nearColor, .25f), 1.f);
     // 无直射与环境贴图时，单位环境色使线性 HDR 等于基础色。左右两块共用几何和基础资产。

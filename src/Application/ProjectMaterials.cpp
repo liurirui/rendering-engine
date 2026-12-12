@@ -1,5 +1,5 @@
 #include "ProjectMaterials.h"
-#include <charconv>
+#include "ProjectText.h"
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -10,43 +10,17 @@
 NAMESPACE_START
 
 namespace {
-void check(bool ok) {
-    if (!ok) throw std::invalid_argument("Invalid project material section");
-}
-
-bool validId(const std::string& id) {
-    return !id.empty() && id.size() <= 65536 && id.find_first_of("\n\r") == std::string::npos &&
-        id.find(char(0)) == std::string::npos;
-}
-
-std::string quotedId(std::istream& in) {
-    std::string id;
-    in >> std::ws;
-    check(in.peek() == '"' && (in >> std::quoted(id)) && validId(id));
-    return id;
-}
-
-template<class T>
-T number(std::istream& in) {
-    std::string token;
-    check(bool(in >> token));
-    T value{};
-    const auto end = token.data() + token.size();
-    const auto result = std::from_chars(token.data(), end, value);
-    check(result.ec == std::errc{} && result.ptr == end);
-    return value;
-}
+using project_text::check;
+using project_text::expect;
+using project_text::number;
+using project_text::quotedId;
+using project_text::validId;
 
 template<class T>
 T enumeration(std::istream& in, T last) {
     const auto value = number<unsigned>(in);
     check(value <= static_cast<unsigned>(last));
     return static_cast<T>(value);
-}
-
-void expect(std::istream& in, std::string_view expected) {
-    std::string word;
-    check((in >> word) && word == expected);
 }
 
 void writeImage(std::ostream& out, const AssetManager& assets, const MaterialParameter& field,
@@ -148,9 +122,10 @@ MaterialOverrides readValues(std::istream& in, AssetManager& assets) {
 }
 
 bool ProjectMaterials::bind(Scene& scene, Mesh& mesh, std::string slotId, std::string assetId, const Material& base) {
-    auto target = MaterialTarget::capture(scene, mesh, MaterialScope::Instance);
+    auto target = MeshTarget::capture(scene, mesh);
     if (!target || !validId(slotId) || !validId(assetId) || slots_.count(slotId)) return false;
-    const auto asset = mesh.effectiveMaterialAsset();
+    const auto asset = mesh.originalMaterialAsset();
+    if (!asset) return false;
     for (const auto& [key, binding] : slots_)
         if (binding.target.sameTarget(*target)) return false;
     for (const auto& [key, entry] : bases_)
@@ -163,14 +138,19 @@ bool ProjectMaterials::bind(Scene& scene, Mesh& mesh, std::string slotId, std::s
     return true;
 }
 
-bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager& assets) const try {
+bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager& assets) const {
+    return write(out, scene, assets, Format::Original);
+}
+
+bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager& assets, Format format) const try {
     std::ostringstream buffer;
     buffer.imbue(std::locale::classic());
     buffer << std::setprecision(std::numeric_limits<float>::max_digits10);
-    buffer << "materials 1 " << bases_.size() << ' ' << slots_.size() << '\n';
+    std::map<const MaterialAsset*, std::string> ids;
+    buffer << (format == Format::WithBindings ? "materials 2 " : "materials 1 ") << bases_.size() << ' ' << slots_.size() << '\n';
     for (const auto& [key, base] : bases_) {
         const auto asset = base.asset.lock();
-        check(bool(asset));
+        check(asset && ids.emplace(asset.get(), key).second);
         buffer << "asset " << std::quoted(key) << '\n';
         // 共享值相对导入或程序化初始值存差异；实例始终逐项保存真实覆盖，不能由有效值推断。
         MaterialOverrides changes;
@@ -181,8 +161,12 @@ bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager
     }
     for (const auto& [key, binding] : slots_) {
         const auto* mesh = binding.target.resolve(scene);
-        check(mesh && mesh->effectiveMaterialAsset() == bases_.at(binding.assetId).asset.lock());
-        buffer << "slot " << std::quoted(key) << ' ' << std::quoted(binding.assetId) << '\n';
+        check(mesh && mesh->originalMaterialAsset() == bases_.at(binding.assetId).asset.lock());
+        buffer << "slot " << std::quoted(key) << ' ' << std::quoted(binding.assetId);
+        const auto& current = ids.at(mesh->effectiveMaterialAsset().get());
+        if (format == Format::WithBindings) buffer << ' ' << std::quoted(current);
+        else check(current == binding.assetId);
+        buffer << '\n';
         if (mesh->materialInstance) writeValues(buffer, assets, mesh->materialInstance->overrides);
         else buffer << "end\n";
     }
@@ -194,18 +178,25 @@ bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager
 }
 
 bool ProjectMaterials::restore(std::istream& in, Scene& scene, AssetManager& assets, EditHistory& history) const {
-    return read(in, scene, assets, &history);
+    Prepared result;
+    if (!prepare(in, scene, assets, Format::Original, result)) return false;
+    result.publish();
+    history.clear();
+    return true;
 }
 
 bool ProjectMaterials::validate(std::istream& in, Scene& scene, AssetManager& assets) const {
-    return read(in, scene, assets, nullptr);
+    Prepared result;
+    return prepare(in, scene, assets, Format::Original, result);
 }
 
-bool ProjectMaterials::read(std::istream& in, Scene& scene, AssetManager& assets, EditHistory* history) const try {
+bool ProjectMaterials::prepare(std::istream& in, Scene& scene, AssetManager& assets, Format format,
+    Prepared& result) const try {
     expect(in, "materials");
-    check(number<unsigned>(in) == 1 && number<size_t>(in) == bases_.size() && number<size_t>(in) == slots_.size());
+    const bool withBindings = format == Format::WithBindings;
+    check(number<unsigned>(in) == (withBindings ? 2u : 1u) &&
+        number<size_t>(in) == bases_.size() && number<size_t>(in) == slots_.size());
     std::map<std::string, Material> shared;
-    std::map<std::string, std::shared_ptr<MaterialInstance>> local;
     for (size_t i = 0; i < bases_.size(); ++i) {
         expect(in, "asset");
         const auto key = quotedId(in);
@@ -213,50 +204,52 @@ bool ProjectMaterials::read(std::istream& in, Scene& scene, AssetManager& assets
         check(!shared.count(key));
         shared.emplace(key, readValues(in, assets).resolve(base.value));
     }
+    std::map<std::string, Prepared::Local> local;
     for (size_t i = 0; i < slots_.size(); ++i) {
         expect(in, "slot");
         const auto key = quotedId(in);
         const auto& binding = slots_.at(key);
         check(!local.count(key) && quotedId(in) == binding.assetId);
+        const auto assigned = withBindings ? quotedId(in) : binding.assetId;
+        auto& update = local[key];
+        update.asset = bases_.at(assigned).asset.lock();
+        check(bool(update.asset));
         auto overrides = readValues(in, assets);
-        auto& instance = local[key];
         if (!overrides.empty()) {
-            instance = std::make_shared<MaterialInstance>(bases_.at(binding.assetId).asset.lock());
-            instance->overrides = std::move(overrides);
+            update.instance = std::make_shared<MaterialInstance>(update.asset);
+            update.instance->overrides = std::move(overrides);
         }
     }
     in >> std::ws;
     check(in.eof() && !in.bad());
 
-    // 载图可能调用设备。完成所有读取后重新解析目标，发布阶段只交换已准备好的值和引用。
-    struct Update {
-        Mesh* mesh;
-        std::shared_ptr<MaterialAsset> asset;
-        std::shared_ptr<MaterialInstance> instance;
-    };
-    std::vector<Update> updates;
+    // 载图可能调用设备。最后才借用槽地址，发布前不能再运行会撤场的回调。
+    for (auto& [key, value] : shared) {
+        auto asset = bases_.at(key).asset.lock();
+        check(bool(asset));
+        result.shared.push_back({std::move(asset), std::move(value)});
+    }
     for (const auto& [key, binding] : slots_) {
-        auto* mesh = binding.target.resolve(scene);
-        auto asset = bases_.at(binding.assetId).asset.lock();
-        check(mesh && asset && mesh->effectiveMaterialAsset() == asset);
-        updates.push_back({mesh, asset, local.at(key)});
+        auto& update = local.at(key);
+        update.mesh = binding.target.resolve(scene);
+        check(update.mesh && update.mesh->originalMaterialAsset() == bases_.at(binding.assetId).asset.lock());
+        result.local.push_back(std::move(update));
     }
-    if (!history) return true;
-    static_assert(std::is_nothrow_swappable_v<Material>);
-    for (auto& [key, material] : shared) {
-        auto& current = bases_.at(key).asset.lock()->material;
-        // 名称属于资产元数据，材质段只恢复参数表中的值。
-        current.name.swap(material.name);
-        std::swap(current, material);
-    }
-    for (auto& update : updates) {
-        update.mesh->materialAsset = std::move(update.asset);
-        update.mesh->materialInstance = std::move(update.instance);
-    }
-    history->clear();
     return true;
 } catch (const std::exception&) {
     return false;
+}
+
+void ProjectMaterials::Prepared::publish() noexcept {
+    static_assert(std::is_nothrow_swappable_v<Material>);
+    for (auto& change : shared) {
+        auto& current = change.asset->material;
+        // 名称属于资产元数据，材质段只恢复参数表中的值。
+        current.name.swap(change.value.name);
+        std::swap(current, change.value);
+    }
+    for (auto& update : local)
+        update.mesh->publishMaterialBinding(std::move(update.asset), std::move(update.instance));
 }
 
 NAMESPACE_END

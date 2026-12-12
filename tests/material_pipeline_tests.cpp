@@ -5,6 +5,7 @@
 #include <Application/MaterialTextures.h>
 #include "mesh_primitives_fixture.h"
 #include "mesh_editing_fixture.h"
+#include "mesh_project_fixture.h"
 #include <Application/ProjectDocument.h>
 #include <sstream>
 #include <Engine/Assets/AssetTypes.h>
@@ -1857,6 +1858,62 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
     const auto folder = fs::path("logs/material-regression") / newPersistentId();
     const auto moved = folder / "moved";
     fs::create_directories(moved);
+    const auto read = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    // 固定的旧文件不经过当前写出器。运行时重排两个预设槽后仍须按原槽恢复实例覆盖。
+    {
+        AssetManager assets(context, ".");
+        Scene scene("compatibility");
+        auto node = std::make_unique<SceneNode>("Legacy");
+        auto* mounted = node.get();
+        for (int i = 0; i < 2; ++i) {
+            auto mesh = std::make_unique<Mesh>();
+            mesh->materialAsset = std::make_shared<MaterialAsset>();
+            node->addMesh(std::move(mesh));
+        }
+        require(scene.attach(std::move(node)), "legacy preset attachment failed");
+        ProjectDocument legacy(scene, assets, "legacy");
+        auto& first = *mounted->getMeshes()[0];
+        auto& second = *mounted->getMeshes()[1];
+        const auto file = folder / "legacy.renderproj";
+        std::ofstream(file, std::ios::binary) << R"(render-project-v1 "legacy" 0
+materials 1 2 2
+asset "preset/6:Legacy/0"
+roughness 0.625
+end
+asset "preset/6:Legacy/1"
+end
+slot "preset/6:Legacy/0" "preset/6:Legacy/0"
+baseColor 1 0 0
+end
+slot "preset/6:Legacy/1" "preset/6:Legacy/1"
+end
+)";
+        require(mounted->swapMeshes(first.slotId(), second.slotId()) &&
+            setMeshMaterial(legacy.history(), scene, first, second.materialAsset) && legacy.open(file) &&
+            !legacy.history().canUndo() && !first.hasMaterialBindingOverride() && first.hasMaterialOverrides() &&
+            first.resolvedMaterial().roughness == .625f && first.resolvedMaterial().diffuseColor == glm::vec3(1, 0, 0) &&
+            !second.hasMaterialOverrides(), "legacy material section followed display order");
+        require(legacy.save(file) && legacy.open(file) && first.resolvedMaterial().roughness == .625f,
+            "legacy material section did not upgrade to a mesh project");
+        const auto upgraded = read(file);
+        const auto slot = upgraded.find("slot \"preset/6:Legacy/0\"");
+        require(slot != std::string::npos, "missing upgraded slot");
+        const auto originalKey = upgraded.find("Legacy/0", upgraded.find("Legacy/0", slot) + 1);
+        const auto assignedKey = upgraded.find("Legacy/0", originalKey + 1);
+        require(originalKey != std::string::npos && assignedKey != std::string::npos &&
+            setMeshVisible(legacy.history(), scene, first, false), "invalid binding fixture");
+        for (auto position : {originalKey, assignedKey}) {
+            auto invalid = upgraded;
+            // 原始绑定指向另一个有效资产，或当前绑定指向不存在的资产，两者都应整批拒绝。
+            invalid[position + 7] = position == originalKey ? '1' : '9';
+            std::ofstream(file, std::ios::binary) << invalid;
+            require(!legacy.open(file) && !first.visible && legacy.history().canUndo() &&
+                !first.hasMaterialBindingOverride(), "invalid binding changed the scene");
+        }
+    }
     const auto path = folder / "saved.renderproj";
     const auto source = folder / "two copies.gltf";
     const auto copy = moved / source.filename();
@@ -1864,10 +1921,6 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
     fs::copy_file("tests/fixtures/uv_sampler.gltf", source);
     fs::copy_file(source, copy);
     const glm::vec3 red(1, 0, 0);
-    const auto read = [](const fs::path& file) {
-        std::ifstream in(file, std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(in), {});
-    };
     std::string saved;
     {
         AssetManager assets(context, folder.generic_string());
@@ -1902,6 +1955,12 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
         std::ofstream(target, std::ios::binary) << saved << "broken";
         require(!reopened.open(target) && scene.getRootChildren().empty(), "invalid project left attached objects");
         std::ofstream(target, std::ios::binary) << saved;
+        // 仅改变具名模型的文件内容，不改变模型路径、资产 ID、网格名或顶点。
+        std::ofstream(copy, std::ios::app | std::ios::binary) << " ";
+        require(!reopened.open(target) && scene.getRootChildren().empty() &&
+            reopened.status().find("Mesh source mismatch at instance/") != std::string::npos,
+            "named model source version mismatch was ignored");
+        fs::copy_file(source, copy, fs::copy_options::overwrite_existing);
         require(reopened.open(target) && scene.getRootChildren().size() == 2, "fresh project failed to reopen");
         const auto nodes = scene.getMeshNodes();
         auto& a = *nodes.at(0)->getMeshes().front();
@@ -3144,6 +3203,7 @@ static void run() {
     verifyTextureRequests(context);
     verifyTextureEditing(context);
     verifyProjectDocument(context);
+    verifyMeshProject(context);
     verifyLegacyMaterialSection(context);
     verifyProjectMaterials(context);
     checkModelImportRetry(context, assets);

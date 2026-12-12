@@ -19,10 +19,29 @@ public:
     bool restore(std::istream& in, Scene& scene, AssetManager& assets, EditHistory& history) const;
 
 private:
-    bool read(std::istream& in, Scene& scene, AssetManager& assets, EditHistory* history) const;
+    friend class ProjectDocument;
+    // 限文档在同一次设备线程调用中使用。准备阶段验证到文件末尾，发布阶段不再读文件或申请资源。
+    struct Prepared {
+        struct Shared {
+            std::shared_ptr<MaterialAsset> asset;
+            Material value;
+        };
+        struct Local {
+            Mesh* mesh;
+            std::shared_ptr<MaterialAsset> asset;
+            std::shared_ptr<MaterialInstance> instance;
+        };
+        std::vector<Shared> shared;
+        std::vector<Local> local;
+        void publish() noexcept;
+    };
+    enum class Format { Original, WithBindings };
+    bool write(std::ostream& out, Scene& scene, const AssetManager& assets, Format format) const;
+    bool prepare(std::istream& in, Scene& scene, AssetManager& assets, Format format, Prepared& result) const;
+
     struct Binding {
-        MaterialTarget target;
-        std::string assetId;
+        MeshTarget target;
+        std::string assetId; // 原始基础资产的文档键，换绑不会改变它。
     };
     struct Base {
         std::weak_ptr<MaterialAsset> asset;

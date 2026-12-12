@@ -27,6 +27,8 @@ private:
         std::vector<SceneNode::Id> nodes;
     };
     bool read(const std::string& bytes, bool validateOnly);
+    // 网格段与材质段使用完全相同的对象槽集合。
+    std::map<std::string, MeshTarget> meshSlots(const ProjectMaterials& section) const;
     bool bindModel(ProjectMaterials& section, const Instance& instance) const;
     Scene& scene_;
     AssetManager& assets_;
