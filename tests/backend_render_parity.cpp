@@ -14,6 +14,7 @@
 #include <RHI/Shader.h>
 #include <RHI/ShaderLayout.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
+#include <RHI/Vulkan/VulkanUpload.h>
 #include "compute_buffer_fixture.h"
 #include "analytic_fog_fixture.h"
 #include "cluster_light_fixture.h"
@@ -52,6 +53,8 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -941,9 +944,66 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
     return samples;
 }
 
+void verifyUploadRetirement(VulkanRenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame) {
+    int queries = 0;
+    const auto status = waitForUploadRetirement([] { return VK_ERROR_OUT_OF_HOST_MEMORY; },
+        [&] { return ++queries == 1 ? VK_NOT_READY : VK_SUCCESS; });
+    require(status == VK_SUCCESS && queries == 2, "failed wait permitted premature retirement");
+    require(waitForUploadRetirement([] { return VK_ERROR_DEVICE_LOST; }, [&] { ++queries; return VK_SUCCESS; })
+        == VK_ERROR_DEVICE_LOST && queries == 2, "lost device reported success");
+
+    beginFrame();
+    endFrame();
+    // 保持已提交帧，不开启下一帧，也不调用读回或全局等待。
+    TextureDesc desc;
+    desc.width = desc.height = 4;
+    desc.sampler.mipmapMode = MipmapMode::Linear;
+    std::array<unsigned char, 64> pixels{};
+    require(!context.submitTexture(desc, {pixels.data(), pixels.size() - 1}) &&
+        context.uploadStagingBytes() == 0, "short upload was accepted or leaked staging");
+    for (int batch = 0; batch < 4; ++batch) {
+        auto task = context.submitTexture(desc, {pixels.data(), pixels.size()});
+        require(task && context.uploadStagingBytes() == pixels.size(), "missing active staging");
+        if (batch % 2) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!task->ready() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+            require(task->ready(), "independent upload timed out");
+        }
+        task.reset();
+        require(context.uploadStagingBytes() == 0, "staging retirement waited for next frame");
+    }
+}
+
+void verifyTextureSubmission(RenderContext& context, const ReadPixel& readPixel) {
+    TextureDesc desc;
+    desc.debugName = "upload/independent";
+    desc.width = desc.height = 4;
+    desc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
+    desc.sampler.mipmapMode = MipmapMode::Linear;
+    std::array<unsigned char, 64> pixels{};
+    pixels.fill(127);
+    TextureUpload2D data{pixels.data(), pixels.size()};
+    auto first = context.submitTexture(desc, data);
+    auto second = context.submitTexture(desc, data);
+    require(first && second && first->stagingBytes() ==
+        (context.backend() == RenderBackend::Vulkan ? pixels.size() : 0), "wrong texture staging ownership");
+    // 客户端内存可立即覆盖。提前放弃第二次提交不能破坏第一次提交。
+    pixels.fill(0);
+    second.reset();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!first->ready() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    auto texture = first->take();
+    require(texture && !first->take(), "texture submission did not transfer exactly once");
+    first.reset();
+    const auto value = readPixel(*texture, 2, 2);
+    require(std::abs(value.r - 127.f / 255.f) < .005f, "submitted texture lost initial pixels");
+}
+
 std::array<glm::vec4, 3> captureDirect(RenderContext& context, const FrameCallback& beginFrame,
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     context.windowsWidth = context.windowsHeight = extent;
+    verifyTextureSubmission(context, readPixel);
     AssetManager assets(context, ".");
     const auto model = assets.loadModelAsset("tests/fixtures/packed.gltf");
     require(model && !model->meshes.empty(), "host could not prepare the model asset");
@@ -3173,15 +3233,22 @@ void verifyUpscaleMipBias(RenderContext& context, AssetManager& assets, Renderer
     desc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
     desc.sampler.mipmapMode = MipmapMode::Nearest;
     desc.mipLevels = 3;
-    beginFrame();
-    std::shared_ptr<Texture2D> mipTexture = context.createTexture2D(desc);
+    // 上传生成完整的三级内容，只清除第 0、2 级。后续 TAAU 必须采到上传生成的第 1 级。
+    std::vector<std::array<unsigned char, 4>> source(64 * 64, {191, 64, 128, 255});
+    auto upload = context.submitTexture(desc, {source.data(), source.size() * sizeof(source.front())});
+    require(upload != nullptr, "missing mip bias upload");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!upload->ready() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    std::shared_ptr<Texture2D> mipTexture = upload->take();
     require(mipTexture != nullptr, "missing mip bias fixture texture");
-    for (std::uint32_t level = 0; level < desc.mipLevels; ++level) {
+    upload.reset();
+    beginFrame();
+    for (std::uint32_t level : {0u, 2u}) {
         FrameBufferInfo framebuffer;
         auto& color = framebuffer.colorAttachments.emplace_back();
         color.texture = mipTexture.get();
         color.subresource.mipLevel = level;
-        color.clearColor = level == 1 ? glm::vec4(.75f, .25f, .5f, 1.f) : glm::vec4(0.f);
+        color.clearColor = glm::vec4(0.f);
         require(context.beginRendering(framebuffer), "could not initialize mip bias fixture");
         context.endRendering();
     }
@@ -6193,6 +6260,7 @@ void main() { outputData.value = 1.0lf; }
                 "OpenGL and Vulkan tone-mapped linear colors differed");
         }
         const auto openGLHost = captureDirect(gl, noop, noop, readGL);
+        verifyUploadRetirement(vulkan, beginVulkan, endVulkan);
         const auto vulkanHost = captureDirect(vulkan, beginVulkan, endVulkan, readVulkan);
         for (std::size_t index = 0; index < openGLHost.size(); ++index) {
             const float delta = glm::length(openGLHost[index] - vulkanHost[index]);

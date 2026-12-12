@@ -75,6 +75,7 @@ struct VulkanRenderContext::State {
     bool recording = false;
     std::shared_ptr<FrameSubmission> frameSubmission;
     bool submitted = false;
+    std::size_t uploadStagingBytes = 0;
     bool rendering = false;
     std::atomic<unsigned int> validationErrorCount{0};
     unsigned int frameValidationErrorBaseline = 0;
@@ -134,6 +135,7 @@ struct VulkanRenderContext::State::Texture final : Texture2D {
     State& owner;
     VkImage image = VK_NULL_HANDLE;
     bool ownsImage = false;
+    bool unpublishedUpload = false;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView sampledView = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;

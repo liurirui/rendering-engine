@@ -1,4 +1,6 @@
 #include "VulkanInternal.h"
+#include "VulkanUpload.h"
+#include <cstdio>
 
 #include <Base/Logger.h>
 #include <algorithm>
@@ -249,12 +251,13 @@ VulkanBuffer VulkanRenderContext::State::createBuffer(VkDeviceSize size, VkBuffe
     }
 }
 
+static void releaseBuffer(VkDevice device, VulkanBuffer buffer) noexcept {
+    if (buffer.buffer) vkDestroyBuffer(device, buffer.buffer, nullptr);
+    if (buffer.memory) vkFreeMemory(device, buffer.memory, nullptr);
+}
+
 void VulkanRenderContext::State::destroyBuffer(VulkanBuffer buffer) {
-    const auto logical = device;
-    defer([logical, buffer] {
-        if (buffer.buffer) vkDestroyBuffer(logical, buffer.buffer, nullptr);
-        if (buffer.memory) vkFreeMemory(logical, buffer.memory, nullptr);
-    });
+    defer([logical = device, buffer] { releaseBuffer(logical, buffer); });
 }
 
 std::optional<ComputeCapabilities> VulkanRenderContext::computeCapabilities() const {
@@ -420,13 +423,16 @@ VulkanRenderContext::State::Texture::~Texture() {
     auto samplerHandle = sampler;
     auto sampleView = sampledView;
     auto attachmentViews = std::move(views);
-    owner.defer([logical, ownedImage, ownedMemory, samplerHandle, sampleView, attachmentViews] {
+    auto release = [logical, ownedImage, ownedMemory, samplerHandle, sampleView,
+        attachmentViews = std::move(attachmentViews)] {
         for (const auto& view : attachmentViews) vkDestroyImageView(logical, view.second, nullptr);
         if (sampleView) vkDestroyImageView(logical, sampleView, nullptr);
         if (samplerHandle) vkDestroySampler(logical, samplerHandle, nullptr);
         if (ownedImage) vkDestroyImage(logical, ownedImage, nullptr);
         if (ownedMemory) vkFreeMemory(logical, ownedMemory, nullptr);
-    });
+    };
+    if (unpublishedUpload) release();
+    else owner.defer(std::move(release));
 }
 
 VkImageAspectFlags VulkanRenderContext::State::Texture::aspects() const { return imageAspects(desc().format); }
@@ -487,9 +493,97 @@ bool VulkanRenderContext::supportsColorAttachmentBlend(TextureFormat format) con
     return (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
 }
 
+class VulkanRenderContext::PendingTexture final : public TextureUpload {
+public:
+    explicit PendingTexture(State& owner) : TextureUpload(nullptr), state(owner) {}
+    ~PendingTexture() override {
+        if (submitted && !completed) {
+            const auto status = waitForUploadRetirement(
+                [&] { return vkWaitForFences(state.device, 1, &fence, VK_TRUE, UINT64_MAX); },
+                [&] { return vkGetFenceStatus(state.device, fence); });
+            if (status == VK_ERROR_DEVICE_LOST) std::fputs("Device lost during texture retirement.\n", stderr);
+        }
+        // 未领取的纹理与暂存只由本次提交使用，不进入普通帧延迟销毁队列。
+        if (texture_) static_cast<State::Texture&>(*texture_).unpublishedUpload = true;
+        if (command) vkFreeCommandBuffers(state.device, state.commands, 1, &command);
+        if (fence) vkDestroyFence(state.device, fence, nullptr);
+        releaseBuffer(state.device, staging);
+        state.uploadStagingBytes -= bytes;
+    }
+
+    bool ready() const override {
+        if (completed) return true;
+        const auto status = vkGetFenceStatus(state.device, fence);
+        if (status == VK_NOT_READY) return false;
+        requireVulkan(status, "Poll Vulkan texture upload");
+        completed = true;
+        return true;
+    }
+    std::size_t stagingBytes() const override { return bytes; }
+
+    void begin(VulkanBuffer buffer, std::size_t size) {
+        staging = buffer;
+        bytes = size;
+        state.uploadStagingBytes += bytes;
+        VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        allocation.commandPool = state.commands;
+        allocation.commandBufferCount = 1;
+        requireVulkan(vkAllocateCommandBuffers(state.device, &allocation, &command), "Allocate texture upload");
+        VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        requireVulkan(vkBeginCommandBuffer(command, &beginInfo), "Begin texture upload");
+    }
+
+    void submit(std::unique_ptr<Texture2D> texture) {
+        texture_ = std::move(texture);
+        requireVulkan(vkEndCommandBuffer(command), "End texture upload");
+        VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFence created = VK_NULL_HANDLE;
+        requireVulkan(vkCreateFence(state.device, &info, nullptr, &created), "Create texture upload fence");
+        fence = created;
+        VkCommandBufferSubmitInfo buffer{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        buffer.commandBuffer = command;
+        VkSubmitInfo2 submission{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        submission.commandBufferInfoCount = 1;
+        submission.pCommandBufferInfos = &buffer;
+        requireVulkan(vkQueueSubmit2(state.queue, 1, &submission, fence), "Submit texture upload");
+        submitted = true;
+    }
+
+    VkCommandBuffer command = VK_NULL_HANDLE;
+private:
+    State& state;
+    VkFence fence = VK_NULL_HANDLE;
+    VulkanBuffer staging;
+    std::size_t bytes = 0;
+    bool submitted = false;
+    mutable bool completed = false;
+};
+
+std::size_t VulkanRenderContext::uploadStagingBytes() const { return state_->uploadStagingBytes; }
+
+std::unique_ptr<TextureUpload> VulkanRenderContext::submitTexture(const TextureDesc& desc, const TextureUpload2D& data) {
+    auto pending = std::make_unique<PendingTexture>(*state_);
+    auto texture = createTextureImpl(desc, &data, pending.get());
+    if (!texture) return {};
+    try {
+        pending->submit(std::move(texture));
+    } catch (const std::exception& error) {
+        Logger::Error("Vulkan texture submission failed. texture=" + desc.debugName + ", reason=" + error.what());
+        return {};
+    }
+    return pending;
+}
+
 std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc& desc, const TextureUpload2D* upload) {
+    return createTextureImpl(desc, upload, nullptr);
+}
+
+std::unique_ptr<Texture2D> VulkanRenderContext::createTextureImpl(const TextureDesc& desc,
+    const TextureUpload2D* upload, PendingTexture* pending) {
     auto& s = *state_;
     std::unique_ptr<State::Texture> texture(new State::Texture(s, desc));
+    texture->unpublishedUpload = pending != nullptr;
     try {
         const auto levelCount = textureMipCount(desc);
         const bool cube = desc.kind == TextureKind::Cube;
@@ -569,28 +663,35 @@ std::unique_ptr<Texture2D> VulkanRenderContext::createTexture(const TextureDesc&
             const auto staging = s.createBuffer(pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, pixels.data());
             const auto uploadedLayout = hasUsage(desc.usage, TextureUsage::Sampled)
                 ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            try {
-                s.submitUpload([&](VkCommandBuffer command) {
-                    imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 0);
-                    VkBufferImageCopy copy{};
-                    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                    copy.imageExtent = info.extent;
-                    vkCmdCopyBufferToImage(command, staging.buffer, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-                    if (uploadedLayout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
-                        imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                            uploadedLayout, 0, 0);
-                    }
-                });
-            }
-            catch (...) {
+            const auto copyPixels = [&](VkCommandBuffer command) {
+                imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 0);
+                VkBufferImageCopy copy{};
+                copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                copy.imageExtent = info.extent;
+                vkCmdCopyBufferToImage(command, staging.buffer, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                if (uploadedLayout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+                    imageBarrier(command, texture->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        uploadedLayout, 0, 0);
+                }
+            };
+            if (pending) {
+                pending->begin(staging, pixels.size());
+                copyPixels(pending->command);
+            } else {
+                try {
+                    s.submitUpload(copyPixels);
+                } catch (...) {
+                    s.destroyBuffer(staging);
+                    throw;
+                }
                 s.destroyBuffer(staging);
-                throw;
             }
-            s.destroyBuffer(staging);
             texture->layouts[0] = uploadedLayout;
-            if (levelCount > 1 && !generateMipmaps(*texture)) return nullptr;
+            if (levelCount > 1 && !generateMipmapsImpl(*texture, pending ? pending->command : VK_NULL_HANDLE))
+                return nullptr;
         }
+        texture->unpublishedUpload = false;
         return std::move(texture);
     }
     catch (const std::exception& error) {
@@ -846,6 +947,10 @@ std::vector<glm::vec4> VulkanRenderContext::readColorRegion(const Texture2D& sou
 }
 
 bool VulkanRenderContext::generateMipmaps(const Texture2D& source) {
+    return generateMipmapsImpl(source, VK_NULL_HANDLE);
+}
+
+bool VulkanRenderContext::generateMipmapsImpl(const Texture2D& source, VkCommandBuffer uploadCommand) {
     auto* texture = dynamic_cast<State::Texture*>(const_cast<Texture2D*>(&source));
     auto& s = *state_;
     if (!texture || &texture->owner != &s || texture->desc().kind == TextureKind::ThreeD ||
@@ -900,7 +1005,8 @@ bool VulkanRenderContext::generateMipmaps(const Texture2D& source) {
             finishMip(cmd, levels - 1, layer);
         }
     };
-    if (s.recording) encode(s.frame);
+    if (uploadCommand) encode(uploadCommand);
+    else if (s.recording) encode(s.frame);
     else s.submitUpload(encode);
     return true;
 }

@@ -242,6 +242,21 @@ private:
     FrameGpuTimer* timer_;
 };
 
+// 设备线程独占。调用方在上下文销毁前释放凭据。未完成时析构可能等待本次提交。
+class TextureUpload {
+public:
+    explicit TextureUpload(std::unique_ptr<Texture2D> texture) : texture_(std::move(texture)) {}
+    virtual ~TextureUpload() = default;
+    // 就绪表示同一设备后续命令可采样，查询设备错误时抛出异常。
+    virtual bool ready() const { return true; }
+    // 紧排像素有效字节，不包含行尾填充和设备分配对齐。
+    virtual std::size_t stagingBytes() const { return 0; }
+    // 未就绪或已领取时返回空，查询错误与 ready 相同。
+    std::unique_ptr<Texture2D> take() { return ready() ? std::move(texture_) : nullptr; }
+protected:
+    std::unique_ptr<Texture2D> texture_;
+};
+
 class RenderContext
 {
 
@@ -297,6 +312,12 @@ public:
     // 成功时返回由调用方持有的资源。调用结束后即可释放 initialData。
     virtual std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* initialData = nullptr) = 0;
+    // 返回前复制初始像素。默认实现依赖同一上下文内的命令顺序。
+    // 输入或设备拒绝时返回空，主机分配等异常可向上传播。失败不会交付部分凭据。
+    virtual std::unique_ptr<TextureUpload> submitTexture(const TextureDesc& desc, const TextureUpload2D& data) {
+        auto texture = createTexture(desc, &data);
+        return texture ? std::make_unique<TextureUpload>(std::move(texture)) : nullptr;
+    }
     std::unique_ptr<Texture2D> createTexture2D(const TextureDesc& desc, const TextureUpload2D* initialData = nullptr) {
         return createTexture(desc, initialData);
     }

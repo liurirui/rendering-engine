@@ -36,6 +36,8 @@ public:
     void waitIdle();
     // 按上下文累计，包含此前各帧的验证错误。
     unsigned int validationErrors() const;
+    // 独立上传仍持有的暂存有效载荷字节，不含分配对齐。
+    std::size_t uploadStagingBytes() const;
     // 按渲染上下文累计，记录已创建的图形管线及缓存命中。
     VulkanGraphicsPipelineCacheStats graphicsPipelineCacheStats() const;
     // 按渲染上下文累计，描述符集合只在对应的在录制帧内复用。
@@ -66,6 +68,7 @@ public:
         const std::array<std::uint32_t, 3>& groupCount, const std::vector<ComputeImageBinding>& images,
         const std::vector<ComputeSampledTextureBinding>& sampledTextures) override;
     bool readBuffer(const Buffer& buffer, BufferRange range, void* destination) override;
+    std::unique_ptr<TextureUpload> submitTexture(const TextureDesc& desc, const TextureUpload2D& data) override;
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* initialData = nullptr) override;
     void bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) override;
@@ -97,6 +100,10 @@ public:
 
 private:
     struct State;
+    class PendingTexture;
+    std::unique_ptr<Texture2D> createTextureImpl(const TextureDesc& desc,
+        const TextureUpload2D* upload, PendingTexture* pending);
+    bool generateMipmapsImpl(const Texture2D& texture, VkCommandBuffer uploadCommand);
     class TimestampTimer;
     std::unique_ptr<FrameGpuTimer> createTimestampTimer(bool isolatePass);
     class FsrUpscaler;
