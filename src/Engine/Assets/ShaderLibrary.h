@@ -95,6 +95,14 @@ struct ShaderLibraryStats {
     size_t failedReloads = 0;
 };
 
+struct DepthOfFieldPrograms {
+    std::shared_ptr<Shader> layers;
+    std::shared_ptr<Shader> expandNear;
+    std::shared_ptr<Shader> gather;
+    std::shared_ptr<Shader> composite;
+    bool exportsCoc = false;
+};
+
 class ShaderLibrary {
 public:
     explicit ShaderLibrary(RenderContext& context) : renderContext_(context) {}
@@ -120,6 +128,7 @@ public:
     static const char* ToneMapShaderName();
     static const char* SceneGradeBakeShaderName();
     static const char* SceneGradeCopyShaderName();
+    static const char* DisplayLensShaderName();
     static const char* ExposureAdaptShaderName();
     static const char* LuminanceClearShaderName();
     static const char* ClusterLightCountShaderName();
@@ -167,6 +176,7 @@ public:
     FroxelTemporalPrograms getFroxelTemporalPrograms();
     // 只返回与当前烘焙程序使用同一版 shaper 的显示变体。
     std::shared_ptr<Shader> getSceneGradeToneMap(const ShaderHandle& handle);
+    DepthOfFieldPrograms getDepthOfFieldPrograms(bool exportCoc);
     // 自定义材质技术继续使用原始前向程序。内建材质变体必须匹配当前固定光照程序的源码和存储布局。
     std::shared_ptr<Shader> getClusteredLightingVariant(const ShaderHandle& handle, const std::string& clusterAddressContract);
     std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered,
@@ -199,8 +209,8 @@ private:
         std::array<std::size_t, 3> compiledSources{};
         std::vector<std::string> fogContract;
         std::string clusterAddressContract;
-        std::string sceneGradeContract;
-        std::uint64_t sceneGradeProgramRevision = 0;
+        std::string sharedFragmentSource;
+        std::uint64_t sharedFragmentRevision = 0;
         std::uint64_t standardShadowRevision = 0;
     };
 
@@ -225,6 +235,7 @@ private:
     std::shared_ptr<Shader> createProgram(const std::string& techniqueName, ShaderPassType pass,
         const std::vector<std::string>& defines);
     bool compileRecord(ProgramRecord& record, bool isReload);
+    bool matchingSharedFragment(const ShaderHandle& producer, const ShaderHandle& consumer) const;
     const ComputeProgramRecord* resolveComputeProgram(const ShaderHandle& handle);
     void compileComputeRecord(const std::string& name, const ComputeShaderPassDesc& desc,
         const std::vector<std::string>& defines, const std::string& path, ComputeProgramRecord& record);

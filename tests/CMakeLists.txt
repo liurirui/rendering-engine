@@ -86,6 +86,8 @@ add_test(NAME shader_layout_gl COMMAND compute_pipeline_tests --verify-shader-la
 set_tests_properties(shader_layout_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME external_upscaler_error_fallback COMMAND compute_pipeline_tests --verify-upscaler-errors)
 set_tests_properties(external_upscaler_error_fallback PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
+add_test(NAME depth_of_field_lens_gl42 COMMAND compute_pipeline_tests --verify-optics)
+set_tests_properties(depth_of_field_lens_gl42 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME scene_grade_gl42 COMMAND compute_pipeline_tests --verify-scene-grade-atlas)
 add_test(NAME scene_grade_gl43 COMMAND compute_pipeline_tests --verify-scene-grade)
 set_tests_properties(scene_grade_gl42 scene_grade_gl43 PROPERTIES
@@ -211,6 +213,8 @@ if(BUILD_VULKAN)
     add_test(NAME graphics_pipeline_cache_vulkan COMMAND backend_render_parity --verify-pipeline-cache)
     set_tests_properties(graphics_pipeline_cache_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
+    add_test(NAME depth_of_field_lens_vulkan COMMAND backend_render_parity --verify-optics)
+    set_tests_properties(depth_of_field_lens_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
     add_test(NAME scene_grade_vulkan COMMAND backend_render_parity --verify-scene-grade)
     set_tests_properties(scene_grade_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
     add_test(NAME display_color_parity COMMAND backend_render_parity --verify-display-color)

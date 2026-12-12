@@ -5,6 +5,7 @@
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderFrameOptions.h>
 #include "FrameColorCandidates.h"
+#include "PostProcess/DepthOfField.h"
 #include <chrono>
 #include <memory>
 class RenderGraph;
@@ -29,7 +30,10 @@ public:
     ~PostProcessRenderer();
     FrameColorCandidates render(RenderGraph& graph, const ScenePassOutput& scene, const RenderFrameOptions& options,
         const UpscaleOutput& reconstruction, glm::vec2 jitterUV,
-        const std::optional<ShutterBlurInputs>& shutter);
+        const std::optional<ShutterBlurInputs>& shutter, FrameColorCoordinates* coordinates = nullptr);
+    DepthOfFieldOutput addDepthOfField(RenderGraph& graph, const FrameColorCandidates& hdr,
+        RenderGraphResourceHandle depth, const FrameColorCoordinates& coordinates,
+        glm::ivec2 displayExtent, glm::vec2 jitterUV, const CameraView& camera, const DepthOfFieldOptions& settings);
     void releaseMotionTargets();
     void invalidateMotionHistory() { motionHistoryValid_ = false; }
 
@@ -40,9 +44,11 @@ private:
     };
     EffectPass effectPass(PostProcessEffect effect);
     RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, const ScenePassOutput& scene, int width, int height,
-        const SamplerInfo& sampler, const ResolvedPostProcess& settings, const FrameColorCandidates& reconstructions, glm::vec2 jitterUV);
+        const SamplerInfo& sampler, const ResolvedPostProcess& settings, const FrameColorCandidates& reconstructions, glm::vec2 jitterUV,
+        FrameColorCoordinates* coordinates);
     void addShutterBlur(RenderGraph& graph, FrameColorCandidates& outputs, const ScenePassOutput& scene,
-        const ShutterBlurInputs& inputs, const ShutterBlurOptions& options, int width, int height, const SamplerInfo& sampler);
+        const ShutterBlurInputs& inputs, const ShutterBlurOptions& options, int width, int height, const SamplerInfo& sampler,
+        FrameColorCoordinates* coordinates);
     Shader* getShader(std::shared_ptr<Shader>& cached, const char* variant);
     bool allocateMotionTargets(int width, int height);
     RenderGraphPassResult drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,

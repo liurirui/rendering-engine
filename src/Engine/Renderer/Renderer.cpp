@@ -447,9 +447,18 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         slot != viewExposures_.end() && slot->second.viewId == options.viewId) {
         viewExposures_.erase(slot);
     }
-    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, upscalerOutput, upscaleInput.jitterUV, shutter);
+    FrameColorCoordinates colorCoordinates;
+    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, upscalerOutput, upscaleInput.jitterUV,
+        shutter, options.depthOfField.enabled ? &colorCoordinates : nullptr);
+    const auto dof = postProcessRenderer_->addDepthOfField(frameGraph_, hdrOutputs, sceneOutput.singleSampleDepth,
+        colorCoordinates, displayExtent_, upscaleInput.jitterUV,
+        frame.view, options.depthOfField);
+    if (dof.color.isValid()) hdrOutputs.push_back(dof.color);
+    RenderGraphExportHandle cocExport;
+    if (dof.circleOfConfusion.isValid())
+        cocExport = frameGraph_.exportTexture("signed circle of confusion", {dof.circleOfConfusion});
     auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
-        displayExtent_.x, displayExtent_.y, options.display, exposure.state);
+        displayExtent_.x, displayExtent_.y, options.display, exposure.state, options.time);
     RenderGraphExportHandle exposureExport;
     if (exposure.state.isValid() && options.display.exportExposureState)
         exposureExport = frameGraph_.exportTexture("frame adapted exposure", {exposure.state});
@@ -527,7 +536,19 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     // 时域诊断是最后一个显示候选，写出时优先于常规色调映射。
     const bool diagnosticSelected = displayDiagnostic.isValid() && frameGraph_.wasWritten(displayDiagnostic);
     displayRenderer_->finish(frameGraph_);
-    if (!diagnosticSelected) frame.sceneGrade = displayRenderer_->appliedSceneGrade();
+    if (!diagnosticSelected) {
+        frame.sceneGrade = displayRenderer_->appliedSceneGrade();
+        frame.displayLensApplied = displayRenderer_->appliedLens(frameGraph_);
+    }
+    if (options.depthOfField.enabled) {
+        if (dof.color.isValid() && frameGraph_.wasWritten(dof.color)) {
+            frame.depthOfField = DepthOfFieldStatus::Applied;
+            frame.circleOfConfusion = frameGraph_.exportedTexture(cocExport);
+        } else {
+            frame.depthOfField = sceneOutput.singleSampleDepth.isValid()
+                ? DepthOfFieldStatus::Unavailable : DepthOfFieldStatus::NoSingleSampleDepth;
+        }
+    }
     if (diagnosticSelected) {
         frame.exposure = ExposureStatus::DisplayDiagnostic;
     } else if (automatic) {

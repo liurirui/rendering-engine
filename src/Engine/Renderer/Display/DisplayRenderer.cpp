@@ -6,6 +6,7 @@
 #include <Renderer/RenderFrameOptions.h>
 #include <RHI/Shader.h>
 #include <array>
+#include <cmath>
 
 namespace realtimerenderingengine {
 
@@ -20,9 +21,10 @@ FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColo
 }
 
 FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColorCandidates& hdr,
-    int width, int height, const DisplayOptions& options, RenderGraphResourceHandle exposureState) {
+    int width, int height, const DisplayOptions& options, RenderGraphResourceHandle exposureState, float timeSeconds) {
     sampledExposureState_ = false;
     gradeInputs_ = {};
+    lensOutput_ = {};
     appliedSceneGrade_ = options.enabled && options.grade.enabled ? SceneGradeStatus::Unavailable : SceneGradeStatus::Off;
     if (!options.enabled || hdr.empty() || !hdr.front().isValid()) return {};
     if (!quad_) quad_ = createFullscreenQuad(context_);
@@ -50,6 +52,28 @@ FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColo
     } else if (options.antiAliasing == DisplayAntiAliasing::SMAA) {
         const auto smaa = addSmaa(graph, toneMap, width, height, options.smaaView);
         if (smaa.isValid()) outputs.push_back(smaa);
+    }
+    if (options.lens.enabled) {
+        const auto finiteRange = [](float value, float low, float high, float fallback) {
+            return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+        };
+        const auto& lens = options.lens;
+        const glm::vec3 optics{finiteRange(lens.distortion, -.25f, .25f, 0.f),
+            finiteRange(lens.chromaticAberration, 0.f, .1f, 0.f), finiteRange(lens.zoom, 1.f, 2.f, 1.f)};
+        const glm::vec3 finish{finiteRange(lens.vignette, 0.f, 1.f, 0.f),
+            finiteRange(lens.vignetteRadius, 0.f, 8.f, .65f), finiteRange(lens.grain, 0.f, .25f, 0.f)};
+        if (optics != glm::vec3(0.f, 0.f, 1.f) || finish.x > 0.f || finish.z > 0.f) {
+            const int seed = static_cast<int>(std::floor(finiteRange(timeSeconds, 0.f, 1e7f, 0.f) * 60.f));
+            lensOutput_ = addPass(graph, outputs, width, height, "display/lens", ShaderHandle(ShaderLibrary::DisplayLensShaderName()),
+                [optics, finish, seed, aspect = float(width) / float(height)]
+                (Shader& shader, const Texture2D&, const RenderGraphPassInputs&) {
+                    shader.setVec3("optics", optics);
+                    shader.setVec3("finish", finish);
+                    shader.setFloat("imageAspect", aspect);
+                    shader.setInt("grainSeed", seed);
+                });
+            if (lensOutput_.isValid()) outputs.push_back(lensOutput_);
+        }
     }
     return outputs;
 }

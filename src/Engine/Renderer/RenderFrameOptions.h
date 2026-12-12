@@ -110,6 +110,16 @@ struct SceneGradeOptions {
     }
 };
 
+struct DisplayLensOptions {
+    bool enabled = false;
+    float vignette = 0.f; // 显示线性 RGB 的最大衰减比例。
+    float vignetteRadius = .65f; // 从图像中心到暗角起点，以像高的一半为单位。
+    float distortion = 0.f; // 径向逆映射的一阶系数。
+    float chromaticAberration = 0.f; // 以逆映射中心为基准的径向偏移系数。
+    float zoom = 1.f; // 中心缩放大于 1 时裁掉边缘。
+    float grain = 0.f; // 显示线性 RGB 的颗粒峰值。
+};
+
 struct DisplayOptions {
     bool enabled = false;
     float exposure = 1.35f;
@@ -119,6 +129,7 @@ struct DisplayOptions {
     AutoExposureOptions autoExposure;
     bool exportExposureState = false; // 导出已应用的 1×1 GPU 曝光状态供数值诊断。
     SceneGradeOptions grade;
+    DisplayLensOptions lens;
     ToneCurve toneCurve = ToneCurve::Exponential;
     float filmicWhitePoint = 11.2f; // 曝光后的线性 HDR 白点，映射到显示白。
     bool dither = false; // 在窗口编码输出前加入与输出位深对应的量化阈值扰动。
@@ -430,6 +441,27 @@ struct FroxelFogStats {
     std::optional<std::uint32_t> debugSlice; // 成功绘出诊断时的实际切片。
 };
 
+enum class DepthOfFieldStatus { Off, Applied, NoSingleSampleDepth, Unavailable };
+
+inline const char* depthOfFieldStatusText(DepthOfFieldStatus status) {
+    switch (status) {
+    case DepthOfFieldStatus::Off: return "off";
+    case DepthOfFieldStatus::Applied: return "half-resolution near/far";
+    case DepthOfFieldStatus::NoSingleSampleDepth: return "single-sample depth unavailable";
+    case DepthOfFieldStatus::Unavailable: return "unavailable";
+    }
+    return "unknown";
+}
+
+struct DepthOfFieldOptions {
+    bool enabled = false;
+    float focusMeters = 4.f; // 相机在视轴上的对焦距离，单位为米。
+    float fNumber = 2.8f;
+    float sensorHeightMm = 24.f; // 配合垂直视场反推焦距，单位为毫米。
+    float maxRadiusPixels = 20.f; // 弥散圆的半径上限，以显示像素为单位。
+    bool exportCircleOfConfusion = false;
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -483,6 +515,7 @@ struct RenderFrameOptions {
     ScreenSpaceReflectionOptions screenSpaceReflection;
     AnalyticFogOptions analyticFog;
     FroxelFogOptions froxelFog;
+    DepthOfFieldOptions depthOfField;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

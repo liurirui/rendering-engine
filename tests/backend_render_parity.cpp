@@ -40,6 +40,7 @@
 #include "auto_exposure_fixture.h"
 #include "filmic_fixture.h"
 #include "scene_grade_fixture.h"
+#include "depth_of_field_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
 #include "../src/Example/ViewerScene.h"
@@ -89,7 +90,7 @@ public:
     }
 };
 
-class TransparentFogVulkanContext final : public compute_test::ExposureTestContext<VulkanRenderContext> {
+class TransparentFogVulkanContext final : public compute_test::DoFTestContext<compute_test::ExposureTestContext<VulkanRenderContext>> {
 public:
     void rejectNextFogMedium() { rejectMedium_ = true; }
     bool rejectedMedium() const { return rejectedMedium_; }
@@ -5979,6 +5980,13 @@ void main() { outputData.value = 1.0lf; }
             verifyShutterSampleBudget(vulkan, beginVulkan, endVulkan, readVulkan);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan shutter validation reported errors");
+            return;
+        }
+        if (testMode == "--verify-optics") {
+            compute_test::verifyDepthOfFieldAndLens(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan DoF and display lens validation reported errors");
             return;
         }
         if (testMode == "--verify-scene-grade") {

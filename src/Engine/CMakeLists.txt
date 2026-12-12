@@ -27,6 +27,8 @@ list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Shadow/DirectionalShadow.h"
     "${CURRENT_DIR}/Renderer/Shadow/LocalShadow.cpp"
     "${CURRENT_DIR}/Renderer/Shadow/LocalShadow.h"
+    "${CURRENT_DIR}/Renderer/PostProcess/DepthOfField.h"
+    "${CURRENT_DIR}/Renderer/PostProcess/DepthOfField.cpp"
     "${CURRENT_DIR}/Renderer/Display/SceneGrade.h"
     "${CURRENT_DIR}/Renderer/Display/SceneGrade.cpp"
     "${CURRENT_DIR}/Renderer/Display/DisplayRenderer.cpp"

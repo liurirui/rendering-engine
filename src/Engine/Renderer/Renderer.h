@@ -136,6 +136,10 @@ struct RenderedFrame {
     ExposureStatus exposure = ExposureStatus::Manual;
     // 最终常规显示阶段实际采样的场景调色资源。
     SceneGradeStatus sceneGrade = SceneGradeStatus::Off;
+    DepthOfFieldStatus depthOfField = DepthOfFieldStatus::Off;
+    bool displayLensApplied = false;
+    // 按请求导出景深的正负半径 R（显示像素）和正向视深 G（米）。借用期限与 color 相同。
+    const Texture2D* circleOfConfusion = nullptr;
     // 显式请求且显示采样 GPU 曝光状态时，R 是实际倍率（含手动回退），G 为目标 EV，
     // B 为测量 log2 亮度，A 为测光有效标志。A 为零时 R 是手动倍率。借用期限与 color 相同。
     const Texture2D* exposureState = nullptr;

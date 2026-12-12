@@ -217,6 +217,20 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--ssr-metrics") frameOptions.screenSpaceReflection.measureTrace = true;
         else if (argument == "--auto-exposure") frameOptions.display.autoExposure.enabled = true;
         else if (argument == "--filmic") frameOptions.display.toneCurve = ToneCurve::Filmic;
+        else if (argument == "--depth-of-field") {
+            frameOptions.depthOfField.enabled = true;
+            frameOptions.depthOfField.focusMeters = 2.4f;
+            frameOptions.depthOfField.fNumber = 1.2f;
+        }
+        else if (argument == "--lens-effects") {
+            auto& lens = frameOptions.display.lens;
+            lens.enabled = true;
+            lens.vignette = .32f;
+            lens.distortion = .035f;
+            lens.chromaticAberration = .006f;
+            lens.zoom = 1.08f;
+            lens.grain = .035f;
+        }
         else if (argument == "--display-dither") frameOptions.display.dither = true;
         else if (argument == "--scene-grade") {
             auto& grade = frameOptions.display.grade;

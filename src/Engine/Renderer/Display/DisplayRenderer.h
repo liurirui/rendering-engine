@@ -29,9 +29,10 @@ public:
     FrameColorCandidates render(RenderGraph& graph, const FrameColorCandidates& hdr,
         int width, int height, const DisplayOptions& options);
     FrameColorCandidates render(RenderGraph& graph, const FrameColorCandidates& hdr,
-        int width, int height, const DisplayOptions& options, RenderGraphResourceHandle exposureState);
+        int width, int height, const DisplayOptions& options, RenderGraphResourceHandle exposureState, float timeSeconds = 0.f);
     bool sampledExposureState() const { return sampledExposureState_; }
     SceneGradeStatus appliedSceneGrade() const { return appliedSceneGrade_; }
+    bool appliedLens(const RenderGraph& graph) const { return lensOutput_.isValid() && graph.wasWritten(lensOutput_); }
     void finish(const RenderGraph& graph) { sceneGrade_.finish(graph, gradeInputs_); }
     RenderGraphResourceHandle addTemporalDebug(RenderGraph& graph, TemporalDebugView mode, const TemporalDebugInputs& inputs,
         glm::ivec2 displayExtent, glm::vec2 jitterUV, float exposure, bool hasPrevious);
@@ -54,6 +55,7 @@ private:
     ShaderLibrary& shaders_;
     SceneGrade sceneGrade_;
     SceneGradeInputs gradeInputs_;
+    RenderGraphResourceHandle lensOutput_;
     SceneGradeStatus appliedSceneGrade_ = SceneGradeStatus::Off;
     std::unique_ptr<Geometry> quad_;
     bool sampledExposureState_ = false;

@@ -87,6 +87,11 @@ constexpr auto froxelContractPath = "resources/shaders/froxel_fog_depth.glsl";
 constexpr auto analyticFogContractPath = "resources/shaders/analytic_fog.glsl";
 constexpr auto sceneGradeContractPath = "resources/shaders/scene_grade_shaper.glsl";
 constexpr auto sceneGradeToneMapName = "engine/display/tone-map-grade";
+constexpr auto dofDepthSourcePath = "resources/shaders/post_dof_depth.glsl";
+constexpr auto dofLayersName = "engine/post/dof-layers";
+constexpr auto dofExpandNearName = "engine/post/dof-expand-near";
+constexpr auto dofGatherName = "engine/post/dof-gather";
+constexpr auto dofCompositeName = "engine/post/dof-composite";
 constexpr auto fogStoragePath = "resources/shaders/froxel_fog_storage.glsl";
 constexpr auto fogSeedHistory = "engine/scene/fog-seed-history";
 constexpr auto fogReprojectHistory = "engine/scene/fog-reproject-history";
@@ -130,6 +135,7 @@ const char* ShaderLibrary::FroxelFogDebugShaderName() { return "engine/scene/fog
 const char* ShaderLibrary::ToneMapShaderName() { return "engine/display/tone-map"; }
 const char* ShaderLibrary::SceneGradeBakeShaderName() { return "engine/display/bake-grade"; }
 const char* ShaderLibrary::SceneGradeCopyShaderName() { return "engine/display/copy-grade"; }
+const char* ShaderLibrary::DisplayLensShaderName() { return "engine/display/lens"; }
 const char* ShaderLibrary::LuminanceClearShaderName() { return "engine/luminance/histogram-clear"; }
 const char* ShaderLibrary::ClusterLightCountShaderName() { return "engine/lighting/cluster-count"; }
 const char* ShaderLibrary::ClusterLightPrefixShaderName() { return "engine/lighting/cluster-prefix"; }
@@ -214,6 +220,16 @@ void ShaderLibrary::registerBuiltinTechniques() {
         {"resources/shaders/fullscreen.vert", "resources/shaders/temporal_debug.frag", ""});
     registerPass(ForegroundMotionShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/foreground_motion.frag", ""});
+    registerPass(dofLayersName, ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/post_dof_layers.frag", ""});
+    registerPass(dofExpandNearName, ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/post_dof_expand_near.frag", ""});
+    registerPass(dofGatherName, ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/post_dof_gather.frag", ""});
+    registerPass(dofCompositeName, ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/post_dof_composite.frag", ""});
+    registerPass(DisplayLensShaderName(), ShaderPassType::Forward,
+        {"resources/shaders/fullscreen.vert", "resources/shaders/display_lens.frag", ""});
     registerPass(ToneMapShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/display_tonemap.frag", ""});
     registerPass(sceneGradeToneMapName, ShaderPassType::Forward,
@@ -401,13 +417,39 @@ std::shared_ptr<Shader> ShaderLibrary::getSceneGradeToneMap(const ShaderHandle& 
     const auto bake = getPassStrict(bakeHandle, pass);
     const ShaderHandle gradeHandle(sceneGradeToneMapName, handle.defines);
     const auto toneMap = getPassStrict(gradeHandle, pass);
-    if (!bake || !toneMap) return {};
-    const auto& producer = programs_.at(buildProgramKey(bakeHandle.name, pass, bakeHandle.defines));
-    const auto& consumer = programs_.at(buildProgramKey(gradeHandle.name, pass, gradeHandle.defines));
-    if (producer.sceneGradeContract.empty() || producer.sceneGradeContract != consumer.sceneGradeContract ||
-        producer.sceneGradeProgramRevision != bake->programRevision() || consumer.sceneGradeProgramRevision != toneMap->programRevision())
-        return {};
-    return toneMap;
+    return bake && toneMap && matchingSharedFragment(bakeHandle, gradeHandle) ? toneMap : nullptr;
+}
+
+DepthOfFieldPrograms ShaderLibrary::getDepthOfFieldPrograms(bool exportCoc) {
+    constexpr auto pass = ShaderPassType::Forward;
+    const ShaderHandle layerHandle(dofLayersName);
+    const auto layers = getPassStrict(layerHandle, pass);
+    const auto expandNear = getPassStrict(ShaderHandle(dofExpandNearName), pass);
+    const auto gather = getPassStrict(ShaderHandle(dofGatherName), pass);
+    if (!layers || !expandNear || !gather) return {};
+
+    ShaderHandle compositeHandle(dofCompositeName);
+    const auto loadComposite = [&]() -> std::shared_ptr<Shader> {
+        const auto program = getPassStrict(compositeHandle, pass);
+        return program && matchingSharedFragment(layerHandle, compositeHandle) ? program : nullptr;
+    };
+    if (exportCoc) {
+        compositeHandle.defines.emplace_back("ENGINE_DOF_COC");
+        if (const auto program = loadComposite()) return {layers, expandNear, gather, program, true};
+        compositeHandle.defines.clear();
+    }
+    if (const auto program = loadComposite()) return {layers, expandNear, gather, program, false};
+    return {};
+}
+
+bool ShaderLibrary::matchingSharedFragment(const ShaderHandle& producer, const ShaderHandle& consumer) const {
+    constexpr auto pass = ShaderPassType::Forward;
+    const auto& source = programs_.at(buildProgramKey(producer.name, pass, producer.defines));
+    const auto& target = programs_.at(buildProgramKey(consumer.name, pass, consumer.defines));
+    // 只对成功发布时的共享片元包含展开内容配对，失败的编辑不替换快照。
+    return !source.sharedFragmentSource.empty() && source.sharedFragmentSource == target.sharedFragmentSource &&
+        source.sharedFragmentRevision == source.shader->programRevision() &&
+        target.sharedFragmentRevision == target.shader->programRevision();
 }
 
 const ShaderLibrary::ComputeProgramRecord* ShaderLibrary::resolveComputeProgram(const ShaderHandle& handle) {
@@ -670,7 +712,8 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         (defaultLit && hasDefine("ENGINE_TRANSPARENT_FROXEL_FOG"));
     const bool fogConsumer = opaqueFog || froxelFog || (defaultLit && hasDefine("ENGINE_TRANSPARENT_ANALYTIC_FOG"));
     const bool sceneGradeProgram = record.techniqueName == SceneGradeBakeShaderName() || record.techniqueName == sceneGradeToneMapName;
-    const std::filesystem::path sceneGradeContract = resolvePath(sceneGradeContractPath);
+    const bool dofDepthProgram = record.techniqueName == dofLayersName || record.techniqueName == dofCompositeName;
+    const std::filesystem::path sharedFragment = resolvePath(sceneGradeProgram ? sceneGradeContractPath : (dofDepthProgram ? dofDepthSourcePath : ""));
     const std::filesystem::path clusterLayout = resolvePath(clusterLayoutPath);
     const std::filesystem::path clusterAddress = resolvePath(clusterAddressPath);
     const std::filesystem::path fogContract = resolvePath(froxelFog ? froxelContractPath : analyticFogContractPath);
@@ -680,7 +723,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         fragmentContracts.push_back(clusterAddress);
     }
     if (fogConsumer) fragmentContracts.push_back(fogContract);
-    if (sceneGradeProgram) fragmentContracts.push_back(sceneGradeContract);
+    if (!sharedFragment.empty()) fragmentContracts.push_back(sharedFragment);
     auto fragment = shader_source::expandIncludes(fragmentPath, fragmentContracts);
     auto geometry = geometryPath.empty() ? shader_source::ExpandedSource{} : shader_source::expandIncludes(geometryPath);
     // 缺失文件也参与本次依赖快照。它们恢复时可自动重试，并继续保留上次成功的程序。
@@ -708,10 +751,10 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         return false;
     }
 
-    const auto* compiledGrade = sceneGradeProgram ? &fragment.capturedIncludes.at(sceneGradeContract) : nullptr;
-    if (compiledGrade && (compiledGrade->size() != 1 || compiledGrade->front().empty())) {
+    const auto* compiledShared = sharedFragment.empty() ? nullptr : &fragment.capturedIncludes.at(sharedFragment);
+    if (compiledShared && (compiledShared->size() != 1 || compiledShared->front().empty())) {
         if (isReload) ++stats_.failedReloads;
-        Logger::Warn("Scene grade shader rejected missing or repeated shaper contract. name=" + record.key);
+        Logger::Warn("Shader rejected missing or repeated shared fragment include. name=" + record.key);
         return false;
     }
 
@@ -739,9 +782,9 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     record.compiledSources = sources;
     if (fogConsumer) record.fogContract = std::move(fragment.capturedIncludes.at(fogContract));
     if (compiledAddress) record.clusterAddressContract = compiledAddress->front();
-    if (compiledGrade) {
-        record.sceneGradeContract = compiledGrade->front();
-        record.sceneGradeProgramRevision = record.shader->programRevision();
+    if (compiledShared) {
+        record.sharedFragmentSource = compiledShared->front();
+        record.sharedFragmentRevision = record.shader->programRevision();
     }
     const bool standardShadow = record.pass == ShaderPassType::Shadow && record.techniqueName == DepthOnlyShaderName() &&
         geometryPath.empty() && matchesStandardShadowSource(vertexSource, fragmentSource);

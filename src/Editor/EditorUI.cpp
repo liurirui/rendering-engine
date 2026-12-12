@@ -471,6 +471,26 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             ImGui::DragFloat3("Highlights (EV)", &grade.highlights.x, .01f, -4.f, 4.f, "%.2f");
             if (frame.color) ImGui::TextUnformatted(sceneGradeStatusText(frame.sceneGrade));
         }
+        auto& dof = frameOptions.depthOfField;
+        ImGui::Checkbox("Depth of Field", &dof.enabled);
+        if (dof.enabled) {
+            ImGui::DragFloat("Focus (m)", &dof.focusMeters, .01f, .11f, 100.f, "%.2f");
+            ImGui::DragFloat("F-number", &dof.fNumber, .02f, .5f, 32.f, "%.2f");
+            ImGui::DragFloat("Sensor Height (mm)", &dof.sensorHeightMm, .1f, 4.f, 80.f, "%.1f");
+            ImGui::SliderFloat("CoC Radius Limit (px)", &dof.maxRadiusPixels, .5f, 28.f, "%.1f");
+            if (frame.color) ImGui::TextUnformatted(depthOfFieldStatusText(frame.depthOfField));
+        }
+        auto& lens = frameOptions.display.lens;
+        ImGui::Checkbox("Display Lens", &lens.enabled);
+        if (lens.enabled) {
+            ImGui::SliderFloat("Vignette", &lens.vignette, 0.f, 1.f, "%.2f");
+            ImGui::SliderFloat("Vignette Radius", &lens.vignetteRadius, 0.f, 4.f, "%.2f");
+            ImGui::SliderFloat("Lens Distortion", &lens.distortion, -.25f, .25f, "%.3f");
+            ImGui::SliderFloat("Chromatic Aberration", &lens.chromaticAberration, 0.f, .1f, "%.3f");
+            ImGui::SliderFloat("Lens Zoom", &lens.zoom, 1.f, 2.f, "%.2f");
+            ImGui::SliderFloat("Film Grain", &lens.grain, 0.f, .25f, "%.3f");
+            if (frame.displayColor) ImGui::TextUnformatted(frame.displayLensApplied ? "Display lens active" : "Display lens bypassed");
+        }
         auto& autoExposure = frameOptions.display.autoExposure;
         ImGui::Checkbox("Auto Exposure", &autoExposure.enabled);
         if (autoExposure.enabled) {
