@@ -352,6 +352,14 @@ void describeVersion(ModelImport& result, const ModelSource& source, const Model
         materials.push_back(gltf ? stableGltfName(material->name, "materials_") : material->name);
     version.meshKeys = subresourceKeys(version.key, "mesh", meshes);
     version.materialKeys = subresourceKeys(version.key, "material", materials);
+    std::unordered_map<const MaterialAsset*, std::string> keys;
+    for (std::size_t i = 0; i < materials.size(); ++i)
+        keys.emplace(model.materials[i].get(), version.materialKeys[i]);
+    for (std::size_t i = 0; i < meshes.size(); ++i) {
+        auto& mesh = *model.meshes[i];
+        mesh.meshKey = version.meshKeys[i];
+        if (mesh.material) mesh.materialKey = keys.at(mesh.material.get());
+    }
 }
 }
 
@@ -399,9 +407,23 @@ std::unique_ptr<ModelImport> importModelAsset(const ModelSource& source) {
         const auto& bytes = image.embeddedName.empty() ? files.read(name) : image.embedded;
         image.digest = contentDigest(bytes);
         image.decoded = decodeImage(bytes.data(), static_cast<int>(bytes.size()));
+        if (image.decoded.allocationFailed && !image.decoded.pixels) {
+            Logger::Error("Model texture allocation failed. source=" + name);
+            return {};
+        }
         if (!image.decoded.pixels)
             Logger::Warn("Model texture unavailable. source=" + name + ", reason=" + image.decoded.error);
     }
+    // 每个槽只提交优先级最高的可解码来源，未选中的备选图仍参与依赖版本计算。
+    std::vector<ModelTextureBinding> selected;
+    for (const auto& binding : result->bindings) {
+        if (!result->images.at(binding.source).decoded.pixels) continue;
+        bool taken = false;
+        for (auto it = selected.rbegin(); it != selected.rend() && it->materialIndex == binding.materialIndex; ++it)
+            if (it->slot == binding.slot) taken = true;
+        if (!taken) selected.push_back(binding);
+    }
+    result->bindings = std::move(selected);
     describeVersion(*result, source, files);
     return result;
 }

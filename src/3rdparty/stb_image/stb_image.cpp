@@ -34,6 +34,15 @@ void* reallocateImageBytes(void* pointer, std::size_t size) {
 
 namespace realtimerenderingengine {
 
+unsigned char* decodeStbRgba8(const unsigned char* bytes, int size, int& width, int& height, bool& allocationFailed) {
+    allocationFailed = false;
+    auto* previous = std::exchange(watchedAllocationFailure, &allocationFailed);
+    int channels = 0;
+    auto* pixels = stbi_load_from_memory(bytes, size, &width, &height, &channels, STBI_rgb_alpha);
+    watchedAllocationFailure = previous;
+    return pixels;
+}
+
 StbDecodedRgba decodeStbRgbaFloat(const unsigned char* bytes, int size) {
     StbDecodedRgba result;
     auto* previous = std::exchange(watchedAllocationFailure, &result.allocationFailed);

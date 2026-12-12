@@ -158,6 +158,43 @@ std::unique_ptr<SceneNode> Scene::instantiateModel(const ModelAsset& asset) {
     return asset.root ? instantiateModelNode(*asset.root, asset) : nullptr;
 }
 
+static void assignMeshAsset(Mesh& mesh, const std::shared_ptr<MeshAsset>& meshAsset) {
+    mesh.source = meshAsset;
+    mesh.localBounds = meshAsset->localBounds;
+    mesh.hasNormals = meshAsset->hasNormals;
+    mesh.hasTexCoords = meshAsset->hasTexCoords;
+    mesh.hasTangents = meshAsset->hasTangents;
+    mesh.materialAsset = meshAsset->material;
+    mesh.resource = meshAsset->resource;
+    if (mesh.materialInstance) mesh.materialInstance->baseMaterial = mesh.materialAsset;
+}
+
+std::size_t Scene::refreshModel(const ModelAsset& asset) {
+    std::unordered_map<std::string, std::shared_ptr<MeshAsset>> replacements;
+    for (const auto& mesh : asset.meshes)
+        if (mesh && mesh->resource && !mesh->meshKey.empty()) replacements.emplace(mesh->meshKey, mesh);
+
+    // 先收集再应用，保持节点、槽位、变换以及逐实例的完整材质覆盖不变。
+    struct Change { Mesh* mesh; std::shared_ptr<MeshAsset> source; };
+    std::vector<Change> changes;
+    for (auto* node : getMeshNodes()) {
+        for (const auto& mesh : node->getMeshes()) {
+            if (!mesh->source || mesh->source->meshKey.empty()) continue;
+            const auto next = replacements.find(mesh->source->meshKey);
+            if (next == replacements.end() || next->second == mesh->source) continue;
+            if (mesh->source->materialKey.empty() || mesh->source->materialKey != next->second->materialKey) {
+                Logger::Warn("Retaining mesh with unmatched material. mesh=" + mesh->name);
+                continue;
+            }
+            changes.push_back({mesh.get(), next->second});
+        }
+    }
+    for (const auto& change : changes) {
+        assignMeshAsset(*change.mesh, change.source);
+    }
+    return changes.size();
+}
+
 std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset) {
     // 实例化只创建场景树和实例状态。不同实例通过 shared_ptr 共享 MeshAsset 的 GPU 资源。
     auto go = std::make_unique<SceneNode>(node.name);
@@ -170,13 +207,7 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
         const std::shared_ptr<MeshAsset>& meshAsset = asset.meshes[meshIndex];
         auto mesh = std::make_unique<Mesh>();
         mesh->name = meshAsset->name;
-        // 实例只保存包围体、材质和共享 GPU 资源，无需复制整份 CPU 几何数据。
-        mesh->localBounds = meshAsset->localBounds;
-        mesh->hasNormals = meshAsset->hasNormals;
-        mesh->hasTexCoords = meshAsset->hasTexCoords;
-        mesh->hasTangents = meshAsset->hasTangents;
-        mesh->materialAsset = meshAsset->material;
-        mesh->resource = meshAsset->resource;
+        assignMeshAsset(*mesh, meshAsset);
         if (!mesh->resource) {
             Logger::Error("Skipping mesh without a shared resource. mesh=" + meshAsset->name);
             continue;
@@ -205,7 +236,6 @@ void Scene::createModel(const std::string& modelPath, AssetManager& assets) {
 		Logger::Error("Scene createModel failed: could not attach model. path=" + modelPath);
 		return;
 	}
-	modelAssets.emplace_back(modelAsset);
 	Logger::Info("Scene model created. path=" + modelPath);
 }
 

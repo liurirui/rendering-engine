@@ -41,8 +41,7 @@ ImagePixels<unsigned char> decodeImage(const unsigned char* bytes, int size) {
         return result;
     }
     std::lock_guard<std::mutex> lock(decoderMutex);
-    int channels = 0;
-    takePixels(result, stbi_load_from_memory(bytes, size, &result.width, &result.height, &channels, STBI_rgb_alpha));
+    takePixels(result, decodeStbRgba8(bytes, size, result.width, result.height, result.allocationFailed));
     return result;
 }
 

@@ -24,6 +24,8 @@ public:
 	void setEnvironmentHdrPath(const std::string& path) { environmentHdrPath_ = path; }
 	const std::string& getEnvironmentHdrPath() const { return environmentHdrPath_; }
 	static std::unique_ptr<SceneNode> instantiateModel(const ModelAsset& asset);
+	// 主线程在版本发布后调用。仅替换能可靠匹配的网格和材质，返回更新的实例网格数。
+	std::size_t refreshModel(const ModelAsset& asset);
 	void createModel(const std::string& modelPath, AssetManager& assets);
 	// 返回重新计算的世界矩阵数量，包含受影响的后代节点。
 	std::size_t updateWorldTransforms();
@@ -62,8 +64,6 @@ private:
 	bool owns(const SceneNode* node) const;
 	std::shared_ptr<LightCollection> lights_ = std::make_shared<LightCollection>();
 	DirectionLight* mainDirectionalLight = nullptr;
-	// 保持已实例化模型的共享资产生命周期。
-	std::vector<std::shared_ptr<ModelAsset>> modelAssets;
 
 	static std::unique_ptr<SceneNode> instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset);
 	std::size_t updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged);

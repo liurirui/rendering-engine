@@ -160,10 +160,7 @@ std::shared_ptr<Texture2D> AssetManager::loadTexture2D(const std::string& path, 
 
     Logger::Info("Loading texture. path=" + resolvedPath);
     const auto bytes = readImageBytes(resolvedPath);
-    auto texture = uploadDecodedTexture(renderContext_, decodeImage(bytes.data(), static_cast<int>(bytes.size())), useSrgb, key);
-    if (!texture) return nullptr;
-    textureCache_.emplace(key, CachedImage{contentDigest(bytes), texture});
-    return texture;
+    return uploadImage(key, bytes.data(), static_cast<int>(bytes.size()), useSrgb);
 }
 
 
@@ -176,14 +173,21 @@ std::shared_ptr<Texture2D> AssetManager::loadEmbeddedTexture2D(const std::string
     }
 
     Logger::Info("Loading embedded texture. key=" + key + ", bytes=" + std::to_string(dataSize));
-    if (!encodedData || dataSize <= 0) {
-        Logger::Error("Invalid embedded texture data. key=" + key);
-        return nullptr;
+    return uploadImage(key, encodedData, dataSize, useSrgb);
+}
+
+std::shared_ptr<Texture2D> AssetManager::uploadImage(const std::string& key, const unsigned char* data, int size, bool srgb) {
+    if (!data || size <= 0) {
+        Logger::Error("Invalid image bytes. key=" + key);
+        return {};
     }
-    auto texture = uploadDecodedTexture(renderContext_, decodeImage(encodedData, dataSize), useSrgb, key);
-    if (!texture) return nullptr;
-    textureCache_.emplace(key, CachedImage{contentDigest(encodedData, dataSize), texture});
-    return texture;
+    const auto revision = ++nextRevision_;
+    const auto digest = contentDigest(data, size);
+    auto texture = uploadDecodedTexture(renderContext_, decodeImage(data, size), srgb, key);
+    if (!texture) return {};
+    // 设备调用期间可能已重入发布。相同字节复用赢家，旧内容不得越过较新的发布。
+    const auto entry = textureCache_.try_emplace(key, CachedImage{digest, revision, texture}).first;
+    return entry->second.digest == digest ? entry->second.texture : nullptr;
 }
 
 
@@ -208,54 +212,46 @@ std::shared_ptr<ModelAsset> AssetManager::loadModelAsset(ModelSource source) {
         return it->second;
     }
 
-    Logger::Info("Loading model asset. path=" + resolvedPath);
-    auto imported = importModelAsset(source);
-    if (!imported) {
-        Logger::Error("Model asset load returned null. path=" + resolvedPath);
-        return nullptr;
-    }
-    return uploadModel(std::move(*imported));
+    return reimportModelAsset(std::move(source));
+}
+
+void AssetManager::cancelModelImport(ModelSource source) {
+    if (source.path.empty()) return;
+    source.path = resolvePath(source.path);
+    revisions_[source.key()] = ++nextRevision_;
 }
 
 std::shared_ptr<ModelAsset> AssetManager::reimportModelAsset(ModelSource source) {
     if (source.path.empty()) return {};
     source.path = resolvePath(source.path);
+    const auto revision = ++nextRevision_;
+    revisions_[source.key()] = revision;
     auto imported = importModelAsset(source);
-    return imported ? uploadModel(std::move(*imported)) : nullptr;
+    return imported ? uploadModel(std::move(*imported), revision) : nullptr;
 }
 
-std::shared_ptr<ModelAsset> AssetManager::uploadModel(ModelImport&& imported) {
+std::shared_ptr<ModelAsset> AssetManager::uploadModel(ModelImport&& imported, std::uint64_t revision) {
     auto modelAsset = std::move(imported.model);
     const auto& resolvedPath = modelAsset->sourcePath;
+    const auto current = [&] { return revisions_.at(modelAsset->version.key) == revision; };
     TextureCache pendingTextures;
     for (const auto& binding : imported.bindings) {
-        auto& material = modelAsset->materials.at(binding.materialIndex)->material;
-        auto& slot = material.*binding.slot;
-        if (slot) continue;
+        if (!current()) return {};
         const auto key = binding.source + (binding.srgb ? "#srgb" : "#linear");
         const auto& image = imported.images.at(binding.source);
-        if (!image.decoded.pixels) continue;
-        // 另一个模型或导入选项可能读到同一路径的新内容，不能套用旧的 GPU 图片。
-        const auto staged = pendingTextures.find(key);
+        if (!image.decoded.pixels || pendingTextures.count(key)) continue;
         const auto cached = textureCache_.find(key);
-        if (staged != pendingTextures.end()) slot = staged->second.texture;
-        else if (cached != textureCache_.end() && cached->second.digest == image.digest)
-            slot = cached->second.texture;
-        else {
-            slot = uploadDecodedTexture(renderContext_, image.decoded, binding.srgb, key);
-            if (!slot) return {};
-            pendingTextures.emplace(key, CachedImage{image.digest, slot});
-        }
-    }
-    for (auto& asset : modelAsset->materials) {
-        auto& material = asset->material;
-        if (material.workflow == MaterialWorkflow::EngineDefault && material.hasSpecularMap())
-            material.workflow = MaterialWorkflow::SpecularGlossiness;
-        if (material.hasNormalMap()) asset->shader.defines.emplace_back("MATERIAL_NORMAL_MAP");
+        std::shared_ptr<Texture2D> texture;
+        if (cached != textureCache_.end() && cached->second.digest == image.digest)
+            texture = cached->second.texture;
+        else texture = uploadDecodedTexture(renderContext_, image.decoded, binding.srgb, key);
+        if (!texture) return {};
+        pendingTextures.emplace(key, CachedImage{image.digest, revision, std::move(texture)});
     }
 
     // 导入的网格由 ModelAsset 持有。导入中止时，网格和纹理均不对外发布。
     for (std::size_t i = 0; i < modelAsset->meshes.size(); ++i) {
+        if (!current()) return {};
         auto& mesh = modelAsset->meshes[i];
         const std::string key = resolvedPath + "#mesh:" + std::to_string(i);
         if (!mesh || !(mesh->resource = createMeshResource(key, *mesh))) {
@@ -264,8 +260,36 @@ std::shared_ptr<ModelAsset> AssetManager::uploadModel(ModelImport&& imported) {
         }
     }
 
-    for (auto& [key, texture] : pendingTextures) textureCache_.insert_or_assign(key, std::move(texture));
-    modelCache_.insert_or_assign(modelAsset->version.key, modelAsset);
+    // 最后一次设备调用期间也可能撤销或被新版本超越。预留桶与节点后再整体切换，旧引用在切换完成后释放。
+    if (!current()) return {};
+    // 同一张图片可由不同模型或导入选项发布。相同内容统一引用，冲突时禁止旧候选回写。
+    for (auto& [key, image] : pendingTextures) {
+        const auto cached = textureCache_.find(key);
+        if (cached == textureCache_.end()) continue;
+        if (cached->second.digest == image.digest) {
+            image.texture = cached->second.texture;
+            image.revision = std::max(image.revision, cached->second.revision);
+        } else if (cached->second.revision > revision) return {};
+    }
+    for (const auto& binding : imported.bindings) {
+        auto& slot = modelAsset->materials.at(binding.materialIndex)->material.*binding.slot;
+        const auto texture = pendingTextures.find(binding.source + (binding.srgb ? "#srgb" : "#linear"));
+        if (!slot && texture != pendingTextures.end()) slot = texture->second.texture;
+    }
+    for (auto& asset : modelAsset->materials) {
+        auto& material = asset->material;
+        if (material.workflow == MaterialWorkflow::EngineDefault && material.hasSpecularMap())
+            material.workflow = MaterialWorkflow::SpecularGlossiness;
+        if (material.hasNormalMap()) asset->shader.defines.emplace_back("MATERIAL_NORMAL_MAP");
+    }
+
+    decltype(modelCache_) pendingModel{{modelAsset->version.key, modelAsset}};
+    textureCache_.reserve(textureCache_.size() + pendingTextures.size());
+    modelCache_.reserve(modelCache_.size() + 1);
+    textureCache_.merge(pendingTextures);
+    for (auto& [key, image] : pendingTextures) std::swap(textureCache_.at(key), image);
+    modelCache_.merge(pendingModel);
+    if (!pendingModel.empty()) std::swap(modelCache_.at(modelAsset->version.key), pendingModel.begin()->second);
     for (const auto& mesh : modelAsset->meshes) recordMeshUpload(*mesh);
     Logger::Info("Model GPU resources ready. path=" + resolvedPath +
         ", resources=" + std::to_string(modelAsset->meshes.size()));

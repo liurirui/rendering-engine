@@ -27,6 +27,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+namespace realtimerenderingengine::testing { void failNextStbAllocation(); }
 #include <sstream>
 #include <iostream>
 #include <stdexcept>
@@ -60,6 +62,8 @@ public:
     std::string failSampleTransition;
     unsigned int rejectedSampleTransitions = 0;
     int geometryUploadsBeforeFailure = -1;
+    int textureUploadsBeforeFailure = -1;
+    std::function<void()> afterGeometry, afterTexture;
     unsigned int beginCount = 0;
     unsigned int failedTextureCount = 0;
     unsigned int resolveAttempts = 0;
@@ -116,6 +120,11 @@ public:
 
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc,
         const TextureUpload2D* upload = nullptr) override {
+        if (upload && textureUploadsBeforeFailure == 0) {
+            textureUploadsBeforeFailure = -1;
+            return nullptr;
+        }
+        if (upload && textureUploadsBeforeFailure > 0) --textureUploadsBeforeFailure;
         const bool matchesName = !failTexture.empty() && desc.debugName == failTexture;
         const bool matchesWidth = failTextureWidth == 0 || desc.width == failTextureWidth;
         if ((matchesName && matchesWidth) || (rejectFloatVelocityValidity &&
@@ -123,7 +132,9 @@ public:
             ++failedTextureCount;
             return nullptr;
         }
-        return OpenGLRenderContext::createTexture(desc, upload);
+        auto texture = OpenGLRenderContext::createTexture(desc, upload);
+        if (upload && afterTexture) std::exchange(afterTexture, {})();
+        return texture;
     }
 
     std::unique_ptr<Geometry> createGeometry(const GeometryDesc& desc,
@@ -133,7 +144,9 @@ public:
             return nullptr;
         }
         if (geometryUploadsBeforeFailure > 0) --geometryUploadsBeforeFailure;
-        return OpenGLRenderContext::createGeometry(desc, vertices, indices);
+        auto geometry = OpenGLRenderContext::createGeometry(desc, vertices, indices);
+        if (afterGeometry) std::exchange(afterGeometry, {})();
+        return geometry;
     }
 
     bool beginRendering(FrameBufferInfo& fbo) override {
@@ -1755,6 +1768,140 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
     context.bindTexture2D(0, texture);
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
     require(pixel[1] == 255 && pixel[2] == 0, "reload modified an existing instance");
+    const ModelSource outer{files.root + ".obj"};
+    const ModelSource inner{outer.path, {}, {false}};
+    const auto diffuse = [](const ModelAsset& candidate) {
+        for (const auto& material : candidate.materials)
+            if (material->material.diffuseMap) return material->material.diffuseMap;
+        return std::shared_ptr<Texture2D>{};
+    };
+    // 外层已上传红图，内层以另一组选项发布绿图。红图必须随失败候选释放。
+    files.write(false);
+    std::shared_ptr<ModelAsset> newer;
+    context.afterGeometry = [&] {
+        files.write(true);
+        newer = assets.reimportModelAsset(inner);
+    };
+    require(!assets.reimportModelAsset(outer) && newer && assets.loadModelAsset(outer) == updated &&
+        diffuse(*updated) == blue && diffuse(*newer) == assets.loadTexture2D(path, true) && diffuse(*newer) != blue,
+        "older model overwrote shared texture");
+    files.write(false);
+    context.afterGeometry = [&] { newer = assets.reimportModelAsset(inner); };
+    auto same = assets.reimportModelAsset(outer);
+    require(same && newer && diffuse(*same) == diffuse(*newer) && diffuse(*same) == assets.loadTexture2D(path, true),
+        "equivalent uploads published different textures");
+    for (bool change : {false, true}) {
+        AssetManager independent(context, ".");
+        files.write(false);
+        context.afterTexture = [&] {
+            if (change) files.write(true);
+            newer = independent.loadModelAsset(inner);
+        };
+        const auto direct = independent.loadTexture2D(path, true);
+        require(newer && diffuse(*newer) && independent.loadTexture2D(path, true) == diffuse(*newer) &&
+            (change ? !direct : direct == diffuse(*newer)), "standalone upload returned a superseded dependency");
+    }
+}
+
+static void verifyTexturePriority(FaultInjectingContext& context) {
+    // 同一个 glTF 提供两种工作流。随库 Assimp 将首选图与备用图分别放在 DIFFUSE 的 1、0 槽。
+    const std::string folder = "logs/material-regression/texture-priority/";
+    std::filesystem::create_directories(folder);
+    std::ifstream input("tests/fixtures/red.gltf");
+    std::string json((std::istreambuf_iterator<char>(input)), {});
+    const auto first = json.find(R"("images":)");
+    const auto last = json.find(R"("meshes":)");
+    require(first < last && last != std::string::npos, "bad priority fixture template");
+    json.replace(first, last - first, R"(
+        "extensionsUsed":["KHR_materials_pbrSpecularGlossiness"],
+        "images":[{"uri":"primary.ppm"},{"uri":"second.ppm"}],
+        "textures":[{"source":0},{"source":1}],
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},
+          "extensions":{"KHR_materials_pbrSpecularGlossiness":{"diffuseTexture":{"index":1}}}}],
+    )");
+    const auto path = folder + "priority.gltf";
+    std::ofstream(path) << json;
+    std::ofstream(folder + "primary.ppm", std::ios::binary) << "P6\n1 1\n255\nabc";
+    std::ofstream(folder + "second.ppm", std::ios::binary) << "P6\n1 1\n255\ndef";
+    for (bool missing : {false, true}) {
+        if (missing) std::filesystem::remove(folder + "primary.ppm");
+        AssetManager assets(context, ".");
+        context.textureUploadsBeforeFailure = 1;
+        const auto loaded = assets.loadModelAsset(path);
+        require(loaded && context.textureUploadsBeforeFailure == 0, "unused backup texture was uploaded");
+        context.textureUploadsBeforeFailure = -1;
+        const auto& map = loaded->meshes.at(0)->material->material.diffuseMap;
+        require(map && map == assets.loadTexture2D(folder + (missing ? "second.ppm" : "primary.ppm"), true),
+            "wrong diffuse source selected");
+    }
+}
+
+static void verifyModelPublication(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    const ModelSource packed{"tests/fixtures/packed.gltf"};
+    testing::failNextStbAllocation();
+    require(!assets.loadModelAsset(packed), "transient decode failure published a model");
+    context.textureUploadsBeforeFailure = 1;
+    require(!assets.loadModelAsset(packed) && context.textureUploadsBeforeFailure == -1,
+        "second texture upload failure published a model");
+    // 若失败的第一张图已泄漏到缓存，重试只会上传一张，第二次注入不会触发。
+    context.textureUploadsBeforeFailure = 1;
+    require(!assets.loadModelAsset(packed) && context.textureUploadsBeforeFailure == -1,
+        "failed candidate polluted the texture cache");
+    auto first = assets.loadModelAsset(packed);
+    require(first && assets.loadModelAsset(packed) == first, "successful model not cached");
+    const auto uploads = assets.getMeshResourceStats().uploadCount;
+    context.geometryUploadsBeforeFailure = 0;
+    require(!assets.reimportModelAsset(packed) && assets.loadModelAsset(packed) == first,
+        "failed geometry replaced a good model");
+    context.afterGeometry = [&] { assets.cancelModelImport(packed); };
+    require(!assets.reimportModelAsset(packed) && assets.loadModelAsset(packed) == first &&
+        uploads == assets.getMeshResourceStats().uploadCount, "cancelled candidate was published");
+    std::shared_ptr<ModelAsset> newest;
+    context.afterGeometry = [&] { newest = assets.reimportModelAsset(packed); };
+    require(!assets.reimportModelAsset(packed) && newest && assets.loadModelAsset(packed) == newest &&
+        assets.getMeshResourceStats().uploadCount == uploads + 1, "late candidate replaced a newer revision");
+
+    const ModelSource legacy{"tests/fixtures/legacy.obj"};
+    auto original = assets.loadModelAsset(legacy);
+    require(original && !original->meshes.front()->meshKey.empty(), "fixture has no stable mesh name");
+    Scene scene("Published versions");
+    require(scene.attach(Scene::instantiateModel(*original)) && scene.attach(Scene::instantiateModel(*original)),
+        "failed to instantiate shared version");
+    auto nodes = scene.getMeshNodes();
+    require(nodes.size() == 2, "missing shared instances");
+    auto& edited = *nodes[0]->getMeshes().front();
+    auto& other = *nodes[1]->getMeshes().front();
+    edited.ensureMaterialInstance().material.roughness = .123f;
+    std::weak_ptr<MeshResource> oldResource = edited.resource;
+    auto updated = assets.reimportModelAsset(legacy);
+    require(updated && updated != original && edited.resource == original->meshes.front()->resource,
+        "upload mutated a live scene");
+    original.reset();
+    auto sibling = std::make_unique<Mesh>();
+    sibling->resource = first->meshes.front()->resource;
+    nodes[0]->addMesh(std::move(sibling));
+    require(scene.attach(Scene::instantiateModel(*first), nodes[0]), "could not attach independent child");
+    {
+        const auto previous = extractRenderFrameInput(scene);
+        require(!oldResource.expired() && scene.refreshModel(*updated) == 2, "shared refresh failed");
+        const auto current = extractRenderFrameInput(scene, previous);
+        std::size_t retained = 0, reset = 0;
+        for (const auto& instance : current.instances) {
+            const bool changed = instance.meshResource == updated->meshes.front()->resource;
+            require(instance.previousWorldMatrix.has_value() != changed, "refresh invalidated unrelated motion");
+            if (changed) ++reset;
+            else ++retained;
+        }
+        require(reset == 2 && retained == 3, "missing refreshed meshes, sibling slot or child instances");
+    }
+    require(oldResource.expired(), "old resource did not retire after last snapshot");
+    require(edited.resource == updated->meshes.front()->resource && other.resource == edited.resource &&
+        edited.materialInstance->baseMaterial == updated->meshes.front()->material &&
+        edited.resolvedMaterial().roughness == .123f && !other.materialInstance && scene.refreshModel(*updated) == 0,
+        "refresh lost instance edits or changed unrelated state");
+    auto ambiguous = Scene::instantiateModel(*first);
+    require(scene.attach(std::move(ambiguous)) && scene.refreshModel(*newest) == 0, "anonymous mesh inherited a revision");
 }
 
 static void verifyCascadeAtlasFallback(FaultInjectingContext& context) {
@@ -1807,6 +1954,8 @@ static void run() {
     }
     AssetManager assets(context, ".");
     checkModelImportRetry(context, assets);
+    verifyModelPublication(context);
+    verifyTexturePriority(context);
     auto red = assets.loadModelAsset("tests/fixtures/red.gltf");
     auto green = assets.loadModelAsset("tests/fixtures/green.gltf");
     require(red && green && red->meshes.size() == 1, "shared source mesh import failed");

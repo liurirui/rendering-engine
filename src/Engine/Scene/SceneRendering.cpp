@@ -56,7 +56,8 @@ RenderFrameInput extractRenderFrameInput(Scene& scene, const RenderFrameInput& p
     }
     for (auto& instance : current.instances) {
         const auto pose = poses.find(*instance.key);
-        if (pose != poses.end() && pose->second && pose->second->motionGeneration == instance.motionGeneration) {
+        if (pose != poses.end() && pose->second && pose->second->motionGeneration == instance.motionGeneration &&
+            pose->second->meshResource == instance.meshResource) {
             instance.previousWorldMatrix = pose->second->worldMatrix;
         }
     }

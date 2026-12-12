@@ -23,6 +23,9 @@ struct MeshAsset {
     bool hasTangents = false;
     std::shared_ptr<MaterialAsset> material;
     std::shared_ptr<MeshResource> resource;
+    // 只用于跨版本匹配，缺名或重复名称保留空键。
+    std::string meshKey;
+    std::string materialKey;
 };
 
 struct ModelNodeAsset {

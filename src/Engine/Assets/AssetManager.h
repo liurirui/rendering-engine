@@ -47,6 +47,8 @@ public:
     std::shared_ptr<ModelAsset> loadModelAsset(ModelSource source);
     // 显式重读源和依赖。失败时返回空，先前发布的版本与实例仍可用。
     std::shared_ptr<ModelAsset> reimportModelAsset(ModelSource source);
+    // 设备线程撤销此身份正在准备的候选，不影响已发布版本。
+    void cancelModelImport(ModelSource source);
     std::shared_ptr<MeshResource> loadMeshResource(const std::string& key, const MeshAsset& meshAsset);
     MeshResourceStats getMeshResourceStats() const;
     void logMeshResourceStats() const;
@@ -56,11 +58,16 @@ public:
 private:
     struct CachedImage {
         std::uint64_t digest;
+        std::uint64_t revision;
         std::shared_ptr<Texture2D> texture;
     };
+    std::shared_ptr<Texture2D> uploadImage(const std::string& key, const unsigned char* data, int size, bool srgb);
     using TextureCache = std::unordered_map<std::string, CachedImage>;
     // 仅在设备所有者线程消费候选，全部上传成功后才对外发布。
-    std::shared_ptr<ModelAsset> uploadModel(ModelImport&& imported);
+    std::shared_ptr<ModelAsset> uploadModel(ModelImport&& imported, std::uint64_t revision);
+    // 模型与独立图片共用设备线程的顺序号，跨模型共享依赖也可比较新旧。
+    std::uint64_t nextRevision_ = 0;
+    std::unordered_map<std::string, std::uint64_t> revisions_;
     std::shared_ptr<MeshResource> createMeshResource(const std::string& key, const MeshAsset& mesh);
     void recordMeshUpload(const MeshAsset& mesh);
 

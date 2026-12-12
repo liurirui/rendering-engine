@@ -2,6 +2,9 @@
 
 namespace realtimerenderingengine {
 
+// 分配错误与格式错误分开上报，模型加载可在内存恢复后重试。成功时由调用方用 stbi_image_free 释放。
+unsigned char* decodeStbRgba8(const unsigned char* bytes, int size, int& width, int& height, bool& allocationFailed);
+
 struct StbDecodedRgba {
     // 成功时包含紧密排列的四通道浮点像素，由调用方通过 stbi_image_free 释放。
     float* pixels = nullptr;
