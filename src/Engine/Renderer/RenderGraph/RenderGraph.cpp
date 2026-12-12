@@ -94,7 +94,8 @@ bool visitResourceParts(const RenderGraphResource& resource, const RenderGraphRe
 }
 
 bool supportsBufferAccess(const RenderGraphResource::ImportedBuffer& buffer, const RenderGraphResourceAccess& use) {
-    return use.buffer && (!use.optional || use.buffer->access == BufferAccess::FragmentStorageRead) &&
+    return use.buffer &&
+        (!use.optional || use.buffer->access == BufferAccess::FragmentStorageRead || use.buffer->access == BufferAccess::StorageRead) &&
         !use.storeAction && use.textureAccess == TextureAccess::Undefined &&
         use.access == RenderGraphResourceAccess::bufferAccessMode(use.buffer->access) &&
         validBufferTransition(*buffer.native, use.buffer->range, BufferAccess::Undefined, use.buffer->access);

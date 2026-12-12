@@ -59,8 +59,10 @@ void verifyFroxelFog(realtimerenderingengine::RenderContext& context, const char
     constexpr auto format = TextureFormat::RGBA16_Float;
     constexpr auto kind = TextureKind::ThreeD;
     if (!context.supportsStorageImageFormat(format, kind)) {
+        volume.localLighting.enabled = true;
         const auto fallback = render(SceneFogStatus::Analytic);
         require(fallback.froxelFog.fallback == FroxelFogFallback::ComputeUnavailable && !fallback.integratedFogVolume &&
+            fallback.froxelFog.localLighting == FroxelLocalLightingStatus::Unavailable &&
             readPixels(*fallback.color) == uniformAnalytic, "unavailable 3D compute did not retain the analytic fallback");
         volume.enabled = false;
         fog.extinction = 0.f;

@@ -41,7 +41,7 @@ void importBuffer(RenderGraph& graph, ClusterLightBuffer& buffer, bool initializ
 
 } // 匿名命名空间结束
 
-std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, ShaderLibrary& shaderLibrary,
+std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, const ClusterLightBuildPrograms& programs,
     RenderGraph& graph, const LocalLights& localLights, const CameraView& view, glm::ivec2 sceneExtent,
     float nearDepth, float farDepth, std::uint32_t indexCapacity, bool readBackLists) {
     const auto capabilities = context.computeCapabilities();
@@ -65,20 +65,14 @@ std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, 
         localLights.data.size() * sizeof(LocalLightData) > capabilities->maxStorageBufferRange ||
         std::uint64_t(indexCount) * sizeof(std::uint32_t) > capabilities->maxStorageBufferRange) return {};
 
-    const auto pipelines = shaderLibrary.getComputePassesWithSharedSource({
-        ShaderHandle(ShaderLibrary::ClusterLightCountShaderName(), {"ENGINE_CLUSTER_COUNT"}),
-        ShaderHandle(ShaderLibrary::ClusterLightPrefixShaderName(), {"ENGINE_CLUSTER_PREFIX"}),
-        ShaderHandle(ShaderLibrary::ClusterLightFillShaderName(), {"ENGINE_CLUSTER_FILL"})});
-    if (pipelines.size() != 3) return {};
-    const auto& count = pipelines[0];
-    const auto& prefix = pipelines[1];
-    const auto& fill = pipelines[2];
-    if (count->layout().localSize != localSize ||
+    const auto& [count, prefix, fill, addressContract] = programs;
+    if (!count || !prefix || !fill || addressContract.empty() || count->layout().localSize != localSize ||
         prefix->layout().localSize != localSize || fill->layout().localSize != localSize) return {};
 
     const auto grid = std::make_shared<ClusterLightGrid>();
     grid->dimensions = glm::uvec3(tileCounts, ClusterLightGrid::depthSlices);
     grid->indexCapacity = indexCapacity;
+    grid->addressContract = addressContract;
     const ClusterParameters parameters{view.view,
         {view.projection[0].x, view.projection[1].y, view.projection[2].x, view.projection[2].y},
         {nearDepth, farDepth, static_cast<float>(std::log(double(farDepth) / nearDepth)), std::log(nearDepth)},

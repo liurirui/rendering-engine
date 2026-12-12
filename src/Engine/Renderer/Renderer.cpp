@@ -450,6 +450,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         frame.froxelFog.directionalLighting = FroxelDirectionalLightingStatus::Unavailable;
         frame.froxelFog.directionalShadowProjections = 0;
     }
+    if (frame.sceneFog != SceneFogStatus::Froxel && options.froxelFog.enabled &&
+        options.froxelFog.localLighting.enabled && options.froxelFog.localLighting.maxLightsPerVoxel)
+        frame.froxelFog.localLighting = FroxelLocalLightingStatus::Unavailable;
     frame.transparentTransmissionDraws = meshRenderer_->transparentTransmissionDraws();
     frame.weightedTransparencyDraws = meshRenderer_->weightedTransparencyDraws();
     frame.opaqueColor = frameGraph_.exportedTexture(frame.screenSpaceReflectionApplied ? reflectedOpaqueExport : opaqueExport);

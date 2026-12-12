@@ -263,6 +263,24 @@ inline const char* froxelDirectionalLightingText(FroxelDirectionalLightingStatus
     return "unknown";
 }
 
+struct FroxelLocalLightingOptions {
+    bool enabled = false;
+    std::uint32_t maxLightsPerVoxel = 16; // 按簇灯表顺序选取有贡献的灯。零旁路局部灯。
+    glm::vec3 scatteringAlbedo{1.f}; // 全局介质对局部灯的线性 RGB 反照率。
+    float anisotropy = 0.f;
+};
+
+enum class FroxelLocalLightingStatus { Disabled, Unavailable, Clustered };
+
+inline const char* froxelLocalLightingText(FroxelLocalLightingStatus status) {
+    switch (status) {
+    case FroxelLocalLightingStatus::Disabled: return "local fog lighting disabled";
+    case FroxelLocalLightingStatus::Unavailable: return "local fog light list unavailable";
+    case FroxelLocalLightingStatus::Clustered: return "clustered fog lighting active";
+    }
+    return "unknown";
+}
+
 struct FroxelFogOptions {
     bool enabled = false; // 注入全局及场景局部介质。体积路径不可用时沿用全局解析雾。
     std::uint32_t tileSize = 8; // 场景像素，横纵使用同一瓦片宽度。
@@ -270,6 +288,7 @@ struct FroxelFogOptions {
     std::uint64_t imageBudgetBytes = 128ull * 1024 * 1024; // 介质与累计散射纹理的合计预算。
     bool exportIntegrated = false;
     FroxelDirectionalLightingOptions directionalLighting;
+    FroxelLocalLightingOptions localLighting;
 };
 
 enum class FroxelFogFallback { None, ComputeUnavailable, InvalidGrid, ImageBudgetExceeded, Unavailable, ShaderUnavailable, LocalMediumBudgetExceeded };
@@ -295,6 +314,7 @@ struct FroxelFogStats {
     std::uint32_t localTileReferences = 0; // 各瓦片候选列表的总长度。
     FroxelDirectionalLightingStatus directionalLighting = FroxelDirectionalLightingStatus::Disabled;
     std::uint32_t directionalShadowProjections = 0; // 单区为 1，级联为实际投影数。
+    FroxelLocalLightingStatus localLighting = FroxelLocalLightingStatus::Disabled;
 };
 
 struct RenderFrameOptions {

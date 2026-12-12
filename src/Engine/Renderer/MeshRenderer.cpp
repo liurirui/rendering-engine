@@ -86,7 +86,7 @@ struct WeightedMaterialPlan {
 };
 
 static std::shared_ptr<WeightedMaterialPlan> prepareWeightedMaterialPlan(RenderContext& context, ShaderLibrary& shaders,
-    const RenderQueue& queue, const ClusteredMaterialShaders& regularClusters) {
+    const RenderQueue& queue, const ClusteredMaterialShaders& regularClusters, const ClusterLightGrid* grid) {
     const auto wantsWeighted = [](const RenderItem& item) {
         return item.material && item.material->usesWeightedTransparency() && item.shader.name == ShaderLibrary::DefaultLitShaderName();
     };
@@ -104,9 +104,9 @@ static std::shared_ptr<WeightedMaterialPlan> prepareWeightedMaterialPlan(RenderC
         if (newFixed) fixed->second = shaders.getWeightedTransparencyVariant(item.shader, false);
         bool compatible = fixed->second != nullptr;
         const auto regular = regularClusters.find(defines);
-        if (compatible && regular != regularClusters.end() && regular->second) {
+        if (compatible && grid && regular != regularClusters.end() && regular->second) {
             const auto [clustered, newClustered] = plan->clustered.try_emplace(defines);
-            if (newClustered) clustered->second = shaders.getWeightedTransparencyVariant(item.shader, true);
+            if (newClustered) clustered->second = shaders.getWeightedTransparencyVariant(item.shader, true, grid->addressContract);
             compatible = clustered->second != nullptr;
         }
         auto& items = compatible ? plan->weightedItems : plan->sortedItems;
@@ -123,13 +123,14 @@ static bool supportsClusteredLighting(RenderContext& context) {
     return context.computeCapabilities() && context.maxFragmentStorageBuffers() >= 4;
 }
 
-static ClusteredMaterialShaders prepareClusteredMaterialShaders(ShaderLibrary& shaders, const RenderQueue& queue) {
+static ClusteredMaterialShaders prepareClusteredMaterialShaders(ShaderLibrary& shaders, const RenderQueue& queue,
+    const std::string& clusterAddressContract) {
     ClusteredMaterialShaders variants;
     const auto prepare = [&](const std::vector<RenderItem>& items) {
         for (const auto& item : items) {
             if (item.shader.name != ShaderLibrary::DefaultLitShaderName()) continue;
             const auto [position, inserted] = variants.try_emplace(item.shader.defines);
-            if (inserted) position->second = shaders.getClusteredLightingVariant(item.shader);
+            if (inserted) position->second = shaders.getClusteredLightingVariant(item.shader, clusterAddressContract);
         }
     };
     prepare(queue.opaqueItems);
@@ -739,6 +740,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     froxelFogStats_ = {};
     if (options.froxelFog.enabled && options.froxelFog.directionalLighting.enabled)
         froxelFogStats_.directionalLighting = FroxelDirectionalLightingStatus::Unavailable;
+    if (options.froxelFog.enabled && options.froxelFog.localLighting.enabled && options.froxelFog.localLighting.maxLightsPerVoxel)
+        froxelFogStats_.localLighting = FroxelLocalLightingStatus::Unavailable;
     transparentTransmissionDraws_ = 0;
     weightedTransparencyDraws_ = 0;
     localLightStats_.requested = options.localLighting.mode;
@@ -777,29 +780,56 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const bool clipsFixedLights = localLightStats_.clippedPointLights || localLightStats_.clippedSpotLights;
     const bool wantsClusters = options.localLighting.mode == LocalLightingMode::Clustered ||
         (options.localLighting.mode == LocalLightingMode::Automatic && clipsFixedLights);
+    auto& shaders = assetManager_.getShaderLibrary();
+    std::optional<ClusterLightBuildPrograms> clusterPrograms;
     ClusteredMaterialShaders clusteredShaders;
     bool canBuildClusters = false;
     if (wantsClusters) {
         if (localLights.data.empty()) localLightStats_.fallback = LocalLightingFallback::EmptyLights;
         else if (!supportsClusteredLighting(renderContext_)) localLightStats_.fallback = LocalLightingFallback::Unsupported;
         else {
-            clusteredShaders = prepareClusteredMaterialShaders(assetManager_.getShaderLibrary(), *renderQueue);
+            clusterPrograms = shaders.getClusterLightBuildPrograms();
+            clusteredShaders = prepareClusteredMaterialShaders(shaders, *renderQueue,
+                clusterPrograms ? clusterPrograms->addressContract : std::string{});
             canBuildClusters = std::any_of(clusteredShaders.begin(), clusteredShaders.end(), [](const auto& entry) {
                 return entry.second != nullptr;
             });
             if (!canBuildClusters) localLightStats_.fallback = LocalLightingFallback::ShaderUnavailable;
         }
     }
+    auto& drawTarget = selectSceneTarget(options.sceneSamples);
+    const bool multisampled = &drawTarget != sceneTarget_.get();
+    const bool shadowDebug = mainLight && mainLight->shadowSettings.visualizeCascades;
+    auto requestedFog = options.analyticFog;
+    requestedFog.enabled |= options.froxelFog.enabled;
+    const auto fog = resolveAnalyticFog(requestedFog, view.position.y, multisampled, shadowDebug, sceneFogStatus_);
+    if (options.froxelFog.enabled && !input.fogMedia.empty() && sceneFogStatus_ == SceneFogStatus::Disabled) {
+        if (multisampled) sceneFogStatus_ = SceneFogStatus::Multisampled;
+        else if (shadowDebug) sceneFogStatus_ = SceneFogStatus::ShadowDebug;
+    }
+    const bool wantsFroxelFog = options.froxelFog.enabled &&
+        (fog || (sceneFogStatus_ == SceneFogStatus::Disabled && !input.fogMedia.empty()));
+
+    const auto compute = wantsFroxelFog ? renderContext_.computeCapabilities() : std::nullopt;
+    const bool canBuildVolumeClusters = compute && std::isfinite(requestedFog.maxDistance) &&
+        requestedFog.maxDistance > Camera::nearPlane && options.froxelFog.localLighting.enabled &&
+        options.froxelFog.localLighting.maxLightsPerVoxel > 0 && !localLights.data.empty() &&
+        compute->maxStorageBuffersPerStage >= 8 && compute->maxStorageBufferBindings >= 12 &&
+        renderContext_.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD);
     const bool wantsLocalAtlas = std::any_of(localLights.data.begin(), localLights.data.end(), [](const LocalLightData& light) {
         return light.castShadows != 0;
     });
     const auto device = wantsLocalAtlas ? renderContext_.deviceInfo() : std::nullopt;
     const auto maxShadowExtent = device ? device->maxTexture2DDimension : 2048u;
     auto localShadows = planLocalShadows(localLights, options.localShadows, maxShadowExtent, canBuildClusters);
+    if (!clusterPrograms && canBuildVolumeClusters) clusterPrograms = shaders.getClusterLightBuildPrograms();
+    const auto buildGrid = [&](float farDepth) -> std::shared_ptr<ClusterLightGrid> {
+        return clusterPrograms ? addClusterLightPasses(renderContext_, *clusterPrograms, rg, localLights, view, targetExtent(),
+            Camera::nearPlane, farDepth, options.localLighting.indexCapacity) : nullptr;
+    };
     std::shared_ptr<ClusterLightGrid> grid;
     if (canBuildClusters) {
-        grid = addClusterLightPasses(renderContext_, assetManager_.getShaderLibrary(), rg, localLights, view, targetExtent(),
-            Camera::nearPlane, Camera::farPlane, options.localLighting.indexCapacity);
+        grid = buildGrid(Camera::farPlane);
         if (grid) {
             localLightStats_.clusterDimensions = grid->dimensions;
             localLightStats_.indexCapacity = grid->indexCapacity;
@@ -808,16 +838,19 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             localShadows = planLocalShadows(localLights, options.localShadows, maxShadowExtent);
         }
     }
+    std::shared_ptr<ClusterLightGrid> volumeGrid;
+    if (canBuildVolumeClusters) {
+        // 只有覆盖雾距的表面灯表才能复用。扩大的范围用独立灯表，保留表面簇边界和索引预算。
+        const float fogFar = (std::max)(Camera::farPlane, requestedFog.maxDistance);
+        volumeGrid = canBuildClusters && fogFar == Camera::farPlane ? grid : buildGrid(fogFar);
+    }
     const auto local = addLocalShadowPass(localShadows, renderQueue, rg);
     localShadowStats_.requestedTiles = localShadows.stats.requestedTiles;
     localShadowStats_.budgetRejectedTiles = localShadows.stats.budgetRejectedTiles;
-    auto& drawTarget = selectSceneTarget(options.sceneSamples);
-    const bool multisampled = &drawTarget != sceneTarget_.get();
     drawTarget.framebuffer().colorAttachments.front().clearColor = options.clearColor;
     const auto sceneTarget = rg.importTexture(multisampled ? "scene.msaa.hdr" : "scene.hdr", *drawTarget.colorTexture());
     const auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
     const auto depth = rg.importTexture("scene.depth", *drawTarget.depthTexture());
-    auto& shaders = assetManager_.getShaderLibrary();
     const bool wantsAo = !multisampled && options.screenSpaceAo.enabled && std::isfinite(options.screenSpaceAo.radius) &&
         std::isfinite(options.screenSpaceAo.strength) && options.screenSpaceAo.radius > 0.f && options.screenSpaceAo.strength > 0.f &&
         !renderQueue->opaqueItems.empty() && std::all_of(renderQueue->opaqueItems.begin(), renderQueue->opaqueItems.end(),
@@ -858,7 +891,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->indices.handle, grid->indices.range()));
     }
     const auto weighted = multisampled || (mainLight && mainLight->shadowSettings.visualizeCascades) ? nullptr :
-        prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, clusteredShaders);
+        prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, clusteredShaders, grid.get());
     enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
     auto drawForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
         localLights = std::move(localLights), localShadows = std::move(localShadows), grid,
@@ -950,16 +983,6 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         renderQueue->transparentItems.end(), [](const RenderItem& item) {
             return item.material && item.material->hasTransmission() && item.shader.name == ShaderLibrary::DefaultLitShaderName();
         });
-    const bool shadowDebug = mainLight && mainLight->shadowSettings.visualizeCascades;
-    auto requestedFog = options.analyticFog;
-    requestedFog.enabled |= options.froxelFog.enabled;
-    const auto fog = resolveAnalyticFog(requestedFog, view.position.y, multisampled, shadowDebug, sceneFogStatus_);
-    if (options.froxelFog.enabled && !input.fogMedia.empty() && sceneFogStatus_ == SceneFogStatus::Disabled) {
-        if (multisampled) sceneFogStatus_ = SceneFogStatus::Multisampled;
-        else if (shadowDebug) sceneFogStatus_ = SceneFogStatus::ShadowDebug;
-    }
-    const bool wantsFroxelFog = options.froxelFog.enabled &&
-        (fog || (sceneFogStatus_ == SceneFogStatus::Disabled && !input.fogMedia.empty()));
     const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted || fog || wantsFroxelFog) &&
         !renderQueue->transparentItems.empty();
     auto& framebuffer = drawTarget.framebuffer();
@@ -1007,7 +1030,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         if (!froxelFog_) froxelFog_ = std::make_unique<FroxelFog>();
         fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), fog ? &*fog : nullptr,
             requestedFog.maxDistance, input.fogMedia, options.froxelFog,
-            {mainLight, shadowTarget, shadowAtlas, lightSpaceMatrix, cascades ? &*cascades : nullptr}, froxelFogStats_);
+            {mainLight, shadowTarget, shadowAtlas, lightSpaceMatrix, cascades ? &*cascades : nullptr},
+            volumeGrid, froxelFogStats_);
     }
     if (fog || fogGrid.composite) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);

@@ -58,6 +58,8 @@ add_test(NAME scene_transmission_gl COMMAND compute_pipeline_tests --verify-tran
 set_tests_properties(scene_transmission_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME analytic_fog_gl42 COMMAND compute_pipeline_tests --verify-analytic-fog)
 set_tests_properties(analytic_fog_gl42 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
+add_test(NAME froxel_local_lighting_gl COMMAND compute_pipeline_tests --verify-local-light-fog)
+set_tests_properties(froxel_local_lighting_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME froxel_directional_gl COMMAND compute_pipeline_tests --verify-directional-fog)
 set_tests_properties(froxel_directional_gl PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME froxel_fog_gl COMMAND compute_pipeline_tests --verify-froxel-fog)
@@ -159,6 +161,9 @@ if(BUILD_VULKAN)
     add_test(NAME analytic_fog_vulkan COMMAND backend_render_parity --verify-analytic-fog)
     set_tests_properties(analytic_fog_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
+    add_test(NAME froxel_local_lighting_vulkan COMMAND backend_render_parity --verify-local-light-fog)
+    set_tests_properties(froxel_local_lighting_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)
     add_test(NAME froxel_directional_vulkan COMMAND backend_render_parity --verify-directional-fog)
     set_tests_properties(froxel_directional_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 SKIP_RETURN_CODE 77)

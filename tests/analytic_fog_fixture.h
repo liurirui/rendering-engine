@@ -14,7 +14,8 @@
 
 namespace volume_test {
 
-inline void addFogReferencePanel(realtimerenderingengine::Scene& scene, realtimerenderingengine::AssetManager& assets) {
+inline std::shared_ptr<realtimerenderingengine::MaterialAsset> addFogReferencePanel(realtimerenderingengine::Scene& scene,
+    realtimerenderingengine::AssetManager& assets) {
     using namespace realtimerenderingengine;
     using compute_test::require;
     MeshAsset mesh;
@@ -34,11 +35,13 @@ inline void addFogReferencePanel(realtimerenderingengine::Scene& scene, realtime
     panel->localBounds = mesh.localBounds;
     panel->hasNormals = true;
     panel->castShadows = false;
-    panel->materialAsset = std::make_shared<MaterialAsset>();
-    panel->materialAsset->material.emissiveColor = {1.8f, .22f, .04f};
+    const auto material = std::make_shared<MaterialAsset>();
+    material->material.emissiveColor = {1.8f, .22f, .04f};
+    panel->materialAsset = material;
     auto node = std::make_unique<SceneNode>("Reference opaque panel");
     node->addMesh(std::move(panel));
     require(scene.attach(std::move(node)), "analytic fog reference panel could not attach");
+    return material;
 }
 
 template<class BeginFrame, class EndFrame, class ReadPixels>

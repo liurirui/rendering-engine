@@ -82,13 +82,17 @@ bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragm
 }
 
 constexpr auto clusterLayoutPath = "resources/shaders/lighting/cluster_data.glsl";
+constexpr auto clusterAddressPath = "resources/shaders/lighting/cluster_address.glsl";
 constexpr auto fogContractPath = "resources/shaders/froxel_fog_depth.glsl";
 constexpr auto fogStoragePath = "resources/shaders/froxel_fog_storage.glsl";
 constexpr auto fogDirectionalInject = "engine/scene/fog-inject-directional";
 constexpr auto fogShadowedInject = "engine/scene/fog-inject-directional-shadowed";
+constexpr auto fogClusteredInject = "engine/scene/fog-inject-clustered";
+constexpr auto fogClusteredDirectionalInject = "engine/scene/fog-inject-clustered-directional";
+constexpr auto fogClusteredShadowedInject = "engine/scene/fog-inject-clustered-directional-shadowed";
 // 修改独立的存储声明时须同步核对 C++ 的矩阵主序、成员偏移、记录步长和绑定，再更新其指纹。
-constexpr std::uint64_t clusterStorageHash = 0x37b3a7795d3386c4ull;
-constexpr std::uint64_t fogStorageHash = 0x899cf93e3dea7f03ull;
+constexpr std::uint64_t clusterStorageHash = 0xfc88255663aa225aull;
+constexpr std::uint64_t fogStorageHash = 0x908285dd0f4e022full;
 
 bool matchesStorageContract(const std::vector<std::string>& declarations, std::uint64_t expected) {
     return declarations.size() == 1 && sourceHash(declarations.front()) == expected;
@@ -246,11 +250,19 @@ void ShaderLibrary::registerBuiltinTechniques() {
     ComputeShaderPassDesc fogInject{"resources/shaders/froxel_fog.comp",
         {{0, BufferAccess::StorageRead}, {3, BufferAccess::StorageRead}, {4, BufferAccess::StorageRead}},
         {{1, TextureFormat::RGBA16_Float, TextureAccess::StorageWrite, TextureKind::ThreeD}}};
+    const auto registerFogClustered = [this](const char* name, ComputeShaderPassDesc desc) {
+        for (std::uint32_t binding = 7; binding <= 11; ++binding)
+            desc.storageBuffers.push_back({binding, BufferAccess::StorageRead});
+        registerComputePass(name, std::move(desc));
+    };
     registerComputePass(FroxelFogInjectShaderName(), fogInject);
+    registerFogClustered(fogClusteredInject, fogInject);
     fogInject.storageBuffers.push_back({5, BufferAccess::StorageRead});
     registerComputePass(fogDirectionalInject, fogInject);
+    registerFogClustered(fogClusteredDirectionalInject, fogInject);
     fogInject.sampledTextureSlots.push_back(6);
-    registerComputePass(fogShadowedInject, std::move(fogInject));
+    registerComputePass(fogShadowedInject, fogInject);
+    registerFogClustered(fogClusteredShadowedInject, std::move(fogInject));
     registerComputePass(FroxelFogIntegrateShaderName(), {"resources/shaders/froxel_fog.comp", {{0, BufferAccess::StorageRead}},
         {{1, TextureFormat::RGBA16_Float, TextureAccess::StorageRead, TextureKind::ThreeD},
             {2, TextureFormat::RGBA16_Float, TextureAccess::StorageWrite, TextureKind::ThreeD}}});
@@ -291,31 +303,31 @@ std::shared_ptr<const ComputePipeline> ShaderLibrary::getComputePass(const Shade
     return record ? record->pipeline : nullptr;
 }
 
-std::vector<std::shared_ptr<const ComputePipeline>> ShaderLibrary::getComputePassesWithSharedSource(
-    const std::vector<ShaderHandle>& handles) {
-    std::vector<std::shared_ptr<const ComputePipeline>> pipelines;
-    pipelines.reserve(handles.size());
-    const std::string* source = nullptr;
-    for (const auto& handle : handles) {
-        const auto* record = resolveComputeProgram(handle);
-        if (!record || !record->pipeline || (source && *source != record->compiledSource)) return {};
-        source = &record->compiledSource;
-        pipelines.push_back(record->pipeline);
-    }
-    return pipelines;
+std::optional<ClusterLightBuildPrograms> ShaderLibrary::getClusterLightBuildPrograms() {
+    const auto* count = resolveComputeProgram(ShaderHandle(ClusterLightCountShaderName(), {"ENGINE_CLUSTER_COUNT"}));
+    const auto* prefix = resolveComputeProgram(ShaderHandle(ClusterLightPrefixShaderName(), {"ENGINE_CLUSTER_PREFIX"}));
+    const auto* fill = resolveComputeProgram(ShaderHandle(ClusterLightFillShaderName(), {"ENGINE_CLUSTER_FILL"}));
+    if (!count || !prefix || !fill || !count->pipeline || !prefix->pipeline || !fill->pipeline ||
+        count->clusterAddressContract.empty() || count->compiledSource != prefix->compiledSource ||
+        count->compiledSource != fill->compiledSource || count->clusterAddressContract != prefix->clusterAddressContract ||
+        count->clusterAddressContract != fill->clusterAddressContract) return {};
+    return ClusterLightBuildPrograms{count->pipeline, prefix->pipeline, fill->pipeline, count->clusterAddressContract};
 }
 
-std::optional<FroxelFogPrograms> ShaderLibrary::getFroxelFogPrograms(FroxelFogInjection injection) {
+std::optional<FroxelFogPrograms> ShaderLibrary::getFroxelFogPrograms(FroxelFogInjection injection,
+    const std::string& clusterAddressContract) {
+    const bool clusteredLocalLights = !clusterAddressContract.empty();
     const ShaderHandle compositeHandle(AnalyticFogShaderName(), {"ENGINE_FROXEL_FOG"});
     const auto composite = getPassStrict(compositeHandle, ShaderPassType::Forward);
     if (!composite) return {};
     const auto& graphics = programs_.at(buildProgramKey(compositeHandle.name, ShaderPassType::Forward, compositeHandle.defines));
-    ShaderHandle injectHandle(FroxelFogInjectShaderName(), {"ENGINE_FOG_INJECT"});
+    ShaderHandle injectHandle(clusteredLocalLights ? fogClusteredInject : FroxelFogInjectShaderName(), {"ENGINE_FOG_INJECT"});
+    if (clusteredLocalLights) injectHandle.defines.emplace_back("ENGINE_FOG_CLUSTERED");
     if (injection == FroxelFogInjection::Directional) {
-        injectHandle.name = fogDirectionalInject;
+        injectHandle.name = clusteredLocalLights ? fogClusteredDirectionalInject : fogDirectionalInject;
         injectHandle.defines.emplace_back("ENGINE_FOG_DIRECTIONAL");
     } else if (injection == FroxelFogInjection::DirectionalShadowed) {
-        injectHandle.name = fogShadowedInject;
+        injectHandle.name = clusteredLocalLights ? fogClusteredShadowedInject : fogShadowedInject;
         injectHandle.defines.emplace_back("ENGINE_FOG_DIRECTIONAL");
         injectHandle.defines.emplace_back("ENGINE_FOG_DIRECTIONAL_SHADOWS");
     }
@@ -323,7 +335,8 @@ std::optional<FroxelFogPrograms> ShaderLibrary::getFroxelFogPrograms(FroxelFogIn
     const auto* integrate = resolveComputeProgram(ShaderHandle(FroxelFogIntegrateShaderName(), {"ENGINE_FOG_INTEGRATE"}));
     if (!inject || !inject->pipeline || !integrate || !integrate->pipeline ||
         inject->compiledSource != integrate->compiledSource || graphics.fogContract.empty() ||
-        graphics.fogContract != inject->fogContract || graphics.fogContract != integrate->fogContract) return {};
+        graphics.fogContract != inject->fogContract || graphics.fogContract != integrate->fogContract ||
+        (clusteredLocalLights && clusterAddressContract != inject->clusterAddressContract)) return {};
     return FroxelFogPrograms{inject->pipeline, integrate->pipeline, composite};
 }
 
@@ -371,7 +384,8 @@ std::shared_ptr<Shader> ShaderLibrary::getPassStrict(const ShaderHandle& handle,
     return handle.isValid() ? findPass(handle, pass, defines) : nullptr;
 }
 
-std::shared_ptr<Shader> ShaderLibrary::getClusteredLightingVariant(const ShaderHandle& handle) {
+std::shared_ptr<Shader> ShaderLibrary::getClusteredLightingVariant(const ShaderHandle& handle,
+    const std::string& clusterAddressContract) {
     constexpr auto pass = ShaderPassType::Forward;
     if (handle.name != DefaultLitShaderName() || !getPassStrict(handle, pass)) return nullptr;
     auto variant = handle;
@@ -382,7 +396,8 @@ std::shared_ptr<Shader> ShaderLibrary::getClusteredLightingVariant(const ShaderH
     const auto& base = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
     const auto& clustered = programs_.at(buildProgramKey(variant.name, pass, variant.defines));
     const auto* layout = shader->programLayout();
-    if (base.compiledSources != clustered.compiledSources || !layout) return nullptr;
+    if (base.compiledSources != clustered.compiledSources || !layout ||
+        (!clusterAddressContract.empty() && clustered.clusterAddressContract != clusterAddressContract)) return nullptr;
     const auto& storage = layout->fragmentStorageBuffers;
     if (storage.size() != 4) return nullptr;
     constexpr std::string_view blocks[]{"ClusterParameters", "ClusterLights", "ClusterSpans", "ClusterIndices"};
@@ -394,7 +409,9 @@ std::shared_ptr<Shader> ShaderLibrary::getClusteredLightingVariant(const ShaderH
     return shader;
 }
 
-std::shared_ptr<Shader> ShaderLibrary::getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered) {
+std::shared_ptr<Shader> ShaderLibrary::getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered,
+    const std::string& clusterAddressContract) {
+    if (clustered && clusterAddressContract.empty()) return nullptr;
     constexpr auto pass = ShaderPassType::Forward;
     if (handle.name != DefaultLitShaderName() || !getPassStrict(handle, pass)) return nullptr;
     const auto& base = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
@@ -405,7 +422,7 @@ std::shared_ptr<Shader> ShaderLibrary::getWeightedTransparencyVariant(const Shad
     if (!shader) return nullptr;
     const auto& weighted = programs_.at(buildProgramKey(variant.name, pass, variant.defines));
     if (!weighted.source.supportsWeightedTransparency || base.compiledSources != weighted.compiledSources) return nullptr;
-    return clustered ? getClusteredLightingVariant(variant) : shader;
+    return clustered ? getClusteredLightingVariant(variant, clusterAddressContract) : shader;
 }
 
 std::shared_ptr<Shader> ShaderLibrary::getScreenSpaceReflectionCountVariant(std::uint32_t tileSize) {
@@ -517,9 +534,15 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         std::find(record.defines.begin(), record.defines.end(), "ENGINE_CLUSTERED_LIGHTS") != record.defines.end();
     const bool fogComposite = record.techniqueName == AnalyticFogShaderName() &&
         std::find(record.defines.begin(), record.defines.end(), "ENGINE_FROXEL_FOG") != record.defines.end();
+    const std::filesystem::path clusterLayout = resolvePath(clusterLayoutPath);
+    const std::filesystem::path clusterAddress = resolvePath(clusterAddressPath);
+    const std::filesystem::path fogContract = resolvePath(fogContractPath);
     std::vector<std::filesystem::path> fragmentContracts;
-    if (clusterFragment) fragmentContracts.emplace_back(resolvePath(clusterLayoutPath));
-    if (fogComposite) fragmentContracts.emplace_back(resolvePath(fogContractPath));
+    if (clusterFragment) {
+        fragmentContracts.push_back(clusterLayout);
+        fragmentContracts.push_back(clusterAddress);
+    }
+    if (fogComposite) fragmentContracts.push_back(fogContract);
     auto fragment = shader_source::expandIncludes(fragmentPath, fragmentContracts);
     auto geometry = geometryPath.empty() ? shader_source::ExpandedSource{} : shader_source::expandIncludes(geometryPath);
     // 缺失文件也参与本次依赖快照。它们恢复时可自动重试，并继续保留上次成功的程序。
@@ -534,9 +557,16 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         }
         return false;
     }
-    if (clusterFragment && !matchesStorageContract(fragment.capturedIncludes.at(fragmentContracts.front()), clusterStorageHash)) {
+    if (clusterFragment && !matchesStorageContract(fragment.capturedIncludes.at(clusterLayout), clusterStorageHash)) {
         if (isReload) ++stats_.failedReloads;
         Logger::Warn("Clustered fragment shader rejected incompatible storage layout. name=" + record.key);
+        return false;
+    }
+
+    const auto* compiledAddress = clusterFragment ? &fragment.capturedIncludes.at(clusterAddress) : nullptr;
+    if (compiledAddress && (compiledAddress->size() != 1 || compiledAddress->front().empty())) {
+        if (isReload) ++stats_.failedReloads;
+        Logger::Warn("Clustered fragment shader rejected missing or repeated address contract. name=" + record.key);
         return false;
     }
 
@@ -562,7 +592,8 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     }
 
     record.compiledSources = sources;
-    if (fogComposite) record.fogContract = std::move(fragment.capturedIncludes.at(fragmentContracts.front()));
+    if (fogComposite) record.fogContract = std::move(fragment.capturedIncludes.at(fogContract));
+    if (compiledAddress) record.clusterAddressContract = compiledAddress->front();
     const bool standardShadow = record.pass == ShaderPassType::Shadow && record.techniqueName == DepthOnlyShaderName() &&
         geometryPath.empty() && matchesStandardShadowSource(vertexSource, fragmentSource);
     record.standardShadowRevision = standardShadow ? record.shader->programRevision() : 0;
@@ -589,27 +620,44 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
 
     const bool clusterBuild = name == ClusterLightCountShaderName() || name == ClusterLightPrefixShaderName() ||
         name == ClusterLightFillShaderName();
+    const bool fogClustered = name == fogClusteredInject || name == fogClusteredDirectionalInject || name == fogClusteredShadowedInject;
     const bool fogCompute = name == FroxelFogInjectShaderName() || name == FroxelFogIntegrateShaderName() ||
-        name == fogDirectionalInject || name == fogShadowedInject;
+        name == fogDirectionalInject || name == fogShadowedInject || fogClustered;
     const std::filesystem::path fogContract = resolvePath(fogContractPath);
     const std::filesystem::path fogStorage = resolvePath(fogStoragePath);
     const std::filesystem::path clusterStorage = resolvePath(clusterLayoutPath);
+    const std::filesystem::path clusterAddress = resolvePath(clusterAddressPath);
     std::vector<std::filesystem::path> computeContracts;
-    if (clusterBuild) computeContracts.push_back(clusterStorage);
-    if (fogCompute) computeContracts = {fogContract, fogStorage};
+    if (clusterBuild || fogClustered) {
+        computeContracts.push_back(clusterStorage);
+        computeContracts.push_back(clusterAddress);
+    }
+    if (fogCompute) {
+        computeContracts.push_back(fogContract);
+        computeContracts.push_back(fogStorage);
+    }
     auto source = shader_source::expandIncludes(path, computeContracts);
     record.dependencies = std::move(source.dependencies);
     if (!source.loaded) {
         Logger::Error("Compute shader source load failed. name=" + name + ", path=" + path);
         return;
     }
-    if (clusterBuild && !matchesStorageContract(source.capturedIncludes.at(clusterStorage), clusterStorageHash)) {
+    if ((clusterBuild || fogClustered) && !matchesStorageContract(source.capturedIncludes.at(clusterStorage), clusterStorageHash)) {
         Logger::Warn("Cluster compute shader rejected incompatible storage layout. name=" + name);
         return;
     }
     if (fogCompute && !matchesStorageContract(source.capturedIncludes.at(fogStorage), fogStorageHash)) {
         Logger::Warn("Froxel compute shader rejected incompatible storage layout. name=" + name);
         return;
+    }
+    const std::string* compiledAddress = nullptr;
+    if (clusterBuild || fogClustered) {
+        const auto& matches = source.capturedIncludes.at(clusterAddress);
+        if (matches.size() != 1 || matches.front().empty()) {
+            Logger::Warn("Cluster compute shader rejected missing or repeated address contract. name=" + name);
+            return;
+        }
+        compiledAddress = &matches.front();
     }
     auto candidate = renderContext_.createComputePipeline(
         {name, injectDefines(source.text, defines), desc.storageBuffers, desc.storageImages, desc.sampledTextureSlots});
@@ -622,6 +670,7 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
     record.pipeline = std::move(candidate);
     record.compiledSource = std::move(source.text);
     if (fogCompute) record.fogContract = std::move(source.capturedIncludes.at(fogContract));
+    if (compiledAddress) record.clusterAddressContract = *compiledAddress;
 }
 
 std::shared_ptr<Shader> ShaderLibrary::registerShader(const std::string& name, const char* vertexCode,

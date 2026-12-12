@@ -624,6 +624,13 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                     if (frame.froxelFog.directionalShadowProjections)
                         ImGui::Text("Shadow Projections %u", frame.froxelFog.directionalShadowProjections);
                 }
+                ImGui::Checkbox("Local Light Scattering", &volume.localLighting.enabled);
+                if (volume.localLighting.enabled) {
+                    ImGui::InputScalar("Lights per Voxel", ImGuiDataType_U32, &volume.localLighting.maxLightsPerVoxel);
+                    ImGui::ColorEdit3("Local Light Albedo", &volume.localLighting.scatteringAlbedo.x, ImGuiColorEditFlags_Float);
+                    ImGui::SliderFloat("Local Light Anisotropy", &volume.localLighting.anisotropy, -.95f, .95f);
+                    if (frame.color) ImGui::TextUnformatted(froxelLocalLightingText(frame.froxelFog.localLighting));
+                }
             }
             if (fog.enabled || volume.enabled) {
                 ImGui::ColorEdit3("Fog Color (linear)", &fog.color.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);

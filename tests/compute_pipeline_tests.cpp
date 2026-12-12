@@ -12,6 +12,7 @@
 #include "forward_plus_fixture.h"
 #include "froxel_fog_fixture.h"
 #include "froxel_directional_fixture.h"
+#include "froxel_local_lighting_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "opaque_color_fixture.h"
@@ -584,6 +585,18 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (testMode == "--verify-local-light-fog") {
+            ClusterFailureContext fogContext;
+            const auto caps = fogContext.computeCapabilities();
+            if (caps && caps->maxStorageBuffersPerStage >= 9 && caps->maxStorageBufferBindings >= 12 &&
+                fogContext.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD)) {
+                const auto noop = [] {};
+                volume_test::verifyFroxelLocalLighting(fogContext, "OpenGL", noop, noop,
+                    [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); },
+                    [&] { fogContext.rejectNextFill(); });
+                volume_test::verifyFogKeepsSurfaceClusters(fogContext, "OpenGL", noop, noop,
+                    [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); });
+            } else result = 77;
         } else if (testMode == "--verify-directional-fog") {
             if (context.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD)) {
                 DirectionalFogFailureContext fogContext;

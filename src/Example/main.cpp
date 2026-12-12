@@ -180,6 +180,14 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             frameOptions.analyticFog.maxDistance = 12.f;
         }
         else if (argument == "--spot-shadow-demo") sceneKind = ViewerSceneKind::SpotShadow;
+        else if (argument == "--local-light-fog-demo") {
+            sceneKind = ViewerSceneKind::SpotShadow;
+            frameOptions.froxelFog.enabled = true;
+            frameOptions.froxelFog.localLighting.enabled = true;
+            frameOptions.analyticFog.color = glm::vec3(0.f);
+            frameOptions.analyticFog.extinction = .45f;
+            frameOptions.analyticFog.maxDistance = 12.f;
+        }
         else if (argument == "--point-shadow-demo") sceneKind = ViewerSceneKind::PointShadow;
         else if (argument == "--pbr-grid-demo") sceneKind = ViewerSceneKind::PbrGrid;
         else if (argument == "--local-fog-demo") {

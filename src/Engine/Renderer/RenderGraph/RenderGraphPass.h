@@ -84,6 +84,15 @@ struct RenderGraphResourceAccess {
         return use;
     }
 
+    // Compute 可在整段灯表写入后借用，也可在可选生产阶段失败时继续使用基础路径。
+    static RenderGraphResourceAccess readComputeStorageIfAvailable(RenderGraphResourceHandle handle,
+        realtimerenderingengine::BufferRange range, bool allowInitializedImport = false) {
+        RenderGraphResourceAccess use(handle, realtimerenderingengine::BufferAccess::StorageRead, range);
+        use.optional = true;
+        use.allowInitializedImport = allowInitializedImport;
+        return use;
+    }
+
     RenderGraphResourceAccess(RenderGraphResourceHandle handle, realtimerenderingengine::TextureAccess usage,
         const realtimerenderingengine::TextureSubresourceRange& range = {})
         : RenderGraphResourceAccess(handle,

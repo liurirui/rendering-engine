@@ -52,6 +52,7 @@ void verifyClusterLightLists(RenderContext& context, const char* backend, BeginF
     constexpr auto clusterSource = "resources/shaders/lighting/cluster_lists.comp";
     constexpr auto commonSource = "resources/shaders/lighting/cluster_common.glsl";
     constexpr auto dataSource = "resources/shaders/lighting/cluster_data.glsl";
+    constexpr auto addressSource = "resources/shaders/lighting/cluster_address.glsl";
     const auto readSource = [](const char* path) {
         std::ifstream file(path, std::ios::binary);
         require(static_cast<bool>(file), "cluster shader source could not be opened");
@@ -63,8 +64,14 @@ void verifyClusterLightLists(RenderContext& context, const char* backend, BeginF
     files.write(clusterSource, originalShader);
     files.write(commonSource, originalCommon);
     files.write(dataSource, readSource(dataSource));
+    files.write(addressSource, readSource(addressSource));
     ShaderLibrary library(context);
     library.setRootPath(files.root.generic_string());
+    const auto schedule = [&](RenderGraph& graph, std::uint32_t capacity, bool readBackLists = false) {
+        const auto programs = library.getClusterLightBuildPrograms();
+        return programs ? addClusterLightPasses(context, *programs, graph, lights, view, extent, nearDepth, farDepth,
+            capacity, readBackLists) : nullptr;
+    };
 
     struct Readback {
         glm::uvec3 dimensions{0};
@@ -75,7 +82,7 @@ void verifyClusterLightLists(RenderContext& context, const char* backend, BeginF
     const auto capture = [&](std::uint32_t capacity) {
         RenderGraph graph;
         beginFrame();
-        const auto grid = addClusterLightPasses(context, library, graph, lights, view, extent, nearDepth, farDepth, capacity, true);
+        const auto grid = schedule(graph, capacity, true);
         const bool ran = grid && graph.executeForOutputs(&context) && graph.stats().failedPassCount == 0 &&
             graph.stats().skippedPassCount == 0 && grid->metricsReady;
         submitFrame();
@@ -158,7 +165,7 @@ void verifyClusterLightLists(RenderContext& context, const char* backend, BeginF
     const auto verifyMetricsOnly = [&](bool failFill) {
         RenderGraph graph;
         beginFrame();
-        const auto grid = addClusterLightPasses(context, library, graph, lights, view, extent, nearDepth, farDepth, 7);
+        const auto grid = schedule(graph, 7);
         if (failFill) rejectNextFill();
         const bool executed = grid && graph.executeForOutputs(&context);
         submitFrame();
@@ -199,7 +206,7 @@ void verifyClusterLightLists(RenderContext& context, const char* backend, BeginF
         "fixture did not publish a new count pipeline and retain the old fill pipeline");
     RenderGraph mismatched;
     beginFrame();
-    const auto rejected = addClusterLightPasses(context, library, mismatched, lights, view, extent, nearDepth, farDepth, 2048);
+    const auto rejected = schedule(mismatched, 2048);
     submitFrame();
     require(!rejected, "mixed source versions must not publish a cluster list");
     files.write(commonSource, originalCommon);

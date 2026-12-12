@@ -4,6 +4,7 @@
 #include <Assets/ShaderLibrary.h>
 #include <Base/Camera.h>
 #include <Renderer/RenderGraph/RenderGraph.h>
+#include <Renderer/Lighting/ClusteredLights.h>
 #include <algorithm>
 #include <cmath>
 
@@ -27,6 +28,12 @@ static_assert(sizeof(FogGridParameters) == 176 && offsetof(FogGridParameters, in
     offsetof(FogGridParameters, fogColor) == 144 && offsetof(FogGridParameters, raster) == 160);
 constexpr BufferRange parameterRange{0, sizeof(FogGridParameters)};
 constexpr BufferRange directionalRange{0, sizeof(FroxelDirectionalParameters)};
+struct alignas(16) FogLocalLightParameters {
+    glm::vec4 albedoAndAnisotropy;
+    glm::uvec4 budgets;
+};
+static_assert(sizeof(FogLocalLightParameters) == 32 && offsetof(FogLocalLightParameters, budgets) == 16);
+constexpr BufferRange localLightingRange{0, sizeof(FogLocalLightParameters)};
 constexpr TextureSubresourceRange baseLevel{0, 1, 0, 1};
 
 std::array<std::uint32_t, 3> fogGroups(glm::uvec3 extent, const ComputePipeline& pipeline) {
@@ -71,7 +78,7 @@ bool FroxelFog::prepareImages(RenderContext& context, glm::uvec3 extent, std::ui
 FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
     const CameraView& view, glm::ivec2 sceneExtent, const AnalyticFog* fog, float maxDistance,
     const std::vector<RenderFogMedium>& localMedia, const FroxelFogOptions& options,
-    const FroxelDirectionalInput& directionalInput, FroxelFogStats& stats) {
+    const FroxelDirectionalInput& directionalInput, const std::shared_ptr<const ClusterLightGrid>& clusterGrid, FroxelFogStats& stats) {
     auto& fallback = stats.fallback;
     fallback = FroxelFogFallback::ComputeUnavailable;
     const auto caps = context.computeCapabilities();
@@ -167,22 +174,72 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
         }
     }
 
+    std::shared_ptr<const ComputePipeline> clusteredBase, clusteredLit, clusteredShadowed;
+    RenderGraphResourceHandle localLightingBuffer;
+    localLightingParameters_.reset();
+    const auto& localLight = options.localLighting;
+    if (clusterGrid && localLight.enabled && localLight.maxLightsPerVoxel && std::isfinite(localLight.anisotropy) &&
+        !glm::any(glm::isnan(localLight.scatteringAlbedo)) && !glm::any(glm::isinf(localLight.scatteringAlbedo))) {
+        const auto& clusterAddress = clusterGrid->addressContract;
+        const auto clusterBasePrograms = shaders.getFroxelFogPrograms(FroxelFogInjection::Medium, clusterAddress);
+        const auto clusterLitPrograms = lit
+            ? shaders.getFroxelFogPrograms(FroxelFogInjection::Directional, clusterAddress) : std::nullopt;
+        const auto clusterShadowPrograms = shadowed
+            ? shaders.getFroxelFogPrograms(FroxelFogInjection::DirectionalShadowed, clusterAddress) : std::nullopt;
+        if (clusterBasePrograms || clusterLitPrograms || clusterShadowPrograms) {
+            const FogLocalLightParameters parameters{
+                {glm::clamp(localLight.scatteringAlbedo, 0.f, 1.f), std::clamp(localLight.anisotropy, -.95f, .95f)},
+                {localLight.maxLightsPerVoxel, 0, 0, 0}};
+            localLightingParameters_ = context.createBuffer({localLightingRange.byteSize, BufferUsage::Storage, BufferHostAccess::None,
+                "fog/local-lighting-parameters"}, &parameters);
+        }
+        if (localLightingParameters_) {
+            using Access = RenderGraphResourceAccess;
+            localLightingBuffer = graph.importBuffer("froxel local lighting parameters", *localLightingParameters_,
+                localLightingRange, BufferAccess::Undefined);
+            injectionAccesses.emplace_back(localLightingBuffer, BufferAccess::StorageRead, localLightingRange);
+            injectionAccesses.push_back(Access::readComputeStorageIfAvailable(clusterGrid->parameters.handle, clusterGrid->parameters.range(), true));
+            injectionAccesses.push_back(Access::readComputeStorageIfAvailable(clusterGrid->lights.handle, clusterGrid->lights.range(), true));
+            injectionAccesses.push_back(Access::readComputeStorageIfAvailable(clusterGrid->spans.handle, clusterGrid->spans.range()));
+            injectionAccesses.push_back(Access::readComputeStorageIfAvailable(clusterGrid->indices.handle, clusterGrid->indices.range()));
+            if (clusterBasePrograms) clusteredBase = clusterBasePrograms->inject;
+            if (clusterLitPrograms) clusteredLit = clusterLitPrograms->inject;
+            if (clusterShadowPrograms) clusteredShadowed = clusterShadowPrograms->inject;
+        }
+    }
+
     graph.addPass("inject fog media", std::move(injectionAccesses),
-        [inject, lit, shadowed, parameters, medium, media, tileTable, mediaRange, tileRange, directionalBuffer, cascadeBuffer,
-            singleShadow, cascadeAtlas, cascadeCount, extent, &stats](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
+        [inject, lit, shadowed, clusteredBase, clusteredLit, clusteredShadowed, parameters, medium, media, tileTable, mediaRange,
+            tileRange, directionalBuffer, cascadeBuffer, singleShadow, cascadeAtlas, cascadeCount, clusterGrid, localLightingBuffer,
+            extent, &stats](RenderContext* rhi, const RenderGraphPassInputs& inputs) {
             const auto* atlas = inputs.sampledTexture(cascadeAtlas);
             const auto* depth = atlas ? atlas : inputs.sampledTexture(singleShadow);
             const auto& unshadowed = lit ? lit : inject;
-            const auto& pipeline = depth ? shadowed : unshadowed;
-            const auto groups = fogGroups(extent, *pipeline);
+            auto pipeline = depth ? shadowed : unshadowed;
             std::vector<ComputeBufferBinding> buffers{{0, inputs.buffer(parameters, parameterRange), parameterRange},
                 {3, inputs.buffer(media, mediaRange), mediaRange}, {4, inputs.buffer(tileTable, tileRange), tileRange}};
             const std::vector<ComputeImageBinding> images{{1, inputs.storageImage(medium), {}}};
             if (depth || lit)
                 buffers.push_back({5, inputs.buffer(atlas ? cascadeBuffer : directionalBuffer, directionalRange), directionalRange});
+            const auto& unshadowedClusters = lit ? clusteredLit : clusteredBase;
+            const auto& clusterPipeline = depth ? clusteredShadowed : unshadowedClusters;
+            bool usedClusters = false;
+            if (clusterPipeline) {
+                const std::array<ComputeBufferBinding, 5> lightBuffers{
+                    clusterGrid->parameters.binding(7, inputs), clusterGrid->lights.binding(8, inputs),
+                    clusterGrid->spans.binding(9, inputs), clusterGrid->indices.binding(10, inputs),
+                    ComputeBufferBinding{11, inputs.buffer(localLightingBuffer, localLightingRange), localLightingRange}};
+                if (std::all_of(lightBuffers.begin(), lightBuffers.end(), [](const auto& binding) { return binding.buffer != nullptr; })) {
+                    buffers.insert(buffers.end(), lightBuffers.begin(), lightBuffers.end());
+                    pipeline = clusterPipeline;
+                    usedClusters = true;
+                }
+            }
+            const auto groups = fogGroups(extent, *pipeline);
             const bool dispatched = depth ? rhi->dispatch(*pipeline, buffers, groups, images, {{6, depth}})
                 : rhi->dispatch(*pipeline, buffers, groups, images);
             if (!dispatched) return RenderGraphPassResult::Failed;
+            if (usedClusters) stats.localLighting = FroxelLocalLightingStatus::Clustered;
             if (depth) {
                 stats.directionalLighting = FroxelDirectionalLightingStatus::Shadowed;
                 stats.directionalShadowProjections = atlas ? cascadeCount : 1;

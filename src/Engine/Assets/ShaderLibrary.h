@@ -21,6 +21,13 @@ class RenderContext;
 
 enum class FroxelFogInjection { Medium, Directional, DirectionalShadowed };
 
+struct ClusterLightBuildPrograms {
+    std::shared_ptr<const ComputePipeline> count;
+    std::shared_ptr<const ComputePipeline> prefix;
+    std::shared_ptr<const ComputePipeline> fill;
+    std::string addressContract; // 三个已编译程序共用的簇坐标约定。
+};
+
 struct FroxelFogPrograms {
     std::shared_ptr<const ComputePipeline> inject;
     std::shared_ptr<const ComputePipeline> integrate;
@@ -142,13 +149,15 @@ public:
     std::uint64_t standardShadowRevision(const Shader& program) const;
     // 返回本次编译的管线快照。成功热重载后，后续查询获得新快照，已借出的管线仍可使用。
     std::shared_ptr<const ComputePipeline> getComputePass(const ShaderHandle& handle);
-    // 按请求顺序返回同一份展开源码派生的快照。任一管线缺失或编译版本不一致时返回空列表。
-    std::vector<std::shared_ptr<const ComputePipeline>> getComputePassesWithSharedSource(const std::vector<ShaderHandle>& handles);
-    // 注入、积分和合成必须使用同一版深度、介质和重建约定。任一阶段不可配对时返回空值。
-    std::optional<FroxelFogPrograms> getFroxelFogPrograms(FroxelFogInjection injection = FroxelFogInjection::Medium);
+    // 从同一展开源码取得 Count/Prefix/Fill 及成功编译时的地址约定。
+    std::optional<ClusterLightBuildPrograms> getClusterLightBuildPrograms();
+    // 注入、积分和合成必须使用同一版雾深度约定。传入灯表地址约定时，局部光注入须与生产端匹配。
+    std::optional<FroxelFogPrograms> getFroxelFogPrograms(FroxelFogInjection injection = FroxelFogInjection::Medium,
+        const std::string& clusterAddressContract = {});
     // 自定义材质技术继续使用原始前向程序。内建材质变体必须匹配当前固定光照程序的源码和存储布局。
-    std::shared_ptr<Shader> getClusteredLightingVariant(const ShaderHandle& handle);
-    std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered);
+    std::shared_ptr<Shader> getClusteredLightingVariant(const ShaderHandle& handle, const std::string& clusterAddressContract);
+    std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered,
+        const std::string& clusterAddressContract = {});
     // 计数变体必须与当前追踪程序使用同一版展开源码。
     std::shared_ptr<Shader> getScreenSpaceReflectionCountVariant(std::uint32_t tileSize);
     std::shared_ptr<Shader> getRigidVelocityVariant(const ShaderHandle& forward);
@@ -174,6 +183,7 @@ private:
         // 最近一次成功编译的展开源码摘要，防止热重载失败时配对到另一版变体。
         std::array<std::size_t, 3> compiledSources{};
         std::vector<std::string> fogContract;
+        std::string clusterAddressContract;
         std::uint64_t standardShadowRevision = 0;
     };
 
@@ -181,6 +191,7 @@ private:
         std::shared_ptr<const ComputePipeline> pipeline;
         std::string compiledSource;
         std::vector<std::string> fogContract;
+        std::string clusterAddressContract;
         std::string attemptedPath;
         shader_source::FileTimes dependencies;
         bool dirty = true;

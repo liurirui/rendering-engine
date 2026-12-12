@@ -159,7 +159,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, UpscalerMode, UpscalerMode, UpscalerAvailability,
             UpscalerFallback> displayedSampleStatus{};
         glm::ivec2 shownSceneExtent{0}, shownDisplayExtent{0};
-        std::optional<std::tuple<SceneFogStatus, FroxelFogFallback, FroxelDirectionalLightingStatus, std::uint32_t>> loggedFogStatus;
+        std::optional<std::tuple<SceneFogStatus, FroxelFogFallback, FroxelDirectionalLightingStatus, std::uint32_t,
+            FroxelLocalLightingStatus>> loggedFogStatus;
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
@@ -247,7 +248,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             lastFrameCleared = cleared;
             const auto fogStatus = std::tuple(frame.sceneFog, frame.froxelFog.fallback, frame.froxelFog.directionalLighting,
-                frame.froxelFog.directionalShadowProjections);
+                frame.froxelFog.directionalShadowProjections, frame.froxelFog.localLighting);
             if ((options.analyticFog.enabled || options.froxelFog.enabled) && frame.color && fogStatus != loggedFogStatus) {
                 loggedFogStatus = fogStatus;
                 auto label = std::string("Vulkan Viewer scene fog: ") + sceneFogStatusText(frame.sceneFog);
@@ -261,6 +262,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     if (options.froxelFog.directionalLighting.enabled)
                         label += std::string(", ") + froxelDirectionalLightingText(frame.froxelFog.directionalLighting) +
                             ", shadow projections=" + std::to_string(frame.froxelFog.directionalShadowProjections);
+                    if (options.froxelFog.localLighting.enabled)
+                        label += std::string(", ") + froxelLocalLightingText(frame.froxelFog.localLighting);
                 }
                 Logger::Info(label);
             }

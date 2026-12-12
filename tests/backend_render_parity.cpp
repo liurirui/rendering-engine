@@ -24,6 +24,7 @@
 #include "forward_plus_fixture.h"
 #include "froxel_fog_fixture.h"
 #include "froxel_directional_fixture.h"
+#include "froxel_local_lighting_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "depth_hierarchy_fixture.h"
 #include "opaque_color_fixture.h"
@@ -5326,6 +5327,21 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-local-light-fog") {
+            const auto caps = vulkan.computeCapabilities();
+            if (!caps || caps->maxStorageBuffersPerStage < 9 || caps->maxStorageBufferBindings < 12 ||
+                !vulkan.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD)) {
+                result = 77;
+                return;
+            }
+            volume_test::verifyFroxelLocalLighting(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            volume_test::verifyFogKeepsSurfaceClusters(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan clustered fog produced validation errors");
+            return;
+        }
         if (testMode == "--verify-directional-fog") {
             if (!vulkan.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD)) {
                 result = 77;
