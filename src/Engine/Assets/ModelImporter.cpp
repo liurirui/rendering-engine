@@ -391,6 +391,8 @@ void describeVersion(ModelImport& result, const ModelSource& source, const Model
     auto& model = *result.model;
     auto& version = model.version;
     version.key = source.key();
+    version.assetId = source.id;
+    version.options = source.options;
     const auto path = std::filesystem::absolute(source.path).lexically_normal();
     for (const auto& [filename, bytes] : files.files) {
         const std::filesystem::path file(filename);
@@ -407,6 +409,13 @@ void describeVersion(ModelImport& result, const ModelSource& source, const Model
     version.content = dependencyDigest(version.dependencies);
     std::vector<std::string> meshes, materials;
     const bool gltf = isGltfPath(source.path);
+    if (gltf) {
+        const auto markGenerated = [](auto&& self, ModelNodeAsset& node) -> void {
+            node.generatedName = stableGltfName(node.name, "nodes_").empty();
+            for (const auto& child : node.children) self(self, *child);
+        };
+        markGenerated(markGenerated, *model.root);
+    }
     for (const auto& mesh : model.meshes)
         meshes.push_back(gltf ? stableGltfName(mesh->name, "meshes_") : mesh->name);
     for (const auto& material : model.materials)

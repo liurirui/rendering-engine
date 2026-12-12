@@ -507,8 +507,9 @@ void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& fra
 
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
-    RenderFrameOptions& frameOptions, ModelImportAction& modelAction, EditHistory& history,
+    RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
     MaterialTextures& textures, const MaterialTextureAction& textureAction) {
+    auto& history = document.history();
     if (!initialized_) return;
     if (frameOptions.screenSpaceReflection.measureTrace) {
         reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
@@ -916,6 +917,37 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             ImGuiFileDialog::Instance()->Close();
         }
 
+        // 与选图和模型对话框共用同一选择器。文档操作期间不能保留待发布的异步修改。
+        auto* dialog = ImGuiFileDialog::Instance();
+        const bool pending = modelAction.busy || modelAction.retry || !modelAction.selectedPath.empty() || textures.busy();
+        ImGui::BeginDisabled(pending || dialog->IsOpened());
+        if (ImGui::Button("Save project")) {
+            IGFD::FileDialogConfig config;
+            config.path = assetManager.resolvePath(".");
+            config.fileName = "scene.renderproj";
+            config.flags = ImGuiFileDialogFlags_ConfirmOverwrite | ImGuiFileDialogFlags_Modal;
+            dialog->OpenDialog("SaveProject", "Save materials and model instances", ".renderproj", config);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Open project")) {
+            IGFD::FileDialogConfig config;
+            config.path = assetManager.resolvePath(".");
+            config.flags = ImGuiFileDialogFlags_Modal;
+            dialog->OpenDialog("OpenProject", "Open materials and model instances", ".renderproj", config);
+        }
+        ImGui::EndDisabled();
+        if (dialog->Display("SaveProject")) {
+            if (!pending && dialog->IsOk()) document.save(dialog->GetFilePathName());
+            dialog->Close();
+        }
+        if (dialog->Display("OpenProject")) {
+            if (!pending && dialog->IsOk() && document.open(dialog->GetFilePathName()))
+                frameOptions.resetMotionHistory = true;
+            dialog->Close();
+        }
+        ImGui::TextDisabled("Project v1: materials and imported models only");
+        if (!document.status().empty()) ImGui::TextWrapped("%s", document.status().c_str());
+
         pushActionButtonStyle();
         if (inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;
         ImGui::BeginDisabled(textures.busy());
@@ -926,7 +958,6 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::PopStyleColor(3);
         if (!textures.status().empty()) ImGui::TextWrapped("%s", textures.status().c_str());
         if (textures.busy() && !textures.choosing() && ImGui::Button("Cancel image")) textures.cancel();
-        auto* dialog = ImGuiFileDialog::Instance();
         if (textures.choosing() && !dialog->IsOpened()) {
             IGFD::FileDialogConfig config;
             config.path = assetManager.resolvePath("resources/textures");

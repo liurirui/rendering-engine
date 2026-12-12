@@ -12,6 +12,12 @@ NAMESPACE_START
 // 空 ID 仅用于未纳入项目的路径请求。清单持有相对 URI，项目迁移不改变 ID。
 using AssetId = std::string;
 
+// 供清单和文档分配不随文件路径或场景运行时序号变化的持久标识。
+std::string newPersistentId();
+
+// 固定导入器及其数据布局版本，避免文档在升级后继续按旧数组序号匹配。
+std::string modelImporterVersion();
+
 class AssetManifest {
 public:
     AssetId registerSource(const std::string& uri);
@@ -51,6 +57,9 @@ struct ModelVersion {
     // 与当前版本的网格、材质数组一一对应。空键表示源名缺失或重复，不允许按下标继承编辑。
     std::vector<std::string> meshKeys;
     std::vector<std::string> materialKeys;
+    // 供文档重建同一来源。派生键包含导入器版本和路径编码，调用方不应反向解析它。
+    AssetId assetId;
+    ModelImportOptions options;
 };
 
 std::uint64_t contentDigest(const unsigned char* bytes, std::size_t size);

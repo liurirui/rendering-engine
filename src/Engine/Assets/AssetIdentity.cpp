@@ -23,7 +23,12 @@ std::string relativeUri(const std::string& uri) {
     return result;
 }
 
-std::string newId() {
+std::string field(const std::string& text) {
+    return std::to_string(text.size()) + ":" + text;
+}
+}
+
+std::string newPersistentId() {
     std::random_device random;
     std::ostringstream id;
     id << std::hex << std::setfill('0');
@@ -31,17 +36,12 @@ std::string newId() {
     return id.str();
 }
 
-std::string field(const std::string& text) {
-    return std::to_string(text.size()) + ":" + text;
-}
-}
-
 AssetId AssetManifest::registerSource(const std::string& uri) {
     const auto path = relativeUri(uri);
     if (path.empty()) return {};
     for (const auto& [id, known] : sources_) if (path == known) return id;
     AssetId id;
-    do { id = newId(); } while (!sources_.emplace(id, path).second);
+    do { id = newPersistentId(); } while (!sources_.emplace(id, path).second);
     return id;
 }
 
@@ -84,12 +84,16 @@ bool AssetManifest::load(std::istream& input) {
     return true;
 }
 
-std::string ModelSource::key() const {
+std::string modelImporterVersion() {
     const auto importer = "assimp/" + std::to_string(aiGetVersionMajor()) + "." +
         std::to_string(aiGetVersionMinor()) + "." + std::to_string(aiGetVersionRevision());
+    return importer + "/schema2/";
+}
+
+std::string ModelSource::key() const {
     const auto identity = id.empty() ? "path/" + field(std::filesystem::absolute(path).lexically_normal().generic_string())
                                      : "id/" + field(id);
-    return importer + "/schema2/" + (options.flipUVs ? "flip/" : "native/") + identity;
+    return modelImporterVersion() + (options.flipUVs ? "flip/" : "native/") + identity;
 }
 
 // FNV-1a 只判断缓存内容变化，不作为可信性或签名校验。

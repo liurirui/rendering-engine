@@ -430,7 +430,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 
     Scene scene("scene");
     ViewerModelImport loader(assetManager, scene, imports);
-    EditHistory history;
     MaterialTextures textures(assetManager, loader.queue());
     MaterialTextureAction textureAction;
     ViewerTemporalInput temporalInput;
@@ -523,6 +522,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         accentLights = addViewerAccentLights(scene, assetManager);
     }
 
+    ProjectDocument document(scene, assetManager, "viewer-" + std::to_string(static_cast<int>(sceneKind)));
+    auto& history = document.history();
     const glm::vec3 outputLevels = openGLColorQuantizationLevels(GL_BACK_LEFT);
     std::uint32_t presentationFrame = 0;
 
@@ -544,7 +545,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             glfwWaitEventsTimeout(0.01);
             continue;
         }
-        loader.advance(scene);
+        loader.advance(scene, &document);
         if (textures.poll(scene, history)) frameOptions.resetMotionHistory = true;
         editorUI.beginFrame();
 
@@ -615,7 +616,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         }
         ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
         editorUI.draw(renderer, scene, assetManager, frame, presentation, flyCamera.isLooking(),
-            frameOptions, action, history, textures, textureAction);
+            frameOptions, action, document, textures, textureAction);
         if (action.cancel) loader.cancel();
         else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
         else if (action.retry) loader.retry(scene);

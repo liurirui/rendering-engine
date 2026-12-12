@@ -3,7 +3,7 @@
 #include <glfw3.h>
 #include <Engine/Assets/AssetManager.h>
 #include <Application/MaterialTextures.h>
-#include <Application/ProjectMaterials.h>
+#include <Application/ProjectDocument.h>
 #include <sstream>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Assets/ModelLoadQueue.h>
@@ -1784,6 +1784,130 @@ public:
     void shutdown() override { tasks.clear(); }
 };
 
+static void verifyProjectDocument(FaultInjectingContext& context) {
+    namespace fs = std::filesystem;
+    const auto folder = fs::path("logs/material-regression") / newPersistentId();
+    const auto moved = folder / "moved";
+    fs::create_directories(moved);
+    const auto path = folder / "saved.renderproj";
+    const auto source = folder / "two copies.gltf";
+    const auto copy = moved / source.filename();
+    const ModelSource identified{source.filename().string(), newPersistentId(), {false}};
+    fs::copy_file("tests/fixtures/uv_sampler.gltf", source);
+    fs::copy_file(source, copy);
+    const glm::vec3 red(1, 0, 0);
+    const auto read = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    std::string saved;
+    {
+        AssetManager assets(context, folder.generic_string());
+        Scene scene("save");
+        ProjectDocument project(scene, assets, "empty");
+        auto model = assets.loadModelAsset(identified);
+        require(model && project.attachModel(*model) && project.attachModel(*model), "model registration failed");
+        const auto nodes = scene.getMeshNodes();
+        auto& a = *nodes.at(0)->getMeshes().front();
+        auto& b = *nodes.at(1)->getMeshes().front();
+        auto shared = MaterialTarget::capture(scene, a, MaterialScope::Shared).value();
+        auto local = MaterialTarget::capture(scene, a, MaterialScope::Instance).value();
+        require(editMaterial(project.history(), scene, shared, {{"roughness", .625f}}) &&
+            editMaterial(project.history(), scene, local, {{"baseColor", red}, {"map.emissive", MaterialTexture{}}}) &&
+            project.save(path) && project.history().canUndo() && project.save(path), "atomic save or replace failed");
+        saved = read(path);
+        require(!saved.empty() && saved.find(folder.generic_string()) == std::string::npos, "project paths not portable");
+        require(project.history().undo(scene) && !a.hasMaterialOverrides() && project.open(path) &&
+            a.resolvedMaterial().diffuseColor == red && !b.hasMaterialOverrides() && !project.history().canRedo(),
+            "same-document reload failed");
+        fs::remove(source);
+        require(!project.save(path) && read(path) == saved, "failed save destroyed previous project");
+        const auto removed = scene.detach(nodes[0]);
+        fs::copy_file(copy, source);
+        require(removed && !project.open(path) && !b.hasMaterialOverrides(), "missing object rebound by order");
+    }
+    {
+        AssetManager assets(context, moved.generic_string());
+        Scene scene("reopen");
+        ProjectDocument reopened(scene, assets, "empty");
+        const auto target = moved / path.filename();
+        std::ofstream(target, std::ios::binary) << saved << "broken";
+        require(!reopened.open(target) && scene.getRootChildren().empty(), "invalid project left attached objects");
+        std::ofstream(target, std::ios::binary) << saved;
+        require(reopened.open(target) && scene.getRootChildren().size() == 2, "fresh project failed to reopen");
+        const auto nodes = scene.getMeshNodes();
+        auto& a = *nodes.at(0)->getMeshes().front();
+        auto& b = *nodes.at(1)->getMeshes().front();
+        require(a.sourceModel->version.assetId == identified.id && !a.sourceModel->version.options.flipUVs &&
+            a.resource == b.resource && a.materialAsset == b.materialAsset &&
+            a.resolvedMaterial().diffuseColor == red && b.resolvedMaterial().diffuseColor != red &&
+            !a.resolvedMaterial().emissiveMap && b.resolvedMaterial().emissiveMap &&
+            a.resolvedMaterial().roughness == .625f && b.resolvedMaterial().roughness == .625f,
+            "project mixed instance and shared state");
+        auto shared = MaterialTarget::capture(scene, b, MaterialScope::Shared).value();
+        require(editMaterial(reopened.history(), scene, shared, {{"roughness", .25f}}) &&
+            a.resolvedMaterial().roughness == .25f && reopened.history().undo(scene) &&
+            a.resolvedMaterial().roughness == .625f, "reopened project did not inherit or undo");
+    }
+    {
+        AssetManager assets(context, ".");
+        Scene scene("floor");
+        auto* mesh = createViewerFloor(scene, assets);
+        ProjectDocument project(scene, assets, "floor");
+        auto target = MaterialTarget::capture(scene, *mesh, MaterialScope::Instance).value();
+        const auto floor = folder / "floor.renderproj";
+        require(editMaterial(project.history(), scene, target, {{"baseColor", red}}) && project.save(floor) &&
+            project.history().undo(scene) && project.open(floor) && mesh->resolvedMaterial().diffuseColor == red &&
+            !project.open(path), "preset restore or mismatch handling failed");
+    }
+    {
+        AssetManager assets(context, folder.generic_string());
+        const auto file = folder / "anonymous.renderproj";
+        const auto original = read("tests/fixtures/uv_sampler.gltf");
+        const auto writeNodes = [&](bool reverse) {
+            auto json = original;
+            const auto first = json.find(R"("nodes":)");
+            const auto last = json.find(R"("scenes":)", first);
+            // 两个匿名父节点的具名子节点使用同一具名网格，只有父节点位置能区分左右。
+            const auto side = [](int x) { return R"({"translation":[)" + std::to_string(x) + ",0,0],"; };
+            const auto nodes = R"("nodes":[{"name":"Root","children":[1,2]},)" +
+                side(reverse ? 2 : -2) + R"("children":[3]},)" + side(reverse ? -2 : 2) +
+                R"("children":[4]},{"name":"Child","mesh":0},{"name":"Child","mesh":0}],)";
+            json.replace(first, last - first, nodes);
+            std::ofstream(source, std::ios::binary) << json;
+        };
+        writeNodes(false);
+        auto model = assets.loadModelAsset(source.filename().string());
+        Scene scene("anonymous");
+        ProjectDocument doc(scene, assets, "anonymous");
+        require(model && model->root->children.at(0)->generatedName &&
+            !model->meshes.front()->meshKey.empty() && !model->meshes.front()->materialKey.empty() &&
+            doc.attachModel(*model), "anonymous node fixture failed");
+        auto* left = scene.getMeshNodes().at(0);
+        auto& mesh = *left->getMeshes().front();
+        require(mesh.setMaterialOverride("baseColor", red) && doc.save(file), "anonymous save failed");
+        const auto before = read(file);
+        left->SetName("Renamed");
+        require(!doc.save(file) && read(file) == before, "renamed node overwrote a valid document");
+        left->SetName("Child");
+        left->addMesh(std::make_unique<Mesh>(mesh));
+        require(!doc.save(file) && read(file) == before, "additional slot overwrote a valid document");
+        for (bool reverse : {false, true}) {
+            writeNodes(reverse);
+            AssetManager fresh(context, folder.generic_string());
+            Scene opened("anonymous");
+            ProjectDocument project(opened, fresh, "anonymous");
+            if (reverse) {
+                require(!project.open(file) && opened.getRootChildren().empty(), "anonymous reorder retargeted an edit");
+            } else {
+                require(project.open(file) && opened.getMeshNodes().at(0)->getMeshes().front()->resolvedMaterial().diffuseColor == red &&
+                    !opened.getMeshNodes().at(1)->getMeshes().front()->hasMaterialOverrides(), "anonymous reload failed");
+            }
+        }
+    }
+    std::cout << "Project saved, replaced, rolled back and reopened under moved root with two instances\n";
+}
+
 static void verifyLegacyMaterialSection(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     Scene scene("Legacy material");
@@ -2888,6 +3012,7 @@ static void run() {
     AssetManager assets(context, ".");
     verifyTextureRequests(context);
     verifyTextureEditing(context);
+    verifyProjectDocument(context);
     verifyLegacyMaterialSection(context);
     verifyProjectMaterials(context);
     checkModelImportRetry(context, assets);

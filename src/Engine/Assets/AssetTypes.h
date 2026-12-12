@@ -35,6 +35,8 @@ struct ModelNodeAsset {
     glm::mat4 localTransform = glm::mat4(1.0f);
     std::vector<size_t> meshIndices;
     std::vector<std::shared_ptr<ModelNodeAsset>> children;
+    // 自动生成的序号名称仍可显示，但不能用于跨版本匹配该节点及其后代。
+    bool generatedName = false;
 };
 
 struct ModelAsset : std::enable_shared_from_this<ModelAsset> {

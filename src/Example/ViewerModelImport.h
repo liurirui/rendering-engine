@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Engine/Assets/AssetManager.h>
+#include <Application/ProjectDocument.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/RenderQueue.h>
@@ -75,7 +76,7 @@ public:
         if (retryable()) start(scene, path_);
     }
 
-    void advance(Scene& scene) {
+    void advance(Scene& scene, ProjectDocument* document = nullptr) {
         if (!queue_.pending()) return;
         if (active_ && active_->consumerId != scene.getInstanceId()) cancel();
         // 冒烟测试让三个资源分别占一帧，验证取消和重试期间旧场景仍在呈现。
@@ -106,7 +107,8 @@ public:
             (!observed_ || observed_ == event->model);
         active_.reset();
         attached_ = matches && event->status == ModelStatus::Ready && event->model &&
-            scene.attachModel(*event->model, event->request.consumerId);
+            (document ? document->attachModel(*event->model) :
+                scene.attachModel(*event->model, event->request.consumerId));
         if (attached_) {
             status_ = "Model loaded";
             Logger::Info("Viewer model attached. path=" + path_ + ", bytes=" + std::to_string(uploaded_));

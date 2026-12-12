@@ -2,6 +2,7 @@
 
 #include <Engine/Renderer/RenderFrameOptions.h>
 #include "MaterialInspector.h"
+#include <Application/ProjectDocument.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -56,7 +57,7 @@ public:
     void beginFrame();
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
         const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
-        RenderFrameOptions& frameOptions, ModelImportAction& modelAction, EditHistory& history,
+        RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
         MaterialTextures& textures, const MaterialTextureAction& textureAction = {});
     void render();
     void shutdown();

@@ -2,7 +2,7 @@
 
 #include "compute_buffer_fixture.h"
 #include <Application/MaterialTextures.h>
-#include <Application/ProjectMaterials.h>
+#include <Application/ProjectDocument.h>
 #include <sstream>
 #include <Renderer/RenderQueueBuilder.h>
 #include <Renderer/RenderQueue.h>
@@ -445,6 +445,26 @@ void main() {
             project.write(file, preview, assets) && history.undo(preview) && sample() == glm::vec3(0, 1, 0) &&
             project.restore(file, preview, assets, history) && sample() == glm::vec3(1, 0, 0) &&
             !history.canUndo() && !history.canRedo(), "reopened sampler changed the preview");
+        // 使用真实文件和新资产管理器重建场景，不能依赖上面的材质对象或运行时节点 ID。
+        Scene saving("saving");
+        ProjectDocument saved(saving, assets, "triangle");
+        require(saved.attachModel(*model), "project model missing");
+        auto& instance = *saving.getMeshNodes().front()->getMeshes().front();
+        const auto path = std::filesystem::temp_directory_path() / (newPersistentId() + ".renderproj");
+        require(instance.setMaterialOverride("map.baseColor", event->texture) && saved.save(path),
+            "project texture save failed");
+        AssetManager fresh(context, ".");
+        Scene opened("opened");
+        ProjectDocument restored(opened, fresh, "triangle");
+        require(restored.open(path), "project texture reopen failed");
+        std::filesystem::remove(path);
+        beginFrame();
+        const auto reopened = renderer.renderFrame(opened, camera, options);
+        endFrame();
+        require(reopened.opaqueColor && glm::vec3(readPixels(*reopened.opaqueColor).at(
+            pixelIndex(reopened.sceneExtent, reopened.sceneExtent / 2))) == glm::vec3(1, 0, 0),
+            "project restored the wrong image or sampler");
+        std::cout << backend << " reopened project: red from restored instance sampler\n";
         std::cout << backend << " material section: original green, restored red\n";
         std::cout << backend << " sampler command: red, undo: green\n";
         std::cout << backend << " async embedded repeat U: red, original: green\n";
