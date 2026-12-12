@@ -26,6 +26,11 @@ std::string relativeUri(const std::string& uri) {
 std::string field(const std::string& text) {
     return std::to_string(text.size()) + ":" + text;
 }
+
+std::string assimpVersion() {
+    return "assimp/" + std::to_string(aiGetVersionMajor()) + "." +
+        std::to_string(aiGetVersionMinor()) + "." + std::to_string(aiGetVersionRevision());
+}
 }
 
 std::string newPersistentId() {
@@ -85,9 +90,11 @@ bool AssetManifest::load(std::istream& input) {
 }
 
 std::string modelImporterVersion() {
-    const auto importer = "assimp/" + std::to_string(aiGetVersionMajor()) + "." +
-        std::to_string(aiGetVersionMinor()) + "." + std::to_string(aiGetVersionRevision());
-    return importer + "/schema2/";
+    return assimpVersion() + "/schema3/";
+}
+
+std::string staticModelProjectVersion() {
+    return assimpVersion() + "/schema2/";
 }
 
 std::string ModelSource::key() const {

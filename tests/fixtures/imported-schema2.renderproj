@@ -1,0 +1,16 @@
+render-project-v2 "empty" 2
+f65c045ad1d1a0b40dd27158c01d2395 "two copies.gltf" "c678b2f842220e2a0b4d2fd1ab11dc98" 0
+0d296d407d65596ffaf785bda0dea479 "two copies.gltf" "c678b2f842220e2a0b4d2fd1ab11dc98" 0
+meshes 1 2 0
+mesh "instance/0d296d407d65596ffaf785bda0dea479/7:nodes_0/revision/assimp/4.1.3249070336/schema2/8777184148773637312/0/21:/4:mesh11:UV triangle" 14479270673292088719 1 0 0
+mesh "instance/f65c045ad1d1a0b40dd27158c01d2395/7:nodes_0/revision/assimp/4.1.3249070336/schema2/8777184148773637312/0/21:/4:mesh11:UV triangle" 14859393391598061785 1 0 0
+materials 2 1 2
+asset "source/id/32:c678b2f842220e2a0b4d2fd1ab11dc98/native/25:/8:material11:UV material"
+roughness 0.625
+end
+slot "instance/0d296d407d65596ffaf785bda0dea479/7:nodes_0/revision/assimp/4.1.3249070336/schema2/8777184148773637312/0/21:/4:mesh11:UV triangle" "source/id/32:c678b2f842220e2a0b4d2fd1ab11dc98/native/25:/8:material11:UV material" "source/id/32:c678b2f842220e2a0b4d2fd1ab11dc98/native/25:/8:material11:UV material"
+end
+slot "instance/f65c045ad1d1a0b40dd27158c01d2395/7:nodes_0/revision/assimp/4.1.3249070336/schema2/8777184148773637312/0/21:/4:mesh11:UV triangle" "source/id/32:c678b2f842220e2a0b4d2fd1ab11dc98/native/25:/8:material11:UV material" "source/id/32:c678b2f842220e2a0b4d2fd1ab11dc98/native/25:/8:material11:UV material"
+baseColor 1 0 0
+map.emissive null
+end

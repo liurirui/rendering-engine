@@ -15,8 +15,11 @@ using AssetId = std::string;
 // 供清单和文档分配不随文件路径或场景运行时序号变化的持久标识。
 std::string newPersistentId();
 
-// 固定导入器及其数据布局版本，避免文档在升级后继续按旧数组序号匹配。
+// 缓存身份包含导入器及其内存数据布局版本。
 std::string modelImporterVersion();
+
+// 原静态导入路径的项目来源版本。几何、节点顺序和子资源身份兼容时沿用。
+std::string staticModelProjectVersion();
 
 class AssetManifest {
 public:
@@ -60,6 +63,8 @@ struct ModelVersion {
     // 供文档重建同一来源。派生键包含导入器版本和路径编码，调用方不应反向解析它。
     AssetId assetId;
     ModelImportOptions options;
+    // 用于项目核对来源和歧义槽。由导入路径给出，不随缓存布局单独升级而改变。
+    std::string projectSourceVersion;
 };
 
 std::uint64_t contentDigest(const unsigned char* bytes, std::size_t size);

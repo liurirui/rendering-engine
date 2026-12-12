@@ -398,6 +398,7 @@ void describeVersion(ModelImport& result, const ModelSource& source, const Model
     auto& model = *result.model;
     auto& version = model.version;
     version.key = source.key();
+    version.projectSourceVersion = staticModelProjectVersion();
     version.assetId = source.id;
     version.options = source.options;
     const auto path = std::filesystem::absolute(source.path).lexically_normal();

@@ -44,6 +44,10 @@ void verifyManifest() {
 }
 
 void verifyVersions() {
+    // 旧调用方可以继续按原成员顺序聚合初始化缓存键和内容摘要。
+    const ModelVersion legacy{"cache-key", 42};
+    require(legacy.key == "cache-key" && legacy.content == 42, "legacy model version aggregate changed");
+
     const fs::path dir = "model-import-test";
     AssetManifest manifest;
     const auto id = manifest.registerSource("test.obj");

@@ -1862,6 +1862,75 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
         std::ifstream in(file, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(in), {});
     };
+    {
+        const auto legacyFolder = folder / "schema2";
+        fs::create_directories(legacyFolder);
+        const auto legacy = legacyFolder / "saved.renderproj";
+        const auto modelFile = legacyFolder / "two copies.gltf";
+        const auto roundTrip = legacyFolder / "resaved.renderproj";
+        fs::copy_file("tests/fixtures/imported-schema2.renderproj", legacy);
+        {
+            // 历史项目记录的是 LF 版本模型的字节摘要，还原 Git 检出可能转换的行尾。
+            std::ifstream input("tests/fixtures/uv_sampler.gltf");
+            std::ofstream output(modelFile, std::ios::binary);
+            for (std::string line; std::getline(input, line);) {
+                output << line;
+                if (!input.eof()) output.put('\n');
+            }
+            require(input.eof() && bool(output), "could not copy the schema2 model fixture");
+        }
+        const auto verifyRestored = [](Scene& scene) {
+            const auto nodes = scene.getMeshNodes();
+            require(nodes.size() == 2, "schema2 project lost an instance");
+            const auto& first = *nodes.at(0)->getMeshes().front();
+            const auto& second = *nodes.at(1)->getMeshes().front();
+            require(first.sourceModel && first.sourceModel == second.sourceModel &&
+                first.resource == second.resource && first.materialAsset == second.materialAsset,
+                "schema2 project lost shared model, mesh or material identity");
+            const auto a = first.resolvedMaterial();
+            const auto b = second.resolvedMaterial();
+            const glm::vec3 red(1, 0, 0);
+            require(a.roughness == .625f && b.roughness == .625f && a.diffuseColor == red &&
+                b.diffuseColor != red && !a.emissiveMap && b.emissiveMap && !second.hasMaterialOverrides(),
+                "schema2 project lost a shared or instance material override");
+        };
+        {
+            AssetManager assets(context, legacyFolder.generic_string());
+            Scene scene("schema2 reopen");
+            ProjectDocument project(scene, assets, "empty");
+            const auto opened = project.open(legacy);
+            require(opened, project.status().c_str());
+            verifyRestored(scene);
+            require(project.save(roundTrip) && read(roundTrip) == read(legacy),
+                "schema2 project slot keys or mesh source fingerprints changed on save");
+        }
+        {
+            AssetManager assets(context, legacyFolder.generic_string());
+            Scene scene("schema2 cold round trip");
+            ProjectDocument project(scene, assets, "empty");
+            require(project.open(roundTrip), "saved schema2 project did not reopen in a fresh asset manager");
+            verifyRestored(scene);
+            // 用等长的 JSON 空白替换，确保来源检查能识别原始字节变化。
+            const auto sourceSize = fs::file_size(modelFile);
+            auto sourceBytes = read(modelFile);
+            require(!sourceBytes.empty() && sourceBytes.back() == '\n', "unexpected schema2 model fixture ending");
+            sourceBytes.back() = ' ';
+            std::ofstream(modelFile, std::ios::binary) << sourceBytes;
+            require(fs::file_size(modelFile) == sourceSize && read(modelFile) == sourceBytes,
+                "could not create the same-length source witness");
+            require(!project.open(legacy) && project.status().find("Model source changed") != std::string::npos,
+                "a changed model was accepted by a live schema2 project");
+            verifyRestored(scene);
+        }
+        {
+            AssetManager assets(context, legacyFolder.generic_string());
+            Scene scene("schema2 cold changed source");
+            ProjectDocument project(scene, assets, "empty");
+            require(!project.open(legacy) && project.status().find("Mesh source mismatch") != std::string::npos &&
+                scene.getRootChildren().empty(),
+                "schema2 source mismatch published candidate instances");
+        }
+    }
     // 固定的旧文件不经过当前写出器。运行时重排两个预设槽后仍须按原槽恢复实例覆盖。
     {
         AssetManager assets(context, ".");

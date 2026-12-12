@@ -129,7 +129,7 @@ bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& insta
     const auto identity = sourceInfo.id.empty() ? "uri/" + field(instance.source.path) : "id/" + field(sourceInfo.id);
     const auto modelKey = identity + (sourceInfo.options.flipUVs ? "/flip/" : "/native/");
     bool found = false;
-    const auto revision = modelImporterVersion() + std::to_string(published->version.content);
+    const auto revision = published->version.projectSourceVersion + std::to_string(published->version.content);
     const auto visit = [&](auto&& self, const SceneNode& node, const ModelNodeAsset& original,
         const std::string& object, bool ambiguous) -> bool {
         // 本版不持久化节点增删、重命名和槽位结构变化。保存前确认原模型能重建同一目标。

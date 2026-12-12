@@ -135,9 +135,10 @@ struct Catalog {
             hash.text(relativeKey(*mesh, mesh->materialSlot));
             hash.integer(bool(mesh->sourceModel));
             if (mesh->sourceModel) {
-                hash.text(modelImporterVersion());
-                hash.integer(mesh->sourceModel->version.content);
-                hash.integer(mesh->sourceModel->version.options.flipUVs);
+                const auto& version = mesh->sourceModel->version;
+                hash.text(version.projectSourceVersion);
+                hash.integer(version.content);
+                hash.integer(version.options.flipUVs);
             }
             hash.integer(bool(mesh->source));
             if (mesh->source) {

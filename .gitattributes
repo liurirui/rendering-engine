@@ -1,3 +1,6 @@
 # 源码和文档均使用 UTF-8。不要对已经是 UTF-8 的文件设置
 # working-tree-encoding=UTF-8：该转换会在暂存时重复写入 BOM。
 * text=auto eol=crlf
+
+# 兼容性测试逐字节比对由旧版本写出的项目文件。
+tests/fixtures/imported-schema2.renderproj -text !eol
