@@ -23,7 +23,8 @@ using namespace realtimerenderingengine;
 
 enum class Presentation { Scene, Clear };
 
-Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, Shader* shader, const Geometry& quad) {
+Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, Shader* shader, const Geometry& quad,
+    bool dither, std::uint32_t frameIndex) {
     FrameBufferInfo screen;
     ColorAttachment attachment;
     attachment.texture = &context.backbuffer();
@@ -41,7 +42,12 @@ Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, 
             depth.depthTest = depth.depthWrite = false;
             context.setDepthStencilState(depth);
             context.bindPipeline(pipeline);
+            const auto format = context.backbuffer().desc().format;
+            const bool eightBit = format == TextureFormat::BGRA8_SRGB || format == TextureFormat::BGRA8_UNorm ||
+                format == TextureFormat::RGBA8_SRGB || format == TextureFormat::RGBA8_UNorm;
             shader->setInt("screenTexture", 0);
+            shader->setVec3("outputQuantizationLevels", glm::vec3(dither && eightBit ? 255.f : 0.f));
+            shader->setInt("ditherSeed", static_cast<int>(frameIndex & 0x7fffffffu));
             context.bindTexture2D(0, color);
             context.draw(quad, 0, 6);
             drawn = true;
@@ -240,7 +246,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 glfwSetWindowTitle(window.get(), title.c_str());
             }
             const auto presentation = presentFrame(context, frame.displayColor,
-                smoke && frames == 4 ? nullptr : screenShader.get(), *quad);
+                smoke && frames == 4 ? nullptr : screenShader.get(), *quad, options.display.dither, frames);
             const bool cleared = presentation == Presentation::Clear;
             if (cleared) {
                 ++clearFrames;

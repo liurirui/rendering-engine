@@ -454,6 +454,13 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::Checkbox("Light Markers", &frameOptions.debugLightMarkers);
         ImGui::ColorEdit3("Scene Clear Color", &frameOptions.clearColor.x);
         ImGui::SliderFloat("Exposure", &frameOptions.display.exposure, 0.1f, 5.0f, "%.2f");
+        int toneCurve = static_cast<int>(frameOptions.display.toneCurve);
+        if (ImGui::Combo("Tone Curve", &toneCurve, "Exponential\0Filmic\0")) {
+            frameOptions.display.toneCurve = static_cast<ToneCurve>(toneCurve);
+        }
+        if (frameOptions.display.toneCurve == ToneCurve::Filmic)
+            ImGui::DragFloat("Filmic White Point", &frameOptions.display.filmicWhitePoint, .05f, .1f, 128.f, "%.2f");
+        ImGui::Checkbox("Display Dither", &frameOptions.display.dither);
         auto& autoExposure = frameOptions.display.autoExposure;
         ImGui::Checkbox("Auto Exposure", &autoExposure.enabled);
         if (autoExposure.enabled) {

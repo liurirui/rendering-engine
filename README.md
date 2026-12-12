@@ -69,7 +69,7 @@ cmake --build build/vulkan --config Release
 
 用 `--weighted-transparency-demo` 查看重叠粒子。OpenGL 工作台的 Material 面板可在普通透明材质上切换 Weighted Transparency，以对比加权近似和对象排序。玻璃保持有序透射，实际多采样和缺少浮点混合能力的帧沿用普通透明。Vulkan smoke 日志记录实际加权绘制数，`weighted_transparency_gl` 和 `weighted_transparency_vulkan` 对照顺序置换、背景透过率与常规透明回退。
 
-两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置手动曝光，或用 `--auto-exposure` 启用每视口 HDR 测光。OpenGL 工作台可调整保留百分位、EV 上下限和明暗适应秒数，并显示实际测光方式。GL 4.2 使用全帧光栅平均。
+两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置手动曝光，或用 `--auto-exposure` 启用每视口 HDR 测光。OpenGL 工作台可调整保留百分位、EV 上下限和明暗适应秒数，并显示实际测光方式。GL 4.2 使用全帧光栅平均。用 `--filmic` 选择带白点的 Filmic 曲线，用 `--display-dither` 开启窗口输出抖动。工作台可切换这两项并调整 Filmic 白点。
 
 使用 `--smaa` 开启 SMAA 1x。OpenGL 工作台的 Display anti-aliasing 可选择 SMAA 1x，SMAA view 可查看合成结果、边缘或混合权重。
 

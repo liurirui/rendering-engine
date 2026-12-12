@@ -38,9 +38,11 @@
 #include "pbr_grid_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "auto_exposure_fixture.h"
+#include "filmic_fixture.h"
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
 #include "../src/Example/ViewerScene.h"
+#include "../src/Example/OpenGLPresentation.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
 #include "../src/Example/ViewerTemporalInput.h"
@@ -5108,16 +5110,101 @@ void measureFrames(const char* backend, const BenchmarkSuite& suite, SampleWindo
     }
 }
 
+void verifyRgb565Presentation(OpenGLRenderContext& context) {
+    constexpr int side = 32;
+    const glm::vec3 chosenLevels(31.f, 63.f, 31.f);
+    const glm::vec3 lowerCodes(8.f, 12.f, 17.f);
+    const glm::vec3 encoded = (lowerCodes + .1f) / chosenLevels;
+    const glm::vec4 linear(glm::pow((encoded + .055f) / 1.055f, glm::vec3(2.4f)), 1.f);
+    TextureDesc inputDesc;
+    inputDesc.width = inputDesc.height = 1;
+    inputDesc.format = TextureFormat::RGBA32_Float;
+    const TextureUpload2D upload{&linear, sizeof(linear)};
+    const auto input = context.createTexture(inputDesc, &upload);
+    AssetManager assets(context, ".");
+    const auto shader = assets.getShaderLibrary().getPassStrict(
+        ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
+    const auto quad = createFullscreenQuad(context);
+    require(input && shader && quad, "could not prepare RGB565 presentation source");
+
+    struct Target {
+        GLuint fbo = 0;
+        GLuint color = 0;
+        ~Target() { glDeleteFramebuffers(1, &fbo); glDeleteRenderbuffers(1, &color); }
+    } target;
+    glGenFramebuffers(1, &target.fbo);
+    glGenRenderbuffers(1, &target.color);
+    glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
+    glBindRenderbuffer(GL_RENDERBUFFER, target.color);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB565, side, side);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, target.color);
+    require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "RGB565 attachment was not available");
+    const auto levels = openGLColorQuantizationLevels(GL_COLOR_ATTACHMENT0);
+    require(levels == chosenLevels, "OpenGL did not report the per-channel RGB565 levels");
+    const bool previousDither = glIsEnabled(GL_DITHER);
+    GLint viewport[4]{};
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glViewport(0, 0, side, side);
+    const bool previousScissor = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_DITHER);
+    {
+        const ScopedOpenGLShaderDither scoped(true);
+        require(!glIsEnabled(GL_DITHER), "native dithering was not suppressed while presenting");
+        GraphicsPipeline pipeline;
+        pipeline.shader = shader.get();
+        pipeline.rasterizationState.cullMode = CullMode::None;
+        context.bindPipeline(pipeline);
+        shader->setInt("screenTexture", 0);
+        shader->setVec3("outputQuantizationLevels", levels);
+        shader->setInt("ditherSeed", 13);
+        context.setDepthStencilState({false, false});
+        context.bindTexture2D(0, input.get());
+        context.draw(*quad, 0, 6);
+    }
+    require(glIsEnabled(GL_DITHER), "native dithering was not restored before the next draw");
+    glDisable(GL_DITHER);
+    { const ScopedOpenGLShaderDither scoped(true); }
+    require(!glIsEnabled(GL_DITHER), "a previously disabled native dither was unexpectedly enabled");
+    if (previousDither) glEnable(GL_DITHER);
+
+    std::array<glm::vec3, side * side> pixels{};
+    glReadPixels(0, 0, side, side, GL_RGB, GL_FLOAT, pixels.data());
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    if (previousScissor) glEnable(GL_SCISSOR_TEST);
+    require(context.checkErrors("RGB565 presentation"), "RGB565 test produced an OpenGL error");
+    std::array<unsigned, 3> upper{};
+    for (const auto& pixel : pixels) {
+        for (int channel = 0; channel < 3; ++channel) {
+            const auto code = std::lround(pixel[channel] * levels[channel]);
+            const auto lower = std::lround(lowerCodes[channel]);
+            if (code != lower && code != lower + 1) {
+                std::cerr << "RGB565 unexpected channel " << channel << " code=" << code
+                    << " normalized=" << pixel[channel] << " expected=" << lower << '/' << (lower + 1) << '\n';
+                require(false, "RGB565 shader exceeded the neighboring code for a channel");
+            }
+            if (code == lower + 1) ++upper[channel];
+        }
+    }
+    for (const auto count : upper) require(count > 0 && count < pixels.size(), "RGB565 shader did not use both adjacent codes");
+    std::cout << "OpenGL RGB565 levels " << levels.r << '/' << levels.g << '/' << levels.b
+        << ", upper counts " << upper[0] << '/' << upper[1] << '/' << upper[2] << " of " << pixels.size() << '\n';
+}
+
 void verifyPresentationEncoding(RenderContext& context,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel,
     const std::function<void(bool)>& setFramebufferSrgb) {
     AssetManager assets(context, ".");
     const auto quad = createFullscreenQuad(context);
-    constexpr float gray[] = {0.0f, .0015f, .0031308f, .018f, .18f, .5f, 1.0f};
+    // 末格位于相邻 8 位显示码之间，半量化步长的扰动应得到两个码值。
+    const float betweenCodes = std::pow((118.5f / 255.f + .055f) / 1.055f, 2.4f);
+    const std::array gray{0.f, .0015f, .0031308f, .018f, .18f, .5f, 1.f, betweenCodes};
     constexpr int encoded[] = {0, 5, 10, 36, 118, 188, 255};
     std::array<glm::vec4, extent * extent> inputPixels;
     for (int y = 0; y < extent; ++y) {
-        for (int x = 0; x < extent; ++x) inputPixels[y * extent + x] = glm::vec4(glm::vec3(gray[x % 7]), 1.0f);
+        for (int x = 0; x < extent; ++x) inputPixels[y * extent + x] = glm::vec4(glm::vec3(gray[x % gray.size()]), 1.f);
     }
     TextureDesc inputDesc;
     inputDesc.width = inputDesc.height = extent;
@@ -5142,28 +5229,50 @@ void verifyPresentationEncoding(RenderContext& context,
         RenderTarget output(context, outputDesc);
         require(output.isValid(), "presentation test attachment unavailable");
 
-        beginFrame();
-        setFramebufferSrgb(hardwareSrgb);
-        require(context.beginRendering(output.framebuffer()), "presentation test pass failed");
-        DepthStencilState depth;
-        depth.depthTest = depth.depthWrite = false;
-        context.setDepthStencilState(depth);
-        GraphicsPipeline pipeline;
-        pipeline.shader = shader.get();
-        pipeline.rasterizationState.cullMode = CullMode::None;
-        context.bindPipeline(pipeline);
-        shader->setInt("screenTexture", 0);
-        context.bindTexture2D(0, input.get());
-        context.draw(*quad, 0, 6);
-        context.endRendering();
-        setFramebufferSrgb(false);
-        endFrame();
+        const auto present = [&](int levels) {
+            beginFrame();
+            setFramebufferSrgb(hardwareSrgb);
+            require(context.beginRendering(output.framebuffer()), "presentation test pass failed");
+            DepthStencilState depth;
+            depth.depthTest = depth.depthWrite = false;
+            context.setDepthStencilState(depth);
+            GraphicsPipeline pipeline;
+            pipeline.shader = shader.get();
+            pipeline.rasterizationState.cullMode = CullMode::None;
+            context.bindPipeline(pipeline);
+            shader->setInt("screenTexture", 0);
+            shader->setVec3("outputQuantizationLevels", glm::vec3(static_cast<float>(levels)));
+            shader->setInt("ditherSeed", 13);
+            {
+                const ScopedOpenGLShaderDither dither(context.backend() == RenderBackend::OpenGL && levels > 0);
+                context.bindTexture2D(0, input.get());
+                context.draw(*quad, 0, 6);
+            }
+            context.endRendering();
+            setFramebufferSrgb(false);
+            endFrame();
+        };
+        present(0);
         for (int x = 0; x < 7; ++x) {
             const auto actual = readPixel(*output.colorTexture(), x, extent / 2);
             const float expected = encoded[x] / 255.0f;
             require(glm::all(glm::lessThanEqual(glm::abs(actual - glm::vec4(glm::vec3(expected), 1.0f)),
                 glm::vec4(1.01f / 255.0f))), "presentation did not produce the expected sRGB gray level");
         }
+
+        present(255);
+        unsigned lower = 0, upper = 0;
+        for (int y = 0; y < 16; ++y) {
+            const auto actual = readPixel(*output.colorTexture(), 7, y);
+            const long redCode = std::lround(actual.r * 255.f);
+            require((redCode == 118 || redCode == 119) && actual.r == actual.g && actual.r == actual.b && actual.a == 1.f,
+                "display dither changed the gray axis or exceeded the neighboring output codes");
+            if (redCode == 118) ++lower;
+            else ++upper;
+        }
+        require(lower > 0 && upper > 0, "display dither did not distribute the half-code input");
+        std::cout << (context.backend() == RenderBackend::Vulkan ? "Vulkan" : "OpenGL")
+            << (hardwareSrgb ? " hardware sRGB" : " shader sRGB") << " dither counts 118/119=" << lower << '/' << upper << '\n';
     }
 }
 
@@ -5871,11 +5980,22 @@ void main() { outputData.value = 1.0lf; }
             require(vulkan.validationErrors() == 0, "Vulkan shutter validation reported errors");
             return;
         }
+        const bool displayColorTest = testMode == "--verify-display-color";
+        if (displayColorTest) {
+            compute_test::verifyFilmicCurve(gl, "OpenGL", noop, noop, readGL);
+            compute_test::verifyFilmicCurve(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
+        }
         verifyPresentationEncoding(gl, noop, noop, readGL, [](bool enabled) {
             if (enabled) glEnable(GL_FRAMEBUFFER_SRGB);
             else glDisable(GL_FRAMEBUFFER_SRGB);
         });
         verifyPresentationEncoding(vulkan, beginVulkan, endVulkan, readVulkan, [](bool) {});
+        if (displayColorTest) {
+            verifyRgb565Presentation(gl);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan display color validation reported errors");
+            return;
+        }
         const auto openGL = capture(gl, noop, noop, readGL);
         const auto explicitApi = capture(vulkan, beginVulkan, endVulkan, readVulkan);
         for (std::size_t index = 0; index < openGL.size(); ++index) {

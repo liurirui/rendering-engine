@@ -26,10 +26,14 @@ FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColo
     if (!quad_) quad_ = createFullscreenQuad(context_);
     if (!quad_) return {};
 
-    const float exposure = options.effectiveExposure();
+    const auto setToneCurve = [exposure = options.effectiveExposure(), curve = options.toneCurve,
+                               whitePoint = options.effectiveFilmicWhite()](Shader& shader, const Texture2D&, const RenderGraphPassInputs&) {
+        shader.setFloat("exposure", exposure);
+        shader.setBool("useFilmicCurve", curve == ToneCurve::Filmic);
+        shader.setFloat("filmicWhitePoint", whitePoint);
+    };
     const auto toneMap = addPass(graph, hdr, width, height, "display/tone-map", ShaderHandle(ShaderLibrary::ToneMapShaderName()),
-        [exposure](Shader& shader, const Texture2D&, const RenderGraphPassInputs&) { shader.setFloat("exposure", exposure); },
-        {}, TextureFormat::RGBA16_Float, exposureState);
+        setToneCurve, {}, TextureFormat::RGBA16_Float, exposureState);
     if (!toneMap.isValid()) return {};
 
     FrameColorCandidates outputs{toneMap};

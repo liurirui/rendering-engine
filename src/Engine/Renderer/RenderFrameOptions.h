@@ -25,6 +25,7 @@ enum class PostProcessEffect {
 };
 
 enum class DisplayAntiAliasing { None, FXAA, SMAA };
+enum class ToneCurve { Exponential, Filmic };
 enum class SmaaView { Final, Edges, Weights };
 enum class FxaaQuality { High, Low };
 enum class TemporalDebugView { Off, Jitter, Velocity, Reprojection, Rejection, ClipDifference, Weight };
@@ -90,7 +91,13 @@ struct DisplayOptions {
     SmaaView smaaView = SmaaView::Final;
     AutoExposureOptions autoExposure;
     bool exportExposureState = false; // 导出已应用的 1×1 GPU 曝光状态供数值诊断。
+    ToneCurve toneCurve = ToneCurve::Exponential;
+    float filmicWhitePoint = 11.2f; // 曝光后的线性 HDR 白点，映射到显示白。
+    bool dither = false; // 在窗口编码输出前加入与输出位深对应的量化阈值扰动。
     float effectiveExposure() const { return std::isfinite(exposure) ? (std::max)(.001f, exposure) : DisplayOptions{}.exposure; }
+    float effectiveFilmicWhite() const {
+        return std::isfinite(filmicWhitePoint) ? std::clamp(filmicWhitePoint, .1f, 128.f) : DisplayOptions{}.filmicWhitePoint;
+    }
 };
 
 enum class BloomSource { EmissiveMask, SceneHighlights };

@@ -1,5 +1,6 @@
 #include "ViewerScene.h"
 #include "FlyCameraController.h"
+#include "OpenGLPresentation.h"
 
 #include <glad.h>
 #include <glfw3.h>
@@ -215,6 +216,8 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--ssr-trace") frameOptions.screenSpaceReflection.exportTrace = true;
         else if (argument == "--ssr-metrics") frameOptions.screenSpaceReflection.measureTrace = true;
         else if (argument == "--auto-exposure") frameOptions.display.autoExposure.enabled = true;
+        else if (argument == "--filmic") frameOptions.display.toneCurve = ToneCurve::Filmic;
+        else if (argument == "--display-dither") frameOptions.display.dither = true;
         else if (argument == "--fog" || argument == "--height-fog") {
             frameOptions.analyticFog.enabled = true;
             frameOptions.analyticFog.heightFalloff = argument == "--height-fog" ? .35f : 0.f;
@@ -490,6 +493,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         accentLights = addViewerAccentLights(scene, assetManager);
     }
 
+    const glm::vec3 outputLevels = openGLColorQuantizationLevels(GL_BACK_LEFT);
+    std::uint32_t presentationFrame = 0;
+
     // 主循环
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_BEGIN
@@ -557,8 +563,12 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         const auto* presentedColor = frame.froxelDebugColor ? frame.froxelDebugColor : frame.displayColor;
         const bool displayedFrame = presentedColor && screenShader && screenQuad && display_w > 0 && display_h > 0;
         if (displayedFrame) {
+            const bool shaderDither = frameOptions.display.dither && !frame.froxelDebugColor && outputLevels != glm::vec3(0.f);
+            const ScopedOpenGLShaderDither dither(shaderDither);
             screenShader->use();
             screenShader->setInt("screenTexture", 0);
+            screenShader->setVec3("outputQuantizationLevels", shaderDither ? outputLevels : glm::vec3(0.f));
+            screenShader->setInt("ditherSeed", static_cast<int>(presentationFrame++ & 0x7fffffffu));
             openGLRenderContext.bindTexture2D(0, presentedColor);
             openGLRenderContext.draw(*screenQuad, 0, 6);
         }

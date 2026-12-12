@@ -19,6 +19,7 @@
 #include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "auto_exposure_fixture.h"
+#include "filmic_fixture.h"
 #include "opaque_color_fixture.h"
 #include "screen_space_ao_fixture.h"
 #include "screen_space_reflection_fixture.h"
@@ -620,6 +621,7 @@ int main(int argc, char** argv) {
     const bool weightedTransparency = weightedRaster || testMode == "--verify-weighted-transparency-gl43";
     const bool graphicsOnly = testMode == "--verify-shader-includes" || testMode == "--verify-shader-layout" ||
         testMode == "--verify-ibl-cache" || testMode == "--verify-opaque-color" || testMode == "--verify-ssao" ||
+        testMode == "--verify-filmic" ||
         fixedLights || hierarchyRaster || reflectionRaster || gtao || transmission || analyticFog || rasterFroxelFog || weightedRaster;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, rasterOnly || exposureRaster || graphicsOnly ? 2 : 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -796,6 +798,10 @@ int main(int argc, char** argv) {
         } else if (testMode == "--verify-shader-includes") {
             const auto noop = [] {};
             shader_test::verifyIncludes(context, "OpenGL", noop, noop,
+                [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
+        } else if (testMode == "--verify-filmic") {
+            const auto noop = [] {};
+            compute_test::verifyFilmicCurve(context, "OpenGL", noop, noop,
                 [&](const Texture2D& texture, int x, int y) { return readTexturePixel(context, texture, x, y); });
         } else if (testMode == "--verify-auto-exposure" || exposureRaster) {
             const auto dispatch = glad_glDispatchCompute;
