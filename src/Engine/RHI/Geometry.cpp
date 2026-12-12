@@ -1,4 +1,5 @@
 #include "Geometry.h"
+#include <limits>
 
 NAMESPACE_START
 
@@ -24,6 +25,22 @@ bool validVertexLayout(const VertexLayout& layout) {
         }
         if (stride % bytes || it->offsetBytes % bytes || it->offsetBytes > stride ||
             it->components * bytes > stride - it->offsetBytes) return false;
+    }
+    return true;
+}
+
+bool validVertexPatches(const GeometryDesc& source, const VertexLayout& layout,
+    const std::vector<VertexPatch>& patches) {
+    const auto stride = layout.strideBytes;
+    if (patches.empty() || stride != source.layout.strideBytes || stride % 4 || !validVertexLayout(layout) ||
+        source.vertexCount > (std::numeric_limits<std::size_t>::max)() / stride) return false;
+
+    std::uint32_t end = 0;
+    for (const auto& patch : patches) {
+        if (!patch.data || !patch.vertexCount || patch.firstVertex > source.vertexCount ||
+            patch.vertexCount > source.vertexCount - patch.firstVertex ||
+            (end && patch.firstVertex <= end)) return false;
+        end = patch.firstVertex + patch.vertexCount;
     }
     return true;
 }

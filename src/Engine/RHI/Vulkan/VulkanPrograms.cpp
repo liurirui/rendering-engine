@@ -1094,7 +1094,7 @@ void VulkanRenderContext::submitDraw(const Geometry& resource, std::uint32_t fir
         throw std::runtime_error("Vulkan draw requires geometry, a program, and an active compatible render pass.");
     }
     const auto limit = indexed ? mesh->desc.indexCount : mesh->desc.vertexCount;
-    if (first > limit || count > limit - first || (indexed && !mesh->indices.buffer)) {
+    if (first > limit || count > limit - first || (indexed && !mesh->indices)) {
         throw std::out_of_range("Vulkan draw range exceeds uploaded geometry.");
     }
 
@@ -1106,7 +1106,7 @@ void VulkanRenderContext::submitDraw(const Geometry& resource, std::uint32_t fir
     vkCmdBindVertexBuffers(s.frame, 0, 2, buffers, offsets);
     if (indexed) {
         const auto type = mesh->desc.indexType == IndexType::UInt16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-        vkCmdBindIndexBuffer(s.frame, mesh->indices.buffer, 0, type);
+        vkCmdBindIndexBuffer(s.frame, mesh->indices->native.buffer, 0, type);
         vkCmdDrawIndexed(s.frame, count, 1, first, 0, 0);
     }
     else if (indirect) {

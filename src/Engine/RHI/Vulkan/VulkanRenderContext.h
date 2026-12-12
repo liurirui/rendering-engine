@@ -91,6 +91,8 @@ public:
     void bindPipeline(GraphicsPipeline& pipeline) override;
     std::unique_ptr<Geometry> createGeometry(const GeometryDesc& desc,
         const void* vertices, const void* indices = nullptr) override;
+    std::unique_ptr<Geometry> cloneGeometry(const Geometry& source, const VertexLayout& layout,
+        const std::vector<VertexPatch>& patches) override;
     void draw(const Geometry& geometry, std::uint32_t first, std::uint32_t count,
         PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
     void drawIndexed(const Geometry& geometry, std::uint32_t first, std::uint32_t count,

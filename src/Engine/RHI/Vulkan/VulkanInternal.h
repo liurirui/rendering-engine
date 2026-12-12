@@ -110,7 +110,9 @@ struct VulkanRenderContext::State {
     std::uint32_t memoryType(std::uint32_t mask, VkMemoryPropertyFlags flags) const;
     VulkanBuffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, const void* data);
     void destroyBuffer(VulkanBuffer buffer);
-    void submitUpload(const std::function<void(VkCommandBuffer)>& encode);
+    // 指定独立围栏时仅等待本次提交，围栏由调用方创建并在返回后销毁。
+    void submitUpload(const std::function<void(VkCommandBuffer)>& encode, VkFence completion = VK_NULL_HANDLE);
+    bool supportsVertexLayout(const VertexLayout& layout) const;
     void defer(std::function<void()> destroy);
     void collect();
     void loadFsr();
@@ -160,15 +162,23 @@ struct VulkanRenderContext::State::Attachments final : FramebufferResource {
 };
 
 struct VulkanRenderContext::State::Mesh final : Geometry {
+    // 顶点补丁不改变索引。最后一个版本释放时，索引仍按正常帧资源延迟回收。
+    struct IndexBuffer {
+        IndexBuffer(State& context, VkDeviceSize size, const void* data)
+            : owner(context), native(context.createBuffer(size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, data)) {}
+        IndexBuffer(const IndexBuffer&) = delete;
+        IndexBuffer& operator=(const IndexBuffer&) = delete;
+        ~IndexBuffer() { owner.destroyBuffer(native); }
+        State& owner;
+        VulkanBuffer native;
+    };
+
     explicit Mesh(State& context) : owner(context) {}
-    ~Mesh() override {
-        owner.destroyBuffer(vertices);
-        owner.destroyBuffer(indices);
-    }
+    ~Mesh() override { if (vertices.buffer) owner.destroyBuffer(vertices); }
     State& owner;
     GeometryDesc desc;
     VulkanBuffer vertices;
-    VulkanBuffer indices;
+    std::shared_ptr<const IndexBuffer> indices;
 };
 
 struct VulkanRenderContext::State::BufferResource final : Buffer {

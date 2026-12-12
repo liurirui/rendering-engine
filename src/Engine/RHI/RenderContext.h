@@ -364,6 +364,11 @@ public:
     // 返回前完成交错顶点属性及可选索引的上传。无效布局返回空，格式要求见 VertexFormat。
     virtual std::unique_ptr<Geometry> createGeometry(const GeometryDesc& desc,
         const void* vertices, const void* indices = nullptr) = 0;
+    // 设备线程从本上下文的几何创建独立版本。沿用索引及四字节对齐的原步长，可启用预留属性。
+    // 只上传已合并的非空顶点段。实现不支持、参数无效或设备操作失败时返回空，源几何保持不变。
+    virtual std::unique_ptr<Geometry> cloneGeometry(const Geometry&, const VertexLayout&,
+        const std::vector<VertexPatch>&) { return {}; }
+
     // 直接绘制在发出命令前检查顶点输入，布局失配抛出 std::invalid_argument，间接绘制返回 false。设备执行错误由 checkErrors 报告。
     virtual void draw(const Geometry& geometry, std::uint32_t firstVertex, std::uint32_t vertexCount,
         PrimitiveTopology topology = PrimitiveTopology::Triangles) = 0;

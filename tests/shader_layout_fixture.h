@@ -140,6 +140,71 @@ void main() { color = texture(albedo, texCoord) * tint * strength * 0.5; }
     std::cout << backend << " graphics layout: View/Material/Draw, sampler and inputs, strength offset 16 -> 32\n";
 }
 
+template<class BeginDraw, class EndFrame, class Read>
+void verifyGeometryClones(realtimerenderingengine::RenderContext& context, const char* backend,
+    const std::vector<realtimerenderingengine::MeshVertex>& vertices, BeginDraw begin, EndFrame endFrame, Read read) {
+    using namespace realtimerenderingengine;
+    using compute_test::require;
+    const auto draw = [&](const Geometry& geometry) {
+        begin();
+        context.drawIndexed(geometry, 0, 3);
+        context.endRendering();
+        endFrame();
+    };
+    for (auto type : {IndexType::UInt16, IndexType::UInt32}) {
+        // 索引跳过顶点 0。若丢掉索引而按顶点顺序绘制，前 3 个点只构成一条线。
+        std::vector<MeshVertex> data{vertices[0], vertices[0], vertices[1], vertices[2]};
+        auto source = std::make_unique<MeshResource>(context, data, std::vector<unsigned>{1, 2, 3},
+            false, true, false, false, type, true);
+        require(source->isValid(), "geometry clone source unavailable");
+        auto layout = source->layout();
+        layout.attributes.push_back({5, 2, offsetof(MeshVertex, texCoords1)});
+        data[1].texCoords.x += .5f;
+        data[3].texCoords.y += 1.f;
+        const auto& original = *source->geometry();
+        auto wider = layout;
+        wider.strideBytes += 4;
+        require(!context.cloneGeometry(original, wider, {{0, 1, data.data()}}) &&
+            !context.cloneGeometry(original, layout, {}) &&
+            !context.cloneGeometry(original, layout, {{0, 0, data.data()}}) &&
+            !context.cloneGeometry(original, layout, {{0, 1, nullptr}}) &&
+            !context.cloneGeometry(original, layout, {{3, 2, data.data()}}) &&
+            !context.cloneGeometry(original, layout, {{0, 2, data.data()}, {1, 1, &data[1]}}) &&
+            !context.cloneGeometry(original, layout, {{0, 1, data.data()}, {1, 1, &data[1]}}) &&
+            !context.cloneGeometry(original, layout, {{3, 1, &data[3]}, {0, 1, data.data()}}),
+            "invalid geometry patches accepted");
+        draw(original);
+        require(glm::vec2(read(0)) == glm::vec2(.125f, .25f), "failed patches changed source geometry");
+
+        // 屏幕中心在三角形三个顶点上的权重依次为 1/2、1/4、1/4。
+        // 首次修改首尾两段且启用预留的 UV1，中间顶点必须沿用原缓冲内容。
+        auto first = context.cloneGeometry(original, layout, {{0, 2, data.data()}, {3, 1, &data[3]}});
+        require(first != nullptr, "disjoint vertex patches rejected");
+        draw(*first);
+        const glm::vec4 patched(.375f, .5f, .625f, .75f);
+        const auto actual = read(0);
+        std::cout << backend << " first clone UV " << actual.x << "/" << actual.y << "/" << actual.z << "/" << actual.w << "\n";
+        require(glm::length(actual - patched) < .00001f, "disjoint patches or newly enabled UV1 missing");
+        draw(original);
+        source.reset();
+        require(glm::vec2(read(0)) == glm::vec2(.125f, .25f), "clone overwrote its source");
+
+        data[2].texCoords1.x += 1.f;
+        auto second = context.cloneGeometry(*first, layout, {{2, 1, &data[2]}});
+        require(second != nullptr, "second geometry clone failed");
+        draw(*first);
+        first.reset();
+        require(glm::length(read(0) - patched) < .00001f, "second clone overwrote the first");
+        draw(*second);
+        require(glm::length(read(0) - glm::vec4(.375f, .5f, .875f, .75f)) < .00001f &&
+            read(1) == glm::vec4(7, 257, 4099, 65535) &&
+            glm::length(read(2) - glm::vec4(1, 32, 95, 127) / 255.f) < .00001f,
+            "released geometry broke a later clone or its indexed attributes");
+        std::cout << backend << " geometry clone " << (type == IndexType::UInt16 ? "UInt16" : "UInt32")
+                  << ": invalid patches rejected, UV0 0.375/0.5, UV1 0.875/0.75 after source release\n";
+    }
+}
+
 template<class BeginFrame, class EndFrame, class ReadPixel>
 void verifyVertexFormats(realtimerenderingengine::RenderContext& context, const char* backend, BeginFrame beginFrame,
     EndFrame endFrame, ReadPixel readPixel) {
@@ -196,7 +261,8 @@ void main() {
     MeshResource mesh(context, vertices, {0, 1, 2}, false, true, false, true, IndexType::UInt16, true);
     RenderTargetDesc targetDesc;
     targetDesc.debugName = "tests/vertex-formats";
-    targetDesc.width = targetDesc.height = 8;
+    // 奇数尺寸使像素 (4, 4) 的中心恰好对应 NDC 原点。
+    targetDesc.width = targetDesc.height = 9;
     targetDesc.colors.resize(3);
     RenderTarget target(context, targetDesc);
     require(mesh.isValid() && target.isValid(), "mixed vertex fixture resources unavailable");
@@ -211,10 +277,10 @@ void main() {
         pipeline.rasterizationState.cullMode = CullMode::None;
         context.bindPipeline(pipeline);
     };
+    const auto read = [&](size_t i) { return readPixel(*target.colorTexture(i), 4, 4); };
     const auto check = [&](const glm::vec4& expectedWeights) {
         context.endRendering();
         endFrame();
-        const auto read = [&](size_t i) { return readPixel(*target.colorTexture(i), 4, 4); };
         require(read(0) == glm::vec4(.125f, .25f, .625f, .75f) && read(1) == glm::vec4(7, 257, 4099, 65535) &&
             glm::length(read(2) - expectedWeights) < .00001f, "UV, integer joint or normalized weight fetch mismatch");
     };
@@ -222,6 +288,7 @@ void main() {
     begin();
     context.drawIndexed(*mesh.geometry(), 0, 3);
     check(normalized);
+    verifyGeometryClones(context, backend, vertices, begin, endFrame, read);
 
     // 在相同步长、位置与偏移下只切换权重格式，检验管线缓存是否误用上次的顶点读取方式。
     struct Probe {

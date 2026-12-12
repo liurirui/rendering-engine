@@ -36,6 +36,17 @@ struct GeometryDesc {
     IndexType indexType = IndexType::UInt32;
 };
 
+// 整顶点替换。data 从首个待写顶点开始，至少可读 vertexCount * strideBytes 字节，借用至调用返回。
+struct VertexPatch {
+    std::uint32_t firstVertex = 0;
+    std::uint32_t vertexCount = 0;
+    const void* data = nullptr;
+};
+
+// 以源缓冲的步长解释补丁。调用方先按顶点顺序合并相邻或重叠的修改。
+bool validVertexPatches(const GeometryDesc& source, const VertexLayout& layout,
+    const std::vector<VertexPatch>& patches);
+
 // 非索引间接绘制命令，对应 OpenGL 与 Vulkan 的四个 32 位字段，firstInstance 须为零。
 struct DrawIndirectCommand {
     std::uint32_t vertexCount = 0;

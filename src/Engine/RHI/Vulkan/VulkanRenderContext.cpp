@@ -235,7 +235,9 @@ VulkanBuffer VulkanRenderContext::State::createBuffer(VkDeviceSize size, VkBuffe
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = memoryType(requirements.memoryTypeBits,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        requireVulkan(vkAllocateMemory(device, &allocation, nullptr, &result.memory), "Allocate Vulkan buffer");
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        requireVulkan(vkAllocateMemory(device, &allocation, nullptr, &memory), "Allocate Vulkan buffer");
+        result.memory = memory;
         requireVulkan(vkBindBufferMemory(device, result.buffer, result.memory, 0), "Bind Vulkan buffer memory");
         if (data) {
             void* mapped = nullptr;
@@ -389,7 +391,7 @@ bool VulkanRenderContext::readBuffer(const Buffer& buffer, BufferRange range, vo
     }
 }
 
-void VulkanRenderContext::State::submitUpload(const std::function<void(VkCommandBuffer)>& encode) {
+void VulkanRenderContext::State::submitUpload(const std::function<void(VkCommandBuffer)>& encode, VkFence completion) {
     VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     allocation.commandPool = commands;
     allocation.commandBufferCount = 1;
@@ -406,8 +408,15 @@ void VulkanRenderContext::State::submitUpload(const std::function<void(VkCommand
         VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
         submit.commandBufferInfoCount = 1;
         submit.pCommandBufferInfos = &buffer;
-        requireVulkan(vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE), "Submit Vulkan upload");
-        requireVulkan(vkQueueWaitIdle(queue), "Wait for Vulkan upload");
+        requireVulkan(vkQueueSubmit2(queue, 1, &submit, completion), "Submit Vulkan upload");
+        if (completion) {
+            const auto status = waitForUploadRetirement(
+                [&] { return vkWaitForFences(device, 1, &completion, VK_TRUE, UINT64_MAX); },
+                [&] { return vkGetFenceStatus(device, completion); });
+            requireVulkan(status, "Wait for Vulkan upload fence");
+        } else {
+            requireVulkan(vkQueueWaitIdle(queue), "Wait for Vulkan upload");
+        }
     }
     catch (...) {
         vkFreeCommandBuffers(device, commands, 1, &command);
@@ -1304,37 +1313,44 @@ bool VulkanRenderContext::checkErrors(const char*) {
     return validationErrors() == state_->frameValidationErrorBaseline;
 }
 
+bool VulkanRenderContext::State::supportsVertexLayout(const VertexLayout& layout) const {
+    if (!device || layout.attributes.size() > vertexLocationLimit || layout.strideBytes > vertexStrideLimit)
+        return false;
+    for (const auto& attribute : layout.attributes) {
+        const auto format = attributeFormat(attribute.format, attribute.components);
+        if (format == VK_FORMAT_UNDEFINED || attribute.location >= vertexLocationLimit ||
+            attribute.offsetBytes > vertexOffsetLimit) {
+            Logger::Error("Vulkan geometry creation rejected an invalid vertex attribute.");
+            return false;
+        }
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(physical, format, &properties);
+        if (!(properties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) {
+            Logger::Error("Vulkan device does not support the requested vertex buffer format.");
+            return false;
+        }
+    }
+    return true;
+}
+
 std::unique_ptr<Geometry> VulkanRenderContext::createGeometry(const GeometryDesc& desc,
     const void* vertices, const void* indices) {
     auto& s = *state_;
     const auto stride = desc.layout.strideBytes;
     const auto maxBytes = (std::numeric_limits<std::size_t>::max)();
-    if (!vertices || !stride || !desc.vertexCount || desc.layout.attributes.size() > s.vertexLocationLimit ||
-        !validVertexLayout(desc.layout) || stride > s.vertexStrideLimit || desc.vertexCount > maxBytes / stride ||
+    if (!vertices || !desc.vertexCount || !s.supportsVertexLayout(desc.layout) ||
+        !validVertexLayout(desc.layout) || desc.vertexCount > maxBytes / stride ||
         (desc.indexCount && (!indices || desc.indexCount > maxBytes / indexSize(desc.indexType)))) {
         Logger::Error("Vulkan geometry creation rejected invalid vertex or index data.");
         return nullptr;
     }
-    for (const auto& attribute : desc.layout.attributes) {
-        const auto format = attributeFormat(attribute.format, attribute.components);
-        if (format == VK_FORMAT_UNDEFINED || attribute.location >= s.vertexLocationLimit ||
-            attribute.offsetBytes > s.vertexOffsetLimit) {
-            Logger::Error("Vulkan geometry creation rejected an invalid vertex attribute.");
-            return nullptr;
-        }
-        VkFormatProperties properties{};
-        vkGetPhysicalDeviceFormatProperties(s.physical, format, &properties);
-        if (!(properties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) {
-            Logger::Error("Vulkan device does not support the requested vertex buffer format.");
-            return nullptr;
-        }
-    }
     std::unique_ptr<State::Mesh> mesh(new State::Mesh(s));
     try {
         mesh->desc = desc;
-        mesh->vertices = s.createBuffer(stride * desc.vertexCount, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices);
+        mesh->vertices = s.createBuffer(stride * desc.vertexCount,
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, vertices);
         if (desc.indexCount) {
-            mesh->indices = s.createBuffer(indexSize(desc.indexType) * desc.indexCount, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices);
+            mesh->indices = std::make_shared<State::Mesh::IndexBuffer>(s, indexSize(desc.indexType) * desc.indexCount, indices);
         }
         return std::move(mesh);
     }
@@ -1342,6 +1358,94 @@ std::unique_ptr<Geometry> VulkanRenderContext::createGeometry(const GeometryDesc
         Logger::Error(error.what());
         return nullptr;
     }
+}
+
+namespace {
+
+// 尚未发布的顶点只有本次复制命令使用。提交失败或独立围栏完成后可立即释放。
+struct PendingVertices {
+    PendingVertices(VkDevice logical, VulkanBuffer buffer) : device(logical), vertices(buffer) {}
+    PendingVertices(const PendingVertices&) = delete;
+    PendingVertices& operator=(const PendingVertices&) = delete;
+
+    VkDevice device;
+    VulkanBuffer vertices;
+    VkFence fence = VK_NULL_HANDLE;
+
+    ~PendingVertices() {
+        if (fence) vkDestroyFence(device, fence, nullptr);
+        releaseBuffer(device, vertices);
+    }
+};
+
+void copyUnchangedVertices(VkCommandBuffer command, VkBuffer source, VkBuffer destination,
+    const std::vector<VkBufferCopy>& regions) {
+    vkCmdCopyBuffer(command, source, destination, static_cast<std::uint32_t>(regions.size()), regions.data());
+    // 复制得到的新版本既能直接绘制，也可能作为下一次局部修改的来源。
+    VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = destination;
+    barrier.size = VK_WHOLE_SIZE;
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.bufferMemoryBarrierCount = 1;
+    dependency.pBufferMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(command, &dependency);
+}
+
+} // 匿名命名空间结束
+
+std::unique_ptr<Geometry> VulkanRenderContext::cloneGeometry(const Geometry& source, const VertexLayout& layout,
+    const std::vector<VertexPatch>& patches) try {
+    auto& s = *state_;
+    const auto* original = dynamic_cast<const State::Mesh*>(&source);
+    if (!original || &original->owner != &s || !s.supportsVertexLayout(layout) ||
+        !validVertexPatches(original->desc, layout, patches)) return {};
+
+    auto mesh = std::make_unique<State::Mesh>(s);
+    mesh->desc = original->desc;
+    mesh->desc.layout = layout;
+    mesh->indices = original->indices;
+    const auto stride = layout.strideBytes;
+    const auto bytes = stride * mesh->desc.vertexCount;
+    std::vector<VkBufferCopy> regions;
+    std::size_t cursor = 0;
+    for (const auto& patch : patches) {
+        const auto begin = stride * patch.firstVertex;
+        if (cursor < begin) regions.push_back({cursor, cursor, begin - cursor});
+        cursor = begin + stride * patch.vertexCount;
+    }
+    if (cursor < bytes) regions.push_back({cursor, cursor, bytes - cursor});
+
+    // 直接映射新缓冲的一致性内存，仅写补丁。其余字节由设备复制，两个写入区域互不重叠。
+    PendingVertices pending{s.device, s.createBuffer(bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, nullptr)};
+    void* mapped = nullptr;
+    requireVulkan(vkMapMemory(s.device, pending.vertices.memory, 0, bytes, 0, &mapped), "Map Vulkan vertex patches");
+    for (const auto& patch : patches) {
+        auto* begin = static_cast<unsigned char*>(mapped) + stride * patch.firstVertex;
+        std::memcpy(begin, patch.data, stride * patch.vertexCount);
+    }
+    vkUnmapMemory(s.device, pending.vertices.memory);
+
+    if (!regions.empty()) {
+        VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFence fence = VK_NULL_HANDLE;
+        requireVulkan(vkCreateFence(s.device, &info, nullptr, &fence), "Create Vulkan geometry copy fence");
+        pending.fence = fence;
+        s.submitUpload([&](VkCommandBuffer command) {
+            copyUnchangedVertices(command, original->vertices.buffer, pending.vertices.buffer, regions);
+        }, fence);
+    }
+    mesh->vertices = pending.vertices;
+    pending.vertices = {};
+    return mesh;
+} catch (const std::exception& error) {
+    Logger::Error(std::string("Vulkan geometry clone failed. reason=") + error.what());
+    return {};
 }
 
 NAMESPACE_END

@@ -592,23 +592,26 @@ void OpenGLRenderContext::bindPipeline(GraphicsPipeline& pipeline) {
 }
 
 namespace {
+struct OpenGLIndexBuffer {
+    GLuint name = 0;
+    ~OpenGLIndexBuffer() { if (name) glDeleteBuffers(1, &name); }
+};
+
 class OpenGLGeometry final : public Geometry {
 public:
-    explicit OpenGLGeometry(const OpenGLRenderContext& owner) : context(owner) {}
+    OpenGLGeometry(const OpenGLRenderContext& owner, GeometryDesc description)
+        : context(owner), desc(std::move(description)) {}
     ~OpenGLGeometry() override {
         if (vao) glDeleteVertexArrays(1, &vao);
         if (vertices) glDeleteBuffers(1, &vertices);
-        if (indices) glDeleteBuffers(1, &indices);
     }
 
     const OpenGLRenderContext& context;
+    GeometryDesc desc;
     GLuint vao = 0;
     GLuint vertices = 0;
-    GLuint indices = 0;
-    std::uint32_t vertexCount = 0;
-    std::uint32_t indexCount = 0;
-    IndexType indexType = IndexType::UInt32;
-    VertexLayout layout;
+    // 顶点补丁不改变拓扑。各版本持有同一份只读索引，独立拥有 VAO 和顶点缓冲。
+    std::shared_ptr<OpenGLIndexBuffer> indices;
 };
 
 bool supportedVertexLayout(const VertexLayout& layout) {
@@ -645,21 +648,78 @@ void bindVertexAttribute(const VertexAttribute& attribute, GLsizei stride) {
     }
 }
 
+class ScopedBufferBinding {
+public:
+    ScopedBufferBinding(GLenum target, GLenum binding, GLuint buffer) : target_(target) {
+        glGetIntegerv(binding, &previous_);
+        glBindBuffer(target_, buffer);
+    }
+    ~ScopedBufferBinding() { glBindBuffer(target_, static_cast<GLuint>(previous_)); }
+private:
+    GLenum target_;
+    GLint previous_ = 0;
+};
+
 GLuint uploadBuffer(GLenum target, GLenum binding, const void* data, GLsizeiptr sizeInByte) {
     const std::string operation = "mesh buffer upload";
     reportPendingOpenGLErrors(operation);
-    GLint previous = 0;
-    glGetIntegerv(binding, &previous);
     GLuint buffer = 0;
     glGenBuffers(1, &buffer);
+    bool bound = false;
     if (buffer) {
-        glBindBuffer(target, buffer);
-        glBufferData(target, sizeInByte, data, GL_STATIC_DRAW);
-        glBindBuffer(target, previous);
+        const ScopedBufferBinding bind(target, binding, buffer);
+        bound = checkOpenGLErrors(operation);
+        if (bound) glBufferData(target, sizeInByte, data, GL_STATIC_DRAW);
     }
-    const bool success = checkOpenGLErrors(operation);
+    const bool success = checkOpenGLErrors(operation) && bound;
     if (!success && buffer) glDeleteBuffers(1, &buffer);
     return success ? buffer : 0;
+}
+
+bool prepareVertexArray(OpenGLGeometry& geometry) {
+    GLint previousVAO = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVAO);
+    glGenVertexArrays(1, &geometry.vao);
+    bool bound = false;
+    if (geometry.vao) {
+        glBindVertexArray(geometry.vao);
+        const ScopedBufferBinding vertices(GL_ARRAY_BUFFER, GL_ARRAY_BUFFER_BINDING, geometry.vertices);
+        // 绑定失败时不能修改调用方原来的 VAO。
+        bound = checkOpenGLErrors("vertex array binding");
+        if (bound) {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, geometry.indices ? geometry.indices->name : 0);
+            const auto& layout = geometry.desc.layout;
+            for (const auto& attribute : layout.attributes) {
+                bindVertexAttribute(attribute, static_cast<GLsizei>(layout.strideBytes));
+            }
+        }
+        glBindVertexArray(static_cast<GLuint>(previousVAO));
+    }
+    return checkOpenGLErrors("vertex layout preparation") && bound;
+}
+
+bool patchVertices(const OpenGLGeometry& source, OpenGLGeometry& destination, const std::vector<VertexPatch>& patches) {
+    const auto stride = static_cast<GLsizeiptr>(source.desc.layout.strideBytes);
+    {
+        const ScopedBufferBinding read(GL_COPY_READ_BUFFER, GL_COPY_READ_BUFFER_BINDING, source.vertices);
+        const ScopedBufferBinding write(GL_COPY_WRITE_BUFFER, GL_COPY_WRITE_BUFFER_BINDING, destination.vertices);
+        if (!checkOpenGLErrors("vertex patch binding")) return false;
+
+        // 补丁按顶点排序且互不相邻。设备内只复制未修改的间隙，旧版本始终只读。
+        GLintptr cursor = 0;
+        const auto copyUntil = [&](GLintptr end) {
+            if (end > cursor) glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, cursor, cursor, end - cursor);
+        };
+        for (const auto& patch : patches) {
+            const GLintptr start = patch.firstVertex * stride;
+            const GLsizeiptr bytes = patch.vertexCount * stride;
+            copyUntil(start);
+            glBufferSubData(GL_COPY_WRITE_BUFFER, start, bytes, patch.data);
+            cursor = start + bytes;
+        }
+        copyUntil(source.desc.vertexCount * stride);
+    }
+    return checkOpenGLErrors("vertex patch upload");
 }
 
 GLenum glTopology(PrimitiveTopology topology) {
@@ -679,48 +739,47 @@ std::unique_ptr<Geometry> OpenGLRenderContext::createGeometry(const GeometryDesc
         Logger::Error("OpenGL geometry creation rejected invalid vertex or index data.");
         return nullptr;
     }
-    std::unique_ptr<OpenGLGeometry> geometry(new OpenGLGeometry(*this));
-    geometry->layout = desc.layout;
-    geometry->vertexCount = desc.vertexCount;
-    geometry->indexCount = desc.indexCount;
-    geometry->indexType = desc.indexType;
+    auto geometry = std::make_unique<OpenGLGeometry>(*this, desc);
     geometry->vertices = uploadBuffer(GL_ARRAY_BUFFER, GL_ARRAY_BUFFER_BINDING, vertices,
         static_cast<GLsizeiptr>(desc.vertexCount * stride));
     if (!geometry->vertices) return nullptr;
     if (desc.indexCount) {
-        geometry->indices = uploadBuffer(GL_COPY_WRITE_BUFFER, GL_COPY_WRITE_BUFFER_BINDING, indices,
+        geometry->indices = std::make_shared<OpenGLIndexBuffer>();
+        geometry->indices->name = uploadBuffer(GL_COPY_WRITE_BUFFER, GL_COPY_WRITE_BUFFER_BINDING, indices,
             static_cast<GLsizeiptr>(desc.indexCount * indexSize(desc.indexType)));
-        if (!geometry->indices) return nullptr;
+        if (!geometry->indices->name) return nullptr;
     }
+    if (!prepareVertexArray(*geometry)) return nullptr;
+    return geometry;
+}
 
-    GLint previousVAO = 0;
-    GLint previousBuffer = 0;
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVAO);
-    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousBuffer);
-    glGenVertexArrays(1, &geometry->vao);
-    if (geometry->vao) {
-        glBindVertexArray(geometry->vao);
-        glBindBuffer(GL_ARRAY_BUFFER, geometry->vertices);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, geometry->indices);
-        for (const auto& attribute : desc.layout.attributes) {
-            bindVertexAttribute(attribute, static_cast<GLsizei>(stride));
-        }
-        glBindVertexArray(previousVAO);
-        glBindBuffer(GL_ARRAY_BUFFER, previousBuffer);
+std::unique_ptr<Geometry> OpenGLRenderContext::cloneGeometry(const Geometry& source, const VertexLayout& layout,
+    const std::vector<VertexPatch>& patches) {
+    const auto* original = dynamic_cast<const OpenGLGeometry*>(&source);
+    if (!original || &original->context != this || !validVertexPatches(original->desc, layout, patches) ||
+        !supportedVertexLayout(layout)) {
+        Logger::Error("OpenGL geometry clone rejected invalid source, layout or vertex patches.");
+        return nullptr;
     }
-    if (!checkOpenGLErrors("vertex layout preparation") || !geometry->vao) return nullptr;
-    return std::move(geometry);
+    const auto& desc = original->desc;
+    auto next = std::make_unique<OpenGLGeometry>(*this,
+        GeometryDesc{layout, desc.vertexCount, desc.indexCount, desc.indexType});
+    next->indices = original->indices;
+    next->vertices = uploadBuffer(GL_COPY_WRITE_BUFFER, GL_COPY_WRITE_BUFFER_BINDING, nullptr,
+        static_cast<GLsizeiptr>(desc.vertexCount * layout.strideBytes));
+    if (!next->vertices || !patchVertices(*original, *next, patches) || !prepareVertexArray(*next)) return nullptr;
+    return next;
 }
 
 void OpenGLRenderContext::draw(const Geometry& resource, std::uint32_t first, std::uint32_t count,
     PrimitiveTopology topology) {
     const auto* geometry = dynamic_cast<const OpenGLGeometry*>(&resource);
-    if (!geometry || &geometry->context != this || first > geometry->vertexCount ||
-        count > geometry->vertexCount - first) {
+    if (!geometry || &geometry->context != this || first > geometry->desc.vertexCount ||
+        count > geometry->desc.vertexCount - first) {
         Logger::Error("OpenGL draw rejected an invalid geometry range or context.");
         return;
     }
-    if (!bindDrawParameters(geometry->layout)) {
+    if (!bindDrawParameters(geometry->desc.layout)) {
         // 直接绘制的调用方在结束阶段后检查错误。
         drawParameterUploadFailed_ = true;
         return;
@@ -734,18 +793,18 @@ void OpenGLRenderContext::draw(const Geometry& resource, std::uint32_t first, st
 void OpenGLRenderContext::drawIndexed(const Geometry& resource, std::uint32_t first, std::uint32_t count,
     PrimitiveTopology topology) {
     const auto* geometry = dynamic_cast<const OpenGLGeometry*>(&resource);
-    if (!geometry || &geometry->context != this || !geometry->indices || first > geometry->indexCount ||
-        count > geometry->indexCount - first) {
+    if (!geometry || &geometry->context != this || !geometry->indices || first > geometry->desc.indexCount ||
+        count > geometry->desc.indexCount - first) {
         Logger::Error("OpenGL indexed draw rejected an invalid geometry range or context.");
         return;
     }
-    if (!bindDrawParameters(geometry->layout)) {
+    if (!bindDrawParameters(geometry->desc.layout)) {
         drawParameterUploadFailed_ = true;
         return;
     }
     glBindVertexArray(geometry->vao);
-    glDrawElements(glTopology(topology), count, geometry->indexType == IndexType::UInt16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
-        reinterpret_cast<const void*>(first * indexSize(geometry->indexType)));
+    glDrawElements(glTopology(topology), count, geometry->desc.indexType == IndexType::UInt16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
+        reinterpret_cast<const void*>(first * indexSize(geometry->desc.indexType)));
     glBindVertexArray(0);
     restoreDrawParameters();
 }
@@ -757,7 +816,7 @@ bool OpenGLRenderContext::drawIndirect(const Geometry& resource, const Buffer& c
     if (!geometry || &geometry->context != this || !name || !glDrawArraysIndirect || passStates_.empty() ||
         !validIndirectDrawBuffer(commands, offset)) return false;
     try {
-        if (!bindDrawParameters(geometry->layout)) return false;
+        if (!bindDrawParameters(geometry->desc.layout)) return false;
     } catch (const std::invalid_argument& error) {
         Logger::Error(std::string("OpenGL indirect draw failed. reason=") + error.what());
         return false;
