@@ -396,7 +396,7 @@ MeshRenderer
 
 `MaterialAsset` 是共享导入资产。场景网格在首次编辑时创建 `MaterialInstance`，只持有基础引用和稀疏覆盖。旧代码中直接写 `instance.material` 的位置应改为 `instance.overrides.set`，定义见 Assets/MaterialSchema.h。Mesh::resolvedMaterial 按值返回有效材质。编辑和提交由宿主串行执行。
 
-构建渲染队列时，每个基础资产与实例组合只解析一次，透明分类、阴影和可见绘制共享本视图不可变的有效值。直接提交优先使用显式基础资产，缺省时使用实例的基础引用。下次构建才反映后续编辑。快照共享纹理资源，不复制像素。
+构建渲染队列时，每个基础资产、实例和可用 UV 集组合只解析一次，透明分类、阴影和可见绘制共享本视图不可变的有效值。直接提交优先使用显式基础资产，缺省时使用实例的基础引用。下次构建才反映后续编辑。快照共享纹理资源，不复制像素。
 
 资产层的 `materialSchema()` 用稳定字符串 ID 对应可编辑的材质成员。名称与 ShaderHandle 属于资产元数据。默认值取自 Material，数值范围用于编辑校验，颜色参数为线性 RGB，贴图域指示源图解码方式。`ShadingModel::Toon` 目前只参与参数筛选，实际着色仍走现有变体。
 
@@ -410,6 +410,8 @@ MeshRenderer
 
 `editMaterial` 先校验全批参数，再记录涉及项的旧值、新值和覆盖状态。撤销和重做检查涉及项是否仍符合预期，保留其他参数的独立变化。实例命令只为目标槽发布新的覆盖集合，复制网格不会连带改动。复核旧浮点状态时，同一位置的两个 NaN 视为相同，其他分量独立比较。恢复旧值复用已捕获数据，允许原样放回超出新输入范围的旧参数。OpenGL 宿主在场景生命周期内持有历史。EditorUI 借用它，MaterialInspector 按工作流及模型显示参数并提交修改。连续手势只在同一目标、同一参数且前后状态衔接时合并。每次生效均在下一帧直接用场景渲染结果预览并重置运动历史。贴图替换目前保留地板同步入口，通用异步选择与文件往返仍在规划中。
 
+九个内置贴图槽各有一项 `MaterialUV`，与图片引用分开继承。坐标先缩放，再绕原点按弧度逆时针旋转，最后平移。向场景已有对象提交非默认 UV 时检查实际上传的属性，共享操作检查本场景内所有继承该项的网格。提交阶段再按几何属性核对，RenderStats::missingUVs 提供世界、节点、网格槽和贴图槽诊断（无对象键时记录提交序号）。新增缺失项写入日志。缺 UV1 时只在该布局的快照中关闭对应贴图，缺 UV0 时沿用旧网格的零坐标再做变换。保留原数据，重导恢复通道即可恢复采样。法线仍需原有切线能力，更换坐标集、旋转或镜像时在片元阶段按实际坐标重建切线基。遮罩投影与前向采样共用坐标函数，局部阴影缓存额外比较遮罩 UV。
+
 ### 当前材质导入与绑定契约
 
 - 外部图片缓存键为 Windows 绝对词法路径加 sRGB/Linear；内嵌图片键包含完整模型路径和图片引用，避免同目录 GLB 的 `*0` 串图。大小写和符号链接别名尚未合并。
@@ -421,7 +423,7 @@ MeshRenderer
 - Renderer 根据材质设置剔除和混合，并根据世界矩阵设置镜像网格的正面绕序。即使关闭剔除，OpenGL 后端也更新绕序，以便双面 Shader 正确判断正反面。法线贴图仅在 Mesh 具有 UV 与切线基时启用。
 - 内置 PBR 用 `diffuseMap` 采样基础色。MaterialSystem 继续为自定义 Technique 绑定 `baseTexture` 别名和 Height 槽。内置 PBR 的高度贴图效果仍待设计。
 - Renderer 通过 MaterialSystem 从最终 MaterialInstance/MaterialAsset 和 Mesh 能力计算 ShaderHandle，法线变体随实例贴图增删变化；ShaderLibrary 的 get/getPass 都使用 Handle 宏，额外宏合并去重。导入阶段记录的宏不是实例渲染的唯一依据。
-- 网格导入 schema2 保留 UV0、UV1，清单 AssetId 不变，派生模型键随导入版本更新。MeshVertex 末尾新增两个浮点分量，原有位置 0–4 不变，第二套坐标使用位置 5。MeshResource::hasUV 查询上传时启用的属性。内置材质当前只采样 UV0，非 UV0 和非恒等纹理 UV 变换会记录警告并跳过该图。材质多 UV 选择、纹理 UV 变换、未压缩内嵌图片、蒙皮与标准 glTF specular-glossiness 扩展仍未实现。旧 Phong→PBR 仍是近似转换。
+- 网格导入 schema2 保留 UV0、UV1，清单 AssetId 不变，派生模型键随导入版本更新。MeshVertex 末尾新增两个浮点分量，原有位置 0–4 不变，第二套坐标使用位置 5。MeshResource::hasUV 查询上传时启用的属性。内置着色器支持按贴图选择 UV0 或 UV1。当前导入器遇到指定非 UV0 或非恒等变换的纹理仍会记录警告并跳过该图。未接入的功能包括未压缩内嵌图片、蒙皮与标准 glTF specular-glossiness 扩展。旧 Phong→PBR 仍是近似转换。
 
 实现说明、兼容性变化和回归方式见 [MATERIAL_PIPELINE.md](MATERIAL_PIPELINE.md)。
 
@@ -564,7 +566,7 @@ GPU 烘焙结果可在同一录制批次使用，后续批次须确认命令提�
 3. Technique 当前由 C++ 注册文件路径，JSON/YAML 资产描述仍在规划中。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
 5. 方向光阴影已使用相机单区拟合或三至四级 CSM，支持颜色诊断、世界纹素偏置和三档滤波。聚光灯透视阴影和点光六面阴影共用局部图集，并按瓦片复用已提交的深度内容。
-6. glTF alpha mode 和 double-sided 已接入；transmission、skin animation、多 UV 与纹理 UV 变换尚未实现。
+6. glTF alpha mode 和 double-sided 已接入。网格可导入两套 UV，内置材质支持逐槽坐标变换。glTF 贴图坐标选择与变换、transmission 和 skin animation 导入待接入。
 7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
 8. 尚无 draw call、显存、GPU timestamp 等完整渲染统计。
 9. CMake 仍使用全局 include 和 GLOB，已接入材质链路 CTest GPU 回归，通用 CPU 测试与 CI 仍待建立。

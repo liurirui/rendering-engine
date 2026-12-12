@@ -796,6 +796,13 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             ", triangles=" + std::to_string(renderQueue->stats.visibleTriangles));
         hasLoggedRenderStats_ = true;
     }
+    if (lastRenderStats_.missingUVs != renderQueue->stats.missingUVs) {
+        for (const auto& issue : renderQueue->stats.missingUVs) {
+            const auto& previous = lastRenderStats_.missingUVs;
+            if (std::find(previous.begin(), previous.end(), issue) == previous.end())
+                Logger::Warn("Missing material UV. " + issue);
+        }
+    }
     lastRenderStats_ = renderQueue->stats;
     const auto* mainLight = input.directionalLight && input.directionalLight->isActive() ? input.directionalLight : nullptr;
     glm::mat4 lightSpaceMatrix(1.0f);

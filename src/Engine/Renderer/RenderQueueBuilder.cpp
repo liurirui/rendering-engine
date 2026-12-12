@@ -18,6 +18,35 @@ glm::vec4 normalizePlane(const glm::vec4& plane) {
     return length > 0.0f ? plane / length : plane;
 }
 
+struct MaterialSnapshot {
+    std::shared_ptr<const Material> value;
+    std::vector<std::string> missing;
+};
+
+MaterialSnapshot snapshotFor(const RenderItem& item) {
+    MaterialSnapshot result;
+    auto material = resolveMaterial(item.materialAsset.get(), item.materialInstance.get());
+    // 保留资产及实例中的原始选择。缺 UV1 时只在当前几何的快照中关闭该贴图。
+    // 老网格无 UV0 时仍按原约定使用常量坐标，显式报告缺失属性。
+    const auto check = [&](const char* slot, MaterialTexture& map, MaterialUV& uv) {
+        if (item.meshResource->hasUV(uv.set) || (!map && uv == MaterialUV{})) return;
+        result.missing.push_back(std::string(slot) + " UV" + std::to_string(uv.set));
+        if (uv.set != 0) map.reset();
+        else uv.scale = glm::vec2(0);
+    };
+    check("map.baseColor", material.diffuseMap, material.baseColorUV);
+    check("map.normal", material.normalMap, material.normalUV);
+    check("map.emissive", material.emissiveMap, material.emissiveUV);
+    check("map.occlusion", material.aoMap, material.occlusionUV);
+    check("map.specular", material.specularMap, material.specularUV);
+    check("map.reflection", material.reflectionMap, material.reflectionUV);
+    check("map.metallic", material.metallicMap, material.metallicUV);
+    check("map.roughness", material.roughnessMap, material.roughnessUV);
+    check("map.metallicRoughness", material.metallicRoughnessMap, material.metallicRoughnessUV);
+    result.value = std::make_shared<const Material>(std::move(material));
+    return result;
+}
+
 } // 匿名命名空间结束
 
 Frustum::Frustum(const glm::mat4& viewProjection) {
@@ -53,8 +82,8 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
     output.clear();
     const Frustum frustum(view.viewProjection());
     // 同一实例也可能通过直接提交配合不同的基础资产，缓存键必须同时包含两者。
-    using MaterialKey = std::pair<std::shared_ptr<const MaterialAsset>, std::shared_ptr<const MaterialInstance>>;
-    std::map<MaterialKey, std::shared_ptr<const Material>> materials;
+    using MaterialKey = std::tuple<std::shared_ptr<const MaterialAsset>, std::shared_ptr<const MaterialInstance>, bool, bool>;
+    std::map<MaterialKey, MaterialSnapshot> materials;
 
     for (const RenderInstance& instance : input.instances) {
         if (!instance.meshResource || !instance.meshResource->isValid()) continue;
@@ -69,9 +98,16 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         item.castShadows = instance.castShadows;
         item.receiveShadows = instance.receiveShadows;
         if (!item.materialAsset && item.materialInstance) item.materialAsset = item.materialInstance->baseMaterial;
-        auto& snapshot = materials[{item.materialAsset, item.materialInstance}];
-        if (!snapshot)
-            snapshot = std::make_shared<const Material>(resolveMaterial(item.materialAsset.get(), item.materialInstance.get()));
+        auto& entry = materials[{item.materialAsset, item.materialInstance,
+            item.meshResource->hasUV(0), item.meshResource->hasUV(1)}];
+        if (!entry.value) entry = snapshotFor(item);
+        for (const auto& missing : entry.missing) {
+            const auto object = instance.key ? "node=" + std::to_string(instance.key->node) +
+                " slot=" + std::to_string(instance.key->submesh) :
+                "draw=" + std::to_string(output.stats.submittedItems - 1);
+            output.stats.missingUVs.push_back("world=" + std::to_string(input.historyKey) + " " + object + " " + missing);
+        }
+        const auto& snapshot = entry.value;
         item.supportsNormalMapping = instance.supportsNormalMapping;
         item.transparent = snapshot->isTransparent();
 

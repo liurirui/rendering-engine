@@ -2697,11 +2697,11 @@ static void run() {
     float result[4]={}; glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,result);
     require(std::abs(result[0] - 3183.09886f) < 1.0f, "GGX low-roughness peak was crushed");
     const char* surfaceVertex = R"(#version 420 core
-out VS_OUT { vec3 FragPos; vec3 Normal; vec2 TexCoords; vec4 FragPosLightSpace; mat3 TBN; } vs_out;
+out VS_OUT { vec3 FragPos; vec3 Normal; vec2 TexCoords; vec2 TexCoords1; vec4 FragPosLightSpace; mat3 TBN; } vs_out;
 void main() {
     vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
     gl_Position=vec4(p*2.0-1.0,0,1);
-    vs_out.FragPos=vec3(0); vs_out.Normal=vec3(0,0,1); vs_out.TexCoords=vec2(.5);
+    vs_out.FragPos=vec3(0); vs_out.Normal=vec3(0,0,1); vs_out.TexCoords=vec2(.5); vs_out.TexCoords1=vec2(0);
     vs_out.FragPosLightSpace=vec4(0,0,0,1); vs_out.TBN=mat3(1);
 })";
     auto body = fragment.rfind("void main()");

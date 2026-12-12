@@ -67,6 +67,8 @@ cmake --build build/vulkan --config Release
 
 在 OpenGL 工作台的 Scene Hierarchy 中展开对象并选择网格。Material 面板默认使用 **Only this instance**。调整 Base Color 后，当前实例的变化会在下一帧显示在场景里。用 **Override** 固定当前值，**Reset** 恢复该项继承，**Reset Material to Asset** 清除该网格的全部覆盖。贴图的 **Clear** 表示显式清空。切换 **Shared asset** 可展开引用列表，检查受影响的场景对象后再改 Roughness。共享编辑会影响所有引用该资产且未覆盖对应项的实例，包括其他场景。模式保持到下一次手动切换。
 
+在 Material 面板的 `uv.baseColor` 等参数中选择 UV0 或 UV1，设置 Scale、Offset 与 Rotation。旋转使用弧度。每个贴图槽的坐标设置可独立覆盖或重置。更改前检查缺失坐标集的提示。重导或挂接后缺少 UV1 的网格将暂时停用对应贴图，日志会列出对象、槽位与缺失坐标集。可在默认场景选择 Viewer Floor，将基础贴图的 Scale 设为 0.5、0.5，观察木纹放大，再撤销。该地板只有 UV0，选择 UV1 会被拒绝。
+
 **Undo** 和 **Redo** 操作宿主持有的最近 256 条命令。可在 `--pbr-grid-demo` 选取一个球，改变粗糙度观察高光，撤销后检查高光恢复。Shading Model 选择 Toon 可预览其公共参数，当前仍按 Lit 渲染。成功重导并调用 `Scene::refreshModel` 后，匹配实例的未编辑参数继承新基础值。C++ 调用方可用 `mesh.setMaterialOverride("roughness", .3f)` 写入，或用 `mesh.ensureMaterialInstance().overrides.reset("roughness")` 恢复单项继承。
 
 用 `--glass-demo` 查看透过互穿玻璃的双色条纹。OpenGL 工作台可在 Scene Hierarchy 选择玻璃的网格，在 Material 面板调节 Transmission、Index of Refraction、Glass Thickness 与 Absorption。IOR 设为 1 时折射位移消失，增加厚度同时加深吸收并扩大非单位 IOR 的位移。实际多采样使用普通有序混合。Vulkan smoke 日志显示实际透射绘制数，`scene_transmission_gl` 与 `scene_transmission_vulkan` 检验颜色、深度及排序。

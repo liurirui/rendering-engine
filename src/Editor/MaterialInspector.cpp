@@ -1,5 +1,6 @@
 #include "MaterialInspector.h"
 #include <imgui.h>
+#include <Assets/MeshResource.h>
 
 namespace realtimerenderingengine {
 namespace {
@@ -61,6 +62,18 @@ bool drawValue(const MaterialParameter& parameter, MaterialValue& value) {
         return choose(name, *workflow, {"Default", "Metallic Roughness", "Specular Glossiness"});
     if (auto* model = std::get_if<ShadingModel>(&value))
         return choose(name, *model, {"Lit", "Toon (Lit preview)"});
+    if (auto* uv = std::get_if<MaterialUV>(&value)) {
+        ImGui::BeginGroup();
+        ImGui::TextUnformatted(name);
+        int set = static_cast<int>(uv->set);
+        bool changed = ImGui::Combo("UV set", &set, "UV0\0UV1\0");
+        uv->set = static_cast<unsigned>(set);
+        changed |= ImGui::DragFloat2("Scale", &uv->scale.x, .01f);
+        changed |= ImGui::DragFloat2("Offset", &uv->offset.x, .01f);
+        changed |= ImGui::DragFloat("Rotation (radians)", &uv->rotation, .01f);
+        ImGui::EndGroup();
+        return changed;
+    }
     const auto& texture = std::get<MaterialTexture>(value);
     ImGui::Text("%s  %s", name, parameter.domain == MaterialDomain::SRGB ? "sRGB" : "Linear");
     if (texture) ImGui::TextWrapped("%s  %u x %u", texture->desc().debugName.c_str(), texture->width(), texture->height());
@@ -132,12 +145,17 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
         if (!applicable && !(local && overridden)) continue;
         ImGui::PushID(parameter.id.data());
         auto value = parameter.read(material);
+        const auto* uv = std::get_if<MaterialUV>(&value);
         ImGui::Separator();
         ImGui::TextDisabled("%s", local ? (overridden ? "Override" : "Inherited") :
             (overridden ? "Shared (selected instance overrides this)" : "Shared"));
+        if (uv && (!mesh.resource || !mesh.resource->hasUV(uv->set)))
+            ImGui::TextColored(ImVec4(1, .6f, .25f, 1), "Mesh has no UV%u", uv->set);
         const auto submit = [&](std::optional<MaterialValue> next, bool continuation = false) {
             const bool applied = editMaterial(history, scene, *target, {{std::string(parameter.id), next}}, continuation);
-            status_ = applied ? "" : "No change. Check value range and target.";
+            if (applied) status_.clear();
+            else if (uv) status_ = "UV edit rejected. Check UV availability on inheriting meshes and the transform.";
+            else status_ = "No change. Check value range and target.";
             changed |= applied;
             return applied;
         };

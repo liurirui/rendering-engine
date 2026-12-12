@@ -4,6 +4,7 @@
 #include <Base/Constants.h>
 #include <cstdint>
 #include <vector>
+#include <string>
 
 NAMESPACE_START
 
@@ -16,6 +17,8 @@ struct RenderStats {
     uint32_t opaqueItems = 0;
     uint32_t transparentItems = 0;
     uint64_t visibleTriangles = 0;
+    // 当前提交的对象、网格槽、贴图槽和缺失坐标集，供宿主诊断。
+    std::vector<std::string> missingUVs;
 };
 
 class RenderQueue {

@@ -42,6 +42,15 @@ const std::vector<MaterialParameter>& materialSchema() {
             Slot::MetallicRoughness, Technique::MetallicRoughness},
         {"map.occlusion", &Material::aoMap, 0, 1, Domain::Data, Slot::Occlusion},
         {"map.emissive", &Material::emissiveMap, 0, 1, Domain::SRGB, Slot::Emissive},
+        {"uv.baseColor", &Material::baseColorUV, 0, 1, Domain::Data, Slot::None, Technique::Common},
+        {"uv.normal", &Material::normalUV, 0, 1, Domain::Data, Slot::None, Technique::Common},
+        {"uv.specular", &Material::specularUV, 0, 1, Domain::Data, Slot::None, Technique::SpecularGlossiness},
+        {"uv.reflection", &Material::reflectionUV, 0, 1, Domain::Data, Slot::None, Technique::SpecularGlossiness},
+        {"uv.metallic", &Material::metallicUV, 0, 1, Domain::Data, Slot::None, Technique::MetallicRoughness},
+        {"uv.roughness", &Material::roughnessUV, 0, 1, Domain::Data, Slot::None, Technique::MetallicRoughness},
+        {"uv.metallicRoughness", &Material::metallicRoughnessUV, 0, 1, Domain::Data, Slot::None, Technique::MetallicRoughness},
+        {"uv.occlusion", &Material::occlusionUV, 0, 1, Domain::Data, Slot::None, Technique::Common},
+        {"uv.emissive", &Material::emissiveUV, 0, 1, Domain::Data, Slot::None, Technique::Common},
         {"map.height", &Material::heightMap, 0, 1, Domain::Data, Slot::Height, Technique::CustomOnly}
     };
     return schema;
@@ -76,6 +85,10 @@ bool MaterialParameter::accepts(const MaterialValue& value) const {
         return *workflow >= MaterialWorkflow::EngineDefault && *workflow <= MaterialWorkflow::SpecularGlossiness;
     if (auto model = std::get_if<ShadingModel>(&value))
         return *model == ShadingModel::Lit || *model == ShadingModel::Toon;
+    if (auto uv = std::get_if<MaterialUV>(&value)) {
+        return uv->set <= 1 && std::isfinite(uv->rotation) && std::isfinite(uv->scale.x) &&
+            std::isfinite(uv->scale.y) && std::isfinite(uv->offset.x) && std::isfinite(uv->offset.y);
+    }
     if (auto texture = std::get_if<MaterialTexture>(&value)) {
         if (!*texture) return true;
         const auto& desc = (*texture)->desc();
@@ -134,8 +147,8 @@ void MaterialOverrides::copyFrom(std::string_view id, const MaterialOverrides& s
 MaterialOverrides MaterialOverrides::migrate(const Material& base, const Material& snapshot, LegacyMaterialMode mode) {
     MaterialOverrides result;
     for (const auto& parameter : materialSchema()) {
-        // 旧版没有着色模型。原有导入值即使超出新编辑范围也应无损迁移。
-        if (parameter.id == "shadingModel") continue;
+        // 旧版没有着色模型和逐槽 UV 参数。原有导入值即使超出新编辑范围也应无损迁移。
+        if (parameter.id == "shadingModel" || parameter.id.substr(0, 3) == "uv.") continue;
         auto value = parameter.read(snapshot);
         if (mode == LegacyMaterialMode::PreserveSnapshot || value != parameter.read(base))
             result.values_.emplace(parameter.id, std::move(value));

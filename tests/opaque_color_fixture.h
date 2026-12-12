@@ -2,6 +2,9 @@
 
 #include "compute_buffer_fixture.h"
 #include <Application/MaterialEditing.h>
+#include <Renderer/RenderQueueBuilder.h>
+#include <Renderer/RenderQueue.h>
+#include <Scene/SceneRendering.h>
 #include "shader_include_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
@@ -14,6 +17,81 @@
 #include <iostream>
 
 namespace surface_test {
+
+inline void verifyMissingUV(realtimerenderingengine::AssetManager& assets, shader_test::IncludeSources& files,
+    const realtimerenderingengine::MaterialTexture& image) {
+    using namespace realtimerenderingengine;
+    using compute_test::require;
+    std::ifstream file("tests/fixtures/two_uv.gltf");
+    const std::string original(std::istreambuf_iterator<char>(file), {});
+    auto single = original;
+    const auto second = single.find("TEXCOORD_1");
+    require(second != std::string::npos, "second UV source not found");
+    const auto comma = single.rfind(',', second);
+    single.erase(comma, single.find('}', second) - comma);
+    files.write("change.gltf", original);
+    const auto path = (files.root / "change.gltf").generic_string();
+    auto dual = assets.loadModelAsset(path);
+    Scene scene("Missing UV");
+    require(dual && scene.attach(Scene::instantiateModel(*dual)), "UV reload setup failed");
+    auto* node = scene.getMeshNodes().front();
+    auto& mesh = *node->getMeshes().front();
+    MaterialUV uv;
+    uv.set = 1;
+    EditHistory history;
+    const auto local = MaterialTarget::capture(scene, mesh, MaterialScope::Instance).value();
+    require(editMaterial(history, scene, local, {{"uv.baseColor", uv}, {"map.baseColor", image}}),
+        "valid UV1 edit rejected");
+    RenderQueue queue;
+    const auto build = [&] { RenderQueueBuilder().build(extractRenderFrameInput(scene), CameraView{}, queue); };
+    files.write("change.gltf", single);
+    auto mono = assets.reimportModelAsset(ModelSource{path});
+    require(mono && scene.refreshModel(*mono) == 1, "could not remove UV1");
+    build();
+    require(queue.stats.missingUVs.size() == 1 && queue.stats.missingUVs.front().find(
+        "node=" + std::to_string(node->getId()) + " slot=0 map.baseColor UV1") != std::string::npos &&
+        queue.opaqueItems.size() == 1 && !queue.opaqueItems.front().material->hasDiffuseMap() &&
+        mesh.resolvedMaterial().hasDiffuseMap() && mesh.resolvedMaterial().baseColorUV.set == 1,
+        "missing UV after refresh was silent or mutated the instance");
+    files.write("change.gltf", original);
+    auto restored = assets.reimportModelAsset(ModelSource{path});
+    require(restored && scene.refreshModel(*restored) == 1, "could not restore UV1");
+    build();
+    require(queue.stats.missingUVs.empty() && queue.opaqueItems.front().material->hasDiffuseMap(),
+        "restored UV did not restore the original map");
+
+    // 同一资产被两种布局引用。已有单 UV 对象固定 UV0，稍后从缓存挂接的对象没有这项覆盖。
+    Scene mixed("Mixed UV");
+    files.write("single.gltf", single);
+    const auto singlePath = (files.root / "single.gltf").generic_string();
+    auto cachedSingle = assets.loadModelAsset(singlePath);
+    require(cachedSingle != nullptr, "missing UV0-only model");
+    auto singleNode = Scene::instantiateModel(*cachedSingle);
+    require(mixed.attach(std::move(singleNode)), "could not attach single UV mesh");
+    auto& first = *mixed.getMeshNodes().front()->getMeshes().front();
+    require(first.setMaterialOverride("uv.baseColor", MaterialUV{}), "explicit UV0 failed");
+    const auto shared = MaterialTarget::capture(mixed, first, MaterialScope::Shared).value();
+    require(!editMaterial(history, mixed, shared, {{"uv.baseColor", uv}}), "absent shared UV accepted");
+    auto dualNode = std::make_unique<SceneNode>("dual");
+    auto copy = std::make_unique<Mesh>(first);
+    copy->resource = mesh.resource;
+    copy->resetMaterialInstance();
+    auto* both = copy.get();
+    dualNode->addMesh(std::move(copy));
+    require(mixed.attach(std::move(dualNode)), "could not attach dual UV mesh");
+    const auto valid = MaterialTarget::capture(mixed, *both, MaterialScope::Shared).value();
+    require(editMaterial(history, mixed, valid, {{"uv.baseColor", uv}, {"map.baseColor", image}}),
+        "legal shared UV rejected");
+    auto cached = assets.loadModelAsset(singlePath);
+    require(cached == cachedSingle, "lost model cache");
+    // 复用单 UV 版本的同一资产对象，再加入没有覆盖的第三个实例。
+    require(mixed.attach(Scene::instantiateModel(*cached)), "late attach failed");
+    RenderQueueBuilder().build(extractRenderFrameInput(mixed), CameraView{}, queue);
+    std::size_t sampled = 0;
+    for (const auto& item : queue.opaqueItems) sampled += item.material->hasDiffuseMap();
+    require(queue.stats.missingUVs.size() == 1 && sampled == 2 && history.undo(mixed),
+        "mixed layouts shared an invalid snapshot or blocked undo");
+}
 
 template<class BeginFrame, class EndFrame, class ReadPixels>
 void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const char* backend,
@@ -249,6 +327,57 @@ void main() {
         const auto uv = readPixels(*frame.opaqueColor).at(pixelIndex(frame.sceneExtent, frame.sceneExtent / 2));
         std::cout << backend << " UV0/UV1=" << uv.x << '/' << uv.y << '/' << uv.z << '/' << uv.w << '\n';
         require(close(uv, glm::vec4(.125f, .25f, .625f, .75f)), "vertex layout lost a UV channel");
+    }
+    {
+        MeshAsset mapped = quad;
+        mapped.hasTexCoords = mapped.hasTexCoords1 = true;
+        for (auto& vertex : mapped.vertices) {
+            vertex.texCoords = {.125f, .25f};
+            vertex.texCoords1 = {.625f, .5f + .5f * vertex.position.y};
+        }
+        const auto mappedGeometry = assets.loadMeshResource("opaque-color:uv-transform", mapped);
+        require(mappedGeometry != nullptr, "UV transform geometry unavailable");
+        auto* node = addSurface("Mapped", {0, 0, 1.5f}, {.6f, .6f}, {}, 1.f);
+        auto& mesh = *node->getMeshes().front();
+        mesh.resource = mappedGeometry;
+        auto& source = mesh.materialAsset->material;
+        source.ambientColor = source.diffuseColor = glm::vec3(1.f);
+        const unsigned char colors[] = {255,0,0,255, 0,255,0,255, 0,0,255,0, 255,255,255,255};
+        TextureDesc desc;
+        desc.width = 4;
+        desc.height = 1;
+        desc.format = TextureFormat::RGBA8_SRGB;
+        desc.sampler.minFilter = desc.sampler.magFilter = TexelFilter::Nearest;
+        const TextureUpload2D data{colors, sizeof(colors)};
+        source.diffuseMap = context.createTexture2D(desc, &data);
+        require(source.hasDiffuseMap(), "UV preview missing image");
+        const auto centerColor = [&] {
+            const auto frame = capture();
+            require(frame.opaqueColor != nullptr, "missing UV color");
+            return glm::vec3(readPixels(*frame.opaqueColor).at(pixelIndex(frame.sceneExtent, frame.sceneExtent / 2)));
+        };
+        EditHistory history;
+        const auto local = MaterialTarget::capture(scene, mesh, MaterialScope::Instance).value();
+        MaterialUV uv;
+        uv.set = 1;
+        require(centerColor() == glm::vec3(1, 0, 0) &&
+            editMaterial(history, scene, local, {{"uv.baseColor", uv}}) && centerColor() == glm::vec3(0, 0, 1),
+            "UV1 did not change the base color sample");
+        source.alphaMode = MaterialAlphaMode::Mask;
+        require(centerColor() == baseColor, "UV1 discarded a different sample than the forward pass");
+        // 中心插值 v 约为 0.5。先缩小到 0.25，旋转后横坐标约为 -0.25，平移后落在绿色纹素。
+        uv.scale.y = .5f;
+        uv.rotation = 1.57079633f;
+        uv.offset.x = .625f;
+        require(editMaterial(history, scene, local, {{"uv.baseColor", uv}}) && centerColor() == glm::vec3(0, 1, 0),
+            "scale, rotation, translation or interpolated UV was lost");
+        verifyMissingUV(assets, sources, source.diffuseMap);
+        auto& missingUV = *base->getMeshes().front();
+        const auto absent = MaterialTarget::capture(scene, missingUV, MaterialScope::Instance).value();
+        require(!editMaterial(history, scene, absent, {{"uv.baseColor", uv}}) &&
+            history.undo(scene) && centerColor() == baseColor, "missing UV accepted or failed edit changed history");
+        scene.detach(node);
+        std::cout << backend << " UV sampling: red, blue, cutout, transformed green, cutout after undo\n";
     }
     sources.write("slot_zero.vert", R"glsl(#version 420 core
 layout(location = 0) in vec3 position;

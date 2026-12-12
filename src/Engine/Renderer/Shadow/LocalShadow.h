@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Renderer/RenderFrameOptions.h>
+#include <Assets/Material.h>
 #include <glm/glm.hpp>
 #include <array>
 #include <cstddef>
@@ -44,6 +45,7 @@ struct LocalShadowCasterContent {
     bool masked = false;
     float opacity = 1.f;
     float alphaCutoff = 0.f;
+    MaterialUV maskUV;
 
     bool operator==(const LocalShadowCasterContent& other) const;
 };

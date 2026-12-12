@@ -10,9 +10,10 @@ NAMESPACE_START
 
 using MaterialTexture = std::shared_ptr<Texture2D>;
 using MaterialValue = std::variant<float, glm::vec3, bool, MaterialAlphaMode, MaterialWorkflow,
-    ShadingModel, MaterialTexture>;
+    ShadingModel, MaterialTexture, MaterialUV>;
 using MaterialMember = std::variant<float Material::*, glm::vec3 Material::*, bool Material::*,
-    MaterialAlphaMode Material::*, MaterialWorkflow Material::*, ShadingModel Material::*, MaterialTexture Material::*>;
+    MaterialAlphaMode Material::*, MaterialWorkflow Material::*, ShadingModel Material::*, MaterialTexture Material::*,
+    MaterialUV Material::*>;
 
 enum class MaterialDomain { Data, LinearRGB, SRGB };
 enum class TextureSemantic { None, BaseColor, Normal, Specular, Reflection, Metallic, Roughness,

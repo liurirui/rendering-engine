@@ -75,9 +75,9 @@ std::uint64_t sourceHash(std::string_view source) {
 
 bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragment) {
     // 仅认可已核验深度输入的 depth_only.vert 与 depth_only.frag 版本。修改这些文件后，
-    // 先核对网格、投影、模型矩阵、双面和遮罩的缓存键，再更新对应源码指纹。
-    constexpr std::uint64_t vertexHash = 0x7d41c88e3a3d71d4ull;
-    constexpr std::uint64_t fragmentHash = 0x2c68ab045188961dull;
+    // 先核对网格、投影、模型矩阵、双面、遮罩和基础色 UV 的缓存键，再更新对应源码指纹。
+    constexpr std::uint64_t vertexHash = 0x38eb19c68e022879ull;
+    constexpr std::uint64_t fragmentHash = 0x9e2ed745f3d4de7eull;
     return sourceHash(vertex) == vertexHash && sourceHash(fragment) == fragmentHash;
 }
 

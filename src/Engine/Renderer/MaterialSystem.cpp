@@ -40,6 +40,11 @@ static void bindMaterialTexture(RenderContext& context, const std::shared_ptr<Te
     shader.setInt(uniformName, slot++);
 }
 
+static void bindUV(Shader& shader, const MaterialUV& uv, const char* scaleSet, const char* offsetRotation) {
+    shader.setVec3(scaleSet, uv.scale.x, uv.scale.y, static_cast<float>(uv.set));
+    shader.setVec3(offsetRotation, uv.offset.x, uv.offset.y, uv.rotation);
+}
+
 void MaterialSystem::bindMaterial(RenderContext& context, const Material& material, Shader& shader, int firstTextureSlot, float mipBias) {
     // 由 MaterialSystem 统一将材质数据绑定到着色器的 uniform 和纹理采样器。
     shader.use();
@@ -78,6 +83,16 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
     shader.setBool("hasAoMap", material.hasAoMap());
     shader.setBool("hasEmissiveMap", material.hasEmissiveMap());
     shader.setBool("hasHeightMap", material.hasHeightMap());
+
+    bindUV(shader, material.baseColorUV, "baseColorScaleSet", "baseColorOffsetRotation");
+    bindUV(shader, material.normalUV, "normalScaleSet", "normalOffsetRotation");
+    bindUV(shader, material.specularUV, "specularScaleSet", "specularOffsetRotation");
+    bindUV(shader, material.reflectionUV, "reflectionScaleSet", "reflectionOffsetRotation");
+    bindUV(shader, material.metallicUV, "metallicScaleSet", "metallicOffsetRotation");
+    bindUV(shader, material.roughnessUV, "roughnessScaleSet", "roughnessOffsetRotation");
+    bindUV(shader, material.metallicRoughnessUV, "metallicRoughnessScaleSet", "metallicRoughnessOffsetRotation");
+    bindUV(shader, material.occlusionUV, "occlusionScaleSet", "occlusionOffsetRotation");
+    bindUV(shader, material.emissiveUV, "emissiveScaleSet", "emissiveOffsetRotation");
 
     int slot = firstTextureSlot;
     // 保留漫反射采样器的别名，供宿主注册的渲染技术使用。

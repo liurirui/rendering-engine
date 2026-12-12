@@ -806,7 +806,26 @@ void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFr
     require(writableFirst.renderedTiles > 0 && writableFirst.reusedTiles > 0 && writableChanged.renderedTiles > 0 &&
         writableChanged.reusedTiles > 0 && transparentMask - solidMask > .3f && solidMask < .15f,
         "a writable mask with the same texture identity recycled stale atlas depth");
-    require(mask.set("map.baseColor", MaterialTexture{}), "mask clear rejected");
+    // 只读遮罩可被缓存。按 U 坐标切换透明和实心纹素，唯一变化的缓存输入是 UV 偏移。
+    textureDesc.usage = TextureUsage::Sampled;
+    textureDesc.width = 2;
+    textureDesc.sampler.magFilter = textureDesc.sampler.minFilter = TexelFilter::Nearest;
+    const unsigned char alpha[] = {255,255,255,0, 255,255,255,255};
+    const TextureUpload2D alphaUpload{alpha, sizeof(alpha)};
+    const MaterialTexture staticMask(context.createTexture2D(textureDesc, &alphaUpload));
+    MaterialUV maskUV;
+    maskUV.scale = glm::vec2(0);
+    maskUV.offset = {.25f, .5f};
+    require(staticMask && mask.set("map.baseColor", staticMask) && mask.set("uv.baseColor", maskUV),
+        "static mask setup failed");
+    const auto openMask = capture("static mask hole").first;
+    require(capture("static mask warm").second.reusedTiles == 7, "static mask was not cached");
+    maskUV.offset.x = .75f;
+    require(mask.set("uv.baseColor", maskUV), "static mask offset rejected");
+    const auto [closedMask, shifted] = capture("static mask shifted");
+    require(openMask - closedMask > .3f && shifted.renderedTiles > 0 && shifted.reusedTiles > 0,
+        "UV edit did not invalidate cached shadow depth");
+    require(mask.reset("uv.baseColor") && mask.set("map.baseColor", MaterialTexture{}), "mask clear rejected");
     capture("standard shader warm-up");
     const auto [beforeReplace, certified] = capture("standard shader fully reused");
     require(certified.reusedTiles == 7 && beforeReplace < .15f, "depth replacement fixture did not start with a warm cache");
@@ -1468,6 +1487,30 @@ void verifyNormalRoughness(const char* backend, RenderContext& context, const Fr
     options.exportSceneVelocity = true;
     // 切线 X 正交化后正比于 (8,-2,2)，粗糙度用贴图绿通道乘材质系数。
     check({5.f / 6.f, 5.f / 12.f, .2f, 1});
+    // UV0 的切线是 +X，UV1=(y,-x) 的切线是 +Y。读回八面体编码验证旋转与镜像手性。
+    mesh.hasTexCoords1 = true;
+    for (auto& vertex : mesh.vertices) {
+        vertex.normal = {0, 0, 1};
+        vertex.tangent = {1, 0, 0};
+        vertex.bitangent = {0, 1, 0};
+        vertex.texCoords = {vertex.position.x, vertex.position.y};
+        vertex.texCoords1 = {vertex.position.y, -vertex.position.x};
+    }
+    instance.meshResource = assets.loadMeshResource("tests:normal-uv", mesh);
+    check({1, .5f, .2f, 1});
+    auto& uv = material->material.normalUV;
+    uv.set = 1;
+    check({.5f, 1, .2f, 1});
+    uv.rotation = glm::radians(90.f);
+    check({1, .5f, .2f, 1});
+    uv.rotation = 0.f;
+    uv.scale.x = -1.f;
+    check({.5f, 0, .2f, 1});
+    // 镜像 U 只反转切线，副切线仍沿 -X。
+    material->material.setNormalMap(texture({.5f, 1, .5f, 1}));
+    check({0, .5f, .2f, 1});
+    uv.scale.x = 0.f;
+    check({.5f, .5f, .2f, 1});
     material->material.alphaMode = MaterialAlphaMode::Mask;
     material->material.opacity = .1f;
     check(glm::vec4(0));

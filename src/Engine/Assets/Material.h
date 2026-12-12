@@ -19,6 +19,19 @@ enum class ShadingModel { Lit, Toon };
 
 enum class MaterialAlphaMode { Auto, Opaque, Mask, Blend };
 
+struct MaterialUV {
+    // 归一化纹理坐标。先缩放，再绕原点逆时针旋转（弧度），最后平移。
+    unsigned set = 0;
+    glm::vec2 scale{1.f};
+    glm::vec2 offset{0.f};
+    float rotation = 0.f;
+
+    bool operator==(const MaterialUV& other) const {
+        return set == other.set && scale == other.scale && offset == other.offset && rotation == other.rotation;
+    }
+    bool operator!=(const MaterialUV& other) const { return !(*this == other); }
+};
+
 class Material {
 public:
     // Material 只保存材质数据。着色器程序和 OpenGL 调用由渲染层管理。
@@ -34,6 +47,16 @@ public:
     std::shared_ptr<Texture2D> aoMap;
     std::shared_ptr<Texture2D> emissiveMap;
     std::shared_ptr<Texture2D> heightMap;
+
+    MaterialUV baseColorUV;
+    MaterialUV normalUV;
+    MaterialUV specularUV;
+    MaterialUV reflectionUV;
+    MaterialUV metallicUV;
+    MaterialUV roughnessUV;
+    MaterialUV metallicRoughnessUV;
+    MaterialUV occlusionUV;
+    MaterialUV emissiveUV;
 
     glm::vec3 ambientColor = glm::vec3(0.1f);
     glm::vec3 diffuseColor = glm::vec3(1.0f);

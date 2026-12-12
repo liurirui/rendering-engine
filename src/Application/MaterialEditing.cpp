@@ -65,6 +65,21 @@ std::vector<SceneNode::Id> MaterialTarget::affectedNodes(Scene& scene) const {
 }
 
 namespace {
+// 不允许共享编辑把没有该坐标集的继承对象指向缺失属性。
+bool supportsUV(Scene& scene, const MaterialTarget& target, const Mesh& mesh, std::string_view id, unsigned set) {
+    if (!mesh.resource || !mesh.resource->hasUV(set)) return false;
+    if (target.scope() == MaterialScope::Instance) return true;
+    const auto asset = mesh.effectiveMaterialAsset();
+    for (const auto* node : scene.getMeshNodes()) {
+        for (const auto& slot : node->getMeshes()) {
+            if (slot->effectiveMaterialAsset() != asset) continue;
+            if (slot->materialInstance && slot->materialInstance->overrides.find(id)) continue;
+            if (!slot->resource || !slot->resource->hasUV(set)) return false;
+        }
+    }
+    return true;
+}
+
 struct MaterialPatch {
     std::vector<std::string_view> ids;
     MaterialOverrides before;
@@ -95,8 +110,8 @@ public:
     MaterialCommand(const MaterialTarget& target, MaterialPatch patch, bool continuation)
         : target_(target), patch_(std::move(patch)), continuation_(continuation) {}
 
-    bool apply(Scene& scene) override { return transition(scene, patch_.before, patch_.after); }
-    bool revert(Scene& scene) override { return transition(scene, patch_.after, patch_.before); }
+    bool apply(Scene& scene) override { return transition(scene, patch_.before, patch_.after, true); }
+    bool revert(Scene& scene) override { return transition(scene, patch_.after, patch_.before, false); }
 
     bool absorb(EditCommand& next) noexcept override {
         auto* edit = dynamic_cast<MaterialCommand*>(&next);
@@ -111,11 +126,19 @@ public:
     }
 
 private:
-    bool transition(Scene& scene, const MaterialOverrides& expected, const MaterialOverrides& replacement) {
+    bool transition(Scene& scene, const MaterialOverrides& expected, const MaterialOverrides& replacement, bool forward) {
         auto* mesh = target_.resolve(scene);
         if (!mesh) return false;
-        for (auto id : patch_.ids)
-            if (!matches(*mesh, target_.scope(), *materialParameter(id), expected)) return false;
+        for (auto id : patch_.ids) {
+            const auto& parameter = *materialParameter(id);
+            if (!matches(*mesh, target_.scope(), parameter, expected)) return false;
+            // 恢复旧状态和删除覆盖不应被新挂接的网格阻塞。队列会诊断缺失属性。
+            if (forward) {
+                const auto* value = replacement.find(id);
+                const auto* uv = value ? std::get_if<MaterialUV>(value) : nullptr;
+                if (uv && *uv != MaterialUV{} && !supportsUV(scene, target_, *mesh, id, uv->set)) return false;
+            }
+        }
 
         if (target_.scope() == MaterialScope::Shared) {
             replacement.applyTo(mesh->effectiveMaterialAsset()->material);

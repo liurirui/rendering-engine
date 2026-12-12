@@ -111,7 +111,7 @@ bool sameResource(const std::weak_ptr<const Resource>& left, const std::weak_ptr
 bool LocalShadowCasterContent::operator==(const LocalShadowCasterContent& other) const {
     return worldMatrix == other.worldMatrix && doubleSided == other.doubleSided && masked == other.masked &&
         opacity == other.opacity && alphaCutoff == other.alphaCutoff && sameResource(mesh, other.mesh) &&
-        sameResource(mask, other.mask);
+        maskUV == other.maskUV && sameResource(mask, other.mask);
 }
 
 LocalShadowTileContent describeLocalShadowTile(const ShadowAtlasTile& view, const RenderQueue& queue) {
@@ -131,6 +131,7 @@ LocalShadowTileContent describeLocalShadowTile(const ShadowAtlasTile& view, cons
             caster.alphaCutoff = material.alphaCutoff;
             if (material.hasDiffuseMap()) {
                 caster.mask = material.diffuseMap;
+                caster.maskUV = material.baseColorUV;
                 const auto writable = TextureUsage::ColorAttachment | TextureUsage::DepthStencilAttachment |
                     TextureUsage::Storage | TextureUsage::ResolveDestination | TextureUsage::TransferDestination;
                 if (hasUsage(material.diffuseMap->desc().usage, writable)) content.reusable = false;

@@ -693,6 +693,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             const RenderStats& stats = renderer.getRenderStats();
             ImGui::Text("Submitted: %u", stats.submittedItems);
             ImGui::Text("Visible: %u", stats.visibleItems);
+            for (const auto& issue : stats.missingUVs) ImGui::TextWrapped("Missing UV  %s", issue.c_str());
             ImGui::Text("Culled: %u", stats.culledItems);
             ImGui::Text("Invalid Bounds: %u", stats.invalidBoundsItems);
             ImGui::Text("Shadow / Opaque / Transparent: %u / %u / %u",

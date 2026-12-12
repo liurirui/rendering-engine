@@ -22,7 +22,7 @@ void require(bool ok, const char* message) {
 
 void verifySchema() {
     const auto& schema = materialSchema();
-    require(schema.size() == 30, "missing material fields");
+    require(schema.size() == 39, "missing material fields");
     for (const auto& parameter : schema) {
         require(!parameter.id.empty() && materialParameter(parameter.id) == &parameter, "invalid or repeated id");
         for (const auto& other : schema)
@@ -76,6 +76,12 @@ void verifyOverrides() {
     require(!edits.set("invalid", true) && !edits.set("roughness", true) && !edits.set("roughness", 2.f) &&
         !edits.set("baseColor", glm::vec3(std::numeric_limits<float>::quiet_NaN())) &&
         !edits.set("alphaMode", static_cast<MaterialAlphaMode>(99)), "invalid edits accepted");
+    MaterialUV uv;
+    uv.set = 2;
+    require(!edits.set("uv.normal", uv), "invalid UV set accepted");
+    uv.set = 1;
+    uv.scale.y = std::numeric_limits<float>::infinity();
+    require(!edits.set("uv.normal", uv), "invalid UV scale accepted");
     base.diffuseMap = std::make_shared<Sample>();
     base.roughness = .25f;
     base.opacity = .5f;
