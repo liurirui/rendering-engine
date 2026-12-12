@@ -52,7 +52,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
             shader.setBool("hasPreviousPose", hasPreviousPose);
             if (hasPreviousPose) shader.setMat4("previousClipFromLocal", *motion->previous * *item.previousWorldMatrix);
         }
-        drawRenderItem(context, shader, item);
+        drawRenderItem(context, shader, item, motion && item.previousWorldMatrix);
     }
 }
 

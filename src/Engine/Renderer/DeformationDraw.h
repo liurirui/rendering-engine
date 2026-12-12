@@ -26,6 +26,7 @@ struct SkinBatch {
 struct DeformationBatch {
     std::shared_ptr<const Geometry> geometry;
     std::vector<glm::mat4> joints;
+    std::vector<glm::mat4> previousJoints;
     std::vector<std::uint32_t> sourceFaces;
     MeshRange range;
 };
@@ -34,13 +35,14 @@ struct DeformationDraw {
     std::vector<DeformationBatch> batches;
     std::size_t jointCapacity = 0;
     bool morph = false;
+    bool hasPreviousPose = false;
 };
 
 std::optional<std::vector<SkinBatch>> splitSkinTriangles(const MeshAsset& asset, MeshRange range, std::size_t capacity);
 std::shared_ptr<const DeformationDraw> prepareDeformationDraw(RenderContext& context,
-    const MeshDeformationFrame& frame, MeshRange range);
+    const MeshDeformationFrame& frame, MeshRange range, const MeshDeformationFrame* previous = nullptr);
 Bounds deformationBounds(const MeshDeformationFrame& frame, Bounds localBounds);
 void useDeformationDefines(ShaderHandle& handle, const DeformationDraw& draw);
-void drawRenderItem(RenderContext& context, const Shader& shader, const RenderItem& item);
+void drawRenderItem(RenderContext& context, const Shader& shader, const RenderItem& item, bool velocity = false);
 
 NAMESPACE_END

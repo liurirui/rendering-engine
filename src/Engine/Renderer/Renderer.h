@@ -216,6 +216,7 @@ private:
         std::uint64_t motionGeneration;
         std::optional<MeshRange> range;
         std::uint64_t geometryRevision;
+        std::shared_ptr<const MeshDeformationFrame> deformation;
     };
     class FroxelProfile;
     // 诊断计时按视口槽和世代归属，宿主无需提供场景时域历史键。

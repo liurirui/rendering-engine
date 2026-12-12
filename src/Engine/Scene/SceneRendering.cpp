@@ -69,6 +69,7 @@ RenderFrameInput extractRenderFrameInput(Scene& scene, const RenderFrameInput& p
             pose->second->meshResource == instance.meshResource && pose->second->range == instance.range &&
             pose->second->geometryRevision == instance.geometryRevision) {
             instance.previousWorldMatrix = pose->second->worldMatrix;
+            instance.previousDeformation = pose->second->deformation;
         }
     }
     return current;
@@ -90,20 +91,12 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
                 pose->second.geometry.lock() == instance.meshResource && pose->second.range == instance.range &&
                 pose->second.geometryRevision == instance.geometryRevision) {
                 instance.previousWorldMatrix = pose->second.world;
+                instance.previousDeformation = pose->second.deformation;
             }
         }
     }
 
-    auto frame = renderFrame(input, camera, options, true);
-    if (frame.sceneVelocity || (options.usesShutterBlur() && frame.color)) {
-        // 快门首帧可仅记录姿态。范围和版本按值保存，避免从同一资源回读到更新后的状态。
-        auto& poses = viewHistories_.at(options.viewId.slot).scenePoses.emplace();
-        for (const auto& instance : input.instances) {
-            poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration,
-                instance.range, instance.geometryRevision});
-        }
-    }
-    return frame;
+    return renderFrame(input, camera, options, true);
 }
 
 NAMESPACE_END

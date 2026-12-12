@@ -86,10 +86,15 @@ void require(bool condition, const char* message) {
 class ShadowTestOpenGLContext final : public OpenGLRenderContext {
 public:
     int failLocalShadowTile = 0;
+    bool failSceneHdr = false;
 
     bool beginRendering(FrameBufferInfo& framebuffer) override {
         // 只拒绝局部图集的指定瓦片，已录制的其他瓦片和前向阶段仍走实际后端。
         const auto* depth = framebuffer.depthStencilAttachment.texture;
+        if (failSceneHdr && depth && depth->desc().debugName == "scene/hdr:depth") {
+            failSceneHdr = false;
+            return false;
+        }
         if (failLocalShadowTile > 0 && framebuffer.area.width > 0 && depth &&
             depth->desc().debugName == "shadow/local-atlas:depth" && --failLocalShadowTile == 0) return false;
         return OpenGLRenderContext::beginRendering(framebuffer);
@@ -100,6 +105,16 @@ class TransparentFogVulkanContext final : public compute_test::DoFTestContext<co
 public:
     void rejectNextFogMedium() { rejectMedium_ = true; }
     bool rejectedMedium() const { return rejectedMedium_; }
+    bool failSceneHdr = false;
+
+    bool beginRendering(FrameBufferInfo& framebuffer) override {
+        const auto* depth = framebuffer.depthStencilAttachment.texture;
+        if (failSceneHdr && depth && depth->desc().debugName == "scene/hdr:depth") {
+            failSceneHdr = false;
+            return false;
+        }
+        return VulkanRenderContext::beginRendering(framebuffer);
+    }
 
     bool bindPassTexture3D(std::uint32_t slot, const Texture2D& texture) override {
         if (rejectMedium_ && slot == 18 && texture.desc().debugName == "fog/medium") {
@@ -1693,6 +1708,116 @@ void verifyDeviceDeformation(const char* backend, RenderContext& context, const 
     // 末键的关节位移与 morph 位移各沿 X 增加 1。法线 (0,0.25,-1) 的八面体编码为 (0.9,1)。
     require(start.a == 0.f && end.a == 1.f && glm::length(glm::vec2(end) - glm::vec2(.9f, 1.f)) < .006f,
         "normal scene rendering did not follow the imported joint and morph animation");
+}
+
+void verifyDeformedVelocity(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel, const FrameCallback& failNextScene) {
+    context.windowsWidth = context.windowsHeight = extent;
+    AssetManager assets(context, ".");
+    auto mesh = std::make_shared<MeshAsset>();
+    mesh->hasSkin = mesh->hasNormals = true;
+    mesh->material = std::make_shared<MaterialAsset>();
+    mesh->material->material.emissiveColor = {.5f, 0.f, 0.f};
+    for (auto position : {glm::vec3(-.9f, -.8f, 0.f), glm::vec3(.9f, -.8f, 0.f), glm::vec3(0.f, .8f, 0.f)}) {
+        MeshVertex vertex{position, {0.f, 0.f, 1.f}};
+        vertex.weights[0] = 255;
+        mesh->vertices.push_back(vertex);
+        mesh->localBounds.encapsulate(position);
+    }
+    mesh->indices = {0, 1, 2};
+    auto deformation = std::make_shared<MeshDeformation>();
+    deformation->joints = {{2, glm::mat4(1.f)}};
+    deformation->morphTargets.resize(1);
+    deformation->morphTargets[0].positionDeltas.assign(3, {1.f, 0.f, 0.f});
+    mesh->deformation = deformation;
+    mesh->resource = assets.loadMeshResource("tests:deformed-motion", *mesh);
+    auto model = std::make_shared<ModelAsset>();
+    model->meshes.push_back(mesh);
+    auto root = std::make_shared<ModelNodeAsset>();
+    auto attachment = std::make_shared<ModelNodeAsset>();
+    auto joint = std::make_shared<ModelNodeAsset>();
+    root->index = 0;
+    attachment->index = 1;
+    joint->index = 2;
+    attachment->parentIndex = joint->parentIndex = root->index;
+    attachment->meshIndices = {0};
+    root->children = {attachment, joint};
+    model->root = root;
+    model->nodes = {root, attachment, joint};
+    ModelAnimationTrack bone;
+    bone.node = joint->index;
+    bone.components = 3;
+    bone.seconds = {0., 2.};
+    bone.values = {0, 0, 0, .8f, 0, 0};
+    ModelAnimationTrack morph;
+    morph.node = attachment->index;
+    morph.property = AnimationProperty::MorphWeights;
+    morph.components = 1;
+    morph.seconds = {0., 2.};
+    morph.values = {0, 1};
+    model->animations = {{"关节", 2., {bone}}, {"形变", 2., {morph}}};
+    Scene scene("deformed motion");
+    require(mesh->resource && scene.attachModel(*model, scene.getInstanceId()), "could not instantiate motion fixture");
+    const auto id = scene.getRootChildren().at(0)->getId();
+    Renderer renderer(context, assets);
+    Camera camera({0.f, 0.f, 3.f});
+    RenderFrameOptions options;
+    options.exportSceneVelocity = true;
+    const auto draw = [&]() {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        return frame;
+    };
+    const float pixelsPerWorld = .5f * extent / (3.f * std::tan(glm::radians(camera.verticalFov() * .5f)));
+    const auto check = [&](const char* stage, float worldDelta, bool valid) {
+        const auto frame = draw();
+        require(frame.color && frame.sceneVelocity && frame.sceneVelocityValidity, "deformed velocity did not export its attachments");
+        const auto velocity = glm::vec2(readPixel(*frame.sceneVelocity, extent / 2, extent / 2)) * float(extent);
+        const auto validity = readPixel(*frame.sceneVelocityValidity, extent / 2, extent / 2).r;
+        std::cout << backend << " deformed velocity " << stage << ": " << velocity.x << ',' << velocity.y
+                  << " validity " << validity << '\n';
+        require(glm::length(velocity - glm::vec2(worldDelta * pixelsPerWorld, 0.f)) < .006f && validity == float(valid),
+            "deformed velocity or validity disagrees with submitted poses");
+    };
+
+    ModelPlaybackState playback;
+    playback.sample.first = ModelClipSample{0, 0.};
+    require(scene.setModelPlayback(id, playback), "could not start bone clip");
+    check("initial", 0.f, false);
+    require(scene.stepModelPlayback(id, .5), "could not progress the bone clip");
+    check("joint", .2f, true);
+    check("paused", 0.f, true);
+    check("paused again", 0.f, true);
+
+    playback.sample.first = ModelClipSample{1, 0.};
+    require(scene.setModelPlayback(id, playback), "could not jump to the morph clip");
+    check("clip switch", 0.f, false);
+    require(scene.stepModelPlayback(id, .5), "could not progress the morph clip");
+    check("morph", .25f, true);
+    playback.sample.first->seconds = .625;
+    require(scene.setModelPlayback(id, playback), "could not seek within the morph clip");
+    check("seek", 0.f, false);
+
+    require(scene.stepModelPlayback(id, .125), "could not move before the failed frame");
+    failNextScene();
+    require(!draw().color, "the injected scene failure published color");
+    require(scene.stepModelPlayback(id, .0625), "could not move after the failed frame");
+    check("after failed frame", 0.f, false);
+    const Camera replacement = camera;
+    beginFrame();
+    const auto cut = renderer.renderFrame(scene, replacement, options);
+    endFrame();
+    require(cut.sceneVelocityValidity && readPixel(*cut.sceneVelocityValidity, extent / 2, extent / 2).r == 0.f,
+        "cutting to a new camera retained the deformation history");
+    check("original camera", 0.f, false);
+    check("original camera stable", 0.f, true);
+    options.viewId.slot = 17;
+    check("new view slot", 0.f, false);
+    check("new view stable", 0.f, true);
+    auto removed = scene.detach(scene.findNode(id));
+    require(removed && scene.attachModel(*model, scene.getInstanceId()), "could not replace the deformation instance");
+    check("new instance", 0.f, false);
 }
 
 void verifyRigidVelocity(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
@@ -6556,6 +6681,8 @@ void main() { outputData.value = 1.0lf; }
         verifyNormalRoughness("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
         verifyDeviceDeformation("OpenGL", gl, noop, noop, readGL);
         verifyDeviceDeformation("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+        verifyDeformedVelocity("OpenGL", gl, noop, noop, readGL, [&] { gl.failSceneHdr = true; });
+        verifyDeformedVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan, [&] { vulkan.failSceneHdr = true; });
         verifyBloomHalo(gl, noop, noop, readGL);
         verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
         verifyRectangularBloom(gl, noop, noop, readGL);

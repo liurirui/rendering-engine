@@ -51,6 +51,8 @@ struct RenderInstance {
     std::uint64_t geometryRevision = 0;
     // 帧快照独立持有 CPU 网格与局部姿态，所有渲染阶段可读取相同结果。
     std::shared_ptr<const MeshDeformationFrame> deformation;
+    // 显式前姿态来自上一成功提交，几何和网格范围必须与当前实例匹配。
+    std::shared_ptr<const MeshDeformationFrame> previousDeformation;
 };
 
 struct RenderFogMedium {

@@ -13,6 +13,7 @@
 #include <Assets/AssetManager.h>
 #include <Base/Logger.h>
 #include <array>
+#include <set>
 
 NAMESPACE_START
 
@@ -650,6 +651,20 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         history->meshEditRevision = input.meshEditRevision;
         history->sceneInput = sceneInput;
         history->status = ViewHistoryStatus::Continuous;
+        if (sceneInput && (frame.sceneVelocity || options.usesShutterBlur())) {
+            // 快门首帧也可记录姿态。形变姿态只记录实际入队并成功绘制的当前数据。
+            std::set<const MeshDeformationFrame*> drawnShapes;
+            if (sceneOutput.surfaceQueue && lastRenderGraphStats_.failedPassCount == 0) {
+                for (const auto& item : sceneOutput.surfaceQueue->opaqueItems)
+                    if (item.deformationFrame) drawnShapes.insert(item.deformationFrame.get());
+            }
+            auto& poses = history->scenePoses.emplace();
+            for (const auto& instance : input.instances) {
+                if (!instance.key || (instance.deformation && !drawnShapes.count(instance.deformation.get()))) continue;
+                poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration,
+                    instance.range, instance.geometryRevision, instance.deformation});
+            }
+        }
         history->nextJitterSample = options.needsHaltonJitter() ? (jitterIndex + 1) % jitterPhaseCount : 0;
         lastMotionView_ = options.viewId;
     }

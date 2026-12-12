@@ -103,7 +103,8 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         item.materialAsset = instance.materialAsset;
         item.materialInstance = instance.materialInstance;
         item.worldMatrix = instance.worldMatrix;
-        if (instance.key) item.previousWorldMatrix = instance.previousWorldMatrix;
+        if (instance.key && (instance.deformation || !instance.previousDeformation))
+            item.previousWorldMatrix = instance.previousWorldMatrix;
         item.castShadows = instance.castShadows;
         item.receiveShadows = instance.receiveShadows;
         if (!item.materialAsset && item.materialInstance) item.materialAsset = item.materialInstance->baseMaterial;
@@ -122,7 +123,6 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         auto bounds = instance.localBounds;
         const bool prepareShape = bool(instance.deformation) && context;
         if (prepareShape) {
-            item.previousWorldMatrix.reset();
             bounds = deformationBounds(*instance.deformation, bounds);
         }
         if (bounds.isValid()) {
@@ -145,12 +145,16 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
                     continue;
                 }
                 const auto& source = instance.deformation->geometry;
-                if (source && source->resource == instance.meshResource)
-                    item.deformation = prepareDeformationDraw(*context, *instance.deformation, range);
+                if (source && source->resource == instance.meshResource) {
+                    const auto* previous = item.previousWorldMatrix ? instance.previousDeformation.get() : nullptr;
+                    item.deformation = prepareDeformationDraw(*context, *instance.deformation, range, previous);
+                }
                 if (!item.deformation) {
                     Logger::Error("Cannot prepare shape or skin draw for the current mesh slot.");
                     continue;
                 }
+                item.deformationFrame = instance.deformation;
+                if (!item.deformation->hasPreviousPose) item.previousWorldMatrix.reset();
                 useDeformationDefines(item.shader, *item.deformation);
             }
         }

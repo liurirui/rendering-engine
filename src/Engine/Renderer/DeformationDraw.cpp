@@ -6,6 +6,7 @@
 #include <RHI/Shader.h>
 #include <Scene/MeshPose.h>
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <unordered_map>
 
@@ -47,10 +48,18 @@ namespace {
 struct DrawVertex {
     MeshVertex base;
     VertexMorphDelta morph;
+    glm::vec3 previousMorphPosition{0.f};
 };
 
+bool finiteJointMatrix(const glm::mat4& matrix) {
+    for (glm::length_t column = 0; column < 4; ++column)
+        for (glm::length_t row = 0; row < 4; ++row)
+            if (!std::isfinite(matrix[column][row])) return false;
+    return true;
+}
+
 std::optional<DeformationBatch> uploadBatch(RenderContext& context, const MeshDeformationFrame& frame,
-    const SkinBatch& batch, bool morph) {
+    const SkinBatch& batch, bool morph, const MeshPose* previous, bool& usableHistory) {
     const auto& source = *frame.geometry;
     const auto& pose = *frame.pose;
     std::vector<DrawVertex> vertices;
@@ -73,6 +82,11 @@ std::optional<DeformationBatch> uploadBatch(RenderContext& context, const MeshDe
                 const auto delta = blendVertexMorph(*source.deformation, pose.morphWeights, vertexIndex);
                 if (!delta) return {};
                 vertex.morph = *delta;
+                if (usableHistory) {
+                    const auto earlier = blendVertexMorph(*source.deformation, previous->morphWeights, vertexIndex);
+                    usableHistory = bool(earlier);
+                    if (earlier) vertex.previousMorphPosition = earlier->position;
+                }
             }
             vertices.push_back(vertex);
         }
@@ -84,6 +98,7 @@ std::optional<DeformationBatch> uploadBatch(RenderContext& context, const MeshDe
         layout.attributes.push_back({8, 3, base + offsetof(VertexMorphDelta, position)});
         layout.attributes.push_back({9, 3, base + offsetof(VertexMorphDelta, normal)});
         layout.attributes.push_back({10, 3, base + offsetof(VertexMorphDelta, tangent)});
+        layout.attributes.push_back({11, 3, offsetof(DrawVertex, previousMorphPosition)});
     }
     const auto count = static_cast<std::uint32_t>(indices.size());
     auto gpu = context.createGeometry({std::move(layout), static_cast<std::uint32_t>(vertices.size()), count, IndexType::UInt32},
@@ -95,18 +110,31 @@ std::optional<DeformationBatch> uploadBatch(RenderContext& context, const MeshDe
     result.sourceFaces = batch.sourceFaces;
     result.joints.reserve(batch.sourceJoints.size());
     for (const auto joint : batch.sourceJoints) result.joints.push_back(pose.joints[joint]);
+    if (previous) {
+        result.previousJoints.reserve(batch.sourceJoints.size());
+        for (const auto joint : batch.sourceJoints) result.previousJoints.push_back(previous->joints[joint]);
+    }
     return result;
 }
 }
 
 std::shared_ptr<const DeformationDraw> prepareDeformationDraw(RenderContext& context,
-    const MeshDeformationFrame& frame, MeshRange range) {
+    const MeshDeformationFrame& frame, MeshRange range, const MeshDeformationFrame* previous) {
     if (!frame.geometry || !frame.geometry->resource || !frame.geometry->deformation || !frame.pose) return {};
     const auto& source = *frame.geometry;
     const auto& pose = *frame.pose;
     if (pose.joints.size() != source.deformation->joints.size() ||
         pose.morphWeights.size() != source.deformation->morphTargets.size()) return {};
+    const MeshPose* earlier = nullptr;
+    if (previous && previous->geometry == frame.geometry && previous->pose &&
+        previous->pose->joints.size() == pose.joints.size() && previous->pose->morphWeights.size() == pose.morphWeights.size() &&
+        std::all_of(previous->pose->joints.begin(), previous->pose->joints.end(), finiteJointMatrix) &&
+        std::all_of(previous->pose->morphWeights.begin(), previous->pose->morphWeights.end(), [](float weight) {
+            return std::isfinite(weight);
+        }))
+        earlier = &*previous->pose;
     auto draw = std::make_shared<DeformationDraw>();
+    draw->hasPreviousPose = earlier != nullptr;
     if (!pose.joints.empty()) {
         // 为当前和历史姿态各预留一组 std140 mat4。
         draw->jointCapacity = (std::min)(std::size_t(128), context.maxUniformBlockBytes() / (2 * sizeof(glm::mat4)));
@@ -114,14 +142,14 @@ std::shared_ptr<const DeformationDraw> prepareDeformationDraw(RenderContext& con
     }
     draw->morph = !pose.morphWeights.empty();
     if (pose.joints.size() <= draw->jointCapacity && !draw->morph) {
-        draw->batches.push_back({{}, pose.joints, {}, range});
+        draw->batches.push_back({{}, pose.joints, earlier ? earlier->joints : std::vector<glm::mat4>{}, {}, range});
         return draw;
     }
     const auto batches = splitSkinTriangles(source, range, draw->jointCapacity);
     if (!batches) return {};
     draw->batches.reserve(batches->size());
     for (const auto& batch : *batches) {
-        auto prepared = uploadBatch(context, frame, batch, draw->morph);
+        auto prepared = uploadBatch(context, frame, batch, draw->morph, earlier, draw->hasPreviousPose);
         if (!prepared) return {};
         draw->batches.push_back(std::move(*prepared));
     }
@@ -156,7 +184,7 @@ void useDeformationDefines(ShaderHandle& handle, const DeformationDraw& draw) {
     if (draw.morph) handle.defines.emplace_back("ENGINE_MORPH");
 }
 
-void drawRenderItem(RenderContext& context, const Shader& shader, const RenderItem& item) {
+void drawRenderItem(RenderContext& context, const Shader& shader, const RenderItem& item, bool velocity) {
     if (!item.deformation) {
         if (const auto* geometry = item.meshResource->geometry())
             context.drawIndexed(*geometry, item.range.firstIndex, item.range.indexCount);
@@ -165,6 +193,10 @@ void drawRenderItem(RenderContext& context, const Shader& shader, const RenderIt
     for (const auto& batch : item.deformation->batches) {
         for (std::size_t i = 0; i < batch.joints.size(); ++i)
             shader.setMat4(("skinJoints[" + std::to_string(i) + "]").c_str(), batch.joints[i]);
+        if (velocity) {
+            for (std::size_t i = 0; i < batch.previousJoints.size(); ++i)
+                shader.setMat4(("previousSkinJoints[" + std::to_string(i) + "]").c_str(), batch.previousJoints[i]);
+        }
         const auto* geometry = batch.geometry ? batch.geometry.get() : item.meshResource->geometry();
         if (geometry) context.drawIndexed(*geometry, batch.range.firstIndex, batch.range.indexCount);
     }

@@ -16,6 +16,7 @@ class MeshResource;
 struct MaterialAsset;
 struct MaterialInstance;
 struct DeformationDraw;
+struct MeshDeformationFrame;
 
 // 队列项保存共享资源，以及从帧输入计算出的世界包围盒和排序信息。
 struct RenderItem {
@@ -38,6 +39,7 @@ struct RenderItem {
     MeshRange range;
     std::uint64_t geometryRevision = 0;
     std::shared_ptr<const DeformationDraw> deformation;
+    std::shared_ptr<const MeshDeformationFrame> deformationFrame;
 };
 
 NAMESPACE_END
