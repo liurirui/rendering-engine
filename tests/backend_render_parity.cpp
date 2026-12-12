@@ -25,6 +25,7 @@
 #include "froxel_fog_fixture.h"
 #include "froxel_directional_fixture.h"
 #include "froxel_local_lighting_fixture.h"
+#include "froxel_local_shadow_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "depth_hierarchy_fixture.h"
 #include "opaque_color_fixture.h"
@@ -5336,6 +5337,9 @@ int main(int argc, char** argv) {
             }
             volume_test::verifyFroxelLocalLighting(vulkan, "Vulkan", beginVulkan, endVulkan,
                 [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            if (caps->maxSampledTextureBindings > 12 && caps->maxSampledTexturesPerStage >= 2)
+                volume_test::verifyFroxelLocalShadows(vulkan, "Vulkan", beginVulkan, endVulkan,
+                    [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
             volume_test::verifyFogKeepsSurfaceClusters(vulkan, "Vulkan", beginVulkan, endVulkan,
                 [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
             vulkan.waitIdle();

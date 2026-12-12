@@ -8,6 +8,13 @@
 NAMESPACE_START
 
 struct ClusterLightGrid;
+struct LocalShadowPlan;
+
+struct FroxelLocalShadowInput {
+    RenderGraphResourceHandle atlas;
+    const LocalShadowPlan* plan = nullptr; // 建图时借用前向阴影的瓦片布局。
+    bool needsThisFrameWrite = false;
+};
 
 struct FroxelFogGrid {
     RenderGraphResourceHandle integrated;
@@ -27,7 +34,8 @@ public:
     FroxelFogGrid schedule(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, const CameraView& view,
         glm::ivec2 sceneExtent, const AnalyticFog* fog, float maxDistance, const std::vector<RenderFogMedium>& localMedia,
         const FroxelFogOptions& options, const FroxelDirectionalInput& directionalInput,
-        const std::shared_ptr<const ClusterLightGrid>& clusterGrid, FroxelFogStats& stats);
+        const std::shared_ptr<const ClusterLightGrid>& clusterGrid, const FroxelLocalShadowInput& localShadowInput,
+        FroxelFogStats& stats);
 
 private:
     bool prepareImages(RenderContext& context, glm::uvec3 extent, std::uint64_t imageBytes);

@@ -153,7 +153,7 @@ public:
     std::optional<ClusterLightBuildPrograms> getClusterLightBuildPrograms();
     // 注入、积分和合成必须使用同一版雾深度约定。传入灯表地址约定时，局部光注入须与生产端匹配。
     std::optional<FroxelFogPrograms> getFroxelFogPrograms(FroxelFogInjection injection = FroxelFogInjection::Medium,
-        const std::string& clusterAddressContract = {});
+        const std::string& clusterAddressContract = {}, bool sampleLocalShadows = false);
     // 自定义材质技术继续使用原始前向程序。内建材质变体必须匹配当前固定光照程序的源码和存储布局。
     std::shared_ptr<Shader> getClusteredLightingVariant(const ShaderHandle& handle, const std::string& clusterAddressContract);
     std::shared_ptr<Shader> getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered,

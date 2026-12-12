@@ -847,6 +847,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto local = addLocalShadowPass(localShadows, renderQueue, rg);
     localShadowStats_.requestedTiles = localShadows.stats.requestedTiles;
     localShadowStats_.budgetRejectedTiles = localShadows.stats.budgetRejectedTiles;
+    const auto localShadowPlan = std::make_shared<const LocalShadowPlan>(std::move(localShadows));
     drawTarget.framebuffer().colorAttachments.front().clearColor = options.clearColor;
     const auto sceneTarget = rg.importTexture(multisampled ? "scene.msaa.hdr" : "scene.hdr", *drawTarget.colorTexture());
     const auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
@@ -894,7 +895,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, clusteredShaders, grid.get());
     enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
     auto drawForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
-        localLights = std::move(localLights), localShadows = std::move(localShadows), grid,
+        localLights = std::move(localLights), localShadows = localShadowPlan, grid,
         clusteredShaders = std::move(clusteredShaders), materialMipBias, ao, weighted](RenderContext* renderContext,
             const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission) {
         if (!renderContext->beginRendering(target)) return RenderGraphPassResult::Skipped;
@@ -903,9 +904,9 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         const auto* cascadePlan = cascades ? &*cascades : nullptr;
         const auto* localAtlas = inputs.sampledTexture(local.handle);
         if (localAtlas) {
-            localShadowStats_.atlasExtent = localShadows.stats.atlasExtent;
+            localShadowStats_.atlasExtent = localShadows->stats.atlasExtent;
             localShadowStats_.renderedTiles = local.tilesToRender;
-            localShadowStats_.reusedTiles = static_cast<std::uint32_t>(localShadows.tiles.size()) - local.tilesToRender;
+            localShadowStats_.reusedTiles = static_cast<std::uint32_t>(localShadows->tiles.size()) - local.tilesToRender;
         }
         const ClusteredMaterialShaders* activeClusters = nullptr;
         const bool weightedPass = queue == ForwardQueue::Weighted;
@@ -924,7 +925,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 renderContext->setDepthStencilState({true, false});
                 renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
                     graphicsPipeline, defaultLitShader, iblSystem_.get(), weighted->weightedItems, shadowDepth, cascadeAtlas,
-                    cascadePlan, localLights, localShadows, localAtlas, materialMipBias, false, nullptr, activeClusters,
+                    cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, false, nullptr, activeClusters,
                     weighted->recordedLights, &weighted->fixed);
             });
             const bool ended = runRenderCommand(name, [&] { renderContext->endRendering(); });
@@ -934,7 +935,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             renderContext->setDepthStencilState({true, writeDepth});
             transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
                 graphicsPipeline, defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
-                cascadePlan, localLights, localShadows, localAtlas, materialMipBias, useAo, background, activeClusters, localLightStats_);
+                cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, useAo, background, activeClusters, localLightStats_);
         };
         if (queue != ForwardQueue::Transparent) {
             const auto* occlusion = inputs.sampledTexture(ao.full);
@@ -1031,7 +1032,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), fog ? &*fog : nullptr,
             requestedFog.maxDistance, input.fogMedia, options.froxelFog,
             {mainLight, shadowTarget, shadowAtlas, lightSpaceMatrix, cascades ? &*cascades : nullptr},
-            volumeGrid, froxelFogStats_);
+            volumeGrid, {local.handle, localShadowPlan.get(), local.tilesToRender != 0}, froxelFogStats_);
     }
     if (fog || fogGrid.composite) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);

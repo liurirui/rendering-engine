@@ -446,13 +446,15 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.froxelFog = meshRenderer_->froxelFogStats();
     if (frame.sceneFog == SceneFogStatus::Froxel) {
         frame.integratedFogVolume = frameGraph_.exportedTexture(fogVolumeExport);
-    } else if (options.froxelFog.enabled && options.froxelFog.directionalLighting.enabled) {
-        frame.froxelFog.directionalLighting = FroxelDirectionalLightingStatus::Unavailable;
+    } else {
+        // 投影计数只描述最终参与画面合成的体积阴影。
         frame.froxelFog.directionalShadowProjections = 0;
+        frame.froxelFog.localShadowProjections = 0;
+        if (options.froxelFog.enabled && options.froxelFog.directionalLighting.enabled)
+            frame.froxelFog.directionalLighting = FroxelDirectionalLightingStatus::Unavailable;
+        if (options.froxelFog.enabled && options.froxelFog.localLighting.enabled && options.froxelFog.localLighting.maxLightsPerVoxel)
+            frame.froxelFog.localLighting = FroxelLocalLightingStatus::Unavailable;
     }
-    if (frame.sceneFog != SceneFogStatus::Froxel && options.froxelFog.enabled &&
-        options.froxelFog.localLighting.enabled && options.froxelFog.localLighting.maxLightsPerVoxel)
-        frame.froxelFog.localLighting = FroxelLocalLightingStatus::Unavailable;
     frame.transparentTransmissionDraws = meshRenderer_->transparentTransmissionDraws();
     frame.weightedTransparencyDraws = meshRenderer_->weightedTransparencyDraws();
     frame.opaqueColor = frameGraph_.exportedTexture(frame.screenSpaceReflectionApplied ? reflectedOpaqueExport : opaqueExport);

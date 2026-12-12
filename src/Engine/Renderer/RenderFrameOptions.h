@@ -268,15 +268,17 @@ struct FroxelLocalLightingOptions {
     std::uint32_t maxLightsPerVoxel = 16; // 按簇灯表顺序选取有贡献的灯。零旁路局部灯。
     glm::vec3 scatteringAlbedo{1.f}; // 全局介质对局部灯的线性 RGB 反照率。
     float anisotropy = 0.f;
+    std::uint32_t maxShadowedLightsPerVoxel = 4; // 从有贡献且持有瓦片的灯中选取。零旁路体积阴影采样。
 };
 
-enum class FroxelLocalLightingStatus { Disabled, Unavailable, Clustered };
+enum class FroxelLocalLightingStatus { Disabled, Unavailable, Clustered, ClusteredShadowed };
 
 inline const char* froxelLocalLightingText(FroxelLocalLightingStatus status) {
     switch (status) {
     case FroxelLocalLightingStatus::Disabled: return "local fog lighting disabled";
     case FroxelLocalLightingStatus::Unavailable: return "local fog light list unavailable";
-    case FroxelLocalLightingStatus::Clustered: return "clustered fog lighting active";
+    case FroxelLocalLightingStatus::Clustered: return "unshadowed clustered fog lighting active";
+    case FroxelLocalLightingStatus::ClusteredShadowed: return "clustered fog lighting with local shadow atlas active";
     }
     return "unknown";
 }
@@ -315,6 +317,7 @@ struct FroxelFogStats {
     FroxelDirectionalLightingStatus directionalLighting = FroxelDirectionalLightingStatus::Disabled;
     std::uint32_t directionalShadowProjections = 0; // 单区为 1，级联为实际投影数。
     FroxelLocalLightingStatus localLighting = FroxelLocalLightingStatus::Disabled;
+    std::uint32_t localShadowProjections = 0; // 本帧体积注入所用图集的有效瓦片数。
 };
 
 struct RenderFrameOptions {

@@ -264,6 +264,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                             ", shadow projections=" + std::to_string(frame.froxelFog.directionalShadowProjections);
                     if (options.froxelFog.localLighting.enabled)
                         label += std::string(", ") + froxelLocalLightingText(frame.froxelFog.localLighting);
+                    if (frame.froxelFog.localShadowProjections)
+                        label += ", local shadow projections=" + std::to_string(frame.froxelFog.localShadowProjections);
                 }
                 Logger::Info(label);
             }

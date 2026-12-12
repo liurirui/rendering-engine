@@ -90,9 +90,12 @@ constexpr auto fogShadowedInject = "engine/scene/fog-inject-directional-shadowed
 constexpr auto fogClusteredInject = "engine/scene/fog-inject-clustered";
 constexpr auto fogClusteredDirectionalInject = "engine/scene/fog-inject-clustered-directional";
 constexpr auto fogClusteredShadowedInject = "engine/scene/fog-inject-clustered-directional-shadowed";
+constexpr auto fogLocalShadowsInject = "engine/scene/fog-inject-local-shadows";
+constexpr auto fogLocalShadowsDirectionalInject = "engine/scene/fog-inject-local-shadows-directional";
+constexpr auto fogLocalShadowsCombinedInject = "engine/scene/fog-inject-local-and-directional-shadows";
 // 修改独立的存储声明时须同步核对 C++ 的矩阵主序、成员偏移、记录步长和绑定，再更新其指纹。
 constexpr std::uint64_t clusterStorageHash = 0xfc88255663aa225aull;
-constexpr std::uint64_t fogStorageHash = 0x908285dd0f4e022full;
+constexpr std::uint64_t fogStorageHash = 0x6e3b4917a823c5d3ull;
 
 bool matchesStorageContract(const std::vector<std::string>& declarations, std::uint64_t expected) {
     return declarations.size() == 1 && sourceHash(declarations.front()) == expected;
@@ -250,19 +253,21 @@ void ShaderLibrary::registerBuiltinTechniques() {
     ComputeShaderPassDesc fogInject{"resources/shaders/froxel_fog.comp",
         {{0, BufferAccess::StorageRead}, {3, BufferAccess::StorageRead}, {4, BufferAccess::StorageRead}},
         {{1, TextureFormat::RGBA16_Float, TextureAccess::StorageWrite, TextureKind::ThreeD}}};
-    const auto registerFogClustered = [this](const char* name, ComputeShaderPassDesc desc) {
+    const auto registerFogClustered = [this](const char* name, const char* shadowedName, ComputeShaderPassDesc desc) {
         for (std::uint32_t binding = 7; binding <= 11; ++binding)
             desc.storageBuffers.push_back({binding, BufferAccess::StorageRead});
-        registerComputePass(name, std::move(desc));
+        registerComputePass(name, desc);
+        desc.sampledTextureSlots.push_back(12);
+        registerComputePass(shadowedName, std::move(desc));
     };
     registerComputePass(FroxelFogInjectShaderName(), fogInject);
-    registerFogClustered(fogClusteredInject, fogInject);
+    registerFogClustered(fogClusteredInject, fogLocalShadowsInject, fogInject);
     fogInject.storageBuffers.push_back({5, BufferAccess::StorageRead});
     registerComputePass(fogDirectionalInject, fogInject);
-    registerFogClustered(fogClusteredDirectionalInject, fogInject);
+    registerFogClustered(fogClusteredDirectionalInject, fogLocalShadowsDirectionalInject, fogInject);
     fogInject.sampledTextureSlots.push_back(6);
     registerComputePass(fogShadowedInject, fogInject);
-    registerFogClustered(fogClusteredShadowedInject, std::move(fogInject));
+    registerFogClustered(fogClusteredShadowedInject, fogLocalShadowsCombinedInject, std::move(fogInject));
     registerComputePass(FroxelFogIntegrateShaderName(), {"resources/shaders/froxel_fog.comp", {{0, BufferAccess::StorageRead}},
         {{1, TextureFormat::RGBA16_Float, TextureAccess::StorageRead, TextureKind::ThreeD},
             {2, TextureFormat::RGBA16_Float, TextureAccess::StorageWrite, TextureKind::ThreeD}}});
@@ -315,8 +320,9 @@ std::optional<ClusterLightBuildPrograms> ShaderLibrary::getClusterLightBuildProg
 }
 
 std::optional<FroxelFogPrograms> ShaderLibrary::getFroxelFogPrograms(FroxelFogInjection injection,
-    const std::string& clusterAddressContract) {
+    const std::string& clusterAddressContract, bool sampleLocalShadows) {
     const bool clusteredLocalLights = !clusterAddressContract.empty();
+    if (sampleLocalShadows && !clusteredLocalLights) return {};
     const ShaderHandle compositeHandle(AnalyticFogShaderName(), {"ENGINE_FROXEL_FOG"});
     const auto composite = getPassStrict(compositeHandle, ShaderPassType::Forward);
     if (!composite) return {};
@@ -330,6 +336,14 @@ std::optional<FroxelFogPrograms> ShaderLibrary::getFroxelFogPrograms(FroxelFogIn
         injectHandle.name = clusteredLocalLights ? fogClusteredShadowedInject : fogShadowedInject;
         injectHandle.defines.emplace_back("ENGINE_FOG_DIRECTIONAL");
         injectHandle.defines.emplace_back("ENGINE_FOG_DIRECTIONAL_SHADOWS");
+    }
+    if (sampleLocalShadows) {
+        switch (injection) {
+        case FroxelFogInjection::Medium: injectHandle.name = fogLocalShadowsInject; break;
+        case FroxelFogInjection::Directional: injectHandle.name = fogLocalShadowsDirectionalInject; break;
+        case FroxelFogInjection::DirectionalShadowed: injectHandle.name = fogLocalShadowsCombinedInject; break;
+        }
+        injectHandle.defines.emplace_back("ENGINE_FOG_LOCAL_SHADOWS");
     }
     const auto* inject = resolveComputeProgram(injectHandle);
     const auto* integrate = resolveComputeProgram(ShaderHandle(FroxelFogIntegrateShaderName(), {"ENGINE_FOG_INTEGRATE"}));
@@ -620,7 +634,8 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
 
     const bool clusterBuild = name == ClusterLightCountShaderName() || name == ClusterLightPrefixShaderName() ||
         name == ClusterLightFillShaderName();
-    const bool fogClustered = name == fogClusteredInject || name == fogClusteredDirectionalInject || name == fogClusteredShadowedInject;
+    const bool fogClustered = name == fogClusteredInject || name == fogClusteredDirectionalInject || name == fogClusteredShadowedInject ||
+        name == fogLocalShadowsInject || name == fogLocalShadowsDirectionalInject || name == fogLocalShadowsCombinedInject;
     const bool fogCompute = name == FroxelFogInjectShaderName() || name == FroxelFogIntegrateShaderName() ||
         name == fogDirectionalInject || name == fogShadowedInject || fogClustered;
     const std::filesystem::path fogContract = resolvePath(fogContractPath);

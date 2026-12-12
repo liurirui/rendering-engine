@@ -13,6 +13,7 @@
 #include "froxel_fog_fixture.h"
 #include "froxel_directional_fixture.h"
 #include "froxel_local_lighting_fixture.h"
+#include "froxel_local_shadow_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "opaque_color_fixture.h"
@@ -49,7 +50,27 @@ glm::vec4 readTexturePixel(OpenGLRenderContext& context, const Texture2D& textur
     return readTexturePixels(context, texture)[y * texture.width() + x];
 }
 
-class ClusterFailureContext final : public OpenGLRenderContext {
+class FogIntegrationFailureContext : public OpenGLRenderContext {
+public:
+    using OpenGLRenderContext::dispatch;
+
+    void failNextIntegration() { failIntegration_ = true; }
+
+    bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
+        const std::array<std::uint32_t, 3>& groups, const std::vector<ComputeImageBinding>& images) override {
+        if (failIntegration_ && images.size() == 2 && images[1].texture &&
+            images[1].texture->desc().debugName == "fog/integrated") {
+            failIntegration_ = false;
+            return false;
+        }
+        return OpenGLRenderContext::dispatch(pipeline, buffers, groups, images);
+    }
+
+private:
+    bool failIntegration_ = false;
+};
+
+class ClusterFailureContext final : public FogIntegrationFailureContext {
 public:
     void rejectNextFill() { dispatchesUntilFailure_ = 3; }
     void rejectNextIndexTransition() { rejectIndexTransition_ = true; }
@@ -196,9 +217,8 @@ private:
     bool injectedNativeError_ = false;
 };
 
-class FroxelFogFailureContext final : public OpenGLRenderContext {
+class FroxelFogFailureContext final : public FogIntegrationFailureContext {
 public:
-    void failNextIntegration() { fail_ = true; }
     unsigned countLiveFogImages() const { return glIsTexture(mediumName_) + glIsTexture(integratedName_); }
 
     std::unique_ptr<Texture2D> createTexture(const TextureDesc& desc, const TextureUpload2D* initialData) override {
@@ -220,17 +240,7 @@ public:
         return texture;
     }
 
-    bool dispatch(const ComputePipeline& pipeline, const std::vector<ComputeBufferBinding>& buffers,
-        const std::array<std::uint32_t, 3>& groups, const std::vector<ComputeImageBinding>& images) override {
-        if (fail_ && images.size() == 2 && images[1].texture && images[1].texture->desc().debugName == "fog/integrated") {
-            fail_ = false;
-            return false;
-        }
-        return OpenGLRenderContext::dispatch(pipeline, buffers, groups, images);
-    }
-
 private:
-    bool fail_ = false;
     GLuint mediumName_ = 0;
     GLuint integratedName_ = 0;
 };
@@ -594,6 +604,10 @@ int main(int argc, char** argv) {
                 volume_test::verifyFroxelLocalLighting(fogContext, "OpenGL", noop, noop,
                     [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); },
                     [&] { fogContext.rejectNextFill(); });
+                if (caps->maxSampledTextureBindings > 12 && caps->maxSampledTexturesPerStage >= 2)
+                    volume_test::verifyFroxelLocalShadows(fogContext, "OpenGL", noop, noop,
+                        [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); },
+                        [&](bool reject) { fogContext.rejectExtraShadowTile(reject); }, [&] { fogContext.failNextIntegration(); });
                 volume_test::verifyFogKeepsSurfaceClusters(fogContext, "OpenGL", noop, noop,
                     [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); });
             } else result = 77;
