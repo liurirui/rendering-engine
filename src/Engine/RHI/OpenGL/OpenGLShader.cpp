@@ -95,6 +95,7 @@ ShaderBlockLayout glBlockLayout(GLuint program, GLuint index) {
     if (value(GL_UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER)) block.stages |= shaderStageMask(GraphicsShaderStage::Vertex);
     if (value(GL_UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER)) block.stages |= shaderStageMask(GraphicsShaderStage::Fragment);
     if (value(GL_UNIFORM_BLOCK_REFERENCED_BY_GEOMETRY_SHADER)) block.stages |= shaderStageMask(GraphicsShaderStage::Geometry);
+    block.activeStages = block.stages;
     return block;
 }
 

@@ -27,6 +27,7 @@
 #include "froxel_local_lighting_fixture.h"
 #include "froxel_local_shadow_fixture.h"
 #include "froxel_temporal_fixture.h"
+#include "transparent_fog_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "depth_hierarchy_fixture.h"
 #include "opaque_color_fixture.h"
@@ -82,6 +83,25 @@ public:
             depth->desc().debugName == "shadow/local-atlas:depth" && --failLocalShadowTile == 0) return false;
         return OpenGLRenderContext::beginRendering(framebuffer);
     }
+};
+
+class TransparentFogVulkanContext final : public VulkanRenderContext {
+public:
+    void rejectNextFogMedium() { rejectMedium_ = true; }
+    bool rejectedMedium() const { return rejectedMedium_; }
+
+    bool bindPassTexture3D(std::uint32_t slot, const Texture2D& texture) override {
+        if (rejectMedium_ && slot == 18 && texture.desc().debugName == "fog/medium") {
+            rejectMedium_ = false;
+            rejectedMedium_ = true;
+            return false;
+        }
+        return VulkanRenderContext::bindPassTexture3D(slot, texture);
+    }
+
+private:
+    bool rejectMedium_ = false;
+    bool rejectedMedium_ = false;
 };
 
 struct Sample {
@@ -5273,7 +5293,7 @@ int main(int argc, char** argv) {
         std::uint32_t extensionCount = 0;
         const auto extensions = glfwGetRequiredInstanceExtensions(&extensionCount);
         require(extensions && extensionCount, "Vulkan surface extensions are unavailable");
-        VulkanRenderContext vulkan;
+        TransparentFogVulkanContext vulkan;
         require(!vulkan.deviceInfo() && !vulkan.computeCapabilities(), "uninitialized Vulkan context reported device capabilities");
         VkInstance vkInstance = VK_NULL_HANDLE;
         vulkan.initialize(std::vector<const char*>(extensions, extensions + extensionCount),
@@ -5329,6 +5349,16 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-transparent-fog") {
+            const bool volumeAvailable = vulkan.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD);
+            volume_test::verifyTransparentFog(vulkan, "Vulkan", beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); }, volumeAvailable,
+                [&] { vulkan.rejectNextFogMedium(); });
+            require(!volumeAvailable || vulkan.rejectedMedium(), "Vulkan did not reject the second fog slot");
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vulkan transparent fog produced validation errors");
+            return;
+        }
         if (testMode == "--verify-froxel-history") {
             const auto caps = vulkan.computeCapabilities();
             if (!caps || caps->maxStorageImagesPerStage < 3 || caps->maxStorageImageBindings < 4 ||

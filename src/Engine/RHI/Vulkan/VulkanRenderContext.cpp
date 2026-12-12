@@ -1000,13 +1000,21 @@ bool VulkanRenderContext::bindPassTexture(std::uint32_t slot, const Texture2D& t
 }
 
 void VulkanRenderContext::restorePassTexture2D(std::uint32_t slot) noexcept {
+    restorePassTexture(slot, TextureKind::TwoD);
+}
+
+void VulkanRenderContext::restorePassTexture3D(std::uint32_t slot) noexcept {
+    restorePassTexture(slot, TextureKind::ThreeD);
+}
+
+void VulkanRenderContext::restorePassTexture(std::uint32_t slot, TextureKind kind) noexcept {
     auto& s = *state_;
     auto& bindings = s.passTextures;
-    const auto found = std::find_if(bindings.begin(), bindings.end(), [slot](const auto& binding) {
-        return binding.slot == slot && binding.kind == TextureKind::TwoD;
+    const auto found = std::find_if(bindings.begin(), bindings.end(), [slot, kind](const auto& binding) {
+        return binding.slot == slot && binding.kind == kind;
     });
     if (found == bindings.end()) return;
-    s.sampled[slot] = found->previous;
+    s.textureSlots(kind)[slot] = found->previous;
     bindings.erase(found);
 }
 

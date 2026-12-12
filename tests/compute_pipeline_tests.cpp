@@ -15,6 +15,7 @@
 #include "froxel_local_lighting_fixture.h"
 #include "froxel_local_shadow_fixture.h"
 #include "froxel_temporal_fixture.h"
+#include "transparent_fog_fixture.h"
 #include "ibl_cache_fixture.h"
 #include "luminance_meter_fixture.h"
 #include "opaque_color_fixture.h"
@@ -50,6 +51,25 @@ std::vector<glm::vec4> readTexturePixels(OpenGLRenderContext& context, const Tex
 glm::vec4 readTexturePixel(OpenGLRenderContext& context, const Texture2D& texture, int x, int y) {
     return readTexturePixels(context, texture)[y * texture.width() + x];
 }
+
+class TransparentFogOpenGLContext final : public OpenGLRenderContext {
+public:
+    void rejectNextFogMedium() { rejectMedium_ = true; }
+    bool rejectedMedium() const { return rejectedMedium_; }
+
+    bool bindPassTexture3D(std::uint32_t slot, const Texture2D& texture) override {
+        if (rejectMedium_ && slot == 18 && texture.desc().debugName == "fog/medium") {
+            rejectMedium_ = false;
+            rejectedMedium_ = true;
+            return false;
+        }
+        return OpenGLRenderContext::bindPassTexture3D(slot, texture);
+    }
+
+private:
+    bool rejectMedium_ = false;
+    bool rejectedMedium_ = false;
+};
 
 class FogIntegrationFailureContext : public OpenGLRenderContext {
 public:
@@ -629,6 +649,15 @@ int main(int argc, char** argv) {
         OpenGLRenderContext context;
         if (testMode == "--verify-upscaler-errors") {
             result = verifyExternalUpscaleErrors() ? 0 : 77;
+        } else if (testMode == "--verify-transparent-fog") {
+            TransparentFogOpenGLContext fogContext;
+            const auto noop = [] {};
+            const bool volumeAvailable = fogContext.computeCapabilities() &&
+                fogContext.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD);
+            volume_test::verifyTransparentFog(fogContext, "OpenGL", noop, noop,
+                [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); }, volumeAvailable,
+                [&] { fogContext.rejectNextFogMedium(); });
+            require(!volumeAvailable || fogContext.rejectedMedium(), "OpenGL did not reject the second fog slot");
         } else if (testMode == "--verify-froxel-history") {
             FogIntegrationFailureContext fogContext;
             const auto caps = fogContext.computeCapabilities();
@@ -672,6 +701,9 @@ int main(int argc, char** argv) {
             volume_test::verifyFroxelFog(fogContext, rasterFroxelFog ? "OpenGL 4.2" : "OpenGL", noop, noop,
                 [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); },
                 [&] { fogContext.failNextIntegration(); }, [&] { return fogContext.countLiveFogImages(); });
+            if (rasterFroxelFog)
+                volume_test::verifyTransparentFog(fogContext, "OpenGL 4.2", noop, noop,
+                    [&](const Texture2D& texture) { return readTexturePixels(fogContext, texture); }, false);
         } else if (analyticFog) {
             AnalyticFogFailureContext fogContext;
             const auto noop = [] {};

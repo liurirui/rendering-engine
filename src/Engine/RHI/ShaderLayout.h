@@ -46,6 +46,7 @@ struct ShaderBlockLayout {
     std::uint32_t binding = 0;
     std::size_t byteSize = 0;
     std::vector<ShaderMemberLayout> members;
+    GraphicsShaderStages activeStages = 0; // 按链接或 SPIR-V 实际访问反射得到的阶段。
 };
 
 struct ShaderSamplerLayout {

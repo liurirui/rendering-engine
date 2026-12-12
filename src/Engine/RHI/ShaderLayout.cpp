@@ -6,7 +6,7 @@
 NAMESPACE_START
 
 ShaderParameterScope shaderParameterScope(std::string_view blockName) {
-    if (blockName == "View") return ShaderParameterScope::View;
+    if (blockName == "View" || blockName == "TransparentFog") return ShaderParameterScope::View;
     if (blockName == "Material") return ShaderParameterScope::Material;
     if (blockName == "Draw") return ShaderParameterScope::Draw;
     return ShaderParameterScope::Legacy;

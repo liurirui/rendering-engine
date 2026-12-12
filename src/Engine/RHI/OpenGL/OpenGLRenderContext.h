@@ -40,6 +40,7 @@ public:
     bool bindPassTexture2D(std::uint32_t slot, const Texture2D& texture) override;
     bool bindPassTexture3D(std::uint32_t slot, const Texture2D& texture) override;
     void restorePassTexture2D(std::uint32_t slot) noexcept override;
+    void restorePassTexture3D(std::uint32_t slot) noexcept override;
     bool generateMipmaps(const Texture2D& texture) override;
     bool checkErrors(const char* operation) override;
     bool transitionTexture(const Texture2D& texture, TextureAccess access, const TextureSubresourceRange& range) override;
@@ -106,6 +107,7 @@ private:
         unsigned int previousName;
     };
     bool bindPassTexture(std::uint32_t slot, const Texture2D& texture, TextureKind kind);
+    void restorePassTexture(std::uint32_t slot, TextureKind kind) noexcept;
 
     struct PassState {
         RenderArea area;

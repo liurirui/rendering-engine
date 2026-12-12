@@ -160,7 +160,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             UpscalerFallback> displayedSampleStatus{};
         glm::ivec2 shownSceneExtent{0}, shownDisplayExtent{0};
         std::optional<std::tuple<SceneFogStatus, FroxelFogFallback, FroxelDirectionalLightingStatus, std::uint32_t,
-            FroxelLocalLightingStatus, std::uint32_t, FroxelTemporalStatus, glm::uvec3>> loggedFogStatus;
+            FroxelLocalLightingStatus, std::uint32_t, FroxelTemporalStatus, glm::uvec3, std::uint32_t>> loggedFogStatus;
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
@@ -249,7 +249,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             lastFrameCleared = cleared;
             const auto fogStatus = std::tuple(frame.sceneFog, frame.froxelFog.fallback, frame.froxelFog.directionalLighting,
                 frame.froxelFog.directionalShadowProjections, frame.froxelFog.localLighting, frame.froxelFog.localShadowProjections,
-                frame.froxelFog.temporal, frame.froxelFog.extent);
+                frame.froxelFog.temporal, frame.froxelFog.extent, frame.transparentFogDraws);
             if ((options.analyticFog.enabled || options.froxelFog.enabled) && frame.color && fogStatus != loggedFogStatus) {
                 loggedFogStatus = fogStatus;
                 auto label = std::string("Vulkan Viewer scene fog: ") + sceneFogStatusText(frame.sceneFog);
@@ -270,6 +270,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     if (frame.froxelFog.temporal != FroxelTemporalStatus::Disabled)
                         label += std::string(", ") + froxelTemporalStatusText(frame.froxelFog.temporal);
                 }
+                if (frame.transparentFogDraws) label += ", fogged transparent draws=" + std::to_string(frame.transparentFogDraws);
                 Logger::Info(label);
             }
             if (options.screenSpaceReflection.measureTrace) {

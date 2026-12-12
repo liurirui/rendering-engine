@@ -138,6 +138,7 @@ struct RenderedFrame {
     std::uint32_t transparentTransmissionDraws = 0;
     // 成功加权合成的绘制数。不可用时这些材质回退到有序透明。
     std::uint32_t weightedTransparencyDraws = 0;
+    std::uint32_t transparentFogDraws = 0;
     // 实际发布的 HDR 图资源名称，用于辨识当前帧的输出阶段。
     std::string hdrResourceName;
 };

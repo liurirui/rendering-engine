@@ -289,6 +289,7 @@ public:
     virtual bool bindPassTexture3D(std::uint32_t, const Texture2D&) { return false; }
     // 提前恢复本阶段在该槽位的原绑定。无临时绑定时可直接调用。
     virtual void restorePassTexture2D(std::uint32_t) noexcept {}
+    virtual void restorePassTexture3D(std::uint32_t) noexcept {}
     virtual bool generateMipmaps(const Texture2D& texture) = 0;
     virtual bool checkErrors(const char* operation) = 0;
     virtual bool transitionTexture(const Texture2D&, TextureAccess, const TextureSubresourceRange&) { return true; }

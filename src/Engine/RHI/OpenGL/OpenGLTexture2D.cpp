@@ -385,16 +385,25 @@ bool OpenGLRenderContext::bindPassTexture(std::uint32_t slot, const Texture2D& t
 }
 
 void OpenGLRenderContext::restorePassTexture2D(std::uint32_t slot) noexcept {
+    restorePassTexture(slot, TextureKind::TwoD);
+}
+
+void OpenGLRenderContext::restorePassTexture3D(std::uint32_t slot) noexcept {
+    restorePassTexture(slot, TextureKind::ThreeD);
+}
+
+void OpenGLRenderContext::restorePassTexture(std::uint32_t slot, TextureKind kind) noexcept {
     if (passStates_.empty()) return;
+    const auto target = textureTarget(kind);
     auto& bindings = passStates_.back().textures;
-    const auto found = std::find_if(bindings.begin(), bindings.end(), [slot](const auto& binding) {
-        return binding.slot == slot && binding.target == GL_TEXTURE_2D;
+    const auto found = std::find_if(bindings.begin(), bindings.end(), [slot, target](const auto& binding) {
+        return binding.slot == slot && binding.target == target;
     });
     if (found == bindings.end()) return;
     GLint activeUnit = GL_TEXTURE0;
     glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
     glActiveTexture(GL_TEXTURE0 + slot);
-    glBindTexture(GL_TEXTURE_2D, found->previousName);
+    glBindTexture(target, found->previousName);
     glActiveTexture(activeUnit);
     bindings.erase(found);
 }

@@ -683,6 +683,11 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
         block.name = name && *name ? name : resource.name;
         block.scope = shaderParameterScope(block.name);
         block.stages = stageMask;
+        const spvc_buffer_range* activeRanges = nullptr;
+        std::size_t activeCount = 0;
+        requireReflection(spvc_compiler_get_active_buffer_ranges(compiler, resource.id, &activeRanges, &activeCount),
+            "Could not reflect active uniform block members.");
+        if (activeCount) block.activeStages = stageMask;
         block.binding = static_cast<std::uint32_t>(bindings.size() - 1);
         block.byteSize = bytes;
         reflectMembers(compiler, type, "", 0, block);

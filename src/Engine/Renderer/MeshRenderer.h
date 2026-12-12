@@ -70,6 +70,7 @@ public:
     const FroxelFogStats& froxelFogStats() const { return froxelFogStats_; }
     std::uint32_t transparentTransmissionDraws() const { return transparentTransmissionDraws_; }
     std::uint32_t weightedTransparencyDraws() const { return weightedTransparencyDraws_; }
+    std::uint32_t transparentFogDraws() const { return transparentFogDraws_; }
 
 private:
     struct LocalShadowAtlasInput {
@@ -125,6 +126,7 @@ private:
     std::unique_ptr<FroxelFog> froxelFog_;
     std::uint32_t transparentTransmissionDraws_ = 0;
     std::uint32_t weightedTransparencyDraws_ = 0;
+    std::uint32_t transparentFogDraws_ = 0;
     std::unique_ptr<SceneTextureHierarchy> sceneDepthHierarchy_;
     std::unique_ptr<ScreenSpaceReflection> screenSpaceReflection_;
     std::shared_ptr<Shader> lightDebugShader;

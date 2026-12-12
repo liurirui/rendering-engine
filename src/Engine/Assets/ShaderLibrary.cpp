@@ -83,7 +83,8 @@ bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragm
 
 constexpr auto clusterLayoutPath = "resources/shaders/lighting/cluster_data.glsl";
 constexpr auto clusterAddressPath = "resources/shaders/lighting/cluster_address.glsl";
-constexpr auto fogContractPath = "resources/shaders/froxel_fog_depth.glsl";
+constexpr auto froxelContractPath = "resources/shaders/froxel_fog_depth.glsl";
+constexpr auto analyticFogContractPath = "resources/shaders/analytic_fog.glsl";
 constexpr auto fogStoragePath = "resources/shaders/froxel_fog_storage.glsl";
 constexpr auto fogSeedHistory = "engine/scene/fog-seed-history";
 constexpr auto fogReprojectHistory = "engine/scene/fog-reproject-history";
@@ -459,6 +460,64 @@ std::shared_ptr<Shader> ShaderLibrary::getWeightedTransparencyVariant(const Shad
     return clustered ? getClusteredLightingVariant(variant, clusterAddressContract) : shader;
 }
 
+std::shared_ptr<Shader> ShaderLibrary::getFoggedForwardVariant(const ShaderHandle& handle, bool weighted, bool clustered,
+    const std::string& clusterAddressContract, const Shader* froxelComposite) {
+    constexpr auto pass = ShaderPassType::Forward;
+    if (handle.name != DefaultLitShaderName() || !getPassStrict(handle, pass)) return {};
+    auto variant = handle;
+    variant.defines.emplace_back(froxelComposite ? "ENGINE_TRANSPARENT_FROXEL_FOG" : "ENGINE_TRANSPARENT_ANALYTIC_FOG");
+    std::shared_ptr<Shader> shader;
+    if (weighted) shader = getWeightedTransparencyVariant(variant, clustered, clusterAddressContract);
+    else if (clustered) shader = getClusteredLightingVariant(variant, clusterAddressContract);
+    else shader = getPassStrict(variant, pass);
+    if (!shader) return {};
+    const auto* layout = shader->programLayout();
+    if (!layout) return {};
+    const auto fogBlock = std::find_if(layout->blocks.begin(), layout->blocks.end(), [](const auto& block) {
+        return block.name == "TransparentFog" && (block.activeStages & shaderStageMask(GraphicsShaderStage::Fragment));
+    });
+    if (fogBlock == layout->blocks.end()) return {};
+
+    // 热重载后从实际布局核对按名称上传的参数，避免新程序静默使用零值。
+    const auto hasMember = [&](std::string_view name, ShaderScalarType scalar, std::uint32_t components = 1,
+                               std::uint32_t columns = 1) {
+        return std::any_of(fogBlock->members.begin(), fogBlock->members.end(), [&](const auto& member) {
+            return member.name == name && member.type.scalar == scalar && member.type.components == components &&
+                member.type.columns == columns && member.arrayCount == 1 &&
+                (columns == 1 || (!member.rowMajor && member.matrixStride == sizeof(float) * components));
+        });
+    };
+    using Scalar = ShaderScalarType;
+    if (!hasMember("fragmentFogMaxDistance", Scalar::Float)) return {};
+    if (froxelComposite) {
+        if (!hasMember("fragmentFogExtent", Scalar::Float, 2) ||
+            !hasMember("fragmentFogTileSize", Scalar::Int) ||
+            !hasMember("fragmentFogNearDistance", Scalar::Float) ||
+            !hasMember("fragmentFogInverseProjection", Scalar::Float, 4, 4) ||
+            !hasMember("fragmentFogInterpolateIntegrated", Scalar::Int)) return {};
+        const auto readsVolume = [&](std::string_view name) {
+            return std::any_of(layout->samplers.begin(), layout->samplers.end(), [&](const auto& sampler) {
+                return sampler.name == name && sampler.kind == TextureKind::ThreeD && sampler.bindings.size() == 1;
+            });
+        };
+        if (!readsVolume("fragmentIntegratedFog") || !readsVolume("fragmentFogMedium")) return {};
+    } else if (!hasMember("fragmentFogColor", Scalar::Float, 3) ||
+        !hasMember("fragmentFogLogEyeExtinction", Scalar::Float) ||
+        !hasMember("fragmentFogHeightFalloff", Scalar::Float)) {
+        return {};
+    }
+    if (weighted) variant.defines.emplace_back("ENGINE_WEIGHTED_TRANSPARENCY");
+    if (clustered) variant.defines.emplace_back("ENGINE_CLUSTERED_LIGHTS");
+    const auto& base = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
+    const auto& fogged = programs_.at(buildProgramKey(variant.name, pass, variant.defines));
+    if (base.compiledSources != fogged.compiledSources) return {};
+    const auto compositeDefines = froxelComposite ? std::vector<std::string>{"ENGINE_FROXEL_FOG"} : std::vector<std::string>{};
+    const auto composite = programs_.find(buildProgramKey(AnalyticFogShaderName(), pass, compositeDefines));
+    if (composite == programs_.end() || (froxelComposite && composite->second.shader.get() != froxelComposite) ||
+        fogged.fogContract.empty() || fogged.fogContract != composite->second.fogContract) return {};
+    return shader;
+}
+
 std::shared_ptr<Shader> ShaderLibrary::getScreenSpaceReflectionCountVariant(std::uint32_t tileSize) {
     constexpr auto pass = ShaderPassType::Forward;
     const ShaderHandle trace(ScreenSpaceReflectionShaderName());
@@ -566,17 +625,23 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     auto vertex = shader_source::expandIncludes(vertexPath);
     const bool clusterFragment = record.techniqueName == DefaultLitShaderName() &&
         std::find(record.defines.begin(), record.defines.end(), "ENGINE_CLUSTERED_LIGHTS") != record.defines.end();
-    const bool fogComposite = record.techniqueName == AnalyticFogShaderName() &&
-        std::find(record.defines.begin(), record.defines.end(), "ENGINE_FROXEL_FOG") != record.defines.end();
+    const auto hasDefine = [&](const char* define) {
+        return std::find(record.defines.begin(), record.defines.end(), define) != record.defines.end();
+    };
+    const bool opaqueFog = record.techniqueName == AnalyticFogShaderName();
+    const bool defaultLit = record.techniqueName == DefaultLitShaderName();
+    const bool froxelFog = (opaqueFog && hasDefine("ENGINE_FROXEL_FOG")) ||
+        (defaultLit && hasDefine("ENGINE_TRANSPARENT_FROXEL_FOG"));
+    const bool fogConsumer = opaqueFog || froxelFog || (defaultLit && hasDefine("ENGINE_TRANSPARENT_ANALYTIC_FOG"));
     const std::filesystem::path clusterLayout = resolvePath(clusterLayoutPath);
     const std::filesystem::path clusterAddress = resolvePath(clusterAddressPath);
-    const std::filesystem::path fogContract = resolvePath(fogContractPath);
+    const std::filesystem::path fogContract = resolvePath(froxelFog ? froxelContractPath : analyticFogContractPath);
     std::vector<std::filesystem::path> fragmentContracts;
     if (clusterFragment) {
         fragmentContracts.push_back(clusterLayout);
         fragmentContracts.push_back(clusterAddress);
     }
-    if (fogComposite) fragmentContracts.push_back(fogContract);
+    if (fogConsumer) fragmentContracts.push_back(fogContract);
     auto fragment = shader_source::expandIncludes(fragmentPath, fragmentContracts);
     auto geometry = geometryPath.empty() ? shader_source::ExpandedSource{} : shader_source::expandIncludes(geometryPath);
     // 缺失文件也参与本次依赖快照。它们恢复时可自动重试，并继续保留上次成功的程序。
@@ -626,7 +691,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     }
 
     record.compiledSources = sources;
-    if (fogComposite) record.fogContract = std::move(fragment.capturedIncludes.at(fogContract));
+    if (fogConsumer) record.fogContract = std::move(fragment.capturedIncludes.at(fogContract));
     if (compiledAddress) record.clusterAddressContract = compiledAddress->front();
     const bool standardShadow = record.pass == ShaderPassType::Shadow && record.techniqueName == DepthOnlyShaderName() &&
         geometryPath.empty() && matchesStandardShadowSource(vertexSource, fragmentSource);
@@ -659,7 +724,7 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
     const bool fogCompute = name == FroxelFogInjectShaderName() || name == FroxelFogIntegrateShaderName() ||
         name == fogDirectionalInject || name == fogShadowedInject || fogClustered ||
         name == fogSeedHistory || name == fogReprojectHistory;
-    const std::filesystem::path fogContract = resolvePath(fogContractPath);
+    const std::filesystem::path fogContract = resolvePath(froxelContractPath);
     const std::filesystem::path fogStorage = resolvePath(fogStoragePath);
     const std::filesystem::path clusterStorage = resolvePath(clusterLayoutPath);
     const std::filesystem::path clusterAddress = resolvePath(clusterAddressPath);

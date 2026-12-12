@@ -649,7 +649,10 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 ImGui::DragFloat("Reference Height (m)", &fog.referenceHeight, .1f);
                 ImGui::DragFloat("Height Falloff (m^-1)", &fog.heightFalloff, .005f, 0.f, 5.f, "%.3f");
                 ImGui::DragFloat("Max Distance (m)##fog", &fog.maxDistance, .1f, .01f, 1000.f, "%.2f");
-                if (frame.color) ImGui::TextUnformatted(sceneFogStatusText(frame.sceneFog));
+                if (frame.color) {
+                    ImGui::TextUnformatted(sceneFogStatusText(frame.sceneFog));
+                    if (frame.transparentFogDraws) ImGui::Text("Fogged Transparent Draws: %u", frame.transparentFogDraws);
+                }
                 if (frame.froxelFog.fallback != FroxelFogFallback::None)
                     ImGui::TextUnformatted(froxelFogFallbackText(frame.froxelFog.fallback));
                 if (frame.sceneFog == SceneFogStatus::Froxel) {

@@ -23,6 +23,7 @@
 #include "Renderer/Surface/WeightedTransparency.h"
 #include "Renderer/Volume/AnalyticFog.h"
 #include "Renderer/Volume/FroxelFog.h"
+#include "Renderer/Volume/TransparentFog.h"
 #include "RenderFrameInput.h"
 #include "RenderFrameOptions.h"
 #include <glm/glm.hpp>
@@ -83,6 +84,7 @@ struct WeightedMaterialPlan {
     ClusteredMaterialShaders fixed;
     ClusteredMaterialShaders clustered;
     LocalLightStats recordedLights;
+    std::uint32_t fogDraws = 0;
 };
 
 static std::shared_ptr<WeightedMaterialPlan> prepareWeightedMaterialPlan(RenderContext& context, ShaderLibrary& shaders,
@@ -180,12 +182,19 @@ static void setupLitShaderCommon(RenderContext& context, Shader& shader, const C
     IBLSystem::bindToShader(context, shader, iblSystem);
 }
 
+struct TransparentDrawEffects {
+    const Texture2D* transmission = nullptr;
+    const TransparentFogBindings* fog = nullptr;
+    const std::string* clusterAddress = nullptr;
+    std::uint32_t* fogDraws = nullptr;
+};
+
 static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, AssetManager& assetManager,
     const CameraView& view, const DirectionLight* mainLight, const glm::mat4& lightSpaceMatrix,
     GraphicsPipeline basePipeline, const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
     const std::vector<RenderItem>& items, const Texture2D* shadowDepth, const Texture2D* cascadeAtlas,
     const DirectionalShadowCascades* cascades, const LocalLights& localLights, const LocalShadowPlan& localShadows,
-    const Texture2D* localAtlas, float materialMipBias, bool screenSpaceAo, const Texture2D* transmissionInput,
+    const Texture2D* localAtlas, float materialMipBias, bool screenSpaceAo, const TransparentDrawEffects& effects,
     const ClusteredMaterialShaders* clusteredShaders, LocalLightStats& lightStats,
     const ClusteredMaterialShaders* weightedShaders = nullptr) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
@@ -194,6 +203,9 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
     bool shadowReady = false;
     std::uint32_t transmissionDraws = 0;
     MaterialSystem::PassBindings materialBindings(materialMipBias);
+    std::map<std::pair<std::vector<std::string>, bool>, std::shared_ptr<Shader>> foggedPrograms;
+    const std::string emptyAddress;
+    const auto& clusterAddress = effects.clusterAddress ? *effects.clusterAddress : emptyAddress;
     for (const RenderItem& item : items) {
         if (!item.meshResource || !item.material) {
             continue;
@@ -208,12 +220,27 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         if (!shader) shader = weightedShaders ? weightedShaders->at(item.shader.defines).get() :
             resolveMaterialShader(assetManager, item, fallbackShader);
         if (!shader) continue;
+        Shader* foggedShader = nullptr;
+        if (effects.fog && effects.fog->active() && item.shader.name == ShaderLibrary::DefaultLitShaderName() &&
+            !(effects.transmission && item.material->hasTransmission())) {
+            const auto [program, inserted] = foggedPrograms.try_emplace(std::pair(item.shader.defines, clustered != nullptr));
+            if (inserted) program->second = assetManager.getShaderLibrary().getFoggedForwardVariant(item.shader,
+                weightedShaders != nullptr, clustered != nullptr, clusterAddress, effects.fog->froxelComposite);
+            foggedShader = program->second.get();
+        }
+        const ScopedTransparentFogTextures fogTextures(*renderContext, foggedShader ? effects.fog : nullptr);
+        if (!fogTextures.ready()) foggedShader = nullptr;
+        if (foggedShader) {
+            shader = foggedShader;
+            if (effects.fogDraws) ++*effects.fogDraws;
+        }
         if (clustered) ++lightStats.clusteredDraws;
         else ++lightStats.fixedDraws;
         if (boundShader != shader) {
             basePipeline.shader = shader;
             renderContext->bindPipeline(basePipeline);
             setupLitShaderCommon(*renderContext, *shader, view, mainLight, lightSpaceMatrix, iblSystem);
+            if (foggedShader) effects.fog->setParameters(*shader);
             const auto* layout = shader->programLayout();
             screenInputUniform = screenSpaceInput(layout);
             if (screenInputUniform) {
@@ -298,7 +325,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         shader->bindObjectParameters(object);
         const bool supportsTransmission = screenInputUniform == screenSpaceInputUniform &&
             item.shader.name == ShaderLibrary::DefaultLitShaderName();
-        ScopedTransmissionTexture transmission(*renderContext, supportsTransmission && material.hasTransmission() ? transmissionInput : nullptr);
+        ScopedTransmissionTexture transmission(*renderContext, supportsTransmission && material.hasTransmission() ? effects.transmission : nullptr);
         if (supportsTransmission) {
             // 透明材质按排序交替绘制。每次绘制结束即归还临时采样槽。
             shader->setBool("hasEngineTransmissionInput", transmission.bound());
@@ -747,6 +774,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         froxelFogStats_.localLighting = FroxelLocalLightingStatus::Unavailable;
     transparentTransmissionDraws_ = 0;
     weightedTransparencyDraws_ = 0;
+    transparentFogDraws_ = 0;
     localLightStats_.requested = options.localLighting.mode;
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
@@ -900,7 +928,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     auto drawForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
         localLights = std::move(localLights), localShadows = localShadowPlan, grid,
         clusteredShaders = std::move(clusteredShaders), materialMipBias, ao, weighted](RenderContext* renderContext,
-            const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission) {
+            const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission,
+            const TransparentFogInputs& fogInputs) {
         if (!renderContext->beginRendering(target)) return RenderGraphPassResult::Skipped;
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget);
         const auto* cascadeAtlas = inputs.sampledTexture(shadowAtlas);
@@ -922,14 +951,16 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             }
         }
 
+        const auto fogBindings = prepareTransparentFog(inputs, fogInputs, view, sceneFogStatus_, froxelFogStats_);
+        const auto* addresses = grid ? &grid->addressContract : nullptr;
         if (weightedPass) {
             constexpr auto name = "scene weighted material draws";
             const bool drawn = runRenderCommand(name, [&] {
                 renderContext->setDepthStencilState({true, false});
                 renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
                     graphicsPipeline, defaultLitShader, iblSystem_.get(), weighted->weightedItems, shadowDepth, cascadeAtlas,
-                    cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, false, nullptr, activeClusters,
-                    weighted->recordedLights, &weighted->fixed);
+                    cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, false,
+                    {nullptr, &fogBindings, addresses, &weighted->fogDraws}, activeClusters, weighted->recordedLights, &weighted->fixed);
             });
             const bool ended = runRenderCommand(name, [&] { renderContext->endRendering(); });
             return renderContext->checkErrors(name) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
@@ -938,7 +969,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             renderContext->setDepthStencilState({true, writeDepth});
             transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
                 graphicsPipeline, defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
-                cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, useAo, background, activeClusters, localLightStats_);
+                cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, useAo,
+                {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_}, activeClusters, localLightStats_);
         };
         if (queue != ForwardQueue::Transparent) {
             const auto* occlusion = inputs.sampledTexture(ao.full);
@@ -969,7 +1001,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     };
     const auto forward = std::make_shared<decltype(drawForward)>(std::move(drawForward));
     const auto addForwardPass = [&](const char* name, FrameBufferInfo& target, ForwardQueue queue,
-        RenderGraphResourceHandle transmission = {}) {
+        RenderGraphResourceHandle transmission = {}, TransparentFogInputs fogInputs = {}) {
         auto resources = lightingResources;
         resources.push_back(Access::colorAttachment(sceneTarget, target.colorAttachments[0]));
         resources.push_back(Access::colorAttachment(bloomMask, target.colorAttachments[1]));
@@ -977,9 +1009,11 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             queue == ForwardQueue::Transparent ? DepthAttachmentUse::TestOnly : DepthAttachmentUse::Write));
         if (ao.full.isValid() && queue != ForwardQueue::Transparent) resources.push_back(Access::sampleIfWritten(ao.full));
         if (transmission.isValid()) resources.push_back(Access::sampleIfWritten(transmission));
+        declareTransparentFogInputs(resources, fogInputs);
         return rg.addPass(name, std::move(resources),
-            [forward, &target, queue, transmission](RenderContext* context, const RenderGraphPassInputs& inputs) {
-                return (*forward)(context, inputs, target, queue, transmission);
+            [forward, &target, queue, transmission, fogInputs = std::move(fogInputs)](RenderContext* context,
+                const RenderGraphPassInputs& inputs) {
+                return (*forward)(context, inputs, target, queue, transmission, fogInputs);
             });
     };
     const bool captureOpaque = !multisampled && (options.exportOpaqueColor || (wantsReflectionTrace && surface.normalRoughness.isValid()));
@@ -1049,6 +1083,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         }
     }
     if (splitTransparency) {
+        const TransparentFogInputs fogInputs{fog, fogGrid, targetExtent()};
         if (transparentFramebuffer_.colorAttachments.empty()) {
             transparentFramebuffer_.colorAttachments = framebuffer.colorAttachments;
             for (auto& attachment : transparentFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
@@ -1057,20 +1092,23 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         }
         if (weighted) {
             if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
+            auto weightedInputs = lightingResources;
+            declareTransparentFogInputs(weightedInputs, fogInputs);
             if (fullscreenQuad_) addWeightedTransparency(rg, shaders, *fullscreenQuad_, sceneTarget, bloomMask, depth,
-                transparentFramebuffer_, lightingResources,
-                [forward](RenderContext* context, const RenderGraphPassInputs& inputs, FrameBufferInfo& target) {
-                    return (*forward)(context, inputs, target, ForwardQueue::Weighted, {});
+                transparentFramebuffer_, std::move(weightedInputs),
+                [forward, fogInputs](RenderContext* context, const RenderGraphPassInputs& inputs, FrameBufferInfo& target) {
+                    return (*forward)(context, inputs, target, ForwardQueue::Weighted, {}, fogInputs);
                 },
                 [this, weighted] {
                     weightedTransparencyDraws_ = static_cast<std::uint32_t>(weighted->weightedItems.size());
+                    transparentFogDraws_ += weighted->fogDraws;
                     localLightStats_.fixedDraws += weighted->recordedLights.fixedDraws;
                     localLightStats_.clusteredDraws += weighted->recordedLights.clusteredDraws;
                     if (weighted->recordedLights.fallback != LocalLightingFallback::None)
                         localLightStats_.fallback = weighted->recordedLights.fallback;
                 });
         }
-        addForwardPass("sceneTransparent", transparentFramebuffer_, ForwardQueue::Transparent, transmission);
+        addForwardPass("sceneTransparent", transparentFramebuffer_, ForwardQueue::Transparent, transmission, fogInputs);
     }
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty())) {
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
