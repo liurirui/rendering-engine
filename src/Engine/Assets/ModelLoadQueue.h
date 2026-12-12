@@ -24,10 +24,22 @@ public:
 // 生产执行器必须具备两种线程，手动调度通过测试执行器注入。
 std::unique_ptr<ModelExecutor> makeModelExecutor(JobSystemOptions options);
 
+enum class ModelReason { None, UserCancelled, Superseded, ProjectClosed, ImportFailed, UploadFailed, DeviceLost };
+
+// 每张票据单独订阅一次。仅由设备线程查询，终态不持有资源或场景。
 struct ModelRequest {
-    std::uint64_t projectGeneration;
-    std::uint64_t assetRevision;
-    std::uint64_t consumerId;
+    std::uint64_t projectGeneration = 0;
+    std::uint64_t assetRevision = 0;
+    std::uint64_t consumerId = 0;
+    std::uint64_t subscriptionId = 0;
+    ModelPhase phase() const;
+    ModelReason reason() const;
+    bool retryable() const;
+
+private:
+    friend class ModelLoadQueue;
+    struct Progress;
+    std::shared_ptr<Progress> progress_;
 };
 
 // 普通载入重读依赖后可复用同版本，显式重导始终创建新几何。
@@ -61,7 +73,7 @@ struct UploadFrame {
 };
 
 // 设备线程独占。每个项目使用独立的 AssetManager，队列须先于它关闭并析构。
-// 每次请求显式重读文件，同身份只允许最新接受的版本发布。
+// 相同路径、身份和导入选项的普通请求共享一轮读取。显式重导抢占同身份较早版本。
 class ModelLoadQueue {
 public:
     explicit ModelLoadQueue(AssetManager& assets, std::uint64_t generation,
@@ -71,7 +83,7 @@ public:
     ModelLoadQueue& operator=(const ModelLoadQueue&) = delete;
 
     // 执行器提交期间拒绝重入请求，延迟关闭执行器至提交返回。
-    // 已完成但尚未领取的事件也占容量。拒绝不产生事件，也不撤销旧版本。
+    // 容量按未交付完毕的作业计，每组最多 64 个订阅。拒绝不产生事件，也不撤销旧版本。
     std::optional<ModelRequest> request(ModelSource source, std::uint64_t consumerId,
         ModelLoadMode mode = ModelLoadMode::Reimport, JobPriority priority = JobPriority::Interactive);
     bool cancel(ModelRequest request);
@@ -81,10 +93,15 @@ public:
     const UploadFrame& lastFrame() const { return lastFrame_; }
     // 停止接收、撤销未交付请求并等待后台退出。仍可轮询取走取消事件。
     void close();
+    // 尚未领取终态的订阅数。
     std::size_t pending() const;
 
 private:
     struct Job;
+    ModelRequest subscribe(Job& job, std::uint64_t consumerId);
+    void invalidate(Job& job);
+    std::optional<ModelCompletion> takeCompletion();
+    std::uint64_t nextSubscription_ = 0;
     AssetManager& assets_;
     std::uint64_t generation_;
     const std::size_t capacity_;

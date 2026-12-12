@@ -30,8 +30,6 @@ struct ModelImport {
     std::vector<ModelTextureBinding> bindings;
 };
 
-enum class ModelPhase { Queued, Reading, Decoding, WaitingForUpload, InFlight };
-
 // 工作线程只写入本次请求的 CPU 结果，complete 发布后移交给设备线程。
 struct ModelImportResult {
     CancellationToken cancellation;
@@ -41,6 +39,7 @@ struct ModelImportResult {
     std::exception_ptr error;
 };
 
+// 每次构造须使用全新的结果存储。生成的任务组独占导入阶段数据，只能提交一次。
 JobGroup modelImportJobs(ModelSource source, std::uint64_t generation, JobPriority priority,
     const std::shared_ptr<ModelImportResult>& result);
 

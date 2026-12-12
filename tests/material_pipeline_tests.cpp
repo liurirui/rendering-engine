@@ -2085,7 +2085,7 @@ static void verifyTransferRetirement(FaultInjectingContext& context) {
         } else {
             probe.complete = probe.delay = true;
             require(!queue.poll({1024, 1.0}) && !queue.lastFrame().submittedCount &&
-                queue.lastFrame().retiredBytes == 4 && probe.claimed, "slow query allowed another upload");
+                queue.lastFrame().retiredBytes == 4 && probe.claimed && id.phase() == ModelPhase::WaitingForUpload, "slow query allowed another upload");
             expected = ModelStatus::Ready;
         }
         probe.complete = mode != Case::Lost;
@@ -2095,6 +2095,152 @@ static void verifyTransferRetirement(FaultInjectingContext& context) {
             queue.lastFrame().retiredBytes == (expected == ModelStatus::Ready ? 0 : 4) &&
             !queue.lastFrame().inFlightBytes && !queue.poll(), "invalid texture retirement or duplicate event");
     }
+}
+
+static void verifyPendingDeliveries(FaultInjectingContext& context) {
+    const UploadBudget whole{1024, 10000};
+    for (bool success : {true, false}) {
+        AssetManager assets(context, ".");
+        auto executor = std::make_unique<ManualModelExecutor>();
+        auto& manual = *executor;
+        ModelLoadQueue queue(assets, 14, 2, std::move(executor));
+        const ModelSource source{success ? "tests/fixtures/packed.gltf" : "tests/fixtures/absent.gltf"};
+        auto first = queue.request(source, 1, ModelLoadMode::ReuseMatching).value();
+        auto second = queue.request(source, 2, ModelLoadMode::ReuseMatching).value();
+        manual.finish(0);
+        auto original = queue.poll(whole).value();
+        require(second.phase() == ModelPhase::AwaitingDelivery && original.request.consumerId == 1,
+            "missing deferred outcome");
+        auto retry = queue.request(source, 3, ModelLoadMode::ReuseMatching).value();
+        require(retry.assetRevision != first.assetRevision, "new request did not reread source");
+        manual.finish(1);
+        auto delayed = queue.poll(whole).value();
+        require(delayed.request.consumerId == 2 && delayed.status == original.status &&
+            delayed.model == original.model && second.reason() == first.reason() &&
+            second.phase() == (success ? ModelPhase::Ready : ModelPhase::Failed) &&
+            queue.poll(whole).value().request.consumerId == 3, "later revision changed a pending outcome");
+    }
+
+    {
+        AssetManager shared(context, ".");
+        auto executor = std::make_unique<ManualModelExecutor>();
+        auto& tasks = *executor;
+        ModelLoadQueue groups(shared, 16, 2, std::move(executor));
+        const ModelSource red{"tests/fixtures/red.gltf"};
+        require(groups.request(red, 0, ModelLoadMode::ReuseMatching).has_value(), "first group rejected");
+        const auto other = groups.request(ModelSource{"tests/fixtures/green.gltf"}, 1).value();
+        tasks.finish(1);
+        for (unsigned int i = 0; i < 2; ++i) {
+            auto transient = groups.request(red, 2, ModelLoadMode::ReuseMatching).value();
+            require(groups.cancel(transient) && groups.poll(whole), "missing event under cancellation traffic");
+        }
+        require(other.phase() == ModelPhase::Ready, "another group's cancellations starved delivery");
+    }
+
+    AssetManager assets(context, ".");
+    UploadProbe probe;
+    auto executor = std::make_unique<ManualModelExecutor>();
+    auto& manual = *executor;
+    ModelLoadQueue queue(assets, 15, 1, std::move(executor));
+    const ModelSource source{"tests/fixtures/packed.gltf"};
+    auto live = queue.request(source, 0, ModelLoadMode::ReuseMatching).value();
+    manual.finish(0);
+    context.nextProbe = &probe;
+    for (int i = 1; i <= 5 && live.phase() != ModelPhase::Ready; ++i) {
+        auto transient = queue.request(source, i, ModelLoadMode::ReuseMatching).value();
+        require(queue.cancel(transient), "transient cancellation failed");
+        probe.complete = i >= 3;
+        require(queue.poll(whole).has_value(), "lost event during cancellation burst");
+        if (i == 1) require(live.phase() == ModelPhase::InFlight, "transfer did not start");
+    }
+    require(live.phase() == ModelPhase::Ready && probe.destroyed == 1 && probe.claimed &&
+        queue.lastFrame().inFlightBytes == 0 && assets.getMeshResourceStats().uploadCount == 1 &&
+        queue.poll().value().status == ModelStatus::Cancelled && !queue.pending(),
+        "cancellation traffic starved shared upload or retirement");
+}
+
+static void verifySharedRequests(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    const ModelSource source{"tests/fixtures/packed.gltf"};
+    const UploadBudget whole{1024, 10000};
+    auto executor = std::make_unique<ManualModelExecutor>();
+    auto& manual = *executor;
+    ModelLoadQueue queue(assets, 12, 1, std::move(executor));
+    std::vector<ModelRequest> ids;
+    for (unsigned int i = 0; i < 10; ++i) {
+        const ModelSource alias{i % 2 ? source.path : "tests/fixtures/../fixtures/packed.gltf"};
+        ids.push_back(queue.request(alias, 1, ModelLoadMode::ReuseMatching).value());
+    }
+    require(manual.tasks.size() == 1 && queue.pending() == 10 &&
+        ids[0].phase() == ModelPhase::Queued && ids[1].subscriptionId != ids[0].subscriptionId &&
+        !queue.request(ModelSource{source.path, {}, {false}}, 3, ModelLoadMode::ReuseMatching),
+        "identical requests failed to share a bounded task");
+    require(queue.cancel(ids[4]) && !queue.cancel(ids[4]) && queue.poll().value().request.subscriptionId ==
+        ids[4].subscriptionId && ids[4].phase() == ModelPhase::Cancelled && ids[4].retryable(),
+        "subscriber cancellation affected shared task");
+    manual.finish(0);
+    require(ids.front().phase() == ModelPhase::WaitingForUpload, "missing waiting phase");
+    bool cancelled = false;
+    context.afterGeometry = [&] { cancelled = queue.cancel(ids.front()); };
+    std::shared_ptr<ModelAsset> shared;
+    int ready = 0, stopped = 0;
+    while (queue.pending()) {
+        const auto event = queue.poll(whole).value();
+        if (event.status == ModelStatus::Cancelled) {
+            require(!event.model && event.request.subscriptionId == ids.front().subscriptionId,
+                "wrong subscriber cancelled");
+            ++stopped;
+        } else {
+            if (!shared) shared = event.model;
+            require(shared && event.model == shared && event.request.phase() == ModelPhase::Ready,
+                "subscribers received different versions");
+            ++ready;
+        }
+    }
+    require(cancelled && ready == 8 && stopped == 1 && !queue.poll() &&
+        assets.getMeshResourceStats().uploadCount == 1, "shared upload or terminal count mismatch");
+
+    auto a = queue.request(source, 4, ModelLoadMode::ReuseMatching).value();
+    auto b = queue.request(source, 5, ModelLoadMode::ReuseMatching).value();
+    require(queue.cancel(a) && queue.cancel(b), "last cancellation rejected");
+    manual.finish(1);
+    require(queue.poll().value().status == ModelStatus::Cancelled &&
+        queue.poll().value().status == ModelStatus::Cancelled && !queue.poll() &&
+        a.phase() == ModelPhase::Cancelled && b.phase() == ModelPhase::Cancelled,
+        "last subscription did not stop the group");
+
+    auto stale = queue.request(source, 6, ModelLoadMode::ReuseMatching).value();
+    require(!queue.request(source, 7, ModelLoadMode::Reimport), "explicit reload merged at capacity");
+    manual.finish(2);
+    require(queue.poll(whole).value().model == shared && stale.phase() == ModelPhase::Ready,
+        "rejected reload invalidated active version");
+    const ModelSource missing{"tests/fixtures/absent.gltf"};
+    auto failed = queue.request(missing, 8, ModelLoadMode::ReuseMatching).value();
+    auto alsoFailed = queue.request(missing, 9, ModelLoadMode::ReuseMatching).value();
+    manual.finish(3);
+    require(queue.poll().value().status == ModelStatus::Failed && failed.reason() == ModelReason::ImportFailed &&
+        queue.poll().value().status == ModelStatus::Failed && alsoFailed.retryable() && !queue.poll(),
+        "shared failure lost retry reason");
+
+    {
+        auto ordered = std::make_unique<ManualModelExecutor>();
+        auto& tasks = *ordered;
+        ModelLoadQueue replacements(assets, 12, 2, std::move(ordered));
+        auto old = replacements.request(source, 10, ModelLoadMode::ReuseMatching).value();
+        auto next = replacements.request(source, 11, ModelLoadMode::Reimport).value();
+        tasks.finish(1);
+        require(replacements.poll(whole).value().status == ModelStatus::Cancelled &&
+            old.reason() == ModelReason::Superseded && !old.retryable() &&
+            replacements.poll(whole).value().model != shared && next.phase() == ModelPhase::Ready,
+            "explicit import did not supersede previous revision");
+        tasks.finish(0);
+        require(!replacements.poll(), "late completion delivered twice");
+    }
+
+    auto closing = queue.request(source, 8, ModelLoadMode::ReuseMatching).value();
+    queue.close();
+    require(queue.poll().value().status == ModelStatus::Cancelled && !closing.retryable() &&
+        closing.reason() == ModelReason::ProjectClosed, "close lost ticket reason");
 }
 
 static void verifyModelQueue(FaultInjectingContext& context) {
@@ -2115,7 +2261,7 @@ static void verifyModelQueue(FaultInjectingContext& context) {
     auto second = queue.request(red, 12, ModelLoadMode::ReuseMatching).value();
     manual.finish(1);
     require(!queue.request(red, 13) && !assets.getMeshResourceStats().uploadCount, "capacity or worker ownership");
-    auto stale = queue.poll(wholeModel).value();
+    auto stale = queue.poll({0, 0}).value();
     require(stale.status == ModelStatus::Cancelled && stale.request.assetRevision == first.assetRevision,
         "older request survived supersession");
     manual.finish(0);
@@ -2257,6 +2403,8 @@ static void run() {
     verifyModelPublication(context);
     verifyTexturePriority(context);
     verifyModelQueue(context);
+    verifySharedRequests(context);
+    verifyPendingDeliveries(context);
     verifyTransferRetirement(context);
     auto red = assets.loadModelAsset("tests/fixtures/red.gltf");
     auto green = assets.loadModelAsset("tests/fixtures/green.gltf");

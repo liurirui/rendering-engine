@@ -24,6 +24,8 @@ private:
     std::map<AssetId, std::string> sources_;
 };
 
+enum class ModelPhase { Queued, Reading, Decoding, WaitingForUpload, InFlight, AwaitingDelivery, Cancelling, Ready, Failed, Cancelled };
+
 struct ModelImportOptions {
     bool flipUVs = true;
 };
