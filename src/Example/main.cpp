@@ -47,7 +47,7 @@ using std::to_string;
 #ifdef RENDER_ENGINE_VULKAN
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
     ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports,
-    bool clockSmoke, bool noUi, bool uiSmoke, ViewerPresentationSettings windowOptions);
+    bool clockSmoke, bool noUi, ViewerWorkbenchSmoke uiSmoke, ViewerPresentationSettings windowOptions);
 #endif
 
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
@@ -144,7 +144,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     bool smoke = false;
     bool clockSmoke = false;
     bool noUi = false;
-    bool vulkanUiSmoke = false;
+    auto vulkanUiSmoke = ViewerWorkbenchSmoke::None;
     ViewerImportOptions imports;
     ViewerSceneKind sceneKind = ViewerSceneKind::Default;
     ViewerShadowOptions shadowOptions;
@@ -162,7 +162,9 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--model-close-smoke") imports.smoke = imports.closeDuringUpload = true;
         else if (argument == "--session-clock-smoke") clockSmoke = true;
         else if (argument == "--no-ui") noUi = true;
-        else if (argument == "--vulkan-ui-smoke") vulkanUiSmoke = true;
+        else if (argument == "--vulkan-ui-smoke") vulkanUiSmoke = ViewerWorkbenchSmoke::Controls;
+        else if (argument == "--vulkan-ui-color-smoke") vulkanUiSmoke = ViewerWorkbenchSmoke::WindowColor;
+        else if (argument == "--vulkan-ui-srgb-smoke") vulkanUiSmoke = ViewerWorkbenchSmoke::SrgbWindowColor;
         else if (argument == "--vsync=on" || argument == "--vsync=off") windowOptions.vsync = argument == "--vsync=on";
         else if (argument.compare(0, 8, "--vsync=") == 0) Logger::Warn("Expected --vsync=on or --vsync=off.");
         else if (argument.compare(0, 12, "--fps-limit=") == 0) {
@@ -338,7 +340,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     int result = 1;
     if (clockSmoke && (smoke || imports.smoke || !imports.path.empty())) {
         Logger::Error("The Viewer clock smoke requires its own model fixture.");
-    } else if (vulkanUiSmoke && (backend != "vulkan" || smoke || clockSmoke || imports.smoke || noUi ||
+    } else if (vulkanUiSmoke != ViewerWorkbenchSmoke::None && (backend != "vulkan" || smoke || clockSmoke || imports.smoke || noUi ||
         !imports.path.empty() || sceneKind != ViewerSceneKind::Default)) {
         Logger::Error("The Vulkan UI smoke requires the default Vulkan workbench scene.");
     } else {
@@ -351,7 +353,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         }
         else if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
-            result = runVulkanViewer(rootPath, validation || smoke || vulkanUiSmoke, smoke, frameOptions,
+            result = runVulkanViewer(rootPath, validation || smoke || vulkanUiSmoke != ViewerWorkbenchSmoke::None, smoke, frameOptions,
                 sceneKind, shadowOptions, imports, clockSmoke, noUi, vulkanUiSmoke, windowOptions);
 #else
             Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");

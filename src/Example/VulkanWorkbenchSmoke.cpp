@@ -13,12 +13,23 @@ namespace realtimerenderingengine {
 namespace {
 constexpr char openTitle[] = "Open meshes, materials and model instances";
 constexpr char openKey[] = "OpenProject";
+constexpr std::array markerRgb{128, 64, 192};
+
+bool capturesWindow(unsigned frame) {
+    return frame <= 3 || frame == 5;
+}
 }
 
-VulkanWorkbenchSmoke::VulkanWorkbenchSmoke(VulkanRenderContext& context, AssetManager& viewerAssets)
+VulkanWorkbenchSmoke::VulkanWorkbenchSmoke(VulkanRenderContext& context, AssetManager& viewerAssets, ViewerWorkbenchSmoke mode)
     : context_(context), assets_(viewerAssets),
       folder_(std::filesystem::u8path(assets_.resolvePath("logs/vulkan-ui-smoke")) / newPersistentId()),
-      project_(folder_ / "cold-mip.renderproj"), image_(folder_ / "cold-mip.ppm") {
+      project_(folder_ / "cold-mip.renderproj"), image_(folder_ / "cold-mip.ppm"),
+      captureFolder_(folder_.parent_path() / (mode == ViewerWorkbenchSmoke::SrgbWindowColor ? "capture-srgb" : "capture-default")),
+      mode_(mode) {
+    if (captureRequested()) {
+        context_.enableWindowReadback(mode_ == ViewerWorkbenchSmoke::SrgbWindowColor
+            ? VulkanWindowColorPreference::Srgb : VulkanWindowColorPreference::Default);
+    }
     std::filesystem::create_directories(folder_);
     // 4×4 纯绿纹理应产生三层 mip，并使场景中大面积木地板变绿。
     std::ofstream output(image_, std::ios::binary);
@@ -46,7 +57,32 @@ VulkanWorkbenchSmoke::~VulkanWorkbenchSmoke() {
     std::filesystem::remove(folder_, error);
 }
 
+void VulkanWorkbenchSmoke::checkCaptureAvailability() {
+    if (!captureRequested() || checkedCapture_) return;
+    checkedCapture_ = true;
+    const auto attachment = context_.windowAttachment();
+    if (!attachment.readbackSupported) {
+        Logger::Warn("Vulkan window color diagnostic unavailable. Surface does not support transfer readback.");
+        return;
+    }
+    if (mode_ == ViewerWorkbenchSmoke::SrgbWindowColor &&
+        attachment.format != VK_FORMAT_B8G8R8A8_SRGB && attachment.format != VK_FORMAT_R8G8B8A8_SRGB) {
+        Logger::Warn("Vulkan window color diagnostic unavailable. Surface does not support an sRGB window attachment.");
+        return;
+    }
+    std::filesystem::create_directories(captureFolder_);
+    captureAvailable_ = true;
+}
+
 void VulkanWorkbenchSmoke::afterEditorDraw(unsigned frame) {
+    if (captureAvailable_ && capturesWindow(frame)) {
+        const auto screen = ImGui::GetIO().DisplaySize;
+        const ImVec2 marker(screen.x - 36.f, 24.f);
+        // 不透明色块避开控制面板和字体，用于独立核对两种窗口附件的编码。
+        ImGui::GetForegroundDrawList()->AddRectFilled({marker.x - 12.f, marker.y - 12.f},
+            {marker.x + 12.f, marker.y + 12.f}, IM_COL32(markerRgb[0], markerRgb[1], markerRgb[2], 255));
+        markerUv_ = {marker.x / screen.x, marker.y / screen.y};
+    }
     if (frame == 0) {
         auto* panel = ImGui::FindWindowByName("Render Engine Editor");
         if (!panel) throw std::runtime_error("Vulkan workbench smoke did not draw the controls.");
@@ -69,6 +105,37 @@ void VulkanWorkbenchSmoke::afterEditorDraw(unsigned frame) {
             }
         }
         throw std::runtime_error("Vulkan workbench project dialog has no content window.");
+    }
+}
+
+void VulkanWorkbenchSmoke::recordWindowPixels(unsigned frame) {
+    if (captureAvailable_ && capturesWindow(frame) && !context_.recordWindowReadback())
+        throw std::runtime_error("Vulkan workbench smoke could not record a window readback.");
+}
+
+void VulkanWorkbenchSmoke::verifyWindowPixels(unsigned frame, bool cleared) const {
+    const auto pixels = context_.takeWindowReadback();
+    if (!pixels) throw std::runtime_error("Vulkan workbench had no presented window pixels.");
+    const auto x = static_cast<std::uint32_t>(markerUv_.x * pixels->width);
+    const auto y = static_cast<std::uint32_t>(markerUv_.y * pixels->height);
+    const auto offset = (std::size_t(y) * pixels->width + x) * 3;
+    std::array<int, 3> read{};
+    for (std::size_t channel = 0; channel < read.size(); ++channel) read[channel] = pixels->rgb.at(offset + channel);
+
+    const auto path = captureFolder_ / ("frame-" + std::to_string(frame) + ".ppm");
+    std::ofstream output(path, std::ios::binary);
+    output << "P6\n" << pixels->width << " " << pixels->height << "\n255\n";
+    output.write(reinterpret_cast<const char*>(pixels->rgb.data()), static_cast<std::streamsize>(pixels->rgb.size()));
+    output.close();
+    if (!output) throw std::runtime_error("Could not write the actual Vulkan window pixels.");
+    Logger::Info("Vulkan window readback. frame=" + std::to_string(frame) + ", format=" + std::to_string(pixels->attachmentFormat) +
+        ", swatch RGB=" + std::to_string(read[0]) + "," + std::to_string(read[1]) + "," + std::to_string(read[2]) +
+        ", file=" + path.u8string());
+    for (std::size_t channel = 0; channel < read.size(); ++channel) {
+        if (std::abs(read[channel] - markerRgb[channel]) > 1)
+            throw std::runtime_error("Vulkan workbench swatch used the wrong display encoding.");
+        if (cleared && pixels->rgb.at(pixels->rgb.size() - 3 + channel) != 0)
+            throw std::runtime_error("Vulkan fallback did not clear the scene outside the UI.");
     }
 }
 
@@ -101,6 +168,10 @@ bool VulkanWorkbenchSmoke::afterPresent(unsigned frame, bool cleared, bool uiDra
         std::to_string(options.debugLightMarkers));
     if (!uiDrawn || cleared != (frame == 1) || options.debugLightMarkers != (frame > 0))
         throw std::runtime_error("Vulkan workbench smoke did not preserve UI input during display fallback.");
+    if (captureAvailable_) {
+        if (frame == 4) verifyWindowPixels(3, false);
+        else if (capturesWindow(frame) && frame != 3) verifyWindowPixels(frame, cleared);
+    }
     if (frame == 2) originalGreenPixels_ = greenPixels(rendered);
     if (frame == 4) verifyOpenedProject(session);
     if (frame != 5) return false;

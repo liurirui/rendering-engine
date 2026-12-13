@@ -73,6 +73,14 @@ struct VulkanRenderContext::State {
     std::uint32_t swapchainMinimumImages = 0;
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
     bool vsync = true;
+    bool windowReadbackEnabled = false;
+    bool windowReadbackSupported = false;
+    bool preferSrgbWindow = false;
+    bool windowReadbackPresented = false;
+    VulkanBuffer windowReadback;
+    std::shared_ptr<FrameSubmission> windowReadbackSubmission;
+    VkExtent2D readbackExtent{};
+    VkFormat readbackFormat = VK_FORMAT_UNDEFINED;
     VkExtent2D extent{};
     int requestedWidth = 0;
     int requestedHeight = 0;

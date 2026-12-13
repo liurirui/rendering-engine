@@ -29,6 +29,16 @@ struct VulkanWindowAttachment {
     VkFormat format;
     std::uint32_t minimumImages;
     std::uint32_t imageCount;
+    bool readbackSupported;
+};
+
+enum class VulkanWindowColorPreference { Default, Srgb };
+
+struct VulkanWindowPixels {
+    std::uint32_t width, height;
+    VkFormat attachmentFormat;
+    // 保留呈现编码，从窗口左上角开始按行紧排 RGB8。
+    std::vector<std::uint8_t> rgb;
 };
 
 class VulkanRenderContext : public RenderContext {
@@ -51,6 +61,10 @@ public:
     VulkanWindowAttachment windowAttachment() const;
     void setVSync(bool enabled);
     VkPresentModeKHR windowPresentMode() const;
+    // 诊断入口。只为请求读回的交换链增加传输用途，可优先选择 sRGB 颜色附件。
+    void enableWindowReadback(VulkanWindowColorPreference color = VulkanWindowColorPreference::Default);
+    bool recordWindowReadback();
+    std::optional<VulkanWindowPixels> takeWindowReadback();
     // 只在交换链颜色附件的渲染段内向宿主借出命令缓冲。宿主不提交或结束该缓冲。
     VkCommandBuffer windowDrawCommands() const;
     void present();

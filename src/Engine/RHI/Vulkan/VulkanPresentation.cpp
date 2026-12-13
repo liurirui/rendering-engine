@@ -359,6 +359,7 @@ VulkanRenderContext::State::~State() {
         if (mappedUniforms) vkUnmapMemory(device, uniforms.memory);
         destroyBuffer(uniforms);
         destroyBuffer(defaultVertexAttribute);
+        destroyBuffer(windowReadback);
         if (acquired) vkDestroySemaphore(device, acquired, nullptr);
         if (fence) vkDestroyFence(device, fence, nullptr);
         if (commands) vkDestroyCommandPool(device, commands, nullptr);
@@ -395,8 +396,9 @@ void VulkanRenderContext::State::createSwapchain(int width, int height) {
     if (!count) throw std::runtime_error("Vulkan window has no surface formats.");
     std::vector<VkSurfaceFormatKHR> formats(count);
     requireVulkan(vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, &count, formats.data()), "Read Vulkan surface formats");
-    const VkFormat preferred[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
-        VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB};
+    const auto preferred = preferSrgbWindow
+        ? std::array{VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM}
+        : std::array{VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB};
     VkSurfaceFormatKHR format = {VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
     for (auto candidate : preferred) {
         const auto supported = std::find_if(formats.begin(), formats.end(), [&](const VkSurfaceFormatKHR& option) {
@@ -418,6 +420,8 @@ void VulkanRenderContext::State::createSwapchain(int width, int height) {
     info.imageExtent = extent;
     info.imageArrayLayers = 1;
     info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    windowReadbackSupported = windowReadbackEnabled && (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (windowReadbackSupported) info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     info.preTransform = capabilities.currentTransform;
     const auto alphaFlags = capabilities.supportedCompositeAlpha;
     info.compositeAlpha = static_cast<VkCompositeAlphaFlagBitsKHR>(alphaFlags & (~alphaFlags + 1u));
@@ -508,7 +512,8 @@ VulkanWindowDevice VulkanRenderContext::windowDevice() const {
 
 VulkanWindowAttachment VulkanRenderContext::windowAttachment() const {
     const auto& s = *state_;
-    return {s.swapchainFormat, s.swapchainMinimumImages, static_cast<std::uint32_t>(s.images.size())};
+    return {s.swapchainFormat, s.swapchainMinimumImages, static_cast<std::uint32_t>(s.images.size()),
+        s.windowReadbackSupported};
 }
 
 void VulkanRenderContext::setVSync(bool enabled) {
@@ -520,6 +525,12 @@ void VulkanRenderContext::setVSync(bool enabled) {
 
 VkPresentModeKHR VulkanRenderContext::windowPresentMode() const {
     return state_->presentMode;
+}
+
+void VulkanRenderContext::enableWindowReadback(VulkanWindowColorPreference color) {
+    state_->windowReadbackEnabled = true;
+    state_->preferSrgbWindow = color == VulkanWindowColorPreference::Srgb;
+    state_->resizePending = true;
 }
 
 VkCommandBuffer VulkanRenderContext::windowDrawCommands() const {
@@ -564,6 +575,9 @@ void VulkanRenderContext::present() {
     present.pSwapchains = &s.swapchain;
     present.pImageIndices = &s.imageIndex;
     const auto result = vkQueuePresentKHR(s.queue, &present);
+    // 调用方可以在后续帧取图，呈现结果只属于实际记录复制的提交。
+    if (s.windowReadbackSubmission == s.frameSubmission && s.windowReadback.buffer)
+        s.windowReadbackPresented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) s.resizePending = true;
     else requireVulkan(result, "Present Vulkan frame");
 }

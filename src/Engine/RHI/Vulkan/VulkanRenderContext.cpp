@@ -883,6 +883,74 @@ glm::vec4 VulkanRenderContext::readColorPixel(const Texture2D& source, std::uint
     return readColorRegion(source, {static_cast<int>(x), static_cast<int>(y)}, {1, 1}).front();
 }
 
+bool VulkanRenderContext::recordWindowReadback() {
+    auto& s = *state_;
+    if (!s.recording || s.rendering || !s.windowReadbackSupported || s.windowReadback.buffer) return false;
+    auto& image = *s.images.at(s.imageIndex);
+    auto& layout = image.layouts.front();
+    if (layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) return false;
+    const auto bytes = VkDeviceSize(image.width()) * image.height() * 4;
+    if (bytes > std::numeric_limits<std::size_t>::max()) return false;
+    s.windowReadback = s.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, nullptr);
+    s.windowReadbackSubmission = s.frameSubmission;
+    s.readbackExtent = {image.width(), image.height()};
+    s.readbackFormat = image.format;
+    s.windowReadbackPresented = false;
+    imageBarrier(s.frame, image.image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, 0);
+    layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {image.width(), image.height(), 1};
+    vkCmdCopyImageToBuffer(s.frame, image.image, layout, s.windowReadback.buffer, 1, &copy);
+
+    VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = s.windowReadback.buffer;
+    barrier.size = bytes;
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.bufferMemoryBarrierCount = 1;
+    dependency.pBufferMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(s.frame, &dependency);
+    return true;
+}
+
+std::optional<VulkanWindowPixels> VulkanRenderContext::takeWindowReadback() {
+    auto& s = *state_;
+    if (s.recording || !s.windowReadback.buffer) return {};
+    waitIdle();
+    const auto buffer = std::exchange(s.windowReadback, {});
+    s.windowReadbackSubmission.reset();
+    if (!s.windowReadbackPresented) {
+        s.destroyBuffer(buffer);
+        return {};
+    }
+    try {
+        const auto count = std::size_t(s.readbackExtent.width) * s.readbackExtent.height;
+        VulkanWindowPixels frame{s.readbackExtent.width, s.readbackExtent.height, s.readbackFormat,
+            std::vector<std::uint8_t>(count * 3)};
+        void* mapped = nullptr;
+        requireVulkan(vkMapMemory(s.device, buffer.memory, 0, count * 4, 0, &mapped), "Map Vulkan window readback");
+        const auto* rgba = static_cast<const std::uint8_t*>(mapped);
+        const bool bgra = s.readbackFormat == VK_FORMAT_B8G8R8A8_SRGB || s.readbackFormat == VK_FORMAT_B8G8R8A8_UNORM;
+        for (std::size_t pixel = 0; pixel < count; ++pixel) {
+            frame.rgb[pixel * 3] = rgba[pixel * 4 + (bgra ? 2 : 0)];
+            frame.rgb[pixel * 3 + 1] = rgba[pixel * 4 + 1];
+            frame.rgb[pixel * 3 + 2] = rgba[pixel * 4 + (bgra ? 0 : 2)];
+        }
+        vkUnmapMemory(s.device, buffer.memory);
+        s.destroyBuffer(buffer);
+        return frame;
+    } catch (...) {
+        s.destroyBuffer(buffer);
+        throw;
+    }
+}
+
 std::vector<glm::vec4> VulkanRenderContext::readColorPixels(const Texture2D& source) {
     return readColorRegion(source, {}, {source.width(), source.height()});
 }

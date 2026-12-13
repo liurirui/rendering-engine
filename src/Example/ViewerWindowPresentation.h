@@ -7,6 +7,9 @@
 
 namespace realtimerenderingengine {
 
+enum class ViewerWorkbenchSmoke { None, Controls, WindowColor, SrgbWindowColor };
+inline constexpr int viewerDiagnosticUnavailable = 77;
+
 inline ViewerWindowStatus viewerWindowStatus(GLFWwindow* window, std::string_view backend, std::string_view presentMode,
     int framebufferWidth, int framebufferHeight) {
     ViewerWindowStatus status{backend, presentMode, {}, {framebufferWidth, framebufferHeight}};
