@@ -118,6 +118,8 @@ struct ModelAsset;
 
     private:
         friend class Scene;
+        struct PosedBounds;
+        mutable std::shared_ptr<const PosedBounds> posedBounds_;
         // 索引指向来源节点的 meshIndices。一个挂接可以生成多个材质槽。
         std::optional<std::size_t> modelAttachment_;
         friend class SceneNode;

@@ -42,7 +42,11 @@ std::optional<MeshPose> makeMeshPose(const MeshDeformation& deformation, const g
 std::optional<VertexMorphDelta> blendVertexMorph(const MeshDeformation& deformation,
     const std::vector<float>& weights, std::size_t vertexIndex);
 std::optional<DeformedVertex> deformMeshVertex(const MeshAsset& geometry, const MeshPose& pose, std::size_t vertexIndex);
+// 几何版本与索引段不变时可复用。没有 morph 时可合并位置与关节输入均相同的顶点。
+std::vector<std::uint32_t> meshBoundsVertexIndices(const MeshAsset& geometry, MeshRange range);
 // 当前索引范围在世界空间的保守界，包含着色器形变与实例变换的舍入。
 Bounds posedMeshBounds(const MeshAsset& geometry, const MeshPose& pose, MeshRange range, const glm::mat4& world);
+Bounds posedMeshBoundsForVertices(const MeshAsset& geometry, const MeshPose& pose, const std::vector<std::uint32_t>& vertices,
+    const glm::mat4& world);
 
 NAMESPACE_END

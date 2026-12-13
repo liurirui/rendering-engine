@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <tuple>
 
 NAMESPACE_START
 
@@ -204,16 +205,44 @@ std::optional<DeformedVertex> deformMeshVertex(const MeshAsset& geometry, const 
     return DeformedVertex{position, normal, tangent, binormal * handedness};
 }
 
-Bounds posedMeshBounds(const MeshAsset& geometry, const MeshPose& pose, MeshRange range, const glm::mat4& world) {
-    Bounds bounds;
-    if (!geometry.deformation || !range.valid(geometry.indices.size())) return bounds;
-    const glm::dmat4 worldFromMesh(world);
+std::vector<std::uint32_t> meshBoundsVertexIndices(const MeshAsset& geometry, MeshRange range) {
+    if (!geometry.deformation || !range.valid(geometry.indices.size())) return {};
+    std::vector<std::uint32_t> vertices;
     std::vector<bool> visited(geometry.vertices.size());
     const auto end = std::size_t(range.firstIndex) + range.indexCount;
     for (std::size_t i = range.firstIndex; i < end; ++i) {
         const auto index = geometry.indices[i];
         if (index >= geometry.vertices.size()) return {};
         if (visited[index]) continue;
+        if (!finite(geometry.vertices[index].position)) return {};
+        vertices.push_back(index);
+        visited[index] = true;
+    }
+    if (geometry.deformation->morphTargets.empty()) {
+        // 蒙皮资产须保留源顶点。法线、UV 等属性的接缝并不增加位置计算所需的顶点。
+        const auto positionInput = [&](std::uint32_t index) {
+            const auto& vertex = geometry.vertices[index];
+            return std::tie(vertex.position.x, vertex.position.y, vertex.position.z, vertex.joints, vertex.weights);
+        };
+        std::sort(vertices.begin(), vertices.end(), [&](auto a, auto b) { return positionInput(a) < positionInput(b); });
+        vertices.erase(std::unique(vertices.begin(), vertices.end(), [&](auto a, auto b) {
+            return positionInput(a) == positionInput(b);
+        }), vertices.end());
+    }
+    return vertices;
+}
+
+Bounds posedMeshBounds(const MeshAsset& geometry, const MeshPose& pose, MeshRange range, const glm::mat4& world) {
+    return posedMeshBoundsForVertices(geometry, pose, meshBoundsVertexIndices(geometry, range), world);
+}
+
+Bounds posedMeshBoundsForVertices(const MeshAsset& geometry, const MeshPose& pose, const std::vector<std::uint32_t>& vertices,
+    const glm::mat4& world) {
+    Bounds bounds;
+    if (!geometry.deformation) return bounds;
+    const glm::dmat4 worldFromMesh(world);
+    for (const auto index : vertices) {
+        if (index >= geometry.vertices.size()) return {};
         const auto& vertex = geometry.vertices[index];
         const auto morph = blendVertexMorph(*geometry.deformation, pose.morphWeights, index);
         glm::dmat4 matrixError(0.);
@@ -237,7 +266,6 @@ Bounds posedMeshBounds(const MeshAsset& geometry, const MeshPose& pose, MeshRang
         }
         bounds.encapsulate(lo);
         bounds.encapsulate(hi);
-        visited[index] = true;
     }
     return bounds;
 }

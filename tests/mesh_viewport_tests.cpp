@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string_view>
 #include <Engine/Scene/Scene.h>
 #include <imgui.h>
@@ -27,8 +28,22 @@
 using namespace realtimerenderingengine;
 
 namespace {
+// 选框路径包含 2 像素描边、半像素对齐及抗锯齿边缘。
+constexpr float outlineTolerance = 3.f;
+
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+glm::vec2 objectOutlineX() {
+    const auto inf = std::numeric_limits<float>::infinity();
+    glm::vec2 result(inf, -inf);
+    for (const auto& vertex : ImGui::GetForegroundDrawList()->VtxBuffer) {
+        if (vertex.col != IM_COL32(255, 185, 40, 255)) continue;
+        result.x = (std::min)(result.x, vertex.pos.x);
+        result.y = (std::max)(result.y, vertex.pos.x);
+    }
+    return result;
 }
 
 // 只记录合成后的窗口后缓冲，行序由 OpenGL 的左下原点转为 PPM 的左上原点。
@@ -105,6 +120,7 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
         ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
     require(quad && shader, "presentation resources unavailable");
     std::vector<ImVec2> outline;
+    glm::vec2 boxX;
     glm::ivec2 sample{-1, -1};
     unsigned char pixel[4]{};
     const auto draw = [&](ImGuiID activateNext = 0, const char* shot = nullptr) {
@@ -125,6 +141,7 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
         context.draw(*quad, 0, 6);
         editor.draw(renderer, scene, assets, frame, {EditorDisplayContent::Scene}, false,
             options, modelAction, document, textures);
+        boxX = objectOutlineX();
         outline.clear();
         for (const auto& vertex : ImGui::GetBackgroundDrawList()->VtxBuffer) {
             if (vertex.col == IM_COL32(255, 191, 46, 240)) outline.push_back(vertex.pos);
@@ -181,12 +198,17 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     }
     draw(control("Mesh visible"), "selected");
     require(!outline.empty(), "selected face outline missing");
+    const auto staticRight = view.viewProjection() * glm::vec4(.55f, 0, 0, 1);
+    const auto expectedRight = (.5f + .5f * staticRight.x / staticRight.w) * io.DisplaySize.x;
+    std::cout << "Static slot outline x=" << boxX.x << ".." << boxX.y << ", expected right=" << expectedRight << '\n';
+    require(std::abs(boxX.y - expectedRight) < outlineTolerance,
+        "the static slot outline did not match its projected bound");
     require(pixel[0] > pixel[1], "selected face was not presented in red");
     // 场景先于控件绘制，等下一帧显示隐藏结果后再撤销，避免截到不同状态的场景与面板。
     draw();
     draw(0, "hidden");
-    require(!mesh.visible && outline.empty() && !pixel[0] && !pixel[1] && !pixel[2],
-        "hidden mesh retained a face outline or covered the black background");
+    require(!mesh.visible && outline.empty() && boxX.x > boxX.y && !pixel[0] && !pixel[1] && !pixel[2],
+        "hidden mesh retained a selection outline or covered the black background");
     draw(panel->GetID("Undo"));
     draw(control("Replace material"));
     require(mesh.visible && !document.history().canUndo(), "undo did not restore mesh visibility");
@@ -282,6 +304,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     const auto state = [&]() -> const ModelPlaybackState& { return scene.modelPlayback(root)->state(); };
     const auto shapeWeight = [&]() { return scene.modelMeshPose(*actor, mesh)->morphWeights.at(0); };
     std::vector<unsigned char> latest;
+    glm::vec2 boxX;
     std::string drawnText;
     const auto labelLog = "logs/mesh-viewport/" + newPersistentId() + ".txt";
     const auto draw = [&](double seconds = 0., const char* shot = nullptr, bool inspectLabels = false) {
@@ -303,6 +326,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         if (inspectLabels) ImGui::LogToFile(0, labelLog.c_str());
         editor.draw(renderer, scene, assets, frame, {EditorDisplayContent::Scene}, false,
             options, modelAction, document, textures);
+        boxX = objectOutlineX();
         if (inspectLabels) {
             ImGui::LogFinish();
             std::ifstream log(labelLog, std::ios::binary);
@@ -339,6 +363,18 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     require(point.x > panel->Rect().Max.x && point.x < io.DisplaySize.x && point.y >= 0.f && point.y < io.DisplaySize.y,
         "animation mesh selection crossed the editor panel");
     const auto scale = io.DisplayFramebufferScale;
+    const auto view = camera.getView(float(width) / height);
+    const auto screenPoint = [&](float worldX, float worldY = 0.f) {
+        const auto projected = view.viewProjection() * glm::vec4(worldX, worldY, 0.f, 1.f);
+        return glm::vec2((.5f + .5f * projected.x / projected.w) * io.DisplaySize.x,
+            (.5f - .5f * projected.y / projected.w) * io.DisplaySize.y);
+    };
+    const auto checkRight = [&](float worldX) {
+        const float expected = screenPoint(worldX).x;
+        std::cout << "Animation outline x=" << boxX.x << ".." << boxX.y << ", expected right=" << expected << '\n';
+        require(std::abs(boxX.y - expected) < outlineTolerance,
+            "selection outline did not follow its projected animated bound");
+    };
     std::cout << "Animation viewport logical=" << io.DisplaySize.x << 'x' << io.DisplaySize.y
               << ", framebuffer=" << width << 'x' << height << ", scale=" << scale.x << ',' << scale.y
               << ", click=" << point.x << ',' << point.y << '\n';
@@ -399,6 +435,8 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     draw(0., "animation-blended");
     const auto blended = latest;
     const auto sampledWeight = shapeWeight();
+    // 第一组三角形的局部最左顶点 x=2，绑定空间另加 3，morph 增量是单位 X。
+    checkRight(5.f + sampledWeight);
     require(state().sample.second->seconds == .5 && state().sample.blend == .5f &&
         !state().looping && state().rate == 2. && blended != paused, "animation controls did not update the mixed pose");
 
@@ -413,11 +451,61 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     require(drawnText.find("Target 1") != std::string::npos, "the morph slider hid the fallback label");
     require(state().morphOverrides.at({binding->node, binding->attachment, 0}) == .75f &&
         shapeWeight() == .75f && latest != blended, "morph slider did not affect the instance and back buffer");
+    checkRight(5.75f);
     activate(ImHashStr("Use Animation", 0, morphSeed));
     draw(0., "animation-morph-reset");
     require(state().morphOverrides.empty() && shapeWeight() == sampledWeight && latest == blended,
         "clearing the control did not restore the sampled pose and its presentation");
+    checkRight(5.f + sampledWeight);
     std::cout << "Animation viewport labels: Clip 2 in the options and selected preview, Target 1 on the morph slider\n";
+
+    // 只显示首面，固定 morph 权重。首关节末键比初值多沿 X 平移 1。
+    mesh.range = MeshRange{0, 3};
+    ModelPlaybackState bone;
+    bone.sample.first = ModelClipSample{0, 0.};
+    bone.looping = false;
+    bone.morphOverrides[{binding->node, binding->attachment, 0}] = .25f;
+    require(scene.setModelPlayback(root, bone), "could not pose the bounded bone fixture");
+    draw(0., "animation-bone-start");
+    checkRight(5.25f);
+    require(std::abs(boxX.x - screenPoint(6.25f).x) < outlineTolerance, "the outline included faces beyond the current range");
+    require(scene.stepModelPlayback(root, 1.), "could not reach the last bone key");
+    draw(0., "animation-bone-end");
+    checkRight(6.25f);
+    require(std::abs(boxX.x - screenPoint(7.25f).x) < outlineTolerance, "the bone moved only one side of the outline");
+
+    const auto* modelRoot = scene.findNode(root);
+    const auto slotBounds = scene.visibleWorldBounds(*actor, &mesh);
+    const auto subtreeBounds = scene.visibleWorldBounds(*modelRoot);
+    require(slotBounds.min.x > 6.f && slotBounds.min == subtreeBounds.min && slotBounds.max == subtreeBounds.max,
+        "the moved slot overlapped its bind bounds or the subtree included hidden meshes");
+    const glm::vec2 viewport(io.DisplaySize.x, io.DisplaySize.y);
+    const auto hit = scene.pickViewport(view, screenPoint(6.55f, .33f), viewport);
+    require(hit && hit->node == actor->getId() && hit->slot == mesh.slotId() && !hit->hasFace &&
+        !scene.pickViewport(view, screenPoint(5.55f, .33f), viewport),
+        "the moved outline and posed object picking disagreed");
+
+    // 编辑关节局部变换时播放器采样不变，仍须放弃旧包围盒。
+    auto* joint = scene.findModelNode(root, asset->animations[0].tracks[0].node);
+    require(joint != nullptr, "could not resolve the bone for the cache invalidation check");
+    joint->getTransform().setLocalPosition({-.25f, 0.f, 0.f});
+    draw(0., "animation-bone-edit");
+    checkRight(6.f);
+    for (auto* sibling : scene.getMeshNodes()) {
+        if (sibling == actor) continue;
+        sibling->setVisible(true);
+        const auto siblingBounds = scene.visibleWorldBounds(*sibling);
+        const auto actorBounds = scene.visibleWorldBounds(*actor, &mesh);
+        const auto combined = scene.visibleWorldBounds(*modelRoot);
+        require(siblingBounds.isValid() && combined.min == (glm::min)(siblingBounds.min, actorBounds.min) &&
+            combined.max == (glm::max)(siblingBounds.max, actorBounds.max),
+            "parent selection did not combine both visible animated children");
+        sibling->setVisible(false);
+        break;
+    }
+    mesh.visible = false;
+    require(!scene.visibleWorldBounds(*actor, &mesh).isValid() && !scene.visibleWorldBounds(*modelRoot).isValid(),
+        "hidden slot remained in its own or its parent's outline");
 }
 } // 匿名命名空间结束
 

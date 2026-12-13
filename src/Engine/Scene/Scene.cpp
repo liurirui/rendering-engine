@@ -2,6 +2,7 @@
 #include <Base/Camera.h>
 #include <Assets/AssetManager.h>
 #include <Assets/AssetTypes.h>
+#include <Assets/MeshResource.h>
 #include <Base/Logger.h>
 #include <algorithm>
 #include <atomic>
@@ -524,6 +525,62 @@ std::size_t Scene::updateWorldTransforms() {
 	return updateWorldTransform(*root_, glm::mat4(1.f), false);
 }
 
+struct Mesh::PosedBounds {
+    std::weak_ptr<const MeshAsset> geometry;
+    std::uint64_t geometryRevision;
+    MeshRange range;
+    std::shared_ptr<const std::vector<std::uint32_t>> vertices;
+    glm::mat4 world;
+    MeshPose pose;
+    Bounds bounds;
+};
+
+Bounds Scene::visibleMeshWorldBounds(const SceneNode& node, const Mesh& mesh) const {
+    if (!mesh.visible || !mesh.resource ||
+        (mesh.range && (!mesh.range->indexCount || !mesh.range->valid(mesh.resource->indexCount())))) return {};
+    const auto& world = node.getTransform().worldMatrix();
+    const auto& geometry = mesh.geometryAsset();
+    if (!geometry || !geometry->deformation) return mesh.localBounds.transformed(world);
+
+    const auto determinant = glm::determinant(glm::dmat4(world));
+    if (!std::isfinite(determinant) || determinant == 0.) return {};
+    auto pose = modelMeshPose(node, mesh);
+    if (!pose) return {};
+    const auto range = mesh.range.value_or(MeshRange{0, static_cast<std::uint32_t>(mesh.resource->indexCount())});
+    // 局部编辑也能移动关节。以实际调色板和权重比较，覆盖未换动画采样的编辑。
+    const auto& cached = mesh.posedBounds_;
+    const bool sameGeometry = cached && cached->geometry.lock() == geometry &&
+        cached->geometryRevision == mesh.geometryRevision && cached->range == range;
+    if (sameGeometry && cached->world == world && cached->pose.joints == pose->joints &&
+        cached->pose.morphWeights == pose->morphWeights) return cached->bounds;
+
+    auto vertices = sameGeometry ? cached->vertices :
+        std::make_shared<const std::vector<std::uint32_t>>(meshBoundsVertexIndices(*geometry, range));
+    const auto bounds = posedMeshBoundsForVertices(*geometry, *pose, *vertices, world);
+    mesh.posedBounds_ = std::make_shared<const Mesh::PosedBounds>(Mesh::PosedBounds{
+        geometry, mesh.geometryRevision, range, std::move(vertices), world, std::move(*pose), bounds});
+    return bounds;
+}
+
+Bounds Scene::visibleSubtreeWorldBounds(const SceneNode& node) const {
+    Bounds result;
+    if (!node.isVisibleSelf()) return result;
+    const auto include = [&](const Bounds& bounds) {
+        if (!bounds.isValid()) return;
+        result.encapsulate(bounds.min);
+        result.encapsulate(bounds.max);
+    };
+    for (const auto& mesh : node.getMeshes()) include(visibleMeshWorldBounds(node, *mesh));
+    for (const auto& child : node.getChildren()) include(visibleSubtreeWorldBounds(*child));
+    return result;
+}
+
+Bounds Scene::visibleWorldBounds(const SceneNode& node, const Mesh* mesh) const {
+    if (!isVisibleInHierarchy(&node)) return {};
+    if (!mesh) return visibleSubtreeWorldBounds(node);
+    return node.findMesh(mesh->slotId()) == mesh ? visibleMeshWorldBounds(node, *mesh) : Bounds{};
+}
+
 SceneNode* Scene::pickObject(const Camera& camera, float mouseX, float mouseY,
     int viewportWidth, int viewportHeight, Mesh** pickedMesh) {
     if (viewportWidth <= 0 || viewportHeight <= 0) {
@@ -590,19 +647,17 @@ std::optional<MeshHit> Scene::pickRay(const glm::dvec3& origin, const glm::dvec3
         for (const auto& mesh : node->getMeshes()) {
             const auto& asset = mesh->geometryAsset();
             if (!mesh->visible || !asset) continue;
-            const auto range = mesh->range.value_or(MeshRange{0, static_cast<std::uint32_t>(asset->indices.size())});
             const bool deformed = bool(asset->deformation);
             MeshHit candidate{node->getId(), mesh->slotId(), 0, glm::dvec3(0.), glm::dvec3(0.), 0., !deformed};
             if (deformed) {
                 if (!allowDeformedBounds) continue;
-                const auto pose = modelMeshPose(*node, *mesh);
-                if (!pose) continue;
-                const auto bounds = posedMeshBounds(*asset, *pose, range, worldTransform);
+                const auto bounds = visibleMeshWorldBounds(*node, *mesh);
                 const auto point = firstBoundsPoint(bounds, origin, direction / scale);
                 if (!point) continue;
                 candidate.position = *point;
             } else {
                 if (!asset->bvh || !intersectsBounds(mesh->localBounds, localOrigin, localDirection)) continue;
+                const auto range = mesh->range.value_or(MeshRange{0, static_cast<std::uint32_t>(asset->indices.size())});
                 const auto hit = asset->bvh->intersect(*asset, range, localOrigin, localDirection);
                 if (!hit) continue;
                 candidate.position = glm::dvec3(world * glm::dvec4(hit->position, 1));

@@ -224,29 +224,8 @@ bool intersectMouseRayPlane(const CameraView& view, const glm::vec2& mousePositi
     return true;
 }
 
-void appendObjectBounds(const SceneNode* object, Bounds& result) {
-    if (!object || !object->isVisibleSelf()) return;
-    for (const auto& mesh : object->getMeshes()) {
-        if (!mesh || !mesh->localBounds.isValid()) continue;
-        const Bounds worldBounds = mesh->localBounds.transformed(object->getTransform().worldMatrix());
-        result.encapsulate(worldBounds.min);
-        result.encapsulate(worldBounds.max);
-    }
-    for (const auto& child : object->getChildren()) {
-        appendObjectBounds(child.get(), result);
-    }
-}
-
 void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
-    const glm::vec2& viewportSize, const SceneNode* object, const Mesh* mesh) {
-    if (!object) return;
-    Bounds bounds;
-    if (mesh && mesh->localBounds.isValid()) {
-        bounds = mesh->localBounds.transformed(object->getTransform().worldMatrix());
-    }
-    else {
-        appendObjectBounds(object, bounds);
-    }
+    const glm::vec2& viewportSize, const Bounds& bounds) {
     if (!bounds.isValid()) return;
 
     const glm::vec3 min = bounds.min;
@@ -397,7 +376,7 @@ void EditorUI::applyGizmoDelta(SceneNode& object, const CameraView& view, const 
     }
 }
 
-bool EditorUI::drawTransformGizmo(SceneNode& object, const Mesh* mesh, const CameraView& view,
+bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
     const glm::vec2& viewportSize) {
     Transform& transform = object.getTransform();
 
@@ -407,7 +386,7 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Mesh* mesh, const Cam
     const float axisLength = cameraDistance * 0.16f;
 
     ImDrawList* drawList = ImGui::GetForegroundDrawList();
-    drawSelectionOutline(drawList, viewProjection, viewportSize, &object, mesh);
+    drawSelectionOutline(drawList, viewProjection, viewportSize, selectionBounds);
     if (gizmoOperation_ == GizmoOperation::Select) return false;
 
     ImVec2 pivotScreen;
@@ -697,7 +676,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         const bool selectedNodeVisible = scene.isVisibleInHierarchy(selectedObject);
         if (!selectedNodeVisible) activeGizmoAxis_ = -1;
         const bool gizmoCapturedMouse = selectedNodeVisible &&
-            drawTransformGizmo(*selectedObject, selectedMesh, frame.view, viewportSize);
+            drawTransformGizmo(*selectedObject, scene.visibleWorldBounds(*selectedObject, selectedMesh), frame.view, viewportSize);
         const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoCapturedMouse &&
             mouse.x >= 0.0f && mouse.x < viewportSize.x && mouse.y >= 0.0f && mouse.y < viewportSize.y) {
