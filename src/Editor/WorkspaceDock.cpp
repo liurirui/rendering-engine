@@ -35,7 +35,7 @@ WorkspaceRect WorkspaceDock::split(DockRegion region, WorkspaceRect rect) {
     constexpr const char* names[]{"Left splitter", "Right splitter", "Bottom splitter"};
     const int axis = region == DockRegion::Bottom ? 1 : 0;
     const bool left = region == DockRegion::Left;
-    constexpr int width = 5;
+    const int width = layout_.units(5);
     if (rect.size[axis] <= width || rect.size[1 - axis] <= 0) return rect;
     auto handle = rect;
     handle.size[axis] = width;
@@ -124,7 +124,7 @@ void WorkspaceDock::tabs(DockRegion region) {
     const auto active = group.active;
     const auto available = ImGui::GetContentRegionAvail().x;
     const auto gap = ImGui::GetStyle().ItemSpacing.x;
-    const auto moreWidth = ImGui::GetFrameHeight() + 5.f;
+    const auto moreWidth = ImGui::GetFrameHeight() + layout_.units(5);
     const auto padding = ImGui::GetStyle().FramePadding.x;
     const auto tabWidth = [padding](WorkspacePanel tab) {
         return ImGui::CalcTextSize(tabLabel(tab), nullptr, true).x + 2 * padding;
@@ -191,11 +191,14 @@ void WorkspaceDock::finish() {
     const auto* payload = ImGui::GetDragDropPayload();
     if (payload && payload->IsDataType(payloadType) && !layout_.compact && !workspace_.maximized) {
         const auto& area = layout_.image;
-        const auto y = area.origin.y + area.size.y / 2 - 20;
-        if (!layout_.left.size.x) emptyTarget(DockRegion::Left, {{area.origin.x, y}, {80, 40}});
-        if (!layout_.right.size.x) emptyTarget(DockRegion::Right, {{area.origin.x + area.size.x - 80, y}, {80, 40}});
-        if (!layout_.bottom.size.y && layout_.logical.y >= 440)
-            emptyTarget(DockRegion::Bottom, {{area.origin.x + area.size.x / 2 - 40, area.origin.y + area.size.y - 40}, {80, 40}});
+        const glm::ivec2 size{layout_.units(80), layout_.units(40)};
+        const auto y = area.origin.y + (area.size.y - size.y) / 2;
+        if (!layout_.left.size.x) emptyTarget(DockRegion::Left, {{area.origin.x, y}, size});
+        if (!layout_.right.size.x) emptyTarget(DockRegion::Right, {{area.origin.x + area.size.x - size.x, y}, size});
+        if (!layout_.bottom.size.y) {
+            const auto x = area.origin.x + (area.size.x - size.x) / 2;
+            emptyTarget(DockRegion::Bottom, {{x, area.origin.y + area.size.y - size.y}, size});
+        }
     }
     if (move_) workspace_.dock(move_->panel, move_->region, move_->position);
 }

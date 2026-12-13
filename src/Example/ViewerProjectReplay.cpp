@@ -86,14 +86,19 @@ bool hasSavedColor(const Mesh& mesh) {
 }
 }
 
-ViewerProjectReplay::ViewerProjectReplay(GLFWwindow* window, const std::filesystem::path& output)
-    : window_(window), output_(output) {
+ViewerProjectReplay::ViewerProjectReplay(GLFWwindow* window, const std::filesystem::path& output, bool dpiReplay)
+    : dpiReplay_(dpiReplay), window_(window), output_(output) {
     ImGui::GetIO().IniFilename = nullptr;
     // 仅回放进程接管指针位置。窗口缩放可能触发系统位置通知，不能覆盖回放刚注入的逻辑坐标。
     glfwSetCursorPosCallback(window_, nullptr);
     glfwSetCursorEnterCallback(window_, nullptr);
     ImGui_ImplGlfw_CursorEnterCallback(window_, GLFW_TRUE);
     std::filesystem::create_directories(output_);
+    if (dpiReplay_) {
+        // 只对尺寸回放放宽系统默认的桌面边界，仍使用真实窗口和原交换链读回。
+        glfwSetWindowSizeLimits(window_, GLFW_DONT_CARE, GLFW_DONT_CARE, 3840, 2160);
+        return;
+    }
     for (const auto* name : shots) std::filesystem::remove(output_ / (std::string(name) + ".ppm"));
 }
 
@@ -121,7 +126,7 @@ void ViewerProjectReplay::noteSize(const ViewerWindowStatus& status) const {
 }
 
 void ViewerProjectReplay::beforeImports(ViewerSession& session) {
-    if (frame_ != 30) return;
+    if (dpiReplay_ || frame_ != 30) return;
     // 模拟本轮设备上传完成。新球位于相机到原球心的射线上，遮挡上次看到的球。
     const auto* sphere = savedSphere(session.scene());
     require(sphere && !sphere->getMeshes().empty(), "Missing occlusion target.");
@@ -142,8 +147,13 @@ void ViewerProjectReplay::beforeImports(ViewerSession& session) {
 }
 
 void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered,
-    const ViewerWindowStatus& status, float scale, std::uint64_t selected, const Workspace& workspace) {
+    const ViewerWindowStatus& status, float scale, std::uint64_t selected,
+    std::optional<std::uint32_t> face, const Workspace& workspace) {
     capture_ = nullptr;
+    if (dpiReplay_) {
+        replayDpi(session, rendered, status, selected, face, workspace);
+        return;
+    }
     const auto moveToPivot = [&](float offset = 0.f) {
         const auto* object = session.scene().findNode(attachedNode_);
         require(object && selected == attachedNode_, "Temporary panel changed selection.");
@@ -520,6 +530,7 @@ bool ViewerProjectReplay::afterPresent(const ViewerWindowStatus& status, const s
             ++written_;
         }
     }
+    if (dpiReplay_) return advanceDpiReplay();
     // 图表帧还要读回原交换链。完成呈现和读回后才能调整下一帧窗口。
     if (frame_ == 47) glfwSetWindowSize(window_, 920, 640);
     if (frame_ == 63) glfwSetWindowSize(window_, 1280, 720);

@@ -62,6 +62,7 @@ public:
 
     void workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window);
     std::uint64_t selectedNodeId() const { return selectedNodeId_; }
+    std::optional<std::uint32_t> selectedFace() const { return selectedFace_; }
     // 材质展台可将选中槽的现有检查器放到工作台首屏。
     void selectNode(const Scene& scene, std::uint64_t id, bool materialFirst = false);
 
@@ -89,13 +90,14 @@ private:
     char search_[128]{};
     std::unordered_set<std::uint64_t> matchingNodes_;
     bool transformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
-        const WorkspaceRect& image, ProjectDocument* input);
+        const WorkspaceRect& image, float uiScale, ProjectDocument* input);
     void applyGizmoDelta(SceneNode& object, const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);
 
     struct PanelContext;
     void drawFiles(PanelContext& ui);
     void drawToolbar(PanelContext& ui);
+    void showPanel(Workspace& workspace, WorkspacePanel panel, bool temporary);
     void drawLayoutMenu(Workspace& workspace, bool compact);
     void drawInspector(PanelContext& ui);
     void drawAssets(PanelContext& ui);

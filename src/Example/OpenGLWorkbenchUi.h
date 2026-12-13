@@ -9,7 +9,7 @@ class OpenGLWorkbenchUi {
 public:
     ~OpenGLWorkbenchUi();
     bool initialize(GLFWwindow* window, const char* glslVersion);
-    void beginFrame();
+    void beginFrame(bool replaceFonts = false);
     void render();
     void shutdown();
 

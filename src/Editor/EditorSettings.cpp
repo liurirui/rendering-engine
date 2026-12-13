@@ -248,7 +248,8 @@ void EditorUI::drawEnvironment(RenderFrameOptions& frameOptions, const RenderedF
 void EditorUI::drawWindowControls(EditorWindowControls* windowControls) {
     if (windowControls && ImGui::CollapsingHeader("Window presentation")) {
         const auto& status = windowControls->applied;
-        ImGui::Text("Window %d x %d logical", status.logicalSize.x, status.logicalSize.y);
+        ImGui::Text("Window %d x %d, UI %.0f%%", status.logicalSize.x, status.logicalSize.y, status.uiScale * 100.f);
+        ImGui::Text("Framebuffer %d x %d", status.framebufferSize.x, status.framebufferSize.y);
         ImGui::Checkbox("VSync", &windowControls->requested.vsync);
         ImGui::SliderInt(fieldLabel("Frame limit (FPS)").c_str(), &windowControls->requested.frameLimit, 0,
             ViewerPresentationSettings::maximumFrameLimit, "%d", ImGuiSliderFlags_AlwaysClamp);

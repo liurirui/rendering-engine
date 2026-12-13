@@ -132,6 +132,48 @@ void checkMapping() {
     check(odd.pixels == WorkspaceRect{{1, 1}, {3, 3}}, "rounded extent before computing the far edge");
 }
 
+void checkDpi() {
+    // Win32 的鼠标和客户区都按窗口像素上报。150% 只放大界面常量。
+    ViewerWindowStatus window{{}, {}, {2160, 1350}, {2160, 1350}};
+    window.uiScale = 1.5f;
+    const auto scaled = WorkspaceLayout::arrange(window, true);
+    check(scaled.image == WorkspaceRect{{360, 114}, {1320, 942}} && scaled.pixels == scaled.image &&
+        scaled.pixelAt({1020, 585}) == glm::ivec2(660, 471) && !scaled.pixelAt({1680, 585}),
+        "window DPI changed the normalized pointer twice");
+    check(WorkspaceLayout::arrange(window, false).pixels == WorkspaceRect{{0, 0}, {2160, 1350}},
+        "no-UI window was reduced by the workbench scale");
+    window.logicalSize = window.framebufferSize = {3840, 2160};
+    const auto uhd = WorkspaceLayout::arrange(window, true);
+    check(uhd.image == WorkspaceRect{{360, 114}, {3000, 1752}} && uhd.pixels == uhd.image &&
+        uhd.pixelAt({1860, 990}) == glm::ivec2(1500, 876), "wrong 4K viewport");
+    window.logicalSize = window.framebufferSize = {1380, 960};
+    const auto compact = WorkspaceLayout::arrange(window, true, true);
+    check(compact.compact && !compact.pixelAt({479, 300}) && compact.pixelAt({480, 300}) == glm::ivec2(480, 186),
+        "scaled temporary panel did not block the covered viewport");
+    Workspace workspace;
+    window.logicalSize = window.framebufferSize = {1920, 600};
+    workspace.maximized = true;
+    check(!workspace.layout(window).compact && workspace.layout(window).needsTemporaryPanels(),
+        "maximized window masked short restored dimensions");
+    workspace.maximized = false;
+    workspace.temporaryOpen = true;
+    const auto shortWindow = workspace.layout(window);
+    check(shortWindow.compact && shortWindow.visible.origin.x == 480 && !shortWindow.pixelAt({100, 250}),
+        "short window cannot show a temporary panel");
+    window.logicalSize = window.framebufferSize = {1920, 660};
+    check(!workspace.layout(window).compact && workspace.layout(window).bottom.size.y == 180,
+        "usable height did not restore the bottom dock");
+    window.uiScale = 1.25f;
+    window.logicalSize = {1800, 1125};
+    window.framebufferSize = {2700, 1688};
+    const auto mixed = WorkspaceLayout::arrange(window, true);
+    check(mixed.image == WorkspaceRect{{300, 95}, {1100, 784}} &&
+        mixed.pixels == WorkspaceRect{{450, 143}, {1650, 1176}}, "mixed DPI and framebuffer scale");
+    auto stale = mixed;
+    stale.uiScale = 1.f;
+    check(!stale.sameImage(mixed), "scale change accepted stale input");
+}
+
 void checkHistory() {
     const auto layout = screen({1440, 900}, {2160, 1350});
     Camera camera({0, 0, 3});
@@ -164,6 +206,7 @@ int main() try {
     checkPanels();
     checkProfiles();
     checkMapping();
+    checkDpi();
     checkHistory();
     std::cout << "Workspace mapping and presentation history passed\n";
     return 0;

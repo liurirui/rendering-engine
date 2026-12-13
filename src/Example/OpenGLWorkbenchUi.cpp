@@ -17,8 +17,13 @@ bool OpenGLWorkbenchUi::initialize(GLFWwindow* window, const char* glslVersion) 
     return initialized_;
 }
 
-void OpenGLWorkbenchUi::beginFrame() {
+void OpenGLWorkbenchUi::beginFrame(bool replaceFonts) {
     window_.makeCurrent();
+    if (replaceFonts) {
+        // 此时新图集已经构建成功。GL 对已提交绘制保留旧纹理引用。
+        ImGui_ImplOpenGL3_DestroyFontsTexture();
+        ImGui_ImplOpenGL3_CreateFontsTexture();
+    }
     ImGui_ImplOpenGL3_NewFrame();
     window_.beginFrame();
 }

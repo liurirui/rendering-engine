@@ -93,9 +93,11 @@ void VulkanWorkbenchUi::prepareRenderer(VulkanWindowDevice device, VulkanWindowA
         ", min=" + std::to_string(minimum) + ", format=" + std::to_string(attachment_.format));
 }
 
-void VulkanWorkbenchUi::beginFrame(VulkanRenderContext& context) {
+void VulkanWorkbenchUi::beginFrame(VulkanRenderContext& context, bool replaceFonts) {
     window_.makeCurrent();
     prepareRenderer(context.windowDevice(), context.windowAttachment());
+    // 已成功获取当前帧并等过上一帧围栏。NewFrame 只在没有字体纹理时上传新图集。
+    if (replaceFonts) ImGui_ImplVulkan_DestroyFontsTexture();
     ImGui_ImplVulkan_NewFrame();
     window_.beginFrame();
 }

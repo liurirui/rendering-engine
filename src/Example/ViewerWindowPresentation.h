@@ -18,6 +18,7 @@ struct ViewerWindowReplay {
     std::optional<unsigned> tick;
     std::filesystem::path snapshot;
     std::filesystem::path projectTrace;
+    bool dpiReplay = false;
     std::filesystem::path workspaceDirectory;
 };
 

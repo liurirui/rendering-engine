@@ -85,6 +85,11 @@ struct WorkspaceRect {
 struct WorkspaceLayout {
     glm::ivec2 logical{0};
     glm::ivec2 framebuffer{0};
+    // 除 pixels 外，矩形与鼠标都使用 GLFW 窗口坐标。仅将布局常量换算到窗口单位。
+    float uiScale = 1.f;
+    int units(int logicalPixels) const;
+    // 只看可用尺寸，不看 M。菜单请求面板会先退出最大化。
+    bool needsTemporaryPanels() const { return logical.x <= units(1050) || logical.y < units(440); }
     bool compact = false;
     bool presentation = false;
     WorkspaceRect image;

@@ -10,7 +10,7 @@ class VulkanWorkbenchUi {
 public:
     ~VulkanWorkbenchUi();
     bool initialize(GLFWwindow* window);
-    void beginFrame(VulkanRenderContext& context);
+    void beginFrame(VulkanRenderContext& context, bool replaceFonts = false);
     bool render(VulkanRenderContext& context);
     void shutdown();
 

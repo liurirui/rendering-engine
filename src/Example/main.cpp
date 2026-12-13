@@ -194,6 +194,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             replay.projectTrace = std::filesystem::u8path(argument.substr(20));
             if (replay.projectTrace.empty()) invalidReplayRequest = true;
         }
+        else if (argument == "--workspace-dpi-replay") replay.dpiReplay = true;
         else if (argument == "--play-model") imports.play = true;
         else if (argument == "--model-smoke") imports.smoke = true;
         else if (argument == "--model-close-smoke") imports.smoke = imports.closeDuringUpload = true;
@@ -385,7 +386,8 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     const bool smokeMode = smoke || imports.smoke || clockSmoke || windowRecovery || vulkanUiSmoke != ViewerWorkbenchSmoke::None;
     if (!sceneSpecified && sceneKind == ViewerSceneKind::Default && !smokeMode && imports.path.empty() && projectPath.empty())
         sceneKind = ViewerSceneKind::PbrGrid;
-    if (!arguments || invalidReplayRequest || ((replay.tick || !replay.snapshot.empty()) && smokeMode) ||
+    if (!arguments || invalidReplayRequest || (replay.dpiReplay && replay.projectTrace.empty()) ||
+        ((replay.tick || !replay.snapshot.empty()) && smokeMode) ||
         (!replay.snapshot.empty() && !imports.path.empty()) ||
         (!projectPath.empty() && (smokeMode || !imports.path.empty())) ||
         (!replay.projectTrace.empty() && (noUi || projectPath.empty() || replay.tick || !replay.snapshot.empty()))) {
@@ -544,7 +546,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         Logger::Error("Failed to initialize the OpenGL workbench UI.");
         return 1;
     }
-    if (!noUi) prepareViewerStyle();
+    ViewerStyle style;
     if (!noUi) glfwSetWindowSize(window, 1280, 720);
     const bool snapshot = !replay.snapshot.empty();
     if (snapshot && !noUi) ImGui::GetIO().IniFilename = nullptr;
@@ -554,7 +556,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     ViewerCadence cadence;
     bool recoveryPassed = false;
     std::optional<ViewerProjectReplay> projectReplay;
-    if (!replay.projectTrace.empty()) projectReplay.emplace(window, replay.projectTrace / "gl");
+    if (!replay.projectTrace.empty()) projectReplay.emplace(window, replay.projectTrace / "gl", replay.dpiReplay);
     if (recovery) workspace.activate(WorkspacePanel::Rendering);
     const auto workspaceFile = !noUi
         ? openViewerWorkspace(workspace, replay, clockSmoke || imports.smoke || windowRecovery)
@@ -610,13 +612,16 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         session.pollImports(frameOptions);
         if (requestedSwapInterval != static_cast<int>(windowOptions.vsync))
             requestedSwapInterval = requestOpenGLSwapInterval(windowOptions.vsync);
+        const float uiScale = projectReplay ? projectReplay->uiScale() :
+            (recovery || noUi ? 1.f : viewerWindowScale(window));
         if (!noUi) {
             windowInput.beforeUiFrame();
-            workbenchUi.beginFrame();
+            workbenchUi.beginFrame(style.prepare(uiScale));
         }
         auto windowStatus = viewerWindowStatus(window, "OpenGL",
             requestedSwapInterval ? "Requested interval 1" : "Requested interval 0", display_w, display_h);
         windowStatus.presentationFps = cadence.fps;
+        windowStatus.uiScale = uiScale;
         if (!noUi) {
             if (windowInput.closeShortcut(workspace)) glfwSetWindowShouldClose(window, GLFW_TRUE);
             editorUI.workspaceKeys(workspace, windowStatus);
@@ -695,7 +700,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             else if (action.retry) loader.retry(scene);
             if (recovery) recovery->afterEditorDraw();
             if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus,
-                frameOptions.renderScale, editorUI.selectedNodeId(), workspace);
+                frameOptions.renderScale, editorUI.selectedNodeId(), editorUI.selectedFace(), workspace);
             workbenchUi.render();
         }
 

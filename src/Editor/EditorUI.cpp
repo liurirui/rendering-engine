@@ -386,7 +386,7 @@ void EditorUI::applyGizmoDelta(SceneNode& object, const CameraView& view, const 
 }
 
 bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
-    const WorkspaceRect& image, ProjectDocument* input) {
+    const WorkspaceRect& image, float uiScale, ProjectDocument* input) {
     Transform& transform = object.getTransform();
 
     const glm::mat4 viewProjection = view.viewProjection();
@@ -406,7 +406,8 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
     std::array<std::vector<ImVec2>, 3> rotationRings;
     std::array<bool, 3> visibleAxes{};
     int hoveredAxis = -1;
-    float nearestDistance = 10.0f;
+    const float hitRadius = 10.f * uiScale;
+    float nearestDistance = hitRadius;
     for (int axis = 0; axis < 3; ++axis) {
         if (!projectWorldPoint(gizmoPivot_ + kWorldAxes[axis] * axisLength, viewProjection,
             image, endPoints[axis])) continue;
@@ -425,7 +426,7 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
                     rotationRings[axis].push_back(screenPoint);
                 }
             }
-            distance = 10.0f;
+            distance = hitRadius;
             for (size_t point = 1; point < rotationRings[axis].size(); ++point) {
                 distance = glm::min(distance, distanceToSegment(mouse, rotationRings[axis][point - 1], rotationRings[axis][point]));
             }
@@ -444,7 +445,7 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
     if (gizmoOperation_ == GizmoOperation::Scale) {
         const float centerDistance = std::sqrt((mouse.x - pivotScreen.x) * (mouse.x - pivotScreen.x) +
             (mouse.y - pivotScreen.y) * (mouse.y - pivotScreen.y));
-        if (centerDistance < 10.0f) hoveredAxis = 3;
+        if (centerDistance < hitRadius) hoveredAxis = 3;
     }
 
     if (!input) {
@@ -454,14 +455,14 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
             if (gizmoOperation_ == GizmoOperation::Rotate) {
                 // 旋转模式以屏幕圆环作为可视提示；拖动轴向投影可调整相应 Euler 分量。
                 for (size_t point = 1; point < rotationRings[axis].size(); ++point) {
-                    drawList->AddLine(rotationRings[axis][point - 1], rotationRings[axis][point], color, 2.5f);
+                    drawList->AddLine(rotationRings[axis][point - 1], rotationRings[axis][point], color, 2.5f * uiScale);
                 }
             }
             else {
-                drawList->AddLine(pivotScreen, endPoints[axis], color, 3.0f);
+                drawList->AddLine(pivotScreen, endPoints[axis], color, 3.0f * uiScale);
                 if (gizmoOperation_ == GizmoOperation::Scale) {
-                    drawList->AddRectFilled(ImVec2(endPoints[axis].x - 5.0f, endPoints[axis].y - 5.0f),
-                        ImVec2(endPoints[axis].x + 5.0f, endPoints[axis].y + 5.0f), color);
+                    drawList->AddRectFilled(ImVec2(endPoints[axis].x - 5.0f * uiScale, endPoints[axis].y - 5.0f * uiScale),
+                        ImVec2(endPoints[axis].x + 5.0f * uiScale, endPoints[axis].y + 5.0f * uiScale), color);
                 }
                 else {
                     // Move 模式使用箭头而不是圆点，清晰表达可沿该轴正方向平移。
@@ -471,22 +472,22 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
                     if (axisLengthOnScreen > 1e-4f) {
                         const glm::vec2 direction = axisDirection / axisLengthOnScreen;
                         const glm::vec2 perpendicular(-direction.y, direction.x);
-                        const ImVec2 base(endPoints[axis].x - direction.x * 14.0f,
-                            endPoints[axis].y - direction.y * 14.0f);
+                        const ImVec2 base(endPoints[axis].x - direction.x * 14.0f * uiScale,
+                            endPoints[axis].y - direction.y * 14.0f * uiScale);
                         drawList->AddTriangleFilled(endPoints[axis],
-                            ImVec2(base.x + perpendicular.x * 6.0f, base.y + perpendicular.y * 6.0f),
-                            ImVec2(base.x - perpendicular.x * 6.0f, base.y - perpendicular.y * 6.0f), color);
+                            ImVec2(base.x + perpendicular.x * 6.0f * uiScale, base.y + perpendicular.y * 6.0f * uiScale),
+                            ImVec2(base.x - perpendicular.x * 6.0f * uiScale, base.y - perpendicular.y * 6.0f * uiScale), color);
                     }
                 }
             }
         }
         if (gizmoOperation_ == GizmoOperation::Scale) {
             const ImU32 centerColor = activeGizmoAxis_ == 3 ? IM_COL32(255, 220, 70, 255) : IM_COL32(240, 240, 240, 255);
-            drawList->AddRectFilled(ImVec2(pivotScreen.x - 6.0f, pivotScreen.y - 6.0f),
-                ImVec2(pivotScreen.x + 6.0f, pivotScreen.y + 6.0f), centerColor);
+            drawList->AddRectFilled(ImVec2(pivotScreen.x - 6.0f * uiScale, pivotScreen.y - 6.0f * uiScale),
+                ImVec2(pivotScreen.x + 6.0f * uiScale, pivotScreen.y + 6.0f * uiScale), centerColor);
         }
         else {
-            drawList->AddCircleFilled(pivotScreen, 5.0f, IM_COL32(240, 240, 240, 255));
+            drawList->AddCircleFilled(pivotScreen, 5.0f * uiScale, IM_COL32(240, 240, 240, 255));
         }
 
         return false;
@@ -558,7 +559,7 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
 }
 
 void EditorUI::workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window) {
-    if (window.logicalSize.x > 1050) workspace.temporaryOpen = false;
+    if (!workspace.layout(window).needsTemporaryPanels()) workspace.temporaryOpen = false;
     if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) || ImGui::IsAnyItemActive() ||
         ImGui::GetIO().WantTextInput) return;
     if (ImGui::IsKeyPressed(ImGuiKey_M, false) && !ImGui::GetIO().KeyMods) {
@@ -587,7 +588,7 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     auto* selected = selectionSceneId_ == scene.getInstanceId() ? scene.findNode(selectedNodeId_) : nullptr;
     auto* mesh = selected && selectedMeshSlot_ ? selected->findMesh(*selectedMeshSlot_) : nullptr;
     if (!scene.isVisibleInHierarchy(selected)) activeGizmoAxis_ = -1;
-    else if (transformGizmo(*selected, scene.visibleWorldBounds(*selected, mesh), previous->camera, image, &document)) return;
+    else if (transformGizmo(*selected, scene.visibleWorldBounds(*selected, mesh), previous->camera, image, previous->layout.uiScale, &document)) return;
     if (io.WantCaptureMouse || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) || !previous->layout.visible.contains(mouse)) return;
 
     // screenRay 接受连续坐标，不先量化到像素中心，也不使用 TAAU 内部目标尺寸。
@@ -681,7 +682,7 @@ void drawProfiler(Renderer& renderer, AssetManager& assetManager) {
         ImGui::Text("Reload Success / Failed: %llu / %llu",
             static_cast<unsigned long long>(stats.successfulReloads),
             static_cast<unsigned long long>(stats.failedReloads));
-        if (ImGui::Button("Reload Shaders", ImVec2(160, 26))) assetManager.getShaderLibrary().requestReload();
+        if (ImGui::Button("Reload Shaders")) assetManager.getShaderLibrary().requestReload();
     }
 }
 
@@ -728,14 +729,33 @@ void EditorUI::drawConsole() {
     ImGui::TextUnformatted(consoleTail_.c_str());
 }
 
+void EditorUI::showPanel(Workspace& workspace, WorkspacePanel panel, bool temporary) {
+    if (!temporary) {
+        workspace.activate(panel);
+        return;
+    }
+    // 临时查看不改写宽窗的活动页、隐藏和折叠偏好。
+    workspace.maximized = false;
+    temporaryPanel_ = panel;
+    workspace.temporaryOpen = true;
+}
+
 void EditorUI::drawLayoutMenu(Workspace& workspace, bool compact) {
     constexpr const char* modes[]{"Edit", "Debug", "Present"};
     constexpr const char* regions[]{"Left", "Right", "Bottom"};
-    for (const auto mode : workspaceModes) {
-        if (toolButton(modes[static_cast<unsigned>(mode)], mode == workspace.mode()))
-            workspace.switchMode(mode);
-        ImGui::SameLine();
+    const bool shortBar = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 24.f;
+    if (shortBar && ImGui::Button("Mode")) ImGui::OpenPopup("Modes");
+    if (!shortBar || ImGui::BeginPopup("Modes")) {
+        for (const auto mode : workspaceModes) {
+            if (toolButton(modes[static_cast<unsigned>(mode)], mode == workspace.mode())) {
+                workspace.switchMode(mode);
+                if (shortBar) ImGui::CloseCurrentPopup();
+            }
+            if (!shortBar) ImGui::SameLine();
+        }
+        if (shortBar) ImGui::EndPopup();
     }
+    if (shortBar) ImGui::SameLine();
     if (ImGui::Button("Layout")) ImGui::OpenPopup("Workspace layout");
     if (!ImGui::BeginPopup("Workspace layout")) return;
     if (workspace.recovered()) ImGui::TextUnformatted("Invalid file. Using default layouts.");
@@ -754,11 +774,7 @@ void EditorUI::drawLayoutMenu(Workspace& workspace, bool compact) {
     for (auto panel : workspacePanels) {
         const auto& group = workspace.group(workspace.regionOf(panel));
         if (ImGui::MenuItem(panelKey(panel), nullptr, !group.collapsed && !workspace.hidden(panel))) {
-            workspace.activate(panel);
-            if (compact) {
-                temporaryPanel_ = panel;
-                workspace.temporaryOpen = true;
-            }
+            showPanel(workspace, panel, compact);
         }
     }
     ImGui::EndPopup();
@@ -845,23 +861,31 @@ void EditorUI::drawFiles(PanelContext& ui) {
         dialog->Close();
     }
     if (project) {
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 13.f);
+        const bool shortBar = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 42.f;
         const auto active = std::find_if(project->scenes.begin(), project->scenes.end(),
             [&](const auto& choice) { return choice.id == project->sceneId; });
-        if (active != project->scenes.end() && ImGui::BeginCombo("Scene", active->label.data())) {
-            for (const auto& sceneChoice : project->scenes) {
-                const bool selected = sceneChoice.id == project->sceneId;
-                if (ImGui::Selectable(sceneChoice.label.data(), selected) && !selected)
-                    ui.submit(ProjectActionKind::SelectScene, std::string(sceneChoice.id));
-                if (selected) ImGui::SetItemDefaultFocus();
+        if (active != project->scenes.end()) {
+            const float width = ImGui::GetFontSize() * (shortBar ? 7.f : 13.f);
+            const auto label = compactLabel(std::string(active->label),
+                width - ImGui::GetFrameHeight() - 2.f * ImGui::GetStyle().FramePadding.x);
+            ImGui::SetNextItemWidth(width);
+            if (ImGui::BeginCombo(shortBar ? "##Scene" : "Scene", label.c_str())) {
+                for (const auto& sceneChoice : project->scenes) {
+                    const bool selected = sceneChoice.id == project->sceneId;
+                    if (ImGui::Selectable(sceneChoice.label.data(), selected) && !selected)
+                        ui.submit(ProjectActionKind::SelectScene, std::string(sceneChoice.id));
+                    if (selected) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            } else if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%.*s", int(active->label.size()), active->label.data());
             }
-            ImGui::EndCombo();
         }
         ImGui::SameLine();
         if (ImGui::Button("File")) ImGui::OpenPopup("Project files");
         ImGui::SameLine();
         if (ui.workspace) {
-            drawLayoutMenu(*ui.workspace, ui.presentation.layout.compact);
+            drawLayoutMenu(*ui.workspace, ui.presentation.layout.needsTemporaryPanels());
             ImGui::SameLine();
         }
     }
@@ -888,7 +912,7 @@ void EditorUI::drawFiles(PanelContext& ui) {
         if (project) ImGui::EndPopup();
     }
     if (project) {
-        const auto name = compactLabel(project->title, ImGui::GetContentRegionAvail().x - 20.f);
+        const auto name = compactLabel(project->title, ImGui::GetContentRegionAvail().x - ImGui::GetFontSize() * 1.5f);
         ImGui::AlignTextToFramePadding();
         ImGui::Text("%s%s", name.c_str(), document.hasUnsavedChanges() ? " *" : "");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%.*s", project->title.c_str(),
@@ -903,47 +927,52 @@ void EditorUI::drawToolbar(PanelContext& ui) {
         if (ImGui::Button("Panels")) ui.workspace->temporaryOpen = !ui.workspace->temporaryOpen;
         ImGui::SameLine();
     }
+    const bool shortBar = ui.workspace && ImGui::GetContentRegionAvail().x < 40.f * ImGui::GetFontSize();
+    if (shortBar) {
+        if (ImGui::Button("Tools")) ImGui::OpenPopup("Workspace actions");
+        if (!ImGui::BeginPopup("Workspace actions")) return;
+    }
     if (ui.presentation.layout.presentation && ui.workspace) {
         ImGui::Checkbox("Stats", &ui.workspace->showPresentationStats);
     } else {
         if (inspector_.drawHistory(ui.scene, ui.document.history())) ui.options.resetMotionHistory = true;
-        ImGui::SameLine();
+        if (!shortBar) ImGui::SameLine();
         ImGui::BeginDisabled(!viewportToolsEnabled);
         if (toolButton("Select (Q)", gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
-        ImGui::SameLine();
+        if (!shortBar) ImGui::SameLine();
         if (toolButton("Move (W)", gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
-        ImGui::SameLine();
+        if (!shortBar) ImGui::SameLine();
         if (toolButton("Rotate (E)", gizmoOperation_ == GizmoOperation::Rotate)) gizmoOperation_ = GizmoOperation::Rotate;
-        ImGui::SameLine();
+        if (!shortBar) ImGui::SameLine();
         if (toolButton("Scale (R)", gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
         ImGui::EndDisabled();
     }
     if (!viewportToolsEnabled) {
-        ImGui::SameLine();
+        if (!shortBar) ImGui::SameLine();
         ImGui::TextDisabled(scenePresented ? "Lens preview" : "Read-only preview");
     }
     const char* maximize = ui.workspace && ui.workspace->maximized ? "Restore (M)" : "Maximize (M)";
     const auto& style = ImGui::GetStyle();
     const auto width = ImGui::CalcTextSize(maximize).x + ImGui::CalcTextSize("Reset camera").x +
         style.FramePadding.x * 4 + style.ItemSpacing.x;
-    ImGui::SameLine();
+    if (!shortBar) ImGui::SameLine();
     const float remaining = ImGui::GetContentRegionAvail().x;
-    const bool overflow = ui.workspace && remaining < width;
+    const bool overflow = !shortBar && ui.workspace && remaining < width;
     if (overflow) {
         if (ImGui::Button("More")) ImGui::OpenPopup("View tools");
         if (!ImGui::BeginPopup("View tools")) return;
-    } else if (ui.workspace) {
+    } else if (!shortBar && ui.workspace) {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + remaining - width);
     }
     if (ui.windowControls) {
         ui.windowControls->resetCamera = ImGui::Button("Reset camera");
-        if (!overflow && ui.workspace) ImGui::SameLine();
+        if (!shortBar && !overflow && ui.workspace) ImGui::SameLine();
     }
     if (ui.workspace && ImGui::Button(maximize)) {
         ui.workspace->temporaryOpen = false;
         ui.workspace->maximized = !ui.workspace->maximized;
     }
-    if (overflow) ImGui::EndPopup();
+    if (shortBar || overflow) ImGui::EndPopup();
 }
 
 void EditorUI::drawInspector(PanelContext& ui) {
@@ -1107,13 +1136,13 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
             ui.windowControls, ui.renderer);
         break;
     case Panel::Imports:
-        if (modelAction.busy) modelAction.cancel = ImGui::Button("Cancel Import", ImVec2(160, 30));
-        else if (ImGui::Button("Load Model", ImVec2(160, 30))) openModelDialog_ = true;
+        if (modelAction.busy) modelAction.cancel = ImGui::Button("Cancel Import");
+        else if (ImGui::Button("Load Model")) openModelDialog_ = true;
         if (!modelAction.status.empty()) ImGui::TextUnformatted(modelAction.status.c_str());
         if (modelAction.retryable) modelAction.retry = ImGui::Button("Retry Import");
         ImGui::BeginDisabled(textures.busy());
         if (textureAction.target && textureAction.target->resolve(scene) && textureAction.label &&
-            ImGui::Button(textureAction.label, ImVec2(160, 30)))
+            ImGui::Button(textureAction.label))
             textures.choose(scene, *textureAction.target, "map.baseColor");
         ImGui::EndDisabled();
         if (!textures.status().empty()) ImGui::TextWrapped("%s", textures.status().c_str());
@@ -1127,7 +1156,9 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
 }
 
 void EditorUI::drawGroup(PanelContext& ui, WorkspaceDock& dock, DockRegion region, WorkspaceRect rect) {
-    if (rect.size.x <= 0 || rect.size.y <= 34) return;
+    const auto& layout = ui.presentation.layout;
+    const int tabHeight = layout.units(34);
+    if (rect.size.x <= 0 || rect.size.y <= tabHeight) return;
     auto& workspace = *ui.workspace;
     const auto& group = workspace.group(region);
     const bool compact = ui.presentation.layout.compact;
@@ -1137,9 +1168,9 @@ void EditorUI::drawGroup(PanelContext& ui, WorkspaceDock& dock, DockRegion regio
     const auto active = compact ? temporaryPanel_ : group.active;
     if (!compact) rect = dock.split(region, rect);
     constexpr const char* names[]{"Left tabs", "Right tabs", "Bottom tabs"};
-    beginPanel(names[static_cast<unsigned>(region)], {rect.origin, {rect.size.x, 34}});
+    beginPanel(names[static_cast<unsigned>(region)], {rect.origin, {rect.size.x, tabHeight}});
     if (compact) {
-        ImGui::SetNextItemWidth(-65);
+        ImGui::SetNextItemWidth(-float(layout.units(65)));
         if (ImGui::BeginCombo("##Panel", panelKey(temporaryPanel_))) {
             for (auto dock : {DockRegion::Left, DockRegion::Right, DockRegion::Bottom})
                 for (auto tab : workspace.group(dock).tabs)
@@ -1152,8 +1183,8 @@ void EditorUI::drawGroup(PanelContext& ui, WorkspaceDock& dock, DockRegion regio
         dock.tabs(region);
     }
     ImGui::End();
-    rect.origin.y += 34;
-    rect.size.y -= 34;
+    rect.origin.y += tabHeight;
+    rect.size.y -= tabHeight;
     beginPanel(panelKey(active), rect, true);
     ImGui::PushTextWrapPos();
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * .53f);
@@ -1170,24 +1201,27 @@ void EditorUI::drawStatus(PanelContext& ui) {
     beginPanel("Workspace status", layout.status);
     ImGui::SetCursorPosY(std::floor((layout.status.size.y - ImGui::GetFontSize()) * .5f));
     if (!inspector_.status().empty()) {
-        ImGui::TextColored({1.f, .65f, .3f, 1.f}, "! Edit rejected");
+        ImGui::TextColored({1.f, .65f, .3f, 1.f}, "%s", layout.needsTemporaryPanels() ? "! Edit" : "! Edit rejected");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", inspector_.status().c_str());
         ImGui::SameLine();
     }
-    ImGui::Text("%.*s  |  %.*s  |  Scene %d x %d  |  Display %d x %d", int(status.backend.size()),
-        status.backend.data(), int(status.presentMode.size()), status.presentMode.data(),
-        frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
+    const bool shortBar = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 42.f;
+    if (shortBar && ImGui::SmallButton("Scene")) ImGui::OpenPopup("Scene status");
+    if (!shortBar || ImGui::BeginPopup("Scene status")) {
+        ImGui::Text("%.*s  |  %.*s", int(status.backend.size()), status.backend.data(),
+            int(status.presentMode.size()), status.presentMode.data());
+        if (!shortBar) ImGui::SameLine();
+        ImGui::Text("Scene %d x %d  |  Display %d x %d",
+            frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
+        if (shortBar) ImGui::EndPopup();
+    }
     ImGui::SameLine();
     if (status.presentationFps > 0.) ImGui::Text("%.1f FPS", status.presentationFps);
     else ImGui::TextDisabled("Sampling FPS");
     if (!layout.presentation) {
         ImGui::SameLine();
         if (ImGui::SmallButton("Profiler")) {
-            ui.workspace->activate(WorkspacePanel::Profiler);
-            if (layout.logical.x <= 1050) {
-                temporaryPanel_ = WorkspacePanel::Profiler;
-                ui.workspace->temporaryOpen = true;
-            }
+            showPanel(*ui.workspace, WorkspacePanel::Profiler, layout.needsTemporaryPanels());
         }
     }
     ImGui::End();
@@ -1265,7 +1299,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         const ImVec2 end(start.x + visible.size.x, start.y + visible.size.y);
         auto* foreground = ImGui::GetForegroundDrawList();
         foreground->PushClipRect(start, end, true);
-        transformGizmo(*selectedObject, scene.visibleWorldBounds(*selectedObject, selectedMesh), frame.view, image, nullptr);
+        transformGizmo(*selectedObject, scene.visibleWorldBounds(*selectedObject, selectedMesh), frame.view, image, presentation.layout.uiScale, nullptr);
         foreground->PopClipRect();
         if (selectedFace_ && selectedMesh->visible) {
             auto* background = ImGui::GetBackgroundDrawList();

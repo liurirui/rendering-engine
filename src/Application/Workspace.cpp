@@ -227,6 +227,10 @@ WorkspaceLayout WorkspaceLayout::arrange(const ViewerWindowStatus& window, bool 
     return defaults.layout(window, workbench);
 }
 
+int WorkspaceLayout::units(int logicalPixels) const {
+    return int(std::round(logicalPixels * uiScale));
+}
+
 WorkspaceLayout Workspace::layout(const ViewerWindowStatus& window, bool workbench) const {
     WorkspaceLayout result;
     result.logical = window.logicalSize;
@@ -234,13 +238,15 @@ WorkspaceLayout Workspace::layout(const ViewerWindowStatus& window, bool workben
     const auto w = result.logical.x;
     const auto h = result.logical.y;
     if (w <= 0 || h <= 0 || result.framebuffer.x <= 0 || result.framebuffer.y <= 0) return result;
-    if (!workbench || h <= 120) {
+    if (workbench && std::isfinite(window.uiScale)) result.uiScale = std::clamp(window.uiScale, 1.f, 5.f);
+    const auto units = [&](int size) { return result.units(size); };
+    if (!workbench || h <= units(120)) {
         result.setImage({{0, 0}, {w, h}});
         return result;
     }
 
     result.presentation = mode_ == WorkspaceMode::Presentation;
-    result.compact = w <= 1050 && !maximized;
+    result.compact = result.needsTemporaryPanels() && !maximized;
     const auto dimension = [&](DockRegion region, int fallback, int minimum, int maximum) {
         const auto& dock = group(region);
         if (result.compact || maximized || dock.collapsed || maximum < minimum) return 0;
@@ -249,20 +255,23 @@ WorkspaceLayout Workspace::layout(const ViewerWindowStatus& window, bool workben
         return std::clamp(value, minimum, maximum);
     };
     // 分隔条属于面板边缘。窄窗暂时收起，避免把约束后的尺寸写回用户偏好。
-    const int left = dimension(DockRegion::Left, w <= 1320 ? 212 : 240, 200, (w - 320) / 2);
-    const int right = dimension(DockRegion::Right, w <= 1320 ? 280 : 320, 240, (w - 320) / 2);
-    const int bottom = h < 440 ? 0 : dimension(DockRegion::Bottom, h <= 780 ? 136 : 170, 112, h - 320);
-    const int status = result.presentation && !showPresentationStats ? 0 : 26;
-    const int height = h - 76 - bottom - status;
-    result.header = {{0, 0}, {w, 40}};
-    result.toolbar = {{0, 40}, {w, 36}};
-    result.left = {{0, 76}, {left, height}};
-    result.right = {{w - right, 76}, {right, height}};
-    result.bottom = {{0, 76 + height}, {w, bottom}};
+    const int sideLimit = (w - units(320)) / 2;
+    const bool small = w <= units(1320);
+    const int left = dimension(DockRegion::Left, units(small ? 212 : 240), units(200), sideLimit);
+    const int right = dimension(DockRegion::Right, units(small ? 280 : 320), units(240), sideLimit);
+    const int bottom = dimension(DockRegion::Bottom, units(h <= units(780) ? 136 : 170), units(112), h - units(320));
+    const int status = result.presentation && !showPresentationStats ? 0 : units(26);
+    const int top = units(76);
+    const int height = h - top - bottom - status;
+    result.header = {{0, 0}, {w, units(40)}};
+    result.toolbar = {{0, units(40)}, {w, top - units(40)}};
+    result.left = {{0, top}, {left, height}};
+    result.right = {{w - right, top}, {right, height}};
+    result.bottom = {{0, top + height}, {w, bottom}};
     result.status = {{0, h - status}, {w, status}};
-    result.setImage({{left, 76}, {w - left - right, height}});
-    if (result.compact && temporaryOpen && height > 34) {
-        const int covered = (std::min)(320, w);
+    result.setImage({{left, top}, {w - left - right, height}});
+    if (result.compact && temporaryOpen && height > units(34)) {
+        const int covered = (std::min)(units(320), w);
         result.temporary = {result.image.origin, {covered, height}};
         result.visible.origin.x += covered;
         result.visible.size.x -= covered;
@@ -295,7 +304,7 @@ std::optional<glm::ivec2> WorkspaceLayout::pixelAt(glm::vec2 position) const {
 
 bool WorkspaceLayout::sameImage(const WorkspaceLayout& other) const {
     return pixels.size.x > 0 && pixels.size.y > 0 && logical == other.logical && framebuffer == other.framebuffer &&
-        image == other.image && pixels == other.pixels && visible == other.visible && presentation == other.presentation;
+        uiScale == other.uiScale && image == other.image && pixels == other.pixels && visible == other.visible && presentation == other.presentation;
 }
 
 bool PresentedViewport::matches(const WorkspaceLayout& next, std::uint64_t sceneId, RenderViewId viewId,

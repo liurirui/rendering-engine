@@ -170,7 +170,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         const bool showUi = !noUi && !smoke && (!imports.smoke || imports.keepWorkbenchInSmoke);
         if (showUi) glfwSetWindowSize(window.get(), 1280, 720);
         if (showUi && !workbench.initialize(window.get())) throw std::runtime_error("Could not initialize Vulkan workbench input.");
-        if (showUi) prepareViewerStyle();
+        ViewerStyle style;
         const bool snapshot = !replay.snapshot.empty();
         if (snapshot) {
             context.enableWindowReadback();
@@ -190,7 +190,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         std::optional<ViewerProjectReplay> projectReplay;
         if (!replay.projectTrace.empty()) {
             context.enableWindowReadback();
-            projectReplay.emplace(window.get(), replay.projectTrace / "vk");
+            projectReplay.emplace(window.get(), replay.projectTrace / "vk", replay.dpiReplay);
         }
         ViewerClockSmoke clockTest(clockSmoke);
         std::optional<ProjectAction> projectAction;
@@ -264,9 +264,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 continue;
             }
             AcquiredFrame acquired(context);
+            const float uiScale = projectReplay ? projectReplay->uiScale() :
+                (recovery || workbenchSmoke || !showUi ? 1.f : viewerWindowScale(window.get()));
             if (showUi) {
                 windowInput.beforeUiFrame();
-                workbench.beginFrame(context);
+                workbench.beginFrame(context, style.prepare(uiScale));
             }
             if (workbenchSmoke) workbenchSmoke->checkCaptureAvailability();
             const auto& backbuffer = context.backbuffer();
@@ -281,6 +283,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             auto windowStatus = viewerWindowStatus(window.get(), "Vulkan", presentModeLabel(context.windowPresentMode()),
                 displayWidth, displayHeight);
             windowStatus.presentationFps = cadence.fps;
+            windowStatus.uiScale = uiScale;
             if (showUi) {
                 if (windowInput.closeShortcut(workspace)) glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
                 editor.workspaceKeys(workspace, windowStatus);
@@ -379,7 +382,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 if (workbenchSmoke) workbenchSmoke->afterEditorDraw(frames);
                 if (recovery) recovery->afterEditorDraw();
                 if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus,
-                    options.renderScale, editor.selectedNodeId(), workspace);
+                    options.renderScale, editor.selectedNodeId(), editor.selectedFace(), workspace);
                 uiDrawn = recordWorkbench(context, workbench);
             }
             if (workbenchSmoke) workbenchSmoke->recordWindowPixels(frames);
