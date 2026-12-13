@@ -51,6 +51,7 @@
 #include "../src/Example/ViewerScene.h"
 #include "../src/Example/ViewerSession.h"
 #include "../src/Example/ViewerProjects.h"
+#include "../src/Example/ViewerProjectReplay.h"
 #include "../src/Example/OpenGLPresentation.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
@@ -7146,6 +7147,25 @@ int main(int argc, char** argv) {
             verifyViewerProjectSwitch(gl, vulkan, argv[2]);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "legacy project compatibility reported Vulkan validation errors");
+            return;
+        }
+        if (argc == 3 && testMode == "--save-viewer-workbench-fixture") {
+            AssetManager assets(gl, ".");
+            ViewerSession session(assets, ViewerSceneKind::PbrGrid, ViewerLegacyScene::OpenGL, {}, {});
+            auto& scene = session.scene();
+            const auto nodes = scene.getMeshNodes();
+            const auto sphere = std::find_if(nodes.begin(), nodes.end(), [](const SceneNode* node) {
+                return node->GetName() == viewer_project_replay::sphereName;
+            });
+            require(sphere != nodes.end() && (*sphere)->getMeshes().size() == 1,
+                "could not find the workbench project's replay sphere");
+            auto& mesh = *(*sphere)->getMeshes().front();
+            const auto target = MaterialTarget::capture(scene, mesh, MaterialScope::Instance);
+            auto& document = session.document();
+            const auto color = viewer_project_replay::savedColor;
+            require(target && mesh.resolvedMaterial().diffuseColor != color &&
+                editMaterial(document.history(), scene, *target, {{"baseColor", color}}) && document.save(argv[2]),
+                "could not save the distinguished workbench project's replay color");
             return;
         }
         if (testMode == "--verify-character-tick") {

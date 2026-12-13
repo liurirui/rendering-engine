@@ -17,6 +17,7 @@ inline constexpr int viewerDiagnosticUnavailable = 77;
 struct ViewerWindowReplay {
     std::optional<unsigned> tick;
     std::filesystem::path snapshot;
+    std::filesystem::path projectTrace;
 };
 
 void writeViewerWindowSnapshot(const std::filesystem::path& path, glm::ivec2 size,

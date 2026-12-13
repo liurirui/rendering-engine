@@ -381,6 +381,18 @@ if(BUILD_VIEWER)
     set_tests_properties(model_viewer_gl model_close_gl viewer_clock_gl viewer_window_recovery_gl PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 RUN_SERIAL TRUE)
     if(BUILD_VULKAN)
+        set(viewer_workbench_project "${CMAKE_CURRENT_BINARY_DIR}/viewer-workbench.renderproj")
+        set(viewer_workbench_output "${CMAKE_CURRENT_BINARY_DIR}/viewer-workbench-replay")
+        add_test(NAME viewer_project_ui_setup COMMAND backend_render_parity
+            --save-viewer-workbench-fixture "${viewer_workbench_project}")
+        add_test(NAME viewer_project_ui_gl COMMAND example
+            "--project=${viewer_workbench_project}" "--project-ui-replay=${viewer_workbench_output}")
+        add_test(NAME viewer_project_ui_vk COMMAND example --backend=vulkan --vk-validation
+            "--project=${viewer_workbench_project}" "--project-ui-replay=${viewer_workbench_output}")
+        set_tests_properties(viewer_project_ui_setup PROPERTIES FIXTURES_SETUP shared_viewer_project)
+        set_tests_properties(viewer_project_ui_gl viewer_project_ui_vk PROPERTIES FIXTURES_REQUIRED shared_viewer_project)
+        set_tests_properties(viewer_project_ui_setup viewer_project_ui_gl viewer_project_ui_vk PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 RUN_SERIAL TRUE)
         add_test(NAME model_viewer_vk COMMAND example --backend=vulkan --vk-validation --model-smoke)
         add_test(NAME model_close_vk COMMAND example --backend=vulkan --vk-validation --model-close-smoke)
         add_test(NAME viewer_clock_vk COMMAND example --backend=vulkan --vk-validation --session-clock-smoke)

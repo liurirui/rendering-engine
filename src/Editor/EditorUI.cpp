@@ -766,6 +766,11 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 }
                 ImGui::EndCombo();
             }
+            if (inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;
+            if (selectedObject) {
+                drawModelAnimation(scene, selectedObject->getId());
+                if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh);
+            }
         }
         if (materialFirst_ && selectedMesh) {
             ImGui::TextUnformatted(selectedMesh->name.c_str());
@@ -1158,7 +1163,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (!fileStatus.empty()) ImGui::TextWrapped("%.*s", int(fileStatus.size()), fileStatus.data());
 
         pushActionButtonStyle();
-        if (inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;
+        if (!project && inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;
         ImGui::BeginDisabled(textures.busy());
         if (textureAction.target && textureAction.target->resolve(scene) && textureAction.label &&
             ImGui::Button(textureAction.label, ImVec2(160, 30)))
@@ -1195,8 +1200,10 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 document.noteNodeEdit(*selectedObject, previous);
             }
             ImGui::Text("Selected Mesh: %s", selectedMesh ? selectedMesh->name.c_str() : "None");
-            drawModelAnimation(scene, selectedObject->getId());
-            if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh);
+            if (!project) {
+                drawModelAnimation(scene, selectedObject->getId());
+                if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh);
+            }
             // 载入、撤销和重做都可能切换当前级别，面板提交前须再次核对面号。
             checkFace();
             if (selectedMesh && ImGui::CollapsingHeader("Mesh", ImGuiTreeNodeFlags_DefaultOpen)) {

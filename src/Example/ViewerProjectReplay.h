@@ -1,0 +1,49 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+#include <glm/vec3.hpp>
+
+struct GLFWwindow;
+
+namespace realtimerenderingengine {
+
+class ViewerSession;
+struct RenderedFrame;
+struct ViewerWindowStatus;
+class Mesh;
+
+namespace viewer_project_replay {
+inline constexpr std::string_view sphereName = "Dielectric | Roughness 91%";
+inline const glm::vec3 savedColor{.875f, .375f, .1875f};
+}
+
+// 通过正在呈现的工作台控件重放编辑。图像来自实际 GLFW 窗口。
+class ViewerProjectReplay {
+public:
+    ViewerProjectReplay(GLFWwindow* window, const std::filesystem::path& output);
+    double frameTime() const { return double(frame_) * .25; }
+    bool wantsPixels() const { return capture_ != nullptr; }
+    void afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered, const ViewerWindowStatus& status);
+    bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>* rgb);
+
+private:
+    std::uint32_t redControl() const;
+    void expectProject(ViewerSession& session, std::string_view scene);
+    void noteSize(const ViewerWindowStatus& status) const;
+
+    GLFWwindow* window_;
+    std::filesystem::path output_;
+    unsigned frame_ = 0;
+    std::uint64_t generation_ = 0;
+    Mesh* sphere_ = nullptr;
+    const char* capture_ = nullptr;
+    unsigned captures_ = 0, written_ = 0;
+    double pausedAt_ = 0.;
+    float previousFov_ = 0.f;
+};
+
+}
