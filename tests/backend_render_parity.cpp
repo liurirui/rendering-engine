@@ -1,5 +1,6 @@
 #include <glad.h>
 #include <Engine/Assets/AssetManager.h>
+#include <Application/ProjectDocument.h>
 #include <Engine/Assets/ModelLoadQueue.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Camera.h>
@@ -2351,6 +2352,264 @@ void verifyToonOutline(const char* backend, RenderContext& context, const FrameC
     const auto end = measure(capture(animated, animatedCamera, 128));
     std::cout << backend << " Toon outline deformation: centroid " << start << " -> " << end << '\n';
     require(std::abs(end - start) > 35., "Toon outline remained near the bind pose");
+}
+
+struct CharacterTick {
+    glm::ivec2 probe{-1};
+    glm::vec2 motion{};
+    glm::vec3 toon{};
+    glm::vec3 lit{};
+    float depth = 1.f;
+    std::vector<bool> initialShadow;
+    std::vector<bool> movingShadow;
+};
+
+struct CharacterGround {
+    std::vector<bool> visible;
+    std::vector<bool> shadow;
+};
+
+unsigned changedShadowPixels(const std::vector<bool>& first, const std::vector<bool>& second) {
+    require(first.size() == second.size(), "Vampire shadow readbacks had different sizes");
+    unsigned changed = 0;
+    for (std::size_t i = 0; i < first.size(); ++i)
+        changed += first[i] != second[i];
+    return changed;
+}
+
+CharacterTick verifyVampireTick(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel, const ReadPixels& readPixels,
+    std::optional<glm::ivec2> reference = {}) {
+    constexpr int size = 128;
+    constexpr double initialTick = .5;
+    constexpr double elapsed = .125;
+    constexpr auto source = "resources/objects/vampire/dancing_vampire.dae";
+    AssetManager assets(context, ".");
+    const auto asset = assets.loadModelAsset(source);
+    require(asset && !asset->animations.empty(), "Vampire failed to import through AssetManager");
+    Scene scene("Vampire same tick");
+    require(createViewerFloor(scene, assets), "could not prepare the Vampire floor");
+    ProjectDocument document(scene, assets, "character-parity");
+    require(document.attachModel(*asset), "could not instantiate the imported Vampire");
+    auto* root = scene.getRootChildren().back().get();
+    const auto handle = root->getId();
+    std::vector<Mesh*> shape;
+    for (auto* node : scene.getMeshNodes()) {
+        if (scene.modelPlayback(node->getId()) != scene.modelPlayback(handle)) continue;
+        for (const auto& mesh : node->getMeshes()) {
+            if (mesh->source && mesh->source->deformation) shape.push_back(mesh.get());
+        }
+    }
+    require(!shape.empty(), "Vampire did not retain any skinned drawables");
+    const auto stateAt = [](double seconds) {
+        ModelPlaybackState state;
+        state.sample.first = ModelClipSample{0, seconds};
+        state.looping = false;
+        return state;
+    };
+    require(scene.setModelPlayback(handle, stateAt(initialTick)), "could not seek the Vampire to the initial tick");
+
+    Bounds framing;
+    const auto addBounds = [&] {
+        const auto frame = extractRenderFrameInput(scene);
+        for (const auto& item : frame.instances) {
+            if (!item.deformation || !item.deformation->pose) continue;
+            const auto& geometry = *item.deformation->geometry;
+            const auto range = item.range.value_or(MeshRange{0, static_cast<std::uint32_t>(geometry.indices.size())});
+            const auto bounds = posedMeshBounds(geometry, *item.deformation->pose, range, item.worldMatrix);
+            require(bounds.isValid(), "Vampire pose had no finite bounds");
+            framing.encapsulate(bounds.min);
+            framing.encapsulate(bounds.max);
+        }
+    };
+    addBounds();
+    require(scene.stepModelPlayback(handle, elapsed), "could not advance the Vampire before fitting");
+    addBounds();
+    require(framing.isValid() && scene.setModelPlayback(handle, stateAt(initialTick)), "could not restore the first Vampire tick");
+    const auto center = framing.center();
+    const auto halfSize = framing.extents();
+    const float radius = (std::max)({halfSize.x, halfSize.y, halfSize.z});
+    require(radius > .01f && radius < 100.f, "Vampire bounds did not match authored units");
+    const Camera camera(center + glm::vec3(0.f, .55f * radius, 3.8f * radius), {0, 1, 0}, -90.f,
+        -glm::degrees(std::atan(.55f / 3.8f)));
+    const auto setPreset = [&](Scene& target) {
+        auto& floor = *target.getRootChildren().front();
+        floor.getTransform().setLocalPosition({center.x, framing.min.y - .08f * radius, center.z});
+        floor.getTransform().setLocalScale(glm::vec3(.16f * radius));
+        auto* light = static_cast<DirectionLight*>(target.AddLight(LightType::Direction,
+            {-.55f, -1.f, -.6f}, {1.f, 1.f, 1.f}, 2.f));
+        // 固定光投影，避免投影体包围盒变化也改变阴影的比较基准。
+        light->shadowSettings.fitCamera = false;
+        light->shadowSettings.extent = 3.8f * radius;
+        light->shadowSettings.filter = DirectionalShadowFilter::Hard;
+    };
+    setPreset(scene);
+    for (auto* mesh : shape) {
+        // Collada 原材质被归入透明队列。此用例显式编辑为不透明 Toon，让角色参与场景深度、速度和轮廓。
+        require(mesh->setMaterialOverride("alphaMode", MaterialAlphaMode::Opaque) &&
+            mesh->setMaterialOverride("opacity", 1.f) &&
+            mesh->setMaterialOverride("shadingModel", ShadingModel::Toon) &&
+            mesh->setMaterialOverride("toon.outlineWidth", 2.f), "could not author the Vampire Toon material");
+    }
+
+    RenderFrameOptions options;
+    options.exportSceneDepth = options.exportSceneVelocity = options.exportNormalRoughness = true;
+    // 直接读线性 HDR。沿用默认关闭的显示转换、自动曝光及后处理。
+    options.clearColor = {.065f, .08f, .11f, 1.f};
+    Renderer renderer(context, assets);
+    renderer.resize(size, size);
+    const auto draw = [&](Renderer& activeRenderer, Scene& activeScene) {
+        beginFrame();
+        auto frame = activeRenderer.renderFrame(activeScene, camera, options);
+        endFrame();
+        require(frame.color && frame.sceneDepth && frame.sceneVelocity && frame.sceneVelocityValidity &&
+            frame.sceneNormalRoughness && activeRenderer.getLastRenderGraphStats().failedPassCount == 0,
+            "Vampire did not produce all requested frame attachments");
+        require(frame.sceneDepth->desc().format == TextureFormat::D24_UNorm_S8_UInt &&
+            frame.sceneDepth->desc().samples == 1, "Vampire did not render into single-sample D24 depth");
+        return frame;
+    };
+    const auto captureGround = [&](const std::vector<glm::vec4>& colors, const std::vector<glm::vec4>& normals) {
+        for (auto* mesh : shape) mesh->castShadows = false;
+        const auto litFloor = readPixels(*draw(renderer, scene).color);
+        for (auto* mesh : shape) mesh->castShadows = true;
+        require(litFloor.size() == size * size && normals.size() == size * size && colors.size() == size * size,
+            "Vampire color or normal readback did not match the fixed viewport size");
+        CharacterGround ground;
+        ground.visible.resize(litFloor.size());
+        ground.shadow.resize(litFloor.size());
+        for (std::size_t i = 0; i < litFloor.size(); ++i) {
+            // 地板的世界 +Y 法线编码为 (.5, 1)，材质粗糙度为 .75。
+            ground.visible[i] = normals[i].a == 1.f && std::abs(normals[i].r - .5f) < .008f &&
+                normals[i].g == 1.f && std::abs(normals[i].b - .75f) < .008f;
+            ground.shadow[i] = ground.visible[i] && litFloor[i].r > colors[i].r + .03f;
+        }
+        return ground;
+    };
+
+    const auto initialInstances = extractRenderFrameInput(scene).instances;
+    const auto initial = draw(renderer, scene);
+    const auto initialColors = readPixels(*initial.color);
+    auto initialGround = captureGround(initialColors, readPixels(*initial.sceneNormalRoughness));
+    require(scene.stepModelPlayback(handle, elapsed) && scene.modelPlayback(handle)->state().sample.first->seconds == .625,
+        "Vampire evaluation did not reach the shared tick");
+    const auto movingInstances = extractRenderFrameInput(scene).instances;
+    require(initialInstances.size() == movingInstances.size(), "Vampire drawables changed during playback");
+    for (std::size_t i = 0; i < initialInstances.size(); ++i)
+        require(initialInstances[i].key == movingInstances[i].key &&
+            initialInstances[i].worldMatrix == movingInstances[i].worldMatrix,
+            "Vampire shadow comparison moved an instance transform");
+    const auto moving = draw(renderer, scene);
+    const auto directions = readPixels(*moving.sceneVelocity);
+    const auto validity = readPixels(*moving.sceneVelocityValidity);
+    require(directions.size() == size * size && validity.size() == size * size,
+        "Vampire motion targets did not match the fixed viewport size");
+    CharacterTick result;
+    if (reference) {
+        result.probe = *reference;
+    } else {
+        float high = 0.f;
+        for (int y = 2; y < size - 2; ++y) {
+            for (int x = 2; x < size - 2; ++x) {
+                const int i = y * size + x;
+                const auto velocity = glm::vec2(directions[i]) * float(size);
+                const auto magnitude = glm::length(velocity);
+                if (magnitude <= high || validity[i].r != 1.f) continue;
+                // 先在真实表面内部挑出连续运动点，再把同一坐标用于另一后端。
+                if (glm::length(glm::vec2(directions[i - 1] - directions[i + 1])) * float(size) > .5f ||
+                    glm::length(glm::vec2(directions[i - size] - directions[i + size])) * float(size) > .5f) continue;
+                high = magnitude;
+                result.probe = {x, y};
+            }
+        }
+    }
+    require(result.probe.x >= 0, "no coherent moving surface was present on the rendered Vampire");
+    const auto pixel = result.probe.y * size + result.probe.x;
+    result.motion = glm::vec2(directions.at(pixel)) * float(size);
+    require(validity.at(pixel).r == 1.f && glm::length(result.motion) > 1.f,
+        "the real Vampire retained bind-pose or zero velocity");
+    const auto colors = readPixels(*moving.color);
+    const auto normals = readPixels(*moving.sceneNormalRoughness);
+    result.toon = glm::vec3(colors.at(pixel));
+    result.depth = sampleSceneDepth(context, assets, *moving.sceneDepth, result.probe, beginFrame, endFrame, readPixel).foreground;
+    require(result.depth > 0.f && result.depth < 1.f, "the selected Vampire surface did not write depth");
+    unsigned movedColor = 0;
+    for (std::size_t i = 0; i < colors.size(); ++i)
+        if (validity[i].r == 1.f && glm::length(glm::vec2(directions[i])) * float(size) > 1.f &&
+            glm::length(glm::vec3(initialColors[i] - colors[i])) > .025f) ++movedColor;
+    std::cout << backend << " Vampire moving color pixels " << movedColor << ", speed px "
+              << result.motion.x << ',' << result.motion.y << '\n';
+    require(movedColor > 40, "Vampire color did not update on the moving surface");
+    const auto paused = draw(renderer, scene);
+    const auto pausedMotion = glm::vec2(readPixel(*paused.sceneVelocity, result.probe.x, result.probe.y)) * float(size);
+    require(glm::length(pausedMotion) < 1e-4f &&
+        readPixel(*paused.sceneVelocityValidity, result.probe.x, result.probe.y).r == 1.f,
+        "pausing the Vampire retained last frame's motion");
+
+    auto movingGround = captureGround(colors, normals);
+    // 仅比较两帧中都可见的地板，避免角色遮挡本身被误计为投影移动。
+    for (std::size_t i = 0; i < initialGround.visible.size(); ++i) {
+        const bool groundInBoth = initialGround.visible[i] && movingGround.visible[i];
+        initialGround.shadow[i] = groundInBoth && initialGround.shadow[i];
+        movingGround.shadow[i] = groundInBoth && movingGround.shadow[i];
+    }
+    result.initialShadow = std::move(initialGround.shadow);
+    result.movingShadow = std::move(movingGround.shadow);
+    const auto initialShadowPixels = std::count(result.initialShadow.begin(), result.initialShadow.end(), true);
+    const auto movingShadowPixels = std::count(result.movingShadow.begin(), result.movingShadow.end(), true);
+    const auto movedShadow = changedShadowPixels(result.initialShadow, result.movingShadow);
+    std::cout << backend << " Vampire shadow .500 -> .625 on common visible ground: " << initialShadowPixels
+              << " -> " << movingShadowPixels << ", differing pixels " << movedShadow << '\n';
+    require(initialShadowPixels > 15 && movingShadowPixels > 15 && movedShadow > 30,
+        "Vampire ground shadow did not follow the current pose");
+    for (auto* mesh : shape)
+        require(mesh->setMaterialOverride("shadingModel", ShadingModel::Lit), "could not switch to Lit on the same tick");
+    const auto lit = draw(renderer, scene);
+    result.lit = glm::vec3(readPixel(*lit.color, result.probe.x, result.probe.y));
+    const auto litColors = readPixels(*lit.color);
+    unsigned changed = 0;
+    for (std::size_t i = 0; i < litColors.size(); ++i)
+        if (validity[i].r == 1.f && glm::length(glm::vec2(directions[i])) * float(size) > .15f &&
+            glm::length(glm::vec3(colors[i] - litColors[i])) > .025f) ++changed;
+    require(changed > 40, "too little of the moving Vampire changed between Lit and Toon");
+    for (auto* mesh : shape)
+        require(mesh->setMaterialOverride("shadingModel", ShadingModel::Toon), "could not restore Toon before saving");
+
+    struct TemporaryProject {
+        std::filesystem::path path;
+        ~TemporaryProject() { std::error_code error; std::filesystem::remove(path, error); }
+    } saved{std::filesystem::temp_directory_path() /
+        (std::string("render-engine-vampire-") + backend + '-' +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".renderproj")};
+    require(document.save(saved.path), "Vampire project could not save");
+    AssetManager reopenedAssets(context, ".");
+    Scene reopened("Vampire reloaded");
+    require(createViewerFloor(reopened, reopenedAssets), "could not rebuild the preset floor");
+    setPreset(reopened);
+    ProjectDocument reopenedDocument(reopened, reopenedAssets, "character-parity");
+    require(reopenedDocument.open(saved.path), "Vampire project did not reopen from source");
+    const auto newRoot = reopened.getRootChildren().back()->getId();
+    const auto* player = reopened.modelPlayback(newRoot);
+    require(player && &player->asset() != asset.get() && player->asset().version.content == asset->version.content &&
+        !player->state().sample.first && !player->state().playing &&
+        reopened.setModelPlayback(newRoot, stateAt(.625)), "reopening did not create a fresh playable version");
+    Renderer afterReload(context, reopenedAssets);
+    afterReload.resize(size, size);
+    const auto reopenedFrame = draw(afterReload, reopened);
+    const auto reloadedColor = glm::vec3(readPixel(*reopenedFrame.color, result.probe.x, result.probe.y));
+    const auto reloadedDepth = sampleSceneDepth(context, reopenedAssets, *reopenedFrame.sceneDepth, result.probe,
+        beginFrame, endFrame, readPixel).foreground;
+    const float reloadedValidity = readPixel(*reopenedFrame.sceneVelocityValidity, result.probe.x, result.probe.y).r;
+    require(glm::length(reloadedColor - result.toon) < .012f && std::abs(reloadedDepth - result.depth) < .00002f &&
+        reloadedValidity == 0.f,
+        "reloading changed saved Toon coverage or inherited stale velocity");
+
+    std::cout << backend << " Vampire source seconds 0.625, probe " << result.probe.x << ',' << result.probe.y
+              << ", depth " << result.depth << ", speed px " << result.motion.x << ',' << result.motion.y
+              << ", Toon/Lit/reloaded red " << result.toon.r << '/' << result.lit.r << '/' << reloadedColor.r
+              << ", Lit/Toon changed pixels " << changed
+              << ", paused speed px " << glm::length(pausedMotion) << ", reload velocity validity " << reloadedValidity << '\n';
+    return result;
 }
 
 void verifyRigidVelocity(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
@@ -6687,6 +6946,24 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc == 2 ? argv[1] : "";
+        if (testMode == "--verify-character-tick") {
+            const auto glCharacter = verifyVampireTick("OpenGL", gl, noop, noop, readGL, readGLPixels);
+            const auto vkCharacter = verifyVampireTick("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); }, glCharacter.probe);
+            const auto initialShadowDifference = changedShadowPixels(glCharacter.initialShadow, vkCharacter.initialShadow);
+            const auto movingShadowDifference = changedShadowPixels(glCharacter.movingShadow, vkCharacter.movingShadow);
+            std::cout << "Vampire cross-backend shadow differing pixels .500/.625: " << initialShadowDifference
+                      << '/' << movingShadowDifference << '\n';
+            require(std::abs(glCharacter.depth - vkCharacter.depth) < .00002f &&
+                glm::length(glCharacter.motion - vkCharacter.motion) < .1f &&
+                glm::length(glCharacter.toon - vkCharacter.toon) < .04f &&
+                glm::length(glCharacter.lit - vkCharacter.lit) < .04f &&
+                initialShadowDifference < 12 && movingShadowDifference < 12,
+                "OpenGL and Vulkan differed at the same imported Vampire tick");
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "Vampire comparison reported Vulkan validation errors");
+            return;
+        }
         if (testMode == "--verify-wire") {
             verifyWireStability(gl, noop, noop, readGL, {});
             verifyWireStability(vulkan, beginVulkan, endVulkan, readVulkan, {});
