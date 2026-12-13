@@ -69,6 +69,8 @@ struct VulkanRenderContext::State {
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     std::vector<std::unique_ptr<Texture>> images;
     std::vector<VkSemaphore> rendered;
+    VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
+    std::uint32_t swapchainMinimumImages = 0;
     VkExtent2D extent{};
     int requestedWidth = 0;
     int requestedHeight = 0;

@@ -82,6 +82,7 @@ void VulkanRenderContext::initialize(const std::vector<const char*>& instanceExt
             vkGetInstanceProcAddr(s.instance, "vkCreateDebugUtilsMessengerEXT"));
         if (!createDebug) throw std::runtime_error("Vulkan validation debug messenger is unavailable.");
         requireVulkan(createDebug(s.instance, &debug, nullptr, &s.messenger), "Create Vulkan debug messenger");
+        Logger::Info(std::string("Vulkan validation callback active. layer=") + layer);
     }
     requireVulkan(createSurface(s.instance, &s.surface), "Create Vulkan window surface");
     s.loadFsr();
@@ -431,6 +432,8 @@ void VulkanRenderContext::State::createSwapchain(int width, int height) {
     }
     requestedWidth = width;
     requestedHeight = height;
+    swapchainFormat = format.format;
+    swapchainMinimumImages = info.minImageCount;
     resizePending = false;
     Logger::Info("Vulkan swapchain ready. width=" + std::to_string(extent.width) + ", height=" + std::to_string(extent.height));
 }
@@ -479,6 +482,23 @@ std::shared_ptr<const FrameSubmission> VulkanRenderContext::recordingSubmission(
 Texture2D& VulkanRenderContext::backbuffer() {
     if (!state_->recording) throw std::logic_error("Vulkan backbuffer requested outside a frame.");
     return *state_->images[state_->imageIndex];
+}
+
+VulkanWindowDevice VulkanRenderContext::windowDevice() const {
+    const auto& s = *state_;
+    return {s.instance, s.physical, s.device, s.queue, s.queueFamily};
+}
+
+VulkanWindowAttachment VulkanRenderContext::windowAttachment() const {
+    const auto& s = *state_;
+    return {s.swapchainFormat, s.swapchainMinimumImages, static_cast<std::uint32_t>(s.images.size())};
+}
+
+VkCommandBuffer VulkanRenderContext::windowDrawCommands() const {
+    const auto& s = *state_;
+    if (!s.recording || !s.rendering || !s.presenting)
+        throw std::logic_error("Vulkan window commands require the active swapchain rendering scope.");
+    return s.frame;
 }
 
 void VulkanRenderContext::present() {

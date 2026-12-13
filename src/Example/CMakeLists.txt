@@ -4,7 +4,6 @@ get_filename_component(CURRENT_DIR ${CMAKE_CURRENT_LIST_FILE} PATH)
 include_directories("${CURRENT_DIR}/..")
 
 find_package(glfw REQUIRED)
-find_package(glad REQUIRED)
 set(viewer_imgui_backends "${CMAKE_SOURCE_DIR}/src/3rdparty/imgui/backends")
 
 add_library(viewer_ui_window STATIC
@@ -17,10 +16,8 @@ target_link_libraries(viewer_ui_window PUBLIC imgui ${glfw_LIBRARIES})
 add_library(viewer_ui_gl STATIC
     OpenGLWorkbenchUi.cpp OpenGLWorkbenchUi.h
     "${viewer_imgui_backends}/imgui_impl_opengl3.cpp")
-target_include_directories(viewer_ui_gl PRIVATE ${glad_INCLUDE_DIRS})
-# 让官方 OpenGL backend 使用宿主的 GLAD。
-target_compile_definitions(viewer_ui_gl PRIVATE IMGUI_IMPL_OPENGL_LOADER_GLAD)
-target_link_libraries(viewer_ui_gl PUBLIC viewer_ui_window glad)
+# 仓内 ImGui 的 OpenGL3 后端使用其自带的加载器。
+target_link_libraries(viewer_ui_gl PUBLIC viewer_ui_window)
 set_property(TARGET viewer_ui_window viewer_ui_gl PROPERTY FOLDER "Viewer")
 if(MSVC)
     target_compile_options(viewer_ui_window PRIVATE /utf-8)
@@ -57,9 +54,17 @@ target_include_directories(example PRIVATE "${CURRENT_DIR}/..")
 target_link_libraries(example PRIVATE engine_opengl editor_ui viewer_ui_gl)
 set(example_runtime_dlls "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll")
 if(BUILD_VULKAN)
-    target_sources(example PRIVATE VulkanViewer.cpp)
+    add_library(viewer_ui_vk STATIC VulkanWorkbenchUi.cpp VulkanWorkbenchUi.h
+        "${viewer_imgui_backends}/imgui_impl_vulkan.cpp")
+    target_link_libraries(viewer_ui_vk PUBLIC viewer_ui_window PRIVATE engine_vulkan)
+    target_compile_definitions(viewer_ui_vk PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+    set_property(TARGET viewer_ui_vk PROPERTY FOLDER "Viewer")
+    if(MSVC)
+        target_compile_options(viewer_ui_vk PRIVATE /utf-8)
+    endif()
+    target_sources(example PRIVATE VulkanViewer.cpp VulkanWorkbenchSmoke.cpp VulkanWorkbenchSmoke.h)
     target_compile_definitions(example PRIVATE RENDER_ENGINE_VULKAN=1)
-    target_link_libraries(example PRIVATE engine_vulkan)
+    target_link_libraries(example PRIVATE engine_vulkan viewer_ui_vk)
     if(WIN32)
         list(APPEND example_runtime_dlls "${VULKAN_SHADERC_DLL}" "${VULKAN_SPIRV_CROSS_DLL}")
     endif()

@@ -368,7 +368,9 @@ if(BUILD_VIEWER)
         add_test(NAME model_viewer_vk COMMAND example --backend=vulkan --vk-validation --model-smoke)
         add_test(NAME model_close_vk COMMAND example --backend=vulkan --vk-validation --model-close-smoke)
         add_test(NAME viewer_clock_vk COMMAND example --backend=vulkan --vk-validation --session-clock-smoke)
-        set_tests_properties(model_viewer_vk model_close_vk viewer_clock_vk PROPERTIES
+        add_test(NAME vulkan_workbench_ui COMMAND example --backend=vulkan --vulkan-ui-smoke)
+        set_tests_properties(model_viewer_vk model_close_vk viewer_clock_vk vulkan_workbench_ui PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 RUN_SERIAL TRUE)
+        set_tests_properties(vulkan_workbench_ui PROPERTIES ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
     endif()
 endif()

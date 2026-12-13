@@ -1,5 +1,7 @@
 #include "ViewerSession.h"
 #include "ViewerClockSmoke.h"
+#include "VulkanWorkbenchUi.h"
+#include "VulkanWorkbenchSmoke.h"
 
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Base/Camera.h>
@@ -7,6 +9,8 @@
 #include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/Renderer.h>
+#include <Editor/EditorUI.h>
+#include <imgui.h>
 
 #include <RHI/Shader.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
@@ -24,7 +28,30 @@ using namespace realtimerenderingengine;
 
 enum class Presentation { Scene, Clear };
 
-Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, Shader* shader, const Geometry& quad,
+class AcquiredFrame {
+public:
+    explicit AcquiredFrame(VulkanRenderContext& context) : context_(context) {}
+    AcquiredFrame(const AcquiredFrame&) = delete;
+    AcquiredFrame& operator=(const AcquiredFrame&) = delete;
+    ~AcquiredFrame() {
+        if (presentAttempted_) return;
+        // 屏幕合成前失败时也需要消费获取信号量。发生提交错误时由设备退出路径回收。
+        try {
+            finish();
+        } catch (const std::exception& error) {
+            Logger::Error(std::string("Vulkan could not finish the acquired frame: ") + error.what());
+        }
+    }
+    void finish() {
+        presentAttempted_ = true;
+        context_.present();
+    }
+private:
+    VulkanRenderContext& context_;
+    bool presentAttempted_ = false;
+};
+
+Presentation recordPresentation(VulkanRenderContext& context, const Texture2D* color, Shader* shader, const Geometry& quad,
     bool dither, std::uint32_t frameIndex) {
     FrameBufferInfo screen;
     ColorAttachment attachment;
@@ -32,9 +59,9 @@ Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, 
     attachment.clearColor = glm::vec4(0.0f);
     screen.colorAttachments.push_back(attachment);
 
+    Presentation content = Presentation::Clear;
     if (color && shader && context.transitionTexture(*color, TextureAccess::ShaderSample, {}) &&
         context.beginRendering(screen)) {
-        bool drawn = false;
         try {
             GraphicsPipeline pipeline;
             pipeline.shader = shader;
@@ -51,28 +78,42 @@ Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, 
             shader->setInt("ditherSeed", static_cast<int>(frameIndex & 0x7fffffffu));
             context.bindTexture2D(0, color);
             context.draw(quad, 0, 6);
-            drawn = true;
+            if (context.checkErrors("present color")) content = Presentation::Scene;
         }
         catch (const std::runtime_error& error) {
             Logger::Warn(std::string("Vulkan presentation draw failed. ") + error.what());
         }
         context.endRendering();
-        if (drawn && context.checkErrors("present color")) {
-            context.present();
-            return Presentation::Scene;
-        }
     }
-    // 即使显示处理或呈现准备失败，也要清除已获取的交换链图像。
-    // present() 负责最终的布局转换，并消费获取图像时的信号量。
-    if (!context.beginRendering(screen)) throw std::runtime_error("Vulkan cannot clear the acquired image.");
+    if (content == Presentation::Clear) {
+        if (!context.beginRendering(screen)) throw std::runtime_error("Vulkan cannot clear the acquired image.");
+        context.endRendering();
+    }
+    return content;
+}
+
+bool recordWorkbench(VulkanRenderContext& context, VulkanWorkbenchUi& workbench) {
+    FrameBufferInfo overlay;
+    ColorAttachment attachment;
+    attachment.texture = &context.backbuffer();
+    attachment.action = AttachmentAction::Load;
+    overlay.colorAttachments.push_back(attachment);
+    if (!context.beginRendering(overlay)) throw std::runtime_error("Vulkan cannot begin workbench rendering.");
+    bool drawn;
+    try {
+        drawn = workbench.render(context);
+    } catch (...) {
+        context.endRendering();
+        throw;
+    }
     context.endRendering();
-    context.present();
-    return Presentation::Clear;
+    return drawn;
 }
 } // 匿名命名空间结束
 
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
-    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke) {
+    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports,
+    bool clockSmoke, bool noUi, bool uiSmoke) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -93,8 +134,17 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         if (!quad) throw std::runtime_error("Vulkan viewer presentation geometry failed to initialize.");
         glfwGetFramebufferSize(window.get(), &context.windowsWidth, &context.windowsHeight);
         Renderer renderer(context, assets);
+        VulkanWorkbenchUi workbench;
+        EditorUI editor;
         ViewerSession session(assets, sceneKind, smoke ? ViewerLegacyScene::VulkanSmoke : ViewerLegacyScene::Vulkan,
             shadowOptions, imports);
+        const bool showUi = !noUi && !smoke && !imports.smoke;
+        if (showUi && !workbench.initialize(window.get())) throw std::runtime_error("Could not initialize Vulkan workbench input.");
+        std::optional<VulkanWorkbenchSmoke> workbenchSmoke;
+        if (uiSmoke) {
+            ImGui::GetIO().IniFilename = nullptr;
+            workbenchSmoke.emplace(context, assets);
+        }
         ViewerClockSmoke clockTest(clockSmoke);
         auto& scene = session.scene();
         auto& loader = session.modelImport();
@@ -111,6 +161,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         unsigned int frames = 0;
         unsigned int targetExtents = 0;
         unsigned int clearFrames = 0;
+        bool uiSmokePassed = false;
         std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, UpscalerMode, UpscalerMode, UpscalerAvailability,
             UpscalerFallback> displayedSampleStatus{};
         glm::ivec2 shownSceneExtent{0}, shownDisplayExtent{0};
@@ -134,6 +185,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 glfwWaitEventsTimeout(0.05);
                 continue;
             }
+            AcquiredFrame acquired(context);
+            if (showUi) workbench.beginFrame(context);
             const auto& backbuffer = context.backbuffer();
             ShaderHandle screenHandle(ShaderLibrary::ScreenShaderName());
             if (backbuffer.desc().format == TextureFormat::BGRA8_SRGB ||
@@ -165,7 +218,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             ViewerFrameInput input;
             if (temporalDemo) {
                 input.temporalKeys = readViewerTemporalKeys(window.get());
-                input.acceptTemporalKeys = true;
+                input.acceptTemporalKeys = !showUi || !ImGui::GetIO().WantCaptureKeyboard;
             }
             session.advanceFrame(clockTest.frameTime(glfwGetTime(), session), input, options);
             const auto frame = renderer.renderFrame(scene, session.camera(), options);
@@ -201,14 +254,40 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 if (!label.empty()) title += " | " + label;
                 glfwSetWindowTitle(window.get(), title.c_str());
             }
-            const auto presentation = presentFrame(context, frame.displayColor,
-                smoke && frames == 4 ? nullptr : screenShader.get(), *quad, frame.presentationDither, frames);
+            const bool missingDisplay = (smoke && frames == 4) || (uiSmoke && frames == 1);
+            const bool froxel = showUi && frame.froxelDebugColor;
+            const auto* display = froxel ? frame.froxelDebugColor : frame.displayColor;
+            const auto presentation = recordPresentation(context, display, missingDisplay ? nullptr : screenShader.get(),
+                *quad, frame.presentationDither && !froxel, frames);
+            bool uiDrawn = false;
+            if (showUi) {
+                EditorPresentation state;
+                if (presentation == Presentation::Scene) {
+                    state.content = froxel ? EditorDisplayContent::FroxelSlice :
+                        frame.exposure == ExposureStatus::DisplayDiagnostic ? EditorDisplayContent::TemporalDiagnostic :
+                        EditorDisplayContent::Scene;
+                    state.dither = frame.presentationDither && !froxel;
+                }
+                ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
+                const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
+                // 打开文档等动作可能上传资源。在两个渲染段之间构建 UI 并处理编辑。
+                editor.draw(renderer, scene, assets, frame, state, false, options, action, session.document(),
+                    session.textures(), textureAction);
+                if (action.cancel) loader.cancel();
+                else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
+                else if (action.retry) loader.retry(scene);
+                if (workbenchSmoke) workbenchSmoke->afterEditorDraw(frames);
+                uiDrawn = recordWorkbench(context, workbench);
+            }
+            acquired.finish();
             const bool cleared = presentation == Presentation::Clear;
             if (cleared) {
                 ++clearFrames;
                 if (!lastFrameCleared) Logger::Warn("Vulkan Viewer presented a clear frame while display output was unavailable.");
             }
             lastFrameCleared = cleared;
+            if (workbenchSmoke)
+                uiSmokePassed = workbenchSmoke->afterPresent(frames, cleared, uiDrawn, options, frame, session);
             if (options.froxelFog.measureGpu && frame.color) {
                 const auto& timings = frame.froxelFog.gpu;
                 for (std::size_t index = 0; index < timings.stages.size(); ++index) {
@@ -342,6 +421,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 }
             }
             ++frames;
+            if (uiSmokePassed) break;
             if (clockTest.presented(session, options.time, !cleared)) break;
             if (loader.presented(renderer.getRenderStats(), !cleared)) break;
             if (smoke && frames == 2) glfwSetWindowSize(window.get(), 640, 360);
@@ -351,7 +431,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         }
         session.close();
         context.waitIdle();
-        if (!loader.succeeded() || !clockTest.succeeded() || context.validationErrors() ||
+        workbench.shutdown();
+        if (!loader.succeeded() || !clockTest.succeeded() || (uiSmoke && !uiSmokePassed) || context.validationErrors() ||
             (smoke && (frames != smokeFrames || targetExtents != 3 || clearFrames != 2))) {
             throw std::runtime_error("Vulkan validation or resize smoke test failed.");
         }

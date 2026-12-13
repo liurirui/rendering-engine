@@ -16,6 +16,21 @@ struct VulkanGraphicsDescriptorCacheStats {
     std::uint64_t reused = 0;
 };
 
+// 供设备线程上的窗口宿主借用。句柄寿命受 VulkanRenderContext 约束。
+struct VulkanWindowDevice {
+    VkInstance instance;
+    VkPhysicalDevice physicalDevice;
+    VkDevice device;
+    VkQueue graphicsQueue;
+    std::uint32_t queueFamily;
+};
+
+struct VulkanWindowAttachment {
+    VkFormat format;
+    std::uint32_t minimumImages;
+    std::uint32_t imageCount;
+};
+
 class VulkanRenderContext : public RenderContext {
 public:
     RenderBackend backend() const override { return RenderBackend::Vulkan; }
@@ -32,6 +47,10 @@ public:
     bool beginFrame(int width, int height);
     std::shared_ptr<const FrameSubmission> recordingSubmission() const override;
     Texture2D& backbuffer();
+    VulkanWindowDevice windowDevice() const;
+    VulkanWindowAttachment windowAttachment() const;
+    // 只在交换链颜色附件的渲染段内向宿主借出命令缓冲。宿主不提交或结束该缓冲。
+    VkCommandBuffer windowDrawCommands() const;
     void present();
     void waitIdle();
     // 按上下文累计，包含此前各帧的验证错误。

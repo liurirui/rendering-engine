@@ -643,7 +643,7 @@ GPU 烘焙结果可在同一录制批次使用，后续批次须确认命令提�
 ## 10. 当前仍存在的问题
 
 1. 提取前仍会访问整棵树以寻找脏节点，干净节点复用其世界矩阵。
-2. Vulkan 当前使用单图形队列和单在飞帧，Viewer 的 ImGui 编辑界面仍由 OpenGL 宿主驱动。
+2. Vulkan 当前使用单图形队列和单在飞帧。工作台使用同一 ImGui 界面，由各自的 Viewer 宿主提交。
 3. Technique 当前由 C++ 注册文件路径，JSON/YAML 资产描述仍在规划中。
 4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
 5. 方向光阴影已使用相机单区拟合或三至四级 CSM，支持颜色诊断、世界纹素偏置和三档滤波。聚光灯透视阴影和点光六面阴影共用局部图集，并按瓦片复用已提交的深度内容。
@@ -715,14 +715,16 @@ OpenGL 和 Vulkan 1.3 均已接入同一个 Renderer。Example 通过 `--backend
 
 ## 16. Editor/UI 与第三方依赖阶段
 
-当前 `editor_ui` 只在宿主提供的 ImGui 帧内构造面板、文件选择器和绘制数据。Example 的 `viewer_ui_window` 持有 ImGui 上下文和 GLFW 输入桥，`viewer_ui_gl` 持有 OpenGL3 后端并在呈现场景后提交 UI。关闭时，先排空会话导入，再销毁 UI GPU 资源和窗口输入桥，最后释放渲染器、设备和窗口。
+当前 `editor_ui` 只在宿主提供的 ImGui 帧内构造面板、文件选择器和绘制数据。Example 的 `viewer_ui_window` 持有 ImGui 上下文和 GLFW 输入桥，`viewer_ui_gl` 与 `viewer_ui_vk` 分别持有 OpenGL3 和 Vulkan 后端。关闭时，先排空会话导入，再销毁 UI GPU 资源和窗口输入桥，最后释放渲染器、设备和窗口。
+
+Vulkan 宿主从 RHI 借用实际交换链格式、图像数和活动颜色渲染段的命令缓冲。场景在第一段绘制，缺显示资源时该段清屏。随后在渲染段外构造面板和执行编辑，允许打开项目时上传贴图及生成 mip。界面绘制在加载现有窗口颜色的后一段执行，两段共用一次提交。ImGui 单独持有可释放的描述符池与字体资源，交换链的格式或图像数改变后在前帧退休的边界重建 GPU 后端，保留窗口输入连接。普通窗口附件接受 sRGB 码值，sRGB 附件上的 UI 顶点色先转线性再由附件编码。
 
 ```text
 example
  ├── engine_opengl
  ├── editor_ui → imgui、ImGuiFileDialog、editing
- └── viewer_ui_gl → GLAD、viewer_ui_window
-                            └── imgui、GLFW
+ ├── viewer_ui_gl → viewer_ui_window → imgui、GLFW
+ └── viewer_ui_vk → viewer_ui_window、engine_vulkan（BUILD_VULKAN）
 ```
 
 - `src/Example` 显式声明 Viewer 和宿主桥的源文件，官方 ImGui backend 统一从 `src/3rdparty/imgui/backends` 编译。
