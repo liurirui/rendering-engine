@@ -1,4 +1,5 @@
 #include "ViewerWindowInput.h"
+#include "ViewerCameraInput.h"
 
 #include <imgui.h>
 
@@ -55,13 +56,13 @@ ViewerFrameInput ViewerWindowInput::sample(bool temporal, const PresentedViewpor
         input.acceptTemporalKeys = focused && (!io || !io->WantCaptureKeyboard);
     }
     const bool wasLooking = camera_->isLooking();
-    const bool popup = io && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
-    const bool blocked = io && (io->WantCaptureMouse || !previous ||
-        !previous->layout.visible.contains({io->MousePos.x, io->MousePos.y}));
-    const bool looking = camera_->updateLookCapture(glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS,
-        focused && !popup && (!io || previous), blocked);
-    // 等平台后端合并本次输入后再判定滚轮归属，不能沿用上帧面板的捕获标志。
-    if (io && !popup && (looking || !blocked) && io->MouseWheel != 0.f) camera_->scroll(io->MouseWheel);
+    const bool rightDown = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+    const auto axis = [&](int positive, int negative) {
+        return static_cast<float>(down(positive)) - static_cast<float>(down(negative));
+    };
+    const glm::vec3 motion{axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E), axis(GLFW_KEY_W, GLFW_KEY_S)};
+    input.cameraMotion = routeCameraInput(*camera_, previous, focused, rightDown, motion);
+    const bool looking = camera_->isLooking();
     if (looking != wasLooking)
         glfwSetInputMode(window_, GLFW_CURSOR, looking ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
     if (!looking) return input;
@@ -70,11 +71,6 @@ ViewerFrameInput ViewerWindowInput::sample(bool temporal, const PresentedViewpor
     double x, y;
     glfwGetCursorPos(window_, &x, &y);
     camera_->sampleCursorPosition(x, y);
-    if (io && io->WantCaptureKeyboard) return input;
-    const auto axis = [&](int positive, int negative) {
-        return static_cast<float>(down(positive)) - static_cast<float>(down(negative));
-    };
-    input.cameraMotion = {axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E), axis(GLFW_KEY_W, GLFW_KEY_S)};
     return input;
 }
 

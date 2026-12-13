@@ -79,7 +79,7 @@ Compute 读取二维颜色或深度时，RenderGraph 使用原有 `ShaderSample`
 
 - OpenGL 在结束时间戳可用时读取这对结果。起始查询与结束查询同类型且先提交，此时已完成。支持查询缓冲区的上下文暂时解除宿主绑定，使结果写入 CPU 内存，在取样后恢复绑定。 [OpenGL 核心规范](https://registry.khronos.org/OpenGL/specs/gl/glspec46.core.pdf#page=71)
 - Vulkan 根据提交凭据、现有帧 fence 和非阻塞查询读取已完成的区间。复用查询槽时先确认该批次完成，以免读到重置命令前的旧值。池按现有 fence 退休流程回收。 [Vulkan 查询结果规范](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueryPoolResults.html)
-- `Camera` 提供姿态、投影和拾取视图。`CameraView::cameraId` 标识产生该视图的相机，在进程内有效。构造（包括复制和移动构造）生成新身份，赋值保留目标相机身份。Renderer 用它判定运动模糊历史是否属于当前相机，同一地址上重建相机会从当前帧重新累积。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。Viewer 按右键按下时的 ImGui 状态决定本次手势是否交给相机。切换到 GLFW 捕获模式后立即读取虚拟游标位置作为基准，随后每帧在事件轮询结束后更新。右键释放回调在恢复普通游标前结算末段位移，窗口失焦时取消捕获。
+- `Camera` 提供姿态、投影和拾取视图。`CameraView::cameraId` 标识产生该视图的相机，在进程内有效。构造（包括复制和移动构造）生成新身份，赋值保留目标相机身份。Renderer 用它判定运动模糊历史是否属于当前相机，同一地址上重建相机会从当前帧重新累积。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。`ViewerWindowInput::sample` 在 ImGui 合并事件后调用 `routeCameraInput`。右键在有效视口内按下并由飞行控制器捕获后，旋转和移动共用同一手势。被动键盘导航焦点不拦截移动。文字编辑、活动控件、左键拖动、弹窗、窗口失焦和失效视口阻止捕获，解除后须重新按右键。切换到 GLFW 捕获模式后立即读取虚拟游标位置作为基准，随后每帧在事件轮询结束后更新。右键释放回调在恢复普通游标前结算末段位移，窗口失焦时取消捕获。
 - 方向光在 Scene 内保存方向与阴影配置。Renderer 将未抖动的相机视图交给 MeshRenderer，默认以相机近端至 `maxDistance` 的视锥切片拟合单个正交投影。包围球固定投影宽高，灯空间中心按各轴阴影纹素对齐。MeshRenderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。设置 `fitCamera = false` 时用原有 `extent`、`nearPlane` 和 `farPlane` 的固定投影。
 - 拟合模式支持 `cascadeCount = 3` 或 `4`。通过 `splitLambda` 混合线性和对数分割，相邻层通过 `cascadeBlendFraction` 保留重叠的接收距离。MeshRenderer 在一个图阶段内写完 2×2 深度图集，默认前向技术按视距选层并混合交界样本。渲染级联时仍写出单区图，供旧技术和图集阶段失效时使用。
 - 方向光的滤波档位决定单点、3×3 或 5×5 PCF。拟合为核半径与投影中心取整预留空间。接收端将正交投影较粗一轴的世界纹素换算成归一化比较深度，对基础和受限斜率偏置做缩放。各点使用实际读取的纹素中心计算接收深度，越过投影深度的采样计为无遮挡。深度绘制只用光栅常量偏移补偿量化误差。

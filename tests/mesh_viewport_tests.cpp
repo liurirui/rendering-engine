@@ -4,6 +4,7 @@
 #include <Application/MaterialTextures.h>
 #include <Editor/EditorUI.h>
 #include <Example/OpenGLWorkbenchUi.h>
+#include <Example/ViewerCameraInput.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
@@ -34,6 +35,77 @@ constexpr float outlineTolerance = 3.f;
 
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+void verifyCameraFocus(GLFWwindow* window) {
+    GlfwImGuiContext ui;
+    require(ui.initialize(window, ImGui_ImplGlfw_InitForOpenGL), "input context unavailable");
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.Fonts->Build();
+    Camera camera(glm::vec3(0, 0, 3));
+    FlyCameraController flight(camera);
+    PresentedViewport viewport;
+    viewport.layout.visible = {{300, 0}, {800, 800}};
+    const glm::vec3 forward{0, 0, 1};
+    const auto route = [&](bool right, bool focused = true) {
+        return routeCameraInput(flight, &viewport, focused, right, forward);
+    };
+    char search[32]{};
+    const auto panel = [&](bool text) {
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize({250, 400});
+        ImGui::Begin("Inspector");
+        if (text) ImGui::SetKeyboardFocusHere();
+        ImGui::InputText("Search", search, sizeof(search));
+        ImGui::Button("Apply");
+        ImGui::End();
+        ui.finishFrame();
+    };
+    ImGui_ImplGlfw_CursorEnterCallback(window, GLFW_TRUE);
+    for (int i = 0; i < 3; ++i) {
+        ImGui_ImplGlfw_CursorPosCallback(window, 550, 200);
+        ui.beginFrame();
+        panel(false);
+    }
+    ui.beginFrame();
+    // 已经松开面板控件，键盘导航焦点仍留在面板上。此时没有文本编辑或弹窗。
+    require(io.NavActive && io.WantCaptureKeyboard && !ImGui::IsAnyItemActive() && !io.WantCaptureMouse,
+        "did not reproduce passive panel navigation focus");
+    require(route(false) == glm::vec3(0), "camera moved without a right-button gesture");
+    const auto motion = route(true);
+    require(flight.isLooking() && motion == forward, "panel navigation focus swallowed camera movement");
+    flight.move(motion, .04f);
+    require(camera.position().z < 3.f, "camera position did not advance");
+    require(route(true, false) == glm::vec3(0) && !flight.isLooking() && route(true) == glm::vec3(0),
+        "focus loss did not cancel capture until release");
+    route(false);
+    ImGui::OpenPopup("Confirm");
+    require(route(true) == glm::vec3(0) && !flight.isLooking(), "camera took control during a popup");
+    if (ImGui::BeginPopup("Confirm")) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    route(false);
+    panel(false);
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    ui.beginFrame();
+    require(ImGui::IsMouseDown(ImGuiMouseButton_Left) && route(true) == glm::vec3(0) && !flight.isLooking(),
+        "camera took over a left-button drag");
+    panel(false);
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    ui.beginFrame();
+    require(route(true) == glm::vec3(0) && !flight.isLooking(), "releasing a drag started an old right-button gesture");
+    route(false);
+    panel(true);
+    for (int i = 0; i < 2; ++i) {
+        ui.beginFrame();
+        panel(false);
+    }
+    ui.beginFrame();
+    require(io.WantTextInput && route(true) == glm::vec3(0) && !flight.isLooking(),
+        "camera took control during text editing");
+    panel(false);
 }
 
 glm::vec2 objectOutlineX() {
@@ -565,6 +637,7 @@ int main(int argc, char** argv) {
     try {
         require(gladLoadGLLoader((GLADloadproc)glfwGetProcAddress), "OpenGL initialization failed");
         Logger::Initialize("logs/mesh-viewport", false);
+        verifyCameraFocus(window);
         const auto path = std::filesystem::path("logs/mesh-viewport") / (newPersistentId() + ".renderproj");
         verifyViewport(window, path, false, present);
         verifyViewport(window, path, true, present);

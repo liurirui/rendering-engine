@@ -40,6 +40,7 @@ set(Main_SOURCES
         "${CURRENT_DIR}/ViewerDpiReplay.cpp"
         "${CURRENT_DIR}/ViewerClockSmoke.h"
         "${CURRENT_DIR}/ViewerWindowInput.h"
+        "${CURRENT_DIR}/ViewerCameraInput.h"
         "${CURRENT_DIR}/ViewerWindowInput.cpp"
         "${CURRENT_DIR}/ViewerWindowPresentation.cpp"
         "${CURRENT_DIR}/ViewerWindowRecovery.cpp"
