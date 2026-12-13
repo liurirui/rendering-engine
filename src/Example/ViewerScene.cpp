@@ -2,10 +2,15 @@
 
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
+#include <Engine/Base/Camera.h>
+#include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>
 #include <Engine/Assets/MeshResource.h>
+#include <Engine/Renderer/RenderFrameOptions.h>
 #include <glm/gtc/constants.hpp>
+#include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace realtimerenderingengine {
 namespace {
@@ -32,6 +37,63 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
 }
 
 } // 匿名命名空间结束
+
+const std::array<ViewerSceneEntry, 10>& viewerScenes() {
+    // CLI 使用稳定名称，旧项目中的预设键按原值读取与写入。
+    static constexpr std::array<ViewerSceneEntry, 10> entries{{
+        {ViewerSceneKind::PbrGrid, "pbr", "PBR material spheres", "viewer-5"},
+        {ViewerSceneKind::LocalFog, "local-fog", "Local fog", "viewer-8"},
+        {ViewerSceneKind::Temporal, "motion", "Motion", "viewer-1"},
+        {ViewerSceneKind::Character, "character", "Vampire", "viewer-character",
+            "resources/objects/vampire/dancing_vampire.dae", "50a726d817d34b4c83e056fad49d2f81"},
+        {ViewerSceneKind::Shadow, "directional-shadow", "Directional shadows", "viewer-2"},
+        {ViewerSceneKind::SpotShadow, "spot-shadow", "Spot shadows", "viewer-3"},
+        {ViewerSceneKind::PointShadow, "point-shadow", "Point shadows", "viewer-4"},
+        {ViewerSceneKind::Glass, "glass", "Glass transmission", "viewer-6"},
+        {ViewerSceneKind::WeightedTransparency, "weighted-transparency", "Weighted transparency", "viewer-7"},
+        {ViewerSceneKind::Default, "legacy", "Legacy viewer", "viewer-0"},
+    }};
+    return entries;
+}
+
+const ViewerSceneEntry& viewerScene(ViewerSceneKind kind) {
+    const auto& entries = viewerScenes();
+    const auto found = std::find_if(entries.begin(), entries.end(), [kind](const auto& entry) { return entry.kind == kind; });
+    if (found == entries.end()) throw std::invalid_argument("Unknown Viewer scene kind.");
+    return *found;
+}
+
+const ViewerSceneEntry* findViewerScene(std::string_view id) {
+    const auto& entries = viewerScenes();
+    const auto found = std::find_if(entries.begin(), entries.end(), [id](const auto& entry) { return entry.id == id; });
+    return found == entries.end() ? nullptr : &*found;
+}
+
+void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options) {
+    if (kind == ViewerSceneKind::Temporal) options.nativeTaa = true;
+    if (kind == ViewerSceneKind::LocalFog) {
+        options.froxelFog.enabled = true;
+        options.analyticFog.extinction = 0.f;
+    }
+}
+
+Bounds frameViewerModel(Scene& scene, SceneNode& root, Camera& camera) {
+    scene.updateWorldTransforms();
+    const auto bounds = scene.visibleWorldBounds(root);
+    if (!bounds.isValid()) return bounds;
+    const float radius = glm::length(bounds.extents());
+    if (!(radius > 0.f) || !std::isfinite(radius)) return bounds;
+    // 预览相机按初始可见姿态的包围球构图，后续继续响应正常窗口输入。
+    const float halfFov = glm::radians(.5f * camera.verticalFov());
+    const auto distance = (std::max)(4.f * Camera::nearPlane, 1.15f * radius / std::sin(halfFov));
+    if (!std::isfinite(distance) || distance + bounds.extents().z >= Camera::farPlane) {
+        Logger::Info("Viewer retained its camera because the posed model does not fit the view depth range.");
+        return bounds;
+    }
+    camera.setPosition(bounds.center() + glm::vec3(0.f, 0.f, distance));
+    camera.setOrientation(-90.f, 0.f);
+    return bounds;
+}
 
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets) {
     MeshAsset floor;

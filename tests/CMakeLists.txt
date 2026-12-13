@@ -169,7 +169,8 @@ set_tests_properties(luminance_meter_gl luminance_meter_raster_gl42 PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 SKIP_RETURN_CODE 77)
 
 if(BUILD_VULKAN)
-    add_executable(backend_render_parity backend_render_parity.cpp ../src/Example/ViewerScene.cpp)
+    add_executable(backend_render_parity backend_render_parity.cpp
+        ../src/Example/ViewerScene.cpp ../src/Example/ViewerSession.cpp ../src/Example/FlyCameraController.cpp)
     set_property(TARGET backend_render_parity PROPERTY FOLDER "Tests")
     target_compile_definitions(backend_render_parity PRIVATE AA_BUILD_CONFIG="$<CONFIG>")
     target_include_directories(backend_render_parity PRIVATE ${glfw_INCLUDE_DIRS})
@@ -198,6 +199,15 @@ if(BUILD_VULKAN)
     add_test(NAME model_character_parity COMMAND backend_render_parity --verify-character-tick)
     set_tests_properties(model_character_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
+    set(viewer_character_project "${CMAKE_CURRENT_BINARY_DIR}/viewer-character.renderproj")
+    add_test(NAME viewer_character_project_save COMMAND backend_render_parity
+        --save-viewer-character "${viewer_character_project}")
+    add_test(NAME viewer_character_project_reopen COMMAND backend_render_parity
+        --open-viewer-character "${viewer_character_project}")
+    set_tests_properties(viewer_character_project_save PROPERTIES FIXTURES_SETUP saved_viewer_character)
+    set_tests_properties(viewer_character_project_reopen PROPERTIES FIXTURES_REQUIRED saved_viewer_character)
+    set_tests_properties(viewer_character_project_save viewer_character_project_reopen PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 RUN_SERIAL TRUE)
     add_test(NAME directional_shadow_parity COMMAND backend_render_parity --verify-directional-shadow)
     set_tests_properties(directional_shadow_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)

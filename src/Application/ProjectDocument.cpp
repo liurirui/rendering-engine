@@ -28,8 +28,12 @@ std::string modelUri(const AssetManager& assets, const std::string& path) {
     return relative.generic_string();
 }
 
+bool validInstanceId(std::string_view id) {
+    return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
 bool validInstance(const AssetManager& assets, const std::string& id, const std::string& uri) {
-    if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != std::string::npos ||
+    if (!validInstanceId(id) ||
         uri.empty() || uri.find_first_of("\n\r") != std::string::npos || uri.find(char(0)) != std::string::npos)
         return false;
     const fs::path path(uri);
@@ -88,7 +92,7 @@ void ProjectDocument::noteNodeEdit(const SceneNode& node, const NodeEditState& p
     if (entry->second == current) unstoredNodes_.erase(entry);
 }
 
-ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string preset)
+ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string preset, std::optional<PresetModel> initialModel)
     : scene_(scene), assets_(assets), preset_(std::move(preset)) {
     // 预设按唯一节点名和原始槽号配对。共享同一材质时用最小的持久槽键标识，避免依赖显示顺序。
     std::map<std::string, Mesh*> slots;
@@ -104,6 +108,11 @@ ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string
         const auto& key = originals.emplace(asset.get(), id).first->second;
         if (!asset || !builtins_.bind(scene, *mesh, id, key, asset->material)) valid_ = false;
     }
+    if (initialModel) {
+        if (!initialModel->asset || !attachModel(*initialModel->asset, std::move(initialModel->persistentId)))
+            throw std::invalid_argument("Could not attach the preset model.");
+        modelInstancesModified_ = false;
+    }
 }
 
 ProjectMeshSlots ProjectDocument::meshSlots(const ProjectMaterials& section) const {
@@ -116,10 +125,16 @@ ProjectMeshSlots ProjectDocument::meshSlots(const ProjectMaterials& section) con
 }
 
 bool ProjectDocument::attachModel(const ModelAsset& model) {
+    return attachModel(model, newPersistentId());
+}
+
+bool ProjectDocument::attachModel(const ModelAsset& model, std::string id) {
+    if (!validInstanceId(id) || std::any_of(instances_.begin(), instances_.end(),
+        [&](const Instance& instance) { return instance.id == id; })) return false;
     auto node = Scene::instantiateModel(model);
     if (!node) return false;
     ModelSource source{modelUri(assets_, model.sourcePath), model.version.assetId, model.version.options};
-    instances_.push_back({newPersistentId(), std::move(source), node->getId(), subtree(*node)});
+    instances_.push_back({std::move(id), std::move(source), node->getId(), subtree(*node)});
     try {
         if (scene_.attach(std::move(node))) {
             modelInstancesModified_ = true;

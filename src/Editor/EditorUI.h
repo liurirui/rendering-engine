@@ -58,6 +58,9 @@ public:
     EditorUI(const EditorUI&) = delete;
     EditorUI& operator=(const EditorUI&) = delete;
 
+    // 材质展台可将选中槽的现有检查器放到工作台首屏。
+    void selectNode(const Scene& scene, std::uint64_t id, bool materialFirst = false);
+
     // 在宿主已开始的 ImGui 帧内构造面板和绘制数据。
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
         const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
@@ -87,6 +90,7 @@ private:
     char volumePath_[260] = "volume.profile";
     std::string volumeFileStatus_;
     bool openModelDialog_ = false;
+    bool materialFirst_ = false;
     MaterialInspector inspector_;
     MeshInspector meshInspector_;
     std::optional<ClusterLightMetrics> clusterLightSample_;

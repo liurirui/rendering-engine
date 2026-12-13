@@ -49,6 +49,7 @@
 #include "shader_include_fixture.h"
 #include "shader_layout_fixture.h"
 #include "../src/Example/ViewerScene.h"
+#include "../src/Example/ViewerSession.h"
 #include "../src/Example/OpenGLPresentation.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
@@ -2375,6 +2376,43 @@ unsigned changedShadowPixels(const std::vector<bool>& first, const std::vector<b
     for (std::size_t i = 0; i < first.size(); ++i)
         changed += first[i] != second[i];
     return changed;
+}
+
+void verifyViewerCharacterProject(RenderContext& context, ViewerLegacyScene legacy, const std::filesystem::path& path,
+    bool write) {
+    AssetManager assets(context, ".");
+    ViewerSession session(assets, ViewerSceneKind::Character, legacy, {}, {});
+    auto& scene = session.scene();
+    auto& document = session.document();
+    const auto character = session.initialSelection();
+    require(character && scene.modelPlayback(character) && !document.hasUnsavedChanges(),
+        "character project did not start with a clean animated preset instance");
+    Mesh* characterMesh = nullptr;
+    for (auto* node : scene.getMeshNodes()) {
+        if (scene.modelPlaybackRootId(node->getId()) != character) continue;
+        for (const auto& mesh : node->getMeshes()) {
+            if (mesh->source && mesh->source->deformation) characterMesh = mesh.get();
+        }
+    }
+    require(characterMesh, "could not resolve the skinned mesh of the registered character");
+    const auto target = MaterialTarget::capture(scene, *characterMesh, MaterialScope::Instance);
+    const glm::vec3 editedColor(.85f, .085f, .175f);
+    require(target && characterMesh->resolvedMaterial().diffuseColor != editedColor,
+        "the saved color must differ from the preset color");
+    if (write) {
+        require(editMaterial(document.history(), scene, *target, {{"baseColor", editedColor}}) &&
+            document.hasUnsavedChanges() && document.save(path) && !document.hasUnsavedChanges(),
+            "OpenGL could not save an actual character material edit");
+        std::cout << "OpenGL saved the character preset material edit\n";
+    } else {
+        const bool opened = document.open(path);
+        require(opened, "Vulkan could not reopen the character preset from OpenGL");
+        require(target->resolve(scene) == characterMesh && scene.modelPlayback(character) &&
+            characterMesh->resolvedMaterial().diffuseColor == editedColor &&
+            characterMesh->resolvedMaterial().alphaMode == MaterialAlphaMode::Opaque &&
+            !document.hasUnsavedChanges(), "saved material overrides missed the original character instance");
+        std::cout << "Vulkan reopened the original skinned instance with its color and opacity overrides\n";
+    }
 }
 
 CharacterTick verifyVampireTick(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
@@ -6961,7 +6999,17 @@ int main(int argc, char** argv) {
             return vulkan.readColorPixel(texture, x, y);
         };
         const auto noop = [] {};
-        const std::string_view testMode = argc == 2 ? argv[1] : "";
+        const std::string_view testMode = argc > 1 ? argv[1] : "";
+        if (argc == 3 && testMode == "--save-viewer-character") {
+            verifyViewerCharacterProject(gl, ViewerLegacyScene::OpenGL, argv[2], true);
+            return;
+        }
+        if (argc == 3 && testMode == "--open-viewer-character") {
+            verifyViewerCharacterProject(vulkan, ViewerLegacyScene::Vulkan, argv[2], false);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "reopened character project reported Vulkan validation errors");
+            return;
+        }
         if (testMode == "--verify-character-tick") {
             const auto glCharacter = verifyVampireTick("OpenGL", gl, noop, noop, readGL, readGLPixels);
             const auto vkCharacter = verifyVampireTick("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan,

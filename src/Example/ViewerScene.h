@@ -4,23 +4,45 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <glm/vec3.hpp>
 
 namespace realtimerenderingengine {
 
 class AssetManager;
+struct Bounds;
+class Camera;
 class DirectionLight;
 class Mesh;
 class PointLight;
 class Scene;
 class SceneNode;
+struct RenderFrameOptions;
 
-enum class ViewerSceneKind { Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog };
+enum class ViewerSceneKind {
+    Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog, Character
+};
+
+struct ViewerSceneEntry {
+    ViewerSceneKind kind;
+    const char* id;
+    const char* label;
+    const char* projectPreset;
+    const char* modelPath = nullptr;
+    const char* presetModelId = nullptr;
+};
+
+const std::array<ViewerSceneEntry, 10>& viewerScenes();
+const ViewerSceneEntry& viewerScene(ViewerSceneKind kind);
+const ViewerSceneEntry* findViewerScene(std::string_view id);
+void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options);
 
 // 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);
 bool addViewerBloomSample(Scene& scene, AssetManager& assets);
+Bounds frameViewerModel(Scene& scene, SceneNode& root, Camera& camera);
 
 struct ViewerShadowDemo {
     SceneNode* caster = nullptr;

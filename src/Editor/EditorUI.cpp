@@ -598,6 +598,17 @@ void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& fra
     ImGui::End();
 }
 
+void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFirst) {
+    const auto* node = scene.findNode(id);
+    selectionSceneId_ = scene.getInstanceId();
+    selectedNodeId_ = node ? id : 0;
+    selectedMeshSlot_.reset();
+    if (node && node->getMeshes().size() == 1) selectedMeshSlot_ = node->getMeshes().front()->slotId();
+    selectedFace_.reset();
+    activeGizmoAxis_ = -1;
+    materialFirst_ = materialFirst;
+}
+
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
     RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
@@ -666,12 +677,25 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     checkFace();
     if (showDemoWindow_) ImGui::ShowDemoWindow(&showDemoWindow_);
 
+    const auto drawMaterial = [&] {
+        if (!selectedMesh || !ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) return;
+        const auto material = selectedMesh->resolvedMaterial();
+        if (material.shadingModel == ShadingModel::Toon && material.toonOutlineWidth > 0.f &&
+            !material.isTransparent() && frame.sceneSamples > 1)
+            ImGui::TextDisabled("Toon outline requires single-sample scene depth");
+        if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures))
+            frameOptions.resetMotionHistory = true;
+    };
     ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Render Engine Editor")) {
         if (windowControls) {
             const auto& status = windowControls->applied;
             ImGui::Text("%.*s | %.*s | %d x %d", int(status.backend.size()), status.backend.data(),
                 int(status.presentMode.size()), status.presentMode.data(), status.framebufferSize.x, status.framebufferSize.y);
+        }
+        if (materialFirst_ && selectedMesh) {
+            ImGui::TextUnformatted(selectedMesh->name.c_str());
+            drawMaterial();
         }
         ImGui::Checkbox("Volumes", &showVolumes_);
         ImGui::Checkbox("ImGui Demo", &showDemoWindow_);
@@ -1124,14 +1148,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                     frameOptions.resetMotionHistory = true;
                 if (previousFace != selectedFace_) rememberFace();
             }
-            if (selectedMesh && ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) {
-                const auto material = selectedMesh->resolvedMaterial();
-                if (material.shadingModel == ShadingModel::Toon && material.toonOutlineWidth > 0.f &&
-                    !material.isTransparent() && frame.sceneSamples > 1)
-                    ImGui::TextDisabled("Toon outline requires single-sample scene depth");
-                if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures))
-                    frameOptions.resetMotionHistory = true;
-            }
+            if (!materialFirst_) drawMaterial();
             if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
                 Transform& transform = selectedObject->getTransform();
                 auto position = transform.localPosition();

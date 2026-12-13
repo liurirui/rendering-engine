@@ -27,6 +27,7 @@
 
 #include <iostream>
 #include <algorithm>
+#include <charconv>
 #include <iterator>
 #include <cmath>
 #include <memory>
@@ -34,8 +35,8 @@
 
 #include<Engine/Base/Constants.h>
 
-#include "Windows.h"
 #include <windows.h>
+#include <shellapi.h>
 #include <sstream>
 
 #if defined(_MSC_VER) && (_MSC_VER >= 1900) && !defined(IMGUI_DISABLE_WIN32_FUNCTIONS)
@@ -48,7 +49,8 @@ using std::to_string;
 #ifdef RENDER_ENGINE_VULKAN
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
     ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports,
-    bool clockSmoke, bool noUi, ViewerWorkbenchSmoke uiSmoke, bool windowRecovery, ViewerPresentationSettings windowOptions);
+    bool clockSmoke, bool noUi, ViewerWorkbenchSmoke uiSmoke, bool windowRecovery, ViewerPresentationSettings windowOptions,
+    const ViewerWindowReplay& replay);
 #endif
 
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
@@ -56,7 +58,7 @@ void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 static glm::vec3 processInput(GLFWwindow* window, FlyCameraController& flyCamera, bool inputAvailable);
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
-    bool windowRecovery, ViewerPresentationSettings windowOptions);
+    bool windowRecovery, ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay);
 
 class OpenGLCameraCallbacks {
 public:
@@ -127,8 +129,7 @@ static void APIENTRY opengl_debug_message_callback(GLenum source, GLenum type, G
         ", message=" + std::string(message, length));
 }
 
-//int main(int, char**)
-int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPSTR lpCmdLine, _In_ int nShowCmd)
+int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPSTR, _In_ int nShowCmd)
 {
     std::string rootPath = findProjectRoot();
     Logger::Initialize(rootPath + "/logs", true);
@@ -149,16 +150,50 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     auto vulkanUiSmoke = ViewerWorkbenchSmoke::None;
     ViewerImportOptions imports;
     ViewerSceneKind sceneKind = ViewerSceneKind::Default;
+    bool sceneSpecified = false;
+    bool invalidReplayRequest = false;
     ViewerShadowOptions shadowOptions;
     RenderFrameOptions frameOptions;
     ViewerPresentationSettings windowOptions;
+    ViewerWindowReplay replay;
     std::optional<UpscalerMode> explicitUpscaler;
     frameOptions.display.enabled = true;
     frameOptions.bloom.enabled = false;
     std::string backend = "opengl";
-    std::istringstream arguments(lpCmdLine ? lpCmdLine : "");
-    for (std::string argument; arguments >> argument;) {
+    int argumentCount = 0;
+    const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(
+        CommandLineToArgvW(GetCommandLineW(), &argumentCount), LocalFree);
+    for (int i = 1; i < argumentCount; ++i) {
+        const auto argument = std::filesystem::path(arguments.get()[i]).u8string();
         if (argument.compare(0, 10, "--backend=") == 0) backend = argument.substr(10);
+        else if (argument.compare(0, 8, "--scene=") == 0) {
+            const auto id = std::string_view(argument).substr(8);
+            if (const auto* entry = findViewerScene(id)) {
+                sceneKind = entry->kind;
+                sceneSpecified = true;
+                applyViewerSceneOptions(sceneKind, frameOptions);
+            } else {
+                invalidReplayRequest = true;
+                Logger::Error("Unknown Viewer scene. id=" + std::string(id));
+            }
+        }
+        else if (argument.compare(0, 7, "--tick=") == 0) {
+            unsigned tick = 0;
+            const auto* end = argument.data() + argument.size();
+            const auto parsed = std::from_chars(argument.data() + 7, end, tick);
+            if (parsed.ec == std::errc{} && parsed.ptr == end) replay.tick = tick;
+            else {
+                invalidReplayRequest = true;
+                Logger::Error("Expected --tick with a non-negative integer.");
+            }
+        }
+        else if (argument.compare(0, 17, "--scene-snapshot=") == 0) {
+            replay.snapshot = std::filesystem::u8path(argument.substr(17));
+            if (replay.snapshot.extension() != ".ppm") {
+                invalidReplayRequest = true;
+                Logger::Error("Expected --scene-snapshot with a .ppm file path.");
+            }
+        }
         else if (argument == "--play-model") imports.play = true;
         else if (argument == "--model-smoke") imports.smoke = true;
         else if (argument == "--model-close-smoke") imports.smoke = imports.closeDuringUpload = true;
@@ -200,7 +235,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         }
         else if (argument == "--taa-demo") {
             sceneKind = ViewerSceneKind::Temporal;
-            frameOptions.nativeTaa = true;
+            applyViewerSceneOptions(sceneKind, frameOptions);
         }
         else if (argument == "--shadow-demo") sceneKind = ViewerSceneKind::Shadow;
         else if (argument == "--directional-fog-demo") {
@@ -232,8 +267,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--pbr-grid-demo") sceneKind = ViewerSceneKind::PbrGrid;
         else if (argument == "--local-fog-demo") {
             sceneKind = ViewerSceneKind::LocalFog;
-            frameOptions.froxelFog.enabled = true;
-            frameOptions.analyticFog.extinction = 0.f;
+            applyViewerSceneOptions(sceneKind, frameOptions);
         }
         else if (argument == "--glass-demo") sceneKind = ViewerSceneKind::Glass;
         else if (argument == "--weighted-transparency-demo") sceneKind = ViewerSceneKind::WeightedTransparency;
@@ -344,7 +378,13 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         frameOptions.nativeTaa = false;
     }
     int result = 1;
-    if (clockSmoke && (smoke || imports.smoke || !imports.path.empty())) {
+    const bool smokeMode = smoke || imports.smoke || clockSmoke || windowRecovery || vulkanUiSmoke != ViewerWorkbenchSmoke::None;
+    if (!sceneSpecified && sceneKind == ViewerSceneKind::Default && !smokeMode && imports.path.empty())
+        sceneKind = ViewerSceneKind::PbrGrid;
+    if (!arguments || invalidReplayRequest || ((replay.tick || !replay.snapshot.empty()) && smokeMode) ||
+        (!replay.snapshot.empty() && !imports.path.empty())) {
+        Logger::Error("Viewer replay requires a registered scene outside the other smoke modes.");
+    } else if (clockSmoke && (smoke || imports.smoke || !imports.path.empty())) {
         Logger::Error("The Viewer clock smoke requires its own model fixture.");
     } else if (vulkanUiSmoke != ViewerWorkbenchSmoke::None && (backend != "vulkan" || smoke || clockSmoke || imports.smoke || noUi ||
         !imports.path.empty() || sceneKind != ViewerSceneKind::Default)) {
@@ -359,13 +399,13 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         }
         if (backend == "opengl") {
             result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports, clockSmoke, noUi,
-                windowRecovery, windowOptions);
+                windowRecovery, windowOptions, replay);
         }
         else if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
             result = runVulkanViewer(rootPath, validation || smoke || windowRecovery ||
                 vulkanUiSmoke != ViewerWorkbenchSmoke::None, smoke, frameOptions, sceneKind, shadowOptions, imports,
-                clockSmoke, noUi, vulkanUiSmoke, windowRecovery, windowOptions);
+                clockSmoke, noUi, vulkanUiSmoke, windowRecovery, windowOptions, replay);
 #else
             Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
@@ -404,7 +444,7 @@ static int requestOpenGLSwapInterval(bool vsync) {
 
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
-    bool windowRecovery, ViewerPresentationSettings windowOptions) try {
+    bool windowRecovery, ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay) try {
     // 选择当前平台的 OpenGL 上下文和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
     // OpenGL ES 2.0 对应 GLSL 100
@@ -492,6 +532,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     auto& flyCamera = session.flyCamera();
     const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
     frameOptions.clearColor = session.clearColor();
+    if (replay.tick) session.sampleTick(*replay.tick, frameOptions);
+    editorUI.selectNode(scene, session.initialSelection(), sceneKind == ViewerSceneKind::PbrGrid);
     if (session.isTemporalDemo()) glfwSetInputMode(window, GLFW_STICKY_KEYS, GLFW_TRUE);
     std::string shownDemoLabel = session.sceneLabel();
     if (!shownDemoLabel.empty())
@@ -503,6 +545,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         Logger::Error("Failed to initialize the OpenGL workbench UI.");
         return 1;
     }
+    const bool snapshot = !replay.snapshot.empty();
+    if (snapshot && !noUi) ImGui::GetIO().IniFilename = nullptr;
+    bool snapshotWritten = false;
     std::optional<ViewerWindowRecovery> recovery;
     if (windowRecovery) recovery.emplace(window, std::filesystem::u8path(rootPath) / "logs/viewer-recovery/gl", false);
     bool recoveryPassed = false;
@@ -549,7 +594,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             input.temporalKeys = readViewerTemporalKeys(window);
             input.acceptTemporalKeys = focused && (noUi || !ImGui::GetIO().WantCaptureKeyboard);
         }
-        session.advanceFrame(recovery ? recovery->frameTime() : clockTest.frameTime(glfwGetTime(), session), input, frameOptions);
+        if (!replay.tick)
+            session.advanceFrame(recovery ? recovery->frameTime() : clockTest.frameTime(glfwGetTime(), session), input, frameOptions);
         if (session.isTemporalDemo()) {
             const auto label = session.sceneLabel();
             if (shownDemoLabel != label) {
@@ -603,8 +649,16 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             workbenchUi.render();
         }
 
-        auto windowPixels = recovery ? readOpenGLWindowRgb(display_w, display_h) : std::vector<std::uint8_t>{};
+        auto windowPixels = recovery || snapshot ? readOpenGLWindowRgb(display_w, display_h) : std::vector<std::uint8_t>{};
         glfwSwapBuffers(window);
+        if (snapshot) {
+            if (!displayedFrame) throw std::runtime_error("OpenGL Viewer snapshot did not present its scene.");
+            writeViewerWindowSnapshot(replay.snapshot, {display_w, display_h}, windowPixels);
+            Logger::Info(std::string("OpenGL Viewer snapshot. scene=") + session.sceneEntry().id +
+                ", seconds=" + std::to_string(frameOptions.time) + ", path=" + replay.snapshot.u8string());
+            snapshotWritten = true;
+            break;
+        }
         if (recovery) {
             if (!displayedFrame) throw std::runtime_error("OpenGL recovery did not present its scene.");
             const auto expectedMode = recovery->frame() < 3 ? "Requested interval 1" : "Requested interval 0";
@@ -622,7 +676,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 #endif
     session.close();
     workbenchUi.shutdown();
-    return loader.succeeded() && clockTest.succeeded() && (!recovery || recoveryPassed) ? 0 : 1;
+    return loader.succeeded() && clockTest.succeeded() && (!recovery || recoveryPassed) && (!snapshot || snapshotWritten) ? 0 : 1;
 }
 catch (const std::exception& error) {
     Logger::Error(error.what());

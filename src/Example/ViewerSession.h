@@ -34,6 +34,8 @@ public:
     ViewerModelImport& modelImport() { return modelImport_; }
     MaterialTextures& textures() { return textures_; }
     const std::optional<MaterialTarget>& floorTarget() const { return floorTarget_; }
+    SceneNode::Id initialSelection() const { return initialSelection_; }
+    const ViewerSceneEntry& sceneEntry() const { return viewerScene(kind_); }
     SceneNode* directionalShadowCaster() const { return directionalShadowCaster_; }
     bool isTemporalDemo() const { return kind_ == ViewerSceneKind::Temporal; }
     std::string sceneLabel() const;
@@ -42,6 +44,8 @@ public:
     void pollImports(RenderFrameOptions& options);
     // 宿主对每个进入模拟的帧传一次单调秒值。不可绘制时挂起，恢复的首帧间隔为零。
     void advanceFrame(double monotonicSeconds, const ViewerFrameInput& input, RenderFrameOptions& options);
+    // 固定回放以每秒 60 tick 计算场景秒，角色与运动夹具使用同一个采样时刻。
+    void sampleTick(unsigned tick, RenderFrameOptions& options);
     void suspendFrame() { previousFrameTime_.reset(); }
     void close();
 
@@ -59,6 +63,8 @@ private:
     std::array<ViewerLightEmitter, 4> pointLights_{};
     std::array<ViewerLightEmitter, 3> accentLights_{};
     SceneNode* directionalShadowCaster_ = nullptr;
+    SceneNode::Id initialSelection_ = 0;
+    SceneNode::Id character_ = 0;
     std::optional<double> previousFrameTime_;
     double sceneSeconds_ = 0.;
     bool closed_ = false;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ViewerScene.h"
+
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Camera.h>
@@ -126,7 +128,7 @@ public:
                     status_ = "Model loaded; playback unavailable";
                     Logger::Warn("Could not start Viewer model animation. path=" + path_);
                 } else {
-                    if (playCamera) framePlayback(scene, root, *playCamera);
+                    if (playCamera) frameViewerModel(scene, *scene.findNode(root), *playCamera);
                     const auto& firstName = event->model->animations.front().name;
                     Logger::Info("Viewer model animation playing. path=" + path_ +
                         ", clip=" + (firstName.empty() ? "Clip 1" : firstName));
@@ -179,38 +181,6 @@ public:
     bool succeeded() const { return !smoke_ || passed_; }
 
 private:
-    static void framePlayback(Scene& scene, SceneNode::Id root, Camera& camera) {
-        scene.updateWorldTransforms();
-        Bounds worldBounds;
-        for (const auto* node : scene.getMeshNodes()) {
-            if (scene.modelPlaybackRootId(node->getId()) != root) continue;
-            for (const auto& mesh : node->getMeshes()) {
-                const auto& world = node->getTransform().worldMatrix();
-                auto bounds = mesh->localBounds.transformed(world);
-                if (const auto pose = scene.modelMeshPose(*node, *mesh)) {
-                    const auto& source = *mesh->geometryAsset();
-                    const auto range = mesh->range.value_or(MeshRange{0, static_cast<std::uint32_t>(source.indices.size())});
-                    bounds = posedMeshBounds(source, *pose, range, world);
-                }
-                if (!bounds.isValid()) continue;
-                worldBounds.encapsulate(bounds.min);
-                worldBounds.encapsulate(bounds.max);
-            }
-        }
-        if (!worldBounds.isValid()) return;
-        const float radius = glm::length(worldBounds.extents());
-        if (!(radius > 0.f) || !std::isfinite(radius)) return;
-        // 预览相机以初始可见姿态的包围球构图，随后由正常宿主输入控制。
-        const float halfFov = glm::radians(.5f * camera.verticalFov());
-        const auto distance = (std::max)(4.f * Camera::nearPlane, 1.15f * radius / std::sin(halfFov));
-        if (!std::isfinite(distance) || distance + worldBounds.extents().z >= Camera::farPlane) {
-            Logger::Info("Viewer retained its camera because the posed model does not fit the view depth range.");
-            return;
-        }
-        camera.setPosition(worldBounds.center() + glm::vec3(0.f, 0.f, distance));
-        camera.setOrientation(-90.f, 0.f);
-    }
-
     AssetManager& assets_;
     ModelLoadQueue& queue_;
     std::shared_ptr<ModelAsset> observed_;

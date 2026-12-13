@@ -2,6 +2,8 @@
 
 #include "ProjectMaterials.h"
 #include <map>
+#include <memory>
+#include <optional>
 
 NAMESPACE_START
 
@@ -20,7 +22,12 @@ public:
         bool visible;
     };
 
-    ProjectDocument(Scene& scene, AssetManager& assets, std::string preset);
+    struct PresetModel {
+        std::shared_ptr<const ModelAsset> asset;
+        std::string persistentId;
+    };
+    // 预设模型属于初始保存基线。同一预设跨进程应提供同一份 32 字符小写十六进制 ID。
+    ProjectDocument(Scene& scene, AssetManager& assets, std::string preset, std::optional<PresetModel> initialModel = {});
     ProjectDocument(const ProjectDocument&) = delete;
     ProjectDocument& operator=(const ProjectDocument&) = delete;
     EditHistory& history() { return history_; }
@@ -43,6 +50,7 @@ private:
         std::vector<SceneNode::Id> nodes;
     };
     bool read(const std::string& bytes, bool validateOnly);
+    bool attachModel(const ModelAsset& model, std::string id);
     // 网格段与材质段使用完全相同的对象槽集合。
     std::map<std::string, MeshTarget> meshSlots(const ProjectMaterials& section) const;
     bool bindModel(ProjectMaterials& section, const Instance& instance) const;

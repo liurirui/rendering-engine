@@ -6,13 +6,48 @@
 #include <stdexcept>
 
 namespace realtimerenderingengine {
+namespace {
+
+std::optional<ProjectDocument::PresetModel> loadSceneModel(AssetManager& assets, const ViewerSceneEntry& entry) {
+    if (!entry.modelPath) return {};
+    auto model = assets.loadModelAsset(entry.modelPath);
+    if (!model || model->animations.empty()) throw std::runtime_error("Viewer preset model or animation is unavailable.");
+    return ProjectDocument::PresetModel{std::move(model), entry.presetModelId};
+}
+
+}
 
 ViewerSession::ViewerSession(AssetManager& assets, ViewerSceneKind kind, ViewerLegacyScene legacyScene,
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& importOptions)
     : kind_(kind), scene_(legacyScene == ViewerLegacyScene::OpenGL ? "scene" : "Vulkan viewer"),
       camera_(glm::vec3(0.f, 0.f, 3.f)),
-      document_(initializeScene(assets, legacyScene, shadowOptions), assets, "viewer-" + std::to_string(static_cast<int>(kind))),
+      document_(initializeScene(assets, legacyScene, shadowOptions), assets, viewerScene(kind).projectPreset,
+          loadSceneModel(assets, viewerScene(kind))),
       modelImport_(assets, scene_, importOptions), textures_(assets, modelImport_.queue()) {
+    if (kind_ == ViewerSceneKind::Character) {
+        auto& root = *scene_.getRootChildren().back();
+        initialSelection_ = character_ = root.getId();
+        ModelPlaybackState state;
+        state.sample.first = ModelClipSample{0, .5};
+        state.playing = importOptions.play;
+        if (!scene_.setModelPlayback(character_, state)) throw std::runtime_error("Could not pose the Viewer preset model.");
+        const auto bounds = frameViewerModel(scene_, root, camera_);
+        if (!bounds.isValid()) throw std::runtime_error("Viewer preset model has no visible bounds.");
+        const auto centre = bounds.center();
+        const float radius = glm::length(bounds.extents());
+        auto& floor = scene_.getRootChildren().front()->getTransform();
+        floor.setLocalPosition({centre.x, bounds.min.y - .08f * radius, centre.z});
+        floor.setLocalScale(glm::vec3(.16f * radius));
+        // 该 Collada 示例的透明材质在普通展示中不可见。只为展台实例设置不透明材质。
+        for (const auto* node : scene_.getMeshNodes()) {
+            if (scene_.modelPlaybackRootId(node->getId()) != character_) continue;
+            for (const auto& mesh : node->getMeshes()) {
+                if (!mesh->setMaterialOverride("alphaMode", MaterialAlphaMode::Opaque) ||
+                    !mesh->setMaterialOverride("opacity", 1.f))
+                    throw std::runtime_error("Could not prepare the Viewer preset model material.");
+            }
+        }
+    }
     if (kind_ == ViewerSceneKind::Default && legacyScene == ViewerLegacyScene::VulkanSmoke) {
         // 七帧烟测的模型在首帧前同步挂接，文档仍按导入模型登记。
         const auto model = assets.loadModelAsset("tests/fixtures/packed.gltf");
@@ -56,6 +91,7 @@ Scene& ViewerSession::initializeScene(AssetManager& assets, ViewerLegacyScene le
         if (kind_ == ViewerSceneKind::LocalFog && !addViewerLocalFog(scene_))
             throw std::runtime_error("Local fog demo media unavailable.");
         camera_.setPosition(grid.cameraPosition);
+        if (kind_ == ViewerSceneKind::PbrGrid) initialSelection_ = grid.spheres.front().front()->getId();
         break;
     }
     case ViewerSceneKind::Glass:
@@ -66,6 +102,11 @@ Scene& ViewerSession::initializeScene(AssetManager& assets, ViewerLegacyScene le
         if (!addViewerWeightedTransparencyDemo(scene_, assets))
             throw std::runtime_error("Weighted transparency demo geometry unavailable.");
         camera_.setPosition({0.f, 0.f, 4.f});
+        break;
+    case ViewerSceneKind::Character:
+        if (!createViewerFloor(scene_, assets)) throw std::runtime_error("Character showcase floor unavailable.");
+        scene_.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
+        scene_.AddLight(LightType::Direction, {-.5f, -.8f, -.5f}, glm::vec3(1.f), 2.f);
         break;
     case ViewerSceneKind::Default:
         initializeLegacyScene(assets, legacyScene);
@@ -112,18 +153,9 @@ void ViewerSession::initializeLegacyScene(AssetManager& assets, ViewerLegacyScen
 }
 
 std::string ViewerSession::sceneLabel() const {
-    switch (kind_) {
-    case ViewerSceneKind::Temporal: return temporalDemo_.playbackLabel();
-    case ViewerSceneKind::Shadow: return "Directional shadows";
-    case ViewerSceneKind::SpotShadow: return "Spot shadows";
-    case ViewerSceneKind::PointShadow: return "Point shadows";
-    case ViewerSceneKind::PbrGrid: return "PBR material spheres";
-    case ViewerSceneKind::LocalFog: return "Local fog";
-    case ViewerSceneKind::Glass: return "Glass transmission";
-    case ViewerSceneKind::WeightedTransparency: return "Weighted transparency";
-    case ViewerSceneKind::Default: return {};
-    }
-    return {};
+    if (isTemporalDemo()) return temporalDemo_.playbackLabel();
+    if (kind_ == ViewerSceneKind::Default) return {};
+    return sceneEntry().label;
 }
 
 glm::vec4 ViewerSession::clearColor() const {
@@ -153,6 +185,17 @@ void ViewerSession::advanceFrame(double monotonicSeconds, const ViewerFrameInput
     if (isTemporalDemo() && temporalInput_.update(input.temporalKeys, temporalDemo_, scene_, camera_, input.acceptTemporalKeys))
         options.resetMotionHistory = true;
     if (elapsed > 0.) scene_.advanceModelPlaybacks(elapsed);
+}
+
+void ViewerSession::sampleTick(unsigned tick, RenderFrameOptions& options) {
+    const double seconds = double(tick) / 60.;
+    options.time = static_cast<float>(seconds);
+    if (isTemporalDemo()) temporalDemo_.setTick(scene_, tick);
+    if (character_) {
+        ModelPlaybackState state;
+        state.sample.first = ModelClipSample{0, seconds};
+        if (!scene_.setModelPlayback(character_, state)) throw std::runtime_error("Could not sample the Viewer character tick.");
+    }
 }
 
 void ViewerSession::close() {

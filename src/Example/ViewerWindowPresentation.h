@@ -3,12 +3,24 @@
 #include <Application/ViewerPresentation.h>
 #include <glfw3.h>
 #include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <thread>
+#include <vector>
 
 namespace realtimerenderingengine {
 
 enum class ViewerWorkbenchSmoke { None, Controls, WindowColor, SrgbWindowColor };
 inline constexpr int viewerDiagnosticUnavailable = 77;
+
+struct ViewerWindowReplay {
+    std::optional<unsigned> tick;
+    std::filesystem::path snapshot;
+};
+
+void writeViewerWindowSnapshot(const std::filesystem::path& path, glm::ivec2 size,
+    const std::vector<std::uint8_t>& rgb);
 
 inline ViewerWindowStatus viewerWindowStatus(GLFWwindow* window, std::string_view backend, std::string_view presentMode,
     int framebufferWidth, int framebufferHeight) {

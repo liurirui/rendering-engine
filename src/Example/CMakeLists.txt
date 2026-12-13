@@ -34,6 +34,7 @@ set(Main_SOURCES
         "${CURRENT_DIR}/ViewerSession.h"
         "${CURRENT_DIR}/ViewerClockSmoke.h"
         "${CURRENT_DIR}/ViewerWindowInput.h"
+        "${CURRENT_DIR}/ViewerWindowPresentation.cpp"
         "${CURRENT_DIR}/ViewerWindowRecovery.cpp"
         "${CURRENT_DIR}/ViewerWindowRecovery.h"
         "${CURRENT_DIR}/ViewerModelImport.h"
@@ -53,7 +54,7 @@ if(MSVC)
 endif()
 
 target_include_directories(example PRIVATE "${CURRENT_DIR}/..")
-target_link_libraries(example PRIVATE engine_opengl editor_ui viewer_ui_gl)
+target_link_libraries(example PRIVATE engine_opengl editor_ui viewer_ui_gl shell32)
 set(example_runtime_dlls "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll")
 if(BUILD_VULKAN)
     add_library(viewer_ui_vk STATIC VulkanWorkbenchUi.cpp VulkanWorkbenchUi.h
