@@ -12,6 +12,7 @@ struct GLFWwindow;
 namespace realtimerenderingengine {
 
 class ViewerSession;
+class Workspace;
 struct RenderedFrame;
 struct ViewerWindowStatus;
 class Mesh;
@@ -29,7 +30,7 @@ public:
     bool wantsPixels() const { return capture_ != nullptr; }
     void beforeImports(ViewerSession& session);
     void afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered,
-        const ViewerWindowStatus& status, float scale, std::uint64_t selected);
+        const ViewerWindowStatus& status, float scale, std::uint64_t selected, const Workspace& workspace);
     bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>* rgb);
 
 private:

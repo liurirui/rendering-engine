@@ -19,7 +19,10 @@ public:
     const PresentedViewport* previous(const WorkspaceLayout& layout, ViewerSession& session, RenderViewId view) const;
     void presented(const PresentedViewport& viewport) { presented_ = viewport; }
     ViewerFrameInput sample(bool temporal, const PresentedViewport* previous);
-    bool closeShortcut();
+    // 在 ImGui::NewFrame 消费导航取消之前，记录当前弹窗和输入控件的按键归属。
+    void beforeUiFrame();
+    bool closeShortcut(Workspace& workspace);
+    void resetCamera(ViewerSession& session, RenderFrameOptions& options);
 
 private:
     static void onButton(GLFWwindow* window, int button, int action, int mods);
@@ -28,7 +31,9 @@ private:
     GLFWwindow* window_;
     FlyCameraController* camera_ = nullptr;
     PresentedViewport presented_;
+    std::optional<Camera> initialCamera_;
     bool escapeWasDown_ = false;
+    bool uiOwnedEscape_ = false;
 };
 
 }

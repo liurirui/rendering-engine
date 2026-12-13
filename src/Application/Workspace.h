@@ -2,6 +2,8 @@
 
 #include "ViewerPresentation.h"
 #include <array>
+#include <filesystem>
+#include <set>
 #include <vector>
 #include <Base/Camera.h>
 #include <Renderer/RenderFrameOptions.h>
@@ -10,28 +12,64 @@ namespace realtimerenderingengine {
 
 enum class WorkspacePanel { Hierarchy, Inspector, Environment, Rendering, Assets, Imports, Console, Profiler, Graph };
 enum class DockRegion { Left, Right, Bottom };
+enum class WorkspaceMode { Edit, Debug, Presentation };
+inline constexpr std::array workspaceModes{WorkspaceMode::Edit, WorkspaceMode::Debug, WorkspaceMode::Presentation};
+inline constexpr std::array dockRegions{DockRegion::Left, DockRegion::Right, DockRegion::Bottom};
+inline constexpr std::array workspacePanels{WorkspacePanel::Hierarchy, WorkspacePanel::Inspector,
+    WorkspacePanel::Environment, WorkspacePanel::Rendering, WorkspacePanel::Assets, WorkspacePanel::Imports,
+    WorkspacePanel::Console, WorkspacePanel::Profiler, WorkspacePanel::Graph};
 
 // 显示名称可以翻译。配置和 ImGui 窗口始终按固定标识关联面板。
 const char* panelKey(WorkspacePanel panel);
 
 struct PanelGroup {
     std::vector<WorkspacePanel> tabs;
-    WorkspacePanel active;
+    WorkspacePanel active = WorkspacePanel::Hierarchy;
+    bool collapsed = false;
+    // 相对整个逻辑客户区，零表示随窗口使用默认宽度或高度。
+    double ratio = 0.;
 };
+
+struct WorkspaceLayout;
 
 class Workspace {
 public:
-    const PanelGroup& group(DockRegion region) const { return groups_[static_cast<unsigned>(region)]; }
+    Workspace();
+    WorkspaceMode mode() const { return mode_; }
+    void switchMode(WorkspaceMode mode);
+    bool dismissLayer();
+    const PanelGroup& group(DockRegion region) const;
+    DockRegion regionOf(WorkspacePanel panel) const;
+    bool hidden(WorkspacePanel panel) const;
     void activate(WorkspacePanel panel);
+    void hide(WorkspacePanel panel);
+    void collapse(DockRegion region, bool collapsed);
+    void resize(DockRegion region, double ratio);
+    // 插入位置取移动前的标签序号，超出范围追加到末尾。
+    void dock(WorkspacePanel panel, DockRegion region, std::size_t position = SIZE_MAX);
+    void reset();
+    WorkspaceLayout layout(const ViewerWindowStatus& window, bool workbench = true) const;
+
+    // 配置仅包含面板布局。临时覆盖与最大化不落盘，不产生项目编辑。
+    bool load(const std::filesystem::path& file);
+    bool save(const std::filesystem::path& file) const;
+    bool recovered() const { return recovered_; }
     bool temporaryOpen = false;
+    bool maximized = false;
+    bool showPresentationStats = true;
 
 private:
-    using Panel = WorkspacePanel;
-    std::array<PanelGroup, 3> groups_{{
-        {{Panel::Hierarchy}, Panel::Hierarchy},
-        {{Panel::Inspector, Panel::Environment, Panel::Rendering}, Panel::Inspector},
-        {{Panel::Assets, Panel::Imports, Panel::Console, Panel::Profiler, Panel::Graph}, Panel::Assets}
-    }};
+    struct Profile {
+        std::array<PanelGroup, 3> groups;
+        std::set<WorkspacePanel> hidden;
+    };
+    std::array<Profile, 3> profiles_;
+    WorkspaceMode mode_ = WorkspaceMode::Edit;
+    WorkspaceMode returnMode_ = WorkspaceMode::Edit;
+    bool recovered_ = false;
+    PanelGroup& editGroup(DockRegion region);
+    void repairActive(DockRegion region);
+    Profile& current() { return profiles_[static_cast<unsigned>(mode_)]; }
 };
 
 // 坐标均从客户区左上角起算，左闭右开。图像边界之外（含留黑）不属于场景。
@@ -47,6 +85,8 @@ struct WorkspaceRect {
 struct WorkspaceLayout {
     glm::ivec2 logical{0};
     glm::ivec2 framebuffer{0};
+    bool compact = false;
+    bool presentation = false;
     WorkspaceRect image;
     WorkspaceRect pixels;
     // 临时侧栏覆盖图像左侧。投影仍使用整幅 image，命中和叠加只使用 visible。

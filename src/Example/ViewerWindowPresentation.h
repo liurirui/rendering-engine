@@ -18,7 +18,12 @@ struct ViewerWindowReplay {
     std::optional<unsigned> tick;
     std::filesystem::path snapshot;
     std::filesystem::path projectTrace;
+    std::filesystem::path workspaceDirectory;
 };
+
+class Workspace;
+std::filesystem::path openViewerWorkspace(Workspace& workspace, const ViewerWindowReplay& replay, bool diagnostic);
+void saveViewerWorkspace(const Workspace& workspace, const std::filesystem::path& file);
 
 void writeViewerWindowSnapshot(const std::filesystem::path& path, glm::ivec2 size,
     const std::vector<std::uint8_t>& rgb);

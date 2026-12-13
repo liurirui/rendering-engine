@@ -1,4 +1,6 @@
 #include <Application/Workspace.h>
+#include <Assets/AssetIdentity.h>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -21,6 +23,83 @@ void checkPanels() {
     check(workspace.group(DockRegion::Right).active == WorkspacePanel::Rendering &&
         workspace.group(DockRegion::Bottom).active == WorkspacePanel::Graph &&
         workspace.group(DockRegion::Left).active == WorkspacePanel::Hierarchy, "tab changed another group");
+}
+
+void checkProfiles() {
+    using Region = DockRegion;
+    using Panel = WorkspacePanel;
+    using Mode = WorkspaceMode;
+    const ViewerWindowStatus window{{}, {}, {1440, 900}, {2160, 1350}};
+    const auto path = std::filesystem::temp_directory_path() / (newPersistentId() + ".layout");
+    Workspace workspace;
+    check(workspace.load(path) && !workspace.recovered(), "first use treated as corrupt");
+    workspace.dock(Panel::Graph, Region::Left, 0);
+    workspace.dock(Panel::Rendering, Region::Right, 0);
+    workspace.hide(Panel::Rendering);
+    workspace.resize(Region::Left, .2);
+    workspace.resize(Region::Bottom, .25);
+    workspace.collapse(Region::Right, true);
+    const auto checkEdit = [&](const Workspace& state) {
+        check(state.group(Region::Left).tabs == std::vector<Panel>{Panel::Graph, Panel::Hierarchy} &&
+            state.group(Region::Right).tabs.front() == Panel::Rendering && state.hidden(Panel::Rendering) &&
+            state.group(Region::Left).active == Panel::Graph && state.group(Region::Right).collapsed &&
+            state.layout(window).image == WorkspaceRect{{288, 76}, {1152, 573}}, "edited layout did not survive");
+    };
+    checkEdit(workspace);
+    workspace.maximized = true;
+    check(workspace.layout(window).image == WorkspaceRect{{0, 76}, {1440, 798}}, "maximize kept a dock");
+    workspace.maximized = false;
+    check(workspace.layout({{}, {}, {920, 640}, {920, 640}}).compact, "narrow mode missing");
+    checkEdit(workspace);
+    workspace.switchMode(Mode::Debug);
+    check(workspace.regionOf(Panel::Graph) == Region::Bottom && !workspace.hidden(Panel::Rendering) &&
+        workspace.group(Region::Right).active == Panel::Rendering, "debug shared edit profile");
+    workspace.hide(Panel::Graph);
+    workspace.switchMode(Mode::Presentation);
+    check(!workspace.layout(window).left.size.x && !workspace.layout(window).bottom.size.y, "presentation has docks");
+    workspace.maximized = true;
+    workspace.temporaryOpen = true;
+    check(workspace.dismissLayer() && !workspace.temporaryOpen && workspace.maximized &&
+        workspace.dismissLayer() && !workspace.maximized && workspace.mode() == Mode::Presentation &&
+        workspace.dismissLayer() && workspace.mode() == Mode::Debug && !workspace.dismissLayer(),
+        "Escape consumed more than one layer or lost debug mode");
+    workspace.switchMode(Mode::Presentation);
+    workspace.activate(Panel::Imports);
+    workspace.maximized = true;
+    check(workspace.save(path) && workspace.save(path), "could not replace saved file");
+    Workspace reopened;
+    check(reopened.load(path) && reopened.mode() == Mode::Presentation && !reopened.maximized &&
+        reopened.layout(window).bottom.size.y == 170 && reopened.group(Region::Bottom).active == Panel::Imports,
+        "presentation profile was not restored");
+    reopened.switchMode(Mode::Debug);
+    check(reopened.hidden(Panel::Graph), "hidden tab was restored early");
+    reopened.switchMode(Mode::Edit);
+    checkEdit(reopened);
+    reopened.activate(Panel::Rendering);
+    check(!reopened.hidden(Panel::Rendering) && reopened.layout(window).right.size.x == 320, "could not restore panel");
+    reopened.reset();
+    check(reopened.layout(window).image.size == glm::ivec2(880, 628), "reset failed");
+    reopened.switchMode(Mode::Debug);
+    check(reopened.hidden(Panel::Graph), "reset overwrote another mode");
+
+    // 未知页忽略，缺页补回。旧配置中的离谱比例不得让视口或标签不可达。
+    const auto fixture = [&](const char* first) {
+        std::ofstream out(path);
+        out << "RenderWorkspace 1 0\n" << first << '\n';
+        for (int i = 0; i < 8; ++i) out << "0 0 Inspector 0\n";
+    };
+    fixture("0 99 Unknown 2 Unknown 1 Hierarchy 0");
+    check(reopened.load(path) && reopened.group(Region::Left).ratio == .5 &&
+        reopened.layout(window).image.size.x >= 320 && reopened.regionOf(Panel::Console) == Region::Bottom,
+        "failed to reconcile unknown, missing or oversized settings");
+    fixture("0 0 Hierarchy 2 Hierarchy 1 Hierarchy 0");
+    check(!reopened.load(path) && reopened.recovered() && reopened.layout(window).image.size == glm::ivec2(880, 628),
+        "duplicate tab was not rejected atomically");
+    for (auto text : {"RenderWorkspace 1 1\n0 0 Inspector", "RenderWorkspace 2 0", "invalid"}) {
+        std::ofstream(path) << text;
+        check(!reopened.load(path) && reopened.recovered() && reopened.mode() == Mode::Edit, "bad profile survived");
+    }
+    std::filesystem::remove(path);
 }
 
 void checkMapping() {
@@ -83,6 +162,7 @@ void checkHistory() {
 
 int main() try {
     checkPanels();
+    checkProfiles();
     checkMapping();
     checkHistory();
     std::cout << "Workspace mapping and presentation history passed\n";

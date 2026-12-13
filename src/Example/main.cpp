@@ -201,6 +201,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         }
         else if (argument == "--session-clock-smoke") clockSmoke = true;
         else if (argument == "--window-recovery-smoke") windowRecovery = true;
+        else if (argument.compare(0, 16, "--workspace-dir=") == 0) {
+            replay.workspaceDirectory = std::filesystem::u8path(argument.substr(16));
+            if (replay.workspaceDirectory.empty()) invalidReplayRequest = true;
+        }
         else if (argument == "--no-ui") noUi = true;
         else if (argument == "--vulkan-ui-smoke") vulkanUiSmoke = ViewerWorkbenchSmoke::Controls;
         else if (argument == "--vulkan-ui-color-smoke") vulkanUiSmoke = ViewerWorkbenchSmoke::WindowColor;
@@ -549,6 +553,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     std::optional<ViewerProjectReplay> projectReplay;
     if (!replay.projectTrace.empty()) projectReplay.emplace(window, replay.projectTrace / "gl");
     if (recovery) workspace.activate(WorkspacePanel::Rendering);
+    const auto workspaceFile = !noUi
+        ? openViewerWorkspace(workspace, replay, clockSmoke || imports.smoke || windowRecovery)
+        : std::filesystem::path{};
     bool projectReplayPassed = false;
 
     const glm::vec3 outputLevels = openGLColorQuantizationLevels(GL_BACK_LEFT);
@@ -563,7 +570,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     {
         const auto frameStart = glfwGetTime();
         glfwPollEvents();
-        if (windowInput.closeShortcut()) glfwSetWindowShouldClose(window, GLFW_TRUE);
+        if (noUi && windowInput.closeShortcut(workspace)) glfwSetWindowShouldClose(window, GLFW_TRUE);
         if (glfwWindowShouldClose(window) && !projectAction) {
             if (noUi) break;
             glfwSetWindowShouldClose(window, GLFW_FALSE);
@@ -599,10 +606,17 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         session.pollImports(frameOptions);
         if (requestedSwapInterval != static_cast<int>(windowOptions.vsync))
             requestedSwapInterval = requestOpenGLSwapInterval(windowOptions.vsync);
-        if (!noUi) workbenchUi.beginFrame();
+        if (!noUi) {
+            windowInput.beforeUiFrame();
+            workbenchUi.beginFrame();
+        }
         const auto windowStatus = viewerWindowStatus(window, "OpenGL",
             requestedSwapInterval ? "Requested interval 1" : "Requested interval 0", display_w, display_h);
-        const auto layout = WorkspaceLayout::arrange(windowStatus, !noUi, workspace.temporaryOpen);
+        if (!noUi) {
+            if (windowInput.closeShortcut(workspace)) glfwSetWindowShouldClose(window, GLFW_TRUE);
+            editorUI.workspaceKeys(workspace, windowStatus);
+        }
+        const auto layout = workspace.layout(windowStatus, !noUi);
         const auto* previous = windowInput.previous(layout, session, frameOptions.viewId);
         const auto input = windowInput.sample(session.isTemporalDemo(), previous);
         if (!noUi) editorUI.interact(scene, session.document(), previous, session.flyCamera().isLooking());
@@ -669,13 +683,14 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
             editorUI.draw(renderer, scene, assetManager, frame, presentation,
                 frameOptions, action, session.document(), session.textures(), textureAction, &windowControls, &controls, &workspace);
+            if (windowControls.resetCamera) windowInput.resetCamera(session, frameOptions);
             projectAction = std::move(controls.action);
             if (action.cancel) loader.cancel();
             else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
             else if (action.retry) loader.retry(scene);
             if (recovery) recovery->afterEditorDraw();
             if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus,
-                frameOptions.renderScale, editorUI.selectedNodeId());
+                frameOptions.renderScale, editorUI.selectedNodeId(), workspace);
             workbenchUi.render();
         }
 
@@ -714,6 +729,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 #endif
     auto& session = projects.current().session;
     session.close();
+    saveViewerWorkspace(workspace, workspaceFile);
     workbenchUi.shutdown();
     return session.modelImport().succeeded() && clockTest.succeeded() && (!recovery || recoveryPassed) &&
         (!snapshot || snapshotWritten) && (!projectReplay || projectReplayPassed) ? 0 : 1;

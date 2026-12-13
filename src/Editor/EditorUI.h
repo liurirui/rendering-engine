@@ -49,6 +49,7 @@ struct EditorPresentation {
 struct EditorWindowControls {
     ViewerPresentationSettings& requested;
     ViewerWindowStatus applied;
+    bool resetCamera = false;
 };
 
 // 编辑器 UI 负责开发期控制和操作，但不拥有 Engine 资源或渲染对象的生命周期；
@@ -59,6 +60,7 @@ public:
     EditorUI(const EditorUI&) = delete;
     EditorUI& operator=(const EditorUI&) = delete;
 
+    void workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window);
     std::uint64_t selectedNodeId() const { return selectedNodeId_; }
     // 材质展台可将选中槽的现有检查器放到工作台首屏。
     void selectNode(const Scene& scene, std::uint64_t id, bool materialFirst = false);
@@ -94,6 +96,7 @@ private:
     struct PanelContext;
     void drawFiles(PanelContext& ui);
     void drawToolbar(PanelContext& ui);
+    void drawLayoutMenu(Workspace& workspace, bool compact);
     void drawInspector(PanelContext& ui);
     void drawPanel(PanelContext& ui, WorkspacePanel panel);
     void drawGroup(PanelContext& ui, DockRegion region, WorkspaceRect rect);

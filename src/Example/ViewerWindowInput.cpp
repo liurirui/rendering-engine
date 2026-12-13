@@ -24,6 +24,7 @@ ViewerWindowInput::~ViewerWindowInput() {
 void ViewerWindowInput::bind(ViewerSession& session) {
     suspend();
     camera_ = &session.flyCamera();
+    initialCamera_ = session.camera();
     // 场景切换时若右键仍按着，必须等待松开后再捕获新场景输入。
     suspend();
     glfwSetInputMode(window_, GLFW_STICKY_KEYS, session.isTemporalDemo() ? GLFW_TRUE : GLFW_FALSE);
@@ -77,17 +78,39 @@ ViewerFrameInput ViewerWindowInput::sample(bool temporal, const PresentedViewpor
     return input;
 }
 
-bool ViewerWindowInput::closeShortcut() {
-    const bool down = glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS;
-    const bool pressed = down && !escapeWasDown_;
-    escapeWasDown_ = down;
-    if (!pressed) return false;
+void ViewerWindowInput::beforeUiFrame() {
+    uiOwnedEscape_ = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) ||
+        ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput;
+}
+
+bool ViewerWindowInput::closeShortcut(Workspace& workspace) {
+    const auto* io = editorInput();
+    if (!io) {
+        const bool down = glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS;
+        const bool pressed = down && !escapeWasDown_;
+        escapeWasDown_ = down;
+        if (!pressed) return false;
+        if (!camera_ || !camera_->isLooking()) return true;
+        suspend();
+        return false;
+    }
+    // 使用平台后端本帧的按下边沿。不能再在 NewFrame 之前按 GLFW 电平提前关窗。
+    if (uiOwnedEscape_ || !ImGui::IsKeyPressed(ImGuiKey_Escape, false)) return false;
     if (camera_ && camera_->isLooking()) {
         suspend();
         return false;
     }
-    const auto* io = editorInput();
-    return !io || !io->WantCaptureKeyboard;
+    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) || io->WantTextInput ||
+        ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left)) return false;
+    if (workspace.dismissLayer()) return false;
+    return !io->WantCaptureKeyboard;
+}
+
+void ViewerWindowInput::resetCamera(ViewerSession& session, RenderFrameOptions& options) {
+    if (!initialCamera_) return;
+    suspend();
+    session.camera() = *initialCamera_;
+    options.resetMotionHistory = true;
 }
 
 void ViewerWindowInput::onButton(GLFWwindow* window, int button, int action, int) {

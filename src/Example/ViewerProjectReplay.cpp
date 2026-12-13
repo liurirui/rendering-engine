@@ -2,6 +2,7 @@
 #include "ViewerSession.h"
 #include "ViewerWindowPresentation.h"
 
+#include <Application/Workspace.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Renderer/Renderer.h>
@@ -17,7 +18,7 @@ constexpr char editor[] = "Inspector";
 constexpr float editedRed = .125f;
 constexpr std::array shots{"selected", "edited", "cancel-close", "undone", "fog",
     "motion", "character", "playing", "resized", "returned", "environment", "rendering", "graph",
-    "narrow-panel", "narrow-restored"};
+    "narrow-panel", "narrow-restored", "maximized", "debug", "presentation", "layout-menu", "edit-restored"};
 
 void require(bool success, const char* failure) {
     if (!success) throw std::runtime_error(failure);
@@ -117,15 +118,22 @@ void ViewerProjectReplay::beforeImports(ViewerSession& session) {
 }
 
 void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered,
-    const ViewerWindowStatus& status, float scale, std::uint64_t selected) {
+    const ViewerWindowStatus& status, float scale, std::uint64_t selected, const Workspace& workspace) {
     capture_ = nullptr;
     const auto moveToPivot = [&](float offset = 0.f) {
         const auto* object = session.scene().findNode(attachedNode_);
         require(object && selected == attachedNode_, "Temporary panel changed selection.");
         const auto clip = rendered.view.viewProjection() * object->getTransform().worldMatrix()[3];
-        ImGui_ImplGlfw_CursorPosCallback(window_, (.5f + .5f * clip.x / clip.w) * 920.f + offset,
-            76.f + (.5f - .5f * clip.y / clip.w) * 538.f);
+        const auto size = status.logicalSize;
+        ImGui_ImplGlfw_CursorPosCallback(window_, (.5f + .5f * clip.x / clip.w) * size.x + offset,
+            76.f + (.5f - .5f * clip.y / clip.w) * (size.y - 102.f));
     };
+    if (frame_ >= 71) {
+        const auto* leave = ImGui::FindWindowByName("Unsaved project");
+        require(!glfwWindowShouldClose(window_) && (!leave || !leave->Active) && selected == attachedNode_ &&
+            generation_ == session.scene().getInstanceId(), "Workspace shortcut requested departure or lost selection.");
+    }
+    const auto escape = [&](int action) { ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, action, 0); };
     switch (frame_) {
     case 0:
         expectProject(session, "pbr");
@@ -376,6 +384,97 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         capture_ = "narrow-restored";
         Logger::Info("Viewer project replay clipped the Gizmo, blocked the covered click and scaled twice.");
         break;
+    case 64:
+        require(panel("Graph").Active && panel(editor).Active, "Window resize lost tabs.");
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_M, 0, GLFW_PRESS, 0);
+        break;
+    case 65:
+        require(rendered.displayExtent == glm::ivec2(1280, 618) && !panel(editor).Active, "Maximize failed.");
+        capture_ = "maximized";
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_M, 0, GLFW_RELEASE, 0);
+        break;
+    case 66:
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_M, 0, GLFW_PRESS, 0);
+        break;
+    case 67:
+        require(rendered.displayExtent == glm::ivec2(788, 482) && selected == attachedNode_ &&
+            panel("Graph").Active && panel(editor).Active, "Restoring the viewport lost selection or tabs.");
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_M, 0, GLFW_RELEASE, 0);
+        ImGui::ActivateItemByID(panel("Workspace header").GetID("Debug"));
+        break;
+    case 69:
+        require(panel("Graph").Active && panel("Rendering").Active, "Debug mode did not open diagnostics.");
+        capture_ = "debug";
+        ImGui::ActivateItemByID(panel("Workspace header").GetID("Present"));
+        break;
+    case 71:
+        require(rendered.displayExtent == glm::ivec2(1280, 618) && !panel("Graph").Active &&
+            !panel("Rendering").Active && session.scene().getInstanceId() == generation_, "Presentation reloaded the scene.");
+        capture_ = "presentation";
+        require(ImGui::GetForegroundDrawList()->VtxBuffer.empty(), "Presentation retained the active scale tool.");
+        scaleBeforeDrag_ = session.scene().findNode(attachedNode_)->getTransform().localScale().x;
+        moveToPivot();
+        break;
+    case 72:
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+        break;
+    case 73:
+        moveToPivot(16.f);
+        break;
+    case 74:
+        require(session.scene().findNode(attachedNode_)->getTransform().localScale().x == scaleBeforeDrag_,
+            "A hidden scale handle edited the presentation.");
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+        break;
+    case 75:
+        // ImGui 会把松开鼠标后同批到达的键盘事件延至下一帧，分帧核实每一层的状态。
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_M, 0, GLFW_PRESS, 0);
+        break;
+    case 76:
+        require(workspace.maximized, "Presentation did not enter maximized mode.");
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_M, 0, GLFW_RELEASE, 0);
+        ImGui::ActivateItemByID(panel("Workspace header").GetID("Layout"));
+        break;
+    case 78:
+        require(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup), "Layout menu was not open.");
+        capture_ = "layout-menu";
+        escape(GLFW_PRESS);
+        break;
+    case 79:
+        require(!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) && workspace.maximized &&
+            workspace.mode() == WorkspaceMode::Presentation, "Escape dismissed workspace layers behind the menu.");
+        escape(GLFW_RELEASE);
+        break;
+    case 80: escape(GLFW_PRESS); break;
+    case 81:
+        require(!workspace.maximized && workspace.mode() == WorkspaceMode::Presentation &&
+            !panel("Graph").Active && !panel("Rendering").Active, "Escape did not dismiss exactly one layer.");
+        escape(GLFW_RELEASE);
+        break;
+    case 82: escape(GLFW_PRESS); break;
+    case 83:
+        require(workspace.mode() == WorkspaceMode::Debug && panel("Graph").Active && panel("Rendering").Active,
+            "Escape did not restore debug mode.");
+        escape(GLFW_RELEASE);
+        ImGui::ActivateItemByID(panel("Workspace header").GetID("Edit"));
+        break;
+    case 85:
+        require(panel(editor).Active, "Edit mode did not restore its inspector.");
+        ImGui::ActivateItemByID(panel("Workspace header").GetID("Present"));
+        break;
+    case 87:
+        require(!panel(editor).Active, "Presentation did not hide the inspector.");
+        escape(GLFW_PRESS);
+        break;
+    case 88:
+        escape(GLFW_RELEASE);
+        require(workspace.mode() == WorkspaceMode::Edit && panel("Graph").Active && panel(editor).Active &&
+            !ImGui::GetForegroundDrawList()->VtxBuffer.empty(), "Escape did not restore editing overlays.");
+        break;
+    case 89:
+        capture_ = "edit-restored";
+        Logger::Info("Viewer project replay restored the selection and tabs after M and mode switches.");
+        break;
     }
 }
 
@@ -389,7 +488,8 @@ bool ViewerProjectReplay::afterPresent(const ViewerWindowStatus& status, const s
     }
     // 图表帧还要读回原交换链。完成呈现和读回后才能调整下一帧窗口。
     if (frame_ == 47) glfwSetWindowSize(window_, 920, 640);
-    if (++frame_ != 64) return false;
+    if (frame_ == 63) glfwSetWindowSize(window_, 1280, 720);
+    if (++frame_ != 90) return false;
     require(captures_ == shots.size(), "Viewer project replay did not request all expected window frames.");
     Logger::Info("Viewer project replay captured window frames=" + std::to_string(written_) + "/" +
         std::to_string(captures_) + (written_ == captures_ ? "" : "; window transfer unavailable"));

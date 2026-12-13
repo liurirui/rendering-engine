@@ -542,6 +542,8 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
         auto* dialog = ImGuiFileDialog::Instance();
         if (dialog->IsOpened()) dialog->Close();
         openModelDialog_ = false;
+        inspector_ = {};
+        search_[0] = 0;
     }
     selectionSceneId_ = scene.getInstanceId();
     selectedNodeId_ = node ? id : 0;
@@ -552,9 +554,19 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
     materialFirst_ = materialFirst;
 }
 
+void EditorUI::workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window) {
+    if (window.logicalSize.x > 1050) workspace.temporaryOpen = false;
+    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) || ImGui::IsAnyItemActive() ||
+        ImGui::GetIO().WantTextInput) return;
+    if (ImGui::IsKeyPressed(ImGuiKey_M, false) && !ImGui::GetIO().KeyMods) {
+        workspace.temporaryOpen = false;
+        workspace.maximized = !workspace.maximized;
+    }
+}
+
 void EditorUI::interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, bool cameraIsLooking) {
     const auto& io = ImGui::GetIO();
-    if (!previous || cameraIsLooking || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+    if (!previous || previous->layout.presentation || cameraIsLooking || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
         activeGizmoAxis_ = -1;
         return;
     }
@@ -693,6 +705,42 @@ void EditorUI::drawConsole() {
     ImGui::TextUnformatted(consoleTail_.c_str());
 }
 
+void EditorUI::drawLayoutMenu(Workspace& workspace, bool compact) {
+    constexpr const char* modes[]{"Edit", "Debug", "Present"};
+    constexpr const char* regions[]{"Left", "Right", "Bottom"};
+    for (const auto mode : workspaceModes) {
+        if (ImGui::RadioButton(modes[static_cast<unsigned>(mode)], mode == workspace.mode()))
+            workspace.switchMode(mode);
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Layout")) ImGui::OpenPopup("Workspace layout");
+    if (!ImGui::BeginPopup("Workspace layout")) return;
+    if (workspace.recovered()) ImGui::TextUnformatted("Invalid file. Using default layouts.");
+    if (ImGui::MenuItem("Reset current layout")) workspace.reset();
+    if (!compact) {
+        ImGui::Separator();
+        for (auto region : dockRegions) {
+            const auto& group = workspace.group(region);
+            const bool enabled = std::any_of(group.tabs.begin(), group.tabs.end(),
+                [&](auto panel) { return !workspace.hidden(panel); });
+            if (ImGui::MenuItem(regions[static_cast<unsigned>(region)], nullptr, !group.collapsed, enabled))
+                workspace.collapse(region, !group.collapsed);
+        }
+    }
+    ImGui::Separator();
+    for (auto panel : workspacePanels) {
+        const auto& group = workspace.group(workspace.regionOf(panel));
+        if (ImGui::MenuItem(panelKey(panel), nullptr, !group.collapsed && !workspace.hidden(panel))) {
+            workspace.activate(panel);
+            if (compact) {
+                temporaryPanel_ = panel;
+                workspace.temporaryOpen = true;
+            }
+        }
+    }
+    ImGui::EndPopup();
+}
+
 void EditorUI::drawFiles(PanelContext& ui) {
     auto& assetManager = ui.assets;
     auto& scene = ui.scene;
@@ -789,6 +837,10 @@ void EditorUI::drawFiles(PanelContext& ui) {
         ImGui::SameLine();
         if (ImGui::Button("File")) ImGui::OpenPopup("Project files");
         ImGui::SameLine();
+        if (ui.workspace) {
+            drawLayoutMenu(*ui.workspace, ui.presentation.layout.compact);
+            ImGui::SameLine();
+        }
     }
     if (!project || ImGui::BeginPopup("Project files")) {
         ImGui::BeginDisabled(pending || dialog->IsOpened());
@@ -813,30 +865,46 @@ void EditorUI::drawFiles(PanelContext& ui) {
         if (project) ImGui::EndPopup();
     }
     if (project) {
-        ImGui::Text("%s%s", project->title.c_str(), document.hasUnsavedChanges() ? " *" : "");
-        if (!project->status.empty() && ImGui::IsItemHovered())
-            ImGui::SetTooltip("%.*s", int(project->status.size()), project->status.data());
+        const auto name = compactLabel(project->title, ImGui::GetContentRegionAvail().x - 20.f);
+        ImGui::Text("%s%s", name.c_str(), document.hasUnsavedChanges() ? " *" : "");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%.*s", project->title.c_str(),
+            int(project->status.size()), project->status.empty() ? "" : project->status.data());
     }
 }
 
 void EditorUI::drawToolbar(PanelContext& ui) {
     const bool scenePresented = ui.presentation.content == EditorDisplayContent::Scene;
     const bool viewportToolsEnabled = scenePresented && !ui.frame.displayLensRemapsCoordinates;
-    if (ui.workspace && !ui.presentation.layout.right.size.x) {
+    if (ui.workspace && ui.presentation.layout.compact) {
         if (ImGui::Button("Panels")) ui.workspace->temporaryOpen = !ui.workspace->temporaryOpen;
         ImGui::SameLine();
     }
-    if (inspector_.drawHistory(ui.scene, ui.document.history())) ui.options.resetMotionHistory = true;
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!viewportToolsEnabled);
-    if (ImGui::RadioButton("Select (Q)", gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
-    ImGui::SameLine();
-    if (ImGui::RadioButton("Move (W)", gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
-    ImGui::SameLine();
-    if (ImGui::RadioButton("Rotate (E)", gizmoOperation_ == GizmoOperation::Rotate)) gizmoOperation_ = GizmoOperation::Rotate;
-    ImGui::SameLine();
-    if (ImGui::RadioButton("Scale (R)", gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
-    ImGui::EndDisabled();
+    if (ui.presentation.layout.presentation && ui.workspace) {
+        ImGui::Checkbox("Stats", &ui.workspace->showPresentationStats);
+    } else {
+        if (inspector_.drawHistory(ui.scene, ui.document.history())) ui.options.resetMotionHistory = true;
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!viewportToolsEnabled);
+        if (ImGui::RadioButton("Select (Q)", gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Move (W)", gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Rotate (E)", gizmoOperation_ == GizmoOperation::Rotate)) gizmoOperation_ = GizmoOperation::Rotate;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Scale (R)", gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
+        ImGui::EndDisabled();
+    }
+    if (ui.windowControls) {
+        ImGui::SameLine();
+        ui.windowControls->resetCamera = ImGui::Button("Reset camera");
+    }
+    if (ui.workspace) {
+        ImGui::SameLine();
+        if (ImGui::Button(ui.workspace->maximized ? "Restore (M)" : "Maximize (M)")) {
+            ui.workspace->temporaryOpen = false;
+            ui.workspace->maximized = !ui.workspace->maximized;
+        }
+    }
     if (!viewportToolsEnabled) {
         ImGui::SameLine();
         ImGui::TextDisabled(scenePresented ? "Lens preview" : "Read-only preview");
@@ -1004,7 +1072,7 @@ void EditorUI::drawGroup(PanelContext& ui, DockRegion region, WorkspaceRect rect
     if (rect.size.x <= 0 || rect.size.y <= 34) return;
     auto& workspace = *ui.workspace;
     const auto& group = workspace.group(region);
-    const bool compact = !ui.presentation.layout.right.size.x;
+    const bool compact = ui.presentation.layout.compact;
     // 同一帧的页签高亮与内容必须一致，点击在下一次排版时生效。
     const auto active = compact ? temporaryPanel_ : group.active;
     constexpr const char* names[]{"Left tabs", "Right tabs", "Bottom tabs"};
@@ -1020,8 +1088,11 @@ void EditorUI::drawGroup(PanelContext& ui, DockRegion region, WorkspaceRect rect
         ImGui::SameLine();
         if (ImGui::Button("Close")) workspace.temporaryOpen = false;
     } else {
+        bool first = true;
         for (auto tab : group.tabs) {
-            if (tab != group.tabs.front()) ImGui::SameLine();
+            if (workspace.hidden(tab)) continue;
+            if (!first) ImGui::SameLine();
+            first = false;
             if (ImGui::Selectable(panelKey(tab), tab == active, 0, {ImGui::CalcTextSize(panelKey(tab)).x, 0}))
                 workspace.activate(tab);
         }
@@ -1046,21 +1117,23 @@ void EditorUI::drawWorkspace(PanelContext& ui) {
     beginPanel("Workspace tools", layout.toolbar);
     drawToolbar(ui);
     ImGui::End();
-    beginPanel("Workspace status", layout.status);
-    const auto& frame = ui.frame;
-    const auto* windowControls = ui.windowControls;
-    const auto status = windowControls ? windowControls->applied : ViewerWindowStatus{"Viewer", "Window"};
-    if (!inspector_.status().empty()) {
-        ImGui::TextColored({1.f, .65f, .3f, 1.f}, "Edit rejected");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", inspector_.status().c_str());
-        ImGui::SameLine();
+    if (layout.status.size.y) {
+        beginPanel("Workspace status", layout.status);
+        const auto& frame = ui.frame;
+        const auto* windowControls = ui.windowControls;
+        const auto status = windowControls ? windowControls->applied : ViewerWindowStatus{"Viewer", "Window"};
+        if (!inspector_.status().empty()) {
+            ImGui::TextColored({1.f, .65f, .3f, 1.f}, "Edit rejected");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", inspector_.status().c_str());
+            ImGui::SameLine();
+        }
+        ImGui::Text("%.*s  |  %.*s  |  Scene %d x %d  |  Display %d x %d", int(status.backend.size()),
+            status.backend.data(), int(status.presentMode.size()), status.presentMode.data(),
+            frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
+        ImGui::End();
     }
-    ImGui::Text("%.*s  |  %.*s  |  Scene %d x %d  |  Display %d x %d", int(status.backend.size()),
-        status.backend.data(), int(status.presentMode.size()), status.presentMode.data(),
-        frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
-    ImGui::End();
 
-    if (layout.right.size.x) {
+    if (!layout.compact) {
         drawGroup(ui, DockRegion::Left, layout.left);
         drawGroup(ui, DockRegion::Bottom, layout.bottom);
         drawGroup(ui, DockRegion::Right, layout.right);
@@ -1115,7 +1188,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     if (selectedFace_ && (!selectedMesh || faceTarget_.resolve(scene) != selectedMesh ||
         faceLod_ != selectedMesh->lod || faceRange_ != selectedMesh->range)) selectedFace_.reset();
     const auto& visible = presentation.layout.visible;
-    if (viewportToolsEnabled && visible.size.x > 0 && scene.isVisibleInHierarchy(selectedObject)) {
+    if (!presentation.layout.presentation && viewportToolsEnabled && visible.size.x > 0 && scene.isVisibleInHierarchy(selectedObject)) {
         const ImVec2 start(float(visible.origin.x), float(visible.origin.y));
         const ImVec2 end(start.x + visible.size.x, start.y + visible.size.y);
         auto* foreground = ImGui::GetForegroundDrawList();

@@ -1,9 +1,42 @@
 #include "ViewerWindowPresentation.h"
 
+#include <Application/Workspace.h>
+#include <Engine/Base/Logger.h>
+#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 
 namespace realtimerenderingengine {
+
+std::filesystem::path openViewerWorkspace(Workspace& workspace, const ViewerWindowReplay& replay, bool diagnostic) {
+    auto directory = replay.workspaceDirectory;
+    if (directory.empty()) {
+        // 自动回放与窗口测试默认隔离，不能读写日常工作区。
+        if (diagnostic || !replay.projectTrace.empty() || !replay.snapshot.empty()) return {};
+#ifdef _WIN32
+        wchar_t* local = nullptr;
+        std::size_t length = 0;
+        if (_wdupenv_s(&local, &length, L"LOCALAPPDATA") == 0 && local)
+            directory = std::filesystem::path(local) / "RenderEngine";
+        std::free(local);
+#else
+        if (const char* config = std::getenv("XDG_CONFIG_HOME")) directory = std::filesystem::path(config) / "RenderEngine";
+        else if (const char* home = std::getenv("HOME")) directory = std::filesystem::path(home) / ".config/RenderEngine";
+#endif
+    }
+    if (directory.empty()) {
+        Logger::Warn("No user directory available for the workbench layout.");
+        return {};
+    }
+    const auto file = directory / "workspace.layout";
+    if (!workspace.load(file)) Logger::Warn("Resetting invalid workspace layout. path=" + file.u8string());
+    return file;
+}
+
+void saveViewerWorkspace(const Workspace& workspace, const std::filesystem::path& file) {
+    if (!file.empty() && !workspace.save(file))
+        Logger::Warn("Cannot save workspace layout. path=" + file.u8string());
+}
 
 void writeViewerWindowSnapshot(const std::filesystem::path& path, glm::ivec2 size,
     const std::vector<std::uint8_t>& rgb) {
