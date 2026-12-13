@@ -5463,15 +5463,20 @@ bool verifyLocalFlash(RenderContext& context, AssetManager& assets, Renderer& re
     return responsive && residual == 0;
 }
 
+enum class WireParity { All, NativeTaa, Taau };
+
 void verifyWireStability(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
-    const ReadPixel& readPixel, const std::filesystem::path& directory) {
+    const ReadPixel& readPixel, const std::filesystem::path& directory, WireParity group = WireParity::All) {
     AssetManager assets(context, ".");
     Renderer renderer(context, assets);
     renderer.resize(97, 61);
     Scene scene("Wire stability");
     ViewerTemporalDemo demo;
     require(demo.initialize(scene, assets), "missing static wires");
-    for (float scale : {1.f, .67f})
+    std::vector<float> scales;
+    if (group != WireParity::Taau) scales.push_back(1.f);
+    if (group != WireParity::NativeTaa) scales.push_back(.67f);
+    for (float scale : scales)
         require(verifyLocalFlash(context, assets, renderer, beginFrame, endFrame, readPixel, scale),
             "coplanar flash response lagged");
     std::ofstream trace;
@@ -5481,7 +5486,7 @@ void verifyWireStability(RenderContext& context, const FrameCallback& beginFrame
         require(trace.is_open(), "could not open wire trace");
         trace << "scale,stop,tick,x,u,v,jx,jy,status,vx,vy,valid,expected,depth,accepted,reproject,clip,weight,count,current,resolved,hdr\n";
     }
-    for (float scale : {1.f, .67f}) for (bool stop : {false, true}) {
+    for (float scale : scales) for (bool stop : {false, true}) {
         Camera camera(glm::vec3(0,0,3));
         RenderFrameOptions options;
         options.upscaler = scale == 1.f ? UpscalerMode::NativeTaa : UpscalerMode::Taau;
@@ -6080,8 +6085,10 @@ void verifySubtreeTeleport(RenderContext& context, AssetManager& assets, Rendere
     for (const auto& instance : next.instances) require(instance.previousWorldMatrix.has_value(), "snapshot history did not resume");
 }
 
+enum class RectangularParity { All, Projection, Temporal };
+
 void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame,
-    const ReadPixel& readPixel) {
+    const ReadPixel& readPixel, RectangularParity group) {
     constexpr int width = 97, height = 61;
     context.windowsWidth = width;
     context.windowsHeight = height;
@@ -6089,56 +6096,62 @@ void verifyRectangularBloom(RenderContext& context, const FrameCallback& beginFr
     Scene scene("Rectangular Bloom baseline");
     Renderer renderer(context, assets);
     Camera camera(glm::vec3(0, 0, 3));
-    RenderFrameOptions options;
-    options.display.enabled = true;
-    options.display.exposure = 1.f;
-    options.clearColor = glm::vec4(.03f, .07f, .11f, 1.f);
-    // 按附件坐标依次采样亮核、四边形右侧和上方紧邻处，以及对角。
-    const std::array<glm::ivec2, 4> probes{{{61, 42}, {66, 42}, {61, 48}, {0, 0}}};
-    const auto captureHdr = [&](bool bloom) {
-        options.bloom.enabled = bloom;
-        beginFrame();
-        const auto frame = renderer.renderFrame(scene, camera, options);
-        require(frame.color && frame.displayColor && frame.color->width() == width && frame.color->height() == height &&
-            frame.displayColor->width() == width && frame.displayColor->height() == height, "incorrect rectangular frame size");
-        require(!bloom || frame.color->desc().debugName == "post/bloom:color0", "rectangular Bloom fell back");
-        endFrame();
-        std::array<glm::vec3, 4> hdr;
-        for (std::size_t i = 0; i < probes.size(); ++i) {
-            hdr[i] = glm::vec3(readPixel(*frame.color, probes[i].x, probes[i].y));
+    if (group != RectangularParity::Temporal) {
+        RenderFrameOptions options;
+        options.display.enabled = true;
+        options.display.exposure = 1.f;
+        options.clearColor = glm::vec4(.03f, .07f, .11f, 1.f);
+        // 按附件坐标依次采样亮核、四边形右侧和上方紧邻处，以及对角。
+        const std::array<glm::ivec2, 4> probes{{{61, 42}, {66, 42}, {61, 48}, {0, 0}}};
+        const auto captureHdr = [&](bool bloom) {
+            options.bloom.enabled = bloom;
+            beginFrame();
+            const auto frame = renderer.renderFrame(scene, camera, options);
+            require(frame.color && frame.displayColor && frame.color->width() == width && frame.color->height() == height &&
+                frame.displayColor->width() == width && frame.displayColor->height() == height, "incorrect rectangular frame size");
+            require(!bloom || frame.color->desc().debugName == "post/bloom:color0", "rectangular Bloom fell back");
+            endFrame();
+            std::array<glm::vec3, 4> hdr;
+            for (std::size_t i = 0; i < probes.size(); ++i) {
+                hdr[i] = glm::vec3(readPixel(*frame.color, probes[i].x, probes[i].y));
+            }
+            return hdr;
+        };
+        for (const auto& pixel : captureHdr(true)) {
+            require(glm::length(pixel - glm::vec3(options.clearColor)) < .001f, "Bloom changed flat scene HDR");
         }
-        return hdr;
-    };
-    for (const auto& pixel : captureHdr(true)) {
-        require(glm::length(pixel - glm::vec3(options.clearColor)) < .001f, "Bloom changed flat scene HDR");
-    }
 
-    require(addViewerBloomSample(scene, assets), "Viewer Bloom sample unavailable");
-    const auto baseline = captureHdr(false);
-    const auto bloom = captureHdr(true);
-    // 垂直视场角为 45 度时，四边形覆盖 x=58..64、y=38..45，含两端。
-    // 对红色通道亮值为 8 的二值遮罩，在纹素中心进行边缘钳制的双线性采样。
-    // 四点下采样和五点上采样得到下列线性 HDR 增量。
-    // 若两轴都用宽度的倒数计算偏移，四边形上方的增量会从 0.5111 变为 0.2944。
-    const std::array<float, 4> expectedRedHalo{{2.0325f, .5902f, .5111f, .0148f}};
-    for (std::size_t i = 0; i < probes.size(); ++i) {
-        const float expectedBase = i == 0 ? 8.f : options.clearColor.r;
-        const float redHalo = bloom[i].r - baseline[i].r;
-        std::cout << "rectangular red HDR (" << probes[i].x << ", " << probes[i].y << ") off=" << baseline[i].r
-            << " on=" << bloom[i].r << " delta=" << redHalo << '\n';
-        require(std::abs(baseline[i].r - expectedBase) < .001f, "misplaced Viewer Bloom sample");
-        // 沿用光晕测试的容差，以容纳 GPU 插值的舍入误差。
-        require(std::abs(redHalo - expectedRedHalo[i]) < .003f, "misplaced rectangular Bloom response");
+        require(addViewerBloomSample(scene, assets), "Viewer Bloom sample unavailable");
+        const auto baseline = captureHdr(false);
+        const auto bloom = captureHdr(true);
+        // 垂直视场角为 45 度时，四边形覆盖 x=58..64、y=38..45，含两端。
+        // 对红色通道亮值为 8 的二值遮罩，在纹素中心进行边缘钳制的双线性采样。
+        // 四点下采样和五点上采样得到下列线性 HDR 增量。
+        // 若两轴都用宽度的倒数计算偏移，四边形上方的增量会从 0.5111 变为 0.2944。
+        const std::array<float, 4> expectedRedHalo{{2.0325f, .5902f, .5111f, .0148f}};
+        for (std::size_t i = 0; i < probes.size(); ++i) {
+            const float expectedBase = i == 0 ? 8.f : options.clearColor.r;
+            const float redHalo = bloom[i].r - baseline[i].r;
+            std::cout << "rectangular red HDR (" << probes[i].x << ", " << probes[i].y << ") off=" << baseline[i].r
+                << " on=" << bloom[i].r << " delta=" << redHalo << '\n';
+            require(std::abs(baseline[i].r - expectedBase) < .001f, "misplaced Viewer Bloom sample");
+            // 沿用光晕测试的容差，以容纳 GPU 插值的舍入误差。
+            require(std::abs(redHalo - expectedRedHalo[i]) < .003f, "misplaced rectangular Bloom response");
+        }
+        verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
+        verifyProjectionJitter(renderer, scene, camera, beginFrame, endFrame, readPixel);
+        verifyHaltonJitter(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
+        verifyDepthReconstruction(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
+        verifyCameraReprojection(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
+        verifySceneHistoryCapture(renderer, scene, camera, beginFrame, endFrame, readPixel);
+        verifyReprojectedHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
+        verifyHistoryDepthTest(assets, renderer, beginFrame, endFrame, readPixel);
+        verifyHistoryColorClip(assets, renderer, camera, beginFrame, endFrame, readPixel);
+    } else {
+        require(addViewerBloomSample(scene, assets), "Viewer Bloom sample unavailable");
     }
-    verifyPixelRadial(renderer, scene, camera, options, beginFrame, endFrame, readPixel);
-    verifyProjectionJitter(renderer, scene, camera, beginFrame, endFrame, readPixel);
-    verifyHaltonJitter(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
-    verifyDepthReconstruction(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
-    verifyCameraReprojection(context, assets, renderer, scene, camera, beginFrame, endFrame, readPixel);
-    verifySceneHistoryCapture(renderer, scene, camera, beginFrame, endFrame, readPixel);
-    verifyReprojectedHistory(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
-    verifyHistoryDepthTest(assets, renderer, beginFrame, endFrame, readPixel);
-    verifyHistoryColorClip(assets, renderer, camera, beginFrame, endFrame, readPixel);
+    if (group == RectangularParity::Projection) return;
+
     verifyTemporalFeedback(context, assets, renderer, camera, beginFrame, endFrame, readPixel);
     verifyForegroundMotion(context, assets, renderer, beginFrame, endFrame, readPixel);
     verifyNativeTaa(assets, renderer, camera, beginFrame, endFrame, readPixel);
@@ -6814,6 +6827,9 @@ void submitVulkanDiagnostic(VkInstance instance, const char* message) {
 }
 
 void verifyVulkanSubmissionHistory(VulkanRenderContext& context, const FrameCallback& beginFrame, const FrameCallback& endFrame) {
+    // 独立运行时也使用组合回归原先传入的 97×61 场景尺寸。
+    context.windowsWidth = 97;
+    context.windowsHeight = 61;
     AssetManager assets(context, ".");
     Renderer renderer(context, assets);
     Scene scene("Submission boundary");
@@ -7439,117 +7455,156 @@ void main() { outputData.value = 1.0lf; }
             compute_test::verifyFilmicCurve(gl, "OpenGL", noop, noop, readGL);
             compute_test::verifyFilmicCurve(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan);
         }
-        verifyPresentationEncoding(gl, noop, noop, readGL, [](bool enabled) {
-            if (enabled) glEnable(GL_FRAMEBUFFER_SRGB);
-            else glDisable(GL_FRAMEBUFFER_SRGB);
-        });
-        verifyPresentationEncoding(vulkan, beginVulkan, endVulkan, readVulkan, [](bool) {});
+        const auto verifyEncoding = [&] {
+            verifyPresentationEncoding(gl, noop, noop, readGL, [](bool enabled) {
+                if (enabled) glEnable(GL_FRAMEBUFFER_SRGB);
+                else glDisable(GL_FRAMEBUFFER_SRGB);
+            });
+            verifyPresentationEncoding(vulkan, beginVulkan, endVulkan, readVulkan, [](bool) {});
+        };
         if (displayColorTest) {
+            verifyEncoding();
             verifyRgb565Presentation(gl);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "Vulkan display color validation reported errors");
             return;
         }
-        const auto openGL = capture(gl, noop, noop, readGL);
-        const auto explicitApi = capture(vulkan, beginVulkan, endVulkan, readVulkan);
-        for (std::size_t index = 0; index < openGL.size(); ++index) {
-            const auto& reference = openGL[index];
-            const auto& candidate = explicitApi[index];
-            require(reference.visible == candidate.visible && reference.picked == candidate.picked,
-                "OpenGL and Vulkan culling or picking differed");
-            const float delta = glm::length(reference.color - candidate.color);
-            if (!std::isfinite(delta) || delta >= .025f) {
-                std::cerr << "HDR difference at scenario " << index << ": OpenGL("
-                    << reference.color.r << ", " << reference.color.g << ", " << reference.color.b << ") Vulkan("
-                    << candidate.color.r << ", " << candidate.color.g << ", " << candidate.color.b << ")\n";
-                throw std::runtime_error("OpenGL and Vulkan PBR colors differed");
+        constexpr std::string_view sectionPrefix = "--parity-";
+        const bool selectedSection = testMode.substr(0, sectionPrefix.size()) == sectionPrefix;
+        unsigned int expectedDiagnostics = 0;
+        bool verified = false;
+        const auto runParitySection = [&](std::string_view name, const auto& verify) {
+            if (selectedSection && testMode.substr(sectionPrefix.size()) != name) return;
+            verify();
+            verified = true;
+            Logger::Info("Backend parity section complete: " + std::string(name));
+        };
+        runParitySection("scene", [&] {
+            verifyEncoding();
+            const auto openGL = capture(gl, noop, noop, readGL);
+            const auto explicitApi = capture(vulkan, beginVulkan, endVulkan, readVulkan);
+            for (std::size_t index = 0; index < openGL.size(); ++index) {
+                const auto& reference = openGL[index];
+                const auto& candidate = explicitApi[index];
+                require(reference.visible == candidate.visible && reference.picked == candidate.picked,
+                    "OpenGL and Vulkan culling or picking differed");
+                const float delta = glm::length(reference.color - candidate.color);
+                if (!std::isfinite(delta) || delta >= .025f) {
+                    std::cerr << "HDR difference at scenario " << index << ": OpenGL("
+                        << reference.color.r << ", " << reference.color.g << ", " << reference.color.b << ") Vulkan("
+                        << candidate.color.r << ", " << candidate.color.g << ", " << candidate.color.b << ")\n";
+                    throw std::runtime_error("OpenGL and Vulkan PBR colors differed");
+                }
+                require(glm::length(reference.displayColor - candidate.displayColor) < .025f,
+                    "OpenGL and Vulkan tone-mapped linear colors differed");
             }
-            require(glm::length(reference.displayColor - candidate.displayColor) < .025f,
-                "OpenGL and Vulkan tone-mapped linear colors differed");
-        }
-        const auto openGLHost = captureDirect(gl, noop, noop, readGL);
-        verifyUploadRetirement(vulkan, beginVulkan, endVulkan);
-        const auto vulkanHost = captureDirect(vulkan, beginVulkan, endVulkan, readVulkan);
-        for (std::size_t index = 0; index < openGLHost.size(); ++index) {
-            const float delta = glm::length(openGLHost[index] - vulkanHost[index]);
-            require(std::isfinite(delta) && delta < .025f, "direct submission differed between OpenGL and Vulkan");
-        }
-        const auto openGLFxaa = captureFxaa(gl, noop, noop, readGL);
-        const auto vulkanFxaa = captureFxaa(vulkan, beginVulkan, endVulkan, readVulkan);
-        requireFxaaParity(openGLFxaa, vulkanFxaa);
-        verifyCameraHistory(gl, noop, noop, readGL);
-        verifyCameraHistory(vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyTransientAttachments(gl, noop, noop, readGL);
-        verifyTransientAttachments(vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyFramebufferLifetimes(gl, noop, noop, readGL);
-        verifyFramebufferLifetimes(vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyTransientAttachmentActions(gl, noop, noop, readGL);
-        verifyTransientAttachmentActions(vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyMsaa("OpenGL", gl, noop, noop, readGL);
-        verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyToonLighting("OpenGL", gl, noop, noop, readGL);
-        verifyToonLighting("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyToonOutline("OpenGL", gl, noop, noop, readGLPixels);
-        verifyToonOutline("Vulkan", vulkan, beginVulkan, endVulkan,
-            [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
-        verifyRigidVelocity("OpenGL", gl, noop, noop, readGL);
-        verifyRigidVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyNormalRoughness("OpenGL", gl, noop, noop, readGL);
-        verifyNormalRoughness("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyDeviceDeformation("OpenGL", gl, noop, noop, readGL);
-        verifyDeviceDeformation("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyDeformedVelocity("OpenGL", gl, noop, noop, readGL, [&] { gl.failSceneHdr = true; });
-        verifyDeformedVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan, [&] { vulkan.failSceneHdr = true; });
-        const bool glPicking = verifyDeformedPickingPrecision("OpenGL", gl, noop, noop, readGL);
-        const bool vkPicking = verifyDeformedPickingPrecision("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
-        require(glPicking && vkPicking, "an actually rendered deformed pixel could not select its mesh and slot");
-        verifyBloomHalo(gl, noop, noop, readGL);
-        verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
-        verifyRectangularBloom(gl, noop, noop, readGL);
-        verifyRectangularBloom(vulkan, beginVulkan, endVulkan, readVulkan);
+            const auto openGLHost = captureDirect(gl, noop, noop, readGL);
+            verifyUploadRetirement(vulkan, beginVulkan, endVulkan);
+            const auto vulkanHost = captureDirect(vulkan, beginVulkan, endVulkan, readVulkan);
+            for (std::size_t index = 0; index < openGLHost.size(); ++index) {
+                const float delta = glm::length(openGLHost[index] - vulkanHost[index]);
+                require(std::isfinite(delta) && delta < .025f, "direct submission differed between OpenGL and Vulkan");
+            }
+            const auto openGLFxaa = captureFxaa(gl, noop, noop, readGL);
+            const auto vulkanFxaa = captureFxaa(vulkan, beginVulkan, endVulkan, readVulkan);
+            requireFxaaParity(openGLFxaa, vulkanFxaa);
+            verifyCameraHistory(gl, noop, noop, readGL);
+            verifyCameraHistory(vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyTransientAttachments(gl, noop, noop, readGL);
+            verifyTransientAttachments(vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyFramebufferLifetimes(gl, noop, noop, readGL);
+            verifyFramebufferLifetimes(vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyTransientAttachmentActions(gl, noop, noop, readGL);
+            verifyTransientAttachmentActions(vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyMsaa("OpenGL", gl, noop, noop, readGL);
+            verifyMsaa("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+        });
+        runParitySection("deformation", [&] {
+            verifyToonLighting("OpenGL", gl, noop, noop, readGL);
+            verifyToonLighting("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyToonOutline("OpenGL", gl, noop, noop, readGLPixels);
+            verifyToonOutline("Vulkan", vulkan, beginVulkan, endVulkan,
+                [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); });
+            verifyRigidVelocity("OpenGL", gl, noop, noop, readGL);
+            verifyRigidVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyNormalRoughness("OpenGL", gl, noop, noop, readGL);
+            verifyNormalRoughness("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyDeviceDeformation("OpenGL", gl, noop, noop, readGL);
+            verifyDeviceDeformation("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+            verifyDeformedVelocity("OpenGL", gl, noop, noop, readGL, [&] { gl.failSceneHdr = true; });
+            verifyDeformedVelocity("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan, [&] { vulkan.failSceneHdr = true; });
+            const bool glPicking = verifyDeformedPickingPrecision("OpenGL", gl, noop, noop, readGL);
+            const bool vkPicking = verifyDeformedPickingPrecision("Vulkan", vulkan, beginVulkan, endVulkan, readVulkan);
+            require(glPicking && vkPicking, "an actually rendered deformed pixel could not select its mesh and slot");
+        });
+        runParitySection("projection", [&] {
+            verifyBloomHalo(gl, noop, noop, readGL);
+            verifyBloomHalo(vulkan, beginVulkan, endVulkan, readVulkan);
+            const auto rectangular = selectedSection ? RectangularParity::Projection : RectangularParity::All;
+            verifyRectangularBloom(gl, noop, noop, readGL, rectangular);
+            verifyRectangularBloom(vulkan, beginVulkan, endVulkan, readVulkan, rectangular);
+        });
         const bool capture = argc == 3 && std::string(argv[1]) == "--capture-taa";
         const auto directory = capture ? std::filesystem::path(argv[2]) : std::filesystem::path{};
-        verifyTemporalQuality(gl, noop, noop, readGL, capture ? directory / "gl" : directory);
-        verifyTemporalQuality(vulkan, beginVulkan, endVulkan, readVulkan, capture ? directory / "vk" : directory);
-        verifyWireStability(gl, noop, noop, readGL, capture ? directory / "gl" : directory);
-        verifyWireStability(vulkan, beginVulkan, endVulkan, readVulkan, capture ? directory / "vk" : directory);
-        verifyColorResolve(gl, noop, noop, readGL);
-        const std::string benchmarkOption = argc == 2 ? argv[1] : "";
-        if (const auto suite = selectBenchmark(benchmarkOption)) {
-            const SampleWindow window = benchmarkOption == "--measure-aa" ? SampleWindow{5, 15} : SampleWindow{30, 120};
-            GLint timerBits = 0;
-            glGetQueryiv(GL_TIME_ELAPSED, GL_QUERY_COUNTER_BITS, &timerBits);
-            GLuint timer = 0;
-            if (timerBits > 0) glGenQueries(1, &timer);
-            measureFrames("OpenGL", *suite, window, gl, noop, noop,
-                [&] {
-                    if (!timer) return false;
-                    glBeginQuery(GL_TIME_ELAPSED, timer);
-                    return true;
-                },
-                [] { glEndQuery(GL_TIME_ELAPSED); },
-                [&](double& milliseconds) {
-                    GLuint64 nanoseconds = 0;
-                    glGetQueryObjectui64v(timer, GL_QUERY_RESULT, &nanoseconds);
-                    milliseconds = nanoseconds / 1.0e6;
-                    return true;
-                });
-            glDeleteQueries(1, &timer);
-            measureFrames("Vulkan", *suite, window, vulkan, beginVulkan, endVulkan,
-                [&] { return vulkan.beginGpuTiming(); }, [&] { vulkan.endGpuTiming(); },
-                [&](double& milliseconds) { return vulkan.readGpuMilliseconds(milliseconds); });
-        }
-        verifyVulkanSubmissionHistory(vulkan, beginVulkan, endVulkan);
-        require(vulkan.validationErrors() == 0, "Vulkan validation reported errors");
-        verifyVulkanValidationRecovery(vulkan, vkInstance, beginVulkan, endVulkan);
-        unsigned int expectedDiagnostics = vulkan.validationErrors();
-        verifyColorResolve(vulkan, beginVulkan, endVulkan, readVulkan, [&] {
-            submitVulkanDiagnostic(vkInstance, "Expected injected diagnostic before Vulkan color resolve");
-            ++expectedDiagnostics;
+        runParitySection("temporal", [&] {
+            if (selectedSection) {
+                verifyRectangularBloom(gl, noop, noop, readGL, RectangularParity::Temporal);
+                verifyRectangularBloom(vulkan, beginVulkan, endVulkan, readVulkan, RectangularParity::Temporal);
+            }
+            verifyTemporalQuality(gl, noop, noop, readGL, capture ? directory / "gl" : directory);
+            verifyTemporalQuality(vulkan, beginVulkan, endVulkan, readVulkan, capture ? directory / "vk" : directory);
         });
+        const auto verifyWires = [&](WireParity group) {
+            verifyWireStability(gl, noop, noop, readGL, capture ? directory / "gl" : directory, group);
+            verifyWireStability(vulkan, beginVulkan, endVulkan, readVulkan, capture ? directory / "vk" : directory, group);
+        };
+        if (selectedSection) {
+            runParitySection("wire_native", [&] { verifyWires(WireParity::NativeTaa); });
+            runParitySection("wire_upscale", [&] { verifyWires(WireParity::Taau); });
+        } else {
+            runParitySection("wires", [&] { verifyWires(WireParity::All); });
+        }
+        runParitySection("submission", [&] {
+            verifyColorResolve(gl, noop, noop, readGL);
+            const std::string benchmarkOption = argc == 2 ? argv[1] : "";
+            if (const auto suite = selectBenchmark(benchmarkOption)) {
+                const SampleWindow window = benchmarkOption == "--measure-aa" ? SampleWindow{5, 15} : SampleWindow{30, 120};
+                GLint timerBits = 0;
+                glGetQueryiv(GL_TIME_ELAPSED, GL_QUERY_COUNTER_BITS, &timerBits);
+                GLuint timer = 0;
+                if (timerBits > 0) glGenQueries(1, &timer);
+                measureFrames("OpenGL", *suite, window, gl, noop, noop,
+                    [&] {
+                        if (!timer) return false;
+                        glBeginQuery(GL_TIME_ELAPSED, timer);
+                        return true;
+                    },
+                    [] { glEndQuery(GL_TIME_ELAPSED); },
+                    [&](double& milliseconds) {
+                        GLuint64 nanoseconds = 0;
+                        glGetQueryObjectui64v(timer, GL_QUERY_RESULT, &nanoseconds);
+                        milliseconds = nanoseconds / 1.0e6;
+                        return true;
+                    });
+                glDeleteQueries(1, &timer);
+                measureFrames("Vulkan", *suite, window, vulkan, beginVulkan, endVulkan,
+                    [&] { return vulkan.beginGpuTiming(); }, [&] { vulkan.endGpuTiming(); },
+                    [&](double& milliseconds) { return vulkan.readGpuMilliseconds(milliseconds); });
+            }
+            verifyVulkanSubmissionHistory(vulkan, beginVulkan, endVulkan);
+            require(vulkan.validationErrors() == 0, "Vulkan validation reported errors");
+            verifyVulkanValidationRecovery(vulkan, vkInstance, beginVulkan, endVulkan);
+            expectedDiagnostics = vulkan.validationErrors();
+            verifyColorResolve(vulkan, beginVulkan, endVulkan, readVulkan, [&] {
+                submitVulkanDiagnostic(vkInstance, "Expected injected diagnostic before Vulkan color resolve");
+                ++expectedDiagnostics;
+            });
+        });
+        require(verified, "unknown backend parity section");
         vulkan.waitIdle();
-        require(vulkan.validationErrors() == expectedDiagnostics, "color resolve produced unexpected validation errors");
-        Logger::Info("OpenGL and Vulkan HDR and display pixels, FXAA, winding, culling and picking agree. Direct host submission passed.");
+        require(vulkan.validationErrors() == expectedDiagnostics, "backend parity produced unexpected Vulkan validation errors");
+        if (!selectedSection)
+            Logger::Info("OpenGL and Vulkan HDR and display pixels, FXAA, winding, culling and picking agree. Direct host submission passed.");
     };
     try {
         run();

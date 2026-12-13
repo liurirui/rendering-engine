@@ -182,8 +182,18 @@ if(BUILD_VULKAN)
             "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll"
             "${VULKAN_SHADERC_DLL}" "${VULKAN_SPIRV_CROSS_DLL}"
             $<TARGET_FILE_DIR:backend_render_parity>)
-    add_test(NAME backend_render_parity COMMAND backend_render_parity)
-    set_tests_properties(backend_render_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+    # 精确匹配旧测试名时，CTest 也会加入其余回归阶段。各阶段共用设备及日志路径。
+    add_test(NAME backend_render_parity COMMAND backend_render_parity --parity-scene)
+    set(parity_sections)
+    foreach(section IN ITEMS deformation projection temporal wire_native wire_upscale submission)
+        set(parity_section "backend_render_parity_${section}")
+        add_test(NAME ${parity_section} COMMAND backend_render_parity --parity-${section})
+        list(APPEND parity_sections ${parity_section})
+    endforeach()
+    set_tests_properties(${parity_sections} PROPERTIES FIXTURES_SETUP backend_parity_sections)
+    set_tests_properties(backend_render_parity PROPERTIES FIXTURES_REQUIRED backend_parity_sections)
+    set_tests_properties(backend_render_parity ${parity_sections} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 RUN_SERIAL TRUE)
     add_test(NAME model_character_parity COMMAND backend_render_parity --verify-character-tick)
     set_tests_properties(model_character_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60)
