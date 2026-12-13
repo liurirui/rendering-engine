@@ -1,4 +1,5 @@
 #include "InspectorLayout.h"
+#include "WorkspaceDock.h"
 #include "EditorUI.h"
 
 #include <imgui.h>
@@ -1068,13 +1069,16 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
     }
 }
 
-void EditorUI::drawGroup(PanelContext& ui, DockRegion region, WorkspaceRect rect) {
+void EditorUI::drawGroup(PanelContext& ui, WorkspaceDock& dock, DockRegion region, WorkspaceRect rect) {
     if (rect.size.x <= 0 || rect.size.y <= 34) return;
     auto& workspace = *ui.workspace;
     const auto& group = workspace.group(region);
     const bool compact = ui.presentation.layout.compact;
+    // 顶栏可在本帧切换模式。旧矩形尚在时也不能重复提交已移到另一区域的面板。
+    if (!compact && group.collapsed) return;
     // 同一帧的页签高亮与内容必须一致，点击在下一次排版时生效。
     const auto active = compact ? temporaryPanel_ : group.active;
+    if (!compact) rect = dock.split(region, rect);
     constexpr const char* names[]{"Left tabs", "Right tabs", "Bottom tabs"};
     beginPanel(names[static_cast<unsigned>(region)], {rect.origin, {rect.size.x, 34}});
     if (compact) {
@@ -1088,14 +1092,7 @@ void EditorUI::drawGroup(PanelContext& ui, DockRegion region, WorkspaceRect rect
         ImGui::SameLine();
         if (ImGui::Button("Close")) workspace.temporaryOpen = false;
     } else {
-        bool first = true;
-        for (auto tab : group.tabs) {
-            if (workspace.hidden(tab)) continue;
-            if (!first) ImGui::SameLine();
-            first = false;
-            if (ImGui::Selectable(panelKey(tab), tab == active, 0, {ImGui::CalcTextSize(panelKey(tab)).x, 0}))
-                workspace.activate(tab);
-        }
+        dock.tabs(region);
     }
     ImGui::End();
     rect.origin.y += 34;
@@ -1133,13 +1130,15 @@ void EditorUI::drawWorkspace(PanelContext& ui) {
         ImGui::End();
     }
 
+    WorkspaceDock dock(*ui.workspace, layout);
     if (!layout.compact) {
-        drawGroup(ui, DockRegion::Left, layout.left);
-        drawGroup(ui, DockRegion::Bottom, layout.bottom);
-        drawGroup(ui, DockRegion::Right, layout.right);
+        drawGroup(ui, dock, DockRegion::Left, layout.left);
+        drawGroup(ui, dock, DockRegion::Bottom, layout.bottom);
+        drawGroup(ui, dock, DockRegion::Right, layout.right);
     } else if (layout.temporary.size.x) {
-        drawGroup(ui, DockRegion::Right, layout.temporary);
+        drawGroup(ui, dock, DockRegion::Right, layout.temporary);
     }
+    dock.finish();
 }
 
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,

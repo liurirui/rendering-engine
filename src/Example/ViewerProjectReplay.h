@@ -34,6 +34,8 @@ public:
     bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>* rgb);
 
 private:
+    void replayDock(unsigned step, const Workspace& workspace, const RenderedFrame& rendered);
+    bool dockComplete_ = false;
     std::uint32_t redControl() const;
     void expectProject(ViewerSession& session, std::string_view scene);
     void noteSize(const ViewerWindowStatus& status) const;

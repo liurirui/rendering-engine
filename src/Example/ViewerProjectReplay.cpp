@@ -18,7 +18,7 @@ constexpr char editor[] = "Inspector";
 constexpr float editedRed = .125f;
 constexpr std::array shots{"selected", "edited", "cancel-close", "undone", "fog",
     "motion", "character", "playing", "resized", "returned", "environment", "rendering", "graph",
-    "narrow-panel", "narrow-restored", "maximized", "debug", "presentation", "layout-menu", "edit-restored"};
+    "narrow-panel", "narrow-restored", "maximized", "debug", "presentation", "layout-menu", "edit-restored", "split", "docked", "reordered", "hidden", "recovered"};
 
 void require(bool success, const char* failure) {
     if (!success) throw std::runtime_error(failure);
@@ -132,6 +132,12 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         const auto* leave = ImGui::FindWindowByName("Unsaved project");
         require(!glfwWindowShouldClose(window_) && (!leave || !leave->Active) && selected == attachedNode_ &&
             generation_ == session.scene().getInstanceId(), "Workspace shortcut requested departure or lost selection.");
+    }
+    if (frame_ >= 90) {
+        require(!session.document().history().canUndo() && !session.document().history().canRedo(),
+            "A workspace drag created an edit command.");
+        replayDock(frame_ - 90, workspace, rendered);
+        return;
     }
     const auto escape = [&](int action) { ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, action, 0); };
     switch (frame_) {
@@ -489,7 +495,8 @@ bool ViewerProjectReplay::afterPresent(const ViewerWindowStatus& status, const s
     // 图表帧还要读回原交换链。完成呈现和读回后才能调整下一帧窗口。
     if (frame_ == 47) glfwSetWindowSize(window_, 920, 640);
     if (frame_ == 63) glfwSetWindowSize(window_, 1280, 720);
-    if (++frame_ != 90) return false;
+    ++frame_;
+    if (!dockComplete_) return false;
     require(captures_ == shots.size(), "Viewer project replay did not request all expected window frames.");
     Logger::Info("Viewer project replay captured window frames=" + std::to_string(written_) + "/" +
         std::to_string(captures_) + (written_ == captures_ ? "" : "; window transfer unavailable"));

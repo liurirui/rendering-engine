@@ -99,7 +99,7 @@ private:
     void drawLayoutMenu(Workspace& workspace, bool compact);
     void drawInspector(PanelContext& ui);
     void drawPanel(PanelContext& ui, WorkspacePanel panel);
-    void drawGroup(PanelContext& ui, DockRegion region, WorkspaceRect rect);
+    void drawGroup(PanelContext& ui, class WorkspaceDock& dock, DockRegion region, WorkspaceRect rect);
     void drawWorkspace(PanelContext& ui);
     void drawEnvironment(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
     void drawWindowControls(EditorWindowControls* controls);
