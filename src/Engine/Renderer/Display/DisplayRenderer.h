@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Renderer/FrameColorCandidates.h>
+#include "DisplayEffect.h"
 #include "SceneGrade.h"
 #include <chrono>
 #include <functional>
@@ -25,6 +26,11 @@ class DisplayRenderer {
 public:
     DisplayRenderer(RenderContext& context, AssetManager& assets);
     ~DisplayRenderer();
+    bool registerEffect(DisplayEffect effect);
+    bool enableEffect(std::string_view id, bool enabled);
+    bool unregisterEffect(std::string_view id);
+    void addRegisteredEffects(RenderGraph& graph, FrameColorCandidates& color, glm::ivec2 extent,
+        DisplayEffectStage stage, RenderGraphResourceHandle sceneDepth, RenderGraphResourceHandle exposureState);
 
     FrameColorCandidates render(RenderGraph& graph, const FrameColorCandidates& hdr,
         int width, int height, const DisplayOptions& options);
@@ -43,10 +49,11 @@ private:
         int width, int height, SmaaView view);
     bool loadSmaaLookups();
     RenderGraphResourceHandle addPass(RenderGraph& graph, const FrameColorCandidates& inputs,
-        int width, int height, const char* name, const ShaderHandle& technique,
+        int width, int height, std::string name, const ShaderHandle& technique,
         const std::function<void(Shader&, const Texture2D&, const RenderGraphPassInputs&)>& setParameters,
         std::vector<RenderGraphResourceAccess> extraSamples = {}, TextureFormat colorFormat = TextureFormat::RGBA16_Float,
-        RenderGraphResourceHandle exposureState = {}, const SceneGradeInputs& grade = {});
+        RenderGraphResourceHandle exposureState = {}, const SceneGradeInputs& grade = {},
+        const std::vector<RenderGraphResourceHandle>& requiredSamples = {}, const DisplayEffect* registered = nullptr);
 
     RenderContext& context_;
     AssetManager& assets_;
@@ -54,6 +61,7 @@ private:
     std::shared_ptr<Texture2D> smaaSearch_;
     std::chrono::steady_clock::time_point retrySmaaLookupsAt_{};
     ShaderLibrary& shaders_;
+    std::vector<DisplayEffect> registeredEffects_;
     SceneGrade sceneGrade_;
     SceneGradeInputs gradeInputs_;
     RenderGraphResourceHandle lensOutput_;

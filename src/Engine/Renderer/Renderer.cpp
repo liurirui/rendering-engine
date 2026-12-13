@@ -102,6 +102,18 @@ Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
 
 Renderer::~Renderer() = default;
 
+bool Renderer::registerDisplayEffect(DisplayEffect effect) {
+    return displayRenderer_->registerEffect(std::move(effect));
+}
+
+bool Renderer::enableDisplayEffect(std::string_view id, bool enabled) {
+    return displayRenderer_->enableEffect(id, enabled);
+}
+
+bool Renderer::unregisterDisplayEffect(std::string_view id) {
+    return displayRenderer_->unregisterEffect(id);
+}
+
 ViewHistoryStatus Renderer::ViewHistory::match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const {
     if (!(viewId == requested)) return ViewHistoryStatus::GenerationChanged;
     if (status != ViewHistoryStatus::Continuous) return status;
@@ -465,8 +477,12 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     RenderGraphExportHandle cocExport;
     if (dof.circleOfConfusion.isValid())
         cocExport = frameGraph_.exportTexture("signed circle of confusion", {dof.circleOfConfusion});
+    displayRenderer_->addRegisteredEffects(frameGraph_, hdrOutputs, displayExtent_,
+        DisplayEffectStage::HdrLens, sceneOutput.singleSampleDepth, exposure.state);
     auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         displayExtent_.x, displayExtent_.y, options.display, exposure.state, options.time);
+    displayRenderer_->addRegisteredEffects(frameGraph_, displayOutputs, displayExtent_,
+        DisplayEffectStage::LinearDisplay, sceneOutput.singleSampleDepth, exposure.state);
     RenderGraphExportHandle exposureExport;
     if (exposure.state.isValid() && options.display.exportExposureState)
         exposureExport = frameGraph_.exportTexture("frame adapted exposure", {exposure.state});

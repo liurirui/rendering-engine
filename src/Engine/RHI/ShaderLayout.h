@@ -47,6 +47,7 @@ struct ShaderBlockLayout {
     std::size_t byteSize = 0;
     std::vector<ShaderMemberLayout> members;
     GraphicsShaderStages activeStages = 0; // 按链接或 SPIR-V 实际访问反射得到的阶段。
+    bool namedParameters = false; // Shader 的具名设置接口会写入该块。
 };
 
 struct ShaderSamplerLayout {
@@ -56,6 +57,12 @@ struct ShaderSamplerLayout {
     GraphicsShaderStages stages = 0;
     // 初次链接时各元素的纹理单元或描述符槽，未激活的数组元素用 -1 表示。
     std::vector<std::int32_t> bindings;
+};
+
+struct ShaderUniformLayout {
+    std::string name;
+    ShaderValueLayout type;
+    std::uint32_t arrayCount = 1;
 };
 
 struct ShaderVertexInputLayout {
@@ -80,6 +87,8 @@ struct ShaderProgramLayout {
     // 反射布局和绑定在同一后端内相同时签名相同，不包含程序对象地址或源码摘要。
     std::uint64_t signature = 0;
     std::vector<ShaderFragmentStorageLayout> fragmentStorageBuffers;
+    // OpenGL 的独立 uniform。Vulkan 转写后的变量归入对应的 blocks。
+    std::vector<ShaderUniformLayout> standaloneUniforms;
 };
 
 struct VertexLayout;

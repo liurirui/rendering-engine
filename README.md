@@ -106,6 +106,12 @@ v2 记录预设、导入模型实例、共享材质与实例覆盖，还保存�
 
 两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置手动曝光，或用 `--auto-exposure` 启用每视口 HDR 测光。OpenGL 工作台可调整保留百分位、EV 上下限和明暗适应秒数，并显示实际测光方式。GL 4.2 使用全帧光栅平均。用 `--filmic` 选择带白点的 Filmic 曲线，用 `--display-dither` 开启窗口输出抖动。工作台可切换这两项并调整 Filmic 白点。`--scene-grade` 加载一组可见的白平衡、对比和高光设置。工作台的 Scene Grade 可编辑 RGB 倍率和颜色轮 EV，并显示实际使用的 3D LUT 或 2D 图集。用 `--depth-of-field` 开启单采样景深，或用 `--lens-effects` 试用暗角、色差、畸变和颗粒。工作台可调整焦距对应的传感器高度、对焦距离、光圈和镜头参数。打开 Volumes 面板后添加全局或局部 Volume，捕获当前场景与显示设置，并逐组选择 Inherit、Blend 或 Bypass。更高优先级后应用，同级按列表顺序。Save profiles 和 Load profiles 使用本地 UTF-8 文本配置。面板底部报告当前实际阶段。
 
+调用方先通过 `ShaderLibrary::registerPass` 描述全屏技术，再调用 `Renderer::registerDisplayEffect` 提供效果 ID、阶段、优先级、技术和参数。每阶段优先级由小到大，相同值按登记先后执行。重复 ID 拒绝登记。同一个 ID 可用 `enableDisplayEffect` 切换，或用 `unregisterDisplayEffect` 停止调度。
+
+片元着色器从 `screenTexture` 读取当前阶段的线性颜色并写入同域 RGBA。引擎提供 `effectSourceExtent` 和 `effectDestinationExtent` 像素尺寸。声明 `SceneDepth` 时用 `effectSceneDepth` 采样内部场景深度，声明 `ExposureState` 时用 `effectExposureState` 采样当前 1×1 曝光状态。每个效果须为程序反射中使用的业务 float 和 vec3 参数提供完整值。输入缺失或热替换后参数不再完整时沿用上一级输出。编译失败时保留上次成功发布的程序。效果卸载会从此 Renderer 的帧图中移除对应 Pass。
+
+`viewer_grade.frag` 提供 RGB 增益加偏移示例，参数为浮点 `gradeGain` 和三分量 `gradeBias`。启用 `VIEWER_GRADE_DEPTH` 变体时同步声明 `SceneDepth`。CTest `registered_display_effects` 用 OpenGL 和 Vulkan 验证以上行为。
+
 使用 `--smaa` 开启 SMAA 1x。OpenGL 工作台的 Display anti-aliasing 可选择 SMAA 1x，SMAA view 可查看合成结果、边缘或混合权重。
 
 两个 Viewer 接受 `--render-scale=0.67`。OpenGL 工作台的 Render scale 调整场景目标倍率并分别报告 Scene / Display 尺寸。显示抗锯齿和工作台 UI 继续在显示网格上运行。

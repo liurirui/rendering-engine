@@ -3,6 +3,7 @@
 #include <Base/Constants.h>
 #include <Base/Camera.h>
 #include <Renderer/DynamicResolution.h>
+#include <Renderer/Display/DisplayEffect.h>
 #include <Renderer/RenderGraph/RenderGraph.h>
 #include <Renderer/RenderTargetPool.h>
 #include <Renderer/RenderFrameInput.h>
@@ -177,6 +178,10 @@ public:
     void resize(int width, int height);
     // 视口关闭时释放对应的相机、实例、自动曝光历史和诊断计时。过期世代的通知不会清除新视口。
     void releaseViewHistory(RenderViewId viewId);
+    // 宿主在设备线程、帧之间更新效果。每个阶段优先级由小到大，同优先级按登记顺序执行。
+    bool registerDisplayEffect(DisplayEffect effect);
+    bool enableDisplayEffect(std::string_view id, bool enabled);
+    bool unregisterDisplayEffect(std::string_view id);
 
     const RenderStats& getRenderStats() const;
     UpscalerAvailability upscalerAvailability(UpscalerMode mode) const;

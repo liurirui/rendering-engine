@@ -107,6 +107,8 @@ public:
 };
 
 class TransparentFogVulkanContext final : public compute_test::DoFTestContext<compute_test::ExposureTestContext<VulkanRenderContext>> {
+    using Base = compute_test::DoFTestContext<compute_test::ExposureTestContext<VulkanRenderContext>>;
+
 public:
     void rejectNextFogMedium() { rejectMedium_ = true; }
     bool rejectedMedium() const { return rejectedMedium_; }
@@ -118,7 +120,8 @@ public:
             failSceneHdr = false;
             return false;
         }
-        return VulkanRenderContext::beginRendering(framebuffer);
+        // 保留曝光夹具对诊断帧的拒绝，只在命中此处的场景故障时提前返回。
+        return Base::beginRendering(framebuffer);
     }
 
     bool bindPassTexture3D(std::uint32_t slot, const Texture2D& texture) override {
@@ -127,7 +130,7 @@ public:
             rejectedMedium_ = true;
             return false;
         }
-        return VulkanRenderContext::bindPassTexture3D(slot, texture);
+        return Base::bindPassTexture3D(slot, texture);
     }
 
 private:
@@ -2416,6 +2419,184 @@ void verifyViewerCharacterProject(RenderContext& context, ViewerLegacyScene lega
             !document.hasUnsavedChanges(), "saved material overrides missed the original character instance");
         std::cout << "Vulkan reopened the original skinned instance with its color and opacity overrides\n";
     }
+}
+
+bool verifyDisplayEffects(RenderContext& context, const char* backend, const FrameCallback& beginFrame,
+    const FrameCallback& endFrame, const ReadPixel& readPixel, const std::filesystem::path& output) {
+    constexpr char vertex[] = "resources/shaders/fullscreen.vert";
+    constexpr char fragment[] = "resources/shaders/viewer_grade.frag";
+    const auto folder = output / backend;
+    std::filesystem::create_directories(folder);
+    AssetManager assets(context, ".");
+    auto& shaders = assets.getShaderLibrary();
+    shaders.registerPass("viewer/screen-grade", ShaderPassType::Forward, {vertex, fragment, {}});
+    Renderer renderer(context, assets);
+    renderer.resize(64, 48);
+    Scene scene("Registered display effects");
+    Camera camera({0, 0, 3});
+    RenderFrameOptions options;
+    options.clearColor = {.25f, .25f, .25f, 1.f};
+    options.display.enabled = true;
+    options.display.exposure = 1.f;
+    options.bloom.enabled = false;
+    options.exportSceneDepth = true;
+
+    struct Measurements {
+        float hdr, display;
+        std::size_t passes, resources;
+    };
+    const auto draw = [&] {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        endFrame();
+        const auto& stats = renderer.getLastRenderGraphStats();
+        require(frame.color && frame.displayColor && frame.sceneDepth && !stats.failedPassCount,
+            "registered display effect comparison could not read the source attachments");
+        return Measurements{readPixel(*frame.color, 32, 24).r, readPixel(*frame.displayColor, 32, 24).r,
+            stats.passCount, stats.resourceCount};
+    };
+    const auto tone = [](float hdr) { return 1.f - std::exp(-hdr); };
+    const auto checkColor = [&](const Measurements& value, float hdr, float display, const char* label) {
+        std::cout << backend << " " << label << " HDR=" << value.hdr << ", display=" << value.display
+            << ", graph passes=" << value.passes << ", resources=" << value.resources << '\n';
+        require(std::abs(value.hdr - hdr) < .002f && std::abs(value.display - display) < .002f, label);
+    };
+    const auto makeEffect = [](const char* id, DisplayEffectStage stage, int priority, float gain, float bias) {
+        DisplayEffect effect;
+        effect.id = id;
+        effect.stage = stage;
+        effect.priority = priority;
+        effect.technique = ShaderHandle("viewer/screen-grade");
+        effect.parameters = {{"gradeGain", gain}, {"gradeBias", glm::vec3(bias)}};
+        return effect;
+    };
+    const auto hdr = DisplayEffectStage::HdrLens;
+    const auto linear = DisplayEffectStage::LinearDisplay;
+    const auto baseline = draw();
+    checkColor(baseline, .25f, tone(.25f), "unregistered baseline");
+    const auto requireBaseGraph = [&](const Measurements& measured) {
+        require(measured.passes == baseline.passes && measured.resources == baseline.resources,
+            "absent, disabled or unloaded effects added graph work");
+    };
+    auto reserved = makeEffect("reserved", hdr, 0, 1.f, 0.f);
+    reserved.parameters.push_back({"effectSourceExtent", 1.f});
+    require(!renderer.registerDisplayEffect(reserved), "effect declaration overwrote a renderer-managed parameter");
+
+    // 先登记线性显示与较晚的 HDR 偏移，避免登记顺序恰好等于阶段和优先级顺序。
+    auto gain = makeEffect("gain", hdr, 10, 2.f, 0.f);
+    auto bias = makeEffect("bias", hdr, 20, 1.f, .125f);
+    require(renderer.registerDisplayEffect(makeEffect("display-bias", linear, -100, 1.f, .125f)) &&
+        renderer.registerDisplayEffect(bias) && renderer.registerDisplayEffect(gain) &&
+        !renderer.registerDisplayEffect(makeEffect("gain", linear, -1, 4.f, 0.f)), "effect registration or duplicate rejection failed");
+    const auto ordered = draw();
+    checkColor(ordered, .625f, tone(.625f) + .125f, "stage and priority");
+    require(ordered.passes == baseline.passes + 3, "registered effects did not add exactly one pass each");
+    require(renderer.enableDisplayEffect("bias", false), "could not disable a registered effect");
+    checkColor(draw(), .5f, tone(.5f) + .125f, "disabled bias");
+    require(renderer.enableDisplayEffect("bias", true), "could not reenable a registered effect");
+    checkColor(draw(), .625f, tone(.625f) + .125f, "reenabled bias");
+    require(renderer.unregisterDisplayEffect("display-bias") && renderer.unregisterDisplayEffect("gain") &&
+        renderer.unregisterDisplayEffect("bias"), "effect unload failed");
+    requireBaseGraph(draw());
+
+    bias.priority = gain.priority;
+    require(renderer.registerDisplayEffect(bias) && renderer.registerDisplayEffect(gain), "equal-priority registration failed");
+    checkColor(draw(), .75f, tone(.75f), "equal priority bias then gain");
+    require(renderer.unregisterDisplayEffect("gain") && renderer.unregisterDisplayEffect("bias") &&
+        renderer.registerDisplayEffect(gain) && renderer.registerDisplayEffect(bias), "effect registration reversal failed");
+    checkColor(draw(), .625f, tone(.625f), "equal priority gain then bias");
+    require(renderer.unregisterDisplayEffect("gain") && renderer.unregisterDisplayEffect("bias"), "ordered effect unload failed");
+
+    auto missing = makeEffect("missing", hdr, 0, 3.f, 0.f);
+    missing.requiredResources = {DisplayEffectResource::ExposureState};
+    require(renderer.registerDisplayEffect(missing), "could not register an effect awaiting exposure input");
+    const auto withoutInput = draw();
+    checkColor(withoutInput, .25f, tone(.25f), "missing exposure input");
+    requireBaseGraph(withoutInput);
+    require(renderer.unregisterDisplayEffect("missing"), "could not unload missing-input effect");
+
+    auto withDepth = makeEffect("sample-depth", hdr, 0, 1.5f, 0.f);
+    withDepth.technique.defines = {"VIEWER_GRADE_DEPTH"};
+    withDepth.requiredResources = {DisplayEffectResource::SceneDepth};
+    require(renderer.registerDisplayEffect(withDepth), "could not register a depth-sampling effect");
+    checkColor(draw(), .375f, tone(.375f), "declared depth sampled");
+    require(renderer.unregisterDisplayEffect("sample-depth"), "could not unload the depth-sampling effect");
+
+    auto extents = makeEffect("scaled", hdr, 0, 1.f, 0.f);
+    extents.technique.defines = {"VIEWER_GRADE_EXTENTS"};
+    options.renderScale = .5f;
+    require(renderer.registerDisplayEffect(extents), "could not register the extent comparison effect");
+    checkColor(draw(), .125f, tone(.125f), "different source and destination extents");
+    require(renderer.unregisterDisplayEffect("scaled"), "could not unload the extent comparison effect");
+    options.renderScale = 1.f;
+
+    const auto fragmentCopy = folder / "grade.frag";
+    std::ifstream original(fragment, std::ios::binary);
+    const std::string source((std::istreambuf_iterator<char>(original)), std::istreambuf_iterator<char>());
+    const auto writeSource = [&](const std::string& text) {
+        std::ofstream file(fragmentCopy, std::ios::binary);
+        file << text;
+        file.close();
+        require(bool(file), "could not write the grade shader for reload comparison");
+        shaders.requestReload();
+    };
+    const std::string gainExpression = "sampled.rgb * gradeGain";
+    const auto found = source.find(gainExpression);
+    require(found != std::string::npos, "could not find the grade equation in the reload fixture");
+    writeSource(source);
+    shaders.registerPass("viewer/reload-grade", ShaderPassType::Forward, {vertex, fragmentCopy.u8string(), {}});
+    auto reload = makeEffect("reload", hdr, 0, 1.5f, 0.f);
+    reload.technique = ShaderHandle("viewer/reload-grade");
+    require(renderer.registerDisplayEffect(reload), "could not register the reloaded grade");
+    checkColor(draw(), .375f, tone(.375f), "reload baseline");
+    const auto program = shaders.getPassStrict(reload.technique, ShaderPassType::Forward);
+    require(bool(program), "the registered grade program was not published");
+    const auto revision = program->programRevision();
+    auto modified = source;
+    modified.replace(found, gainExpression.size(), "sampled.rgb * gradeGain * .5");
+    writeSource(modified);
+    checkColor(draw(), .1875f, tone(.1875f), "valid hot reload");
+    const auto updated = program->programRevision();
+    require(updated > revision, "valid hot reload did not publish a new grade program");
+    writeSource(modified + "\nvoid invalid_grade() { invalid grade syntax }\n");
+    checkColor(draw(), .1875f, tone(.1875f), "failed reload retains previous output");
+    require(program->programRevision() == updated, "failed reload changed the published program");
+    const auto mainFunction = modified.find("void main()");
+    require(mainFunction != std::string::npos, "could not locate the grade entry point");
+    auto expanded = modified;
+    expanded.insert(mainFunction, "uniform float gradeOffset;\n");
+    const auto outputWrite = expanded.find("vec4(graded, sampled.a)");
+    require(outputWrite != std::string::npos, "could not locate the grade output");
+    expanded.replace(outputWrite, std::string("vec4(graded, sampled.a)").size(), "vec4(graded + vec3(gradeOffset), sampled.a)");
+    writeSource(expanded);
+    const auto incompatible = draw();
+    checkColor(incompatible, .25f, tone(.25f), "reload with a new undeclared parameter");
+    require(program->programRevision() > updated, "the shader with a new parameter did not publish");
+    requireBaseGraph(incompatible);
+    writeSource(modified);
+    checkColor(draw(), .1875f, tone(.1875f), "reload with the declared parameters");
+    require(renderer.unregisterDisplayEffect("reload"), "could not unload the reloaded effect");
+    const auto unloaded = draw();
+    checkColor(unloaded, .25f, tone(.25f), "unloaded effects");
+    requireBaseGraph(unloaded);
+
+    // 共享一份新编译的技术。后置效果缺偏移量，不能借用已登记效果的偏移来绘制。
+    shaders.registerPass("viewer/isolated-grade", ShaderPassType::Forward, {vertex, fragment, {}});
+    auto incomplete = makeEffect("incomplete", hdr, 20, 1.f, 0.f);
+    incomplete.technique = ShaderHandle("viewer/isolated-grade");
+    incomplete.parameters.pop_back();
+    const bool incompleteAccepted = renderer.registerDisplayEffect(incomplete);
+    const auto before = draw();
+    auto complete = makeEffect("complete", hdr, 10, 1.f, .125f);
+    complete.technique = incomplete.technique;
+    require(renderer.registerDisplayEffect(complete), "could not register the complete shared-program effect");
+    const auto overlap = draw();
+    require(renderer.enableDisplayEffect("complete", false), "could not disable the complete shared-program effect");
+    const auto after = draw();
+    std::cout << backend << " shared-program incomplete registration=" << incompleteAccepted
+        << ", HDR before/during/after=" << before.hdr << '/' << overlap.hdr << '/' << after.hdr << '\n';
+    return !incompleteAccepted && before.hdr == .25f && overlap.hdr == .375f && after.hdr == .25f &&
+        before.passes == baseline.passes && overlap.passes == baseline.passes + 1 && after.passes == baseline.passes;
 }
 
 void verifyViewerLegacyProjects(RenderContext& gl, RenderContext& vulkan, const std::filesystem::path& folder) {
@@ -7196,6 +7377,15 @@ int main(int argc, char** argv) {
         };
         const auto noop = [] {};
         const std::string_view testMode = argc > 1 ? argv[1] : "";
+        if (argc == 3 && testMode == "--verify-display-effects") {
+            const std::filesystem::path directory = argv[2];
+            const bool glIsolated = verifyDisplayEffects(gl, "OpenGL", noop, noop, readGL, directory);
+            const bool vkIsolated = verifyDisplayEffects(vulkan, "Vulkan", beginVulkan, endVulkan, readVulkan, directory);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "registered display effects reported Vulkan validation errors");
+            require(glIsolated && vkIsolated, "an incomplete effect used the state of another draw");
+            return;
+        }
         if (argc == 3 && testMode == "--save-viewer-character") {
             verifyViewerCharacterProject(gl, ViewerLegacyScene::OpenGL, argv[2], true);
             return;

@@ -5,15 +5,147 @@
 #include <Renderer/RenderCommand.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <RHI/Shader.h>
+#include <RHI/ShaderLayout.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
 
 namespace realtimerenderingengine {
+namespace {
+constexpr std::array<std::string_view, 5> managedEffectNames{
+    "screenTexture", "effectSceneDepth", "effectExposureState", "effectSourceExtent", "effectDestinationExtent"
+};
+
+bool completeEffectProgram(const DisplayEffect& effect, const Shader& shader) {
+    const auto* layout = shader.programLayout();
+    if (!layout || !layout->fragmentStorageBuffers.empty()) return false;
+    // 共享同一程序的每次绘制都须覆盖完整常量集，避免沿用前一个 Pass 的程序状态。
+    const auto hasValue = [&](const auto& uniform) {
+        const auto& type = uniform.type;
+        if (uniform.arrayCount != 1 || type.scalar != ShaderScalarType::Float || type.columns != 1) return false;
+        if (uniform.name == "effectSourceExtent" || uniform.name == "effectDestinationExtent")
+            return type.components == 2;
+        const auto value = std::find_if(effect.parameters.begin(), effect.parameters.end(), [&](const auto& parameter) {
+            return parameter.name == uniform.name;
+        });
+        return value != effect.parameters.end() && (std::holds_alternative<float>(value->value)
+            ? type.components == 1 : type.components == 3);
+    };
+    if (!std::all_of(layout->standaloneUniforms.begin(), layout->standaloneUniforms.end(), hasValue)) return false;
+    for (const auto& block : layout->blocks) {
+        if (!block.namedParameters || !std::all_of(block.members.begin(), block.members.end(), hasValue)) return false;
+        // OpenGL 会优先更新同名的独立 uniform，无法同时写入被它遮住的块成员。
+        if (std::any_of(block.members.begin(), block.members.end(), [&](const auto& member) {
+            return std::any_of(layout->standaloneUniforms.begin(), layout->standaloneUniforms.end(),
+                [&](const auto& uniform) { return uniform.name == member.name; });
+        })) return false;
+    }
+    for (const auto& sampler : layout->samplers) {
+        if (sampler.kind != TextureKind::TwoD || sampler.bindings.size() != 1) return false;
+        if (sampler.name == "screenTexture") continue;
+        const auto& inputs = effect.requiredResources;
+        if (sampler.name == "effectSceneDepth" &&
+            std::find(inputs.begin(), inputs.end(), DisplayEffectResource::SceneDepth) != inputs.end()) continue;
+        if (sampler.name == "effectExposureState" &&
+            std::find(inputs.begin(), inputs.end(), DisplayEffectResource::ExposureState) != inputs.end()) continue;
+        return false;
+    }
+    return true;
+}
+}
 
 DisplayRenderer::DisplayRenderer(RenderContext& context, AssetManager& assets)
     : context_(context), assets_(assets), shaders_(assets.getShaderLibrary()), sceneGrade_(context, shaders_) {}
 
 DisplayRenderer::~DisplayRenderer() = default;
+
+bool DisplayRenderer::registerEffect(DisplayEffect effect) {
+    if (effect.id.empty() || !effect.technique.isValid() ||
+        (effect.stage != DisplayEffectStage::HdrLens && effect.stage != DisplayEffectStage::LinearDisplay) ||
+        std::any_of(registeredEffects_.begin(), registeredEffects_.end(),
+            [&](const DisplayEffect& entry) { return entry.id == effect.id; })) return false;
+    auto& inputs = effect.requiredResources;
+    std::sort(inputs.begin(), inputs.end());
+    if (std::adjacent_find(inputs.begin(), inputs.end()) != inputs.end() ||
+        std::any_of(inputs.begin(), inputs.end(), [](DisplayEffectResource resource) {
+            return resource != DisplayEffectResource::SceneDepth && resource != DisplayEffectResource::ExposureState;
+        })) return false;
+    std::set<std::string_view> names;
+    for (const auto& parameter : effect.parameters) {
+        if (parameter.name.empty() || !names.insert(parameter.name).second ||
+            std::find(managedEffectNames.begin(), managedEffectNames.end(), parameter.name) != managedEffectNames.end()) return false;
+    }
+    const auto shader = shaders_.getPassStrict(effect.technique, ShaderPassType::Forward);
+    if (!shader || !completeEffectProgram(effect, *shader)) return false;
+    // 插到同优先级的最后一个效果之后。开关变更不改登记顺序。
+    const auto position = std::upper_bound(registeredEffects_.begin(), registeredEffects_.end(), effect.priority,
+        [](int priority, const DisplayEffect& entry) { return priority < entry.priority; });
+    registeredEffects_.insert(position, std::move(effect));
+    return true;
+}
+
+bool DisplayRenderer::enableEffect(std::string_view id, bool enabled) {
+    const auto found = std::find_if(registeredEffects_.begin(), registeredEffects_.end(),
+        [id](const DisplayEffect& entry) { return entry.id == id; });
+    if (found == registeredEffects_.end()) return false;
+    found->enabled = enabled;
+    return true;
+}
+
+bool DisplayRenderer::unregisterEffect(std::string_view id) {
+    const auto found = std::find_if(registeredEffects_.begin(), registeredEffects_.end(),
+        [id](const DisplayEffect& entry) { return entry.id == id; });
+    if (found == registeredEffects_.end()) return false;
+    registeredEffects_.erase(found);
+    return true;
+}
+
+void DisplayRenderer::addRegisteredEffects(RenderGraph& graph, FrameColorCandidates& color, glm::ivec2 extent,
+    DisplayEffectStage stage, RenderGraphResourceHandle sceneDepth, RenderGraphResourceHandle exposureState) {
+    if (color.empty() || !color.front().isValid()) return;
+    struct Binding {
+        RenderGraphResourceHandle handle;
+        const char* uniform;
+        int textureUnit;
+    };
+    for (const auto& effect : registeredEffects_) {
+        if (!effect.enabled || effect.stage != stage) continue;
+        std::vector<Binding> bindings;
+        for (const auto input : effect.requiredResources) {
+            if (input == DisplayEffectResource::SceneDepth) bindings.push_back({sceneDepth, "effectSceneDepth", 1});
+            else bindings.push_back({exposureState, "effectExposureState", 2});
+        }
+        if (std::any_of(bindings.begin(), bindings.end(), [](const Binding& binding) { return !binding.handle.isValid(); }))
+            continue;
+        if (!quad_) quad_ = createFullscreenQuad(context_);
+        if (!quad_) return;
+
+        std::vector<RenderGraphResourceAccess> reads;
+        std::vector<RenderGraphResourceHandle> required;
+        for (const auto& binding : bindings) {
+            // 图允许读不到本帧资源，以便调用方在生成失败时仍使用前一级颜色。
+            reads.push_back(RenderGraphResourceAccess::sampleIfWritten(binding.handle));
+            required.push_back(binding.handle);
+        }
+        const auto output = addPass(graph, color, extent.x, extent.y, "display/effect/" + effect.id, effect.technique,
+            [this, extent, bindings = std::move(bindings), parameters = effect.parameters]
+            (Shader& shader, const Texture2D& source, const RenderGraphPassInputs& inputs) {
+                shader.setVec2("effectSourceExtent", static_cast<float>(source.width()), static_cast<float>(source.height()));
+                shader.setVec2("effectDestinationExtent", glm::vec2(extent));
+                for (const auto& binding : bindings) {
+                    shader.setInt(binding.uniform, binding.textureUnit);
+                    context_.bindTexture2D(binding.textureUnit, inputs.sampledTexture(binding.handle));
+                }
+                for (const auto& parameter : parameters) {
+                    const auto* name = parameter.name.c_str();
+                    if (const auto* value = std::get_if<float>(&parameter.value)) shader.setFloat(name, *value);
+                    else shader.setVec3(name, std::get<glm::vec3>(parameter.value));
+                }
+            }, std::move(reads), TextureFormat::RGBA16_Float, {}, {}, required, &effect);
+        if (output.isValid()) color.push_back(output);
+    }
+}
 
 FrameColorCandidates DisplayRenderer::render(RenderGraph& graph, const FrameColorCandidates& hdr,
     int width, int height, const DisplayOptions& options) {
@@ -132,10 +264,10 @@ RenderGraphResourceHandle DisplayRenderer::addSmaa(RenderGraph& graph, RenderGra
 }
 
 RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const FrameColorCandidates& inputs,
-    int width, int height, const char* name, const ShaderHandle& technique,
+    int width, int height, std::string name, const ShaderHandle& technique,
     const std::function<void(Shader&, const Texture2D&, const RenderGraphPassInputs&)>& setParameters,
     std::vector<RenderGraphResourceAccess> resources, TextureFormat colorFormat, RenderGraphResourceHandle exposureState,
-    const SceneGradeInputs& grade) {
+    const SceneGradeInputs& grade, const std::vector<RenderGraphResourceHandle>& requiredSamples, const DisplayEffect* registered) {
     struct ProgramPair { std::shared_ptr<Shader> fixed, exposure; };
     const auto loadPrograms = [&](const char* gradeDefine) {
         auto variant = technique;
@@ -152,7 +284,8 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
         return pair;
     };
     const auto plain = loadPrograms(nullptr);
-    if (!plain.fixed) return {};
+    // 热替换可能引入新常量。只有与当前程序完整匹配的登记才进入帧图。
+    if (!plain.fixed || (registered && !completeEffectProgram(*registered, *plain.fixed))) return {};
     const auto atlas = grade.atlas.isValid() ? loadPrograms("ENGINE_GRADE_ATLAS") : ProgramPair{};
     const auto volume = grade.volume.isValid() ? loadPrograms("ENGINE_GRADE_VOLUME") : ProgramPair{};
     if (plain.exposure || atlas.exposure || volume.exposure)
@@ -168,13 +301,15 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
     color.format = colorFormat;
     color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
     desc.colors.push_back(color);
-    const auto output = graph.createTransientFramebuffer(name, desc);
+    const auto output = graph.createTransientFramebuffer(name.c_str(), desc);
     for (const auto candidate : inputs) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(candidate));
     resources.emplace_back(output.colors.front(), TextureAccess::ColorAttachment);
 
-    graph.addPass(name, std::move(resources),
-        [this, &graph, inputs, framebuffer = output.framebuffer, plain, atlas, volume, exposureState, grade, name, setParameters]
+    graph.addPass(name.c_str(), std::move(resources),
+        [this, &graph, inputs, framebuffer = output.framebuffer, plain, atlas, volume, exposureState, grade, name, setParameters, requiredSamples]
         (RenderContext* context, const RenderGraphPassInputs& passInputs) {
+            if (std::any_of(requiredSamples.begin(), requiredSamples.end(),
+                [&](auto resource) { return passInputs.sampledTexture(resource) == nullptr; })) return RenderGraphPassResult::Skipped;
             const auto* input = resolveSampledFrameColor(passInputs, inputs);
             auto* target = graph.framebufferTarget(framebuffer);
             if (!input || !target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
@@ -187,7 +322,7 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
             // 可选输入只在实际可采样时借槽。回退程序省去对应采样器和绑定。
             const bool useExposure = state && context->bindPassTexture2D(1, *state);
             const auto& shader = useExposure ? programs.exposure : programs.fixed;
-            const bool drawn = runRenderCommand(name, [&] {
+            const bool drawn = runRenderCommand(name.c_str(), [&] {
                 DepthStencilState depth;
                 depth.depthTest = depth.depthWrite = false;
                 context->setDepthStencilState(depth);
@@ -208,8 +343,8 @@ RenderGraphResourceHandle DisplayRenderer::addPass(RenderGraph& graph, const Fra
             if (useExposure) context->restorePassTexture2D(1);
             if (useAtlas) context->restorePassTexture2D(2);
             if (useVolume) context->restorePassTexture3D(2);
-            const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
-            if (!context->checkErrors(name) || !drawn || !ended) return RenderGraphPassResult::Failed;
+            const bool ended = runRenderCommand(name.c_str(), [&] { context->endRendering(); });
+            if (!context->checkErrors(name.c_str()) || !drawn || !ended) return RenderGraphPassResult::Failed;
             if (useExposure) sampledExposureState_ = true;
             if (useAtlas) appliedSceneGrade_ = SceneGradeStatus::Atlas;
             if (useVolume) appliedSceneGrade_ = SceneGradeStatus::Volume;

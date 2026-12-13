@@ -690,6 +690,7 @@ void VulkanRenderContext::State::Program::reflect(std::vector<std::uint32_t>& co
         if (activeCount) block.activeStages = stageMask;
         block.binding = static_cast<std::uint32_t>(bindings.size() - 1);
         block.byteSize = bytes;
+        block.namedParameters = true;
         reflectMembers(compiler, type, "", 0, block);
         reflectedLayout.blocks.push_back(std::move(block));
     });

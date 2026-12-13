@@ -318,6 +318,10 @@ if(BUILD_VULKAN)
     set_tests_properties(scene_grade_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
     add_test(NAME display_color_parity COMMAND backend_render_parity --verify-display-color)
     set_tests_properties(display_color_parity PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+    add_test(NAME registered_display_effects COMMAND backend_render_parity
+        --verify-display-effects "${CMAKE_CURRENT_BINARY_DIR}/registered-display-effects")
+    set_tests_properties(registered_display_effects PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1" TIMEOUT 60 RUN_SERIAL TRUE)
     add_test(NAME auto_exposure_vulkan COMMAND backend_render_parity --verify-auto-exposure)
     set_tests_properties(auto_exposure_vulkan PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         TIMEOUT 100 SKIP_RETURN_CODE 77)

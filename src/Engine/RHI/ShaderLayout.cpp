@@ -103,6 +103,7 @@ void finalizeShaderProgramLayout(ShaderProgramLayout& layout) {
         hash.integer(block.stages);
         hash.integer(block.binding);
         hash.integer(block.byteSize);
+        hash.integer(block.namedParameters);
         hash.integer(block.members.size());
         for (const auto& member : block.members) {
             hash.text(member.name);
@@ -138,6 +139,14 @@ void finalizeShaderProgramLayout(ShaderProgramLayout& layout) {
         hash.text(buffer.name);
         hash.integer(buffer.binding);
         hash.integer(buffer.minimumByteSize);
+    }
+    std::sort(layout.standaloneUniforms.begin(), layout.standaloneUniforms.end(), [](const auto& a, const auto& b) {
+        return a.name < b.name;
+    });
+    for (const auto& uniform : layout.standaloneUniforms) {
+        hash.text(uniform.name);
+        hash.type(uniform.type);
+        hash.integer(uniform.arrayCount);
     }
     layout.signature = hash.value();
 }

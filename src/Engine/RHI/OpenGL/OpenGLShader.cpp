@@ -150,6 +150,8 @@ void reflectGlUniforms(GLuint program, ShaderProgramLayout& layout) {
             layout.samplers.push_back(glSamplerLayout(program, std::move(name), nativeType, elements));
         } else if (nativeType == GL_INT_SAMPLER_3D || nativeType == GL_UNSIGNED_INT_SAMPLER_3D) {
             throw std::runtime_error("OpenGL 3D samplers must read floating-point values.");
+        } else {
+            layout.standaloneUniforms.push_back({std::move(name), glValueLayout(nativeType), static_cast<std::uint32_t>(elements)});
         }
     }
 }
@@ -244,6 +246,7 @@ OpenGLParameters prepareGlParameters(GLuint program, ShaderProgramLayout& layout
         }
         const auto blockIndex = parameters.blocks.size();
         parameters.blocks.push_back({block.binding, std::vector<unsigned char>(block.byteSize)});
+        block.namedParameters = true;
         for (const auto& member : block.members) {
             const auto& type = member.type;
             if (type.scalar == ShaderScalarType::Unknown || type.scalar == ShaderScalarType::Double) continue;
