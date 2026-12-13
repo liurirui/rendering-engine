@@ -377,7 +377,7 @@ void EditorUI::applyGizmoDelta(SceneNode& object, const CameraView& view, const 
 }
 
 bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
-    const glm::vec2& viewportSize) {
+    const glm::vec2& viewportSize, ProjectDocument& document) {
     Transform& transform = object.getTransform();
 
     const glm::mat4 viewProjection = view.viewProjection();
@@ -513,7 +513,9 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBoun
 
     if (activeGizmoAxis_ >= 0) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            const ProjectDocument::NodeEditState previous(object);
             applyGizmoDelta(object, view, viewportSize, glm::vec2(mouse.x, mouse.y));
+            document.noteNodeEdit(object, previous);
         }
         else {
             activeGizmoAxis_ = -1;
@@ -676,7 +678,8 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         const bool selectedNodeVisible = scene.isVisibleInHierarchy(selectedObject);
         if (!selectedNodeVisible) activeGizmoAxis_ = -1;
         const bool gizmoCapturedMouse = selectedNodeVisible &&
-            drawTransformGizmo(*selectedObject, scene.visibleWorldBounds(*selectedObject, selectedMesh), frame.view, viewportSize);
+            drawTransformGizmo(*selectedObject, scene.visibleWorldBounds(*selectedObject, selectedMesh),
+                frame.view, viewportSize, document);
         const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoCapturedMouse &&
             mouse.x >= 0.0f && mouse.x < viewportSize.x && mouse.y >= 0.0f && mouse.y < viewportSize.y) {
@@ -1065,6 +1068,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         auto* dialog = ImGuiFileDialog::Instance();
         const bool pending = modelAction.busy || modelAction.retry || !modelAction.selectedPath.empty() || textures.busy();
         ImGui::BeginDisabled(pending || dialog->IsOpened());
+        ImGui::BeginDisabled(document.hasUnstoredSceneEdits());
         if (ImGui::Button("Save project")) {
             IGFD::FileDialogConfig config;
             config.path = assetManager.resolvePath(".");
@@ -1072,6 +1076,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             config.flags = ImGuiFileDialogFlags_ConfirmOverwrite | ImGuiFileDialogFlags_Modal;
             dialog->OpenDialog("SaveProject", "Save meshes, materials and model instances", ".renderproj", config);
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Open project")) {
             IGFD::FileDialogConfig config;
@@ -1090,6 +1095,10 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             dialog->Close();
         }
         ImGui::TextDisabled("Project v2 saves mesh edits, materials and imported models");
+        if (document.hasUnstoredSceneEdits())
+            ImGui::TextWrapped("Unsaved node transforms or visibility. Project v2 cannot save these edits.");
+        else if (document.hasUnsavedChanges())
+            ImGui::TextUnformatted("Unsaved project changes");
         if (!document.status().empty()) ImGui::TextWrapped("%s", document.status().c_str());
 
         pushActionButtonStyle();
@@ -1124,7 +1133,11 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             ImGui::Separator();
             ImGui::Text("Selected Node: %s", selectedObject->GetName().c_str());
             bool visible = selectedObject->isVisibleSelf();
-            if (ImGui::Checkbox("Visible", &visible)) selectedObject->setVisible(visible);
+            if (ImGui::Checkbox("Visible", &visible)) {
+                const ProjectDocument::NodeEditState previous(*selectedObject);
+                selectedObject->setVisible(visible);
+                document.noteNodeEdit(*selectedObject, previous);
+            }
             ImGui::Text("Selected Mesh: %s", selectedMesh ? selectedMesh->name.c_str() : "None");
             drawModelAnimation(scene, selectedObject->getId());
             if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh);
@@ -1149,9 +1162,21 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
                 auto position = transform.localPosition();
                 auto rotation = transform.localRotation();
                 auto scale = transform.localScale();
-                if (ImGui::DragFloat3("Position", &position.x, 0.05f)) transform.setLocalPosition(position);
-                if (ImGui::DragFloat3("Rotation", &rotation.x, 0.5f)) transform.setLocalRotation(rotation);
-                if (ImGui::DragFloat3("Scale", &scale.x, 0.05f, 0.01f, 100.0f)) transform.setLocalScale(scale);
+                const ProjectDocument::NodeEditState previous(*selectedObject);
+                bool changed = false;
+                if (ImGui::DragFloat3("Position", &position.x, 0.05f)) {
+                    transform.setLocalPosition(position);
+                    changed = true;
+                }
+                if (ImGui::DragFloat3("Rotation", &rotation.x, 0.5f)) {
+                    transform.setLocalRotation(rotation);
+                    changed = true;
+                }
+                if (ImGui::DragFloat3("Scale", &scale.x, 0.05f, 0.01f, 100.0f)) {
+                    transform.setLocalScale(scale);
+                    changed = true;
+                }
+                if (changed) document.noteNodeEdit(*selectedObject, previous);
             }
         }
 

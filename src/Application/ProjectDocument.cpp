@@ -76,6 +76,18 @@ struct Attachments {
 };
 }
 
+ProjectDocument::NodeEditState::NodeEditState(const SceneNode& node)
+    : position(node.getTransform().localPosition()), rotation(node.getTransform().localRotation()),
+      scale(node.getTransform().localScale()), visible(node.isVisibleSelf()) {}
+
+void ProjectDocument::noteNodeEdit(const SceneNode& node, const NodeEditState& previous) {
+    const NodeEditState current(node);
+    if (current == previous || scene_.findNode(node.getId()) != &node) return;
+    // 记录本轮编辑前的值，恢复整个节点的原值后即可再次完整保存。
+    const auto entry = unstoredNodes_.try_emplace(node.getId(), previous).first;
+    if (entry->second == current) unstoredNodes_.erase(entry);
+}
+
 ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string preset)
     : scene_(scene), assets_(assets), preset_(std::move(preset)) {
     // 预设按唯一节点名和原始槽号配对。共享同一材质时用最小的持久槽键标识，避免依赖显示顺序。
@@ -109,7 +121,10 @@ bool ProjectDocument::attachModel(const ModelAsset& model) {
     ModelSource source{modelUri(assets_, model.sourcePath), model.version.assetId, model.version.options};
     instances_.push_back({newPersistentId(), std::move(source), node->getId(), subtree(*node)});
     try {
-        if (scene_.attach(std::move(node))) return true;
+        if (scene_.attach(std::move(node))) {
+            modelInstancesModified_ = true;
+            return true;
+        }
     } catch (...) {
         instances_.pop_back();
         throw;
@@ -265,12 +280,18 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     if (withMeshes) meshes.publish(scene_);
     scene_.notifyMeshEdit();
     history_.clear();
+    history_.markSaved();
     instances_.swap(candidate);
+    modelInstancesModified_ = false;
     rollback.added.clear();
     return true;
 }
 
 bool ProjectDocument::save(const fs::path& path) try {
+    if (hasUnstoredSceneEdits()) {
+        status_ = "Project v2 cannot save changed node transforms or visibility.";
+        return false;
+    }
     status_ = "Save failed. Check scene bindings, source files and destination.";
     if (!valid_ || path.extension() != ".renderproj" || instances_.size() > maxInstances) return false;
     ProjectMaterials section = builtins_;
@@ -296,6 +317,8 @@ bool ProjectDocument::save(const fs::path& path) try {
     status_ = "Save failed. Could not replace the project file.";
     fs::rename(temp.path, path);
     temp.path.clear();
+    history_.markSaved();
+    modelInstancesModified_ = false;
     status_ = "Project saved";
     return true;
 } catch (const std::exception&) {

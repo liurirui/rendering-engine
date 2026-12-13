@@ -58,6 +58,47 @@ void verifyMixedTargets() {
         "explicit version did not displace implicit target");
 }
 
+void verifySavePoint() {
+    Scene scene("save point");
+    EditHistory history;
+    auto node = std::make_unique<SceneNode>("sample");
+    auto mesh = std::make_unique<Mesh>();
+    const auto material = std::make_shared<MaterialAsset>();
+    material->material.roughness = 1.f;
+    mesh->materialAsset = material;
+    auto& attached = *mesh;
+    node->addMesh(std::move(mesh));
+    require(scene.attach(std::move(node)), "save point fixture could not attach");
+    const auto target = MaterialTarget::capture(scene, attached, MaterialScope::Shared).value();
+    const auto roughness = [&](float value, bool continuing = false) {
+        return editMaterial(history, scene, target, {{"roughness", value}}, continuing);
+    };
+
+    require(history.atSavePoint() && roughness(.7f) && !history.atSavePoint(), "first edit did not leave save point");
+    history.markSaved();
+    require(roughness(.8f, true) && !history.atSavePoint() && history.undo(scene) &&
+        history.atSavePoint() && material->material.roughness == .7f,
+        "continued gesture erased the saved value");
+    require(history.redo(scene) && !history.atSavePoint() && material->material.roughness == .8f &&
+        history.undo(scene) && history.undo(scene) && !history.atSavePoint() &&
+        roughness(.6f) && !history.atSavePoint() && !history.canRedo(),
+        "new branch matched a discarded save point at the same depth");
+
+    history.markSaved();
+    for (int i = 1; i <= 256; ++i)
+        require(editMaterial(history, scene, target, {{"thickness", float(i)}}), "could not fill checkpoint history");
+    // 最早的命令已淘汰，撤销剩下的所有命令还能到达保存点。
+    for (int i = 0; i < 256; ++i) require(history.undo(scene), "checkpoint undo failed");
+    require(!history.canUndo() && history.atSavePoint(), "eviction lost the state immediately before retained commands");
+    for (int i = 0; i < 256; ++i) require(history.redo(scene), "checkpoint redo failed");
+    require(editMaterial(history, scene, target, {{"thickness", 257.f}}), "checkpoint eviction edit failed");
+    for (int i = 0; i < 256; ++i) require(history.undo(scene), "evicted checkpoint undo failed");
+    require(!history.canUndo() && !history.atSavePoint() && material->material.transmissionThickness == 1.f,
+        "new history base matched an unreachable save point");
+    history.clear();
+    require(!history.canUndo() && !history.canRedo() && !history.atSavePoint(), "discarding history marked dirty state clean");
+}
+
 void run() {
     Scene scene("editing");
     EditHistory history;
@@ -182,6 +223,7 @@ void run() {
 int main() try {
     verifyImplicitBase();
     verifyMixedTargets();
+    verifySavePoint();
     run();
     return 0;
 } catch (const std::exception& error) {

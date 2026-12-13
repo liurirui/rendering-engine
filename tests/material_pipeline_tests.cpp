@@ -1997,7 +1997,8 @@ end
         Scene scene("save");
         ProjectDocument project(scene, assets, "empty");
         auto model = assets.loadModelAsset(identified);
-        require(model && project.attachModel(*model) && project.attachModel(*model), "model registration failed");
+        require(!project.hasUnsavedChanges() && model && project.attachModel(*model) &&
+            project.attachModel(*model) && project.hasUnsavedChanges(), "model registration did not dirty the project");
         const auto nodes = scene.getMeshNodes();
         auto& a = *nodes.at(0)->getMeshes().front();
         auto& b = *nodes.at(1)->getMeshes().front();
@@ -2005,14 +2006,19 @@ end
         auto local = MaterialTarget::capture(scene, a, MaterialScope::Instance).value();
         require(editMaterial(project.history(), scene, shared, {{"roughness", .625f}}) &&
             editMaterial(project.history(), scene, local, {{"baseColor", red}, {"map.emissive", MaterialTexture{}}}) &&
-            project.save(path) && project.history().canUndo() && project.save(path), "atomic save or replace failed");
+            project.save(path) && !project.hasUnsavedChanges() && project.history().canUndo() && project.save(path),
+            "atomic save or replace failed");
         saved = read(path);
         require(!saved.empty() && saved.find(folder.generic_string()) == std::string::npos, "project paths not portable");
-        require(project.history().undo(scene) && !a.hasMaterialOverrides() && project.open(path) &&
+        require(project.history().undo(scene) && project.hasUnsavedChanges() && !a.hasMaterialOverrides() &&
+            project.open(path) && !project.hasUnsavedChanges() &&
             a.resolvedMaterial().diffuseColor == red && !b.hasMaterialOverrides() && !project.history().canRedo(),
             "same-document reload failed");
         fs::remove(source);
-        require(!project.save(path) && read(path) == saved, "failed save destroyed previous project");
+        require(editMaterial(project.history(), scene, shared, {{"roughness", .25f}}) &&
+            !project.save(path) && project.hasUnsavedChanges() && read(path) == saved &&
+            project.history().undo(scene) && !project.hasUnsavedChanges(),
+            "failed save modified the previous file or checkpoint");
         const auto removed = scene.detach(nodes[0]);
         fs::copy_file(copy, source);
         require(removed && !project.open(path) && !b.hasMaterialOverrides(), "missing object rebound by order");
@@ -2056,6 +2062,35 @@ end
         require(editMaterial(project.history(), scene, target, {{"baseColor", red}}) && project.save(floor) &&
             project.history().undo(scene) && project.open(floor) && mesh->resolvedMaterial().diffuseColor == red &&
             !project.open(path), "preset restore or mismatch handling failed");
+        const auto fileBeforeEdit = read(floor);
+        auto& node = *scene.getMeshNodes().front();
+        auto& transform = node.getTransform();
+        const auto before = transform.localPosition();
+        const auto editNode = [&](const glm::vec3& position, bool visible) {
+            const ProjectDocument::NodeEditState previous(node);
+            transform.setLocalPosition(position);
+            node.setVisible(visible);
+            project.noteNodeEdit(node, previous);
+        };
+        editNode(before + glm::vec3(1.f, 0.f, 0.f), false);
+        require(project.hasUnstoredSceneEdits() && project.hasUnsavedChanges() && !project.save(floor) &&
+            read(floor) == fileBeforeEdit, "unsupported node edits passed as saved");
+        editNode(before, false);
+        require(project.hasUnstoredSceneEdits() && project.hasUnsavedChanges(), "partially restored node passed as clean");
+        editNode(before, true);
+        require(!project.hasUnstoredSceneEdits() && !project.hasUnsavedChanges() && project.save(floor),
+            "restoring the complete node left unsaved edits");
+
+        const auto animated = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
+        require(animated && project.attachModel(*animated) && project.save(floor) && !project.hasUnsavedChanges(),
+            "could not save animated fixture");
+        const auto root = scene.getRootChildren().back()->getId();
+        ModelPlaybackState playback;
+        playback.sample.first = ModelClipSample{0, .25};
+        playback.playing = true;
+        playback.morphOverrides[{animated->animations.at(0).tracks.at(1).node, 0, 0}] = .75f;
+        require(scene.setModelPlayback(root, playback) && scene.advanceModelPlaybacks(.25) == 1 &&
+            !project.hasUnsavedChanges(), "session playback or morph dirtied the project");
     }
     {
         AssetManager assets(context, folder.generic_string());

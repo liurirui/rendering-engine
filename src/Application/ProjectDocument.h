@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ProjectMaterials.h"
+#include <map>
 
 NAMESPACE_START
 
@@ -8,11 +9,26 @@ NAMESPACE_START
 // 所有操作均在设备线程串行执行。读写文件前宿主须停止编辑，等待模型和单图请求完成。
 class ProjectDocument {
 public:
+    struct NodeEditState {
+        explicit NodeEditState(const SceneNode& node);
+        bool operator==(const NodeEditState& other) const {
+            return position == other.position && rotation == other.rotation && scale == other.scale && visible == other.visible;
+        }
+
+    private:
+        glm::vec3 position, rotation, scale;
+        bool visible;
+    };
+
     ProjectDocument(Scene& scene, AssetManager& assets, std::string preset);
     ProjectDocument(const ProjectDocument&) = delete;
     ProjectDocument& operator=(const ProjectDocument&) = delete;
     EditHistory& history() { return history_; }
     bool attachModel(const ModelAsset& model);
+    bool hasUnsavedChanges() const { return !history_.atSavePoint() || modelInstancesModified_ || hasUnstoredSceneEdits(); }
+    bool hasUnstoredSceneEdits() const { return !unstoredNodes_.empty(); }
+    // 节点变换和节点显隐尚无 v2 字段。播放进度、临时 morph 和相机属于会话。
+    void noteNodeEdit(const SceneNode& node, const NodeEditState& previous);
     bool save(const std::filesystem::path& path);
     // 支持空白预设重建，或对同一组已登记实例恢复。不会用相同文件名猜测不同实例的对应关系。
     bool open(const std::filesystem::path& path);
@@ -37,6 +53,8 @@ private:
     bool valid_ = true;
     std::vector<Instance> instances_;
     EditHistory history_;
+    bool modelInstancesModified_ = false;
+    std::map<SceneNode::Id, NodeEditState> unstoredNodes_;
     std::string status_;
 };
 

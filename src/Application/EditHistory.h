@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Base/Constants.h>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -24,34 +25,55 @@ public:
         // 在执行之前保证有空间记录命令，失败仍可重做原分支。
         if (entries_.capacity() < limit_ + 1) entries_.reserve(limit_ + 1);
         if (!command || !command->apply(scene)) return false;
-        if (cursor_ && !canRedo() && entries_.back()->absorb(*command)) return true;
+        const auto state = ++latestState_;
+        // 保存点必须可撤销回到当时的值，连续手势在此开始新的命令。
+        if (cursor_ && !canRedo() && !atSavePoint() && entries_.back().command->absorb(*command)) {
+            entries_.back().state = state;
+            return true;
+        }
         entries_.resize(cursor_);
-        entries_.push_back(std::move(command));
-        if (entries_.size() > limit_) entries_.erase(entries_.begin());
+        entries_.push_back({std::move(command), state});
+        if (entries_.size() > limit_) {
+            firstState_ = entries_.front().state;
+            entries_.erase(entries_.begin());
+        }
         cursor_ = entries_.size();
         return true;
     }
     bool undo(Scene& scene) {
-        if (!canUndo() || !entries_[cursor_ - 1]->revert(scene)) return false;
+        if (!canUndo() || !entries_[cursor_ - 1].command->revert(scene)) return false;
         --cursor_;
         return true;
     }
     bool redo(Scene& scene) {
-        if (!canRedo() || !entries_[cursor_]->apply(scene)) return false;
+        if (!canRedo() || !entries_[cursor_].command->apply(scene)) return false;
         ++cursor_;
         return true;
     }
     bool canUndo() const { return cursor_ != 0; }
     bool canRedo() const { return cursor_ < entries_.size(); }
+    bool atSavePoint() const { return currentState() == savedState_; }
+    void markSaved() { savedState_ = currentState(); }
     void clear() {
+        firstState_ = currentState();
         entries_.clear();
         cursor_ = 0;
     }
 
 private:
+    struct Entry {
+        std::unique_ptr<EditCommand> command;
+        std::uint64_t state;
+    };
+    std::uint64_t currentState() const { return cursor_ ? entries_[cursor_ - 1].state : firstState_; }
+
     static constexpr std::size_t limit_ = 256;
-    std::vector<std::unique_ptr<EditCommand>> entries_;
+    std::vector<Entry> entries_;
     std::size_t cursor_ = 0;
+    // 淘汰历史时，首条剩余命令仍可撤销到这一状态。
+    std::uint64_t firstState_ = 0;
+    std::uint64_t savedState_ = 0;
+    std::uint64_t latestState_ = 0;
 };
 
 NAMESPACE_END

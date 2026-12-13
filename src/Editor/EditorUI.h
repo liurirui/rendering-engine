@@ -75,7 +75,7 @@ private:
     void drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
     void drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh);
     bool drawTransformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
-        const glm::vec2& viewportSize);
+        const glm::vec2& viewportSize, ProjectDocument& document);
     void applyGizmoDelta(SceneNode& object, const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);
 
