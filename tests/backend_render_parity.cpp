@@ -62,6 +62,7 @@
 #include <chrono>
 #include <thread>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -2437,6 +2438,62 @@ void verifyViewerLegacyProjects(RenderContext& gl, RenderContext& vulkan, const 
     cross(gl, vulkan, ViewerLegacyScene::OpenGL, ViewerLegacyScene::Vulkan, "legacy from OpenGL.renderproj");
     cross(vulkan, gl, ViewerLegacyScene::Vulkan, ViewerLegacyScene::OpenGL, "legacy from Vulkan.renderproj");
     std::cout << "Both legacy preset layouts reopened across rendering backends\n";
+}
+
+struct ViewerGalleryFrame {
+    std::vector<std::uint8_t> rgb;
+    SceneFogStatus fog;
+};
+
+ViewerGalleryFrame captureViewerGalleryScene(const char* backend, const ViewerSceneEntry& entry, unsigned tick,
+    RenderContext& context, ViewerLegacyScene legacy, const FrameCallback& beginFrame, const FrameCallback& endFrame,
+    const ReadPixels& readPixels, const std::filesystem::path& output) {
+    constexpr int width = 800, height = 600;
+    AssetManager assets(context, ".");
+    ViewerSession session(assets, entry.kind, legacy, {}, {});
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.bloom.enabled = false;
+    applyViewerSceneOptions(entry.kind, options);
+    prepareViewerProjectFrame(session, entry.kind, options, tick);
+    Renderer renderer(context, assets);
+    renderer.resize(width, height);
+    beginFrame();
+    const auto frame = renderer.renderFrame(session.scene(), session.camera(), options);
+    endFrame();
+    require(frame.displayColor && frame.displayExtent == glm::ivec2(width, height) &&
+        renderer.getLastRenderGraphStats().failedPassCount == 0, "viewer gallery offscreen render failed");
+    require(entry.kind != ViewerSceneKind::LocalFog || frame.sceneFog == SceneFogStatus::Froxel ||
+        frame.froxelFog.fallback != FroxelFogFallback::None, "viewer gallery did not render or report the local fog stage");
+    const auto pixels = readPixels(*frame.displayColor);
+    require(pixels.size() == std::size_t(width) * height, "viewer gallery offscreen readback had the wrong extent");
+    const auto encode = [](float linear) {
+        if (!std::isfinite(linear)) throw std::runtime_error("viewer gallery display color was not finite");
+        const float color = std::clamp(linear, 0.f, 1.f);
+        const float srgb = color <= .0031308f ? 12.92f * color : 1.055f * std::pow(color, 1.f / 2.4f) - .055f;
+        return static_cast<std::uint8_t>(std::lround(255.f * srgb));
+    };
+    std::vector<std::uint8_t> rgb;
+    rgb.reserve(std::size_t(width) * height * 3);
+    // Engine 的显示纹理从下到上读回。验收文件与窗口 PPM 统一从左上角开始。
+    for (int y = height - 1; y >= 0; --y) {
+        for (int x = 0; x < width; ++x) {
+            const auto& pixel = pixels[std::size_t(y) * width + x];
+            for (int channel = 0; channel < 3; ++channel) rgb.push_back(encode(pixel[channel]));
+        }
+    }
+    std::ofstream file(output / (std::string(backend) + '-' + entry.id + ".ppm"), std::ios::binary);
+    file << "P6\n" << width << ' ' << height << "\n255\n";
+    file.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+    file.close();
+    require(bool(file), "viewer gallery could not write the offscreen frame");
+    const auto camera = frame.view.position;
+    std::cout << backend << " offscreen gallery " << entry.id << ", tick " << tick << ", seconds " << options.time
+        << ", camera (" << camera.x << ',' << camera.y << ',' << camera.z << "), FOV " << session.camera().verticalFov()
+        << ", exposure " << options.display.effectiveExposure() << ", jitter (" << frame.jitterPixels.x << ','
+        << frame.jitterPixels.y << "), environment " << session.scene().getEnvironmentHdrPath()
+        << ", fog " << sceneFogStatusText(frame.sceneFog) << '\n';
+    return {std::move(rgb), frame.sceneFog};
 }
 
 void verifyViewerProjectSwitch(RenderContext& context, RenderContext& vulkan, const std::filesystem::path& output) {
@@ -7062,11 +7119,17 @@ int main(int argc, char** argv) {
     Logger::Initialize("logs/backend-parity", false);
     int result = 0;
     const auto run = [&] {
+        const bool captureViewerGallery = argc >= 3 && std::string_view(argv[1]) == "--capture-viewer-gallery";
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, captureViewerGallery ? 3 : 2);
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
         Window glWindow(glfwCreateWindow(extent, extent, "OpenGL backend regression", nullptr, nullptr), glfwDestroyWindow);
+        if (captureViewerGallery && !glWindow) {
+            std::cout << "Viewer gallery is using the normal OpenGL 4.2 fallback\n";
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
+            glWindow.reset(glfwCreateWindow(extent, extent, "OpenGL backend regression", nullptr, nullptr));
+        }
         require(glWindow != nullptr, "OpenGL regression window creation failed");
         glfwMakeContextCurrent(glWindow.get());
         require(gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress)) != 0, "GLAD initialization failed");
@@ -7166,6 +7229,38 @@ int main(int argc, char** argv) {
             require(target && mesh.resolvedMaterial().diffuseColor != color &&
                 editMaterial(document.history(), scene, *target, {{"baseColor", color}}) && document.save(argv[2]),
                 "could not save the distinguished workbench project's replay color");
+            return;
+        }
+        if (captureViewerGallery) {
+            require(argc <= 4, "expected gallery output directory and optional unsigned tick");
+            const std::filesystem::path output = argv[2];
+            unsigned tick = 30;
+            if (argc == 4) {
+                const std::string_view argument = argv[3];
+                const auto* end = argument.data() + argument.size();
+                const auto parsed = std::from_chars(argument.data(), end, tick);
+                require(parsed.ec == std::errc{} && parsed.ptr == end, "expected an unsigned gallery tick");
+            }
+            std::filesystem::create_directories(output);
+            for (const auto* id : {"pbr", "local-fog", "motion", "character"}) {
+                const auto* scene = findViewerScene(id);
+                require(scene, "viewer gallery scene missing from the shared registry");
+                const auto openGL = captureViewerGalleryScene("opengl", *scene, tick, gl, ViewerLegacyScene::OpenGL,
+                    noop, noop, readGLPixels, output);
+                const auto vk = captureViewerGalleryScene("vulkan", *scene, tick, vulkan, ViewerLegacyScene::Vulkan,
+                    beginVulkan, endVulkan, [&](const Texture2D& texture) { return vulkan.readColorPixels(texture); }, output);
+                if (scene->kind == ViewerSceneKind::LocalFog && openGL.fog != vk.fog) {
+                    std::cout << "Gallery local fog produced different applied modes; compare same-mode window and offscreen images\n";
+                    continue;
+                }
+                double difference = 0.;
+                for (std::size_t i = 0; i < openGL.rgb.size(); ++i) difference += std::abs(int(openGL.rgb[i]) - int(vk.rgb[i]));
+                const auto mean = difference / openGL.rgb.size();
+                std::cout << "Gallery GL/VK same-tick RGB8 mean difference " << id << ": " << mean << '\n';
+                require(mean < 1., "viewer gallery offscreen backends differed at the same tick");
+            }
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "viewer gallery reported Vulkan validation errors");
             return;
         }
         if (testMode == "--verify-character-tick") {
