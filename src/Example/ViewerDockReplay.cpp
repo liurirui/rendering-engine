@@ -1,3 +1,4 @@
+#include <Editor/WorkbenchText.h>
 #include "ViewerProjectReplay.h"
 
 #include <Application/Workspace.h>
@@ -21,13 +22,13 @@ void expect(bool ok, const char* message) {
 void activateButton(const char* window, const char* key) {
     const auto* target = ImGui::FindWindowByName(window);
     expect(target && target->Active, "Cannot open the dock menu.");
-    ImGui::ActivateItemByID(ImHashStr(key, 0, target->ID));
+    ImGui::ActivateItemByID(ImHashStr(uiText(key), 0, target->ID));
 }
 
 void choose(const char* key) {
     const auto& popups = GImGui->OpenPopupStack;
     expect(!popups.empty() && popups.back().Window, "Expected an open tab menu.");
-    ImGui::ActivateItemByID(popups.back().Window->GetID(key));
+    ImGui::ActivateItemByID(popups.back().Window->GetID(uiText(key)));
 }
 
 struct Drag {

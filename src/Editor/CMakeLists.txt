@@ -1,4 +1,6 @@
 set(EDITOR_UI_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/WorkbenchText.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/WorkbenchText.h"
     "${CMAKE_CURRENT_LIST_DIR}/WorkbenchStyle.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/WorkbenchStyle.h"
     "${CMAKE_CURRENT_LIST_DIR}/MeshInspector.cpp"
@@ -12,6 +14,13 @@ set(EDITOR_UI_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/EditorUI.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EditorUI.h"
 )
+
+# 通过文件对话框的编译配置接入本地化，保留第三方源码和公开接口。
+target_include_directories(ImGuiFileDialog PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_compile_definitions(ImGuiFileDialog PRIVATE CUSTOM_IMGUIFILEDIALOG_CONFIG="WorkbenchFileDialog.h")
+if(MSVC)
+    target_compile_options(ImGuiFileDialog PRIVATE /utf-8)
+endif()
 
 # EditorUI 是可选的开发工具层；Engine 核心不依赖 ImGui。
 add_library(editor_ui STATIC ${EDITOR_UI_SOURCES})

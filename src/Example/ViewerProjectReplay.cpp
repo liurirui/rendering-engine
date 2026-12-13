@@ -1,3 +1,4 @@
+#include <Editor/WorkbenchText.h>
 #include "ViewerProjectReplay.h"
 #include "ViewerSession.h"
 #include "ViewerWindowPresentation.h"
@@ -57,13 +58,13 @@ void verifyColorPreviews(std::string_view shot, glm::ivec2 size, const std::vect
 void activate(const char* text) {
     const std::string_view id(text);
     const auto* name = id == "Scene" ? "Workspace header" : id == "Undo" ? "Workspace tools" : editor;
-    ImGui::ActivateItemByID(panel(name).GetID(text));
+    ImGui::ActivateItemByID(panel(name).GetID(uiText(text)));
 }
 
 void chooseScene(const char* label) {
     auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
     require(!stack.empty() && stack.back().Window, "Viewer scene picker did not open.");
-    ImGui::ActivateItemByID(stack.back().Window->GetID(label));
+    ImGui::ActivateItemByID(stack.back().Window->GetID(uiText(label)));
 }
 
 const ModelPlaybackState& characterState(ViewerSession& session) {
@@ -106,7 +107,7 @@ std::uint32_t ViewerProjectReplay::redControl() const {
     const int scope = static_cast<int>(MaterialScope::Instance);
     auto id = ImHashData(&scope, sizeof(scope), panel().GetID(sphere_));
     id = ImHashStr("baseColor", 0, id);
-    id = ImHashStr("Base Color", 0, id);
+    id = ImHashStr(uiText("Base Color"), 0, id);
     return ImHashStr("##X", 0, id);
 }
 
@@ -163,7 +164,7 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
             76.f + (.5f - .5f * clip.y / clip.w) * (size.y - 102.f));
     };
     if (frame_ >= 71) {
-        const auto* leave = ImGui::FindWindowByName("Unsaved project");
+        const auto* leave = ImGui::FindWindowByName(uiText("Unsaved project"));
         require(!glfwWindowShouldClose(window_) && (!leave || !leave->Active) && selected == attachedNode_ &&
             generation_ == session.scene().getInstanceId(), "Workspace shortcut requested departure or lost selection.");
     }
@@ -237,10 +238,10 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         break;
     }
     case 7: {
-        auto* popup = ImGui::FindWindowByName("Unsaved project");
+        auto* popup = ImGui::FindWindowByName(uiText("Unsaved project"));
         require(popup && popup->Active, "Closing a dirty Viewer with a collapsed Editor did not show confirmation.");
         capture_ = "cancel-close";
-        ImGui::ActivateItemByID(popup->GetID("Cancel"));
+        ImGui::ActivateItemByID(popup->GetID(uiText("Cancel")));
         break;
     }
     case 8:
@@ -366,7 +367,7 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         break;
     case 43:
         require(panel("Console").Active, "Missing console.");
-        ImGui::ActivateItemByID(panel("Workspace status").GetID("Profiler"));
+        ImGui::ActivateItemByID(panel("Workspace status").GetID(uiText("Profiler")));
         break;
     case 45:
         require(panel("Profiler").Active, "Status bar did not open the profiler.");
@@ -378,10 +379,10 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         capture_ = "graph";
         break;
     case 48:
-        ImGui::ActivateItemByID(panel("Workspace tools").GetID("Scale (R)"));
+        ImGui::ActivateItemByID(panel("Workspace tools").GetID(uiText("Scale (R)")));
         break;
     case 49:
-        ImGui::ActivateItemByID(panel("Workspace tools").GetID("Panels"));
+        ImGui::ActivateItemByID(panel("Workspace tools").GetID(uiText("Panels")));
         break;
     case 51: {
         require(status.logicalSize == glm::ivec2(920, 640) && panel(editor).Active, "Missing narrow panel.");
@@ -420,7 +421,7 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
         break;
     case 58:
-        ImGui::ActivateItemByID(panel("Right tabs").GetID("Close"));
+        ImGui::ActivateItemByID(panel("Right tabs").GetID(uiText("Close")));
         break;
     case 63:
         require(!panel(editor).Active, "The temporary panel did not close.");
@@ -443,12 +444,12 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         require(rendered.displayExtent == glm::ivec2(788, 482) && selected == attachedNode_ &&
             panel("Graph").Active && panel(editor).Active, "Restoring the viewport lost selection or tabs.");
         ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_M, 0, GLFW_RELEASE, 0);
-        ImGui::ActivateItemByID(panel("Workspace header").GetID("Debug"));
+        ImGui::ActivateItemByID(panel("Workspace header").GetID(uiText("Debug")));
         break;
     case 69:
         require(panel("Graph").Active && panel("Rendering").Active, "Debug mode did not open diagnostics.");
         capture_ = "debug";
-        ImGui::ActivateItemByID(panel("Workspace header").GetID("Present"));
+        ImGui::ActivateItemByID(panel("Workspace header").GetID(uiText("Present")));
         break;
     case 71:
         require(rendered.displayExtent == glm::ivec2(1280, 618) && !panel("Graph").Active &&
@@ -476,7 +477,7 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
     case 76:
         require(workspace.maximized, "Presentation did not enter maximized mode.");
         ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_M, 0, GLFW_RELEASE, 0);
-        ImGui::ActivateItemByID(panel("Workspace header").GetID("Layout"));
+        ImGui::ActivateItemByID(panel("Workspace header").GetID(uiText("Layout")));
         break;
     case 78:
         require(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup), "Layout menu was not open.");
@@ -499,11 +500,11 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         require(workspace.mode() == WorkspaceMode::Debug && panel("Graph").Active && panel("Rendering").Active,
             "Escape did not restore debug mode.");
         escape(GLFW_RELEASE);
-        ImGui::ActivateItemByID(panel("Workspace header").GetID("Edit"));
+        ImGui::ActivateItemByID(panel("Workspace header").GetID(uiText("Edit")));
         break;
     case 85:
         require(panel(editor).Active, "Edit mode did not restore its inspector.");
-        ImGui::ActivateItemByID(panel("Workspace header").GetID("Present"));
+        ImGui::ActivateItemByID(panel("Workspace header").GetID(uiText("Present")));
         break;
     case 87:
         require(!panel(editor).Active, "Presentation did not hide the inspector.");

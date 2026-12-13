@@ -1,3 +1,4 @@
+#include "WorkbenchText.h"
 #include "InspectorLayout.h"
 #include "MaterialInspector.h"
 #include <imgui.h>
@@ -8,37 +9,37 @@
 namespace realtimerenderingengine {
 namespace {
 const char* label(std::string_view id) {
-    if (id == "baseColor") return "Base Color";
-    if (id == "emissive") return "Emissive Color";
-    if (id == "alphaMode") return "Alpha Mode";
-    if (id == "alphaCutoff") return "Alpha Cutoff";
-    if (id == "doubleSided") return "Double Sided";
-    if (id == "ior") return "Index of Refraction";
-    if (id == "thickness") return "Glass Thickness (world units)";
-    if (id == "absorption") return "Absorption (per world unit)";
-    if (id == "weightedTransparency") return "Weighted Transparency";
-    if (id == "shadingModel") return "Shading Model";
-    if (id == "toon.light") return "Light Color";
-    if (id == "toon.shadow") return "Shadow Color";
-    if (id == "toon.highlight") return "Highlight Color";
-    if (id == "toon.rim") return "Rim Color";
-    if (id == "toon.threshold") return "Light Threshold";
-    if (id == "toon.feather") return "Band Feather";
-    if (id == "toon.highlightThreshold") return "Highlight Threshold";
-    if (id == "toon.rimThreshold") return "Rim Threshold";
-    if (id == "toon.halfLambert") return "Half-Lambert";
-    if (id == "toon.outlineWidth") return "Outline Width (display px)";
-    if (id == "toon.outlineColor") return "Outline Color";
-    if (id == "map.toonRamp") return "Light Ramp";
-    if (id == "map.toonFace") return "Face Mask";
-    if (id == "uv.toonFace") return "Face Mask UV";
-    if (id == "normalScale") return "Normal Scale";
-    if (id == "occlusionStrength") return "Occlusion Strength";
-    if (id == "roughness") return "Roughness";
-    if (id == "metallic") return "Metallic";
-    if (id == "opacity") return "Opacity";
-    if (id == "transmission") return "Transmission";
-    return id.data();
+    if (id == "baseColor") return uiText("Base Color");
+    if (id == "emissive") return uiText("Emissive Color");
+    if (id == "alphaMode") return uiText("Alpha Mode");
+    if (id == "alphaCutoff") return uiText("Alpha Cutoff");
+    if (id == "doubleSided") return uiText("Double Sided");
+    if (id == "ior") return uiText("Index of Refraction");
+    if (id == "thickness") return uiText("Glass Thickness (world units)");
+    if (id == "absorption") return uiText("Absorption (per world unit)");
+    if (id == "weightedTransparency") return uiText("Weighted Transparency");
+    if (id == "shadingModel") return uiText("Shading Model");
+    if (id == "toon.light") return uiText("Light Color");
+    if (id == "toon.shadow") return uiText("Shadow Color");
+    if (id == "toon.highlight") return uiText("Highlight Color");
+    if (id == "toon.rim") return uiText("Rim Color");
+    if (id == "toon.threshold") return uiText("Light Threshold");
+    if (id == "toon.feather") return uiText("Band Feather");
+    if (id == "toon.highlightThreshold") return uiText("Highlight Threshold");
+    if (id == "toon.rimThreshold") return uiText("Rim Threshold");
+    if (id == "toon.halfLambert") return uiText("Half-Lambert");
+    if (id == "toon.outlineWidth") return uiText("Outline Width (display px)");
+    if (id == "toon.outlineColor") return uiText("Outline Color");
+    if (id == "map.toonRamp") return uiText("Light Ramp");
+    if (id == "map.toonFace") return uiText("Face Mask");
+    if (id == "uv.toonFace") return uiText("Face Mask UV");
+    if (id == "normalScale") return uiText("Normal Scale");
+    if (id == "occlusionStrength") return uiText("Occlusion Strength");
+    if (id == "roughness") return uiText("Roughness");
+    if (id == "metallic") return uiText("Metallic");
+    if (id == "opacity") return uiText("Opacity");
+    if (id == "transmission") return uiText("Transmission");
+    return uiText(id.data());
 }
 
 template<class T, std::size_t N>
@@ -64,21 +65,21 @@ bool activeField(const MaterialParameter& parameter, const Material& material) {
 void drawTextureActions(MaterialTextures& textures, Scene& scene, const MaterialTarget& target,
     const MaterialParameter& parameter, const MaterialTexture& image) {
     ImGui::BeginDisabled(textures.busy());
-    if (ImGui::SmallButton("Choose image")) textures.choose(scene, target, parameter.id);
+    if (ImGui::SmallButton(uiText("Choose image"))) textures.choose(scene, target, parameter.id);
     if (parameter.semantic == TextureSemantic::MetallicRoughness) {
-        sameLineIfFits("Choose ORM");
-        if (ImGui::SmallButton("Choose ORM")) textures.choose(scene, target, parameter.id, true);
-        ImGui::TextDisabled("ORM replaces occlusion (R) and roughness / metallic (G / B)");
+        sameLineIfFits(uiText("Choose ORM"));
+        if (ImGui::SmallButton(uiText("Choose ORM"))) textures.choose(scene, target, parameter.id, true);
+        ImGui::TextDisabled(uiText("ORM replaces occlusion (R) and roughness / metallic (G / B)"));
     }
-    if (image && ImGui::TreeNode("Sampler")) {
+    if (image && ImGui::TreeNode(uiText("Sampler"))) {
         auto sampler = image->desc().sampler;
         auto v = sampler.wrapV();
-        bool changed = choose("U", sampler.addressMode, {"Repeat", "Mirror", "Clamp"});
-        changed |= choose("V", v, {"Repeat", "Mirror", "Clamp"});
+        bool changed = choose("U", sampler.addressMode, {uiText("Repeat"), uiText("Mirror"), uiText("Clamp")});
+        changed |= choose("V", v, {uiText("Repeat"), uiText("Mirror"), uiText("Clamp")});
         sampler.addressModeV = v;
-        changed |= choose("Minify", sampler.minFilter, {"Nearest", "Linear"});
-        changed |= choose("Magnify", sampler.magFilter, {"Nearest", "Linear"});
-        changed |= choose("Mip filter", sampler.mipmapMode, {"None", "Nearest", "Linear"});
+        changed |= choose(uiText("Minify"), sampler.minFilter, {uiText("Nearest"), uiText("Linear")});
+        changed |= choose(uiText("Magnify"), sampler.magFilter, {uiText("Nearest"), uiText("Linear")});
+        changed |= choose(uiText("Mip filter"), sampler.mipmapMode, {uiText("None"), uiText("Nearest"), uiText("Linear")});
         if (changed) textures.resample(scene, target, parameter.id, sampler);
         ImGui::TreePop();
     }
@@ -86,7 +87,7 @@ void drawTextureActions(MaterialTextures& textures, Scene& scene, const Material
 }
 
 bool editLinearColor(const char* name, glm::vec3& linear) {
-    ImGui::Text("%s (linear RGB)", name);
+    ImGui::Text(uiText("%s (linear RGB)"), name);
     ImGui::BeginGroup();
     const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
     ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - gap);
@@ -127,46 +128,46 @@ bool drawValue(const MaterialParameter& parameter, MaterialValue& value) {
     }
     if (auto* flag = std::get_if<bool>(&value)) return ImGui::Checkbox(name, flag);
     if (auto* mode = std::get_if<MaterialAlphaMode>(&value))
-        return choose(name, *mode, {"Auto", "Opaque", "Mask", "Blend"});
+        return choose(name, *mode, {uiText("Auto"), uiText("Opaque"), uiText("Mask"), uiText("Blend")});
     if (auto* workflow = std::get_if<MaterialWorkflow>(&value))
-        return choose(name, *workflow, {"Default", "Metallic Roughness", "Specular Glossiness"});
+        return choose(name, *workflow, {uiText("Default"), uiText("Metallic Roughness"), uiText("Specular Glossiness")});
     if (auto* model = std::get_if<ShadingModel>(&value))
-        return choose(name, *model, {"Lit", "Toon"});
+        return choose(name, *model, {uiText("Lit"), uiText("Toon")});
     if (auto* uv = std::get_if<MaterialUV>(&value)) {
         ImGui::BeginGroup();
         ImGui::TextUnformatted(name);
         int set = static_cast<int>(uv->set);
-        bool changed = ImGui::Combo("UV set", &set, "UV0\0UV1\0");
+        bool changed = ImGui::Combo(uiText("UV set"), &set, "UV0\0UV1\0");
         uv->set = static_cast<unsigned>(set);
-        changed |= ImGui::DragFloat2("Scale", &uv->scale.x, .01f);
-        changed |= ImGui::DragFloat2("Offset", &uv->offset.x, .01f);
-        changed |= ImGui::DragFloat(fieldLabel("Rotation (radians)").c_str(), &uv->rotation, .01f);
+        changed |= ImGui::DragFloat2(uiText("Scale"), &uv->scale.x, .01f);
+        changed |= ImGui::DragFloat2(uiText("Offset"), &uv->offset.x, .01f);
+        changed |= ImGui::DragFloat(fieldLabel(uiText("Rotation (radians)")).c_str(), &uv->rotation, .01f);
         ImGui::EndGroup();
         return changed;
     }
     const auto& texture = std::get<MaterialTexture>(value);
-    ImGui::Text("%s  %s", name, parameter.domain == MaterialDomain::SRGB ? "sRGB" : "Linear");
+    ImGui::Text("%s  %s", name, parameter.domain == MaterialDomain::SRGB ? "sRGB" : uiText("Linear"));
     if (texture) ImGui::TextWrapped("%s  %u x %u", texture->desc().debugName.c_str(), texture->width(), texture->height());
-    else ImGui::TextDisabled("No texture");
+    else ImGui::TextDisabled(uiText("No texture"));
     return false;
 }
 }
 
 bool MaterialInspector::drawHistory(Scene& scene, EditHistory& history) {
     ImGui::BeginDisabled(!history.canUndo());
-    const bool undo = ImGui::Button("Undo");
+    const bool undo = ImGui::Button(uiText("Undo"));
     ImGui::EndDisabled();
-    if (!history.canUndo() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("No edit to undo");
+    if (!history.canUndo() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(uiText("No edit to undo"));
     ImGui::SameLine();
     ImGui::BeginDisabled(!history.canRedo());
-    const bool redo = ImGui::Button("Redo");
+    const bool redo = ImGui::Button(uiText("Redo"));
     ImGui::EndDisabled();
-    if (!history.canRedo() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("No edit to redo");
+    if (!history.canRedo() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(uiText("No edit to redo"));
     bool changed = false;
     if (undo || redo) {
         activeId_.clear();
         changed = undo ? history.undo(scene) : history.redo(scene);
-        status_ = changed ? "" : "Target or value changed. History was not applied.";
+        status_ = changed ? "" : uiText("Target or value changed. History was not applied.");
     }
     return changed;
 }
@@ -175,36 +176,36 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
     MaterialTextures* textures) {
     const auto asset = mesh.effectiveMaterialAsset();
     if (!asset) {
-        ImGui::TextDisabled("No material asset");
+        ImGui::TextDisabled(uiText("No material asset"));
         return false;
     }
-    if (ImGui::RadioButton(narrowInspector() ? "Instance" : "Only this instance", scope_ == MaterialScope::Instance))
+    if (ImGui::RadioButton(narrowInspector() ? uiText("Instance") : uiText("Only this instance"), scope_ == MaterialScope::Instance))
         scope_ = MaterialScope::Instance;
-    sameLineIfFits("Shared asset", true);
-    if (ImGui::RadioButton("Shared asset", scope_ == MaterialScope::Shared)) scope_ = MaterialScope::Shared;
+    sameLineIfFits(uiText("Shared asset"), true);
+    if (ImGui::RadioButton(uiText("Shared asset"), scope_ == MaterialScope::Shared)) scope_ = MaterialScope::Shared;
     const auto target = MaterialTarget::capture(scene, mesh, scope_);
     if (!target) return false;
     const bool local = scope_ == MaterialScope::Instance;
     const auto nodes = target->affectedNodes(scene);
-    if (ImGui::TreeNode("references", "Source and references (%zu)", nodes.size())) {
-        ImGui::TextWrapped("Source  %s", asset->name.c_str());
-        ImGui::TextWrapped("%s", target->assetKey().empty() ? "Session material" : target->assetKey().c_str());
+    if (ImGui::TreeNode("references", uiText("Source and references (%zu)"), nodes.size())) {
+        ImGui::TextWrapped(uiText("Source  %s"), asset->name.c_str());
+        ImGui::TextWrapped("%s", target->assetKey().empty() ? uiText("Session material") : target->assetKey().c_str());
         for (auto id : nodes) {
             auto* node = scene.findNode(id);
-            ImGui::Text("%s [%llu]%s", node->GetName().c_str(), static_cast<unsigned long long>(id),
-                scene.isVisibleInHierarchy(node) ? "" : " (hidden)");
+            ImGui::Text("%s [%llu]%s", nodeCaption(*node), static_cast<unsigned long long>(id),
+                scene.isVisibleInHierarchy(node) ? "" : uiText(" (hidden)"));
         }
         ImGui::TreePop();
     }
-    if (!scenePresented) ImGui::TextDisabled("Scene preview unavailable");
+    if (!scenePresented) ImGui::TextDisabled(uiText("Scene preview unavailable"));
     if (local && !nodes.empty() && !scene.isVisibleInHierarchy(scene.findNode(nodes.front())))
-        ImGui::TextDisabled("Selected object is hidden");
-    if (!local) ImGui::TextWrapped("Shared edits affect inheriting fields, including references in other scenes.");
+        ImGui::TextDisabled(uiText("Selected object is hidden"));
+    if (!local) ImGui::TextWrapped(uiText("Shared edits affect inheriting fields, including references in other scenes."));
     const Material material = local ? mesh.resolvedMaterial() : asset->material;
     bool changed = false;
-    if (local && mesh.hasMaterialOverrides() && ImGui::Button("Reset Material to Asset")) {
+    if (local && mesh.hasMaterialOverrides() && ImGui::Button(uiText("Reset Material to Asset"))) {
         changed = resetMaterialOverrides(history, scene, *target);
-        status_ = changed ? "" : "Reset rejected";
+        status_ = changed ? "" : uiText("Reset rejected");
         return changed;
     }
 
@@ -221,34 +222,34 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
         auto value = parameter.read(material);
         const auto* uv = std::get_if<MaterialUV>(&value);
         ImGui::Separator();
-        ImGui::TextDisabled("%s", local ? (overridden ? "Override" : "Inherited") :
-            (overridden ? "Shared (selected instance overrides this)" : "Shared"));
+        ImGui::TextDisabled("%s", local ? (overridden ? uiText("Override") : uiText("Inherited")) :
+            (overridden ? uiText("Shared (selected instance overrides this)") : uiText("Shared")));
         if (uv && (!mesh.resource || !mesh.resource->hasUV(uv->set)))
-            ImGui::TextColored(ImVec4(1, .6f, .25f, 1), "Mesh has no UV%u", uv->set);
+            ImGui::TextColored(ImVec4(1, .6f, .25f, 1), uiText("Mesh has no UV%u"), uv->set);
         const auto submit = [&](std::optional<MaterialValue> next, bool continuation = false) {
             const bool applied = editMaterial(history, scene, *target, {{std::string(parameter.id), next}}, continuation);
             if (applied) status_.clear();
-            else if (uv) status_ = "UV edit rejected. Check UV availability on inheriting meshes and the transform.";
-            else status_ = "No change. Check value range and target.";
+            else if (uv) status_ = uiText("UV edit rejected. Check UV availability on inheriting meshes and the transform.");
+            else status_ = uiText("No change. Check value range and target.");
             changed |= applied;
             return applied;
         };
         if (local) {
             ImGui::SameLine();
-            if (ImGui::SmallButton(overridden ? "Reset" : "Override")) {
+            if (ImGui::SmallButton(overridden ? uiText("Reset") : uiText("Override"))) {
                 if (overridden) submit(std::nullopt);
                 else submit(value);
             }
         }
         if (!applicable) {
-            ImGui::TextDisabled("%s (inactive)", parameter.id.data());
+            ImGui::TextDisabled(uiText("%s (inactive)"), label(parameter.id));
         } else if (parameter.semantic != TextureSemantic::None) {
             drawValue(parameter, value);
             const auto& image = std::get<MaterialTexture>(value);
             if (parameter.semantic == TextureSemantic::Normal && !mesh.hasTangents)
-                ImGui::TextDisabled("Normal mapping requires tangents on this mesh");
+                ImGui::TextDisabled(uiText("Normal mapping requires tangents on this mesh"));
             if (textures) drawTextureActions(*textures, scene, *target, parameter, image);
-            if (image && ImGui::SmallButton("Clear")) submit(MaterialTexture{});
+            if (image && ImGui::SmallButton(uiText("Clear"))) submit(MaterialTexture{});
         } else {
             const bool edited = drawValue(parameter, value);
             const int frame = ImGui::GetFrameCount();
@@ -265,7 +266,7 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
     };
     for (const auto* id : common)
         drawParameter(*materialParameter(id));
-    if (!narrowInspector() || ImGui::CollapsingHeader("More properties"))
+    if (!narrowInspector() || ImGui::CollapsingHeader(uiText("More properties")))
         for (const auto& parameter : materialSchema())
             if (std::find(common.begin(), common.end(), parameter.id) == common.end()) drawParameter(parameter);
     ImGui::PopID();

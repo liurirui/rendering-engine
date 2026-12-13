@@ -1,3 +1,4 @@
+#include "WorkbenchText.h"
 #include "WorkspaceDock.h"
 
 #include <imgui.h>
@@ -13,11 +14,14 @@ const char* tabLabel(WorkspacePanel tab) {
         "资产###Assets", "导入###Imports", "控制台###Console", "分析器###Profiler", "帧图###Graph"};
     constexpr const char* latin[]{"Hierarchy###Hierarchy", "Inspect###Inspector", "Env###Environment", "Render###Rendering",
         "Assets###Assets", "Imports###Imports", "Console###Console", "Profiler###Profiler", "Graph###Graph"};
-    return (ImGui::GetFont()->FindGlyphNoFallback(0x4e2d) ? chinese : latin)[static_cast<unsigned>(tab)];
+    return (chineseUi() ? chinese : latin)[static_cast<unsigned>(tab)];
 }
 
 constexpr char payloadType[] = "WorkspacePanel";
-constexpr const char* regionNames[]{"Left", "Right", "Bottom"};
+const char* regionName(DockRegion region) {
+    constexpr const char* names[]{"Left", "Right", "Bottom"};
+    return uiText(names[static_cast<unsigned>(region)]);
+}
 
 void beginHandle(const char* title, WorkspaceRect area) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, {1, 1});
@@ -108,13 +112,13 @@ void WorkspaceDock::dropTarget(DockRegion region, std::size_t position, bool ins
 }
 
 void WorkspaceDock::tabMenu(WorkspacePanel panel, DockRegion region) {
-    if (ImGui::MenuItem("Hide")) workspace_.hide(panel);
-    if (ImGui::MenuItem("Collapse group")) workspace_.collapse(region, true);
-    if (ImGui::MenuItem("Move to start")) move_ = Move{panel, region, 0};
-    if (ImGui::MenuItem("Move to end")) move_ = Move{panel, region, SIZE_MAX};
+    if (ImGui::MenuItem(uiText("Hide"))) workspace_.hide(panel);
+    if (ImGui::MenuItem(uiText("Collapse group"))) workspace_.collapse(region, true);
+    if (ImGui::MenuItem(uiText("Move to start"))) move_ = Move{panel, region, 0};
+    if (ImGui::MenuItem(uiText("Move to end"))) move_ = Move{panel, region, SIZE_MAX};
     ImGui::Separator();
     for (auto target : dockRegions) {
-        if (ImGui::MenuItem(regionNames[static_cast<unsigned>(target)], nullptr, target == region))
+        if (ImGui::MenuItem(regionName(target), nullptr, target == region))
             move_ = Move{panel, target, SIZE_MAX};
     }
 }
@@ -149,7 +153,7 @@ void WorkspaceDock::tabs(DockRegion region) {
         }
         if (ImGui::BeginDragDropSource()) {
             ImGui::SetDragDropPayload(payloadType, &tab, sizeof(tab));
-            ImGui::TextUnformatted(panelKey(tab));
+            ImGui::TextUnformatted(uiText(panelKey(tab)));
             ImGui::EndDragDropSource();
         }
         dropTarget(region, i, true);
@@ -168,10 +172,10 @@ void WorkspaceDock::tabs(DockRegion region) {
     }
     ImGui::SetCursorPosX(end);
     if (ImGui::Button("...", {moreWidth, 0})) ImGui::OpenPopup("Tab options");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch, move or hide tabs");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(uiText("Switch, move or hide tabs"));
     if (ImGui::BeginPopup("Tab options")) {
         for (auto tab : group.tabs)
-            if (ImGui::MenuItem(panelKey(tab), nullptr, tab == active)) workspace_.activate(tab);
+            if (ImGui::MenuItem(uiText(panelKey(tab)), nullptr, tab == active)) workspace_.activate(tab);
         ImGui::Separator();
         tabMenu(active, region);
         ImGui::EndPopup();
@@ -181,7 +185,7 @@ void WorkspaceDock::tabs(DockRegion region) {
 void WorkspaceDock::emptyTarget(DockRegion region, WorkspaceRect rect) {
     constexpr const char* names[]{"Drop left", "Drop right", "Drop bottom"};
     beginHandle(names[static_cast<unsigned>(region)], rect);
-    ImGui::Button(regionNames[static_cast<unsigned>(region)], {float(rect.size.x), float(rect.size.y)});
+    ImGui::Button(regionName(region), {float(rect.size.x), float(rect.size.y)});
     dropTarget(region, SIZE_MAX, false);
     ImGui::End();
 }

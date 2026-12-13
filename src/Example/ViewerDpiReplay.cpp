@@ -1,3 +1,4 @@
+#include <Editor/WorkbenchText.h>
 #include "ViewerProjectReplay.h"
 #include "ViewerSession.h"
 
@@ -152,7 +153,7 @@ void ViewerProjectReplay::replayTemporaryPanel(const Workspace& workspace, const
     const auto key = [&](int code, int action) { ImGui_ImplGlfw_KeyCallback(window_, code, 0, action, 0); };
     const auto activate = [&](const char* windowName, const char* label) {
         if (!active(windowName)) throw std::runtime_error("Missing panel control.");
-        ImGui::ActivateItemByID(ImGui::FindWindowByName(windowName)->GetID(label));
+        ImGui::ActivateItemByID(ImGui::FindWindowByName(windowName)->GetID(uiText(label)));
     };
     switch ((frame_ - panelStart) % panelSteps) {
     case 0:
@@ -168,7 +169,7 @@ void ViewerProjectReplay::replayTemporaryPanel(const Workspace& workspace, const
         if (sample.panel != WorkspacePanel::Profiler) {
             const auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
             if (stack.empty() || !stack.back().Window) throw std::runtime_error("Missing Layout menu.");
-            ImGui::ActivateItemByID(stack.back().Window->GetID(panel));
+            ImGui::ActivateItemByID(stack.back().Window->GetID(uiText(panel)));
         }
         break;
     case 5:

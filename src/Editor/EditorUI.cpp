@@ -1,3 +1,4 @@
+#include "WorkbenchText.h"
 #include "InspectorLayout.h"
 #include "WorkspaceDock.h"
 #include "EditorUI.h"
@@ -48,16 +49,16 @@ std::string animationItemLabel(const std::string& name, const char* prefix, std:
 }
 
 bool chooseAnimationClip(const char* label, const ModelAsset& asset, std::optional<ModelClipSample>& clip) {
-    const auto current = clip ? animationItemLabel(asset.animations[clip->clip].name, "Clip ", clip->clip) : "Rest Pose";
+    const auto current = clip ? animationItemLabel(asset.animations[clip->clip].name, uiText("Clip "), clip->clip) : uiText("Rest Pose");
     if (!ImGui::BeginCombo(label, current.c_str())) return false;
     bool changed = false;
-    if (ImGui::Selectable("Rest Pose", !clip) && clip) {
+    if (ImGui::Selectable(uiText("Rest Pose"), !clip) && clip) {
         clip.reset();
         changed = true;
     }
     for (std::size_t index = 0; index < asset.animations.size(); ++index) {
         ImGui::PushID(static_cast<int>(index));
-        const auto name = animationItemLabel(asset.animations[index].name, "Clip ", index);
+        const auto name = animationItemLabel(asset.animations[index].name, uiText("Clip "), index);
         const bool selected = clip && clip->clip == index;
         if (ImGui::Selectable(name.c_str(), selected) && !selected) {
             clip = ModelClipSample{index, 0.};
@@ -83,19 +84,19 @@ bool drawAnimationTime(const char* label, const ModelAsset& asset, std::optional
 void drawModelAnimation(Scene& scene, SceneNode::Id selected) {
     const auto* playback = scene.modelPlayback(selected);
     if (!playback || playback->asset().animations.empty() ||
-        !ImGui::CollapsingHeader("Animation", ImGuiTreeNodeFlags_DefaultOpen)) return;
+        !ImGui::CollapsingHeader(uiText("Animation"), ImGuiTreeNodeFlags_DefaultOpen)) return;
     const auto& asset = playback->asset();
     auto state = playback->state();
-    bool changed = chooseAnimationClip("Clip A", asset, state.sample.first);
-    changed |= drawAnimationTime("Time A (s)", asset, state.sample.first);
-    changed |= chooseAnimationClip("Clip B", asset, state.sample.second);
-    changed |= drawAnimationTime("Time B (s)", asset, state.sample.second);
-    changed |= ImGui::SliderFloat("Blend A to B", &state.sample.blend, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    bool changed = chooseAnimationClip(uiText("Clip A"), asset, state.sample.first);
+    changed |= drawAnimationTime(uiText("Time A (s)"), asset, state.sample.first);
+    changed |= chooseAnimationClip(uiText("Clip B"), asset, state.sample.second);
+    changed |= drawAnimationTime(uiText("Time B (s)"), asset, state.sample.second);
+    changed |= ImGui::SliderFloat(uiText("Blend A to B"), &state.sample.blend, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 
     const auto hasPlayingClip = [&] {
         return (state.sample.first && state.sample.blend < 1.f) || (state.sample.second && state.sample.blend > 0.f);
     };
-    if (ImGui::Button(state.playing ? "Pause" : "Play")) {
+    if (ImGui::Button(state.playing ? uiText("Pause") : uiText("Play"))) {
         state.playing = !state.playing;
         if (state.playing && !hasPlayingClip()) {
             state.sample.first = ModelClipSample{0, 0.};
@@ -105,25 +106,25 @@ void drawModelAnimation(Scene& scene, SceneNode::Id selected) {
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(state.playing || !hasPlayingClip() || state.rate == 0.);
-    const bool step = ImGui::Button("Step 1/30 s");
+    const bool step = ImGui::Button(uiText("Step 1/30 s"));
     ImGui::EndDisabled();
-    sameLineIfFits("Loop", true);
-    changed |= ImGui::Checkbox("Loop", &state.looping);
+    sameLineIfFits(uiText("Loop"), true);
+    changed |= ImGui::Checkbox(uiText("Loop"), &state.looping);
     constexpr double slow = .1, fast = 4.;
-    changed |= ImGui::SliderScalar("Playback Speed", ImGuiDataType_Double, &state.rate,
+    changed |= ImGui::SliderScalar(uiText("Playback Speed"), ImGuiDataType_Double, &state.rate,
         &slow, &fast, "%.2f x", ImGuiSliderFlags_AlwaysClamp);
 
     const auto root = scene.modelPlaybackRootId(selected);
     if (changed && !scene.setModelPlayback(root, state))
-        ImGui::TextDisabled("Could not apply animation state");
+        ImGui::TextDisabled(uiText("Could not apply animation state"));
     else if (step && !scene.stepModelPlayback(root, 1. / (30. * std::abs(state.rate))))
-        ImGui::TextDisabled("Could not step animation");
+        ImGui::TextDisabled(uiText("Could not step animation"));
 }
 
 void drawModelMorph(Scene& scene, SceneNode::Id selected, const Mesh& mesh) {
     const auto binding = scene.modelMorphAttachment(selected, mesh.slotId());
     const auto* playback = binding ? scene.modelPlayback(selected) : nullptr;
-    if (!playback || !ImGui::CollapsingHeader("Morph Targets")) return;
+    if (!playback || !ImGui::CollapsingHeader(uiText("Morph Targets"))) return;
     const auto& weights = playback->pose()->nodes[binding->node].morphWeights[binding->attachment];
     const auto& targets = mesh.source->deformation->morphTargets;
     auto state = playback->state();
@@ -133,19 +134,19 @@ void drawModelMorph(Scene& scene, SceneNode::Id selected, const Mesh& mesh) {
         float weight = weights[i];
         const float minimum = (std::min)(-1.f, weight), maximum = (std::max)(1.f, weight);
         const ModelMorphKey key{binding->node, binding->attachment, i};
-        const auto name = animationItemLabel(targets[i].name, "Target ", i);
+        const auto name = animationItemLabel(targets[i].name, uiText("Target "), i);
         if (ImGui::SliderFloat(name.c_str(), &weight, minimum, maximum, "%.3f")) {
             state.morphOverrides[key] = weight;
             changed = true;
         }
-        if (state.morphOverrides.count(key) && ImGui::SmallButton("Use Animation")) {
+        if (state.morphOverrides.count(key) && ImGui::SmallButton(uiText("Use Animation"))) {
             state.morphOverrides.erase(key);
             changed = true;
         }
         ImGui::PopID();
     }
     if (changed && !scene.setModelPlayback(scene.modelPlaybackRootId(selected), std::move(state)))
-        ImGui::TextDisabled("Could not apply morph weight");
+        ImGui::TextDisabled(uiText("Could not apply morph weight"));
 }
 
 bool clipPointToScreen(const glm::vec4& clip, const WorkspaceRect& image, ImVec2& screenPoint) {
@@ -284,7 +285,7 @@ void EditorUI::drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, 
     if (selectedObject == &object) flags |= ImGuiTreeNodeFlags_Selected;
     flags |= ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_NoAutoOpenOnLog;
 
-    const std::string name = object.GetName().empty() ? "SceneNode" : object.GetName();
+    const std::string name = object.GetName().empty() ? uiText("SceneNode") : nodeCaption(object);
     ImGui::PushID(std::to_string(object.getId()).c_str());
     bool visible = object.isVisibleSelf();
     if (ImGui::Checkbox("##Visible", &visible)) {
@@ -292,16 +293,21 @@ void EditorUI::drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, 
         object.setVisible(visible);
         document.noteNodeEdit(object, previous);
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", visible ? "Hide node" : "Show node");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", visible ? uiText("Hide node") : uiText("Show node"));
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    const bool dim = !visible || (filtered && name.find(search_) == std::string::npos);
+    const bool dim = !visible || (filtered && name.find(search_) == std::string::npos &&
+        object.GetName().find(search_) == std::string::npos);
     if (dim) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     const auto caption = compactLabel(name, ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing());
     if (filtered && !children.empty()) ImGui::SetNextItemOpen(true);
     const bool isOpen = ImGui::TreeNodeEx(filtered ? "match" : "node", flags, "%s", caption.c_str());
     if (dim) ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", name.c_str());
+    if (ImGui::IsItemHovered()) {
+        if (!object.GetName().empty() && object.GetName() != name)
+            ImGui::SetTooltip("%s\n%s", name.c_str(), object.GetName().c_str());
+        else ImGui::SetTooltip("%s", name.c_str());
+    }
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
         // 节点选择与网格选择是两种层级：选节点不会暗中替换为第一个 Mesh。
         selectedObject = &object;
@@ -312,10 +318,10 @@ void EditorUI::drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, 
     if (isOpen && hasChildren) {
         for (size_t index = 0; index < meshes.size(); ++index) {
             Mesh* mesh = meshes[index].get();
-            std::string meshName = mesh->name.empty() ? "Mesh" : mesh->name;
-            meshName += "  [slot " + std::to_string(mesh->slotId()) + "]";
-            if (!mesh->visible) meshName += " (hidden)";
-            if (!mesh->resource) meshName += " (missing)";
+            std::string meshName = mesh->name.empty() ? uiText("Mesh") : meshCaption(*mesh);
+            meshName += uiText("  [slot ") + std::to_string(mesh->slotId()) + "]";
+            if (!mesh->visible) meshName += uiText(" (hidden)");
+            if (!mesh->resource) meshName += uiText(" (missing)");
             ImGui::PushID(std::to_string(mesh->slotId()).c_str());
             const auto label = compactLabel(meshName, ImGui::GetContentRegionAvail().x);
             if (ImGui::Selectable(label.c_str(), selectedObject == &object && selectedMesh == mesh)) {
@@ -662,49 +668,49 @@ void beginPanel(const char* name, WorkspaceRect rect, bool scroll = false) {
 }
 
 void drawProfiler(Renderer& renderer, AssetManager& assetManager) {
-    if (ImGui::CollapsingHeader("Render Statistics", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(uiText("Render Statistics"), ImGuiTreeNodeFlags_DefaultOpen)) {
         const RenderStats& stats = renderer.getRenderStats();
-        ImGui::Text("Submitted: %u", stats.submittedItems);
-        ImGui::Text("Visible: %u", stats.visibleItems);
-        for (const auto& issue : stats.missingUVs) ImGui::TextWrapped("Missing UV  %s", issue.c_str());
-        ImGui::Text("Culled: %u", stats.culledItems);
-        ImGui::Text("Invalid Bounds: %u", stats.invalidBoundsItems);
-        ImGui::Text("Shadow / Opaque / Transparent: %u / %u / %u",
+        ImGui::Text(uiText("Submitted: %u"), stats.submittedItems);
+        ImGui::Text(uiText("Visible: %u"), stats.visibleItems);
+        for (const auto& issue : stats.missingUVs) ImGui::TextWrapped(uiText("Missing UV  %s"), issue.c_str());
+        ImGui::Text(uiText("Culled: %u"), stats.culledItems);
+        ImGui::Text(uiText("Invalid Bounds: %u"), stats.invalidBoundsItems);
+        ImGui::Text(uiText("Shadow / Opaque / Transparent: %u / %u / %u"),
             stats.shadowItems, stats.opaqueItems, stats.transparentItems);
-        ImGui::Text("Visible Triangles: %llu", static_cast<unsigned long long>(stats.visibleTriangles));
+        ImGui::Text(uiText("Visible Triangles: %llu"), static_cast<unsigned long long>(stats.visibleTriangles));
     }
-    if (ImGui::CollapsingHeader("Shader System")) {
+    if (ImGui::CollapsingHeader(uiText("Shader System"))) {
         const ShaderLibraryStats stats = assetManager.getShaderLibrary().getStats();
-        ImGui::Text("Techniques: %llu", static_cast<unsigned long long>(stats.techniqueCount));
-        ImGui::Text("Programs / Variants: %llu / %llu",
+        ImGui::Text(uiText("Techniques: %llu"), static_cast<unsigned long long>(stats.techniqueCount));
+        ImGui::Text(uiText("Programs / Variants: %llu / %llu"),
             static_cast<unsigned long long>(stats.programCount),
             static_cast<unsigned long long>(stats.variantCount));
-        ImGui::Text("Reload Success / Failed: %llu / %llu",
+        ImGui::Text(uiText("Reload Success / Failed: %llu / %llu"),
             static_cast<unsigned long long>(stats.successfulReloads),
             static_cast<unsigned long long>(stats.failedReloads));
-        if (ImGui::Button("Reload Shaders")) assetManager.getShaderLibrary().requestReload();
+        if (ImGui::Button(uiText("Reload Shaders"))) assetManager.getShaderLibrary().requestReload();
     }
 }
 
 void drawGraph(Renderer& renderer) {
     const RenderGraph::Stats& stats = renderer.getLastRenderGraphStats();
-    ImGui::Text("Passes: %llu", static_cast<unsigned long long>(stats.passCount));
-    ImGui::Text("Skipped / Failed: %llu / %llu",
+    ImGui::Text(uiText("Passes: %llu"), static_cast<unsigned long long>(stats.passCount));
+    ImGui::Text(uiText("Skipped / Failed: %llu / %llu"),
         static_cast<unsigned long long>(stats.skippedPassCount),
         static_cast<unsigned long long>(stats.failedPassCount));
-    ImGui::Text("Resources (Imported / Transient): %llu (%llu / %llu)",
+    ImGui::Text(uiText("Resources (Imported / Transient): %llu (%llu / %llu)"),
         static_cast<unsigned long long>(stats.resourceCount),
         static_cast<unsigned long long>(stats.importedResourceCount),
         static_cast<unsigned long long>(stats.transientResourceCount));
     const RenderTargetPool::Stats& poolStats = renderer.getRenderTargetPoolStats();
-    ImGui::Text("Transient Pool: %llu targets, %llu in use, reuse %llu / acquire %llu",
+    ImGui::Text(uiText("Transient Pool: %llu targets, %llu in use, reuse %llu / acquire %llu"),
         static_cast<unsigned long long>(poolStats.totalTargets),
         static_cast<unsigned long long>(poolStats.inUseTargets),
         static_cast<unsigned long long>(poolStats.reuseCount),
         static_cast<unsigned long long>(poolStats.acquireCount));
     constexpr double bytesPerMiB = 1024.0 * 1024.0;
-    ImGui::Text("Estimated pool attachments (MiB)");
-    ImGui::Text("In use %.2f  |  Peak in use %.2f  |  Allocated %.2f",
+    ImGui::Text(uiText("Estimated pool attachments (MiB)"));
+    ImGui::Text(uiText("In use %.2f  |  Peak in use %.2f  |  Allocated %.2f"),
         poolStats.estimatedInUseBytes / bytesPerMiB, poolStats.peakEstimatedInUseBytes / bytesPerMiB,
         poolStats.estimatedBytes / bytesPerMiB);
 }
@@ -718,7 +724,7 @@ void EditorUI::drawConsole() {
     if (ImGui::GetTime() >= nextLogRefresh_) {
         nextLogRefresh_ = ImGui::GetTime() + .5;
         std::ifstream log(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
-        if (!log) consoleTail_ = "Cannot read log";
+        if (!log) consoleTail_ = uiText("Cannot read log");
         else {
             const auto start = (std::max)(std::streamoff(0), std::streamoff(log.tellg()) - 16384);
             log.seekg(start);
@@ -741,10 +747,10 @@ void EditorUI::showPanel(Workspace& workspace, WorkspacePanel panel, bool tempor
 }
 
 void EditorUI::drawLayoutMenu(Workspace& workspace, bool compact) {
-    constexpr const char* modes[]{"Edit", "Debug", "Present"};
-    constexpr const char* regions[]{"Left", "Right", "Bottom"};
+    const char* modes[]{uiText("Edit"), uiText("Debug"), uiText("Present")};
+    const char* regions[]{uiText("Left"), uiText("Right"), uiText("Bottom")};
     const bool shortBar = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 24.f;
-    if (shortBar && ImGui::Button("Mode")) ImGui::OpenPopup("Modes");
+    if (shortBar && ImGui::Button(uiText("Mode"))) ImGui::OpenPopup("Modes");
     if (!shortBar || ImGui::BeginPopup("Modes")) {
         for (const auto mode : workspaceModes) {
             if (toolButton(modes[static_cast<unsigned>(mode)], mode == workspace.mode())) {
@@ -756,10 +762,10 @@ void EditorUI::drawLayoutMenu(Workspace& workspace, bool compact) {
         if (shortBar) ImGui::EndPopup();
     }
     if (shortBar) ImGui::SameLine();
-    if (ImGui::Button("Layout")) ImGui::OpenPopup("Workspace layout");
+    if (ImGui::Button(uiText("Layout"))) ImGui::OpenPopup("Workspace layout");
     if (!ImGui::BeginPopup("Workspace layout")) return;
-    if (workspace.recovered()) ImGui::TextUnformatted("Invalid file. Using default layouts.");
-    if (ImGui::MenuItem("Reset current layout")) workspace.reset();
+    if (workspace.recovered()) ImGui::TextUnformatted(uiText("Invalid file. Using default layouts."));
+    if (ImGui::MenuItem(uiText("Reset current layout"))) workspace.reset();
     if (!compact) {
         ImGui::Separator();
         for (auto region : dockRegions) {
@@ -773,7 +779,7 @@ void EditorUI::drawLayoutMenu(Workspace& workspace, bool compact) {
     ImGui::Separator();
     for (auto panel : workspacePanels) {
         const auto& group = workspace.group(workspace.regionOf(panel));
-        if (ImGui::MenuItem(panelKey(panel), nullptr, !group.collapsed && !workspace.hidden(panel))) {
+        if (ImGui::MenuItem(uiText(panelKey(panel)), nullptr, !group.collapsed && !workspace.hidden(panel))) {
             showPanel(workspace, panel, compact);
         }
     }
@@ -796,7 +802,7 @@ void EditorUI::drawFiles(PanelContext& ui) {
         config.path = assetManager.resolvePath(".");
         config.fileName = "scene.renderproj";
         config.flags = ImGuiFileDialogFlags_ConfirmOverwrite | ImGuiFileDialogFlags_Modal;
-        dialog->OpenDialog("SaveProject", "Save meshes, materials and model instances", ".renderproj", config);
+        dialog->OpenDialog("SaveProject", uiText("Save meshes, materials and model instances"), ".renderproj", config);
     };
     if (project && project->chooseSavePath && !dialog->IsOpened()) chooseSaveProject();
     if (dialog->Display("SaveProject")) {
@@ -815,24 +821,24 @@ void EditorUI::drawFiles(PanelContext& ui) {
         }
         dialog->Close();
     }
-    if (project && project->confirmLeave) ImGui::OpenPopup("Unsaved project");
-    if (project && ImGui::BeginPopupModal("Unsaved project", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("Save changes before leaving this project?");
+    if (project && project->confirmLeave) ImGui::OpenPopup(uiText("Unsaved project"));
+    if (project && ImGui::BeginPopupModal(uiText("Unsaved project"), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(uiText("Save changes before leaving this project?"));
         if (!project->canSave)
-            ImGui::TextDisabled("Finish pending uploads or resolve unsupported node edits before saving.");
+            ImGui::TextDisabled(uiText("Finish pending uploads or resolve unsupported node edits before saving."));
         ImGui::BeginDisabled(!project->canSave);
-        if (ImGui::Button("Save")) {
+        if (ImGui::Button(uiText("Save"))) {
             ui.submit(ProjectActionKind::SaveBeforeLeaving);
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Discard")) {
+        if (ImGui::Button(uiText("Discard"))) {
             ui.submit(ProjectActionKind::Discard);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        if (ImGui::Button(uiText("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
             ui.submit(ProjectActionKind::Cancel);
             ImGui::CloseCurrentPopup();
         }
@@ -842,7 +848,7 @@ void EditorUI::drawFiles(PanelContext& ui) {
         IGFD::FileDialogConfig config;
         config.path = assetManager.resolvePath("resources/objects");
         config.countSelectionMax = 1;
-        ImGuiFileDialog::Instance()->OpenDialog("ChooseModelDlgKey", "Choose Model", ".obj,.fbx,.glb,.gltf,.dae", config);
+        ImGuiFileDialog::Instance()->OpenDialog("ChooseModelDlgKey", uiText("Choose Model"), ".obj,.fbx,.glb,.gltf,.dae", config);
         openModelDialog_ = false;
     }
     if (ImGuiFileDialog::Instance()->Display("ChooseModelDlgKey")) {
@@ -853,7 +859,7 @@ void EditorUI::drawFiles(PanelContext& ui) {
         IGFD::FileDialogConfig config;
         config.path = assetManager.resolvePath("resources/textures");
         config.countSelectionMax = 1;
-        dialog->OpenDialog("ChooseTextureDlgKey", "Choose Texture", ".png,.jpg,.jpeg,.bmp,.tga,.ppm", config);
+        dialog->OpenDialog("ChooseTextureDlgKey", uiText("Choose Texture"), ".png,.jpg,.jpeg,.bmp,.tga,.ppm", config);
     }
     if (dialog->Display("ChooseTextureDlgKey")) {
         if (dialog->IsOk()) textures.select(scene, dialog->GetFilePathName());
@@ -866,23 +872,23 @@ void EditorUI::drawFiles(PanelContext& ui) {
             [&](const auto& choice) { return choice.id == project->sceneId; });
         if (active != project->scenes.end()) {
             const float width = ImGui::GetFontSize() * (shortBar ? 7.f : 13.f);
-            const auto label = compactLabel(std::string(active->label),
+            const auto label = compactLabel(uiMessage(active->label),
                 width - ImGui::GetFrameHeight() - 2.f * ImGui::GetStyle().FramePadding.x);
             ImGui::SetNextItemWidth(width);
-            if (ImGui::BeginCombo(shortBar ? "##Scene" : "Scene", label.c_str())) {
+            if (ImGui::BeginCombo(shortBar ? "##Scene" : uiText("Scene"), label.c_str())) {
                 for (const auto& sceneChoice : project->scenes) {
                     const bool selected = sceneChoice.id == project->sceneId;
-                    if (ImGui::Selectable(sceneChoice.label.data(), selected) && !selected)
+                    if (ImGui::Selectable(uiMessage(sceneChoice.label).c_str(), selected) && !selected)
                         ui.submit(ProjectActionKind::SelectScene, std::string(sceneChoice.id));
                     if (selected) ImGui::SetItemDefaultFocus();
                 }
                 ImGui::EndCombo();
             } else if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%.*s", int(active->label.size()), active->label.data());
+                ImGui::SetTooltip("%s", uiMessage(active->label).c_str());
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("File")) ImGui::OpenPopup("Project files");
+        if (ImGui::Button(uiText("File"))) ImGui::OpenPopup("Project files");
         ImGui::SameLine();
         if (ui.workspace) {
             drawLayoutMenu(*ui.workspace, ui.presentation.layout.needsTemporaryPanels());
@@ -892,31 +898,31 @@ void EditorUI::drawFiles(PanelContext& ui) {
     if (!project || ImGui::BeginPopup("Project files")) {
         ImGui::BeginDisabled(pending || dialog->IsOpened());
         ImGui::BeginDisabled(document.hasUnstoredSceneEdits());
-        if (ImGui::Button("Save project")) chooseSaveProject();
+        if (ImGui::Button(uiText("Save project"))) chooseSaveProject();
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Open project")) {
+        if (ImGui::Button(uiText("Open project"))) {
             IGFD::FileDialogConfig config;
             config.path = assetManager.resolvePath(".");
             config.flags = ImGuiFileDialogFlags_Modal;
-            dialog->OpenDialog("OpenProject", "Open meshes, materials and model instances", ".renderproj", config);
+            dialog->OpenDialog("OpenProject", uiText("Open meshes, materials and model instances"), ".renderproj", config);
         }
         ImGui::EndDisabled();
-        ImGui::TextDisabled("Project v2 saves mesh edits, materials and imported models");
+        ImGui::TextDisabled(uiText("Project v2 saves mesh edits, materials and imported models"));
         if (document.hasUnstoredSceneEdits())
-            ImGui::TextWrapped("Unsaved node transforms or visibility. Project v2 cannot save these edits.");
+            ImGui::TextWrapped(uiText("Unsaved node transforms or visibility. Project v2 cannot save these edits."));
         else if (document.hasUnsavedChanges())
-            ImGui::TextUnformatted("Unsaved project changes");
+            ImGui::TextUnformatted(uiText("Unsaved project changes"));
         const auto fileStatus = project ? project->status : std::string_view(document.status());
-        if (!fileStatus.empty()) ImGui::TextWrapped("%.*s", int(fileStatus.size()), fileStatus.data());
+        if (!fileStatus.empty()) ImGui::TextWrapped("%s", uiMessage(fileStatus).c_str());
         if (project) ImGui::EndPopup();
     }
     if (project) {
-        const auto name = compactLabel(project->title, ImGui::GetContentRegionAvail().x - ImGui::GetFontSize() * 1.5f);
+        const auto title = uiMessage(project->title);
+        const auto name = compactLabel(title, ImGui::GetContentRegionAvail().x - ImGui::GetFontSize() * 1.5f);
         ImGui::AlignTextToFramePadding();
         ImGui::Text("%s%s", name.c_str(), document.hasUnsavedChanges() ? " *" : "");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%.*s", project->title.c_str(),
-            int(project->status.size()), project->status.empty() ? "" : project->status.data());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", title.c_str(), uiMessage(project->status).c_str());
     }
 }
 
@@ -924,48 +930,48 @@ void EditorUI::drawToolbar(PanelContext& ui) {
     const bool scenePresented = ui.presentation.content == EditorDisplayContent::Scene;
     const bool viewportToolsEnabled = scenePresented && !ui.frame.displayLensRemapsCoordinates;
     if (ui.workspace && ui.presentation.layout.compact) {
-        if (ImGui::Button("Panels")) ui.workspace->temporaryOpen = !ui.workspace->temporaryOpen;
+        if (ImGui::Button(uiText("Panels"))) ui.workspace->temporaryOpen = !ui.workspace->temporaryOpen;
         ImGui::SameLine();
     }
     const bool shortBar = ui.workspace && ImGui::GetContentRegionAvail().x < 40.f * ImGui::GetFontSize();
     if (shortBar) {
-        if (ImGui::Button("Tools")) ImGui::OpenPopup("Workspace actions");
+        if (ImGui::Button(uiText("Tools"))) ImGui::OpenPopup("Workspace actions");
         if (!ImGui::BeginPopup("Workspace actions")) return;
     }
     if (ui.presentation.layout.presentation && ui.workspace) {
-        ImGui::Checkbox("Stats", &ui.workspace->showPresentationStats);
+        ImGui::Checkbox(uiText("Stats"), &ui.workspace->showPresentationStats);
     } else {
         if (inspector_.drawHistory(ui.scene, ui.document.history())) ui.options.resetMotionHistory = true;
         if (!shortBar) ImGui::SameLine();
         ImGui::BeginDisabled(!viewportToolsEnabled);
-        if (toolButton("Select (Q)", gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
+        if (toolButton(uiText("Select (Q)"), gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
         if (!shortBar) ImGui::SameLine();
-        if (toolButton("Move (W)", gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
+        if (toolButton(uiText("Move (W)"), gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
         if (!shortBar) ImGui::SameLine();
-        if (toolButton("Rotate (E)", gizmoOperation_ == GizmoOperation::Rotate)) gizmoOperation_ = GizmoOperation::Rotate;
+        if (toolButton(uiText("Rotate (E)"), gizmoOperation_ == GizmoOperation::Rotate)) gizmoOperation_ = GizmoOperation::Rotate;
         if (!shortBar) ImGui::SameLine();
-        if (toolButton("Scale (R)", gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
+        if (toolButton(uiText("Scale (R)"), gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
         ImGui::EndDisabled();
     }
     if (!viewportToolsEnabled) {
         if (!shortBar) ImGui::SameLine();
-        ImGui::TextDisabled(scenePresented ? "Lens preview" : "Read-only preview");
+        ImGui::TextDisabled(scenePresented ? uiText("Lens preview") : uiText("Read-only preview"));
     }
-    const char* maximize = ui.workspace && ui.workspace->maximized ? "Restore (M)" : "Maximize (M)";
+    const char* maximize = ui.workspace && ui.workspace->maximized ? uiText("Restore (M)") : uiText("Maximize (M)");
     const auto& style = ImGui::GetStyle();
-    const auto width = ImGui::CalcTextSize(maximize).x + ImGui::CalcTextSize("Reset camera").x +
+    const auto width = ImGui::CalcTextSize(maximize).x + ImGui::CalcTextSize(uiText("Reset camera")).x +
         style.FramePadding.x * 4 + style.ItemSpacing.x;
     if (!shortBar) ImGui::SameLine();
     const float remaining = ImGui::GetContentRegionAvail().x;
     const bool overflow = !shortBar && ui.workspace && remaining < width;
     if (overflow) {
-        if (ImGui::Button("More")) ImGui::OpenPopup("View tools");
+        if (ImGui::Button(uiText("More"))) ImGui::OpenPopup("View tools");
         if (!ImGui::BeginPopup("View tools")) return;
     } else if (!shortBar && ui.workspace) {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + remaining - width);
     }
     if (ui.windowControls) {
-        ui.windowControls->resetCamera = ImGui::Button("Reset camera");
+        ui.windowControls->resetCamera = ImGui::Button(uiText("Reset camera"));
         if (!shortBar && !overflow && ui.workspace) ImGui::SameLine();
     }
     if (ui.workspace && ImGui::Button(maximize)) {
@@ -989,7 +995,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
     if (!inspector_.status().empty())
         ImGui::TextColored({1.f, .65f, .3f, 1.f}, "%s", inspector_.status().c_str());
     if (!selectedObject) {
-        ImGui::TextWrapped("Select a scene object to inspect its properties.");
+        ImGui::TextWrapped(uiText("Select a scene object to inspect its properties."));
         return;
     }
     const auto rememberFace = [&] {
@@ -1003,19 +1009,25 @@ void EditorUI::drawInspector(PanelContext& ui) {
             faceLod_ != selectedMesh->lod || faceRange_ != selectedMesh->range)) selectedFace_.reset();
     };
     const auto drawMaterial = [&] {
-        if (!selectedMesh || !ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) return;
+        if (!selectedMesh || !ImGui::CollapsingHeader(uiText("Material"), ImGuiTreeNodeFlags_DefaultOpen)) return;
         const auto material = selectedMesh->resolvedMaterial();
         if (material.shadingModel == ShadingModel::Toon && material.toonOutlineWidth > 0.f &&
             !material.isTransparent() && frame.sceneSamples > 1)
-            ImGui::TextDisabled("Toon outline requires single-sample scene depth");
+            ImGui::TextDisabled(uiText("Toon outline requires single-sample scene depth"));
         if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures))
             frameOptions.resetMotionHistory = true;
     };
-    ImGui::TextWrapped("%s", selectedObject->GetName().c_str());
+    ImGui::TextWrapped("%s", nodeCaption(*selectedObject));
     if (selectedMesh && selectedMesh->name != selectedObject->GetName())
-        ImGui::TextWrapped("Mesh  %s", selectedMesh->name.c_str());
+        ImGui::TextWrapped(uiText("Mesh  %s"), meshCaption(*selectedMesh));
+    checkFace();
+    if (!selectedMesh) ImGui::TextDisabled("%s", uiText("Node selection"));
+    else if (selectedFace_) ImGui::TextDisabled(uiText("Selected face %u"), *selectedFace_);
+    else if (selectedMesh->geometryAsset() && selectedMesh->geometryAsset()->deformation)
+        ImGui::TextDisabled("%s", uiText("Posed bounds only"));
+    else ImGui::TextDisabled("%s", uiText("Whole mesh slot"));
     bool visible = selectedObject->isVisibleSelf();
-    if (ImGui::Checkbox("Visible", &visible)) {
+    if (ImGui::Checkbox(uiText("Visible"), &visible)) {
         const ProjectDocument::NodeEditState previous(*selectedObject);
         selectedObject->setVisible(visible);
         document.noteNodeEdit(*selectedObject, previous);
@@ -1026,29 +1038,29 @@ void EditorUI::drawInspector(PanelContext& ui) {
     if (materialFirst_) drawMaterial();
     // 载入、撤销和重做都可能切换当前级别，面板提交前须再次核对面号。
     checkFace();
-    if (selectedMesh && ImGui::CollapsingHeader("Mesh", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (selectedMesh && ImGui::CollapsingHeader(uiText("Mesh"), ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto previousFace = selectedFace_;
         if (meshInspector_.draw(scene, *selectedMesh, history, assetManager, selectedFace_))
             frameOptions.resetMotionHistory = true;
         if (previousFace != selectedFace_) rememberFace();
     }
     if (!materialFirst_) drawMaterial();
-    if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(uiText("Transform"), ImGuiTreeNodeFlags_DefaultOpen)) {
         Transform& transform = selectedObject->getTransform();
         auto position = transform.localPosition();
         auto rotation = transform.localRotation();
         auto scale = transform.localScale();
         const ProjectDocument::NodeEditState previous(*selectedObject);
         bool changed = false;
-        if (ImGui::DragFloat3(fieldLabel("Position").c_str(), &position.x, 0.05f)) {
+        if (ImGui::DragFloat3(fieldLabel(uiText("Position")).c_str(), &position.x, 0.05f)) {
             transform.setLocalPosition(position);
             changed = true;
         }
-        if (ImGui::DragFloat3(fieldLabel("Rotation").c_str(), &rotation.x, 0.5f)) {
+        if (ImGui::DragFloat3(fieldLabel(uiText("Rotation")).c_str(), &rotation.x, 0.5f)) {
             transform.setLocalRotation(rotation);
             changed = true;
         }
-        if (ImGui::DragFloat3(fieldLabel("Scale").c_str(), &scale.x, 0.05f, 0.01f, 100.0f)) {
+        if (ImGui::DragFloat3(fieldLabel(uiText("Scale")).c_str(), &scale.x, 0.05f, 0.01f, 100.0f)) {
             transform.setLocalScale(scale);
             changed = true;
         }
@@ -1086,17 +1098,17 @@ void EditorUI::drawAssets(PanelContext& ui) {
             auto* draw = ImGui::GetWindowDrawList();
             const auto& geometry = mesh->geometryAsset();
             const auto color = materialPreviewColor(mesh->resolvedMaterial().diffuseColor);
-            const auto label = mesh->name.empty() || mesh->name == node->GetName()
-                ? node->GetName() : node->GetName() + " / " + mesh->name;
+            std::string label = nodeCaption(*node);
+            if (!mesh->name.empty() && mesh->name != node->GetName()) label += std::string(" / ") + meshCaption(*mesh);
             const auto caption = compactLabel(label, width - gap);
             const auto count = geometry ? references.at(geometry.get()) : 0;
-            const auto detail = geometry ? std::to_string(count) + (count == 1 ? " reference" : " references") : "Missing geometry";
+            const auto detail = geometry ? std::to_string(count) + (count == 1 ? uiText(" reference") : uiText(" references")) : uiText("Missing geometry");
             const float x = start.x + gap * .5f;
             draw->AddRectFilled({x, start.y + gap * .5f}, {start.x + width - gap * .5f, start.y + em * 2.3f},
                 ImGui::GetColorU32({color.r, color.g, color.b, 1.f}), ImGui::GetStyle().FrameRounding);
             draw->AddText({x, start.y + em * 2.5f}, ImGui::GetColorU32(ImGuiCol_Text), caption.c_str());
             draw->AddText({x, start.y + em * 3.7f}, ImGui::GetColorU32(ImGuiCol_TextDisabled), detail.c_str());
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nBase color (sRGB) %.2f  %.2f  %.2f\n%zu vertices, %s",
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(uiText("%s\nBase color (sRGB) %.2f  %.2f  %.2f\n%zu vertices, %s"),
                 label.c_str(), color.r, color.g, color.b, geometry ? geometry->vertices.size() : 0, detail.c_str());
         }
     }
@@ -1111,12 +1123,13 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
     switch (panel) {
     case Panel::Hierarchy: {
         ImGui::SetNextItemWidth(-1.f);
-        ImGui::InputTextWithHint("##Search", "Search hierarchy", search_, sizeof(search_));
+        ImGui::InputTextWithHint("##Search", uiText("Search hierarchy"), search_, sizeof(search_));
         const bool filtered = search_[0] != 0;
         if (filtered) {
             matchingNodes_.clear();
             const auto collect = [&](const auto& self, const SceneNode& node) -> void {
-                if (node.GetName().find(search_) != std::string::npos) {
+                if (node.GetName().find(search_) != std::string::npos ||
+                    std::string_view(nodeCaption(node)).find(search_) != std::string_view::npos) {
                     for (auto* parent = &node; parent; parent = parent->getParent()) {
                         if (!matchingNodes_.insert(parent->getId()).second) break;
                     }
@@ -1136,17 +1149,17 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
             ui.windowControls, ui.renderer);
         break;
     case Panel::Imports:
-        if (modelAction.busy) modelAction.cancel = ImGui::Button("Cancel Import");
-        else if (ImGui::Button("Load Model")) openModelDialog_ = true;
-        if (!modelAction.status.empty()) ImGui::TextUnformatted(modelAction.status.c_str());
-        if (modelAction.retryable) modelAction.retry = ImGui::Button("Retry Import");
+        if (modelAction.busy) modelAction.cancel = ImGui::Button(uiText("Cancel Import"));
+        else if (ImGui::Button(uiText("Load Model"))) openModelDialog_ = true;
+        if (!modelAction.status.empty()) ImGui::TextUnformatted(uiMessage(modelAction.status).c_str());
+        if (modelAction.retryable) modelAction.retry = ImGui::Button(uiText("Retry Import"));
         ImGui::BeginDisabled(textures.busy());
         if (textureAction.target && textureAction.target->resolve(scene) && textureAction.label &&
-            ImGui::Button(textureAction.label))
+            ImGui::Button(uiText(textureAction.label)))
             textures.choose(scene, *textureAction.target, "map.baseColor");
         ImGui::EndDisabled();
-        if (!textures.status().empty()) ImGui::TextWrapped("%s", textures.status().c_str());
-        if (textures.busy() && !textures.choosing() && ImGui::Button("Cancel image")) textures.cancel();
+        if (!textures.status().empty()) ImGui::TextWrapped("%s", uiText(textures.status().c_str()));
+        if (textures.busy() && !textures.choosing() && ImGui::Button(uiText("Cancel image"))) textures.cancel();
         break;
     case Panel::Assets: drawAssets(ui); break;
     case Panel::Console: drawConsole(); break;
@@ -1171,14 +1184,14 @@ void EditorUI::drawGroup(PanelContext& ui, WorkspaceDock& dock, DockRegion regio
     beginPanel(names[static_cast<unsigned>(region)], {rect.origin, {rect.size.x, tabHeight}});
     if (compact) {
         ImGui::SetNextItemWidth(-float(layout.units(65)));
-        if (ImGui::BeginCombo("##Panel", panelKey(temporaryPanel_))) {
+        if (ImGui::BeginCombo("##Panel", uiText(panelKey(temporaryPanel_)))) {
             for (auto dock : {DockRegion::Left, DockRegion::Right, DockRegion::Bottom})
                 for (auto tab : workspace.group(dock).tabs)
-                    if (ImGui::Selectable(panelKey(tab), tab == temporaryPanel_)) temporaryPanel_ = tab;
+                    if (ImGui::Selectable(uiText(panelKey(tab)), tab == temporaryPanel_)) temporaryPanel_ = tab;
             ImGui::EndCombo();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Close")) workspace.temporaryOpen = false;
+        if (ImGui::Button(uiText("Close"))) workspace.temporaryOpen = false;
     } else {
         dock.tabs(region);
     }
@@ -1197,30 +1210,30 @@ void EditorUI::drawGroup(PanelContext& ui, WorkspaceDock& dock, DockRegion regio
 void EditorUI::drawStatus(PanelContext& ui) {
     const auto& layout = ui.presentation.layout;
     const auto& frame = ui.frame;
-    const auto status = ui.windowControls ? ui.windowControls->applied : ViewerWindowStatus{"Viewer", "Window"};
+    const auto status = ui.windowControls ? ui.windowControls->applied : ViewerWindowStatus{uiText("Viewer"), uiText("Window")};
     beginPanel("Workspace status", layout.status);
     ImGui::SetCursorPosY(std::floor((layout.status.size.y - ImGui::GetFontSize()) * .5f));
     if (!inspector_.status().empty()) {
-        ImGui::TextColored({1.f, .65f, .3f, 1.f}, "%s", layout.needsTemporaryPanels() ? "! Edit" : "! Edit rejected");
+        ImGui::TextColored({1.f, .65f, .3f, 1.f}, "%s", layout.needsTemporaryPanels() ? uiText("! Edit") : uiText("! Edit rejected"));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", inspector_.status().c_str());
         ImGui::SameLine();
     }
     const bool shortBar = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 42.f;
-    if (shortBar && ImGui::SmallButton("Scene")) ImGui::OpenPopup("Scene status");
+    if (shortBar && ImGui::SmallButton(uiText("Scene"))) ImGui::OpenPopup("Scene status");
     if (!shortBar || ImGui::BeginPopup("Scene status")) {
-        ImGui::Text("%.*s  |  %.*s", int(status.backend.size()), status.backend.data(),
-            int(status.presentMode.size()), status.presentMode.data());
+        ImGui::Text("%.*s  |  %s", int(status.backend.size()), status.backend.data(),
+            uiMessage(status.presentMode).c_str());
         if (!shortBar) ImGui::SameLine();
-        ImGui::Text("Scene %d x %d  |  Display %d x %d",
+        ImGui::Text(uiText("Scene %d x %d  |  Display %d x %d"),
             frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
         if (shortBar) ImGui::EndPopup();
     }
     ImGui::SameLine();
     if (status.presentationFps > 0.) ImGui::Text("%.1f FPS", status.presentationFps);
-    else ImGui::TextDisabled("Sampling FPS");
+    else ImGui::TextDisabled(uiText("Sampling FPS"));
     if (!layout.presentation) {
         ImGui::SameLine();
-        if (ImGui::SmallButton("Profiler")) {
+        if (ImGui::SmallButton(uiText("Profiler"))) {
             showPanel(*ui.workspace, WorkspacePanel::Profiler, layout.needsTemporaryPanels());
         }
     }
@@ -1271,7 +1284,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     else {
         // 嵌入式调用方没有项目工作区，仍使用同一组检查器。
         ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Render Engine Editor")) {
+        if (ImGui::Begin(chineseUi() ? "渲染引擎编辑器" : "Render Engine Editor")) {
             drawFiles(ui);
             drawToolbar(ui);
             drawWindowControls(ui.windowControls);

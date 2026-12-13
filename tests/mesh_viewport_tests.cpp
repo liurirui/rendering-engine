@@ -3,6 +3,7 @@
 #include <glfw3.h>
 #include <Application/MaterialTextures.h>
 #include <Editor/EditorUI.h>
+#include <Editor/WorkbenchText.h>
 #include <Example/OpenGLWorkbenchUi.h>
 #include <Example/ViewerCameraInput.h>
 #include <Engine/Assets/AssetTypes.h>
@@ -36,6 +37,8 @@ constexpr float outlineTolerance = 3.f;
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
+
+void verifyWorkbenchText();
 
 void verifyCameraFocus(GLFWwindow* window) {
     GlfwImGuiContext ui;
@@ -106,6 +109,26 @@ void verifyCameraFocus(GLFWwindow* window) {
     require(io.WantTextInput && route(true) == glm::vec3(0) && !flight.isLooking(),
         "camera took control during text editing");
     panel(false);
+    verifyWorkbenchText();
+}
+
+void verifyWorkbenchText() {
+    // 仅模拟中文字符可用，实际字形与布局另由正式窗口回放核对。
+    auto* font = ImGui::GetFont();
+    require(!chineseUi() && std::string_view(uiText("Undo")) == "Undo", "Latin fallback was lost");
+    font->AddRemapChar(0x4e2d, 'A');
+    require(chineseUi() && std::string_view(uiText("Undo")) == "撤销" &&
+        std::string_view(uiText("map.baseColor")) == "基色贴图" && std::string_view(uiText("TAAU")) == "TAAU",
+        "workbench translations are inconsistent");
+    Mesh mesh;
+    mesh.name = "Viewer Floor";
+    auto source = std::make_shared<MeshAsset>();
+    source->meshKey = "viewer:default-floor";
+    mesh.source = source;
+    require(std::string_view(meshCaption(mesh)) == "地板" && mesh.name == "Viewer Floor",
+        "display alias changed the source name");
+    mesh.sourceModel = std::make_shared<ModelAsset>();
+    require(std::string_view(meshCaption(mesh)) == "Viewer Floor", "imported name was translated");
 }
 
 glm::vec2 objectOutlineX() {
