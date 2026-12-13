@@ -156,6 +156,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             shadowOptions, sceneKind, imports, projectPath);
         ViewerWindowInput windowInput(window.get());
         VulkanWorkbenchUi workbench;
+        Workspace workspace;
         EditorUI editor;
         RenderFrameOptions options = initialOptions;
         const auto prepareProject = [&](ViewerSceneKind previous) {
@@ -200,6 +201,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         unsigned int clearFrames = 0;
         bool uiSmokePassed = false;
         bool recoveryPassed = false;
+        if (recovery || workbenchSmoke) workspace.activate(WorkspacePanel::Rendering);
         bool projectReplayPassed = false;
         std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, UpscalerMode, UpscalerMode, UpscalerAvailability,
             UpscalerFallback> displayedSampleStatus{};
@@ -267,7 +269,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             const int displayHeight = static_cast<int>(backbuffer.height());
             const auto windowStatus = viewerWindowStatus(window.get(), "Vulkan", presentModeLabel(context.windowPresentMode()),
                 displayWidth, displayHeight);
-            const auto layout = WorkspaceLayout::arrange(windowStatus, showUi);
+            const auto layout = WorkspaceLayout::arrange(windowStatus, showUi, workspace.temporaryOpen);
             const auto* previous = windowInput.previous(layout, session, options.viewId);
             const auto input = windowInput.sample(session.isTemporalDemo(), previous);
             if (showUi) editor.interact(scene, session.document(), previous, session.flyCamera().isLooking());
@@ -352,7 +354,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 EditorWindowControls windowControls{windowOptions, windowStatus};
                 auto controls = projects.interaction();
                 editor.draw(renderer, scene, assets, frame, state, options, action,
-                    session.document(), session.textures(), textureAction, &windowControls, &controls);
+                    session.document(), session.textures(), textureAction, &windowControls, &controls, &workspace);
                 projectAction = std::move(controls.action);
                 if (action.cancel) loader.cancel();
                 else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));

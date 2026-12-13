@@ -194,7 +194,7 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
 
     // 网格控件按槽地址分组，撤销属于面板。导航激活请求由下一帧消费。
     const auto seed = panel->GetID(&mesh);
-    ImGui::SetScrollY(panel, 650);
+    ImGui::SetScrollY(panel, 0.f);
     draw();
     const auto control = [&](const char* label) { return ImHashStr(label, 0, seed); };
     if (reopen) {
@@ -403,7 +403,8 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
     draw();
     ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
-    ImGui::SetScrollY(panel, 630.f);
+    // 检查器已移到首屏，旧固定滚动量会把片段下拉框移出可见区。
+    ImGui::SetScrollY(panel, 0.f);
     draw(0., "animation-selected");
 
     const auto activate = [&](ImGuiID id) { ImGui::ActivateItemByID(id); draw(); };

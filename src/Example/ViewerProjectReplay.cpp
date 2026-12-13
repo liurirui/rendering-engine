@@ -13,10 +13,11 @@
 
 namespace realtimerenderingengine {
 namespace {
-constexpr char editor[] = "Render Engine Editor";
+constexpr char editor[] = "Inspector";
 constexpr float editedRed = .125f;
 constexpr std::array shots{"selected", "edited", "cancel-close", "undone", "fog",
-    "motion", "character", "playing", "resized", "returned"};
+    "motion", "character", "playing", "resized", "returned", "environment", "rendering", "graph",
+    "narrow-panel", "narrow-restored"};
 
 void require(bool success, const char* failure) {
     if (!success) throw std::runtime_error(failure);
@@ -118,6 +119,13 @@ void ViewerProjectReplay::beforeImports(ViewerSession& session) {
 void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered,
     const ViewerWindowStatus& status, float scale, std::uint64_t selected) {
     capture_ = nullptr;
+    const auto moveToPivot = [&](float offset = 0.f) {
+        const auto* object = session.scene().findNode(attachedNode_);
+        require(object && selected == attachedNode_, "Temporary panel changed selection.");
+        const auto clip = rendered.view.viewProjection() * object->getTransform().worldMatrix()[3];
+        ImGui_ImplGlfw_CursorPosCallback(window_, (.5f + .5f * clip.x / clip.w) * 920.f + offset,
+            76.f + (.5f - .5f * clip.y / clip.w) * 538.f);
+    };
     switch (frame_) {
     case 0:
         expectProject(session, "pbr");
@@ -283,6 +291,90 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         require(selected == attachedNode_, "The newly presented foreground model was not selectable.");
         ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
         Logger::Info("Viewer project replay rejected stale selection and picked the presented foreground model.");
+        glfwSetWindowSize(window_, 1280, 720);
+        break;
+    case 33:
+        ImGui::ActivateItemByID(panel("Right tabs").GetID("Environment"));
+        break;
+    case 35:
+        require(panel("Environment").Active && !panel(editor).Active, "Environment did not replace the inspector.");
+        capture_ = "environment";
+        ImGui::ActivateItemByID(panel("Right tabs").GetID("Rendering"));
+        break;
+    case 37:
+        require(panel("Rendering").Active, "Missing rendering settings.");
+        capture_ = "rendering";
+        ImGui::ActivateItemByID(panel("Right tabs").GetID(editor));
+        break;
+    case 39:
+        require(panel(editor).Active && selected == attachedNode_, "Changing tabs lost the selection.");
+        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("Imports"));
+        break;
+    case 41:
+        require(panel("Imports").Active, "Missing import queue.");
+        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("Console"));
+        break;
+    case 43:
+        require(panel("Console").Active, "Missing console.");
+        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("Profiler"));
+        break;
+    case 45:
+        require(panel("Profiler").Active, "Missing profiler.");
+        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("Graph"));
+        break;
+    case 47:
+        require(panel("Graph").Active && selected == attachedNode_, "Missing graph or changed selection.");
+        capture_ = "graph";
+        break;
+    case 48:
+        ImGui::ActivateItemByID(panel("Workspace tools").GetID("Scale (R)"));
+        break;
+    case 49:
+        ImGui::ActivateItemByID(panel("Workspace tools").GetID("Panels"));
+        break;
+    case 51: {
+        require(status.logicalSize == glm::ivec2(920, 640) && panel(editor).Active, "Missing narrow panel.");
+        bool clipped = false;
+        for (const auto& command : ImGui::GetForegroundDrawList()->CmdBuffer) {
+            if (command.ElemCount && command.ClipRect.x == 320.f && command.ClipRect.y == 76.f &&
+                command.ClipRect.z == 920.f && command.ClipRect.w == 614.f) clipped = true;
+        }
+        require(clipped, "Gizmo was hidden or not clipped against the narrow panel.");
+        capture_ = "narrow-panel";
+        ImGui_ImplGlfw_CursorPosCallback(window_, 295, 117);
+        break;
+    }
+    case 52:
+        require(ImGui::GetIO().WantCaptureMouse, "The panel did not capture the covered area.");
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+        break;
+    case 53:
+        require(selected == attachedNode_, "A click passed through the temporary panel.");
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+        break;
+    case 54: case 59:
+        scaleBeforeDrag_ = session.scene().findNode(attachedNode_)->getTransform().localScale().x;
+        moveToPivot();
+        break;
+    case 55: case 60:
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+        break;
+    case 56: case 61:
+        moveToPivot(16.f);
+        break;
+    case 57: case 62:
+        require(selected == attachedNode_ &&
+            session.scene().findNode(attachedNode_)->getTransform().localScale().x > scaleBeforeDrag_,
+            "The exposed scale handle did not respond.");
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+        break;
+    case 58:
+        ImGui::ActivateItemByID(panel("Right tabs").GetID("Close"));
+        break;
+    case 63:
+        require(!panel(editor).Active, "The temporary panel did not close.");
+        capture_ = "narrow-restored";
+        Logger::Info("Viewer project replay clipped the Gizmo, blocked the covered click and scaled twice.");
         break;
     }
 }
@@ -295,7 +387,9 @@ bool ViewerProjectReplay::afterPresent(const ViewerWindowStatus& status, const s
             ++written_;
         }
     }
-    if (++frame_ != 33) return false;
+    // 图表帧还要读回原交换链。完成呈现和读回后才能调整下一帧窗口。
+    if (frame_ == 47) glfwSetWindowSize(window_, 920, 640);
+    if (++frame_ != 64) return false;
     require(captures_ == shots.size(), "Viewer project replay did not request all expected window frames.");
     Logger::Info("Viewer project replay captured window frames=" + std::to_string(written_) + "/" +
         std::to_string(captures_) + (written_ == captures_ ? "" : "; window transfer unavailable"));

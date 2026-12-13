@@ -84,7 +84,7 @@ void VulkanWorkbenchSmoke::afterEditorDraw(unsigned frame) {
         markerUv_ = {marker.x / screen.x, marker.y / screen.y};
     }
     if (frame == 0) {
-        auto* panel = ImGui::FindWindowByName("Render Engine Editor");
+        auto* panel = ImGui::FindWindowByName("Rendering");
         if (!panel) throw std::runtime_error("Vulkan workbench smoke did not draw the controls.");
         ImGui::ActivateItemByID(panel->GetID("Light Markers"));
     } else if (frame == 2) {

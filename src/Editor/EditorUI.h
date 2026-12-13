@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <glm/glm.hpp>
 
 namespace realtimerenderingengine {
@@ -70,7 +71,7 @@ public:
         const RenderedFrame& frame, const EditorPresentation& presentation,
         RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
         MaterialTextures& textures, const MaterialTextureAction& textureAction = {},
-        EditorWindowControls* windowControls = nullptr, ProjectInteraction* project = nullptr);
+        EditorWindowControls* windowControls = nullptr, ProjectInteraction* project = nullptr, Workspace* workspace = nullptr);
 
 private:
     enum class GizmoOperation {
@@ -81,16 +82,33 @@ private:
     };
 
     void drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
-    void drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh);
+    void drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh,
+        ProjectDocument& document, bool filtered = false);
+    char search_[128]{};
+    std::unordered_set<std::uint64_t> matchingNodes_;
     bool transformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
         const WorkspaceRect& image, ProjectDocument* input);
     void applyGizmoDelta(SceneNode& object, const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);
 
-    bool compactOpen_ = false;
-    bool showDemoWindow_ = false;
-    bool showAuxiliaryWindow_ = false;
-    bool showVolumes_ = false;
+    struct PanelContext;
+    void drawFiles(PanelContext& ui);
+    void drawToolbar(PanelContext& ui);
+    void drawInspector(PanelContext& ui);
+    void drawPanel(PanelContext& ui, WorkspacePanel panel);
+    void drawGroup(PanelContext& ui, DockRegion region, WorkspaceRect rect);
+    void drawWorkspace(PanelContext& ui);
+    void drawEnvironment(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
+    void drawWindowControls(EditorWindowControls* controls);
+    void drawRendering(RenderFrameOptions& options, const RenderedFrame& frame, bool presented,
+        EditorWindowControls* windowControls, Renderer& renderer);
+    void drawLighting(RenderFrameOptions& options, const RenderedFrame& frame, Renderer& renderer);
+    void drawPostProcessing(RenderFrameOptions& options, const RenderedFrame& frame);
+    void drawConsole();
+
+    WorkspacePanel temporaryPanel_ = WorkspacePanel::Inspector;
+    std::string consoleTail_;
+    double nextLogRefresh_ = 0.;
     std::size_t selectedVolume_ = 0;
     char volumePath_[260] = "volume.profile";
     std::string volumeFileStatus_;

@@ -46,6 +46,7 @@ private:
     const char* capture_ = nullptr;
     unsigned captures_ = 0, written_ = 0;
     double pausedAt_ = 0.;
+    float scaleBeforeDrag_ = 0.f;
     float previousFov_ = 0.f;
 };
 

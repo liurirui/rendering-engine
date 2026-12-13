@@ -7,6 +7,7 @@ namespace realtimerenderingengine {
 // 仅保存控件状态。宿主提供当前场景和文档历史，返回 true 时下一帧需重置运动历史。
 class MaterialInspector {
 public:
+    const std::string& status() const { return status_; }
     bool drawHistory(Scene& scene, EditHistory& history);
     bool draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented,
         MaterialTextures* textures = nullptr);

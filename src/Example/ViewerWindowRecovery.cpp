@@ -43,7 +43,7 @@ void ViewerWindowRecovery::observeMinimizedWindow() {
 }
 
 void ViewerWindowRecovery::afterEditorDraw() {
-    auto* panel = ImGui::FindWindowByName("Render Engine Editor");
+    auto* panel = ImGui::FindWindowByName("Rendering");
     if (!panel) throw std::runtime_error("Viewer recovery did not draw the workbench.");
     if (frame_ == 0) ImGui::ActivateItemByID(panel->GetID("Window presentation"));
     if (frame_ == 1) ImGui::ActivateItemByID(panel->GetID("VSync"));

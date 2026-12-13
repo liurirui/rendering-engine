@@ -1,3 +1,4 @@
+#include "InspectorLayout.h"
 #include "MaterialInspector.h"
 #include <imgui.h>
 #include <Assets/MeshResource.h>
@@ -63,7 +64,7 @@ void drawTextureActions(MaterialTextures& textures, Scene& scene, const Material
     ImGui::BeginDisabled(textures.busy());
     if (ImGui::SmallButton("Choose image")) textures.choose(scene, target, parameter.id);
     if (parameter.semantic == TextureSemantic::MetallicRoughness) {
-        ImGui::SameLine();
+        sameLineIfFits("Choose ORM");
         if (ImGui::SmallButton("Choose ORM")) textures.choose(scene, target, parameter.id, true);
         ImGui::TextDisabled("ORM replaces occlusion (R) and roughness / metallic (G / B)");
     }
@@ -84,14 +85,26 @@ void drawTextureActions(MaterialTextures& textures, Scene& scene, const Material
 
 bool drawValue(const MaterialParameter& parameter, MaterialValue& value) {
     const auto* name = label(parameter.id);
+    const bool color = parameter.domain == MaterialDomain::LinearRGB && std::holds_alternative<glm::vec3>(value);
+    const bool separate = !color && !std::holds_alternative<bool>(value) &&
+        !std::holds_alternative<MaterialUV>(value) && !std::holds_alternative<MaterialTexture>(value);
+    const auto caption = separate ? fieldLabel(name) : std::string(name);
+    name = caption.c_str();
     if (auto* scalar = std::get_if<float>(&value)) {
         if (parameter.maximum <= 3.f)
             return ImGui::SliderFloat(name, scalar, parameter.minimum, parameter.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp);
         return ImGui::DragFloat(name, scalar, .01f, parameter.minimum, parameter.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp);
     }
     if (auto* rgb = std::get_if<glm::vec3>(&value)) {
-        if (parameter.domain == MaterialDomain::LinearRGB)
-            return ImGui::ColorEdit3(name, &rgb->x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+        if (color) {
+            const bool narrow = narrowInspector();
+            if (narrow) {
+                ImGui::TextUnformatted(name);
+                ImGui::SetNextItemWidth(-1.f);
+            }
+            return ImGui::ColorEdit3(name, &rgb->x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR |
+                (narrow ? ImGuiColorEditFlags_NoLabel : 0));
+        }
         return ImGui::DragFloat3(name, &rgb->x, .01f, parameter.minimum, parameter.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp);
     }
     if (auto* flag = std::get_if<bool>(&value)) return ImGui::Checkbox(name, flag);
@@ -109,7 +122,7 @@ bool drawValue(const MaterialParameter& parameter, MaterialValue& value) {
         uv->set = static_cast<unsigned>(set);
         changed |= ImGui::DragFloat2("Scale", &uv->scale.x, .01f);
         changed |= ImGui::DragFloat2("Offset", &uv->offset.x, .01f);
-        changed |= ImGui::DragFloat("Rotation (radians)", &uv->rotation, .01f);
+        changed |= ImGui::DragFloat(fieldLabel("Rotation (radians)").c_str(), &uv->rotation, .01f);
         ImGui::EndGroup();
         return changed;
     }
@@ -135,7 +148,6 @@ bool MaterialInspector::drawHistory(Scene& scene, EditHistory& history) {
         changed = undo ? history.undo(scene) : history.redo(scene);
         status_ = changed ? "" : "Target or value changed. History was not applied.";
     }
-    if (!status_.empty()) ImGui::TextWrapped("%s", status_.c_str());
     return changed;
 }
 
@@ -146,8 +158,9 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
         ImGui::TextDisabled("No material asset");
         return false;
     }
-    if (ImGui::RadioButton("Only this instance", scope_ == MaterialScope::Instance)) scope_ = MaterialScope::Instance;
-    ImGui::SameLine();
+    if (ImGui::RadioButton(narrowInspector() ? "Instance" : "Only this instance", scope_ == MaterialScope::Instance))
+        scope_ = MaterialScope::Instance;
+    sameLineIfFits("Shared asset", true);
     if (ImGui::RadioButton("Shared asset", scope_ == MaterialScope::Shared)) scope_ = MaterialScope::Shared;
     const auto target = MaterialTarget::capture(scene, mesh, scope_);
     if (!target) return false;
@@ -177,11 +190,15 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
 
     ImGui::PushID(&mesh);
     ImGui::PushID(static_cast<int>(scope_));
-    for (const auto& parameter : materialSchema()) {
+    // 常用参数始终可见。其余字段保留 schema 顺序和原有覆盖语义。
+    const auto common = [](std::string_view id) {
+        return id == "baseColor" || id == "roughness" || id == "metallic" || id == "shadingModel";
+    };
+    const auto drawParameter = [&](const MaterialParameter& parameter) {
         const bool overridden = mesh.materialInstance && mesh.materialInstance->overrides.find(parameter.id);
         const bool applicable = activeField(parameter, material);
         // 切换工作流后仍可单独移除不再生效的覆盖。
-        if (!applicable && !(local && overridden)) continue;
+        if (!applicable && !(local && overridden)) return;
         ImGui::PushID(parameter.id.data());
         auto value = parameter.read(material);
         const auto* uv = std::get_if<MaterialUV>(&value);
@@ -227,7 +244,10 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
             }
         }
         ImGui::PopID();
-    }
+    };
+    for (const auto& parameter : materialSchema()) if (common(parameter.id)) drawParameter(parameter);
+    if (!narrowInspector() || ImGui::CollapsingHeader("More properties"))
+        for (const auto& parameter : materialSchema()) if (!common(parameter.id)) drawParameter(parameter);
     ImGui::PopID();
     ImGui::PopID();
     return changed;

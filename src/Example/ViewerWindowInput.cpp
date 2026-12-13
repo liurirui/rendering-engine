@@ -56,7 +56,7 @@ ViewerFrameInput ViewerWindowInput::sample(bool temporal, const PresentedViewpor
     const bool wasLooking = camera_->isLooking();
     const bool popup = io && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
     const bool blocked = io && (io->WantCaptureMouse || !previous ||
-        !previous->layout.image.contains({io->MousePos.x, io->MousePos.y}));
+        !previous->layout.visible.contains({io->MousePos.x, io->MousePos.y}));
     const bool looking = camera_->updateLookCapture(glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS,
         focused && !popup && (!io || previous), blocked);
     // 等平台后端合并本次输入后再判定滚轮归属，不能沿用上帧面板的捕获标志。

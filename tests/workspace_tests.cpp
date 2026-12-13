@@ -14,6 +14,15 @@ WorkspaceLayout screen(glm::ivec2 size, glm::ivec2 pixels) {
     return WorkspaceLayout::arrange({{}, {}, size, pixels}, true);
 }
 
+void checkPanels() {
+    Workspace workspace;
+    workspace.activate(WorkspacePanel::Graph);
+    workspace.activate(WorkspacePanel::Rendering);
+    check(workspace.group(DockRegion::Right).active == WorkspacePanel::Rendering &&
+        workspace.group(DockRegion::Bottom).active == WorkspacePanel::Graph &&
+        workspace.group(DockRegion::Left).active == WorkspacePanel::Hierarchy, "tab changed another group");
+}
+
 void checkMapping() {
     const auto layout = screen({1440, 900}, {2160, 1350});
     check(layout.image == WorkspaceRect{{240, 76}, {880, 628}} &&
@@ -36,6 +45,9 @@ void checkMapping() {
         screen({2560, 1440}, {3840, 2160}).pixels == WorkspaceRect{{360, 114}, {3000, 1752}},
         "unexpected normal, compact or 4K viewport");
     check(!screen({0, 0}, {0, 0}).pixelAt({0, 0}), "minimized viewport accepted input");
+    const auto overlay = WorkspaceLayout::arrange({{}, {}, {920, 640}, {1380, 960}}, true, true);
+    check(!overlay.pixelAt({319, 201}) && overlay.pixelAt({320, 201}) == glm::ivec2(480, 187) &&
+        !overlay.sameImage(screen({920, 640}, {1380, 960})), "temporary panel distorted or exposed the covered scene");
     auto odd = screen({1440, 900}, {1800, 1125});
     odd.setImage({{1, 1}, {2, 2}});
     check(odd.pixels == WorkspaceRect{{1, 1}, {3, 3}}, "rounded extent before computing the far edge");
@@ -70,6 +82,7 @@ void checkHistory() {
 }
 
 int main() try {
+    checkPanels();
     checkMapping();
     checkHistory();
     std::cout << "Workspace mapping and presentation history passed\n";

@@ -156,7 +156,17 @@ void run() {
         ImGui::NewFrame();
         ImGui::SetNextWindowSize(ImVec2(1000, 3200));
         ImGui::Begin("Inspector");
+        const auto row = ImGui::GetCursorScreenPos().y;
         bool changed = inspector.drawHistory(scene, history);
+        ImGui::SameLine();
+        const bool tool = ImGui::Button("Tool");
+        require(ImGui::GetItemRectMin().y == row, "material error displaced the next toolbar control");
+        if (next && std::string_view(next) == "Hide inspector") {
+            require(tool && !inspector.status().empty(), "error disappeared or toolbar stopped responding after tab switch");
+            ImGui::End();
+            ImGui::Render();
+            return false;
+        }
         changed |= inspector.draw(scene, mesh, history, true, &textures);
         if (next) {
             if (id) {
@@ -220,6 +230,21 @@ void run() {
     frame(nullptr);
     io.AddMousePosEvent(100.f, y);
     require(!frame(nullptr) && mesh.resolvedMaterial().emissiveColor.r == 0.f, "negative emission accepted");
+    io.AddMouseButtonEvent(0, false);
+    frame("Tool");
+    require(!inspector.status().empty(), "missing error after releasing an invalid edit");
+    frame("Hide inspector");
+    io.AddMousePosEvent(140.f, y);
+    // 松开后另起一次拖动，越过 ImGui 的双击输入时间窗。
+    const float step = io.DeltaTime;
+    io.DeltaTime = io.MouseDoubleClickTime + .1f;
+    frame(nullptr);
+    io.DeltaTime = step;
+    require(overRed, "returning to the inspector lost the red control");
+    io.AddMouseButtonEvent(0, true);
+    frame(nullptr);
+    io.AddMousePosEvent(100.f, y);
+    require(!frame(nullptr) && mesh.resolvedMaterial().emissiveColor.r == 0.f, "negative emission accepted after release");
     io.AddMousePosEvent(180.f, y);
     require(frame(nullptr), "valid drag after rejection failed");
     const float first = mesh.resolvedMaterial().emissiveColor.r;

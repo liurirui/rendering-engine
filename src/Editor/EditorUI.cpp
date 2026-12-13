@@ -1,3 +1,4 @@
+#include "InspectorLayout.h"
 #include "EditorUI.h"
 
 #include <imgui.h>
@@ -6,22 +7,21 @@
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Camera.h>
+#include <Engine/Base/Logger.h>
 #include <Engine/Scene/Mesh.h>
 #include <Engine/Assets/Material.h>
 #include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/RenderQueue.h>
 #include <Engine/Renderer/Renderer.h>
-#include <Engine/Renderer/Volume/VolumeProfile.h>
 
 #include <glm/gtc/matrix_inverse.hpp>
 
 #include <array>
 #include <cfloat>
 #include <cmath>
-#include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -105,7 +105,7 @@ void drawModelAnimation(Scene& scene, SceneNode::Id selected) {
     ImGui::BeginDisabled(state.playing || !hasPlayingClip() || state.rate == 0.);
     const bool step = ImGui::Button("Step 1/30 s");
     ImGui::EndDisabled();
-    ImGui::SameLine();
+    sameLineIfFits("Loop", true);
     changed |= ImGui::Checkbox("Loop", &state.looping);
     constexpr double slow = .1, fast = 4.;
     changed |= ImGui::SliderScalar("Playback Speed", ImGuiDataType_Double, &state.rate,
@@ -246,20 +246,60 @@ void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
     }
 }
 
+// 从中间省略，保留名称尾部的序号。截取点始终位于 UTF-8 字符边界。
+std::string compactLabel(const std::string& text, float width) {
+    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
+    std::size_t left = 0, right = text.size();
+    auto available = width - ImGui::CalcTextSize("...").x;
+    bool front = true;
+    while (left < right) {
+        std::size_t start = front ? left : right - 1;
+        std::size_t end = front ? left + 1 : right;
+        if (front) {
+            while (end < right && (text[end] & 0xc0) == 0x80) ++end;
+        } else {
+            while (start > left && (text[start] & 0xc0) == 0x80) --start;
+        }
+        available -= ImGui::CalcTextSize(text.data() + start, text.data() + end).x;
+        if (available < 0.f) break;
+        if (front) left = end;
+        else right = start;
+        front = !front;
+    }
+    return text.substr(0, left) + "..." + text.substr(right);
+}
+
 } // 匿名命名空间结束
 
-void EditorUI::drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh) {
+void EditorUI::drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh,
+    ProjectDocument& document, bool filtered) {
+    if (filtered && !matchingNodes_.count(object.getId())) return;
     const auto& meshes = object.getMeshes();
     const auto& children = object.getChildren();
     const bool hasChildren = !children.empty() || !meshes.empty();
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
     if (!hasChildren) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    if (selectedObject == &object && !selectedMesh) flags |= ImGuiTreeNodeFlags_Selected;
+    if (selectedObject == &object) flags |= ImGuiTreeNodeFlags_Selected;
+    flags |= ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_NoAutoOpenOnLog;
 
     const std::string name = object.GetName().empty() ? "SceneNode" : object.GetName();
-    ImGui::PushID(&object);
-    const bool isOpen = ImGui::TreeNodeEx(name.c_str(), flags);
-    if (ImGui::IsItemClicked()) {
+    ImGui::PushID(std::to_string(object.getId()).c_str());
+    bool visible = object.isVisibleSelf();
+    if (ImGui::Checkbox("##Visible", &visible)) {
+        const ProjectDocument::NodeEditState previous(object);
+        object.setVisible(visible);
+        document.noteNodeEdit(object, previous);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", visible ? "Hide node" : "Show node");
+    ImGui::SameLine();
+    const bool dim = !visible || (filtered && name.find(search_) == std::string::npos);
+    if (dim) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    const auto caption = compactLabel(name, ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing());
+    if (filtered && !children.empty()) ImGui::SetNextItemOpen(true);
+    const bool isOpen = ImGui::TreeNodeEx(filtered ? "match" : "node", flags, "%s", caption.c_str());
+    if (dim) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", name.c_str());
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
         // 节点选择与网格选择是两种层级：选节点不会暗中替换为第一个 Mesh。
         selectedObject = &object;
         selectedMesh = nullptr;
@@ -272,16 +312,19 @@ void EditorUI::drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, 
             std::string meshName = mesh->name.empty() ? "Mesh" : mesh->name;
             meshName += "  [slot " + std::to_string(mesh->slotId()) + "]";
             if (!mesh->visible) meshName += " (hidden)";
-            ImGui::PushID(mesh);
-            if (ImGui::Selectable(meshName.c_str(), selectedObject == &object && selectedMesh == mesh)) {
+            if (!mesh->resource) meshName += " (missing)";
+            ImGui::PushID(std::to_string(mesh->slotId()).c_str());
+            const auto label = compactLabel(meshName, ImGui::GetContentRegionAvail().x);
+            if (ImGui::Selectable(label.c_str(), selectedObject == &object && selectedMesh == mesh)) {
                 selectedObject = &object;
                 selectedMesh = mesh;
                 selectedFace_.reset();
             }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", meshName.c_str());
             ImGui::PopID();
         }
         for (const auto& child : children) {
-            drawHierarchyNode(*child, selectedObject, selectedMesh);
+            drawHierarchyNode(*child, selectedObject, selectedMesh, document, filtered);
         }
         ImGui::TreePop();
     }
@@ -493,116 +536,6 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
     return hoveredAxis >= 0;
 }
 
-void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation) {
-    ImGui::SetNextWindowSize(ImVec2(420.f, 520.f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Volumes", &showVolumes_)) {
-        ImGui::End();
-        return;
-    }
-    auto& volumes = options.volumeProfiles;
-    ImGui::InputText("Profile file", volumePath_, sizeof(volumePath_));
-    if (ImGui::Button("Load profiles")) {
-        std::ifstream input(std::filesystem::u8path(volumePath_), std::ios::binary);
-        if (readVolumeProfiles(input, volumes)) {
-            selectedVolume_ = 0;
-            volumeFileStatus_ = "Profiles loaded";
-        } else {
-            volumeFileStatus_ = "Could not load profiles";
-        }
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Save profiles")) {
-        const auto path = std::filesystem::u8path(volumePath_);
-        std::ostringstream data;
-        if (path.empty() || !writeVolumeProfiles(data, volumes)) {
-            volumeFileStatus_ = "Provide a valid profile path and settings";
-        } else {
-            auto temporary = path;
-            temporary += ".tmp-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-            std::ofstream output(temporary, std::ios::binary);
-            output << data.str();
-            output.close();
-            std::error_code error;
-            if (output) std::filesystem::rename(temporary, path, error);
-            volumeFileStatus_ = output && !error ? "Profiles saved" : "Could not save profiles";
-            if (!output || error) {
-                std::error_code ignored;
-                std::filesystem::remove(temporary, ignored);
-            }
-        }
-    }
-    if (!volumeFileStatus_.empty()) ImGui::TextUnformatted(volumeFileStatus_.c_str());
-    if (ImGui::Button("Add volume")) {
-        VolumeProfile added;
-        added.name += " " + std::to_string(volumes.size() + 1);
-        captureVolumeProfile(added, options);
-        volumes.push_back(std::move(added));
-        selectedVolume_ = volumes.size() - 1;
-    }
-    if (!volumes.empty()) {
-        selectedVolume_ = (std::min)(selectedVolume_, volumes.size() - 1);
-        if (ImGui::BeginCombo("Volume", volumes[selectedVolume_].name.c_str())) {
-            for (std::size_t i = 0; i < volumes.size(); ++i) {
-                ImGui::PushID(static_cast<int>(i));
-                if (ImGui::Selectable(volumes[i].name.c_str(), i == selectedVolume_)) selectedVolume_ = i;
-                ImGui::PopID();
-            }
-            ImGui::EndCombo();
-        }
-        auto& volume = volumes[selectedVolume_];
-        char name[129]{};
-        volume.name.copy(name, sizeof(name) - 1);
-        if (ImGui::InputText("Name", name, sizeof(name))) volume.name = name;
-        ImGui::Checkbox("Enabled", &volume.enabled);
-        ImGui::SameLine();
-        ImGui::Checkbox("Global", &volume.global);
-        ImGui::DragInt("Priority", &volume.priority);
-        ImGui::SliderFloat("Weight", &volume.weight, 0.f, 1.f);
-        if (!volume.global) {
-            ImGui::DragFloat3("Center (m)", &volume.center.x, .05f);
-            ImGui::DragFloat("Radius (m)", &volume.radius, .05f, .01f, 10000.f);
-            ImGui::DragFloat("Falloff (m)", &volume.falloff, .05f, 0.f, volume.radius);
-        }
-        if (ImGui::Button("Capture scene and display settings")) captureVolumeProfile(volume, options);
-        const auto mode = [](const char* label, VolumeOverride& overrideMode) {
-            int choice = static_cast<int>(overrideMode);
-            if (ImGui::Combo(label, &choice, "Inherit\0Blend\0Bypass\0")) overrideMode = static_cast<VolumeOverride>(choice);
-        };
-        mode("Fog", volume.fog.mode);
-        mode("Auto Exposure", volume.exposure.mode);
-        mode("Tone Curve and Dither", volume.tone.mode);
-        mode("Scene Grade", volume.grade.mode);
-        mode("Depth of Field", volume.depthOfField.mode);
-        mode("Display Lens", volume.lens.mode);
-        if (ImGui::Button("Remove volume")) volumes.erase(volumes.begin() + selectedVolume_);
-    }
-    if (frame.color) {
-        ImGui::Separator();
-        ImGui::Text("Fog  %s", sceneFogStatusText(frame.sceneFog));
-        if (presentation.content == EditorDisplayContent::Scene) {
-            ImGui::Text("Exposure  %s", exposureStatusText(frame.exposure));
-            if (frame.appliedToneCurve)
-                ImGui::Text("Tone curve  %s", *frame.appliedToneCurve == ToneCurve::Filmic ? "Filmic" : "Exponential");
-            ImGui::Text("Grade  %s", sceneGradeStatusText(frame.sceneGrade));
-            ImGui::Text("Depth of field  %s", depthOfFieldStatusText(frame.depthOfField));
-            ImGui::Text("Lens  %s", frame.displayLensApplied ? "active" : "bypassed");
-        } else {
-            switch (presentation.content) {
-            case EditorDisplayContent::FroxelSlice:
-                if (frame.froxelFog.debugSlice) ImGui::Text("Presented fog slice  %u", *frame.froxelFog.debugSlice);
-                else ImGui::TextUnformatted("Presented fog slice");
-                break;
-            case EditorDisplayContent::TemporalDiagnostic: ImGui::TextUnformatted("Presented temporal diagnostic"); break;
-            case EditorDisplayContent::None: ImGui::TextUnformatted("No image presented"); break;
-            default: break;
-            }
-            ImGui::TextUnformatted("Scene display stages bypassed");
-        }
-        ImGui::Text("Output dither  %s", presentation.dither ? "active" : "bypassed");
-    }
-    ImGui::End();
-}
-
 void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFirst) {
     const auto* node = scene.findNode(id);
     if (selectionSceneId_ && selectionSceneId_ != scene.getInstanceId()) {
@@ -635,12 +568,12 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     const auto& image = previous->layout.image;
     const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
     // 捕获中的拖动允许移出原矩形，但不能在面板、弹窗或图像边缘发起新手势。
-    if (activeGizmoAxis_ < 0 && (io.WantCaptureMouse || !image.contains(mouse))) return;
+    if (activeGizmoAxis_ < 0 && (io.WantCaptureMouse || !previous->layout.visible.contains(mouse))) return;
     auto* selected = selectionSceneId_ == scene.getInstanceId() ? scene.findNode(selectedNodeId_) : nullptr;
     auto* mesh = selected && selectedMeshSlot_ ? selected->findMesh(*selectedMeshSlot_) : nullptr;
     if (!scene.isVisibleInHierarchy(selected)) activeGizmoAxis_ = -1;
     else if (transformGizmo(*selected, scene.visibleWorldBounds(*selected, mesh), previous->camera, image, &document)) return;
-    if (io.WantCaptureMouse || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) || !image.contains(mouse)) return;
+    if (io.WantCaptureMouse || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) || !previous->layout.visible.contains(mouse)) return;
 
     // screenRay 接受连续坐标，不先量化到像素中心，也不使用 TAAU 内部目标尺寸。
     const auto hit = scene.pickViewport(previous->camera, mouse - glm::vec2(image.origin), glm::vec2(image.size));
@@ -660,88 +593,114 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     }
 }
 
-void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
-    const RenderedFrame& frame, const EditorPresentation& presentation,
-    RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
-    MaterialTextures& textures, const MaterialTextureAction& textureAction, EditorWindowControls* windowControls,
-    ProjectInteraction* project) {
-    auto& history = document.history();
-    if (frameOptions.screenSpaceReflection.measureTrace) {
-        reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
-        frameOptions.screenSpaceReflection.measureTrace = false;
-    }
-    // 诊断画面和镜头重采样不再与场景投影对齐，视口工具共用这一呈现条件。
-    const bool presented = presentation.content != EditorDisplayContent::None;
-    const bool scenePresented = presentation.content == EditorDisplayContent::Scene;
-    const bool viewportToolsEnabled = scenePresented && !frame.displayLensRemapsCoordinates;
-    const auto sceneSamples = frame.color ? frame.sceneSamples : 0;
-    const auto sampleFallback = frame.sceneSampleFallback;
+// 只在一次 draw 期间借用宿主对象。面板共用当前选择，跨帧仅保留稳定 ID。
+struct EditorUI::PanelContext {
+    Renderer& renderer;
+    Scene& scene;
+    AssetManager& assets;
+    const RenderedFrame& frame;
+    const EditorPresentation& presentation;
+    RenderFrameOptions& options;
+    ModelImportAction& model;
+    ProjectDocument& document;
+    MaterialTextures& textures;
+    const MaterialTextureAction& texture;
+    EditorWindowControls* windowControls;
+    ProjectInteraction* project;
+    Workspace* workspace;
+    SceneNode* selectedObject;
+    Mesh* selectedMesh;
 
-    const auto sceneId = scene.getInstanceId();
-    SceneNode* selectedObject = sceneId == selectionSceneId_ ? scene.findNode(selectedNodeId_) : nullptr;
-    Mesh* selectedMesh = selectedObject && selectedMeshSlot_ ? selectedObject->findMesh(*selectedMeshSlot_) : nullptr;
-
-    const auto rememberFace = [&] {
-        if (!selectedFace_ || !selectedObject || !selectedMesh) return;
-        faceTarget_ = MeshTarget::capture(scene, *selectedObject, *selectedMesh);
-        faceRange_ = selectedMesh->range;
-        faceLod_ = selectedMesh->lod;
-    };
-
-    const auto& image = presentation.layout.image;
-    const auto checkFace = [&] {
-        if (selectedFace_ && (!selectedMesh || faceTarget_.resolve(scene) != selectedMesh ||
-            faceLod_ != selectedMesh->lod || faceRange_ != selectedMesh->range)) selectedFace_.reset();
-    };
-    checkFace();
-    if (showDemoWindow_) ImGui::ShowDemoWindow(&showDemoWindow_);
-
-    const auto drawMaterial = [&] {
-        if (!selectedMesh || !ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) return;
-        const auto material = selectedMesh->resolvedMaterial();
-        if (material.shadingModel == ShadingModel::Toon && material.toonOutlineWidth > 0.f &&
-            !material.isTransparent() && frame.sceneSamples > 1)
-            ImGui::TextDisabled("Toon outline requires single-sample scene depth");
-        if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures))
-            frameOptions.resetMotionHistory = true;
-    };
-    const auto submitProject = [&](ProjectActionKind kind, std::string value = {}) {
+    void submit(ProjectActionKind kind, std::string value = {}) {
         if (project && !project->action) project->action = ProjectAction{kind, project->generation, std::move(value)};
-    };
-    const auto& layout = presentation.layout;
-    const auto beginPanel = [](const char* name, WorkspaceRect rect) {
-        ImGui::SetNextWindowPos({float(rect.origin.x), float(rect.origin.y)});
-        ImGui::SetNextWindowSize({float(rect.size.x), float(rect.size.y)});
-        return ImGui::Begin(name, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
-    };
-    const auto hierarchy = [&] {
-        if (ImGui::CollapsingHeader("Scene Hierarchy", ImGuiTreeNodeFlags_DefaultOpen)) {
-            for (const auto& object : scene.getRootChildren()) {
-                drawHierarchyNode(*object, selectedObject, selectedMesh);
-            }
-        }
-
-    };
-    const auto gizmo = [&] {
-        if (presented && !viewportToolsEnabled) {
-            ImGui::TextWrapped(scenePresented ? "Viewport tools paused during lens preview."
-                : "Viewport tools paused during diagnostic preview.");
-        }
-        if (ImGui::RadioButton("Select (Q)", gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Move (W)", gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Rotate (E)", gizmoOperation_ == GizmoOperation::Rotate)) gizmoOperation_ = GizmoOperation::Rotate;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Scale (R)", gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
-
-    };
-    if (project) beginPanel("Workspace header", layout.header);
-    else {
-        ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
-        ImGui::Begin("Render Engine Editor");
     }
+};
+
+namespace {
+void beginPanel(const char* name, WorkspaceRect rect, bool scroll = false) {
+    ImGui::SetNextWindowPos({float(rect.origin.x), float(rect.origin.y)});
+    ImGui::SetNextWindowSize({float(rect.size.x), float(rect.size.y)});
+    ImGui::Begin(name, nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoBringToFrontOnFocus | (scroll ? 0 : ImGuiWindowFlags_NoScrollbar));
+}
+
+void drawProfiler(Renderer& renderer, AssetManager& assetManager) {
+    if (ImGui::CollapsingHeader("Render Statistics", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const RenderStats& stats = renderer.getRenderStats();
+        ImGui::Text("Submitted: %u", stats.submittedItems);
+        ImGui::Text("Visible: %u", stats.visibleItems);
+        for (const auto& issue : stats.missingUVs) ImGui::TextWrapped("Missing UV  %s", issue.c_str());
+        ImGui::Text("Culled: %u", stats.culledItems);
+        ImGui::Text("Invalid Bounds: %u", stats.invalidBoundsItems);
+        ImGui::Text("Shadow / Opaque / Transparent: %u / %u / %u",
+            stats.shadowItems, stats.opaqueItems, stats.transparentItems);
+        ImGui::Text("Visible Triangles: %llu", static_cast<unsigned long long>(stats.visibleTriangles));
+    }
+    if (ImGui::CollapsingHeader("Shader System")) {
+        const ShaderLibraryStats stats = assetManager.getShaderLibrary().getStats();
+        ImGui::Text("Techniques: %llu", static_cast<unsigned long long>(stats.techniqueCount));
+        ImGui::Text("Programs / Variants: %llu / %llu",
+            static_cast<unsigned long long>(stats.programCount),
+            static_cast<unsigned long long>(stats.variantCount));
+        ImGui::Text("Reload Success / Failed: %llu / %llu",
+            static_cast<unsigned long long>(stats.successfulReloads),
+            static_cast<unsigned long long>(stats.failedReloads));
+        if (ImGui::Button("Reload Shaders", ImVec2(160, 26))) assetManager.getShaderLibrary().requestReload();
+    }
+}
+
+void drawGraph(Renderer& renderer) {
+    const RenderGraph::Stats& stats = renderer.getLastRenderGraphStats();
+    ImGui::Text("Passes: %llu", static_cast<unsigned long long>(stats.passCount));
+    ImGui::Text("Skipped / Failed: %llu / %llu",
+        static_cast<unsigned long long>(stats.skippedPassCount),
+        static_cast<unsigned long long>(stats.failedPassCount));
+    ImGui::Text("Resources (Imported / Transient): %llu (%llu / %llu)",
+        static_cast<unsigned long long>(stats.resourceCount),
+        static_cast<unsigned long long>(stats.importedResourceCount),
+        static_cast<unsigned long long>(stats.transientResourceCount));
+    const RenderTargetPool::Stats& poolStats = renderer.getRenderTargetPoolStats();
+    ImGui::Text("Transient Pool: %llu targets, %llu in use, reuse %llu / acquire %llu",
+        static_cast<unsigned long long>(poolStats.totalTargets),
+        static_cast<unsigned long long>(poolStats.inUseTargets),
+        static_cast<unsigned long long>(poolStats.reuseCount),
+        static_cast<unsigned long long>(poolStats.acquireCount));
+    constexpr double bytesPerMiB = 1024.0 * 1024.0;
+    ImGui::Text("Estimated pool attachments (MiB)");
+    ImGui::Text("In use %.2f  |  Peak in use %.2f  |  Allocated %.2f",
+        poolStats.estimatedInUseBytes / bytesPerMiB, poolStats.peakEstimatedInUseBytes / bytesPerMiB,
+        poolStats.estimatedBytes / bytesPerMiB);
+}
+
+}
+
+void EditorUI::drawConsole() {
+    const auto& path = Logger::GetLogFilePath();
+    ImGui::TextWrapped("%s", path.c_str());
+    // 只在页签可见时取末尾 16 KiB，跳过被截断的首行。
+    if (ImGui::GetTime() >= nextLogRefresh_) {
+        nextLogRefresh_ = ImGui::GetTime() + .5;
+        std::ifstream log(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
+        if (!log) consoleTail_ = "Cannot read log";
+        else {
+            const auto start = (std::max)(std::streamoff(0), std::streamoff(log.tellg()) - 16384);
+            log.seekg(start);
+            if (start) log.ignore(16384, '\n');
+            consoleTail_.assign(std::istreambuf_iterator<char>(log), {});
+        }
+    }
+    ImGui::TextUnformatted(consoleTail_.c_str());
+}
+
+void EditorUI::drawFiles(PanelContext& ui) {
+    auto& assetManager = ui.assets;
+    auto& scene = ui.scene;
+    auto& document = ui.document;
+    auto& modelAction = ui.model;
+    auto& textures = ui.textures;
+    auto* project = ui.project;
+    auto& frameOptions = ui.options;
     // 与选图和模型对话框共用同一选择器。文档操作期间不能保留待发布的异步修改。
     auto* dialog = ImGuiFileDialog::Instance();
     const bool pending = modelAction.busy || modelAction.retry || !modelAction.selectedPath.empty() || textures.busy();
@@ -755,16 +714,16 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     if (project && project->chooseSavePath && !dialog->IsOpened()) chooseSaveProject();
     if (dialog->Display("SaveProject")) {
         if (!pending && dialog->IsOk()) {
-            if (project) submitProject(ProjectActionKind::Save, dialog->GetFilePathName());
+            if (project) ui.submit(ProjectActionKind::Save, dialog->GetFilePathName());
             else document.save(dialog->GetFilePathName());
         } else if (project && project->chooseSavePath) {
-            submitProject(ProjectActionKind::Cancel);
+            ui.submit(ProjectActionKind::Cancel);
         }
         dialog->Close();
     }
     if (dialog->Display("OpenProject")) {
         if (!pending && dialog->IsOk()) {
-            if (project) submitProject(ProjectActionKind::Open, dialog->GetFilePathName());
+            if (project) ui.submit(ProjectActionKind::Open, dialog->GetFilePathName());
             else if (document.open(dialog->GetFilePathName())) frameOptions.resetMotionHistory = true;
         }
         dialog->Close();
@@ -776,23 +735,44 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             ImGui::TextDisabled("Finish pending uploads or resolve unsupported node edits before saving.");
         ImGui::BeginDisabled(!project->canSave);
         if (ImGui::Button("Save")) {
-            submitProject(ProjectActionKind::SaveBeforeLeaving);
+            ui.submit(ProjectActionKind::SaveBeforeLeaving);
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Discard")) {
-            submitProject(ProjectActionKind::Discard);
+            ui.submit(ProjectActionKind::Discard);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-            submitProject(ProjectActionKind::Cancel);
+            ui.submit(ProjectActionKind::Cancel);
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
-    bool editorVisible = true;
+    if (openModelDialog_) {
+        IGFD::FileDialogConfig config;
+        config.path = assetManager.resolvePath("resources/objects");
+        config.countSelectionMax = 1;
+        ImGuiFileDialog::Instance()->OpenDialog("ChooseModelDlgKey", "Choose Model", ".obj,.fbx,.glb,.gltf,.dae", config);
+        openModelDialog_ = false;
+    }
+    if (ImGuiFileDialog::Instance()->Display("ChooseModelDlgKey")) {
+        if (ImGuiFileDialog::Instance()->IsOk()) modelAction.selectedPath = ImGuiFileDialog::Instance()->GetFilePathName();
+        ImGuiFileDialog::Instance()->Close();
+    }
+    if (textures.choosing() && !dialog->IsOpened()) {
+        IGFD::FileDialogConfig config;
+        config.path = assetManager.resolvePath("resources/textures");
+        config.countSelectionMax = 1;
+        dialog->OpenDialog("ChooseTextureDlgKey", "Choose Texture", ".png,.jpg,.jpeg,.bmp,.tga,.ppm", config);
+    }
+    if (dialog->Display("ChooseTextureDlgKey")) {
+        if (dialog->IsOk()) textures.select(scene, dialog->GetFilePathName());
+        else textures.cancel();
+        dialog->Close();
+    }
     if (project) {
         ImGui::SetNextItemWidth(180);
         const auto active = std::find_if(project->scenes.begin(), project->scenes.end(),
@@ -801,416 +781,16 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             for (const auto& sceneChoice : project->scenes) {
                 const bool selected = sceneChoice.id == project->sceneId;
                 if (ImGui::Selectable(sceneChoice.label.data(), selected) && !selected)
-                    submitProject(ProjectActionKind::SelectScene, std::string(sceneChoice.id));
+                    ui.submit(ProjectActionKind::SelectScene, std::string(sceneChoice.id));
                 if (selected) ImGui::SetItemDefaultFocus();
             }
             ImGui::EndCombo();
         }
         ImGui::SameLine();
-        ImGui::Text("%s%s", project->title.c_str(), document.hasUnsavedChanges() ? " *" : "");
-        ImGui::End();
-        beginPanel("Workspace tools", layout.toolbar);
-        const bool compact = !layout.right.size.x;
-        if (compact) {
-            if (ImGui::Button("Panels")) compactOpen_ = !compactOpen_;
-            ImGui::SameLine();
-        }
-        if (inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;
+        if (ImGui::Button("File")) ImGui::OpenPopup("Project files");
         ImGui::SameLine();
-        gizmo();
-        ImGui::End();
-        if (layout.left.size.x) {
-            beginPanel("Workspace hierarchy", layout.left);
-            hierarchy();
-            ImGui::End();
-        }
-        if (layout.bottom.size.y) {
-            beginPanel("Workspace assets", layout.bottom);
-            ImGui::Text("Scene assets  |  %zu mesh nodes", scene.getMeshNodes().size());
-            for (const auto* node : scene.getMeshNodes()) {
-                ImGui::Text("%s  (%zu)", node->GetName().c_str(), node->getMeshes().size());
-            }
-            ImGui::End();
-        }
-        beginPanel("Workspace status", layout.status);
-        const auto status = windowControls ? windowControls->applied : ViewerWindowStatus{"Viewer", "Window"};
-        ImGui::Text("%.*s  |  %.*s  |  Scene %d x %d  |  Display %d x %d", int(status.backend.size()),
-            status.backend.data(), int(status.presentMode.size()), status.presentMode.data(),
-            frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
-        ImGui::End();
-
-        editorVisible = !compact || compactOpen_;
-        if (editorVisible) {
-            const WorkspaceRect temporary{image.origin, {(std::min)(320, image.size.x), image.size.y}};
-            beginPanel("Render Engine Editor", compact ? temporary : layout.right);
-            if (compact) hierarchy();
-        }
     }
-    if (editorVisible) {
-        if (!project) gizmo();
-        if (project) {
-            if (selectedObject) {
-                drawModelAnimation(scene, selectedObject->getId());
-                if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh);
-            }
-        }
-        if (materialFirst_ && selectedMesh) {
-            ImGui::TextUnformatted(selectedMesh->name.c_str());
-            drawMaterial();
-        }
-        ImGui::Checkbox("Volumes", &showVolumes_);
-        ImGui::Checkbox("ImGui Demo", &showDemoWindow_);
-        ImGui::Checkbox("Auxiliary Window", &showAuxiliaryWindow_);
-
-        ImGui::Checkbox("Light Markers", &frameOptions.debugLightMarkers);
-        if (windowControls && ImGui::CollapsingHeader("Window presentation")) {
-            const auto& status = windowControls->applied;
-            ImGui::Text("Window %d x %d logical", status.logicalSize.x, status.logicalSize.y);
-            ImGui::Checkbox("VSync", &windowControls->requested.vsync);
-            ImGui::SliderInt("Frame limit (FPS)", &windowControls->requested.frameLimit, 0,
-                ViewerPresentationSettings::maximumFrameLimit, "%d", ImGuiSliderFlags_AlwaysClamp);
-            if (windowControls->requested.frameLimit == 0) ImGui::TextDisabled("Frame limit off");
-        }
-        ImGui::ColorEdit3("Scene Clear Color", &frameOptions.clearColor.x);
-        ImGui::SliderFloat("Exposure", &frameOptions.display.exposure, 0.1f, 5.0f, "%.2f");
-        int toneCurve = static_cast<int>(frameOptions.display.toneCurve);
-        if (ImGui::Combo("Tone Curve", &toneCurve, "Exponential\0Filmic\0")) {
-            frameOptions.display.toneCurve = static_cast<ToneCurve>(toneCurve);
-        }
-        if (frameOptions.display.toneCurve == ToneCurve::Filmic)
-            ImGui::DragFloat("Filmic White Point", &frameOptions.display.filmicWhitePoint, .05f, .1f, 128.f, "%.2f");
-        ImGui::Checkbox("Display Dither", &frameOptions.display.dither);
-        auto& grade = frameOptions.display.grade;
-        ImGui::Checkbox("Scene Grade", &grade.enabled);
-        if (grade.enabled) {
-            ImGui::DragFloat3("White Balance RGB", &grade.whiteBalance.x, .01f, .25f, 4.f, "%.2f");
-            ImGui::DragFloat("Grade Contrast", &grade.contrast, .01f, .25f, 2.f, "%.2f");
-            ImGui::DragFloat3("Shadows (EV)", &grade.shadows.x, .01f, -4.f, 4.f, "%.2f");
-            ImGui::DragFloat3("Midtones (EV)", &grade.midtones.x, .01f, -4.f, 4.f, "%.2f");
-            ImGui::DragFloat3("Highlights (EV)", &grade.highlights.x, .01f, -4.f, 4.f, "%.2f");
-            if (frame.color) ImGui::TextUnformatted(sceneGradeStatusText(frame.sceneGrade));
-        }
-        auto& dof = frameOptions.depthOfField;
-        ImGui::Checkbox("Depth of Field", &dof.enabled);
-        if (dof.enabled) {
-            ImGui::DragFloat("Focus (m)", &dof.focusMeters, .01f, .11f, 100.f, "%.2f");
-            ImGui::DragFloat("F-number", &dof.fNumber, .02f, .5f, 32.f, "%.2f");
-            ImGui::DragFloat("Sensor Height (mm)", &dof.sensorHeightMm, .1f, 4.f, 80.f, "%.1f");
-            ImGui::SliderFloat("CoC Radius Limit (px)", &dof.maxRadiusPixels, .5f, 28.f, "%.1f");
-            if (frame.color) ImGui::TextUnformatted(depthOfFieldStatusText(frame.depthOfField));
-        }
-        auto& lens = frameOptions.display.lens;
-        ImGui::Checkbox("Display Lens", &lens.enabled);
-        if (lens.enabled) {
-            ImGui::SliderFloat("Vignette", &lens.vignette, 0.f, 1.f, "%.2f");
-            ImGui::SliderFloat("Vignette Radius", &lens.vignetteRadius, 0.f, 4.f, "%.2f");
-            ImGui::SliderFloat("Lens Distortion", &lens.distortion, -.25f, .25f, "%.3f");
-            ImGui::SliderFloat("Chromatic Aberration", &lens.chromaticAberration, 0.f, .1f, "%.3f");
-            ImGui::SliderFloat("Lens Zoom", &lens.zoom, 1.f, 2.f, "%.2f");
-            ImGui::SliderFloat("Film Grain", &lens.grain, 0.f, .25f, "%.3f");
-            if (frame.displayColor) ImGui::TextUnformatted(frame.displayLensApplied ? "Display lens active" : "Display lens bypassed");
-        }
-        auto& autoExposure = frameOptions.display.autoExposure;
-        ImGui::Checkbox("Auto Exposure", &autoExposure.enabled);
-        if (autoExposure.enabled) {
-            ImGui::SliderFloat2("Meter Percentiles", &autoExposure.includedPercentiles.x, 0.f, 1.f, "%.2f");
-            ImGui::SliderFloat2("Exposure Limits (EV)", &autoExposure.exposureEv.x, -16.f, 16.f, "%.2f");
-            ImGui::DragFloat("Brighten (s)", &autoExposure.brightenSeconds, .01f, 0.f, 10.f, "%.2f");
-            ImGui::DragFloat("Darken (s)", &autoExposure.darkenSeconds, .01f, 0.f, 10.f, "%.2f");
-            if (frame.color) ImGui::TextUnformatted(exposureStatusText(frame.exposure));
-        }
-        ImGui::SliderFloat("Render scale", &frameOptions.renderScale, .25f, 1.f, "%.2f");
-        if (frame.color) {
-            ImGui::Text("Scene %d x %d | Display %d x %d",
-                frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
-        }
-        auto& dynamic = frameOptions.dynamicResolution;
-        ImGui::Checkbox("Dynamic resolution", &dynamic.enabled);
-        if (dynamic.enabled) {
-            ImGui::SliderFloat("Minimum scale", &dynamic.minimumScale, .25f, 1.f, "%.2f");
-            ImGui::SliderFloat("GPU budget (ms)", &dynamic.targetGpuMs, .1f, 50.f, "%.2f");
-        }
-        if (presented && frame.dynamicResolution.enabled) {
-            const auto& status = frame.dynamicResolution;
-            if (status.meanGpuMs) ImGui::Text("GPU %.2f ms | target scale %.4f", *status.meanGpuMs, status.targetScale);
-            else if (status.gpuTimingAvailable) ImGui::Text("Waiting for GPU time | target %.4f", status.targetScale);
-            else ImGui::TextDisabled("GPU timer unavailable | fixed scale %.2f", status.targetScale);
-        }
-        int antiAliasing = 0;
-        if (frameOptions.display.antiAliasing == DisplayAntiAliasing::FXAA)
-            antiAliasing = frameOptions.display.fxaaQuality == FxaaQuality::Low ? 1 : 2;
-        if (frameOptions.display.antiAliasing == DisplayAntiAliasing::SMAA) antiAliasing = 3;
-        if (ImGui::Combo("Display anti-aliasing", &antiAliasing, "None\0FXAA Low\0FXAA High\0SMAA 1x\0")) {
-            const DisplayAntiAliasing modes[]{DisplayAntiAliasing::None, DisplayAntiAliasing::FXAA,
-                DisplayAntiAliasing::FXAA, DisplayAntiAliasing::SMAA};
-            frameOptions.display.antiAliasing = modes[antiAliasing];
-            frameOptions.display.fxaaQuality = antiAliasing == 1 ? FxaaQuality::Low : FxaaQuality::High;
-        }
-        if (frameOptions.display.antiAliasing == DisplayAntiAliasing::SMAA) {
-            int view = static_cast<int>(frameOptions.display.smaaView);
-            if (ImGui::Combo("SMAA view", &view, "Final\0Edges\0Weights\0"))
-                frameOptions.display.smaaView = static_cast<SmaaView>(view);
-        }
-        // 下拉框修改下一帧的请求，本帧仍显示与本帧请求对应的结果。
-        int upscaler = static_cast<int>(frameOptions.requestedUpscaler());
-        if (ImGui::Combo("Upscaler", &upscaler, "Spatial\0Native TAA\0TAAU\0FSR\0DLSS\0XeSS\0")) {
-            frameOptions.nativeTaa = false;
-            frameOptions.upscaler = static_cast<UpscalerMode>(upscaler);
-        }
-        if (presented) {
-            if (frame.requestedUpscaler == frame.appliedUpscaler) {
-                ImGui::Text("Frame upscaler: %s", upscalerModeText(frame.appliedUpscaler));
-            } else {
-                ImGui::Text("Frame upscaler: %s -> %s", upscalerModeText(frame.requestedUpscaler), upscalerModeText(frame.appliedUpscaler));
-            }
-            if (frame.requestedUpscalerAvailability != UpscalerAvailability::Available)
-                ImGui::TextDisabled("%s", upscalerAvailabilityText(frame.requestedUpscalerAvailability));
-            if (frame.upscalerFallback != UpscalerFallback::None)
-                ImGui::TextDisabled("%s", upscalerFallbackText(frame.upscalerFallback));
-        }
-        if (frameOptions.requestsTemporalReconstruction()) {
-            int mode = static_cast<int>(frameOptions.temporalDebug);
-            if (ImGui::Combo("Temporal view", &mode, "Final\0Jitter only\0Velocity\0Reprojection\0Rejection\0Clip difference\0History weight\0"))
-                frameOptions.temporalDebug = static_cast<TemporalDebugView>(mode);
-        }
-        const auto frameSampleRequest = frameOptions.sceneSamples;
-        int requestedSamples = frameSampleRequest == 4 ? 2 : (frameSampleRequest == 2 ? 1 : 0);
-        if (ImGui::Combo("Scene MSAA", &requestedSamples, "1x\0" "2x\0" "4x\0")) {
-            frameOptions.sceneSamples = 1u << requestedSamples;
-        }
-        if (sceneSamples) {
-            ImGui::Text("Frame MSAA: requested %ux, active %ux", frameSampleRequest, sceneSamples);
-            if (sampleFallback != SceneSampleFallback::None)
-                ImGui::Text("MSAA fallback: %s", sceneSampleFallbackText(sampleFallback));
-        }
-
-        if (ImGui::CollapsingHeader("Render Statistics")) {
-            const RenderStats& stats = renderer.getRenderStats();
-            ImGui::Text("Submitted: %u", stats.submittedItems);
-            ImGui::Text("Visible: %u", stats.visibleItems);
-            for (const auto& issue : stats.missingUVs) ImGui::TextWrapped("Missing UV  %s", issue.c_str());
-            ImGui::Text("Culled: %u", stats.culledItems);
-            ImGui::Text("Invalid Bounds: %u", stats.invalidBoundsItems);
-            ImGui::Text("Shadow / Opaque / Transparent: %u / %u / %u",
-                stats.shadowItems, stats.opaqueItems, stats.transparentItems);
-            ImGui::Text("Visible Triangles: %llu", static_cast<unsigned long long>(stats.visibleTriangles));
-        }
-
-        if (ImGui::CollapsingHeader("Local Lighting")) {
-            constexpr const char* modes[]{"Automatic", "Fixed", "Clustered"};
-            auto requested = static_cast<int>(frameOptions.localLighting.mode);
-            if (ImGui::Combo("Local Lights", &requested, modes, IM_ARRAYSIZE(modes))) {
-                frameOptions.localLighting.mode = static_cast<LocalLightingMode>(requested);
-                clusterLightSample_.reset();
-            }
-            if (ImGui::InputScalar("Cluster Index Capacity", ImGuiDataType_U32, &frameOptions.localLighting.indexCapacity))
-                clusterLightSample_.reset();
-            if (frame.color) {
-                const auto& lights = frame.localLights;
-                ImGui::Text("Applied: %s", modes[static_cast<int>(lights.applied)]);
-                ImGui::Text("Clustered / fixed draws: %zu / %zu", lights.clusteredDraws, lights.fixedDraws);
-                ImGui::Text("Clipped points / spots: %zu / %zu", lights.clippedPointLights, lights.clippedSpotLights);
-                constexpr const char* fallback[]{"", "No local lights", "Device capability unavailable", "Cluster shader unavailable",
-                    "Cluster grid unavailable", "Cluster buffer binding unavailable"};
-                if (lights.fallback != LocalLightingFallback::None)
-                    ImGui::TextUnformatted(fallback[static_cast<int>(lights.fallback)]);
-                if (lights.clusterDimensions.x) {
-                    ImGui::Text("Grid: %u x %u x %u | Capacity: %u", lights.clusterDimensions.x, lights.clusterDimensions.y,
-                        lights.clusterDimensions.z, lights.indexCapacity);
-                    if (ImGui::Button("Read Cluster Counts")) clusterLightSample_ = renderer.readLastClusterLightMetrics();
-                    if (clusterLightSample_) {
-                        const auto& metrics = *clusterLightSample_;
-                        ImGui::Text("Sampled requested / written / overflow: %u / %u / %u", metrics.requestedIndices,
-                            metrics.writtenIndices, metrics.overflowIndices);
-                        ImGui::Text("Sampled peak lights per cluster: %u", metrics.maxLightsInCluster);
-                    }
-                } else clusterLightSample_.reset();
-            }
-        }
-
-        if (ImGui::CollapsingHeader("Screen Space AO")) {
-            auto& ao = frameOptions.screenSpaceAo;
-            ImGui::Checkbox("Enable AO", &ao.enabled);
-            if (ao.enabled) {
-                int algorithm = static_cast<int>(ao.algorithm);
-                if (ImGui::Combo("Algorithm", &algorithm, "SSAO\0GTAO\0")) ao.algorithm = static_cast<ScreenSpaceAoAlgorithm>(algorithm);
-                ImGui::SliderFloat("Radius (world units)", &ao.radius, .01f, 12.f, "%.2f", ImGuiSliderFlags_Logarithmic);
-                ImGui::SliderFloat("Occlusion Strength", &ao.strength, 0.f, 4.f);
-                if (frame.color) {
-                    if (frame.ambientOcclusionHalf && frame.appliedScreenSpaceAo)
-                        ImGui::Text("%s active at %u x %u", screenSpaceAoAlgorithmText(*frame.appliedScreenSpaceAo),
-                            frame.ambientOcclusionHalf->width(), frame.ambientOcclusionHalf->height());
-                    else if (frame.sceneSamples > 1) ImGui::TextUnformatted("AO requires single-sample scene depth");
-                    else ImGui::TextUnformatted("AO unavailable for this frame");
-                }
-            }
-        }
-
-        if (ImGui::CollapsingHeader("Screen Space Reflections")) {
-            auto& reflections = frameOptions.screenSpaceReflection;
-            ImGui::Checkbox("Enable SSR", &reflections.enabled);
-            ImGui::Checkbox("Export SSR Trace", &reflections.exportTrace);
-            if (ImGui::Button("Measure SSR Hits")) reflections.measureTrace = true;
-            if (reflectionSample_) {
-                const auto& counts = reflectionSample_->counts;
-                if (!counts) ImGui::TextUnformatted("SSR measurement unavailable");
-                else if (const auto eligible = counts->eligiblePixels(); eligible > 0) {
-                    ImGui::Text("Sample hit rate: %.1f%% (%u / %u)",
-                        100.0 * counts->hitPixels / eligible, counts->hitPixels, eligible);
-                    ImGui::Text(reflectionSample_->composited ? "Sample probe fallback: %u" : "Sample trace misses: %u", counts->missedPixels);
-                } else ImGui::TextUnformatted("Sample has no eligible opaque pixels");
-            }
-            if (reflections.enabled || reflections.exportTrace) {
-                ImGui::SliderFloat("Max Distance (world units)", &reflections.maxDistance, .1f, 80.f, "%.2f", ImGuiSliderFlags_Logarithmic);
-                ImGui::SliderFloat("Hit Thickness (world units)", &reflections.thickness, .001f, 2.f, "%.3f", ImGuiSliderFlags_Logarithmic);
-                ImGui::SliderFloat("Roughness Limit", &reflections.roughnessLimit, .05f, 1.f);
-                if (frame.color && reflections.enabled) ImGui::TextUnformatted(frame.screenSpaceReflectionApplied ?
-                    "SSR composition active" : "Using probe lighting");
-                if (frame.color && reflections.exportTrace) {
-                    if (const auto* trace = frame.screenSpaceReflectionTrace)
-                        ImGui::Text("Trace: %u x %u", trace->width(), trace->height());
-                    else ImGui::TextUnformatted("Trace unavailable for this frame");
-                }
-            }
-        }
-
-        if (ImGui::CollapsingHeader("Scene Fog")) {
-            auto& fog = frameOptions.analyticFog;
-            auto& volume = frameOptions.froxelFog;
-            ImGui::Checkbox("Enable Analytic Fog", &fog.enabled);
-            ImGui::Checkbox("Enable Froxel Fog", &volume.enabled);
-            if (volume.enabled) {
-                ImGui::InputScalar("Tile Size (px)", ImGuiDataType_U32, &volume.tileSize);
-                ImGui::InputScalar("Depth Slices", ImGuiDataType_U32, &volume.depthSlices);
-                int fogDebugView = static_cast<int>(volume.debugView);
-                if (ImGui::Combo("Fog Slice View", &fogDebugView, "Scene\0Density\0Source\0Scattering\0Transmittance\0")) {
-                    volume.debugView = static_cast<FroxelDebugView>(fogDebugView);
-                }
-                if (volume.debugView != FroxelDebugView::None) {
-                    ImGui::InputScalar("Fog Slice Index", ImGuiDataType_U32, &volume.debugSlice);
-                    if (frame.froxelFog.debugSlice)
-                        ImGui::Text("Showing fog slice %u", *frame.froxelFog.debugSlice);
-                    else if (frame.color)
-                        ImGui::TextUnformatted("Fog slice unavailable");
-                }
-                ImGui::Checkbox("Fog GPU Timings", &volume.measureGpu);
-                if (volume.measureGpu && frame.color) {
-                    const auto& samples = frame.froxelFog.gpu;
-                    if (!samples.available) ImGui::TextUnformatted("Fog GPU timestamps unavailable");
-                    for (std::size_t stage = 0; stage < samples.stages.size(); ++stage) {
-                        if (const auto& sample = samples.stages[stage]) {
-                            ImGui::Text("%s %.3f ms (%llu frames ago)", froxelGpuStageText(static_cast<FroxelGpuStage>(stage)),
-                                sample->milliseconds, static_cast<unsigned long long>(sample->framesAgo));
-                        }
-                    }
-                }
-                ImGui::Checkbox("Directional Scattering", &volume.directionalLighting.enabled);
-                if (volume.directionalLighting.enabled) {
-                    ImGui::ColorEdit3("Global Scattering Albedo", &volume.directionalLighting.scatteringAlbedo.x, ImGuiColorEditFlags_Float);
-                    ImGui::SliderFloat("Anisotropy", &volume.directionalLighting.anisotropy, -.95f, .95f);
-                    if (frame.color) ImGui::TextUnformatted(froxelDirectionalLightingText(frame.froxelFog.directionalLighting));
-                    if (frame.froxelFog.directionalShadowProjections)
-                        ImGui::Text("Shadow Projections %u", frame.froxelFog.directionalShadowProjections);
-                }
-                ImGui::Checkbox("Fog History", &volume.temporal.enabled);
-                if (volume.temporal.enabled) {
-                    ImGui::Checkbox("Subcell Jitter", &volume.temporal.jitter);
-                    ImGui::SliderFloat("Fog History Feedback", &volume.temporal.feedback, 0.f, .98f);
-                    if (frame.color) ImGui::TextUnformatted(froxelTemporalStatusText(frame.froxelFog.temporal));
-                }
-                ImGui::Checkbox("Local Light Scattering", &volume.localLighting.enabled);
-                if (volume.localLighting.enabled) {
-                    ImGui::InputScalar("Lights per Voxel", ImGuiDataType_U32, &volume.localLighting.maxLightsPerVoxel);
-                    ImGui::InputScalar("Shadowed Lights per Voxel", ImGuiDataType_U32, &volume.localLighting.maxShadowedLightsPerVoxel);
-                    ImGui::ColorEdit3("Local Light Albedo", &volume.localLighting.scatteringAlbedo.x, ImGuiColorEditFlags_Float);
-                    ImGui::SliderFloat("Local Light Anisotropy", &volume.localLighting.anisotropy, -.95f, .95f);
-                    if (frame.color) {
-                        ImGui::TextUnformatted(froxelLocalLightingText(frame.froxelFog.localLighting));
-                        if (frame.froxelFog.localShadowProjections)
-                            ImGui::Text("Local Fog Shadow Projections: %u", frame.froxelFog.localShadowProjections);
-                    }
-                }
-            }
-            if (fog.enabled || volume.enabled) {
-                ImGui::ColorEdit3("Fog Color (linear)", &fog.color.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
-                ImGui::DragFloat("Extinction (m^-1)", &fog.extinction, .005f, 0.f, 5.f, "%.3f");
-                ImGui::DragFloat("Reference Height (m)", &fog.referenceHeight, .1f);
-                ImGui::DragFloat("Height Falloff (m^-1)", &fog.heightFalloff, .005f, 0.f, 5.f, "%.3f");
-                ImGui::DragFloat("Max Distance (m)##fog", &fog.maxDistance, .1f, .01f, 1000.f, "%.2f");
-                if (frame.color) {
-                    ImGui::TextUnformatted(sceneFogStatusText(frame.sceneFog));
-                    if (frame.transparentFogDraws) ImGui::Text("Fogged Transparent Draws: %u", frame.transparentFogDraws);
-                }
-                if (frame.froxelFog.fallback != FroxelFogFallback::None)
-                    ImGui::TextUnformatted(froxelFogFallbackText(frame.froxelFog.fallback));
-                if (frame.sceneFog == SceneFogStatus::Froxel) {
-                    const auto grid = frame.froxelFog.extent;
-                    ImGui::Text("Grid %u x %u x %u, %.2f MiB", grid.x, grid.y, grid.z, frame.froxelFog.imageBytes / (1024.0 * 1024.0));
-                    if (frame.froxelFog.localMediaCount > 0)
-                        ImGui::Text("Local media %u, tile references %u", frame.froxelFog.localMediaCount, frame.froxelFog.localTileReferences);
-                }
-            }
-        }
-
-        if (ImGui::CollapsingHeader("Shader System")) {
-            const ShaderLibraryStats stats = assetManager.getShaderLibrary().getStats();
-            ImGui::Text("Techniques: %llu", static_cast<unsigned long long>(stats.techniqueCount));
-            ImGui::Text("Programs / Variants: %llu / %llu",
-                static_cast<unsigned long long>(stats.programCount),
-                static_cast<unsigned long long>(stats.variantCount));
-            ImGui::Text("Reload Success / Failed: %llu / %llu",
-                static_cast<unsigned long long>(stats.successfulReloads),
-                static_cast<unsigned long long>(stats.failedReloads));
-            if (ImGui::Button("Reload Shaders", ImVec2(160, 26))) assetManager.getShaderLibrary().requestReload();
-        }
-
-        if (ImGui::CollapsingHeader("RenderGraph")) {
-            const RenderGraph::Stats& stats = renderer.getLastRenderGraphStats();
-            ImGui::Text("Passes: %llu", static_cast<unsigned long long>(stats.passCount));
-            ImGui::Text("Skipped / Failed: %llu / %llu",
-                static_cast<unsigned long long>(stats.skippedPassCount),
-                static_cast<unsigned long long>(stats.failedPassCount));
-            ImGui::Text("Resources (Imported / Transient): %llu (%llu / %llu)",
-                static_cast<unsigned long long>(stats.resourceCount),
-                static_cast<unsigned long long>(stats.importedResourceCount),
-                static_cast<unsigned long long>(stats.transientResourceCount));
-            const RenderTargetPool::Stats& poolStats = renderer.getRenderTargetPoolStats();
-            ImGui::Text("Transient Pool: %llu targets, %llu in use, reuse %llu / acquire %llu",
-                static_cast<unsigned long long>(poolStats.totalTargets),
-                static_cast<unsigned long long>(poolStats.inUseTargets),
-                static_cast<unsigned long long>(poolStats.reuseCount),
-                static_cast<unsigned long long>(poolStats.acquireCount));
-            constexpr double bytesPerMiB = 1024.0 * 1024.0;
-            ImGui::Text("Estimated pool attachments (MiB)");
-            ImGui::Text("In use %.2f  |  Peak in use %.2f  |  Allocated %.2f",
-                poolStats.estimatedInUseBytes / bytesPerMiB, poolStats.peakEstimatedInUseBytes / bytesPerMiB,
-                poolStats.estimatedBytes / bytesPerMiB);
-        }
-
-        const auto pushActionButtonStyle = []() {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 0.4f, 0.0f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.4f, 0.15f, 0.15f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.8f, 0.15f, 0.0f, 1.0f));
-        };
-
-        pushActionButtonStyle();
-        if (modelAction.busy) modelAction.cancel = ImGui::Button("Cancel Import", ImVec2(160, 30));
-        else if (ImGui::Button("Load Model", ImVec2(160, 30))) openModelDialog_ = true;
-        ImGui::PopStyleColor(3);
-        if (!modelAction.status.empty()) ImGui::TextUnformatted(modelAction.status.c_str());
-        if (modelAction.retryable) modelAction.retry = ImGui::Button("Retry Import");
-        if (openModelDialog_) {
-            IGFD::FileDialogConfig config;
-            config.path = assetManager.resolvePath("resources/objects");
-            config.countSelectionMax = 1;
-            ImGuiFileDialog::Instance()->OpenDialog("ChooseModelDlgKey", "Choose Model", ".obj,.fbx,.glb,.gltf,.dae", config);
-            openModelDialog_ = false;
-        }
-        if (ImGuiFileDialog::Instance()->Display("ChooseModelDlgKey")) {
-            if (ImGuiFileDialog::Instance()->IsOk()) modelAction.selectedPath = ImGuiFileDialog::Instance()->GetFilePathName();
-            ImGuiFileDialog::Instance()->Close();
-        }
-
+    if (!project || ImGui::BeginPopup("Project files")) {
         ImGui::BeginDisabled(pending || dialog->IsOpened());
         ImGui::BeginDisabled(document.hasUnstoredSceneEdits());
         if (ImGui::Button("Save project")) chooseSaveProject();
@@ -1230,167 +810,314 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             ImGui::TextUnformatted("Unsaved project changes");
         const auto fileStatus = project ? project->status : std::string_view(document.status());
         if (!fileStatus.empty()) ImGui::TextWrapped("%.*s", int(fileStatus.size()), fileStatus.data());
+        if (project) ImGui::EndPopup();
+    }
+    if (project) {
+        ImGui::Text("%s%s", project->title.c_str(), document.hasUnsavedChanges() ? " *" : "");
+        if (!project->status.empty() && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%.*s", int(project->status.size()), project->status.data());
+    }
+}
 
-        pushActionButtonStyle();
-        if (!project && inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;
+void EditorUI::drawToolbar(PanelContext& ui) {
+    const bool scenePresented = ui.presentation.content == EditorDisplayContent::Scene;
+    const bool viewportToolsEnabled = scenePresented && !ui.frame.displayLensRemapsCoordinates;
+    if (ui.workspace && !ui.presentation.layout.right.size.x) {
+        if (ImGui::Button("Panels")) ui.workspace->temporaryOpen = !ui.workspace->temporaryOpen;
+        ImGui::SameLine();
+    }
+    if (inspector_.drawHistory(ui.scene, ui.document.history())) ui.options.resetMotionHistory = true;
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!viewportToolsEnabled);
+    if (ImGui::RadioButton("Select (Q)", gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Move (W)", gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Rotate (E)", gizmoOperation_ == GizmoOperation::Rotate)) gizmoOperation_ = GizmoOperation::Rotate;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Scale (R)", gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
+    ImGui::EndDisabled();
+    if (!viewportToolsEnabled) {
+        ImGui::SameLine();
+        ImGui::TextDisabled(scenePresented ? "Lens preview" : "Read-only preview");
+    }
+}
+
+void EditorUI::drawInspector(PanelContext& ui) {
+    auto& scene = ui.scene;
+    auto& document = ui.document;
+    auto& history = document.history();
+    auto& frameOptions = ui.options;
+    auto& assetManager = ui.assets;
+    auto& textures = ui.textures;
+    auto* selectedObject = ui.selectedObject;
+    auto* selectedMesh = ui.selectedMesh;
+    const auto& frame = ui.frame;
+    const bool scenePresented = ui.presentation.content == EditorDisplayContent::Scene;
+    if (!inspector_.status().empty())
+        ImGui::TextColored({1.f, .65f, .3f, 1.f}, "%s", inspector_.status().c_str());
+    if (!selectedObject) {
+        ImGui::TextWrapped("Select a scene object to inspect its properties.");
+        return;
+    }
+    const auto rememberFace = [&] {
+        if (!selectedFace_ || !selectedObject || !selectedMesh) return;
+        faceTarget_ = MeshTarget::capture(scene, *selectedObject, *selectedMesh);
+        faceRange_ = selectedMesh->range;
+        faceLod_ = selectedMesh->lod;
+    };
+    const auto checkFace = [&] {
+        if (selectedFace_ && (!selectedMesh || faceTarget_.resolve(scene) != selectedMesh ||
+            faceLod_ != selectedMesh->lod || faceRange_ != selectedMesh->range)) selectedFace_.reset();
+    };
+    const auto drawMaterial = [&] {
+        if (!selectedMesh || !ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen)) return;
+        const auto material = selectedMesh->resolvedMaterial();
+        if (material.shadingModel == ShadingModel::Toon && material.toonOutlineWidth > 0.f &&
+            !material.isTransparent() && frame.sceneSamples > 1)
+            ImGui::TextDisabled("Toon outline requires single-sample scene depth");
+        if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures))
+            frameOptions.resetMotionHistory = true;
+    };
+    ImGui::Separator();
+    ImGui::TextWrapped("%s", selectedObject->GetName().c_str());
+    if (selectedMesh && selectedMesh->name != selectedObject->GetName())
+        ImGui::TextWrapped("Mesh  %s", selectedMesh->name.c_str());
+    bool visible = selectedObject->isVisibleSelf();
+    if (ImGui::Checkbox("Visible", &visible)) {
+        const ProjectDocument::NodeEditState previous(*selectedObject);
+        selectedObject->setVisible(visible);
+        document.noteNodeEdit(*selectedObject, previous);
+    }
+
+    drawModelAnimation(scene, selectedObject->getId());
+    if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh);
+    if (materialFirst_) drawMaterial();
+    // 载入、撤销和重做都可能切换当前级别，面板提交前须再次核对面号。
+    checkFace();
+    if (selectedMesh && ImGui::CollapsingHeader("Mesh", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto previousFace = selectedFace_;
+        if (meshInspector_.draw(scene, *selectedMesh, history, assetManager, selectedFace_))
+            frameOptions.resetMotionHistory = true;
+        if (previousFace != selectedFace_) rememberFace();
+    }
+    if (!materialFirst_) drawMaterial();
+    if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
+        Transform& transform = selectedObject->getTransform();
+        auto position = transform.localPosition();
+        auto rotation = transform.localRotation();
+        auto scale = transform.localScale();
+        const ProjectDocument::NodeEditState previous(*selectedObject);
+        bool changed = false;
+        if (ImGui::DragFloat3(fieldLabel("Position").c_str(), &position.x, 0.05f)) {
+            transform.setLocalPosition(position);
+            changed = true;
+        }
+        if (ImGui::DragFloat3(fieldLabel("Rotation").c_str(), &rotation.x, 0.5f)) {
+            transform.setLocalRotation(rotation);
+            changed = true;
+        }
+        if (ImGui::DragFloat3(fieldLabel("Scale").c_str(), &scale.x, 0.05f, 0.01f, 100.0f)) {
+            transform.setLocalScale(scale);
+            changed = true;
+        }
+        if (changed) document.noteNodeEdit(*selectedObject, previous);
+    }
+}
+
+void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
+    using Panel = WorkspacePanel;
+    auto& scene = ui.scene;
+    auto& modelAction = ui.model;
+    auto& textures = ui.textures;
+    const auto& textureAction = ui.texture;
+    switch (panel) {
+    case Panel::Hierarchy: {
+        ImGui::SetNextItemWidth(-1.f);
+        ImGui::InputTextWithHint("##Search", "Search hierarchy", search_, sizeof(search_));
+        const bool filtered = search_[0] != 0;
+        if (filtered) {
+            matchingNodes_.clear();
+            const auto collect = [&](const auto& self, const SceneNode& node) -> void {
+                if (node.GetName().find(search_) != std::string::npos) {
+                    for (auto* parent = &node; parent; parent = parent->getParent()) {
+                        if (!matchingNodes_.insert(parent->getId()).second) break;
+                    }
+                }
+                for (const auto& child : node.getChildren()) self(self, *child);
+            };
+            for (const auto& object : scene.getRootChildren()) collect(collect, *object);
+        }
+        for (const auto& object : scene.getRootChildren())
+            drawHierarchyNode(*object, ui.selectedObject, ui.selectedMesh, ui.document, filtered);
+        break;
+    }
+    case Panel::Inspector: drawInspector(ui); break;
+    case Panel::Environment: drawEnvironment(ui.options, ui.frame, ui.presentation); break;
+    case Panel::Rendering:
+        drawRendering(ui.options, ui.frame, ui.presentation.content != EditorDisplayContent::None,
+            ui.windowControls, ui.renderer);
+        break;
+    case Panel::Imports:
+        if (modelAction.busy) modelAction.cancel = ImGui::Button("Cancel Import", ImVec2(160, 30));
+        else if (ImGui::Button("Load Model", ImVec2(160, 30))) openModelDialog_ = true;
+        if (!modelAction.status.empty()) ImGui::TextUnformatted(modelAction.status.c_str());
+        if (modelAction.retryable) modelAction.retry = ImGui::Button("Retry Import");
         ImGui::BeginDisabled(textures.busy());
         if (textureAction.target && textureAction.target->resolve(scene) && textureAction.label &&
             ImGui::Button(textureAction.label, ImVec2(160, 30)))
             textures.choose(scene, *textureAction.target, "map.baseColor");
         ImGui::EndDisabled();
-        ImGui::PopStyleColor(3);
         if (!textures.status().empty()) ImGui::TextWrapped("%s", textures.status().c_str());
         if (textures.busy() && !textures.choosing() && ImGui::Button("Cancel image")) textures.cancel();
-        if (textures.choosing() && !dialog->IsOpened()) {
-            IGFD::FileDialogConfig config;
-            config.path = assetManager.resolvePath("resources/textures");
-            config.countSelectionMax = 1;
-            dialog->OpenDialog("ChooseTextureDlgKey", "Choose Texture", ".png,.jpg,.jpeg,.bmp,.tga,.ppm", config);
-        }
-        if (dialog->Display("ChooseTextureDlgKey")) {
-            if (dialog->IsOk()) textures.select(scene, dialog->GetFilePathName());
-            else textures.cancel();
-            dialog->Close();
-        }
-
-        if (!project) hierarchy();
-
-        if (selectedObject) {
-            ImGui::Separator();
-            ImGui::Text("Selected Node: %s", selectedObject->GetName().c_str());
-            bool visible = selectedObject->isVisibleSelf();
-            if (ImGui::Checkbox("Visible", &visible)) {
-                const ProjectDocument::NodeEditState previous(*selectedObject);
-                selectedObject->setVisible(visible);
-                document.noteNodeEdit(*selectedObject, previous);
-            }
-            ImGui::Text("Selected Mesh: %s", selectedMesh ? selectedMesh->name.c_str() : "None");
-            if (!project) {
-                drawModelAnimation(scene, selectedObject->getId());
-                if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh);
-            }
-            // 载入、撤销和重做都可能切换当前级别，面板提交前须再次核对面号。
-            checkFace();
-            if (selectedMesh && ImGui::CollapsingHeader("Mesh", ImGuiTreeNodeFlags_DefaultOpen)) {
-                const auto previousFace = selectedFace_;
-                if (meshInspector_.draw(scene, *selectedMesh, history, assetManager, selectedFace_))
-                    frameOptions.resetMotionHistory = true;
-                if (previousFace != selectedFace_) rememberFace();
-            }
-            if (!materialFirst_) drawMaterial();
-            if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
-                Transform& transform = selectedObject->getTransform();
-                auto position = transform.localPosition();
-                auto rotation = transform.localRotation();
-                auto scale = transform.localScale();
-                const ProjectDocument::NodeEditState previous(*selectedObject);
-                bool changed = false;
-                if (ImGui::DragFloat3("Position", &position.x, 0.05f)) {
-                    transform.setLocalPosition(position);
-                    changed = true;
+        break;
+    case Panel::Assets:
+        for (auto* node : scene.getMeshNodes()) {
+            for (const auto& mesh : node->getMeshes()) {
+                ImGui::PushID(mesh.get());
+                const auto& geometry = mesh->geometryAsset();
+                const auto label = mesh->name.empty() || mesh->name == node->GetName()
+                    ? node->GetName() : node->GetName() + " / " + mesh->name;
+                if (ImGui::Selectable(label.c_str(), mesh.get() == ui.selectedMesh)) {
+                    ui.selectedObject = node;
+                    ui.selectedMesh = mesh.get();
+                    selectedFace_.reset();
                 }
-                if (ImGui::DragFloat3("Rotation", &rotation.x, 0.5f)) {
-                    transform.setLocalRotation(rotation);
-                    changed = true;
+                if (geometry && ImGui::IsItemHovered()) {
+                    std::size_t references = 0;
+                    for (auto* instance : scene.getMeshNodes())
+                        for (const auto& slot : instance->getMeshes())
+                            if (slot->geometryAsset() == geometry) ++references;
+                    ImGui::SetTooltip("%zu vertices, %zu references", geometry->vertices.size(), references);
                 }
-                if (ImGui::DragFloat3("Scale", &scale.x, 0.05f, 0.01f, 100.0f)) {
-                    transform.setLocalScale(scale);
-                    changed = true;
-                }
-                if (changed) document.noteNodeEdit(*selectedObject, previous);
+                ImGui::PopID();
             }
         }
-
-        ImGui::Text("Post-processing");
-        auto selectedLens = resolvePostProcess(frameOptions).lensEffect;
-        const char* lensLabel = "";
-        const auto selectEffect = [&](const char* label, PostProcessEffect effect) {
-            const bool selected = selectedLens == effect;
-            if (ImGui::RadioButton(label, selected) && !selected) {
-                frameOptions.effect = effect;
-                selectedLens = effect;
-            }
-            if (selectedLens == effect) lensLabel = label;
-        };
-        selectEffect("Origin", PostProcessEffect::None); ImGui::SameLine();
-        selectEffect("Radial", PostProcessEffect::RadialBlur); ImGui::SameLine();
-        selectEffect("Afterimage", PostProcessEffect::Afterimage); ImGui::SameLine();
-        selectEffect("Cartoon", PostProcessEffect::Cartoon); ImGui::SameLine();
-        selectEffect("Ripple", PostProcessEffect::Ripple);
-        selectEffect("Shutter Blur", PostProcessEffect::ShutterBlur);
-        const bool afterimageBlocked = frameOptions.requestsTemporalReconstruction() && selectedLens == PostProcessEffect::Afterimage;
-        bool shutterBlocked = false;
-        if (afterimageBlocked) ImGui::TextDisabled("Afterimage is bypassed during temporal reconstruction.");
-        if (selectedLens == PostProcessEffect::ShutterBlur) {
-            auto& shutter = frameOptions.shutterBlur;
-            ImGui::SliderFloat("Shutter (s)", &shutter.shutterSeconds, 0.f, 1.f / 15.f, "%.4f");
-            ImGui::SliderFloat("Max radius (px)", &shutter.maxRadiusPx, 0.f, 128.f, "%.1f");
-            // 请求摘要使用控件刚写入的设置；上方 Frame MSAA 显示上一次渲染结果。
-            const bool requestedGrid = frameOptions.sceneSamples == 1 && !frameOptions.requestsTemporalReconstruction() &&
-                !frameOptions.useHaltonJitter && frameOptions.jitterPixels == glm::vec2(0.f);
-            shutterBlocked = !requestedGrid || !shutter.enabled();
-            if (!requestedGrid) ImGui::TextDisabled("Request an unjittered 1x scene for Shutter Blur.");
-            else if (!shutter.enabled()) ImGui::TextDisabled("Set positive exposure and radius for Shutter Blur.");
-        }
-        bool bloomEnabled = resolvePostProcess(frameOptions).bloomEnabled;
-        if (ImGui::Checkbox("Bloom", &bloomEnabled)) frameOptions.bloom.enabled = bloomEnabled;
-        if (bloomEnabled) {
-            auto& bloom = frameOptions.bloom;
-            ImGui::SliderFloat("Bloom intensity", &bloom.intensity, 0.0f, 4.0f, "%.2f");
-            int source = bloom.source == BloomSource::SceneHighlights ? 1 : 0;
-            if (ImGui::Combo("Bloom source", &source, "Emissive mask\0Scene highlights\0")) {
-                bloom.source = source ? BloomSource::SceneHighlights : BloomSource::EmissiveMask;
-            }
-            if (bloom.source == BloomSource::SceneHighlights) {
-                ImGui::DragFloat("Luminance threshold", &bloom.highlights.threshold, .05f, 0.0f, FLT_MAX);
-                ImGui::DragFloat("Knee half-width (capped at threshold)", &bloom.highlights.knee, .05f, 0.0f, FLT_MAX);
-            }
-        }
-        if (selectedLens == PostProcessEffect::RadialBlur) {
-            ImGui::SliderFloat2("Radial center UV", &frameOptions.radialBlur.centerUV.x, 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Radial strength", &frameOptions.radialBlur.strength, 0.0f, 1.0f, "%.2f");
-            auto& filter = frameOptions.radialBlur.pixelFilter;
-            ImGui::Checkbox("Pixel filter", &filter.enabled);
-            if (filter.enabled) {
-                ImGui::DragFloat("Inner radius (px)", &filter.innerRadiusPx, 1.0f, 0.0f, FLT_MAX, "%.1f");
-                ImGui::DragFloat("Outer radius (px)", &filter.outerRadiusPx, 1.0f, 0.0f, FLT_MAX, "%.1f");
-                ImGui::DragFloat("Max length (px)", &filter.maxLengthPx, 1.0f, 0.0f, FLT_MAX, "%.1f");
-                ImGui::SliderFloat("Source weight", &filter.sourceWeight, 0.0f, 1.0f, "%.2f");
-                constexpr RadialSampleCount counts[]{RadialSampleCount::Four, RadialSampleCount::Ten, RadialSampleCount::Sixteen};
-                int index = filter.samples == counts[0] ? 0 : filter.samples == counts[2] ? 2 : 1;
-                if (ImGui::Combo("Radial taps", &index, "4\0" "10\0" "16\0")) filter.samples = counts[index];
-            }
-        }
-        if (selectedLens == PostProcessEffect::Ripple) {
-            auto& ripple = frameOptions.pixelRipple;
-            ImGui::Checkbox("Pixel ripple", &ripple.enabled);
-            if (ripple.enabled) {
-                ImGui::SliderFloat2("Wave center UV", &ripple.centerUV.x, 0.0f, 1.0f);
-                ImGui::DragFloat("Amplitude (px)", &ripple.amplitudePx, .1f, 0.0f, FLT_MAX);
-                ImGui::DragFloat("Wavelength (px)", &ripple.wavelengthPx, .5f, 1.0f, FLT_MAX);
-                ImGui::DragFloat("Wave speed (px/s)", &ripple.speedPxPerSecond, 1.0f, 0.0f, FLT_MAX);
-                ImGui::DragFloat("Wave radius (px)", &ripple.radiusPx, 1.0f, 0.0f, FLT_MAX);
-                if (ImGui::Button("Restart wave")) ripple.startTimeSeconds = frameOptions.time;
-            }
-        }
-        const auto stages = resolvePostProcess(frameOptions);
-        const bool hasLens = stages.lensEffect != PostProcessEffect::None && !afterimageBlocked && !shutterBlocked;
-        ImGui::Text("Requested HDR: Scene%s%s%s", stages.bloomIntensity > 0.0f ? " -> Bloom" : "",
-            hasLens ? " -> " : "", hasLens ? lensLabel : "");
-        ImGui::Text("%.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
+        break;
+    case Panel::Console: drawConsole(); break;
+    case Panel::Profiler: drawProfiler(ui.renderer, ui.assets); break;
+    case Panel::Graph: drawGraph(ui.renderer); break;
     }
-    if (editorVisible) ImGui::End();
+}
 
+void EditorUI::drawGroup(PanelContext& ui, DockRegion region, WorkspaceRect rect) {
+    if (rect.size.x <= 0 || rect.size.y <= 34) return;
+    auto& workspace = *ui.workspace;
+    const auto& group = workspace.group(region);
+    const bool compact = !ui.presentation.layout.right.size.x;
+    // 同一帧的页签高亮与内容必须一致，点击在下一次排版时生效。
+    const auto active = compact ? temporaryPanel_ : group.active;
+    constexpr const char* names[]{"Left tabs", "Right tabs", "Bottom tabs"};
+    beginPanel(names[static_cast<unsigned>(region)], {rect.origin, {rect.size.x, 34}});
+    if (compact) {
+        ImGui::SetNextItemWidth(-65);
+        if (ImGui::BeginCombo("##Panel", panelKey(temporaryPanel_))) {
+            for (auto dock : {DockRegion::Left, DockRegion::Right, DockRegion::Bottom})
+                for (auto tab : workspace.group(dock).tabs)
+                    if (ImGui::Selectable(panelKey(tab), tab == temporaryPanel_)) temporaryPanel_ = tab;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Close")) workspace.temporaryOpen = false;
+    } else {
+        for (auto tab : group.tabs) {
+            if (tab != group.tabs.front()) ImGui::SameLine();
+            if (ImGui::Selectable(panelKey(tab), tab == active, 0, {ImGui::CalcTextSize(panelKey(tab)).x, 0}))
+                workspace.activate(tab);
+        }
+    }
+    ImGui::End();
+    rect.origin.y += 34;
+    rect.size.y -= 34;
+    beginPanel(panelKey(active), rect, true);
+    ImGui::PushTextWrapPos();
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * .53f);
+    drawPanel(ui, active);
+    ImGui::PopItemWidth();
+    ImGui::PopTextWrapPos();
+    ImGui::End();
+}
+
+void EditorUI::drawWorkspace(PanelContext& ui) {
+    const auto& layout = ui.presentation.layout;
+    beginPanel("Workspace header", layout.header);
+    drawFiles(ui);
+    ImGui::End();
+    beginPanel("Workspace tools", layout.toolbar);
+    drawToolbar(ui);
+    ImGui::End();
+    beginPanel("Workspace status", layout.status);
+    const auto& frame = ui.frame;
+    const auto* windowControls = ui.windowControls;
+    const auto status = windowControls ? windowControls->applied : ViewerWindowStatus{"Viewer", "Window"};
+    if (!inspector_.status().empty()) {
+        ImGui::TextColored({1.f, .65f, .3f, 1.f}, "Edit rejected");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", inspector_.status().c_str());
+        ImGui::SameLine();
+    }
+    ImGui::Text("%.*s  |  %.*s  |  Scene %d x %d  |  Display %d x %d", int(status.backend.size()),
+        status.backend.data(), int(status.presentMode.size()), status.presentMode.data(),
+        frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
+    ImGui::End();
+
+    if (layout.right.size.x) {
+        drawGroup(ui, DockRegion::Left, layout.left);
+        drawGroup(ui, DockRegion::Bottom, layout.bottom);
+        drawGroup(ui, DockRegion::Right, layout.right);
+    } else if (layout.temporary.size.x) {
+        drawGroup(ui, DockRegion::Right, layout.temporary);
+    }
+}
+
+void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
+    const RenderedFrame& frame, const EditorPresentation& presentation,
+    RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
+    MaterialTextures& textures, const MaterialTextureAction& textureAction, EditorWindowControls* windowControls,
+    ProjectInteraction* project, Workspace* workspace) {
+    if (frameOptions.screenSpaceReflection.measureTrace) {
+        reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
+        frameOptions.screenSpaceReflection.measureTrace = false;
+    }
+    // 诊断画面和镜头重采样不再与场景投影对齐，视口工具共用这一呈现条件。
+    const bool scenePresented = presentation.content == EditorDisplayContent::Scene;
+    const bool viewportToolsEnabled = scenePresented && !frame.displayLensRemapsCoordinates;
+
+    const auto sceneId = scene.getInstanceId();
+    SceneNode* selectedObject = sceneId == selectionSceneId_ ? scene.findNode(selectedNodeId_) : nullptr;
+    Mesh* selectedMesh = selectedObject && selectedMeshSlot_ ? selectedObject->findMesh(*selectedMeshSlot_) : nullptr;
+
+    PanelContext ui{renderer, scene, assetManager, frame, presentation, frameOptions, modelAction, document,
+        textures, textureAction, windowControls, project, workspace, selectedObject, selectedMesh};
+    if (workspace) drawWorkspace(ui);
+    else {
+        // 嵌入式调用方没有项目工作区，仍使用同一组检查器。
+        ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Render Engine Editor")) {
+            drawFiles(ui);
+            drawToolbar(ui);
+            drawWindowControls(ui.windowControls);
+            ui.windowControls = nullptr;
+            for (auto panel : {WorkspacePanel::Inspector, WorkspacePanel::Hierarchy, WorkspacePanel::Rendering,
+                WorkspacePanel::Environment, WorkspacePanel::Imports}) drawPanel(ui, panel);
+        }
+        ImGui::End();
+    }
+
+    selectedObject = ui.selectedObject;
+    selectedMesh = ui.selectedMesh;
+    const auto& image = presentation.layout.image;
     const auto nodeId = selectedObject ? selectedObject->getId() : 0;
     if (sceneId != selectionSceneId_ || nodeId != selectedNodeId_) activeGizmoAxis_ = -1;
     selectionSceneId_ = sceneId;
     selectedNodeId_ = nodeId;
     selectedMeshSlot_.reset();
     if (selectedMesh) selectedMeshSlot_ = selectedMesh->slotId();
-    checkFace();
-    if (viewportToolsEnabled && scene.isVisibleInHierarchy(selectedObject)) {
-        const ImVec2 start(float(image.origin.x), float(image.origin.y));
-        const ImVec2 end(start.x + image.size.x, start.y + image.size.y);
+    if (selectedFace_ && (!selectedMesh || faceTarget_.resolve(scene) != selectedMesh ||
+        faceLod_ != selectedMesh->lod || faceRange_ != selectedMesh->range)) selectedFace_.reset();
+    const auto& visible = presentation.layout.visible;
+    if (viewportToolsEnabled && visible.size.x > 0 && scene.isVisibleInHierarchy(selectedObject)) {
+        const ImVec2 start(float(visible.origin.x), float(visible.origin.y));
+        const ImVec2 end(start.x + visible.size.x, start.y + visible.size.y);
         auto* foreground = ImGui::GetForegroundDrawList();
         foreground->PushClipRect(start, end, true);
         transformGizmo(*selectedObject, scene.visibleWorldBounds(*selectedObject, selectedMesh), frame.view, image, nullptr);
@@ -1402,13 +1129,6 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             background->PopClipRect();
         }
     }
-
-    if (showVolumes_) drawVolumes(frameOptions, frame, presentation);
-    if (showAuxiliaryWindow_) {
-        ImGui::Begin("Auxiliary Window", &showAuxiliaryWindow_);
-        ImGui::Text("Editor tool window.");
-        ImGui::End();
-    }
 }
 
-} // 命名空间 realtimerenderingengine 结束
+}

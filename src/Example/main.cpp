@@ -520,6 +520,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     std::shared_ptr<Shader> screenShader;
     ViewerWindowInput windowInput(window);
     OpenGLWorkbenchUi workbenchUi;
+    Workspace workspace;
     EditorUI editorUI;
     ViewerClockSmoke clockTest(clockSmoke);
     std::optional<ProjectAction> projectAction;
@@ -547,6 +548,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     bool recoveryPassed = false;
     std::optional<ViewerProjectReplay> projectReplay;
     if (!replay.projectTrace.empty()) projectReplay.emplace(window, replay.projectTrace / "gl");
+    if (recovery) workspace.activate(WorkspacePanel::Rendering);
     bool projectReplayPassed = false;
 
     const glm::vec3 outputLevels = openGLColorQuantizationLevels(GL_BACK_LEFT);
@@ -600,7 +602,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         if (!noUi) workbenchUi.beginFrame();
         const auto windowStatus = viewerWindowStatus(window, "OpenGL",
             requestedSwapInterval ? "Requested interval 1" : "Requested interval 0", display_w, display_h);
-        const auto layout = WorkspaceLayout::arrange(windowStatus, !noUi);
+        const auto layout = WorkspaceLayout::arrange(windowStatus, !noUi, workspace.temporaryOpen);
         const auto* previous = windowInput.previous(layout, session, frameOptions.viewId);
         const auto input = windowInput.sample(session.isTemporalDemo(), previous);
         if (!noUi) editorUI.interact(scene, session.document(), previous, session.flyCamera().isLooking());
@@ -666,7 +668,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             auto controls = projects.interaction();
             const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
             editorUI.draw(renderer, scene, assetManager, frame, presentation,
-                frameOptions, action, session.document(), session.textures(), textureAction, &windowControls, &controls);
+                frameOptions, action, session.document(), session.textures(), textureAction, &windowControls, &controls, &workspace);
             projectAction = std::move(controls.action);
             if (action.cancel) loader.cancel();
             else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));

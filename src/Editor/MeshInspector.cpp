@@ -1,3 +1,4 @@
+#include "InspectorLayout.h"
 #include "MeshInspector.h"
 
 #include <Assets/AssetTypes.h>
@@ -98,7 +99,7 @@ void drawFaceSelection(const MeshAsset& asset, MeshRange range, std::optional<st
     ImGui::Text("Face IDs  %u to %u", first, end - 1);
     std::uint32_t requested = face.value_or(first);
     const bool choose = ImGui::RadioButton("Select face", face.has_value());
-    ImGui::SameLine();
+    sameLineIfFits("Whole segment", true);
     if (ImGui::RadioButton("Whole segment", !face)) {
         face.reset();
         status.clear();
@@ -142,7 +143,7 @@ bool MeshInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, AssetMa
     bool visible = mesh.visible;
     if (ImGui::Checkbox("Mesh visible", &visible))
         publish(setMeshVisible(history, scene, mesh, visible), "Visibility unchanged.");
-    ImGui::SameLine();
+    sameLineIfFits("Isolate");
     if (ImGui::SmallButton("Isolate"))
         publish(isolateMesh(history, scene, mesh), "Isolation unchanged.");
     if (auto material = drawMaterialChoices(scene, mesh))
@@ -164,7 +165,7 @@ bool MeshInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, AssetMa
             ImGui::BeginDisabled(!ready || !mesh.lod);
             const bool previous = ImGui::SmallButton("Previous LOD");
             ImGui::EndDisabled();
-            ImGui::SameLine();
+            sameLineIfFits("Next LOD");
             ImGui::BeginDisabled(!ready || mesh.lod + 1 >= levels);
             const bool next = ImGui::SmallButton("Next LOD");
             ImGui::EndDisabled();
@@ -200,11 +201,11 @@ bool MeshInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, AssetMa
             std::optional<MeshBasisMode> mode;
             ImGui::BeginDisabled(!ready || !scope_);
             if (ImGui::Button("Normals")) mode = MeshBasisMode::Normals;
-            ImGui::SameLine();
+            sameLineIfFits("Tangents");
             ImGui::BeginDisabled(!geometry->hasNormals || !geometry->hasTexCoords);
             if (ImGui::Button("Tangents")) mode = MeshBasisMode::Tangents;
             ImGui::EndDisabled();
-            ImGui::SameLine();
+            sameLineIfFits("Both");
             ImGui::BeginDisabled(!geometry->hasTexCoords);
             if (ImGui::Button("Both")) mode = MeshBasisMode::NormalsAndTangents;
             ImGui::EndDisabled();
