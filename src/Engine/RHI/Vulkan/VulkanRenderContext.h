@@ -49,6 +49,8 @@ public:
     Texture2D& backbuffer();
     VulkanWindowDevice windowDevice() const;
     VulkanWindowAttachment windowAttachment() const;
+    void setVSync(bool enabled);
+    VkPresentModeKHR windowPresentMode() const;
     // 只在交换链颜色附件的渲染段内向宿主借出命令缓冲。宿主不提交或结束该缓冲。
     VkCommandBuffer windowDrawCommands() const;
     void present();

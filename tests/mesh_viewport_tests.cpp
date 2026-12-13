@@ -309,6 +309,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     std::vector<unsigned char> latest;
     glm::vec2 boxX;
     std::string drawnText;
+    EditorWindowControls* windowControls = nullptr;
     const auto labelLog = "logs/mesh-viewport/" + newPersistentId() + ".txt";
     const auto draw = [&](double seconds = 0., const char* shot = nullptr, bool inspectLabels = false) {
         glfwPollEvents();
@@ -328,7 +329,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         context.draw(*quad, 0, 6);
         if (inspectLabels) ImGui::LogToFile(0, labelLog.c_str());
         editor.draw(renderer, scene, assets, frame, {EditorDisplayContent::Scene}, false,
-            options, modelAction, document, textures);
+            options, modelAction, document, textures, {}, windowControls);
         boxX = objectOutlineX();
         if (inspectLabels) {
             ImGui::LogFinish();
@@ -506,6 +507,25 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         sibling->setVisible(false);
         break;
     }
+    ViewerPresentationSettings presentationSettings{true, 60};
+    EditorWindowControls presentationControls{presentationSettings, {"OpenGL", "Requested interval 1",
+        {width, height}, {width, height}}};
+    windowControls = &presentationControls;
+    ImGui::SetScrollY(panel, 0.f);
+    draw();
+    activate(panel->GetID("Window presentation"));
+    const auto limitId = panel->GetID("Frame limit (FPS)");
+    editScalar(limitId, "-1");
+    draw(0., nullptr, true);
+    std::cout << "Typed frame limit -1 -> " << presentationSettings.frameLimit << '\n';
+    require(presentationSettings.frameLimit == 0 && drawnText.find("Frame limit off") != std::string::npos,
+        "typed frame limit below zero did not select the visible off state");
+    editScalar(limitId, "1001");
+    std::cout << "Typed frame limit 1001 -> " << presentationSettings.frameLimit << '\n';
+    require(presentationSettings.frameLimit == 1000, "typed frame limit exceeded the upper bound");
+    editScalar(limitId, "120");
+    require(presentationSettings.frameLimit == 120, "in-range frame limit input did not survive");
+
     mesh.visible = false;
     require(!scene.visibleWorldBounds(*actor, &mesh).isValid() && !scene.visibleWorldBounds(*modelRoot).isValid(),
         "hidden slot remained in its own or its parent's outline");

@@ -46,6 +46,21 @@ TextureFormat swapchainTextureFormat(VkFormat format) {
     default: throw std::runtime_error("Unsupported Vulkan swapchain format.");
     }
 }
+
+VkPresentModeKHR selectPresentMode(VkPhysicalDevice device, VkSurfaceKHR surface, bool vsync) {
+    if (vsync) return VK_PRESENT_MODE_FIFO_KHR;
+    std::uint32_t count = 0;
+    requireVulkan(vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &count, nullptr), "Count Vulkan present modes");
+    std::vector<VkPresentModeKHR> modes(count);
+    requireVulkan(vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &count, modes.data()), "Read Vulkan present modes");
+    modes.resize(count);
+    const auto available = [&](VkPresentModeKHR mode) {
+        return std::find(modes.begin(), modes.end(), mode) != modes.end();
+    };
+    if (available(VK_PRESENT_MODE_IMMEDIATE_KHR)) return VK_PRESENT_MODE_IMMEDIATE_KHR;
+    if (available(VK_PRESENT_MODE_MAILBOX_KHR)) return VK_PRESENT_MODE_MAILBOX_KHR;
+    return VK_PRESENT_MODE_FIFO_KHR;
+}
 } // 匿名命名空间结束
 
 VulkanRenderContext::VulkanRenderContext() : state_(new State) {}
@@ -406,7 +421,7 @@ void VulkanRenderContext::State::createSwapchain(int width, int height) {
     info.preTransform = capabilities.currentTransform;
     const auto alphaFlags = capabilities.supportedCompositeAlpha;
     info.compositeAlpha = static_cast<VkCompositeAlphaFlagBitsKHR>(alphaFlags & (~alphaFlags + 1u));
-    info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    info.presentMode = selectPresentMode(physical, surface, vsync);
     info.clipped = VK_TRUE;
     destroySwapchain();
     requireVulkan(vkCreateSwapchainKHR(device, &info, nullptr, &swapchain), "Create Vulkan swapchain");
@@ -434,8 +449,10 @@ void VulkanRenderContext::State::createSwapchain(int width, int height) {
     requestedHeight = height;
     swapchainFormat = format.format;
     swapchainMinimumImages = info.minImageCount;
+    presentMode = info.presentMode;
     resizePending = false;
-    Logger::Info("Vulkan swapchain ready. width=" + std::to_string(extent.width) + ", height=" + std::to_string(extent.height));
+    Logger::Info("Vulkan swapchain ready. width=" + std::to_string(extent.width) + ", height=" + std::to_string(extent.height) +
+        ", requested VSync=" + std::to_string(vsync) + ", present mode=" + std::to_string(presentMode));
 }
 
 bool VulkanRenderContext::beginFrame(int width, int height) {
@@ -492,6 +509,17 @@ VulkanWindowDevice VulkanRenderContext::windowDevice() const {
 VulkanWindowAttachment VulkanRenderContext::windowAttachment() const {
     const auto& s = *state_;
     return {s.swapchainFormat, s.swapchainMinimumImages, static_cast<std::uint32_t>(s.images.size())};
+}
+
+void VulkanRenderContext::setVSync(bool enabled) {
+    if (state_->vsync == enabled) return;
+    // 已获取的图像照常完成，本请求在下一次获取前重建交换链。
+    state_->vsync = enabled;
+    state_->resizePending = true;
+}
+
+VkPresentModeKHR VulkanRenderContext::windowPresentMode() const {
+    return state_->presentMode;
 }
 
 VkCommandBuffer VulkanRenderContext::windowDrawCommands() const {

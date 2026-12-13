@@ -4,6 +4,7 @@
 #include "MaterialInspector.h"
 #include "MeshInspector.h"
 #include <Application/ProjectDocument.h>
+#include <Application/ViewerPresentation.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -44,6 +45,11 @@ struct EditorPresentation {
     bool dither = false;
 };
 
+struct EditorWindowControls {
+    ViewerPresentationSettings& requested;
+    ViewerWindowStatus applied;
+};
+
 // 编辑器 UI 负责开发期控制和操作，但不拥有 Engine 资源或渲染对象的生命周期；
 // 资源和渲染对象仍由 AssetManager、Scene 和 Renderer 管理。
 class EditorUI {
@@ -56,7 +62,8 @@ public:
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
         const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
         RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
-        MaterialTextures& textures, const MaterialTextureAction& textureAction = {});
+        MaterialTextures& textures, const MaterialTextureAction& textureAction = {},
+        EditorWindowControls* windowControls = nullptr);
 
 private:
     enum class GizmoOperation {

@@ -1,0 +1,24 @@
+#pragma once
+
+#include <Application/ViewerPresentation.h>
+#include <glfw3.h>
+#include <chrono>
+#include <thread>
+
+namespace realtimerenderingengine {
+
+inline ViewerWindowStatus viewerWindowStatus(GLFWwindow* window, std::string_view backend, std::string_view presentMode,
+    int framebufferWidth, int framebufferHeight) {
+    ViewerWindowStatus status{backend, presentMode, {}, {framebufferWidth, framebufferHeight}};
+    glfwGetWindowSize(window, &status.logicalSize.x, &status.logicalSize.y);
+    return status;
+}
+
+inline void limitViewerFrameRate(double frameStart, int framesPerSecond) {
+    if (framesPerSecond <= 0) return;
+    // 以包含 GPU 等待与呈现的实际帧时计算剩余秒数，保留本帧已经等待的时间。
+    const auto remaining = 1. / framesPerSecond - (glfwGetTime() - frameStart);
+    if (remaining > 0.) std::this_thread::sleep_for(std::chrono::duration<double>(remaining));
+}
+
+}

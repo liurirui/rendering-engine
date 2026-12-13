@@ -6,6 +6,7 @@
 #include <glad.h>
 #include <glfw3.h>
 #include "ViewerWindowInput.h"
+#include "ViewerWindowPresentation.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -46,14 +47,15 @@ using std::to_string;
 #ifdef RENDER_ENGINE_VULKAN
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
     ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports,
-    bool clockSmoke, bool noUi, bool uiSmoke);
+    bool clockSmoke, bool noUi, bool uiSmoke, ViewerPresentationSettings windowOptions);
 #endif
 
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 static glm::vec3 processInput(GLFWwindow* window, FlyCameraController& flyCamera, bool inputAvailable);
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
-    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi);
+    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
+    ViewerPresentationSettings windowOptions);
 
 class OpenGLCameraCallbacks {
 public:
@@ -147,6 +149,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     ViewerSceneKind sceneKind = ViewerSceneKind::Default;
     ViewerShadowOptions shadowOptions;
     RenderFrameOptions frameOptions;
+    ViewerPresentationSettings windowOptions;
     std::optional<UpscalerMode> explicitUpscaler;
     frameOptions.display.enabled = true;
     frameOptions.bloom.enabled = false;
@@ -160,6 +163,15 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--session-clock-smoke") clockSmoke = true;
         else if (argument == "--no-ui") noUi = true;
         else if (argument == "--vulkan-ui-smoke") vulkanUiSmoke = true;
+        else if (argument == "--vsync=on" || argument == "--vsync=off") windowOptions.vsync = argument == "--vsync=on";
+        else if (argument.compare(0, 8, "--vsync=") == 0) Logger::Warn("Expected --vsync=on or --vsync=off.");
+        else if (argument.compare(0, 12, "--fps-limit=") == 0) {
+            std::istringstream value(argument.substr(12));
+            int limit = 0;
+            if ((value >> limit) && value.eof() && limit >= 0 && limit <= ViewerPresentationSettings::maximumFrameLimit)
+                windowOptions.frameLimit = limit;
+            else Logger::Warn("Expected a frame limit from 0 to 1000.");
+        }
         else if (argument.compare(0, 8, "--model=") == 0) imports.path = argument.substr(8);
         else if (argument == "--vk-validation") validation = true;
         else if (argument == "--vulkan-smoke") smoke = true;
@@ -335,12 +347,12 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             imports.play = true;
         }
         if (backend == "opengl") {
-            result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports, clockSmoke, noUi);
+            result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports, clockSmoke, noUi, windowOptions);
         }
         else if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
             result = runVulkanViewer(rootPath, validation || smoke || vulkanUiSmoke, smoke, frameOptions,
-                sceneKind, shadowOptions, imports, clockSmoke, noUi, vulkanUiSmoke);
+                sceneKind, shadowOptions, imports, clockSmoke, noUi, vulkanUiSmoke, windowOptions);
 #else
             Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
@@ -356,7 +368,8 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 }
 
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
-    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi) try {
+    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
+    ViewerPresentationSettings windowOptions) try {
     // 选择当前平台的 OpenGL 上下文和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
     // OpenGL ES 2.0 对应 GLSL 100
@@ -396,7 +409,10 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     }
     glfwMakeContextCurrent(window);
     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-    glfwSwapInterval(1); // 启用垂直同步
+    bool requestedVsync = windowOptions.vsync;
+    glfwSwapInterval(requestedVsync ? 1 : 0);
+    Logger::Info("OpenGL window requested VSync=" + std::to_string(requestedVsync) +
+        ", frame limit=" + std::to_string(windowOptions.frameLimit));
 
         // 通过 GLAD 加载 OpenGL 函数指针
     // ---------------------------------------
@@ -464,6 +480,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     while (!glfwWindowShouldClose(window))
 #endif
     {
+        const auto frameStart = glfwGetTime();
         glfwPollEvents();
         if (glfwWindowShouldClose(window)) break;
         int display_w = 0, display_h = 0;
@@ -473,6 +490,10 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             session.suspendFrame();
             glfwWaitEventsTimeout(0.01);
             continue;
+        }
+        if (requestedVsync != windowOptions.vsync) {
+            requestedVsync = windowOptions.vsync;
+            glfwSwapInterval(requestedVsync ? 1 : 0);
         }
         session.pollImports(frameOptions);
         if (!noUi) workbenchUi.beginFrame();
@@ -534,8 +555,11 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         }
         if (!noUi) {
             ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
+            EditorWindowControls windowControls{windowOptions,
+                viewerWindowStatus(window, "OpenGL", requestedVsync ? "Requested interval 1" : "Requested interval 0",
+                    display_w, display_h)};
             editorUI.draw(renderer, scene, assetManager, frame, presentation, flyCamera.isLooking(),
-                frameOptions, action, document, session.textures(), textureAction);
+                frameOptions, action, document, session.textures(), textureAction, &windowControls);
             if (action.cancel) loader.cancel();
             else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
             else if (action.retry) loader.retry(scene);
@@ -543,8 +567,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         }
 
         glfwSwapBuffers(window);
-        if (clockTest.presented(session, frameOptions.time, displayedFrame)) break;
+        if (clockTest.presented(session, frameOptions.time, displayedFrame, frameStart)) break;
         if (loader.presented(renderer.getRenderStats(), displayedFrame)) break;
+        limitViewerFrameRate(frameStart, windowOptions.frameLimit);
     }
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_END;

@@ -601,7 +601,7 @@ void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& fra
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
     RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
-    MaterialTextures& textures, const MaterialTextureAction& textureAction) {
+    MaterialTextures& textures, const MaterialTextureAction& textureAction, EditorWindowControls* windowControls) {
     auto& history = document.history();
     if (frameOptions.screenSpaceReflection.measureTrace) {
         reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
@@ -668,6 +668,11 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
 
     ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Render Engine Editor")) {
+        if (windowControls) {
+            const auto& status = windowControls->applied;
+            ImGui::Text("%.*s | %.*s | %d x %d", int(status.backend.size()), status.backend.data(),
+                int(status.presentMode.size()), status.presentMode.data(), status.framebufferSize.x, status.framebufferSize.y);
+        }
         ImGui::Checkbox("Volumes", &showVolumes_);
         ImGui::Checkbox("ImGui Demo", &showDemoWindow_);
         ImGui::Checkbox("Auxiliary Window", &showAuxiliaryWindow_);
@@ -686,6 +691,14 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (ImGui::RadioButton("Scale (R)", gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
 
         ImGui::Checkbox("Light Markers", &frameOptions.debugLightMarkers);
+        if (windowControls && ImGui::CollapsingHeader("Window presentation")) {
+            const auto& status = windowControls->applied;
+            ImGui::Text("Window %d x %d logical", status.logicalSize.x, status.logicalSize.y);
+            ImGui::Checkbox("VSync", &windowControls->requested.vsync);
+            ImGui::SliderInt("Frame limit (FPS)", &windowControls->requested.frameLimit, 0,
+                ViewerPresentationSettings::maximumFrameLimit, "%d", ImGuiSliderFlags_AlwaysClamp);
+            if (windowControls->requested.frameLimit == 0) ImGui::TextDisabled("Frame limit off");
+        }
         ImGui::ColorEdit3("Scene Clear Color", &frameOptions.clearColor.x);
         ImGui::SliderFloat("Exposure", &frameOptions.display.exposure, 0.1f, 5.0f, "%.2f");
         int toneCurve = static_cast<int>(frameOptions.display.toneCurve);

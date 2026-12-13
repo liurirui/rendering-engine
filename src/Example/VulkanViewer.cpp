@@ -17,6 +17,7 @@
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
 #include "ViewerWindowInput.h"
+#include "ViewerWindowPresentation.h"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -27,6 +28,15 @@ namespace {
 using namespace realtimerenderingengine;
 
 enum class Presentation { Scene, Clear };
+
+const char* presentModeLabel(VkPresentModeKHR mode) {
+    switch (mode) {
+    case VK_PRESENT_MODE_IMMEDIATE_KHR: return "Immediate";
+    case VK_PRESENT_MODE_MAILBOX_KHR: return "Mailbox";
+    case VK_PRESENT_MODE_FIFO_KHR: return "FIFO";
+    default: return "Unknown";
+    }
+}
 
 class AcquiredFrame {
 public:
@@ -113,7 +123,7 @@ bool recordWorkbench(VulkanRenderContext& context, VulkanWorkbenchUi& workbench)
 
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
     ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports,
-    bool clockSmoke, bool noUi, bool uiSmoke) {
+    bool clockSmoke, bool noUi, bool uiSmoke, ViewerPresentationSettings windowOptions) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -170,6 +180,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
         while (!glfwWindowShouldClose(window.get())) {
+            const auto frameStart = glfwGetTime();
             glfwPollEvents();
             if (glfwWindowShouldClose(window.get())) break;
             int width = 0, height = 0;
@@ -180,6 +191,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 continue;
             }
             session.pollImports(options);
+            context.setVSync(windowOptions.vsync);
             if (!context.beginFrame(width, height)) {
                 session.suspendFrame();
                 glfwWaitEventsTimeout(0.05);
@@ -270,9 +282,12 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 }
                 ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
                 const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
+                EditorWindowControls windowControls{windowOptions,
+                    viewerWindowStatus(window.get(), "Vulkan", presentModeLabel(context.windowPresentMode()),
+                        displayWidth, displayHeight)};
                 // 打开文档等动作可能上传资源。在两个渲染段之间构建 UI 并处理编辑。
                 editor.draw(renderer, scene, assets, frame, state, false, options, action, session.document(),
-                    session.textures(), textureAction);
+                    session.textures(), textureAction, &windowControls);
                 if (action.cancel) loader.cancel();
                 else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
                 else if (action.retry) loader.retry(scene);
@@ -422,12 +437,13 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             ++frames;
             if (uiSmokePassed) break;
-            if (clockTest.presented(session, options.time, !cleared)) break;
+            if (clockTest.presented(session, options.time, !cleared, frameStart)) break;
             if (loader.presented(renderer.getRenderStats(), !cleared)) break;
             if (smoke && frames == 2) glfwSetWindowSize(window.get(), 640, 360);
             if (smoke && frames == 5) glfwSetWindowSize(window.get(), 481, 321);
             if (smoke && frames == smokeFrames) break;
             if (glfwGetKey(window.get(), GLFW_KEY_ESCAPE) == GLFW_PRESS) break;
+            limitViewerFrameRate(frameStart, windowOptions.frameLimit);
         }
         session.close();
         context.waitIdle();
