@@ -172,9 +172,10 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             FroxelLocalLightingStatus, std::uint32_t, FroxelTemporalStatus, glm::uvec3, std::uint32_t>> loggedFogStatus;
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
+        double previousAnimationTime = glfwGetTime();
         while (!glfwWindowShouldClose(window.get())) {
             glfwPollEvents();
-            loader.advance(scene);
+            loader.advance(scene, nullptr, &camera);
             int width = 0, height = 0;
             glfwGetFramebufferSize(window.get(), &width, &height);
             if (!context.beginFrame(width, height)) {
@@ -209,7 +210,10 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     Logger::Info("Vulkan Viewer moved the directional fog occluder.");
                 }
             }
-            options.time = static_cast<float>(glfwGetTime());
+            const auto currentAnimationTime = glfwGetTime();
+            options.time = static_cast<float>(currentAnimationTime);
+            scene.advanceModelPlaybacks(currentAnimationTime - previousAnimationTime);
+            previousAnimationTime = currentAnimationTime;
             if (temporalDemo) options.resetMotionHistory = temporalInput.update(window.get(), demo, scene, camera, true);
             const auto frame = renderer.renderFrame(scene, camera, options);
             const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback,

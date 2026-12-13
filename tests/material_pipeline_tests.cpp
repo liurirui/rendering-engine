@@ -2243,7 +2243,9 @@ static void verifyModelPlayback(FaultInjectingContext& context) {
     require(jointA && jointB && jointA != jointB, "independent scene nodes were not instantiated");
     const auto* playbackA = scene.modelPlayback(jointA->getId());
     const auto* playbackB = scene.modelPlayback(jointB->getId());
-    require(playbackA && playbackB && &playbackA->asset() == &playbackB->asset(), "instance nodes could not resolve a shared source");
+    require(playbackA && playbackB && &playbackA->asset() == &playbackB->asset() &&
+        scene.modelPlaybackRootId(jointA->getId()) == left && scene.modelPlaybackRootId(jointB->getId()) == right,
+        "instance nodes could not resolve their own playback and shared source");
     const auto meshIndex = model->animations.at(0).tracks.at(1).node;
     const auto* meshNodeA = scene.findModelNode(left, meshIndex);
     const auto* meshNodeB = scene.findModelNode(right, meshIndex);
@@ -2333,6 +2335,7 @@ static void verifyModelPlayback(FaultInjectingContext& context) {
 
     const auto jointParent = jointA->getParent();
     require(scene.reparent(jointA) && !scene.modelPlayback(jointA->getId()) && !scene.findModelNode(left, jointIndex) &&
+        !scene.modelPlaybackRootId(jointA->getId()) &&
         jointA->getTransform().getLocalMatrix()[3].x == 2.f &&
         scene.reparent(jointA, jointParent) && scene.findModelNode(left, jointIndex) == jointA &&
         jointA->getTransform().getLocalMatrix()[3].x == 1.75f, "moved source node kept a stale animated overlay");
@@ -2342,6 +2345,47 @@ static void verifyModelPlayback(FaultInjectingContext& context) {
         other.modelPlayback(left)->pose() == mixed && other.findModelNode(left, jointIndex) == jointA &&
         jointA->getTransform().getLocalMatrix()[3].x == 1.75f, "moving an entire instance changed its playback state");
     verifyPlaybackBlendEndpoints(scene, right, *jointB);
+}
+
+static void verifyInstanceMorphOverride(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    const auto model = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
+    Scene scene("instance morph override");
+    require(model && scene.attachModel(*model, scene.getInstanceId()) && scene.attachModel(*model, scene.getInstanceId()),
+        "could not instantiate the morph slider fixture");
+    const auto left = scene.getRootChildren()[0]->getId();
+    const auto right = scene.getRootChildren()[1]->getId();
+    const auto index = model->animations.at(0).tracks.at(1).node;
+    const auto* node = scene.findModelNode(left, index);
+    require(node && !node->getMeshes().empty(), "could not find the imported morph target");
+    const auto& mesh = *node->getMeshes().front();
+    const auto binding = scene.modelMorphAttachment(node->getId(), mesh.slotId());
+    require(binding && binding->node == index && binding->attachment == 0, "wrong slider attachment identity");
+
+    ModelPlaybackState sample;
+    sample.sample.first = ModelClipSample{0, .5};
+    sample.looping = false;
+    require(scene.setModelPlayback(left, sample) && scene.setModelPlayback(right, sample), "could not set initial morph keys");
+    const ModelMorphKey key{binding->node, binding->attachment, 0};
+    const auto weight = [&](SceneNode::Id root) {
+        return scene.modelPlayback(root)->pose()->nodes[binding->node].morphWeights[binding->attachment][0];
+    };
+    require(weight(left) == .5f && weight(right) == .5f, "wrong initial clip weights");
+    sample.morphOverrides[key] = -.125f;
+    sample.playing = true;
+    require(scene.setModelPlayback(left, sample) && weight(left) == -.125f && weight(right) == .5f &&
+        scene.modelMeshPose(*node, mesh)->morphWeights[0] == -.125f, "manual morph was not isolated to its instance");
+    require(scene.advanceModelPlaybacks(.25) == 1 && weight(left) == -.125f && weight(right) == .5f,
+        "advancing the clip replaced the authored slider value");
+    const auto previous = scene.modelPlayback(left)->pose();
+    auto invalid = scene.modelPlayback(left)->state();
+    invalid.morphOverrides[key] = std::numeric_limits<float>::quiet_NaN();
+    require(!scene.setModelPlayback(left, invalid) && scene.modelPlayback(left)->pose() == previous,
+        "invalid morph input changed the instance pose");
+    sample = scene.modelPlayback(left)->state();
+    sample.morphOverrides.clear();
+    require(scene.setModelPlayback(left, sample) && weight(left) == .75f && weight(right) == .5f,
+        "reset did not recover the current sampled clip weight");
 }
 
 static void verifyProjectMaterials(FaultInjectingContext& context) {
@@ -3484,6 +3528,7 @@ static void run() {
     verifyLegacyMaterialSection(context);
     verifyProjectMaterials(context);
     verifyModelPlayback(context);
+    verifyInstanceMorphOverride(context);
     verifyAuthoredRootPalette(context);
     checkModelImportRetry(context, assets);
     verifyModelPublication(context);

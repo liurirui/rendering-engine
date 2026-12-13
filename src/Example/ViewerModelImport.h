@@ -1,6 +1,11 @@
 #pragma once
 
 #include <Engine/Assets/AssetManager.h>
+#include <Engine/Assets/AssetTypes.h>
+#include <Engine/Base/Camera.h>
+#include <algorithm>
+#include <cmath>
+#include <Engine/Assets/AssetTypes.h>
 #include <Application/ProjectDocument.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>
@@ -13,6 +18,7 @@ struct ViewerImportOptions {
     std::string path;
     bool smoke = false;
     bool closeDuringUpload = false;
+    bool play = false;
 };
 
 // 当前 Viewer 每个项目独占一个资产管理器和场景。导入目标为发起请求时的场景根。
@@ -20,7 +26,7 @@ class ViewerModelImport {
 public:
     ViewerModelImport(AssetManager& assets, Scene& scene, const ViewerImportOptions& options)
         : assets_(assets), queue_(assets.initializeModelRequests(scene.getInstanceId(), 8, makeModelExecutor({8, 1, 2}))),
-          smoke_(options.smoke), closeDuringUpload_(options.closeDuringUpload) {
+          smoke_(options.smoke), closeDuringUpload_(options.closeDuringUpload), play_(options.play) {
         if (smoke_) start(scene, "tests/fixtures/packed.gltf");
         else if (!options.path.empty()) start(scene, options.path);
     }
@@ -76,7 +82,7 @@ public:
         if (retryable()) start(scene, path_);
     }
 
-    void advance(Scene& scene, ProjectDocument* document = nullptr) {
+    void advance(Scene& scene, ProjectDocument* document = nullptr, Camera* playCamera = nullptr) {
         if (!queue_.pending()) return;
         if (active_ && active_->consumerId != scene.getInstanceId()) cancel();
         // 冒烟测试让三个资源分别占一帧，验证取消和重试期间旧场景仍在呈现。
@@ -111,6 +117,21 @@ public:
                 scene.attachModel(*event->model, event->request.consumerId));
         if (attached_) {
             status_ = "Model loaded";
+            if (play_ && !event->model->animations.empty()) {
+                const auto root = scene.getRootChildren().back()->getId();
+                ModelPlaybackState state;
+                state.sample.first = ModelClipSample{0, 0.};
+                state.playing = true;
+                if (!scene.setModelPlayback(root, state)) {
+                    status_ = "Model loaded; playback unavailable";
+                    Logger::Warn("Could not start Viewer model animation. path=" + path_);
+                } else {
+                    if (playCamera) framePlayback(scene, root, *playCamera);
+                    const auto& firstName = event->model->animations.front().name;
+                    Logger::Info("Viewer model animation playing. path=" + path_ +
+                        ", clip=" + (firstName.empty() ? "Clip 1" : firstName));
+                }
+            }
             Logger::Info("Viewer model attached. path=" + path_ + ", bytes=" + std::to_string(uploaded_));
         } else if (event->status == ModelStatus::Cancelled) {
             status_ = "Import cancelled";
@@ -158,6 +179,38 @@ public:
     bool succeeded() const { return !smoke_ || passed_; }
 
 private:
+    static void framePlayback(Scene& scene, SceneNode::Id root, Camera& camera) {
+        scene.updateWorldTransforms();
+        Bounds worldBounds;
+        for (const auto* node : scene.getMeshNodes()) {
+            if (scene.modelPlaybackRootId(node->getId()) != root) continue;
+            for (const auto& mesh : node->getMeshes()) {
+                const auto& world = node->getTransform().worldMatrix();
+                auto bounds = mesh->localBounds.transformed(world);
+                if (const auto pose = scene.modelMeshPose(*node, *mesh)) {
+                    const auto& source = *mesh->geometryAsset();
+                    const auto range = mesh->range.value_or(MeshRange{0, static_cast<std::uint32_t>(source.indices.size())});
+                    bounds = posedMeshBounds(source, *pose, range, world);
+                }
+                if (!bounds.isValid()) continue;
+                worldBounds.encapsulate(bounds.min);
+                worldBounds.encapsulate(bounds.max);
+            }
+        }
+        if (!worldBounds.isValid()) return;
+        const float radius = glm::length(worldBounds.extents());
+        if (!(radius > 0.f) || !std::isfinite(radius)) return;
+        // 预览相机以初始可见姿态的包围球构图，随后由正常宿主输入控制。
+        const float halfFov = glm::radians(.5f * camera.verticalFov());
+        const auto distance = (std::max)(4.f * Camera::nearPlane, 1.15f * radius / std::sin(halfFov));
+        if (!std::isfinite(distance) || distance + worldBounds.extents().z >= Camera::farPlane) {
+            Logger::Info("Viewer retained its camera because the posed model does not fit the view depth range.");
+            return;
+        }
+        camera.setPosition(worldBounds.center() + glm::vec3(0.f, 0.f, distance));
+        camera.setOrientation(-90.f, 0.f);
+    }
+
     AssetManager& assets_;
     ModelLoadQueue& queue_;
     std::shared_ptr<ModelAsset> observed_;
@@ -165,7 +218,7 @@ private:
     std::optional<ModelRequest> active_;
     std::string path_, status_;
     std::size_t uploaded_ = 0;
-    bool smoke_, closeDuringUpload_;
+    bool smoke_, closeDuringUpload_, play_;
     bool allowRetry_ = false;
     bool cancelled_ = false, attached_ = false, passed_ = false;
     unsigned int previousFrames_ = 0, previousVisible_ = 0, frames_ = 0;

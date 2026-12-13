@@ -152,6 +152,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     std::istringstream arguments(lpCmdLine ? lpCmdLine : "");
     for (std::string argument; arguments >> argument;) {
         if (argument.compare(0, 10, "--backend=") == 0) backend = argument.substr(10);
+        else if (argument == "--play-model") imports.play = true;
         else if (argument == "--model-smoke") imports.smoke = true;
         else if (argument == "--model-close-smoke") imports.smoke = imports.closeDuringUpload = true;
         else if (argument.compare(0, 8, "--model=") == 0) imports.path = argument.substr(8);
@@ -527,6 +528,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     const glm::vec3 outputLevels = openGLColorQuantizationLevels(GL_BACK_LEFT);
     std::uint32_t presentationFrame = 0;
 
+    double previousAnimationTime = glfwGetTime();
     // 主循环
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_BEGIN
@@ -545,7 +547,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             glfwWaitEventsTimeout(0.01);
             continue;
         }
-        loader.advance(scene, &document);
+        loader.advance(scene, &document, &camera);
         if (textures.poll(scene, history)) frameOptions.resetMotionHistory = true;
         editorUI.beginFrame();
 
@@ -564,7 +566,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 
         // 更新本帧时间
        // --------------------
-        float currentFrame = static_cast<float>(glfwGetTime());
+        const auto currentAnimationTime = glfwGetTime();
+        const float currentFrame = static_cast<float>(currentAnimationTime);
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
         frameOptions.time = lastFrame;
@@ -582,6 +585,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 glfwSetWindowTitle(window, ("Render Engine | OpenGL | " + label).c_str());
             }
         }
+        scene.advanceModelPlaybacks(currentAnimationTime - previousAnimationTime);
+        previousAnimationTime = currentAnimationTime;
         const auto frame = renderer.renderFrame(scene, camera, frameOptions);
         frameOptions.resetMotionHistory = false;
         glViewport(0, 0, display_w, display_h);

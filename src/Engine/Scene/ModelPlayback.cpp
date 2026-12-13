@@ -50,12 +50,20 @@ bool ModelPlayback::publish(ModelPlaybackState next) {
         !clampSample(*asset_, sample.first) || !clampSample(*asset_, sample.second)) return false;
     if (sample.blend != state_.sample.blend ||
         (sample.blend < 1.f && !sameSample(sample.first, state_.sample.first)) ||
-        (sample.blend > 0.f && !sameSample(sample.second, state_.sample.second))) {
+        (sample.blend > 0.f && !sameSample(sample.second, state_.sample.second)) ||
+        next.morphOverrides != state_.morphOverrides) {
         auto candidate = sampleModelPose(*asset_, sample);
         if (!candidate) return false;
+        for (const auto& [key, value] : next.morphOverrides) {
+            const auto [node, attachment, target] = key;
+            if (!std::isfinite(value) || node >= candidate->nodes.size()) return false;
+            auto& weights = candidate->nodes[node].morphWeights;
+            if (attachment >= weights.size() || target >= weights[attachment].size()) return false;
+            weights[attachment][target] = value;
+        }
         pose_ = std::make_shared<const ModelPose>(std::move(*candidate));
     }
-    state_ = next;
+    state_ = std::move(next);
     return true;
 }
 

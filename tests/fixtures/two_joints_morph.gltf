@@ -155,7 +155,6 @@
       ]
     },
     {
-      "name": "Linear Joint",
       "channels": [
         {
           "sampler": 0,

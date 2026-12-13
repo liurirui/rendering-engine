@@ -1778,6 +1778,13 @@ void verifyDeviceDeformation(const char* backend, RenderContext& context, const 
     // 末键的关节位移与 morph 位移各沿 X 增加 1。法线 (0,0.25,-1) 的八面体编码为 (0.9,1)。
     require(start.a == 0.f && end.a == 1.f && glm::length(glm::vec2(end) - glm::vec2(.9f, 1.f)) < .006f,
         "normal scene rendering did not follow the imported joint and morph animation");
+    auto overridePose = scene.modelPlayback(root)->state();
+    overridePose.morphOverrides[{meshIndex, 0, 0}] = 0.f;
+    require(scene.setModelPlayback(root, overridePose) && sample().a == 0.f,
+        "device drawing ignored the discrete instance morph override");
+    overridePose.morphOverrides.clear();
+    require(scene.setModelPlayback(root, overridePose) && sample().a == 1.f,
+        "device drawing did not recover the current animated morph");
 }
 
 void verifyDeformedVelocity(const char* backend, RenderContext& context, const FrameCallback& beginFrame,

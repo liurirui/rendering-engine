@@ -8,15 +8,18 @@
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/Renderer.h>
+#include <Engine/Renderer/RenderQueue.h>
 #include <RHI/Shader.h>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string_view>
 #include <Engine/Scene/Scene.h>
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_internal.h>
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <vector>
 #include <stdexcept>
@@ -237,6 +240,185 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     require(outline.empty(), "triangle behind the eye still had a visible outline");
     std::cout << "Selected outline clipped at screen y=" << top << ", fully hidden behind eye\n";
 }
+void verifyAnimationViewport(GLFWwindow* window, bool present) {
+    OpenGLRenderContext context;
+    int width, height;
+    glfwGetFramebufferSize(window, &width, &height);
+    context.windowsWidth = width;
+    context.windowsHeight = height;
+    AssetManager assets(context, ".");
+    Scene scene("Viewport animation");
+    ProjectDocument document(scene, assets, "animation-viewport");
+    const auto asset = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
+    require(asset && asset->animations.size() >= 2 && document.attachModel(*asset),
+        "animation viewport fixture could not load");
+    const auto root = scene.getRootChildren().front()->getId();
+    const auto sourceNode = asset->animations[0].tracks.at(1).node;
+    const auto* actor = scene.findModelNode(root, sourceNode);
+    require(actor && actor->getMeshes().size() == 1, "animation viewport fixture did not have the target mesh");
+    for (auto* node : scene.getMeshNodes())
+        if (node != actor) node->setVisible(false);
+    auto& mesh = *actor->getMeshes().front();
+    require(mesh.setMaterialOverride("doubleSided", true) &&
+        mesh.setMaterialOverride("emissive", glm::vec3(.85f, .08f, .02f)), "animation viewport material unavailable");
+
+    ModelLoadQueue queue(assets, 1);
+    MaterialTextures textures(assets, queue);
+    Renderer renderer(context, assets);
+    renderer.resize(width, height);
+    const Camera camera({7.5f, .33f, -6.f}, {0.f, 1.f, 0.f}, 90.f);
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    ModelImportAction modelAction;
+    EditorUI editor;
+    require(editor.initialize(window, "#version 420 core"), "animation editor initialization failed");
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    const auto quad = createFullscreenQuad(context);
+    const auto shader = assets.getShaderLibrary().getPassStrict(
+        ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
+    require(quad && shader, "animation presentation resources unavailable");
+
+    const auto state = [&]() -> const ModelPlaybackState& { return scene.modelPlayback(root)->state(); };
+    const auto shapeWeight = [&]() { return scene.modelMeshPose(*actor, mesh)->morphWeights.at(0); };
+    std::vector<unsigned char> latest;
+    std::string drawnText;
+    const auto labelLog = "logs/mesh-viewport/" + newPersistentId() + ".txt";
+    const auto draw = [&](double seconds = 0., const char* shot = nullptr, bool inspectLabels = false) {
+        glfwPollEvents();
+        scene.advanceModelPlaybacks(seconds);
+        editor.beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        options.resetMotionHistory = false;
+        require(frame.displayColor && renderer.getRenderStats().visibleItems == 1, "animation viewport did not render the actor");
+        glViewport(0, 0, width, height);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_CULL_FACE);
+        shader->use();
+        shader->setInt("screenTexture", 0);
+        shader->setVec3("outputQuantizationLevels", glm::vec3(0.f));
+        context.bindTexture2D(0, frame.displayColor);
+        context.draw(*quad, 0, 6);
+        if (inspectLabels) ImGui::LogToFile(0, labelLog.c_str());
+        editor.draw(renderer, scene, assets, frame, {EditorDisplayContent::Scene}, false,
+            options, modelAction, document, textures);
+        if (inspectLabels) {
+            ImGui::LogFinish();
+            std::ifstream log(labelLog, std::ios::binary);
+            require(bool(log), "could not capture the rendered animation labels");
+            drawnText.assign(std::istreambuf_iterator<char>(log), {});
+            log.close();
+            std::filesystem::remove(labelLog);
+        }
+        editor.render();
+        if (shot) {
+            const int left = width / 2;
+            latest.resize(std::size_t(width - left) * height * 4);
+            glReadPixels(left, 0, width - left, height, GL_RGBA, GL_UNSIGNED_BYTE, latest.data());
+            if (present) capture(shot, width, height);
+            std::cout << "Animation viewport " << shot << ", first="
+                      << (state().sample.first ? state().sample.first->seconds : -1.)
+                      << ", second=" << (state().sample.second ? state().sample.second->seconds : -1.)
+                      << ", blend=" << state().sample.blend << ", morph=" << shapeWeight()
+                      << ", playing=" << state().playing << '\n';
+        }
+        glfwSwapBuffers(window);
+    };
+
+    draw();
+    const char* title = "Render Engine Editor";
+    auto* panel = ImGui::FindWindowByName(title);
+    require(panel != nullptr, "animation panel was not created");
+    ImGui::SetWindowPos(title, ImVec2(0, 0));
+    ImGui::SetWindowSize(title, ImVec2(520, io.DisplaySize.y));
+    draw();
+    const auto clip = camera.getView(float(width) / height).viewProjection() * glm::vec4(5.33f, .33f, 0.f, 1.f);
+    const ImVec2 point((.5f + .5f * clip.x / clip.w) * io.DisplaySize.x,
+        (.5f - .5f * clip.y / clip.w) * io.DisplaySize.y);
+    require(point.x > panel->Rect().Max.x && point.x < io.DisplaySize.x && point.y >= 0.f && point.y < io.DisplaySize.y,
+        "animation mesh selection crossed the editor panel");
+    const auto scale = io.DisplayFramebufferScale;
+    std::cout << "Animation viewport logical=" << io.DisplaySize.x << 'x' << io.DisplaySize.y
+              << ", framebuffer=" << width << 'x' << height << ", scale=" << scale.x << ',' << scale.y
+              << ", click=" << point.x << ',' << point.y << '\n';
+    ImGui_ImplGlfw_CursorEnterCallback(window, GLFW_TRUE);
+    ImGui_ImplGlfw_CursorPosCallback(window, point.x, point.y);
+    draw();
+    require(!io.WantCaptureMouse, "animation viewport click was captured by the panel");
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    draw();
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    ImGui::SetScrollY(panel, 630.f);
+    draw(0., "animation-selected");
+
+    const auto activate = [&](ImGuiID id) { ImGui::ActivateItemByID(id); draw(); };
+    const auto editScalar = [&](ImGuiID id, const char* value) {
+        ImGui::ActivateItemByID(id);
+        GImGui->NavNextActivateFlags = ImGuiActivateFlags_PreferInput;
+        draw();
+        require(ImGui::TempInputIsActive(id), "animation slider did not accept keyboard input");
+        for (auto* c = value; *c; ++c) ImGui_ImplGlfw_CharCallback(window, static_cast<unsigned char>(*c));
+        draw();
+        ImGui_ImplGlfw_KeyCallback(window, GLFW_KEY_ENTER, 0, GLFW_PRESS, 0);
+        draw();
+        ImGui_ImplGlfw_KeyCallback(window, GLFW_KEY_ENTER, 0, GLFW_RELEASE, 0);
+        draw();
+    };
+    activate(panel->GetID("Play"));
+    require(state().playing && state().sample.first && state().sample.first->clip == 0, "Play did not select the first source clip");
+    draw(.25, "animation-playing");
+    require(state().sample.first->seconds == .25, "animation host tick did not advance the selected clip");
+    activate(panel->GetID("Pause"));
+    draw(.125, "animation-paused");
+    const auto paused = latest;
+    require(!state().playing && state().sample.first->seconds == .25, "Pause did not stop the active timeline");
+    activate(panel->GetID("Step 1/30 s"));
+    draw(0, "animation-stepped");
+    require(std::abs(state().sample.first->seconds - (.25 + 1. / 30.)) < 1e-9 && latest != paused,
+        "single-step did not update both the timeline and the back buffer");
+
+    require(asset->animations[1].name.empty(), "animation viewport requires an unnamed second clip");
+    activate(panel->GetID("Clip B"));
+    draw(0., "animation-clip-options", true);
+    require(!GImGui->OpenPopupStack.empty() && GImGui->OpenPopupStack.back().Window,
+        "the second clip selector did not open");
+    auto* clips = GImGui->OpenPopupStack.back().Window;
+    require(drawnText.find("Clip 2") != std::string::npos && drawnText.find("Example") != std::string::npos,
+        "the opened clip selector did not display source and fallback labels");
+    const ImGuiID clipId = ImHashStr("Clip 2", 0, clips->GetID(1));
+    activate(clipId);
+    require(state().sample.second && state().sample.second->clip == 1, "clip selector did not change the source clip");
+    draw(0., "animation-clip-selected", true);
+    require(GImGui->OpenPopupStack.empty() && drawnText.find("Clip 2") != std::string::npos,
+        "the closed clip selector hid the selected fallback label");
+    editScalar(panel->GetID("Time B (s)"), "0.5");
+    editScalar(panel->GetID("Blend A to B"), "0.5");
+    activate(panel->GetID("Loop"));
+    editScalar(panel->GetID("Playback Speed"), "2");
+    draw(0., "animation-blended");
+    const auto blended = latest;
+    const auto sampledWeight = shapeWeight();
+    require(state().sample.second->seconds == .5 && state().sample.blend == .5f &&
+        !state().looping && state().rate == 2. && blended != paused, "animation controls did not update the mixed pose");
+
+    activate(panel->GetID("Morph Targets"));
+    const auto binding = scene.modelMorphAttachment(actor->getId(), mesh.slotId());
+    require(bool(binding), "the viewport did not resolve the morph mesh slot");
+    const auto morphSeed = panel->GetID(0);
+    const auto& target = mesh.source->deformation->morphTargets.at(0);
+    require(target.name.empty(), "animation viewport requires an unnamed morph target");
+    editScalar(ImHashStr("Target 1", 0, morphSeed), ".75");
+    draw(0., "animation-morph", true);
+    require(drawnText.find("Target 1") != std::string::npos, "the morph slider hid the fallback label");
+    require(state().morphOverrides.at({binding->node, binding->attachment, 0}) == .75f &&
+        shapeWeight() == .75f && latest != blended, "morph slider did not affect the instance and back buffer");
+    activate(ImHashStr("Use Animation", 0, morphSeed));
+    draw(0., "animation-morph-reset");
+    require(state().morphOverrides.empty() && shapeWeight() == sampledWeight && latest == blended,
+        "clearing the control did not restore the sampled pose and its presentation");
+    std::cout << "Animation viewport labels: Clip 2 in the options and selected preview, Target 1 on the morph slider\n";
+}
 } // 匿名命名空间结束
 
 int main(int argc, char** argv) {
@@ -260,6 +442,7 @@ int main(int argc, char** argv) {
         const auto path = std::filesystem::path("logs/mesh-viewport") / (newPersistentId() + ".renderproj");
         verifyViewport(window, path, false, present);
         verifyViewport(window, path, true, present);
+        verifyAnimationViewport(window, present);
         if (!present) std::filesystem::remove(path);
         std::cout << "Mesh viewport regression passed\n";
     } catch (const std::exception& error) {

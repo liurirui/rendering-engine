@@ -30,6 +30,11 @@ struct MeshHit {
     bool hasFace = true;
 };
 
+struct ModelMeshAttachment {
+    std::size_t node;
+    std::size_t attachment;
+};
+
 // Scene 描述“世界中有什么”，不负责选择 Shader 或绑定材质。
 class Scene {
 public:
@@ -42,6 +47,9 @@ public:
 	static std::unique_ptr<SceneNode> instantiateModel(const ModelAsset& asset);
 	// 借用当前实例的播放状态。参数可为实例根或仍挂在该实例内的导入节点。
 	const ModelPlayback* modelPlayback(SceneNode::Id node) const;
+	SceneNode::Id modelPlaybackRootId(SceneNode::Id node) const;
+	// 返回仍与来源模型绑定的形变槽。拆出模型树的节点没有挂接。
+	std::optional<ModelMeshAttachment> modelMorphAttachment(SceneNode::Id node, Mesh::SlotId slot) const;
 	SceneNode* findModelNode(SceneNode::Id root, std::size_t sourceIndex) const;
 	// 播放命令以秒计时。跳转和切片会标记运动不连续；无效候选保留当前状态及姿态。
 	bool setModelPlayback(SceneNode::Id root, ModelPlaybackState next);

@@ -45,6 +45,111 @@ const std::array<std::array<glm::vec3, 2>, 3> kRotationPlaneBases = {{
     {{ glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f) }}  // 法线沿 Z 轴，投影到 XY 平面
 }};
 
+std::string animationItemLabel(const std::string& name, const char* prefix, std::size_t index) {
+    return name.empty() ? prefix + std::to_string(index + 1) : name;
+}
+
+bool chooseAnimationClip(const char* label, const ModelAsset& asset, std::optional<ModelClipSample>& clip) {
+    const auto current = clip ? animationItemLabel(asset.animations[clip->clip].name, "Clip ", clip->clip) : "Rest Pose";
+    if (!ImGui::BeginCombo(label, current.c_str())) return false;
+    bool changed = false;
+    if (ImGui::Selectable("Rest Pose", !clip) && clip) {
+        clip.reset();
+        changed = true;
+    }
+    for (std::size_t index = 0; index < asset.animations.size(); ++index) {
+        ImGui::PushID(static_cast<int>(index));
+        const auto name = animationItemLabel(asset.animations[index].name, "Clip ", index);
+        const bool selected = clip && clip->clip == index;
+        if (ImGui::Selectable(name.c_str(), selected) && !selected) {
+            clip = ModelClipSample{index, 0.};
+            changed = true;
+        }
+        if (selected) ImGui::SetItemDefaultFocus();
+        ImGui::PopID();
+    }
+    ImGui::EndCombo();
+    return changed;
+}
+
+bool drawAnimationTime(const char* label, const ModelAsset& asset, std::optional<ModelClipSample>& clip) {
+    if (!clip) return false;
+    constexpr double start = 0.;
+    const auto duration = asset.animations[clip->clip].durationSeconds;
+    ImGui::BeginDisabled(duration <= start);
+    const bool changed = ImGui::SliderScalar(label, ImGuiDataType_Double, &clip->seconds, &start, &duration, "%.3f");
+    ImGui::EndDisabled();
+    return changed;
+}
+
+void drawModelAnimation(Scene& scene, SceneNode::Id selected) {
+    const auto* playback = scene.modelPlayback(selected);
+    if (!playback || playback->asset().animations.empty() ||
+        !ImGui::CollapsingHeader("Animation", ImGuiTreeNodeFlags_DefaultOpen)) return;
+    const auto& asset = playback->asset();
+    auto state = playback->state();
+    bool changed = chooseAnimationClip("Clip A", asset, state.sample.first);
+    changed |= drawAnimationTime("Time A (s)", asset, state.sample.first);
+    changed |= chooseAnimationClip("Clip B", asset, state.sample.second);
+    changed |= drawAnimationTime("Time B (s)", asset, state.sample.second);
+    changed |= ImGui::SliderFloat("Blend A to B", &state.sample.blend, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+
+    const auto hasPlayingClip = [&] {
+        return (state.sample.first && state.sample.blend < 1.f) || (state.sample.second && state.sample.blend > 0.f);
+    };
+    if (ImGui::Button(state.playing ? "Pause" : "Play")) {
+        state.playing = !state.playing;
+        if (state.playing && !hasPlayingClip()) {
+            state.sample.first = ModelClipSample{0, 0.};
+            state.sample.blend = 0.f;
+        }
+        changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(state.playing || !hasPlayingClip() || state.rate == 0.);
+    const bool step = ImGui::Button("Step 1/30 s");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    changed |= ImGui::Checkbox("Loop", &state.looping);
+    constexpr double slow = .1, fast = 4.;
+    changed |= ImGui::SliderScalar("Playback Speed", ImGuiDataType_Double, &state.rate,
+        &slow, &fast, "%.2f x", ImGuiSliderFlags_AlwaysClamp);
+
+    const auto root = scene.modelPlaybackRootId(selected);
+    if (changed && !scene.setModelPlayback(root, state))
+        ImGui::TextDisabled("Could not apply animation state");
+    else if (step && !scene.stepModelPlayback(root, 1. / (30. * std::abs(state.rate))))
+        ImGui::TextDisabled("Could not step animation");
+}
+
+void drawModelMorph(Scene& scene, SceneNode::Id selected, const Mesh& mesh) {
+    const auto binding = scene.modelMorphAttachment(selected, mesh.slotId());
+    const auto* playback = binding ? scene.modelPlayback(selected) : nullptr;
+    if (!playback || !ImGui::CollapsingHeader("Morph Targets")) return;
+    const auto& weights = playback->pose()->nodes[binding->node].morphWeights[binding->attachment];
+    const auto& targets = mesh.source->deformation->morphTargets;
+    auto state = playback->state();
+    bool changed = false;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        float weight = weights[i];
+        const float minimum = (std::min)(-1.f, weight), maximum = (std::max)(1.f, weight);
+        const ModelMorphKey key{binding->node, binding->attachment, i};
+        const auto name = animationItemLabel(targets[i].name, "Target ", i);
+        if (ImGui::SliderFloat(name.c_str(), &weight, minimum, maximum, "%.3f")) {
+            state.morphOverrides[key] = weight;
+            changed = true;
+        }
+        if (state.morphOverrides.count(key) && ImGui::SmallButton("Use Animation")) {
+            state.morphOverrides.erase(key);
+            changed = true;
+        }
+        ImGui::PopID();
+    }
+    if (changed && !scene.setModelPlayback(scene.modelPlaybackRootId(selected), std::move(state)))
+        ImGui::TextDisabled("Could not apply morph weight");
+}
+
 bool clipPointToScreen(const glm::vec4& clip, const glm::vec2& viewportSize, ImVec2& screenPoint) {
     if (!(clip.w > 1e-5f)) return false;
     const glm::vec3 ndc = glm::vec3(clip) / clip.w;
@@ -1042,6 +1147,8 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             bool visible = selectedObject->isVisibleSelf();
             if (ImGui::Checkbox("Visible", &visible)) selectedObject->setVisible(visible);
             ImGui::Text("Selected Mesh: %s", selectedMesh ? selectedMesh->name.c_str() : "None");
+            drawModelAnimation(scene, selectedObject->getId());
+            if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh);
             // 载入、撤销和重做都可能切换当前级别，面板提交前须再次核对面号。
             checkFace();
             if (selectedMesh && ImGui::CollapsingHeader("Mesh", ImGuiTreeNodeFlags_DefaultOpen)) {

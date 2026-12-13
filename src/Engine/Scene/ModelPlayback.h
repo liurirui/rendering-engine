@@ -1,18 +1,24 @@
 #pragma once
 
 #include "ModelPose.h"
+#include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 
 NAMESPACE_START
 
 class Scene;
 
+// 节点、挂接序号和目标均按共享 ModelAsset 的来源索引。覆盖值只属于当前实例。
+using ModelMorphKey = std::array<std::size_t, 3>;
+
 struct ModelPlaybackState {
     ModelPoseSample sample;
     double rate = 1.;
     bool playing = false;
     bool looping = true;
+    std::map<ModelMorphKey, float> morphOverrides;
 };
 
 // 模型实例根节点持有播放器和当前姿态。模型资源继续跨实例共享。

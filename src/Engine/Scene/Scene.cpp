@@ -168,6 +168,25 @@ const ModelPlayback* Scene::modelPlayback(SceneNode::Id id) const {
     return root ? root->modelPlayback_.get() : nullptr;
 }
 
+SceneNode::Id Scene::modelPlaybackRootId(SceneNode::Id id) const {
+    const auto* node = findNode(id);
+    const auto* root = node ? modelPlaybackRoot(*node) : nullptr;
+    return root && root->modelPlayback_ ? root->getId() : SceneNode::Id{};
+}
+
+std::optional<ModelMeshAttachment> Scene::modelMorphAttachment(SceneNode::Id id, Mesh::SlotId slot) const {
+    const auto* node = findNode(id);
+    const auto* root = node ? modelPlaybackRoot(*node) : nullptr;
+    if (!root || !root->modelPlayback_) return {};
+    const auto* mesh = node->findMesh(slot);
+    if (!mesh || !mesh->modelAttachment_ || !mesh->source || !mesh->source->deformation ||
+        mesh->source->deformation->morphTargets.empty()) return {};
+    const auto& weights = root->modelPlayback_->pose()->nodes[node->modelNode_].morphWeights;
+    const auto index = *mesh->modelAttachment_;
+    if (index >= weights.size() || weights[index].size() != mesh->source->deformation->morphTargets.size()) return {};
+    return ModelMeshAttachment{node->modelNode_, index};
+}
+
 SceneNode* Scene::findModelNode(SceneNode::Id root, std::size_t sourceIndex) const {
     const auto* owner = findNode(root);
     const auto* playback = owner ? owner->modelPlayback_.get() : nullptr;
