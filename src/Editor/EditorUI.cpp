@@ -600,6 +600,11 @@ void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& fra
 
 void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFirst) {
     const auto* node = scene.findNode(id);
+    if (selectionSceneId_ && selectionSceneId_ != scene.getInstanceId()) {
+        auto* dialog = ImGuiFileDialog::Instance();
+        if (dialog->IsOpened()) dialog->Close();
+        openModelDialog_ = false;
+    }
     selectionSceneId_ = scene.getInstanceId();
     selectedNodeId_ = node ? id : 0;
     selectedMeshSlot_.reset();
@@ -612,7 +617,8 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
     const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
     RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
-    MaterialTextures& textures, const MaterialTextureAction& textureAction, EditorWindowControls* windowControls) {
+    MaterialTextures& textures, const MaterialTextureAction& textureAction, EditorWindowControls* windowControls,
+    ProjectInteraction* project) {
     auto& history = document.history();
     if (frameOptions.screenSpaceReflection.measureTrace) {
         reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
@@ -686,12 +692,80 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures))
             frameOptions.resetMotionHistory = true;
     };
+    const auto submitProject = [&](ProjectActionKind kind, std::string value = {}) {
+        if (project && !project->action) project->action = ProjectAction{kind, project->generation, std::move(value)};
+    };
     ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("Render Engine Editor")) {
+    const bool editorVisible = ImGui::Begin("Render Engine Editor");
+    // 与选图和模型对话框共用同一选择器。文档操作期间不能保留待发布的异步修改。
+    auto* dialog = ImGuiFileDialog::Instance();
+    const bool pending = modelAction.busy || modelAction.retry || !modelAction.selectedPath.empty() || textures.busy();
+    const auto chooseSaveProject = [&] {
+        IGFD::FileDialogConfig config;
+        config.path = assetManager.resolvePath(".");
+        config.fileName = "scene.renderproj";
+        config.flags = ImGuiFileDialogFlags_ConfirmOverwrite | ImGuiFileDialogFlags_Modal;
+        dialog->OpenDialog("SaveProject", "Save meshes, materials and model instances", ".renderproj", config);
+    };
+    if (project && project->chooseSavePath && !dialog->IsOpened()) chooseSaveProject();
+    if (dialog->Display("SaveProject")) {
+        if (!pending && dialog->IsOk()) {
+            if (project) submitProject(ProjectActionKind::Save, dialog->GetFilePathName());
+            else document.save(dialog->GetFilePathName());
+        } else if (project && project->chooseSavePath) {
+            submitProject(ProjectActionKind::Cancel);
+        }
+        dialog->Close();
+    }
+    if (dialog->Display("OpenProject")) {
+        if (!pending && dialog->IsOk()) {
+            if (project) submitProject(ProjectActionKind::Open, dialog->GetFilePathName());
+            else if (document.open(dialog->GetFilePathName())) frameOptions.resetMotionHistory = true;
+        }
+        dialog->Close();
+    }
+    if (project && project->confirmLeave) ImGui::OpenPopup("Unsaved project");
+    if (project && ImGui::BeginPopupModal("Unsaved project", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Save changes before leaving this project?");
+        if (!project->canSave)
+            ImGui::TextDisabled("Finish pending uploads or resolve unsupported node edits before saving.");
+        ImGui::BeginDisabled(!project->canSave);
+        if (ImGui::Button("Save")) {
+            submitProject(ProjectActionKind::SaveBeforeLeaving);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Discard")) {
+            submitProject(ProjectActionKind::Discard);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            submitProject(ProjectActionKind::Cancel);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    if (editorVisible) {
         if (windowControls) {
             const auto& status = windowControls->applied;
             ImGui::Text("%.*s | %.*s | %d x %d", int(status.backend.size()), status.backend.data(),
                 int(status.presentMode.size()), status.presentMode.data(), status.framebufferSize.x, status.framebufferSize.y);
+        }
+        if (project) {
+            ImGui::Text("%s%s", project->title.c_str(), document.hasUnsavedChanges() ? " *" : "");
+            const auto active = std::find_if(project->scenes.begin(), project->scenes.end(),
+                [&](const auto& choice) { return choice.id == project->sceneId; });
+            if (active != project->scenes.end() && ImGui::BeginCombo("Scene", active->label.data())) {
+                for (const auto& sceneChoice : project->scenes) {
+                    const bool selected = sceneChoice.id == project->sceneId;
+                    if (ImGui::Selectable(sceneChoice.label.data(), selected) && !selected)
+                        submitProject(ProjectActionKind::SelectScene, std::string(sceneChoice.id));
+                    if (selected) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
         }
         if (materialFirst_ && selectedMesh) {
             ImGui::TextUnformatted(selectedMesh->name.c_str());
@@ -1063,18 +1137,9 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             ImGuiFileDialog::Instance()->Close();
         }
 
-        // 与选图和模型对话框共用同一选择器。文档操作期间不能保留待发布的异步修改。
-        auto* dialog = ImGuiFileDialog::Instance();
-        const bool pending = modelAction.busy || modelAction.retry || !modelAction.selectedPath.empty() || textures.busy();
         ImGui::BeginDisabled(pending || dialog->IsOpened());
         ImGui::BeginDisabled(document.hasUnstoredSceneEdits());
-        if (ImGui::Button("Save project")) {
-            IGFD::FileDialogConfig config;
-            config.path = assetManager.resolvePath(".");
-            config.fileName = "scene.renderproj";
-            config.flags = ImGuiFileDialogFlags_ConfirmOverwrite | ImGuiFileDialogFlags_Modal;
-            dialog->OpenDialog("SaveProject", "Save meshes, materials and model instances", ".renderproj", config);
-        }
+        if (ImGui::Button("Save project")) chooseSaveProject();
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Open project")) {
@@ -1084,21 +1149,13 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             dialog->OpenDialog("OpenProject", "Open meshes, materials and model instances", ".renderproj", config);
         }
         ImGui::EndDisabled();
-        if (dialog->Display("SaveProject")) {
-            if (!pending && dialog->IsOk()) document.save(dialog->GetFilePathName());
-            dialog->Close();
-        }
-        if (dialog->Display("OpenProject")) {
-            if (!pending && dialog->IsOk() && document.open(dialog->GetFilePathName()))
-                frameOptions.resetMotionHistory = true;
-            dialog->Close();
-        }
         ImGui::TextDisabled("Project v2 saves mesh edits, materials and imported models");
         if (document.hasUnstoredSceneEdits())
             ImGui::TextWrapped("Unsaved node transforms or visibility. Project v2 cannot save these edits.");
         else if (document.hasUnsavedChanges())
             ImGui::TextUnformatted("Unsaved project changes");
-        if (!document.status().empty()) ImGui::TextWrapped("%s", document.status().c_str());
+        const auto fileStatus = project ? project->status : std::string_view(document.status());
+        if (!fileStatus.empty()) ImGui::TextWrapped("%.*s", int(fileStatus.size()), fileStatus.data());
 
         pushActionButtonStyle();
         if (inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;

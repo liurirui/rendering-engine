@@ -1,4 +1,5 @@
 #include "ViewerSession.h"
+#include "ViewerProjects.h"
 #include "ViewerClockSmoke.h"
 #include "VulkanWorkbenchUi.h"
 #include "VulkanWorkbenchSmoke.h"
@@ -126,7 +127,7 @@ bool recordWorkbench(VulkanRenderContext& context, VulkanWorkbenchUi& workbench)
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
     ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports,
     bool clockSmoke, bool noUi, ViewerWorkbenchSmoke uiSmoke, bool windowRecovery, ViewerPresentationSettings windowOptions,
-    const ViewerWindowReplay& replay) {
+    const ViewerWindowReplay& replay, const std::filesystem::path& projectPath) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -141,16 +142,22 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             return glfwCreateWindowSurface(instance, window.get(), nullptr, surface);
         }, validation);
 
-        AssetManager assets(context, rootPath);
-        auto& shaders = assets.getShaderLibrary();
         const auto quad = createFullscreenQuad(context);
         if (!quad) throw std::runtime_error("Vulkan viewer presentation geometry failed to initialize.");
         glfwGetFramebufferSize(window.get(), &context.windowsWidth, &context.windowsHeight);
-        Renderer renderer(context, assets);
+        ViewerProjects projects(context, rootPath, smoke ? ViewerLegacyScene::VulkanSmoke : ViewerLegacyScene::Vulkan,
+            shadowOptions, sceneKind, imports, projectPath);
+        ViewerWindowInput windowInput(window.get());
         VulkanWorkbenchUi workbench;
         EditorUI editor;
-        ViewerSession session(assets, sceneKind, smoke ? ViewerLegacyScene::VulkanSmoke : ViewerLegacyScene::Vulkan,
-            shadowOptions, imports);
+        RenderFrameOptions options = initialOptions;
+        const auto prepareProject = [&](ViewerSceneKind previous) {
+            auto& session = projects.current().session;
+            prepareViewerProjectFrame(session, previous, options, replay.tick);
+            windowInput.bind(session);
+            editor.selectNode(session.scene(), session.initialSelection(), session.sceneEntry().kind == ViewerSceneKind::PbrGrid);
+        };
+        prepareProject(sceneKind);
         const bool showUi = !noUi && !smoke && (!imports.smoke || imports.keepWorkbenchInSmoke);
         if (showUi && !workbench.initialize(window.get())) throw std::runtime_error("Could not initialize Vulkan workbench input.");
         const bool snapshot = !replay.snapshot.empty();
@@ -162,7 +169,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         std::optional<VulkanWorkbenchSmoke> workbenchSmoke;
         if (uiSmoke != ViewerWorkbenchSmoke::None) {
             ImGui::GetIO().IniFilename = nullptr;
-            workbenchSmoke.emplace(context, assets, uiSmoke);
+            workbenchSmoke.emplace(context, projects.current().assets, uiSmoke);
         }
         std::optional<ViewerWindowRecovery> recovery;
         if (windowRecovery) {
@@ -170,17 +177,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             recovery.emplace(window.get(), std::filesystem::u8path(rootPath) / "logs/viewer-recovery/vk", true);
         }
         ViewerClockSmoke clockTest(clockSmoke);
-        auto& scene = session.scene();
-        editor.selectNode(scene, session.initialSelection(), sceneKind == ViewerSceneKind::PbrGrid);
-        auto& loader = session.modelImport();
-        const bool temporalDemo = session.isTemporalDemo();
-        if (temporalDemo) glfwSetInputMode(window.get(), GLFW_STICKY_KEYS, GLFW_TRUE);
-        auto* fogShadowCaster = initialOptions.froxelFog.directionalLighting.enabled ? session.directionalShadowCaster() : nullptr;
-
+        std::optional<ProjectAction> projectAction;
         std::string shownDemoLabel;
-        RenderFrameOptions options = initialOptions;
-        options.clearColor = session.clearColor();
-        if (replay.tick) session.sampleTick(*replay.tick, options);
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
             PostProcessEffect::Afterimage, PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
         const unsigned int smokeFrames = sizeof(effects) / sizeof(effects[0]);
@@ -196,13 +194,37 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             FroxelLocalLightingStatus, std::uint32_t, FroxelTemporalStatus, glm::uvec3, std::uint32_t>> loggedFogStatus;
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
-        while (!glfwWindowShouldClose(window.get())) {
+        while (true) {
             const auto frameStart = glfwGetTime();
             glfwPollEvents();
-            if (glfwWindowShouldClose(window.get())) break;
+            if (windowInput.closeShortcut()) glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
+            if (glfwWindowShouldClose(window.get()) && !projectAction) {
+                if (!showUi) break;
+                glfwSetWindowShouldClose(window.get(), GLFW_FALSE);
+                if (glfwGetWindowAttrib(window.get(), GLFW_ICONIFIED) == GLFW_TRUE) glfwRestoreWindow(window.get());
+                projectAction = ProjectAction{ProjectActionKind::Close, projects.current().session.scene().getInstanceId(), {}};
+            }
+            // 文档候选可能独立上传资源，先结清上一个窗口帧，再获取当前帧。
+            if (projectAction) {
+                auto update = projects.apply(*projectAction);
+                projectAction.reset();
+                if (update.closeWindow) break;
+                if (update.previous) {
+                    prepareProject(update.previous->session.sceneEntry().kind);
+                    update.previous->session.close();
+                    context.waitIdle();
+                }
+            }
+            auto& project = projects.current();
+            auto& assets = project.assets;
+            auto& renderer = project.renderer;
+            auto& session = project.session;
+            auto& scene = session.scene();
+            auto& loader = session.modelImport();
             int width = 0, height = 0;
             glfwGetFramebufferSize(window.get(), &width, &height);
             if (glfwGetWindowAttrib(window.get(), GLFW_ICONIFIED) || width <= 0 || height <= 0) {
+                windowInput.suspend();
                 session.suspendFrame();
                 if (recovery) recovery->observeMinimizedWindow();
                 glfwWaitEventsTimeout(0.05);
@@ -224,7 +246,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 backbuffer.desc().format == TextureFormat::RGBA8_SRGB) {
                 screenHandle.defines.push_back("SCREEN_FRAMEBUFFER_SRGB");
             }
-            const auto screenShader = shaders.getPassStrict(screenHandle, ShaderPassType::Forward);
+            const auto screenShader = assets.getShaderLibrary().getPassStrict(screenHandle, ShaderPassType::Forward);
             const int displayWidth = static_cast<int>(backbuffer.width());
             const int displayHeight = static_cast<int>(backbuffer.height());
             renderer.resize(displayWidth, displayHeight);
@@ -240,17 +262,15 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 options.sceneSamples = frames == 0 || frames == 5 ? 1 : (frames == 6 ? 2 : 4);
                 options.display.antiAliasing = frames % 2 == 0 ? DisplayAntiAliasing::None : DisplayAntiAliasing::FXAA;
                 options.display.enabled = frames != 1;
+                auto* fogShadowCaster = initialOptions.froxelFog.directionalLighting.enabled ?
+                    session.directionalShadowCaster() : nullptr;
                 if (fogShadowCaster && frames == 5) {
                     auto& transform = fogShadowCaster->getTransform();
                     transform.setLocalPosition(transform.localPosition() + glm::vec3(-5.f, 0.f, 0.f));
                     Logger::Info("Vulkan Viewer moved the directional fog occluder.");
                 }
             }
-            ViewerFrameInput input;
-            if (temporalDemo) {
-                input.temporalKeys = readViewerTemporalKeys(window.get());
-                input.acceptTemporalKeys = !showUi || !ImGui::GetIO().WantCaptureKeyboard;
-            }
+            const auto input = windowInput.sample(session.isTemporalDemo());
             if (!replay.tick)
                 session.advanceFrame(recovery ? recovery->frameTime() : clockTest.frameTime(glfwGetTime(), session), input, options);
             const auto frame = renderer.renderFrame(scene, session.camera(), options);
@@ -305,9 +325,10 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
                 const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
                 EditorWindowControls windowControls{windowOptions, windowStatus};
-                // 打开文档等动作可能上传资源。在两个渲染段之间构建 UI 并处理编辑。
-                editor.draw(renderer, scene, assets, frame, state, false, options, action, session.document(),
-                    session.textures(), textureAction, &windowControls);
+                auto controls = projects.interaction();
+                editor.draw(renderer, scene, assets, frame, state, session.flyCamera().isLooking(), options, action,
+                    session.document(), session.textures(), textureAction, &windowControls, &controls);
+                projectAction = std::move(controls.action);
                 if (action.cancel) loader.cancel();
                 else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
                 else if (action.retry) loader.retry(scene);
@@ -342,7 +363,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 break;
             }
             if (workbenchSmoke)
-                uiSmokePassed = workbenchSmoke->afterPresent(frames, cleared, uiDrawn, options, frame, session);
+                uiSmokePassed = workbenchSmoke->afterPresent(frames, cleared, uiDrawn, options, frame, session, assets);
             if (recovery) {
                 const auto pixels = recoveryReadback ? context.takeWindowReadback() : std::nullopt;
                 if (cleared || !uiDrawn || (recoveryReadback && !pixels))
@@ -501,13 +522,13 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if (smoke && frames == 2) glfwSetWindowSize(window.get(), 640, 360);
             if (smoke && frames == 5) glfwSetWindowSize(window.get(), 481, 321);
             if (smoke && frames == smokeFrames) break;
-            if (glfwGetKey(window.get(), GLFW_KEY_ESCAPE) == GLFW_PRESS) break;
             limitViewerFrameRate(frameStart, windowOptions.frameLimit);
         }
+        auto& session = projects.current().session;
         session.close();
         context.waitIdle();
         workbench.shutdown();
-        if (!loader.succeeded() || !clockTest.succeeded() || (workbenchSmoke && !uiSmokePassed) ||
+        if (!session.modelImport().succeeded() || !clockTest.succeeded() || (workbenchSmoke && !uiSmokePassed) ||
             (recovery && !recoveryPassed) || (snapshot && !snapshotWritten) || context.validationErrors() ||
             (smoke && (frames != smokeFrames || targetExtents != 3 || clearFrames != 2))) {
             throw std::runtime_error("Vulkan validation or resize smoke test failed.");

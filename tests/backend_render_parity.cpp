@@ -50,6 +50,7 @@
 #include "shader_layout_fixture.h"
 #include "../src/Example/ViewerScene.h"
 #include "../src/Example/ViewerSession.h"
+#include "../src/Example/ViewerProjects.h"
 #include "../src/Example/OpenGLPresentation.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
@@ -2413,6 +2414,137 @@ void verifyViewerCharacterProject(RenderContext& context, ViewerLegacyScene lega
             !document.hasUnsavedChanges(), "saved material overrides missed the original character instance");
         std::cout << "Vulkan reopened the original skinned instance with its color and opacity overrides\n";
     }
+}
+
+void verifyViewerLegacyProjects(RenderContext& gl, RenderContext& vulkan, const std::filesystem::path& folder) {
+    const auto cross = [&](RenderContext& from, RenderContext& to, ViewerLegacyScene sourceKind,
+                           ViewerLegacyScene targetKind, const char* file) {
+        const auto path = folder / file;
+        ViewerProject source(from, ".", ViewerSceneKind::Default, sourceKind, {}, {}, false);
+        auto& session = source.session;
+        require(session.floorTarget().has_value(), "legacy source viewer did not have a floor material");
+        const glm::vec3 color(.75f, .09f, .15f);
+        require(editMaterial(session.document().history(), session.scene(), *session.floorTarget(), {{"baseColor", color}}) &&
+            session.document().save(path), "could not save the edited legacy project");
+        ViewerProjects reopened(to, ".", targetKind, {}, ViewerSceneKind::Default, {}, path);
+        auto& next = reopened.current().session;
+        const auto* mesh = next.floorTarget() ? next.floorTarget()->resolve(next.scene()) : nullptr;
+        require(mesh && mesh->resolvedMaterial().diffuseColor == color && !next.document().hasUnsavedChanges() &&
+            next.scene().getMeshNodes().size() == session.scene().getMeshNodes().size(),
+            "legacy project opened against the wrong viewer preset");
+    };
+    cross(gl, vulkan, ViewerLegacyScene::OpenGL, ViewerLegacyScene::Vulkan, "legacy from OpenGL.renderproj");
+    cross(vulkan, gl, ViewerLegacyScene::Vulkan, ViewerLegacyScene::OpenGL, "legacy from Vulkan.renderproj");
+    std::cout << "Both legacy preset layouts reopened across rendering backends\n";
+}
+
+void verifyViewerProjectSwitch(RenderContext& context, RenderContext& vulkan, const std::filesystem::path& output) {
+    const auto folder = output / newPersistentId();
+    std::filesystem::create_directories(folder);
+    const auto saved = folder / "saved material.renderproj";
+    const auto malformed = folder / "broken.renderproj";
+    const auto missingModel = folder / "missing-source.renderproj";
+    const auto invalid = folder / "missing-folder" / "failure.renderproj";
+    const auto staleSave = folder / "stale.renderproj";
+    {
+        std::ofstream file(malformed, std::ios::binary);
+        file << "render-project-v2 \"viewer-5\" 0\n";
+    }
+    {
+        const auto source = folder / "transient.gltf";
+        std::filesystem::copy_file("tests/fixtures/green.gltf", source);
+        ViewerProject fixture(context, ".", ViewerSceneKind::PbrGrid, ViewerLegacyScene::OpenGL, {}, {}, false);
+        const auto model = fixture.assets.loadModelAsset(source.u8string());
+        require(model && fixture.session.document().attachModel(*model) && fixture.session.document().save(missingModel),
+            "could not save the missing model fixture");
+        require(std::filesystem::remove(source), "could not make the source fixture unavailable");
+    }
+    ViewerProjects projects(context, ".", ViewerLegacyScene::OpenGL, {}, ViewerSceneKind::PbrGrid, {}, {});
+    const auto generation = [&] { return projects.current().session.scene().getInstanceId(); };
+    const auto sceneKind = [&] { return projects.current().session.sceneEntry().kind; };
+    const auto apply = [&](ProjectActionKind kind, const std::string& value = {}) {
+        return projects.apply({kind, generation(), value});
+    };
+    const auto retire = [](ViewerProjectUpdate update) {
+        require(bool(update.previous) && !update.closeWindow, "expected a published replacement project");
+        update.previous->session.close();
+    };
+    const auto selectedMesh = [&]() -> Mesh& {
+        auto& session = projects.current().session;
+        auto* selected = session.scene().findNode(session.initialSelection());
+        require(selected && selected->getMeshes().size() == 1, "material preset lost its initial mesh slot");
+        return *selected->getMeshes().front();
+    };
+    const auto edit = [&](glm::vec3 value) {
+        auto& session = projects.current().session;
+        auto target = MaterialTarget::capture(session.scene(), selectedMesh(), MaterialScope::Instance);
+        require(target && editMaterial(session.document().history(), session.scene(), *target, {{"baseColor", value}}),
+            "could not edit the selected project material");
+    };
+
+    const auto original = generation();
+    const glm::vec3 color(.66f, .14f, .07f);
+    edit(color);
+    apply(ProjectActionKind::SelectScene, "local-fog");
+    require(projects.interaction().confirmLeave && generation() == original, "dirty scene switched without confirmation");
+    apply(ProjectActionKind::Cancel);
+    require(!projects.interaction().confirmLeave && generation() == original && selectedMesh().resolvedMaterial().diffuseColor == color,
+        "cancel changed the dirty project");
+
+    apply(ProjectActionKind::Open, malformed.u8string());
+    apply(ProjectActionKind::Discard);
+    require(generation() == original && projects.current().session.document().hasUnsavedChanges() &&
+        selectedMesh().resolvedMaterial().diffuseColor == color && projects.interaction().status.find("Open failed.") == 0,
+        "invalid project replaced the original or lost its edit");
+    apply(ProjectActionKind::Open, missingModel.u8string());
+    apply(ProjectActionKind::Discard);
+    require(generation() == original && projects.current().session.document().history().canUndo() &&
+        projects.interaction().status.find("Cannot load model source") != std::string_view::npos,
+        "missing source replaced the dirty project or lost its undo record");
+
+    apply(ProjectActionKind::SelectScene, "local-fog");
+    apply(ProjectActionKind::SaveBeforeLeaving);
+    require(projects.interaction().chooseSavePath, "an unnamed document did not ask for a save location");
+    apply(ProjectActionKind::Save, invalid.u8string());
+    require(generation() == original && projects.interaction().confirmLeave && projects.current().session.document().hasUnsavedChanges(),
+        "failed save advanced the pending scene switch");
+    apply(ProjectActionKind::SaveBeforeLeaving);
+    retire(apply(ProjectActionKind::Save, saved.u8string()));
+    require(generation() != original && sceneKind() == ViewerSceneKind::LocalFog, "save and leave did not activate local fog");
+    projects.apply({ProjectActionKind::Save, original, staleSave.u8string()});
+    require(!std::filesystem::exists(staleSave) && sceneKind() == ViewerSceneKind::LocalFog, "old-generation action wrote into the new session");
+
+    auto& old = projects.current().session;
+    old.modelImport().start(old.scene(), "tests/fixtures/packed.gltf");
+    require(old.modelImport().busy(), "could not queue the old generation's model request");
+    retire(apply(ProjectActionKind::SelectScene, "motion"));
+    auto& motion = projects.current().session;
+    RenderFrameOptions motionOptions;
+    motion.pollImports(motionOptions);
+    require(sceneKind() == ViewerSceneKind::Temporal && !motion.modelImport().busy() && !motion.document().hasUnsavedChanges(),
+        "the retired project's model request leaked into the new scene");
+    retire(apply(ProjectActionKind::SelectScene, "character"));
+    require(sceneKind() == ViewerSceneKind::Character, "character scene did not activate");
+    retire(apply(ProjectActionKind::SelectScene, "pbr"));
+    auto& session = projects.current().session;
+    auto& document = session.document();
+    require(sceneKind() == ViewerSceneKind::PbrGrid && !document.hasUnsavedChanges() &&
+        selectedMesh().resolvedMaterial().diffuseColor == color && !document.history().canUndo(),
+        "returning to the saved scene lost its material or inherited the old edit history");
+
+    auto* object = session.scene().findNode(session.initialSelection());
+    const ProjectDocument::NodeEditState previous(*object);
+    object->setVisible(false);
+    document.noteNodeEdit(*object, previous);
+    apply(ProjectActionKind::Close);
+    require(projects.interaction().confirmLeave && !projects.interaction().canSave &&
+        !apply(ProjectActionKind::SaveBeforeLeaving).closeWindow, "unsupported node edits were treated as saved");
+    require(!apply(ProjectActionKind::Cancel).closeWindow && !object->isVisibleSelf(), "cancel closed or altered the project");
+    apply(ProjectActionKind::Close);
+    require(apply(ProjectActionKind::Discard).closeWindow, "explicitly discarding did not allow close");
+    verifyViewerLegacyProjects(context, vulkan, folder);
+    std::cout << "Project cancel, failed load, failed save, stale action, four scene presets and close verified; "
+              << "saved file " << saved.u8string() << '\n';
 }
 
 CharacterTick verifyVampireTick(const char* backend, RenderContext& context, const FrameCallback& beginFrame,
@@ -7008,6 +7140,12 @@ int main(int argc, char** argv) {
             verifyViewerCharacterProject(vulkan, ViewerLegacyScene::Vulkan, argv[2], false);
             vulkan.waitIdle();
             require(vulkan.validationErrors() == 0, "reopened character project reported Vulkan validation errors");
+            return;
+        }
+        if (argc == 3 && testMode == "--verify-viewer-project-switch") {
+            verifyViewerProjectSwitch(gl, vulkan, argv[2]);
+            vulkan.waitIdle();
+            require(vulkan.validationErrors() == 0, "legacy project compatibility reported Vulkan validation errors");
             return;
         }
         if (testMode == "--verify-character-tick") {

@@ -22,7 +22,7 @@ struct ViewerFrameInput {
 class ViewerSession {
 public:
     ViewerSession(AssetManager& assets, ViewerSceneKind kind, ViewerLegacyScene legacyScene,
-        const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& importOptions);
+        const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& importOptions, bool restoreProject = false);
     ~ViewerSession();
     ViewerSession(const ViewerSession&) = delete;
     ViewerSession& operator=(const ViewerSession&) = delete;
@@ -46,12 +46,16 @@ public:
     void advanceFrame(double monotonicSeconds, const ViewerFrameInput& input, RenderFrameOptions& options);
     // 固定回放以每秒 60 tick 计算场景秒，角色与运动夹具使用同一个采样时刻。
     void sampleTick(unsigned tick, RenderFrameOptions& options);
+    // 只对待发布的候选会话调用。预设模型由文件中的实例记录恢复。
+    bool loadProject(const std::filesystem::path& path);
+    bool hasPendingProjectWork() const { return modelImport_.busy() || textures_.busy(); }
     void suspendFrame() { previousFrameTime_.reset(); }
     void close();
 
 private:
     Scene& initializeScene(AssetManager& assets, ViewerLegacyScene legacyScene, const ViewerShadowOptions& shadowOptions);
     void initializeLegacyScene(AssetManager& assets, ViewerLegacyScene legacyScene);
+    void prepareCharacter(bool play, bool applyShowcaseMaterial);
 
     ViewerSceneKind kind_;
     Scene scene_;

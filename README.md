@@ -59,6 +59,8 @@ cmake --build build/vulkan --config Release
 
 未指定演示或模型时，Viewer 直接打开材质展台并选中首颗材质球。两个后端接受同一组展示 ID，`--scene=pbr` 是材质展台，`--scene=local-fog` 是光雾，`--scene=motion` 是运动测试，`--scene=character` 是可播放的 Vampire。已有演示参数仍可使用。`--tick=30` 将场景时间固定为 0.5 秒。`--scene-snapshot=build/character.ppm` 将已呈现的首帧写入现有目录后退出，可加 `--no-ui` 获取纯画面。Vulkan 窗口截图需要交换链传输读回能力。
 
+两个后端都可用 `--project=路径.renderproj` 启动并按文件预设恢复项目。带空格的参数用引号包住。切换后端时先保存并关闭当前窗口，再用同一项目路径和另一个 `--backend` 启动。工作台的 **Scene** 可切换展示场景，并记住本次运行中每个场景最近保存或打开的项目。打开、切换或关窗遇到未保存编辑时，可选择保存、放弃或取消。项目读取失败时原场景继续可用。v2 无法保存节点变换和节点显隐，此时对话框保留放弃与取消选项。
+
 用 `--ssao` 或 `--gtao` 为实际单采样的内置 PBR 场景启用屏幕空间环境遮蔽。OpenGL 工作台的 Screen Space AO 面板可开关效果、选择算法、调节世界半径与强度，并查看实际模式及半分辨率。GTAO 程序不可用时使用 SSAO。多采样帧或缺少可用表面输入时，场景使用原有环境光照。使用 `screen_space_ao_gl`、`screen_space_gtao_gl` 或启用 Vulkan 后对应的 `_vulkan` 测试对照平墙、墙角、细杆与环境漫反射合成。
 
 用 `--hi-z` 请求不透明视深层级。Vulkan Viewer 的 smoke 日志记录实际层数。`depth_hierarchy_gl`、`depth_hierarchy_gl42` 和 `depth_hierarchy_vulkan` 分别检验视深范围或能力回退。

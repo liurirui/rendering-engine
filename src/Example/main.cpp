@@ -1,4 +1,5 @@
 #include "ViewerSession.h"
+#include "ViewerProjects.h"
 #include "ViewerClockSmoke.h"
 #include "OpenGLPresentation.h"
 #include "OpenGLWorkbenchUi.h"
@@ -50,28 +51,13 @@ using std::to_string;
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
     ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports,
     bool clockSmoke, bool noUi, ViewerWorkbenchSmoke uiSmoke, bool windowRecovery, ViewerPresentationSettings windowOptions,
-    const ViewerWindowReplay& replay);
+    const ViewerWindowReplay& replay, const std::filesystem::path& projectPath);
 #endif
 
-static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
-void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
-static glm::vec3 processInput(GLFWwindow* window, FlyCameraController& flyCamera, bool inputAvailable);
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
-    bool windowRecovery, ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay);
-
-class OpenGLCameraCallbacks {
-public:
-    OpenGLCameraCallbacks(GLFWwindow* window, FlyCameraController& camera) : window_(window) {
-        glfwSetWindowUserPointer(window_, &camera);
-        glfwSetMouseButtonCallback(window_, mouse_button_callback);
-        glfwSetScrollCallback(window_, scroll_callback);
-    }
-    ~OpenGLCameraCallbacks() { glfwSetWindowUserPointer(window_, nullptr); }
-
-private:
-    GLFWwindow* window_;
-};
+    bool windowRecovery, ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay,
+    const std::filesystem::path& projectPath);
 
 // 初始窗口尺寸
 const unsigned int SRC_WIDTH = 800;
@@ -156,6 +142,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     RenderFrameOptions frameOptions;
     ViewerPresentationSettings windowOptions;
     ViewerWindowReplay replay;
+    std::filesystem::path projectPath;
     std::optional<UpscalerMode> explicitUpscaler;
     frameOptions.display.enabled = true;
     frameOptions.bloom.enabled = false;
@@ -192,6 +179,13 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
             if (replay.snapshot.extension() != ".ppm") {
                 invalidReplayRequest = true;
                 Logger::Error("Expected --scene-snapshot with a .ppm file path.");
+            }
+        }
+        else if (argument.compare(0, 10, "--project=") == 0) {
+            projectPath = std::filesystem::u8path(argument.substr(10));
+            if (projectPath.extension() != ".renderproj") {
+                invalidReplayRequest = true;
+                Logger::Error("Expected --project with a .renderproj file path.");
             }
         }
         else if (argument == "--play-model") imports.play = true;
@@ -379,10 +373,11 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     }
     int result = 1;
     const bool smokeMode = smoke || imports.smoke || clockSmoke || windowRecovery || vulkanUiSmoke != ViewerWorkbenchSmoke::None;
-    if (!sceneSpecified && sceneKind == ViewerSceneKind::Default && !smokeMode && imports.path.empty())
+    if (!sceneSpecified && sceneKind == ViewerSceneKind::Default && !smokeMode && imports.path.empty() && projectPath.empty())
         sceneKind = ViewerSceneKind::PbrGrid;
     if (!arguments || invalidReplayRequest || ((replay.tick || !replay.snapshot.empty()) && smokeMode) ||
-        (!replay.snapshot.empty() && !imports.path.empty())) {
+        (!replay.snapshot.empty() && !imports.path.empty()) ||
+        (!projectPath.empty() && (smokeMode || !imports.path.empty()))) {
         Logger::Error("Viewer replay requires a registered scene outside the other smoke modes.");
     } else if (clockSmoke && (smoke || imports.smoke || !imports.path.empty())) {
         Logger::Error("The Viewer clock smoke requires its own model fixture.");
@@ -399,13 +394,13 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         }
         if (backend == "opengl") {
             result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports, clockSmoke, noUi,
-                windowRecovery, windowOptions, replay);
+                windowRecovery, windowOptions, replay, projectPath);
         }
         else if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
             result = runVulkanViewer(rootPath, validation || smoke || windowRecovery ||
                 vulkanUiSmoke != ViewerWorkbenchSmoke::None, smoke, frameOptions, sceneKind, shadowOptions, imports,
-                clockSmoke, noUi, vulkanUiSmoke, windowRecovery, windowOptions, replay);
+                clockSmoke, noUi, vulkanUiSmoke, windowRecovery, windowOptions, replay, projectPath);
 #else
             Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
@@ -444,7 +439,8 @@ static int requestOpenGLSwapInterval(bool vsync) {
 
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
-    bool windowRecovery, ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay) try {
+    bool windowRecovery, ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay,
+    const std::filesystem::path& projectPath) try {
     // 选择当前平台的 OpenGL 上下文和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
     // OpenGL ES 2.0 对应 GLSL 100
@@ -514,33 +510,24 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     auto screenQuad = createFullscreenQuad(openGLRenderContext);
     openGLRenderContext.windowsWidth = SRC_WIDTH;
     openGLRenderContext.windowsHeight = SRC_HEIGHT;
-    AssetManager assetManager(openGLRenderContext, rootPath);
+    ViewerProjects projects(openGLRenderContext, rootPath, ViewerLegacyScene::OpenGL, shadowOptions, sceneKind, imports, projectPath);
     std::shared_ptr<Shader> screenShader;
-    Renderer renderer(openGLRenderContext, assetManager);
-    int initialFramebufferWidth = 0;
-    int initialFramebufferHeight = 0;
-    glfwGetFramebufferSize(window, &initialFramebufferWidth, &initialFramebufferHeight);
-    renderer.resize(initialFramebufferWidth, initialFramebufferHeight);
-
+    ViewerWindowInput windowInput(window);
     OpenGLWorkbenchUi workbenchUi;
     EditorUI editorUI;
-    ViewerSession session(assetManager, sceneKind, ViewerLegacyScene::OpenGL, shadowOptions, imports);
     ViewerClockSmoke clockTest(clockSmoke);
-    auto& scene = session.scene();
-    auto& document = session.document();
-    auto& loader = session.modelImport();
-    auto& flyCamera = session.flyCamera();
-    const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
-    frameOptions.clearColor = session.clearColor();
-    if (replay.tick) session.sampleTick(*replay.tick, frameOptions);
-    editorUI.selectNode(scene, session.initialSelection(), sceneKind == ViewerSceneKind::PbrGrid);
-    if (session.isTemporalDemo()) glfwSetInputMode(window, GLFW_STICKY_KEYS, GLFW_TRUE);
-    std::string shownDemoLabel = session.sceneLabel();
-    if (!shownDemoLabel.empty())
-        glfwSetWindowTitle(window, ("Render Engine | OpenGL | " + shownDemoLabel).c_str());
-
-    // GLFW 事件只在窗口和会话同时存活时交给该会话的相机。
-    const OpenGLCameraCallbacks cameraCallbacks(window, flyCamera);
+    std::optional<ProjectAction> projectAction;
+    std::string shownDemoLabel;
+    const auto prepareProject = [&](ViewerSceneKind previous) {
+        auto& session = projects.current().session;
+        prepareViewerProjectFrame(session, previous, frameOptions, replay.tick);
+        windowInput.bind(session);
+        editorUI.selectNode(session.scene(), session.initialSelection(), session.sceneEntry().kind == ViewerSceneKind::PbrGrid);
+        shownDemoLabel = session.sceneLabel();
+        const auto title = shownDemoLabel.empty() ? "Render Engine | OpenGL" : "Render Engine | OpenGL | " + shownDemoLabel;
+        glfwSetWindowTitle(window, title.c_str());
+    };
+    prepareProject(sceneKind);
     if (!noUi && !workbenchUi.initialize(window, glsl_version)) {
         Logger::Error("Failed to initialize the OpenGL workbench UI.");
         return 1;
@@ -559,16 +546,38 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_BEGIN
 #else
-    while (!glfwWindowShouldClose(window))
+    while (true)
 #endif
     {
         const auto frameStart = glfwGetTime();
         glfwPollEvents();
-        if (glfwWindowShouldClose(window)) break;
+        if (windowInput.closeShortcut()) glfwSetWindowShouldClose(window, GLFW_TRUE);
+        if (glfwWindowShouldClose(window) && !projectAction) {
+            if (noUi) break;
+            glfwSetWindowShouldClose(window, GLFW_FALSE);
+            if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) == GLFW_TRUE) glfwRestoreWindow(window);
+            projectAction = ProjectAction{ProjectActionKind::Close, projects.current().session.scene().getInstanceId(), {}};
+        }
+        if (projectAction) {
+            auto update = projects.apply(*projectAction);
+            projectAction.reset();
+            if (update.closeWindow) break;
+            if (update.previous) {
+                prepareProject(update.previous->session.sceneEntry().kind);
+                screenShader.reset();
+                update.previous->session.close();
+            }
+        }
+        auto& project = projects.current();
+        auto& assetManager = project.assets;
+        auto& renderer = project.renderer;
+        auto& session = project.session;
+        auto& scene = session.scene();
+        auto& loader = session.modelImport();
         int display_w = 0, display_h = 0;
         glfwGetFramebufferSize(window, &display_w, &display_h);
         if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) || display_w <= 0 || display_h <= 0) {
-            processInput(window, flyCamera, false);
+            windowInput.suspend();
             session.suspendFrame();
             if (recovery) recovery->observeMinimizedWindow();
             glfwWaitEventsTimeout(0.01);
@@ -587,13 +596,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         glClear(GL_COLOR_BUFFER_BIT);
 
 
-        ViewerFrameInput input;
-        const bool focused = glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE;
-        input.cameraMotion = processInput(window, flyCamera, focused);
-        if (session.isTemporalDemo()) {
-            input.temporalKeys = readViewerTemporalKeys(window);
-            input.acceptTemporalKeys = focused && (noUi || !ImGui::GetIO().WantCaptureKeyboard);
-        }
+        const auto input = windowInput.sample(session.isTemporalDemo());
         if (!replay.tick)
             session.advanceFrame(recovery ? recovery->frameTime() : clockTest.frameTime(glfwGetTime(), session), input, frameOptions);
         if (session.isTemporalDemo()) {
@@ -640,8 +643,11 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         if (!noUi) {
             ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
             EditorWindowControls windowControls{windowOptions, windowStatus};
-            editorUI.draw(renderer, scene, assetManager, frame, presentation, flyCamera.isLooking(),
-                frameOptions, action, document, session.textures(), textureAction, &windowControls);
+            auto controls = projects.interaction();
+            const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
+            editorUI.draw(renderer, scene, assetManager, frame, presentation, session.flyCamera().isLooking(),
+                frameOptions, action, session.document(), session.textures(), textureAction, &windowControls, &controls);
+            projectAction = std::move(controls.action);
             if (action.cancel) loader.cancel();
             else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
             else if (action.retry) loader.retry(scene);
@@ -674,74 +680,13 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_END;
 #endif
+    auto& session = projects.current().session;
     session.close();
     workbenchUi.shutdown();
-    return loader.succeeded() && clockTest.succeeded() && (!recovery || recoveryPassed) && (!snapshot || snapshotWritten) ? 0 : 1;
+    return session.modelImport().succeeded() && clockTest.succeeded() && (!recovery || recoveryPassed) &&
+        (!snapshot || snapshotWritten) ? 0 : 1;
 }
 catch (const std::exception& error) {
     Logger::Error(error.what());
     return 1;
-}
-
-// 查询本帧 GLFW 按键状态并更新输入。
-// ---------------------------------------------------------------------------------------------------------
-static glm::vec3 processInput(GLFWwindow* window, FlyCameraController& flyCamera, bool inputAvailable)
-{
-    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
-        glfwSetWindowShouldClose(window, true);
-
-    const auto* io = ImGui::GetCurrentContext() ? &ImGui::GetIO() : nullptr;
-    const bool wasLooking = flyCamera.isLooking();
-    const bool looking = flyCamera.updateLookCapture(
-        glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS, inputAvailable, io && io->WantCaptureMouse);
-    if (looking != wasLooking) {
-        glfwSetInputMode(window, GLFW_CURSOR, looking ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
-    }
-    if (!looking) return glm::vec3(0.f);
-
-    // 捕获鼠标时 GLFW 会初始化虚拟光标，应在下次轮询事件前记录其起点。
-    double x = 0.0;
-    double y = 0.0;
-    glfwGetCursorPos(window, &x, &y);
-    flyCamera.sampleCursorPosition(x, y);
-
-    // 编辑器只有在右键观察模式下才将 WASDQE 交给相机，避免与 UI 操作冲突。
-    if (io && io->WantCaptureKeyboard) return glm::vec3(0.f);
-
-    const auto axis = [window](int positive, int negative) {
-        return static_cast<float>(glfwGetKey(window, positive) == GLFW_PRESS) -
-            static_cast<float>(glfwGetKey(window, negative) == GLFW_PRESS);
-    };
-    return {axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E), axis(GLFW_KEY_W, GLFW_KEY_S)};
-}
-
-static void mouse_button_callback(GLFWwindow* window, int button, int action, int) {
-    if (button != GLFW_MOUSE_BUTTON_RIGHT || action != GLFW_RELEASE) return;
-    auto* controller = static_cast<FlyCameraController*>(glfwGetWindowUserPointer(window));
-    if (!controller) return;
-    auto& flyCamera = *controller;
-
-    const bool wasLooking = flyCamera.isLooking();
-    if (wasLooking && glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE &&
-        glfwGetWindowAttrib(window, GLFW_ICONIFIED) == GLFW_FALSE) {
-        double x = 0.0;
-        double y = 0.0;
-        glfwGetCursorPos(window, &x, &y);
-        flyCamera.releaseLookCapture(x, y);
-    } else {
-        flyCamera.updateLookCapture(false, false, false);
-    }
-    if (wasLooking) glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-}
-
-
-// GLFW 在鼠标滚轮滚动时调用此回调。
-// ----------------------------------------------------------------------
-void scroll_callback(GLFWwindow* window, double xoffset, double yoffset)
-{
-    // 交给 ImGui 的滚轮不再改变相机；右键观察模式下始终调节相机 FOV。
-    auto* controller = static_cast<FlyCameraController*>(glfwGetWindowUserPointer(window));
-    if (controller && (controller->isLooking() || !ImGui::GetCurrentContext() || !ImGui::GetIO().WantCaptureMouse)) {
-        controller->scroll(static_cast<float>(yoffset));
-    }
 }

@@ -4,6 +4,7 @@
 #include "MaterialInspector.h"
 #include "MeshInspector.h"
 #include <Application/ProjectDocument.h>
+#include <Application/ProjectInteraction.h>
 #include <Application/ViewerPresentation.h>
 
 #include <cstddef>
@@ -66,7 +67,7 @@ public:
         const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
         RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
         MaterialTextures& textures, const MaterialTextureAction& textureAction = {},
-        EditorWindowControls* windowControls = nullptr);
+        EditorWindowControls* windowControls = nullptr, ProjectInteraction* project = nullptr);
 
 private:
     enum class GizmoOperation {

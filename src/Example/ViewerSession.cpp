@@ -18,40 +18,50 @@ std::optional<ProjectDocument::PresetModel> loadSceneModel(AssetManager& assets,
 }
 
 ViewerSession::ViewerSession(AssetManager& assets, ViewerSceneKind kind, ViewerLegacyScene legacyScene,
-    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& importOptions)
+    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& importOptions, bool restoreProject)
     : kind_(kind), scene_(legacyScene == ViewerLegacyScene::OpenGL ? "scene" : "Vulkan viewer"),
       camera_(glm::vec3(0.f, 0.f, 3.f)),
       document_(initializeScene(assets, legacyScene, shadowOptions), assets, viewerScene(kind).projectPreset,
-          loadSceneModel(assets, viewerScene(kind))),
+          restoreProject ? std::nullopt : loadSceneModel(assets, viewerScene(kind))),
       modelImport_(assets, scene_, importOptions), textures_(assets, modelImport_.queue()) {
-    if (kind_ == ViewerSceneKind::Character) {
-        auto& root = *scene_.getRootChildren().back();
-        initialSelection_ = character_ = root.getId();
-        ModelPlaybackState state;
-        state.sample.first = ModelClipSample{0, .5};
-        state.playing = importOptions.play;
-        if (!scene_.setModelPlayback(character_, state)) throw std::runtime_error("Could not pose the Viewer preset model.");
-        const auto bounds = frameViewerModel(scene_, root, camera_);
-        if (!bounds.isValid()) throw std::runtime_error("Viewer preset model has no visible bounds.");
-        const auto centre = bounds.center();
-        const float radius = glm::length(bounds.extents());
-        auto& floor = scene_.getRootChildren().front()->getTransform();
-        floor.setLocalPosition({centre.x, bounds.min.y - .08f * radius, centre.z});
-        floor.setLocalScale(glm::vec3(.16f * radius));
-        // 该 Collada 示例的透明材质在普通展示中不可见。只为展台实例设置不透明材质。
-        for (const auto* node : scene_.getMeshNodes()) {
-            if (scene_.modelPlaybackRootId(node->getId()) != character_) continue;
-            for (const auto& mesh : node->getMeshes()) {
-                if (!mesh->setMaterialOverride("alphaMode", MaterialAlphaMode::Opaque) ||
-                    !mesh->setMaterialOverride("opacity", 1.f))
-                    throw std::runtime_error("Could not prepare the Viewer preset model material.");
-            }
-        }
-    }
+    if (kind_ == ViewerSceneKind::Character && !restoreProject) prepareCharacter(importOptions.play, true);
     if (kind_ == ViewerSceneKind::Default && legacyScene == ViewerLegacyScene::VulkanSmoke) {
         // 七帧烟测的模型在首帧前同步挂接，文档仍按导入模型登记。
         const auto model = assets.loadModelAsset("tests/fixtures/packed.gltf");
         if (!model || !document_.attachModel(*model)) throw std::runtime_error("Vulkan Viewer smoke model failed to load.");
+    }
+}
+
+bool ViewerSession::loadProject(const std::filesystem::path& path) {
+    if (!document_.open(path)) return false;
+    if (kind_ == ViewerSceneKind::Character) prepareCharacter(false, false);
+    return true;
+}
+
+void ViewerSession::prepareCharacter(bool play, bool applyShowcaseMaterial) {
+    initialSelection_ = character_ = document_.modelInstanceNode(sceneEntry().presetModelId);
+    auto* root = scene_.findNode(character_);
+    if (!root) throw std::runtime_error("Viewer project is missing its preset character.");
+    ModelPlaybackState state;
+    state.sample.first = ModelClipSample{0, .5};
+    state.playing = play;
+    if (!scene_.setModelPlayback(character_, state)) throw std::runtime_error("Could not pose the Viewer preset model.");
+    const auto bounds = frameViewerModel(scene_, *root, camera_);
+    if (!bounds.isValid()) throw std::runtime_error("Viewer preset model has no visible bounds.");
+    const auto centre = bounds.center();
+    const float radius = glm::length(bounds.extents());
+    auto& floor = scene_.getRootChildren().front()->getTransform();
+    floor.setLocalPosition({centre.x, bounds.min.y - .08f * radius, centre.z});
+    floor.setLocalScale(glm::vec3(.16f * radius));
+    if (!applyShowcaseMaterial) return;
+    // 该 Collada 示例的透明材质在普通展示中不可见。只为展台实例设置不透明材质。
+    for (const auto* node : scene_.getMeshNodes()) {
+        if (scene_.modelPlaybackRootId(node->getId()) != character_) continue;
+        for (const auto& mesh : node->getMeshes()) {
+            if (!mesh->setMaterialOverride("alphaMode", MaterialAlphaMode::Opaque) ||
+                !mesh->setMaterialOverride("opacity", 1.f))
+                throw std::runtime_error("Could not prepare the Viewer preset model material.");
+        }
     }
 }
 

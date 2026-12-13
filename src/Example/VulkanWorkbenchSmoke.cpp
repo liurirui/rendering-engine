@@ -20,9 +20,9 @@ bool capturesWindow(unsigned frame) {
 }
 }
 
-VulkanWorkbenchSmoke::VulkanWorkbenchSmoke(VulkanRenderContext& context, AssetManager& viewerAssets, ViewerWorkbenchSmoke mode)
-    : context_(context), assets_(viewerAssets),
-      folder_(std::filesystem::u8path(assets_.resolvePath("logs/vulkan-ui-smoke")) / newPersistentId()),
+VulkanWorkbenchSmoke::VulkanWorkbenchSmoke(VulkanRenderContext& context, const AssetManager& viewerAssets, ViewerWorkbenchSmoke mode)
+    : context_(context),
+      folder_(std::filesystem::u8path(viewerAssets.resolvePath("logs/vulkan-ui-smoke")) / newPersistentId()),
       project_(folder_ / "cold-mip.renderproj"), image_(folder_ / "cold-mip.ppm"),
       captureFolder_(folder_.parent_path() / (mode == ViewerWorkbenchSmoke::SrgbWindowColor ? "capture-srgb" : "capture-default")),
       mode_(mode) {
@@ -38,7 +38,7 @@ VulkanWorkbenchSmoke::VulkanWorkbenchSmoke(VulkanRenderContext& context, AssetMa
     output.close();
     if (!output) throw std::runtime_error("Could not write the workbench cold mip fixture.");
 
-    AssetManager fixtureAssets(context_, assets_.getRootPath());
+    AssetManager fixtureAssets(context_, viewerAssets.getRootPath());
     ViewerSession fixture(fixtureAssets, ViewerSceneKind::Default, ViewerLegacyScene::Vulkan, {}, {});
     TextureVariant variant{{image_.u8string()}, true, {}};
     variant.sampler.mipmapMode = MipmapMode::Linear;
@@ -147,11 +147,11 @@ std::size_t VulkanWorkbenchSmoke::greenPixels(const RenderedFrame& frame) const 
     });
 }
 
-void VulkanWorkbenchSmoke::verifyOpenedProject(ViewerSession& session) const {
+void VulkanWorkbenchSmoke::verifyOpenedProject(ViewerSession& session, const AssetManager& assets) const {
     const auto* floor = session.floorTarget() ? session.floorTarget()->resolve(session.scene()) : nullptr;
     if (!floor) throw std::runtime_error("Vulkan workbench smoke lost its floor target.");
     const auto texture = floor->resolvedMaterial().diffuseMap;
-    const auto source = assets_.textureSource(texture);
+    const auto source = assets.textureSource(texture);
     Logger::Info("Vulkan cold mip open. status=" + session.document().status() +
         ", texture=" + (source ? source->path : "<none>") +
         ", mip count=" + std::to_string(texture ? textureMipCount(texture->desc()) : 0));
@@ -162,7 +162,7 @@ void VulkanWorkbenchSmoke::verifyOpenedProject(ViewerSession& session) const {
 }
 
 bool VulkanWorkbenchSmoke::afterPresent(unsigned frame, bool cleared, bool uiDrawn, const RenderFrameOptions& options,
-    const RenderedFrame& rendered, ViewerSession& session) {
+    const RenderedFrame& rendered, ViewerSession& session, const AssetManager& assets) {
     Logger::Info("Vulkan workbench smoke. frame=" + std::to_string(frame) + ", cleared=" +
         std::to_string(cleared) + ", ui=" + std::to_string(uiDrawn) + ", light markers=" +
         std::to_string(options.debugLightMarkers));
@@ -173,9 +173,9 @@ bool VulkanWorkbenchSmoke::afterPresent(unsigned frame, bool cleared, bool uiDra
         else if (capturesWindow(frame) && frame != 3) verifyWindowPixels(frame, cleared);
     }
     if (frame == 2) originalGreenPixels_ = greenPixels(rendered);
-    if (frame == 4) verifyOpenedProject(session);
     if (frame != 5) return false;
 
+    verifyOpenedProject(session, assets);
     const auto changed = greenPixels(rendered);
     Logger::Info("Vulkan cold mip project green scene pixels. before=" + std::to_string(originalGreenPixels_) +
         ", after=" + std::to_string(changed));

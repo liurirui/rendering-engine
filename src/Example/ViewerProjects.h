@@ -1,0 +1,60 @@
+#pragma once
+
+#include "ViewerSession.h"
+#include <Application/ProjectInteraction.h>
+#include <Engine/Renderer/Renderer.h>
+#include <map>
+
+namespace realtimerenderingengine {
+
+struct ViewerProject {
+    ViewerProject(RenderContext& context, const std::string& rootPath, ViewerSceneKind kind, ViewerLegacyScene legacy,
+        const ViewerShadowOptions& shadow, const ViewerImportOptions& imports, bool restored);
+
+    AssetManager assets;
+    Renderer renderer;
+    ViewerSession session;
+};
+
+struct ViewerProjectUpdate {
+    bool closeWindow = false;
+    // 转交旧项目，让宿主在设备安全边界排空上传和上一帧引用。
+    std::unique_ptr<ViewerProject> previous;
+};
+
+void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous, RenderFrameOptions& options,
+    std::optional<unsigned> tick);
+
+class ViewerProjects {
+public:
+    ViewerProjects(RenderContext& context, std::string rootPath, ViewerLegacyScene legacy,
+        const ViewerShadowOptions& shadow, ViewerSceneKind kind, const ViewerImportOptions& imports,
+        const std::filesystem::path& projectPath);
+
+    ViewerProject& current() { return *active_; }
+    ProjectInteraction interaction();
+    ViewerProjectUpdate apply(const ProjectAction& action);
+
+private:
+    std::unique_ptr<ViewerProject> create(ViewerSceneKind kind, ViewerLegacyScene legacy,
+        const ViewerImportOptions& imports, bool restore);
+    std::unique_ptr<ViewerProject> open(const std::filesystem::path& path);
+    bool canSave() const;
+    bool save(const std::filesystem::path& path);
+    ViewerProjectUpdate leave(ProjectAction action);
+    ViewerProjectUpdate confirmLeave();
+
+    RenderContext& context_;
+    std::string rootPath_;
+    ViewerLegacyScene legacy_;
+    ViewerShadowOptions shadow_;
+    std::unique_ptr<ViewerProject> active_;
+    std::filesystem::path path_;
+    std::map<ViewerSceneKind, std::filesystem::path> savedPaths_;
+    std::vector<ProjectSceneChoice> choices_;
+    std::optional<ProjectAction> leaving_;
+    bool chooseSavePath_ = false;
+    std::string status_;
+};
+
+}

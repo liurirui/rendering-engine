@@ -61,6 +61,20 @@ std::string readFile(const fs::path& path) {
     return bytes;
 }
 
+struct ProjectHeader {
+    std::string preset;
+    bool withMeshes = false;
+};
+
+std::optional<ProjectHeader> readHeader(std::istream& in) {
+    std::string magic;
+    ProjectHeader header;
+    if (!(in >> magic >> std::quoted(header.preset))) return {};
+    if (magic == "render-project-v2") header.withMeshes = true;
+    else if (magic != "render-project-v1") return {};
+    return header;
+}
+
 struct TemporaryFile {
     fs::path path;
     ~TemporaryFile() {
@@ -126,6 +140,13 @@ ProjectMeshSlots ProjectDocument::meshSlots(const ProjectMaterials& section) con
 
 bool ProjectDocument::attachModel(const ModelAsset& model) {
     return attachModel(model, newPersistentId());
+}
+
+SceneNode::Id ProjectDocument::modelInstanceNode(std::string_view persistentId) const {
+    const auto found = std::find_if(instances_.begin(), instances_.end(), [persistentId](const Instance& instance) {
+        return instance.id == persistentId;
+    });
+    return found != instances_.end() ? found->root : SceneNode::Id{};
 }
 
 bool ProjectDocument::attachModel(const ModelAsset& model, std::string id) {
@@ -211,12 +232,11 @@ bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& insta
 bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     std::istringstream in(bytes);
     in.imbue(std::locale::classic());
-    std::string magic, preset;
-    if (!(in >> magic >> std::quoted(preset)) || preset != preset_) return false;
+    const auto header = readHeader(in);
+    if (!header || header->preset != preset_) return false;
     const auto count = project_text::number(in);
     if (count > maxInstances) return false;
-    const bool withMeshes = magic == "render-project-v2";
-    if (!withMeshes && magic != "render-project-v1") return false;
+    const bool withMeshes = header->withMeshes;
     const std::string failure = validateOnly ? "Save failed. " : "Open failed. ";
     status_ = failure + "Check model instances and registered slots.";
     const auto revision = scene_.meshEditRevision();
@@ -347,6 +367,14 @@ bool ProjectDocument::open(const fs::path& path) try {
     return true;
 } catch (const std::exception&) {
     return false;
+}
+
+std::optional<std::string> ProjectDocument::filePreset(const fs::path& path) {
+    if (path.extension() != ".renderproj") return {};
+    std::istringstream input(readFile(path));
+    const auto header = readHeader(input);
+    if (!header) return {};
+    return header->preset;
 }
 
 NAMESPACE_END

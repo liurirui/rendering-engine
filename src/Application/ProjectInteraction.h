@@ -1,0 +1,40 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace realtimerenderingengine {
+
+enum class ProjectActionKind {
+    Save, Open, SelectScene, Close, SaveBeforeLeaving, Discard, Cancel
+};
+
+// value 是 UTF-8 项目路径或稳定场景 ID。场景世代由发起动作的工作台提供。
+struct ProjectAction {
+    ProjectActionKind kind;
+    std::uint64_t generation;
+    std::string value;
+};
+
+struct ProjectSceneChoice {
+    std::string_view id;
+    std::string_view label;
+};
+
+// 宿主构造当前帧的文档状态，Editor 仅写入用户动作。
+struct ProjectInteraction {
+    std::uint64_t generation;
+    const std::vector<ProjectSceneChoice>& scenes;
+    std::string_view sceneId;
+    std::string title;
+    std::string_view status;
+    bool confirmLeave = false;
+    bool chooseSavePath = false;
+    bool canSave = false;
+    std::optional<ProjectAction> action;
+};
+
+}
