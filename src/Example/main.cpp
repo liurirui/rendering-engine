@@ -1,11 +1,10 @@
-#include "ViewerModelImport.h"
-#include "ViewerScene.h"
-#include "FlyCameraController.h"
+#include "ViewerSession.h"
+#include "ViewerClockSmoke.h"
 #include "OpenGLPresentation.h"
 
 #include <glad.h>
 #include <glfw3.h>
-#include "ViewerTemporalInput.h"
+#include "ViewerWindowInput.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -45,33 +44,31 @@ using std::to_string;
 
 #ifdef RENDER_ENGINE_VULKAN
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
-    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports);
+    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke);
 #endif
 
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
-static void processInput(GLFWwindow* window, bool inputAvailable);
+static glm::vec3 processInput(GLFWwindow* window, FlyCameraController& flyCamera, bool inputAvailable);
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
-    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports);
+    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke);
+
+class OpenGLCameraCallbacks {
+public:
+    OpenGLCameraCallbacks(GLFWwindow* window, FlyCameraController& camera) : window_(window) {
+        glfwSetWindowUserPointer(window_, &camera);
+        glfwSetMouseButtonCallback(window_, mouse_button_callback);
+        glfwSetScrollCallback(window_, scroll_callback);
+    }
+    ~OpenGLCameraCallbacks() { glfwSetWindowUserPointer(window_, nullptr); }
+
+private:
+    GLFWwindow* window_;
+};
 
 // 初始窗口尺寸
 const unsigned int SRC_WIDTH = 800;
 const unsigned int SRC_HEIGHT = 600;
-
-// 相机
-Camera camera(glm::vec3(0.0f, 0.0f, 3.0f));
-static FlyCameraController flyCamera(camera);
-
-// 帧计时
-float deltaTime = 0.0f;	
-float lastFrame = 0.0f;
-
-// 光照
-glm::vec3 lightPos(1.2f, 1.0f, 2.0f);
-
-
-
-//int main(int argc, char* argv[])
 
 bool debugGPU = true;
 
@@ -141,6 +138,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 
     bool validation = false;
     bool smoke = false;
+    bool clockSmoke = false;
     ViewerImportOptions imports;
     ViewerSceneKind sceneKind = ViewerSceneKind::Default;
     ViewerShadowOptions shadowOptions;
@@ -155,6 +153,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--play-model") imports.play = true;
         else if (argument == "--model-smoke") imports.smoke = true;
         else if (argument == "--model-close-smoke") imports.smoke = imports.closeDuringUpload = true;
+        else if (argument == "--session-clock-smoke") clockSmoke = true;
         else if (argument.compare(0, 8, "--model=") == 0) imports.path = argument.substr(8);
         else if (argument == "--vk-validation") validation = true;
         else if (argument == "--vulkan-smoke") smoke = true;
@@ -319,18 +318,26 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         frameOptions.nativeTaa = false;
     }
     int result = 1;
-    if (backend == "opengl") {
-        result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports);
-    }
-    else if (backend == "vulkan") {
+    if (clockSmoke && (smoke || imports.smoke || !imports.path.empty())) {
+        Logger::Error("The Viewer clock smoke requires its own model fixture.");
+    } else {
+        if (clockSmoke) {
+            imports.path = "tests/fixtures/two_joints_morph.gltf";
+            imports.play = true;
+        }
+        if (backend == "opengl") {
+            result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports, clockSmoke);
+        }
+        else if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
-        result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions, sceneKind, shadowOptions, imports);
+            result = runVulkanViewer(rootPath, validation || smoke, smoke, frameOptions, sceneKind, shadowOptions, imports, clockSmoke);
 #else
-        Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
+            Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
-    }
-    else {
-        Logger::Error("Unknown rendering backend. backend=" + backend);
+        }
+        else {
+            Logger::Error("Unknown rendering backend. backend=" + backend);
+        }
     }
     glfwTerminate();
     Logger::Info("RenderEngine shutdown.");
@@ -339,7 +346,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 }
 
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
-    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports) {
+    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke) try {
     // 选择当前平台的 OpenGL 上下文和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
     // OpenGL ES 2.0 对应 GLSL 100
@@ -378,8 +385,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         return 1;
     }
     glfwMakeContextCurrent(window);
-    glfwSetMouseButtonCallback(window, mouse_button_callback);
-    glfwSetScrollCallback(window, scroll_callback);
     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     glfwSwapInterval(1); // 启用垂直同步
 
@@ -406,16 +411,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         Logger::Info("OpenGL context ready. version=" + std::to_string(device->apiMajor) + "." + std::to_string(device->apiMinor) +
             ", compute=" + (openGLRenderContext.computeCapabilities() ? "available" : "unavailable"));
     }
-    EditorUI editorUI;
-    if (!editorUI.initialize(window, glsl_version)) {
-        Logger::Error("Failed to initialize EditorUI.");
-        return 1;
-    }
-
-    // 清屏颜色属于窗口/应用状态，不属于 EditorUI。
-    frameOptions.clearColor = glm::vec4(0.45f, 0.55f, 0.60f, 1.00f);
-
-
     auto screenQuad = createFullscreenQuad(openGLRenderContext);
     openGLRenderContext.windowsWidth = SRC_WIDTH;
     openGLRenderContext.windowsHeight = SRC_HEIGHT;
@@ -427,108 +422,30 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     glfwGetFramebufferSize(window, &initialFramebufferWidth, &initialFramebufferHeight);
     renderer.resize(initialFramebufferWidth, initialFramebufferHeight);
 
-    std::string texturepath = rootPath + "/resources/textures/background.jpg";
+    EditorUI editorUI;
+    ViewerSession session(assetManager, sceneKind, ViewerLegacyScene::OpenGL, shadowOptions, imports);
+    ViewerClockSmoke clockTest(clockSmoke);
+    auto& scene = session.scene();
+    auto& document = session.document();
+    auto& loader = session.modelImport();
+    auto& flyCamera = session.flyCamera();
+    const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
+    frameOptions.clearColor = session.clearColor();
+    if (session.isTemporalDemo()) glfwSetInputMode(window, GLFW_STICKY_KEYS, GLFW_TRUE);
+    std::string shownDemoLabel = session.sceneLabel();
+    if (!shownDemoLabel.empty())
+        glfwSetWindowTitle(window, ("Render Engine | OpenGL | " + shownDemoLabel).c_str());
 
-    Scene scene("scene");
-    ViewerModelImport loader(assetManager, scene, imports);
-    MaterialTextures textures(assetManager, loader.queue());
-    MaterialTextureAction textureAction;
-    ViewerTemporalInput temporalInput;
-    std::string shownDemoLabel;
-    ViewerTemporalDemo demo;
-    std::array<ViewerLightEmitter, 4> pointLights{};
-    std::array<ViewerLightEmitter, 3> accentLights{};
-    const bool temporalDemo = sceneKind == ViewerSceneKind::Temporal;
-    if (temporalDemo) {
-        glfwSetInputMode(window, GLFW_STICKY_KEYS, GLFW_TRUE);
-        if (!demo.initialize(scene, assetManager)) {
-            Logger::Error("Temporal demo geometry unavailable.");
-            return 1;
-        }
-    } else if (sceneKind == ViewerSceneKind::Shadow) {
-        const auto shadowDemo = addViewerShadowDemo(scene, assetManager, viewerShadowDemoOrigin, shadowOptions);
-        if (!shadowDemo.caster) {
-            Logger::Error("Directional shadow demo geometry unavailable.");
-            return 1;
-        }
-        camera.setPosition(shadowDemo.cameraPosition);
-        camera.setOrientation(-90.f, 0.f);
-        glfwSetWindowTitle(window, "Render Engine | OpenGL | Directional shadows");
-    } else if (sceneKind == ViewerSceneKind::SpotShadow) {
-        const auto shadowDemo = addViewerSpotShadowDemo(scene, assetManager);
-        if (!shadowDemo.caster) {
-            Logger::Error("Spot shadow demo geometry unavailable.");
-            return 1;
-        }
-        camera.setPosition(shadowDemo.cameraPosition);
-        camera.setOrientation(-90.f, 0.f);
-        glfwSetWindowTitle(window, "Render Engine | OpenGL | Spot shadows");
-    } else if (sceneKind == ViewerSceneKind::PointShadow) {
-        const auto shadowDemo = addViewerPointShadowDemo(scene, assetManager);
-        if (!shadowDemo.caster) {
-            Logger::Error("Point shadow demo geometry unavailable.");
-            return 1;
-        }
-        camera.setPosition(shadowDemo.cameraPosition);
-        camera.setOrientation(-90.f, 0.f);
-        glfwSetWindowTitle(window, "Render Engine | OpenGL | Point shadows");
-    } else if (sceneKind == ViewerSceneKind::PbrGrid || sceneKind == ViewerSceneKind::LocalFog) {
-        const auto grid = addViewerPbrGrid(scene, assetManager);
-        if (!grid) {
-            Logger::Error("PBR sphere grid unavailable.");
-            return 1;
-        }
-        if (sceneKind == ViewerSceneKind::LocalFog && !addViewerLocalFog(scene)) {
-            Logger::Error("Local fog demo media unavailable.");
-            return 1;
-        }
-        camera.setPosition(grid.cameraPosition);
-        camera.setOrientation(-90.f, 0.f);
-        frameOptions.clearColor = {.023f, .026f, .031f, 1.f};
-        glfwSetWindowTitle(window, sceneKind == ViewerSceneKind::LocalFog
-            ? "Render Engine | OpenGL | Local fog" : "Render Engine | OpenGL | PBR material spheres");
-    } else if (sceneKind == ViewerSceneKind::Glass) {
-        if (!addViewerGlassDemo(scene, assetManager)) {
-            Logger::Error("Glass demo geometry unavailable.");
-            return 1;
-        }
-        camera.setPosition(viewerGlassCameraPosition);
-        camera.setOrientation(-90.f, 0.f);
-        glfwSetWindowTitle(window, "Render Engine | OpenGL | Glass transmission");
-    } else if (sceneKind == ViewerSceneKind::WeightedTransparency) {
-        if (!addViewerWeightedTransparencyDemo(scene, assetManager)) {
-            Logger::Error("Weighted transparency demo geometry unavailable.");
-            return 1;
-        }
-        camera.setPosition({0.f, 0.f, 4.f});
-        camera.setOrientation(-90.f, 0.f);
-        glfwSetWindowTitle(window, "Render Engine | OpenGL | Weighted transparency");
-    } else {
-        textureAction.label = "Change Floor Texture";
-        scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
-        if (auto* floor = createViewerFloor(scene, assetManager))
-            textureAction.target = MaterialTarget::capture(scene, *floor, MaterialScope::Instance);
-        if (!addViewerBloomSample(scene, assetManager)) Logger::Warn("Viewer Bloom sample could not be created.");
-        scene.AddLight(LightType::Direction, glm::vec3(-0.5f, -0.8f, -0.5f), glm::vec3(1.0f), 2.0f);
-        pointLights = {
-            addViewerPointLight(scene, assetManager, "Red Point Light",
-                {0.f, 6.f, 5.f}, {1.f, 0.f, 0.f}, 1.f, 7.f, {6.f, 0.f, 0.f}),
-            addViewerPointLight(scene, assetManager, "Green Point Light",
-                {2.f, 1.f, -3.f}, {0.f, 1.f, 0.f}, 1.f, 4.f, {0.f, 4.5f, 0.f}),
-            addViewerPointLight(scene, assetManager, "Blue Point Light",
-                {3.f, 8.5f, 0.f}, {0.f, 0.f, 1.f}, 1.2f, 7.f, {0.f, 0.f, 9.2f}),
-            addViewerPointLight(scene, assetManager, "White Point Light",
-                {-8.f, 3.f, -1.f}, {1.f, 1.f, 1.f}, .9f, 5.f, {2.9f, 2.9f, 2.9f}),
-        };
-        accentLights = addViewerAccentLights(scene, assetManager);
+    // GLFW 事件只在窗口和会话同时存活时交给该会话的相机。
+    const OpenGLCameraCallbacks cameraCallbacks(window, flyCamera);
+    if (!editorUI.initialize(window, glsl_version)) {
+        Logger::Error("Failed to initialize EditorUI.");
+        return 1;
     }
 
-    ProjectDocument document(scene, assetManager, "viewer-" + std::to_string(static_cast<int>(sceneKind)));
-    auto& history = document.history();
     const glm::vec3 outputLevels = openGLColorQuantizationLevels(GL_BACK_LEFT);
     std::uint32_t presentationFrame = 0;
 
-    double previousAnimationTime = glfwGetTime();
     // 主循环
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_BEGIN
@@ -536,25 +453,19 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     while (!glfwWindowShouldClose(window))
 #endif
     {
-        
-        /////
-        // 轮询 GLFW 事件并处理窗口尺寸与相机输入。
-        // EditorUI 在自己的模块中处理 ImGui Frame；应用层这里只轮询 GLFW 事件并处理相机输入。
         glfwPollEvents();
-        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0)
-        {
-            processInput(window, false);
+        if (glfwWindowShouldClose(window)) break;
+        int display_w = 0, display_h = 0;
+        glfwGetFramebufferSize(window, &display_w, &display_h);
+        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) || display_w <= 0 || display_h <= 0) {
+            processInput(window, flyCamera, false);
+            session.suspendFrame();
             glfwWaitEventsTimeout(0.01);
             continue;
         }
-        loader.advance(scene, &document, &camera);
-        if (textures.poll(scene, history)) frameOptions.resetMotionHistory = true;
+        session.pollImports(frameOptions);
         editorUI.beginFrame();
 
-        // 绘制当前帧
-        
-        int display_w, display_h;
-        glfwGetFramebufferSize(window, &display_w, &display_h);
         // 与 Vulkan 一样按当前物理帧缓冲同步，分配失败后下一帧可以重试。
         renderer.resize(display_w, display_h);
         glViewport(0, 0, display_w, display_h);
@@ -563,31 +474,22 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         glClear(GL_COLOR_BUFFER_BIT);
 
 
-
-        // 更新本帧时间
-       // --------------------
-        const auto currentAnimationTime = glfwGetTime();
-        const float currentFrame = static_cast<float>(currentAnimationTime);
-        deltaTime = currentFrame - lastFrame;
-        lastFrame = currentFrame;
-        frameOptions.time = lastFrame;
-        // 处理输入
-        // -----
-        processInput(window, glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE);
-        for (const auto& light : pointLights) light.syncLightPosition(scene);
-        for (const auto& light : accentLights) light.syncLightPosition(scene);
-        if (temporalDemo) {
-            if (temporalInput.update(window, demo, scene, camera, !ImGui::GetIO().WantCaptureKeyboard))
-                frameOptions.resetMotionHistory = true;
-            const auto label = demo.playbackLabel();
+        ViewerFrameInput input;
+        const bool focused = glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE;
+        input.cameraMotion = processInput(window, flyCamera, focused);
+        if (session.isTemporalDemo()) {
+            input.temporalKeys = readViewerTemporalKeys(window);
+            input.acceptTemporalKeys = focused && !ImGui::GetIO().WantCaptureKeyboard;
+        }
+        session.advanceFrame(clockTest.frameTime(glfwGetTime(), session), input, frameOptions);
+        if (session.isTemporalDemo()) {
+            const auto label = session.sceneLabel();
             if (shownDemoLabel != label) {
                 shownDemoLabel = label;
                 glfwSetWindowTitle(window, ("Render Engine | OpenGL | " + label).c_str());
             }
         }
-        scene.advanceModelPlaybacks(currentAnimationTime - previousAnimationTime);
-        previousAnimationTime = currentAnimationTime;
-        const auto frame = renderer.renderFrame(scene, camera, frameOptions);
+        const auto frame = renderer.renderFrame(scene, session.camera(), frameOptions);
         frameOptions.resetMotionHistory = false;
         glViewport(0, 0, display_w, display_h);
 
@@ -621,27 +523,31 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         }
         ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
         editorUI.draw(renderer, scene, assetManager, frame, presentation, flyCamera.isLooking(),
-            frameOptions, action, document, textures, textureAction);
+            frameOptions, action, document, session.textures(), textureAction);
         if (action.cancel) loader.cancel();
         else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
         else if (action.retry) loader.retry(scene);
         editorUI.render();
 
         glfwSwapBuffers(window);
+        if (clockTest.presented(session, frameOptions.time, displayedFrame)) break;
         if (loader.presented(renderer.getRenderStats(), displayedFrame)) break;
     }
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_END;
 #endif
-    textures.cancel();
-    loader.close();
-    textures.poll(scene, history);
-    return loader.succeeded() ? 0 : 1;
+    session.close();
+    editorUI.shutdown();
+    return loader.succeeded() && clockTest.succeeded() ? 0 : 1;
+}
+catch (const std::exception& error) {
+    Logger::Error(error.what());
+    return 1;
 }
 
 // 查询本帧 GLFW 按键状态并更新输入。
 // ---------------------------------------------------------------------------------------------------------
-static void processInput(GLFWwindow* window, bool inputAvailable)
+static glm::vec3 processInput(GLFWwindow* window, FlyCameraController& flyCamera, bool inputAvailable)
 {
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
         glfwSetWindowShouldClose(window, true);
@@ -653,7 +559,7 @@ static void processInput(GLFWwindow* window, bool inputAvailable)
     if (looking != wasLooking) {
         glfwSetInputMode(window, GLFW_CURSOR, looking ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
     }
-    if (!looking) return;
+    if (!looking) return glm::vec3(0.f);
 
     // 捕获鼠标时 GLFW 会初始化虚拟光标，应在下次轮询事件前记录其起点。
     double x = 0.0;
@@ -662,20 +568,20 @@ static void processInput(GLFWwindow* window, bool inputAvailable)
     flyCamera.sampleCursorPosition(x, y);
 
     // 编辑器只有在右键观察模式下才将 WASDQE 交给相机，避免与 UI 操作冲突。
-    if (io.WantCaptureKeyboard) {
-        return;
-    }
+    if (io.WantCaptureKeyboard) return glm::vec3(0.f);
 
     const auto axis = [window](int positive, int negative) {
         return static_cast<float>(glfwGetKey(window, positive) == GLFW_PRESS) -
             static_cast<float>(glfwGetKey(window, negative) == GLFW_PRESS);
     };
-    flyCamera.move(glm::vec3(axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E),
-        axis(GLFW_KEY_W, GLFW_KEY_S)), deltaTime);
+    return {axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E), axis(GLFW_KEY_W, GLFW_KEY_S)};
 }
 
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int) {
     if (button != GLFW_MOUSE_BUTTON_RIGHT || action != GLFW_RELEASE) return;
+    auto* controller = static_cast<FlyCameraController*>(glfwGetWindowUserPointer(window));
+    if (!controller) return;
+    auto& flyCamera = *controller;
 
     const bool wasLooking = flyCamera.isLooking();
     if (wasLooking && glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE &&
@@ -696,7 +602,8 @@ static void mouse_button_callback(GLFWwindow* window, int button, int action, in
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset)
 {
     // 交给 ImGui 的滚轮不再改变相机；右键观察模式下始终调节相机 FOV。
-    if (flyCamera.isLooking() || !ImGui::GetIO().WantCaptureMouse) {
-        flyCamera.scroll(static_cast<float>(yoffset));
+    auto* controller = static_cast<FlyCameraController*>(glfwGetWindowUserPointer(window));
+    if (controller && (controller->isLooking() || !ImGui::GetIO().WantCaptureMouse)) {
+        controller->scroll(static_cast<float>(yoffset));
     }
 }

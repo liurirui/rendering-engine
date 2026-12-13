@@ -5,7 +5,6 @@
 #include <Engine/Base/Camera.h>
 #include <algorithm>
 #include <cmath>
-#include <Engine/Assets/AssetTypes.h>
 #include <Application/ProjectDocument.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>

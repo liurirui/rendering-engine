@@ -2,7 +2,6 @@
 
 #include "ViewerScene.h"
 #include <Engine/Base/Camera.h>
-#include <glfw3.h>
 
 namespace realtimerenderingengine {
 
@@ -15,12 +14,6 @@ struct ViewerTemporalKeys {
 
 class ViewerTemporalInput {
 public:
-    bool update(GLFWwindow* window, ViewerTemporalDemo& demo, Scene& scene, Camera& camera, bool acceptKeys) {
-        const auto down = [&](int key) { return glfwGetKey(window, key) == GLFW_PRESS; };
-        return update({down(GLFW_KEY_F6), down(GLFW_KEY_F7), down(GLFW_KEY_HOME), down(GLFW_KEY_F8)},
-            demo, scene, camera, acceptKeys);
-    }
-
     bool update(ViewerTemporalKeys keys, ViewerTemporalDemo& demo, Scene& scene, Camera& camera, bool acceptKeys) {
         const bool toggle = acceptKeys && keys.pause && !previous_.pause;
         const bool step = acceptKeys && keys.step && !previous_.step;

@@ -1,5 +1,5 @@
-#include "ViewerModelImport.h"
-#include "ViewerScene.h"
+#include "ViewerSession.h"
+#include "ViewerClockSmoke.h"
 
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Base/Camera.h>
@@ -12,7 +12,7 @@
 #include <RHI/Vulkan/VulkanRenderContext.h>
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
-#include "ViewerTemporalInput.h"
+#include "ViewerWindowInput.h"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -72,7 +72,7 @@ Presentation presentFrame(VulkanRenderContext& context, const Texture2D* color, 
 } // 匿名命名空间结束
 
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
-    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports) {
+    ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
     std::unique_ptr<GLFWwindow, decltype(&glfwDestroyWindow)> window(
@@ -88,77 +88,23 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         }, validation);
 
         AssetManager assets(context, rootPath);
-        Scene scene("Vulkan viewer");
-        ViewerModelImport loader(assets, scene, imports);
-        ViewerTemporalDemo demo;
-        SceneNode* fogShadowCaster = nullptr;
-        const bool temporalDemo = sceneKind == ViewerSceneKind::Temporal;
-        Camera camera(temporalDemo ? glm::vec3(0, 0, 3.f) : glm::vec3(0, 1.75f, 2.f),
-            glm::vec3(0, 1, 0), -90.0f, temporalDemo ? 0.f : -26.f);
-        if (temporalDemo) {
-            glfwSetInputMode(window.get(), GLFW_STICKY_KEYS, GLFW_TRUE);
-            if (!demo.initialize(scene, assets)) throw std::runtime_error("Temporal demo geometry unavailable.");
-        } else if (sceneKind == ViewerSceneKind::Shadow) {
-            const auto shadowDemo = addViewerShadowDemo(scene, assets, viewerShadowDemoOrigin, shadowOptions);
-            if (!shadowDemo.caster) throw std::runtime_error("Directional shadow demo geometry unavailable.");
-            if (initialOptions.froxelFog.directionalLighting.enabled) fogShadowCaster = shadowDemo.caster;
-            camera.setPosition(shadowDemo.cameraPosition);
-            camera.setOrientation(-90.f, 0.f);
-        } else if (sceneKind == ViewerSceneKind::SpotShadow) {
-            const auto shadowDemo = addViewerSpotShadowDemo(scene, assets);
-            if (!shadowDemo.caster) throw std::runtime_error("Spot shadow demo geometry unavailable.");
-            camera.setPosition(shadowDemo.cameraPosition);
-            camera.setOrientation(-90.f, 0.f);
-        } else if (sceneKind == ViewerSceneKind::PointShadow) {
-            const auto shadowDemo = addViewerPointShadowDemo(scene, assets);
-            if (!shadowDemo.caster) throw std::runtime_error("Point shadow demo geometry unavailable.");
-            camera.setPosition(shadowDemo.cameraPosition);
-            camera.setOrientation(-90.f, 0.f);
-        } else if (sceneKind == ViewerSceneKind::PbrGrid || sceneKind == ViewerSceneKind::LocalFog) {
-            const auto grid = addViewerPbrGrid(scene, assets);
-            if (!grid) throw std::runtime_error("PBR sphere grid unavailable.");
-            if (sceneKind == ViewerSceneKind::LocalFog && !addViewerLocalFog(scene))
-                throw std::runtime_error("Local fog demo media unavailable.");
-            camera.setPosition(grid.cameraPosition);
-            camera.setOrientation(-90.f, 0.f);
-        } else if (sceneKind == ViewerSceneKind::Glass) {
-            if (!addViewerGlassDemo(scene, assets)) throw std::runtime_error("Glass demo geometry unavailable.");
-            camera.setPosition(viewerGlassCameraPosition);
-            camera.setOrientation(-90.f, 0.f);
-        } else if (sceneKind == ViewerSceneKind::WeightedTransparency) {
-            if (!addViewerWeightedTransparencyDemo(scene, assets)) throw std::runtime_error("Weighted transparency demo geometry unavailable.");
-            camera.setPosition({0.f, 0.f, 4.f});
-            camera.setOrientation(-90.f, 0.f);
-        } else {
-            const auto* floor = createViewerFloor(scene, assets);
-            if (!floor || !floor->resolvedMaterial().hasDiffuseMap()) throw std::runtime_error("Vulkan scene texture failed to load.");
-            if (!addViewerBloomSample(scene, assets)) {
-                if (smoke) throw std::runtime_error("Vulkan Viewer Bloom sample failed to load.");
-                Logger::Warn("Viewer Bloom sample could not be created.");
-            }
-            scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
-            scene.AddLight(LightType::Direction, glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1.0f), 2.0f);
-            const auto pointLight = addViewerPointLight(scene, assets, "Violet Point Light",
-                {.6f, 1.f, -.75f}, {.8f, .6f, 1.f}, 1.f, 8.f, {2.5f, 1.55f, 4.1f});
-            const auto accentLights = addViewerAccentLights(scene, assets);
-            if (smoke && (!pointLight.hasEmitter() || std::any_of(accentLights.begin(), accentLights.end(),
-                [](const ViewerLightEmitter& light) { return !light.hasEmitter(); }))) {
-                throw std::runtime_error("Vulkan Viewer light emitter failed to load.");
-            }
-            // 旧七帧回归固定首帧输入，异步窗口回归由独立的模型冒烟参数驱动。
-            if (smoke) scene.createModel("tests/fixtures/packed.gltf", assets);
-        }
-
         auto& shaders = assets.getShaderLibrary();
         const auto quad = createFullscreenQuad(context);
         if (!quad) throw std::runtime_error("Vulkan viewer presentation geometry failed to initialize.");
-
         glfwGetFramebufferSize(window.get(), &context.windowsWidth, &context.windowsHeight);
         Renderer renderer(context, assets);
-        ViewerTemporalInput temporalInput;
+        ViewerSession session(assets, sceneKind, smoke ? ViewerLegacyScene::VulkanSmoke : ViewerLegacyScene::Vulkan,
+            shadowOptions, imports);
+        ViewerClockSmoke clockTest(clockSmoke);
+        auto& scene = session.scene();
+        auto& loader = session.modelImport();
+        const bool temporalDemo = session.isTemporalDemo();
+        if (temporalDemo) glfwSetInputMode(window.get(), GLFW_STICKY_KEYS, GLFW_TRUE);
+        auto* fogShadowCaster = initialOptions.froxelFog.directionalLighting.enabled ? session.directionalShadowCaster() : nullptr;
+
         std::string shownDemoLabel;
         RenderFrameOptions options = initialOptions;
-        options.clearColor = (sceneKind == ViewerSceneKind::PbrGrid || sceneKind == ViewerSceneKind::LocalFog) ? glm::vec4(.023f, .026f, .031f, 1.f) : glm::vec4(.45f, .55f, .60f, 1.f);
+        options.clearColor = session.clearColor();
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
             PostProcessEffect::Afterimage, PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
         const unsigned int smokeFrames = sizeof(effects) / sizeof(effects[0]);
@@ -172,13 +118,19 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             FroxelLocalLightingStatus, std::uint32_t, FroxelTemporalStatus, glm::uvec3, std::uint32_t>> loggedFogStatus;
         bool lastFrameCleared = false;
         int lastWidth = 0, lastHeight = 0;
-        double previousAnimationTime = glfwGetTime();
         while (!glfwWindowShouldClose(window.get())) {
             glfwPollEvents();
-            loader.advance(scene, nullptr, &camera);
+            if (glfwWindowShouldClose(window.get())) break;
             int width = 0, height = 0;
             glfwGetFramebufferSize(window.get(), &width, &height);
+            if (glfwGetWindowAttrib(window.get(), GLFW_ICONIFIED) || width <= 0 || height <= 0) {
+                session.suspendFrame();
+                glfwWaitEventsTimeout(0.05);
+                continue;
+            }
+            session.pollImports(options);
             if (!context.beginFrame(width, height)) {
+                session.suspendFrame();
                 glfwWaitEventsTimeout(0.05);
                 continue;
             }
@@ -210,21 +162,17 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     Logger::Info("Vulkan Viewer moved the directional fog occluder.");
                 }
             }
-            const auto currentAnimationTime = glfwGetTime();
-            options.time = static_cast<float>(currentAnimationTime);
-            scene.advanceModelPlaybacks(currentAnimationTime - previousAnimationTime);
-            previousAnimationTime = currentAnimationTime;
-            if (temporalDemo) options.resetMotionHistory = temporalInput.update(window.get(), demo, scene, camera, true);
-            const auto frame = renderer.renderFrame(scene, camera, options);
+            ViewerFrameInput input;
+            if (temporalDemo) {
+                input.temporalKeys = readViewerTemporalKeys(window.get());
+                input.acceptTemporalKeys = true;
+            }
+            session.advanceFrame(clockTest.frameTime(glfwGetTime(), session), input, options);
+            const auto frame = renderer.renderFrame(scene, session.camera(), options);
+            options.resetMotionHistory = false;
             const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback,
                 frame.requestedUpscaler, frame.appliedUpscaler, frame.requestedUpscalerAvailability, frame.upscalerFallback);
-            const auto label = temporalDemo ? demo.playbackLabel() : sceneKind == ViewerSceneKind::Shadow ? "Directional shadows"
-                : sceneKind == ViewerSceneKind::SpotShadow ? "Spot shadows"
-                : sceneKind == ViewerSceneKind::PointShadow ? "Point shadows"
-                : sceneKind == ViewerSceneKind::PbrGrid ? "PBR material spheres"
-                : sceneKind == ViewerSceneKind::LocalFog ? "Local fog"
-                : sceneKind == ViewerSceneKind::Glass ? "Glass transmission"
-                : sceneKind == ViewerSceneKind::WeightedTransparency ? "Weighted transparency" : "";
+            const auto label = session.sceneLabel();
             if (frame.color && (sampleStatus != displayedSampleStatus || label != shownDemoLabel ||
                 frame.sceneExtent != shownSceneExtent || frame.displayExtent != shownDisplayExtent)) {
                 displayedSampleStatus = sampleStatus;
@@ -394,15 +342,17 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 }
             }
             ++frames;
+            if (clockTest.presented(session, options.time, !cleared)) break;
             if (loader.presented(renderer.getRenderStats(), !cleared)) break;
             if (smoke && frames == 2) glfwSetWindowSize(window.get(), 640, 360);
             if (smoke && frames == 5) glfwSetWindowSize(window.get(), 481, 321);
             if (smoke && frames == smokeFrames) break;
             if (glfwGetKey(window.get(), GLFW_KEY_ESCAPE) == GLFW_PRESS) break;
         }
-        loader.close();
+        session.close();
         context.waitIdle();
-        if (!loader.succeeded() || context.validationErrors() || (smoke && (frames != smokeFrames || targetExtents != 3 || clearFrames != 2))) {
+        if (!loader.succeeded() || !clockTest.succeeded() || context.validationErrors() ||
+            (smoke && (frames != smokeFrames || targetExtents != 3 || clearFrames != 2))) {
             throw std::runtime_error("Vulkan validation or resize smoke test failed.");
         }
         Logger::Info("Vulkan frames presented. frames=" + std::to_string(frames) +
