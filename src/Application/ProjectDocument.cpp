@@ -158,6 +158,8 @@ bool ProjectDocument::attachModel(const ModelAsset& model, std::string id) {
     instances_.push_back({std::move(id), std::move(source), node->getId(), subtree(*node)});
     try {
         if (scene_.attach(std::move(node))) {
+            // 挂接不会更换场景身份，但会改变可命中的几何和时域历史。
+            scene_.notifyMeshEdit();
             modelInstancesModified_ = true;
             return true;
         }

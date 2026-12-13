@@ -557,7 +557,7 @@ VkCommandBuffer VulkanRenderContext::windowDrawCommands() const {
     return s.frame;
 }
 
-void VulkanRenderContext::present() {
+bool VulkanRenderContext::present() {
     auto& s = *state_;
     if (!s.recording || s.rendering) throw std::logic_error("Invalid Vulkan frame state for presentation.");
     if (!transitionTexture(backbuffer(), TextureAccess::Present, {})) {
@@ -597,6 +597,7 @@ void VulkanRenderContext::present() {
         s.windowReadbackPresented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) s.resizePending = true;
     else requireVulkan(result, "Present Vulkan frame");
+    return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
 }
 
 void VulkanRenderContext::waitIdle() {

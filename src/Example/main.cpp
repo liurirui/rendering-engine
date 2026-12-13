@@ -538,6 +538,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         Logger::Error("Failed to initialize the OpenGL workbench UI.");
         return 1;
     }
+    if (!noUi) glfwSetWindowSize(window, 1280, 720);
     const bool snapshot = !replay.snapshot.empty();
     if (snapshot && !noUi) ImGui::GetIO().IniFilename = nullptr;
     bool snapshotWritten = false;
@@ -592,20 +593,25 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             glfwWaitEventsTimeout(0.01);
             continue;
         }
+        if (projectReplay) projectReplay->beforeImports(session);
+        session.pollImports(frameOptions);
         if (requestedSwapInterval != static_cast<int>(windowOptions.vsync))
             requestedSwapInterval = requestOpenGLSwapInterval(windowOptions.vsync);
-        session.pollImports(frameOptions);
         if (!noUi) workbenchUi.beginFrame();
-
-        // 与 Vulkan 一样按当前物理帧缓冲同步，分配失败后下一帧可以重试。
-        renderer.resize(display_w, display_h);
+        const auto windowStatus = viewerWindowStatus(window, "OpenGL",
+            requestedSwapInterval ? "Requested interval 1" : "Requested interval 0", display_w, display_h);
+        const auto layout = WorkspaceLayout::arrange(windowStatus, !noUi);
+        const auto* previous = windowInput.previous(layout, session, frameOptions.viewId);
+        const auto input = windowInput.sample(session.isTemporalDemo(), previous);
+        if (!noUi) editorUI.interact(scene, session.document(), previous, session.flyCamera().isLooking());
+        const auto& area = layout.pixels;
+        renderer.resize(area.size.x, area.size.y);
         glViewport(0, 0, display_w, display_h);
         const auto& clearColor = frameOptions.clearColor;
         glClearColor(clearColor.x * clearColor.w, clearColor.y * clearColor.w, clearColor.z * clearColor.w, clearColor.w);
         glClear(GL_COLOR_BUFFER_BIT);
 
 
-        const auto input = windowInput.sample(session.isTemporalDemo());
         if (!replay.tick) {
             const auto time = recovery ? recovery->frameTime() :
                 (projectReplay ? projectReplay->frameTime() : clockTest.frameTime(glfwGetTime(), session));
@@ -618,9 +624,11 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 glfwSetWindowTitle(window, ("Render Engine | OpenGL | " + label).c_str());
             }
         }
+        const auto meshRevision = scene.meshEditRevision();
         const auto frame = renderer.renderFrame(scene, session.camera(), frameOptions);
         frameOptions.resetMotionHistory = false;
-        glViewport(0, 0, display_w, display_h);
+        // 只有 OpenGL 窗口视口在这里从左上原点换到左下原点。
+        glViewport(area.origin.x, display_h - area.origin.y - area.size.y, area.size.x, area.size.y);
 
         glDisable(GL_DEPTH_TEST); // 绘制屏幕四边形时关闭深度测试，确保画面能够呈现。
         glDepthMask(GL_FALSE);
@@ -631,7 +639,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         }
         const bool showsFogSlice = frame.froxelDebugColor != nullptr;
         const auto* presentedColor = showsFogSlice ? frame.froxelDebugColor : frame.displayColor;
-        const bool displayedFrame = presentedColor && screenShader && screenQuad && display_w > 0 && display_h > 0;
+        const bool displayedFrame = presentedColor && screenShader && screenQuad && frame.displayExtent == area.size;
         const bool shaderDither = displayedFrame && frame.presentationDither && !showsFogSlice && outputLevels != glm::vec3(0.f);
         if (displayedFrame) {
             const ScopedOpenGLShaderDither dither(shaderDither);
@@ -642,7 +650,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             openGLRenderContext.bindTexture2D(0, presentedColor);
             openGLRenderContext.draw(*screenQuad, 0, 6);
         }
+        glViewport(0, 0, display_w, display_h);
         EditorPresentation presentation;
+        presentation.layout = layout;
         if (displayedFrame) {
             presentation.content = EditorDisplayContent::Scene;
             if (showsFogSlice) presentation.content = EditorDisplayContent::FroxelSlice;
@@ -650,27 +660,28 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 presentation.content = EditorDisplayContent::TemporalDiagnostic;
             presentation.dither = shaderDither;
         }
-        const auto windowStatus = viewerWindowStatus(window, "OpenGL",
-            requestedSwapInterval ? "Requested interval 1" : "Requested interval 0", display_w, display_h);
         if (!noUi) {
             ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
             EditorWindowControls windowControls{windowOptions, windowStatus};
             auto controls = projects.interaction();
             const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
-            editorUI.draw(renderer, scene, assetManager, frame, presentation, session.flyCamera().isLooking(),
+            editorUI.draw(renderer, scene, assetManager, frame, presentation,
                 frameOptions, action, session.document(), session.textures(), textureAction, &windowControls, &controls);
             projectAction = std::move(controls.action);
             if (action.cancel) loader.cancel();
             else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
             else if (action.retry) loader.retry(scene);
             if (recovery) recovery->afterEditorDraw();
-            if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus);
+            if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus,
+                frameOptions.renderScale, editorUI.selectedNodeId());
             workbenchUi.render();
         }
 
         const bool capture = recovery || snapshot || (projectReplay && projectReplay->wantsPixels());
         auto windowPixels = capture ? readOpenGLWindowRgb(display_w, display_h) : std::vector<std::uint8_t>{};
         glfwSwapBuffers(window);
+        windowInput.presented({layout, scene.getInstanceId(), frameOptions.viewId, frame.view,
+            presentation.content, frame.displayLensRemapsCoordinates, meshRevision});
         if (projectReplay) {
             if (!displayedFrame) throw std::runtime_error("OpenGL project replay did not present its scene.");
             projectReplayPassed = projectReplay->afterPresent(windowStatus, capture ? &windowPixels : nullptr);

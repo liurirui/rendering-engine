@@ -55,9 +55,9 @@ public:
             Logger::Error(std::string("Vulkan could not finish the acquired frame: ") + error.what());
         }
     }
-    void finish() {
+    bool finish() {
         presentAttempted_ = true;
-        context_.present();
+        return context_.present();
     }
 private:
     VulkanRenderContext& context_;
@@ -65,13 +65,19 @@ private:
 };
 
 Presentation recordPresentation(VulkanRenderContext& context, const Texture2D* color, Shader* shader, const Geometry& quad,
-    bool dither, std::uint32_t frameIndex) {
+    bool dither, std::uint32_t frameIndex, const WorkspaceRect& pixels) {
     FrameBufferInfo screen;
     ColorAttachment attachment;
     attachment.texture = &context.backbuffer();
     attachment.clearColor = glm::vec4(0.0f);
     screen.colorAttachments.push_back(attachment);
 
+    // 先定义整个交换链的背景，局部合成沿用后端已有的负高度视口和剪裁。
+    if (pixels.size != glm::ivec2(context.backbuffer().width(), context.backbuffer().height())) {
+        if (!context.beginRendering(screen)) throw std::runtime_error("Vulkan cannot clear the window background.");
+        context.endRendering();
+        screen.area = {pixels.origin.x, pixels.origin.y, pixels.size.x, pixels.size.y};
+    }
     Presentation content = Presentation::Clear;
     if (color && shader && context.transitionTexture(*color, TextureAccess::ShaderSample, {}) &&
         context.beginRendering(screen)) {
@@ -160,6 +166,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         };
         prepareProject(sceneKind);
         const bool showUi = !noUi && !smoke && (!imports.smoke || imports.keepWorkbenchInSmoke);
+        if (showUi) glfwSetWindowSize(window.get(), 1280, 720);
         if (showUi && !workbench.initialize(window.get())) throw std::runtime_error("Could not initialize Vulkan workbench input.");
         const bool snapshot = !replay.snapshot.empty();
         if (snapshot) {
@@ -237,9 +244,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 glfwWaitEventsTimeout(0.05);
                 continue;
             }
+            if (projectReplay) projectReplay->beforeImports(session);
             session.pollImports(options);
             context.setVSync(windowOptions.vsync);
             if (!context.beginFrame(width, height)) {
+                windowInput.suspend();
                 session.suspendFrame();
                 glfwWaitEventsTimeout(0.05);
                 continue;
@@ -256,7 +265,13 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             const auto screenShader = assets.getShaderLibrary().getPassStrict(screenHandle, ShaderPassType::Forward);
             const int displayWidth = static_cast<int>(backbuffer.width());
             const int displayHeight = static_cast<int>(backbuffer.height());
-            renderer.resize(displayWidth, displayHeight);
+            const auto windowStatus = viewerWindowStatus(window.get(), "Vulkan", presentModeLabel(context.windowPresentMode()),
+                displayWidth, displayHeight);
+            const auto layout = WorkspaceLayout::arrange(windowStatus, showUi);
+            const auto* previous = windowInput.previous(layout, session, options.viewId);
+            const auto input = windowInput.sample(session.isTemporalDemo(), previous);
+            if (showUi) editor.interact(scene, session.document(), previous, session.flyCamera().isLooking());
+            renderer.resize(layout.pixels.size.x, layout.pixels.size.y);
             if (displayWidth != lastWidth || displayHeight != lastHeight) {
                 lastWidth = displayWidth;
                 lastHeight = displayHeight;
@@ -277,12 +292,12 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                     Logger::Info("Vulkan Viewer moved the directional fog occluder.");
                 }
             }
-            const auto input = windowInput.sample(session.isTemporalDemo());
             if (!replay.tick) {
                 const auto time = recovery ? recovery->frameTime() :
                     (projectReplay ? projectReplay->frameTime() : clockTest.frameTime(glfwGetTime(), session));
                 session.advanceFrame(time, input, options);
             }
+            const auto meshRevision = scene.meshEditRevision();
             const auto frame = renderer.renderFrame(scene, session.camera(), options);
             options.resetMotionHistory = false;
             const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback,
@@ -319,13 +334,13 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             const bool missingDisplay = (smoke && frames == 4) || (workbenchSmoke && frames == 1);
             const bool froxel = showUi && frame.froxelDebugColor;
             const auto* display = froxel ? frame.froxelDebugColor : frame.displayColor;
-            const auto presentation = recordPresentation(context, display, missingDisplay ? nullptr : screenShader.get(),
-                *quad, frame.presentationDither && !froxel, frames);
-            const auto windowStatus = viewerWindowStatus(window.get(), "Vulkan", presentModeLabel(context.windowPresentMode()),
-                displayWidth, displayHeight);
+            const bool usable = !missingDisplay && frame.displayExtent == layout.pixels.size;
+            const auto presentation = recordPresentation(context, display, usable ? screenShader.get() : nullptr,
+                *quad, frame.presentationDither && !froxel, frames, layout.pixels);
             bool uiDrawn = false;
+            EditorPresentation state;
+            state.layout = layout;
             if (showUi) {
-                EditorPresentation state;
                 if (presentation == Presentation::Scene) {
                     state.content = froxel ? EditorDisplayContent::FroxelSlice :
                         frame.exposure == ExposureStatus::DisplayDiagnostic ? EditorDisplayContent::TemporalDiagnostic :
@@ -336,7 +351,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
                 EditorWindowControls windowControls{windowOptions, windowStatus};
                 auto controls = projects.interaction();
-                editor.draw(renderer, scene, assets, frame, state, session.flyCamera().isLooking(), options, action,
+                editor.draw(renderer, scene, assets, frame, state, options, action,
                     session.document(), session.textures(), textureAction, &windowControls, &controls);
                 projectAction = std::move(controls.action);
                 if (action.cancel) loader.cancel();
@@ -344,7 +359,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 else if (action.retry) loader.retry(scene);
                 if (workbenchSmoke) workbenchSmoke->afterEditorDraw(frames);
                 if (recovery) recovery->afterEditorDraw();
-                if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus);
+                if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus,
+                    options.renderScale, editor.selectedNodeId());
                 uiDrawn = recordWorkbench(context, workbench);
             }
             if (workbenchSmoke) workbenchSmoke->recordWindowPixels(frames);
@@ -355,7 +371,9 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 throw std::runtime_error("Vulkan Viewer snapshot requires window transfer readback.");
             if ((recoveryReadback || snapshot || projectReadback) && !context.recordWindowReadback())
                 throw std::runtime_error("Vulkan recovery could not record a window readback.");
-            acquired.finish();
+            const bool presented = acquired.finish();
+            windowInput.presented({layout, scene.getInstanceId(), options.viewId, frame.view,
+                presented && uiDrawn ? state.content : EditorDisplayContent::None, frame.displayLensRemapsCoordinates, meshRevision});
             const bool cleared = presentation == Presentation::Clear;
             if (cleared) {
                 ++clearFrames;

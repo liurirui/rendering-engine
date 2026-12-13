@@ -2,6 +2,7 @@
 #include "ViewerSession.h"
 #include "ViewerWindowPresentation.h"
 
+#include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Renderer/Renderer.h>
 #include <imgui_impl_glfw.h>
@@ -21,14 +22,16 @@ void require(bool success, const char* failure) {
     if (!success) throw std::runtime_error(failure);
 }
 
-ImGuiWindow& panel() {
-    auto* window = ImGui::FindWindowByName(editor);
+ImGuiWindow& panel(const char* name = editor) {
+    auto* window = ImGui::FindWindowByName(name);
     if (!window) throw std::runtime_error("Viewer project replay cannot find its Editor panel.");
     return *window;
 }
 
 void activate(const char* text) {
-    ImGui::ActivateItemByID(panel().GetID(text));
+    const std::string_view id(text);
+    const auto* name = id == "Scene" ? "Workspace header" : id == "Undo" ? "Workspace tools" : editor;
+    ImGui::ActivateItemByID(panel(name).GetID(text));
 }
 
 void chooseScene(const char* label) {
@@ -60,6 +63,10 @@ bool hasSavedColor(const Mesh& mesh) {
 ViewerProjectReplay::ViewerProjectReplay(GLFWwindow* window, const std::filesystem::path& output)
     : window_(window), output_(output) {
     ImGui::GetIO().IniFilename = nullptr;
+    // 仅回放进程接管指针位置。窗口缩放可能触发系统位置通知，不能覆盖回放刚注入的逻辑坐标。
+    glfwSetCursorPosCallback(window_, nullptr);
+    glfwSetCursorEnterCallback(window_, nullptr);
+    ImGui_ImplGlfw_CursorEnterCallback(window_, GLFW_TRUE);
     std::filesystem::create_directories(output_);
     for (const auto* name : shots) std::filesystem::remove(output_ / (std::string(name) + ".ppm"));
 }
@@ -87,14 +94,34 @@ void ViewerProjectReplay::noteSize(const ViewerWindowStatus& status) const {
         ", DPI scale=" + std::to_string(scale.x) + "x" + std::to_string(scale.y));
 }
 
-void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered, const ViewerWindowStatus& status) {
+void ViewerProjectReplay::beforeImports(ViewerSession& session) {
+    if (frame_ != 30) return;
+    // 模拟本轮设备上传完成。新球位于相机到原球心的射线上，遮挡上次看到的球。
+    const auto* sphere = savedSphere(session.scene());
+    require(sphere && !sphere->getMeshes().empty(), "Missing occlusion target.");
+    const auto& source = *sphere->getMeshes().front();
+    require(bool(source.geometryAsset()), "Missing occlusion geometry.");
+    ModelAsset model;
+    model.sourcePath = "viewport-occluder.obj";
+    model.meshes.push_back(std::make_shared<MeshAsset>(*source.geometryAsset()));
+    model.meshes.front()->material = std::make_shared<MaterialAsset>();
+    model.root = std::make_shared<ModelNodeAsset>();
+    model.root->name = "New foreground model";
+    model.root->meshIndices.push_back(0);
+    auto& transform = model.root->localTransform;
+    transform = sphere->getTransform().worldMatrix();
+    transform[3] = glm::mix(transform[3], glm::vec4(session.camera().position(), 1.f), .25f);
+    require(session.document().attachModel(model), "Cannot attach foreground model.");
+    attachedNode_ = session.scene().getRootChildren().back()->getId();
+}
+
+void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered,
+    const ViewerWindowStatus& status, float scale, std::uint64_t selected) {
     capture_ = nullptr;
     switch (frame_) {
     case 0:
         expectProject(session, "pbr");
         noteSize(status);
-        ImGui::SetWindowPos(editor, {0, 0});
-        ImGui::SetWindowSize(editor, {420, 600});
         break;
     case 1: {
         const auto* target = savedSphere(session.scene());
@@ -105,12 +132,21 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         Logger::Info("Viewer project replay cold-opened saved red=" + std::to_string(viewer_project_replay::savedColor.r));
         const auto position = target->getTransform().worldMatrix()[3];
         const auto clip = rendered.view.viewProjection() * position;
-        const auto size = ImGui::GetIO().DisplaySize;
-        const ImVec2 point((.5f + .5f * clip.x / clip.w) * size.x, (.5f - .5f * clip.y / clip.w) * size.y);
-        require(clip.w > 0.f && point.x > panel().Rect().Max.x && point.x < size.x && point.y > 0.f && point.y < size.y,
+        // 用固定首屏规格独立求点，防止宿主和回放一起错误使用全窗。
+        require(status.logicalSize == glm::ivec2(1280, 720), "Unexpected Viewer replay window size.");
+        const ImVec2 point(212.f + (.5f + .5f * clip.x / clip.w) * 788.f,
+            76.f + (.5f - .5f * clip.y / clip.w) * 482.f);
+        require(clip.w > 0.f && point.x >= 212.f && point.x < 1000.f && point.y >= 76.f && point.y < 558.f &&
+            point.x < panel().Rect().Min.x && rendered.displayExtent == glm::ivec2(788, 482),
             "Viewer material replay target is outside the free viewport.");
+        require(std::abs(rendered.view.projection[1][1] / rendered.view.projection[0][0] - 788.f / 482.f) < 1.e-5f,
+            "Viewer camera aspect does not follow the displayed image.");
+        if (rendered.requestedUpscaler == UpscalerMode::Taau && scale == .67f)
+            require(rendered.appliedUpscaler == UpscalerMode::Taau && rendered.sceneExtent == glm::ivec2(528, 323),
+                "The 0.67 viewport replay did not reconstruct from the expected scene pixels.");
+        Logger::Info("Viewer project replay display=788x482, scene=" + std::to_string(rendered.sceneExtent.x) + "x" +
+            std::to_string(rendered.sceneExtent.y) + ", upscaler=" + upscalerModeText(rendered.appliedUpscaler));
         Logger::Info("Viewer project replay viewport click=" + std::to_string(point.x) + "," + std::to_string(point.y));
-        ImGui_ImplGlfw_CursorEnterCallback(window_, GLFW_TRUE);
         ImGui_ImplGlfw_CursorPosCallback(window_, point.x, point.y);
         break;
     }
@@ -187,6 +223,7 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         require(state.playing && state.sample.first->seconds == .75, "Viewer play did not reach .75 source seconds.");
         Logger::Info("Viewer project replay played to source seconds=" + std::to_string(state.sample.first->seconds));
         capture_ = "playing";
+        ImGui_ImplGlfw_CursorPosCallback(window_, 465, 280);
         activate("Pause");
         break;
     }
@@ -200,7 +237,13 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         glfwSetWindowSize(window_, 930, 570);
         break;
     }
-    case 24: {
+    case 24:
+        // 本次滚轮与尺寸变化同批到达，没有与新矩形匹配的成功帧，不能让镜头跳动。
+        require(status.logicalSize == glm::ivec2(930, 570) && rendered.displayExtent == glm::ivec2(930, 468) &&
+            session.camera().verticalFov() == previousFov_, "A stale viewport consumed the zoom.");
+        ImGui_ImplGlfw_ScrollCallback(window_, 0., 3.);
+        break;
+    case 25: {
         const auto& state = characterState(session);
         require(!state.playing && state.sample.first->seconds == pausedAt_ &&
             session.camera().verticalFov() == previousFov_ - 3.f && status.logicalSize == glm::ivec2(930, 570),
@@ -212,16 +255,35 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         activate("Scene");
         break;
     }
-    case 25: chooseScene("PBR material spheres"); break;
-    case 27: {
+    case 26: chooseScene("PBR material spheres"); break;
+    case 28: {
         expectProject(session, "pbr");
         const auto* sphere = savedSphere(session.scene());
         require(sphere && !sphere->getMeshes().empty() && hasSavedColor(*sphere->getMeshes().front()) &&
             !session.document().history().canRedo(), "Returning to PBR did not restore the saved project color override.");
         Logger::Info("Viewer project replay returned to saved red=" + std::to_string(viewer_project_replay::savedColor.r));
         capture_ = "returned";
+        const auto clip = rendered.view.viewProjection() * sphere->getTransform().worldMatrix()[3];
+        ImGui_ImplGlfw_CursorPosCallback(window_, (.5f + .5f * clip.x / clip.w) * 930.f,
+            76.f + (.5f - .5f * clip.y / clip.w) * 468.f);
         break;
     }
+    case 29:
+        originalSelection_ = selected;
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+        break;
+    case 30:
+        require(attachedNode_ && selected == originalSelection_, "Unpresented geometry consumed a stale click.");
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+        break;
+    case 31:
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+        break;
+    case 32:
+        require(selected == attachedNode_, "The newly presented foreground model was not selectable.");
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+        Logger::Info("Viewer project replay rejected stale selection and picked the presented foreground model.");
+        break;
     }
 }
 
@@ -233,7 +295,7 @@ bool ViewerProjectReplay::afterPresent(const ViewerWindowStatus& status, const s
             ++written_;
         }
     }
-    if (++frame_ != 28) return false;
+    if (++frame_ != 33) return false;
     require(captures_ == shots.size(), "Viewer project replay did not request all expected window frames.");
     Logger::Info("Viewer project replay captured window frames=" + std::to_string(written_) + "/" +
         std::to_string(captures_) + (written_ == captures_ ? "" : "; window transfer unavailable"));

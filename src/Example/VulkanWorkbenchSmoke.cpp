@@ -134,7 +134,9 @@ void VulkanWorkbenchSmoke::verifyWindowPixels(unsigned frame, bool cleared) cons
     for (std::size_t channel = 0; channel < read.size(); ++channel) {
         if (std::abs(read[channel] - markerRgb[channel]) > 1)
             throw std::runtime_error("Vulkan workbench swatch used the wrong display encoding.");
-        if (cleared && pixels->rgb.at(pixels->rgb.size() - 3 + channel) != 0)
+        // 右下角属于状态栏。检查未被控件覆盖的场景中点。
+        const auto centre = (std::size_t(pixels->height / 2) * pixels->width + pixels->width / 2) * 3;
+        if (cleared && pixels->rgb.at(centre + channel) != 0)
             throw std::runtime_error("Vulkan fallback did not clear the scene outside the UI.");
     }
 }

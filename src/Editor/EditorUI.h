@@ -5,7 +5,7 @@
 #include "MeshInspector.h"
 #include <Application/ProjectDocument.h>
 #include <Application/ProjectInteraction.h>
-#include <Application/ViewerPresentation.h>
+#include <Application/Workspace.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -39,11 +39,10 @@ struct MaterialTextureAction {
     std::optional<MaterialTarget> target;
 };
 
-enum class EditorDisplayContent { Scene, TemporalDiagnostic, FroxelSlice, None };
-
 struct EditorPresentation {
     EditorDisplayContent content = EditorDisplayContent::None;
     bool dither = false;
+    WorkspaceLayout layout;
 };
 
 struct EditorWindowControls {
@@ -59,12 +58,16 @@ public:
     EditorUI(const EditorUI&) = delete;
     EditorUI& operator=(const EditorUI&) = delete;
 
+    std::uint64_t selectedNodeId() const { return selectedNodeId_; }
     // 材质展台可将选中槽的现有检查器放到工作台首屏。
     void selectNode(const Scene& scene, std::uint64_t id, bool materialFirst = false);
 
+    // 在推进本帧场景和相机前处理上次呈现的视口。过期、未呈现或只读画面传空。
+    void interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, bool cameraIsLooking);
+
     // 在宿主已开始的 ImGui 帧内构造面板和绘制数据。
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
-        const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
+        const RenderedFrame& frame, const EditorPresentation& presentation,
         RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
         MaterialTextures& textures, const MaterialTextureAction& textureAction = {},
         EditorWindowControls* windowControls = nullptr, ProjectInteraction* project = nullptr);
@@ -79,11 +82,12 @@ private:
 
     void drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
     void drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh);
-    bool drawTransformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
-        const glm::vec2& viewportSize, ProjectDocument& document);
+    bool transformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
+        const WorkspaceRect& image, ProjectDocument* input);
     void applyGizmoDelta(SceneNode& object, const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);
 
+    bool compactOpen_ = false;
     bool showDemoWindow_ = false;
     bool showAuxiliaryWindow_ = false;
     bool showVolumes_ = false;

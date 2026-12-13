@@ -2,6 +2,7 @@
 
 #include "ViewerSession.h"
 #include <glfw3.h>
+#include <Application/Workspace.h>
 
 namespace realtimerenderingengine {
 
@@ -15,7 +16,9 @@ public:
 
     void bind(ViewerSession& session);
     void suspend();
-    ViewerFrameInput sample(bool temporal);
+    const PresentedViewport* previous(const WorkspaceLayout& layout, ViewerSession& session, RenderViewId view) const;
+    void presented(const PresentedViewport& viewport) { presented_ = viewport; }
+    ViewerFrameInput sample(bool temporal, const PresentedViewport* previous);
     bool closeShortcut();
 
 private:
@@ -24,6 +27,7 @@ private:
 
     GLFWwindow* window_;
     FlyCameraController* camera_ = nullptr;
+    PresentedViewport presented_;
     bool escapeWasDown_ = false;
 };
 

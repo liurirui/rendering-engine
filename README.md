@@ -59,6 +59,8 @@ cmake --build build/vulkan --config Release
 
 未指定演示或模型时，Viewer 直接打开材质展台并选中首颗材质球。两个后端接受同一组展示 ID，`--scene=pbr` 是材质展台，`--scene=local-fog` 是光雾，`--scene=motion` 是运动测试，`--scene=character` 是可播放的 Vampire。已有演示参数仍可使用。`--tick=30` 将场景时间固定为 0.5 秒。`--scene-snapshot=build/character.ppm` 将已呈现的首帧写入现有目录后退出，可加 `--no-ui` 获取纯画面。Vulkan 窗口截图需要交换链传输读回能力。
 
+工作台默认以 1280×720 启动。中间的场景画面用于左键选取、滚轮变焦和按住右键漫游。工具栏提供选择、移动、旋转与缩放。窄窗下用 **Panels** 临时打开面板。调整窗口大小后，等新画面显示再操作。体积切片、时域诊断和改变画面坐标的镜头效果下暂停视口交互。`--no-ui` 沿用全窗呈现。
+
 两个后端都可用 `--project=路径.renderproj` 启动并按文件预设恢复项目。带空格的参数用引号包住。切换后端时先保存并关闭当前窗口，再用同一项目路径和另一个 `--backend` 启动。工作台的 **Scene** 可切换展示场景，并记住本次运行中每个场景最近保存或打开的项目。打开、切换或关窗遇到未保存编辑时，可选择保存、放弃或取消。项目读取失败时原场景继续可用。v2 无法保存节点变换和节点显隐，此时对话框保留放弃与取消选项。
 
 窗口与离屏对照使用相同场景 ID，固定 `--tick=30`、800×600、曝光 1.35，并从新会话的首个抖动采样开始。使用 `--no-ui --scene-snapshot=现有目录/窗口.ppm` 取得窗口帧。启用 Vulkan 的构建可运行 CTest `viewer_scene_offscreen`，或用 `backend_render_parity --capture-viewer-gallery 输出目录 30` 导出同一机位的双端离屏帧。

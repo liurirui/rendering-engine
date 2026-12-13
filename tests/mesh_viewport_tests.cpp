@@ -125,9 +125,14 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     glm::vec2 boxX;
     glm::ivec2 sample{-1, -1};
     unsigned char pixel[4]{};
+    const auto layout = WorkspaceLayout::arrange({"OpenGL", {}, {width, height}, {width, height}}, false);
+    PresentedViewport previous;
     const auto draw = [&](ImGuiID activateNext = 0, const char* shot = nullptr) {
         glfwPollEvents();
         workbenchUi.beginFrame();
+        editor.interact(scene, document, previous.matches(layout, scene.getInstanceId(), options.viewId,
+            camera.getView(1.f).cameraId, scene.meshEditRevision()) ? &previous : nullptr, false);
+        const auto meshRevision = scene.meshEditRevision();
         const auto frame = renderer.renderFrame(scene, camera, options);
         options.resetMotionHistory = false;
         require(frame.displayColor && !frame.displayLensRemapsCoordinates, "scene viewport unavailable");
@@ -141,7 +146,7 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
         shader->setVec3("outputQuantizationLevels", glm::vec3(0));
         context.bindTexture2D(0, frame.displayColor);
         context.draw(*quad, 0, 6);
-        editor.draw(renderer, scene, assets, frame, {EditorDisplayContent::Scene}, false,
+        editor.draw(renderer, scene, assets, frame, {EditorDisplayContent::Scene, false, layout},
             options, modelAction, document, textures);
         boxX = objectOutlineX();
         outline.clear();
@@ -156,6 +161,8 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
             if (present) capture(shot, width, height);
         }
         glfwSwapBuffers(window);
+        previous = {layout, scene.getInstanceId(), options.viewId, frame.view, EditorDisplayContent::Scene,
+            frame.displayLensRemapsCoordinates, meshRevision};
         return frame.view;
     };
 
@@ -311,10 +318,15 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     std::string drawnText;
     EditorWindowControls* windowControls = nullptr;
     const auto labelLog = "logs/mesh-viewport/" + newPersistentId() + ".txt";
+    const auto layout = WorkspaceLayout::arrange({"OpenGL", {}, {width, height}, {width, height}}, false);
+    PresentedViewport previous;
     const auto draw = [&](double seconds = 0., const char* shot = nullptr, bool inspectLabels = false) {
         glfwPollEvents();
-        scene.advanceModelPlaybacks(seconds);
         workbenchUi.beginFrame();
+        editor.interact(scene, document, previous.matches(layout, scene.getInstanceId(), options.viewId,
+            camera.getView(1.f).cameraId, scene.meshEditRevision()) ? &previous : nullptr, false);
+        scene.advanceModelPlaybacks(seconds);
+        const auto meshRevision = scene.meshEditRevision();
         const auto frame = renderer.renderFrame(scene, camera, options);
         options.resetMotionHistory = false;
         require(frame.displayColor && renderer.getRenderStats().visibleItems == 1, "animation viewport did not render the actor");
@@ -328,7 +340,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         context.bindTexture2D(0, frame.displayColor);
         context.draw(*quad, 0, 6);
         if (inspectLabels) ImGui::LogToFile(0, labelLog.c_str());
-        editor.draw(renderer, scene, assets, frame, {EditorDisplayContent::Scene}, false,
+        editor.draw(renderer, scene, assets, frame, {EditorDisplayContent::Scene, false, layout},
             options, modelAction, document, textures, {}, windowControls);
         boxX = objectOutlineX();
         if (inspectLabels) {
@@ -352,6 +364,8 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
                       << ", playing=" << state().playing << '\n';
         }
         glfwSwapBuffers(window);
+        previous = {layout, scene.getInstanceId(), options.viewId, frame.view, EditorDisplayContent::Scene,
+            frame.displayLensRemapsCoordinates, meshRevision};
     };
 
     draw();

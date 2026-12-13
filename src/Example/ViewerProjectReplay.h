@@ -27,7 +27,9 @@ public:
     ViewerProjectReplay(GLFWwindow* window, const std::filesystem::path& output);
     double frameTime() const { return double(frame_) * .25; }
     bool wantsPixels() const { return capture_ != nullptr; }
-    void afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered, const ViewerWindowStatus& status);
+    void beforeImports(ViewerSession& session);
+    void afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered,
+        const ViewerWindowStatus& status, float scale, std::uint64_t selected);
     bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>* rgb);
 
 private:
@@ -39,6 +41,7 @@ private:
     std::filesystem::path output_;
     unsigned frame_ = 0;
     std::uint64_t generation_ = 0;
+    std::uint64_t originalSelection_ = 0, attachedNode_ = 0;
     Mesh* sphere_ = nullptr;
     const char* capture_ = nullptr;
     unsigned captures_ = 0, written_ = 0;

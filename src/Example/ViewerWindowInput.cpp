@@ -30,13 +30,21 @@ void ViewerWindowInput::bind(ViewerSession& session) {
 }
 
 void ViewerWindowInput::suspend() {
+    presented_ = {};
     if (!camera_) return;
     const bool wasLooking = camera_->isLooking();
     camera_->updateLookCapture(glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS, false, false);
     if (wasLooking) glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
 }
 
-ViewerFrameInput ViewerWindowInput::sample(bool temporal) {
+const PresentedViewport* ViewerWindowInput::previous(const WorkspaceLayout& layout, ViewerSession& session,
+    RenderViewId view) const {
+    return presented_.matches(layout, session.scene().getInstanceId(), view,
+        session.camera().getView(1.f).cameraId, session.scene().meshEditRevision())
+        ? &presented_ : nullptr;
+}
+
+ViewerFrameInput ViewerWindowInput::sample(bool temporal, const PresentedViewport* previous) {
     ViewerFrameInput input;
     const auto* io = editorInput();
     const bool focused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE;
@@ -46,8 +54,13 @@ ViewerFrameInput ViewerWindowInput::sample(bool temporal) {
         input.acceptTemporalKeys = focused && (!io || !io->WantCaptureKeyboard);
     }
     const bool wasLooking = camera_->isLooking();
+    const bool popup = io && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    const bool blocked = io && (io->WantCaptureMouse || !previous ||
+        !previous->layout.image.contains({io->MousePos.x, io->MousePos.y}));
     const bool looking = camera_->updateLookCapture(glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS,
-        focused, io && io->WantCaptureMouse);
+        focused && !popup && (!io || previous), blocked);
+    // 等平台后端合并本次输入后再判定滚轮归属，不能沿用上帧面板的捕获标志。
+    if (io && !popup && (looking || !blocked) && io->MouseWheel != 0.f) camera_->scroll(io->MouseWheel);
     if (looking != wasLooking)
         glfwSetInputMode(window_, GLFW_CURSOR, looking ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
     if (!looking) return input;
@@ -97,9 +110,7 @@ void ViewerWindowInput::onButton(GLFWwindow* window, int button, int action, int
 void ViewerWindowInput::onScroll(GLFWwindow* window, double, double vertical) {
     auto* input = static_cast<ViewerWindowInput*>(glfwGetWindowUserPointer(window));
     if (!input || !input->camera_) return;
-    const auto* io = editorInput();
-    if (input->camera_->isLooking() || !io || !io->WantCaptureMouse)
-        input->camera_->scroll(static_cast<float>(vertical));
+    if (!editorInput()) input->camera_->scroll(static_cast<float>(vertical));
 }
 
 }

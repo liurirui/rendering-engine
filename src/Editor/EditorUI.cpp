@@ -146,18 +146,18 @@ void drawModelMorph(Scene& scene, SceneNode::Id selected, const Mesh& mesh) {
         ImGui::TextDisabled("Could not apply morph weight");
 }
 
-bool clipPointToScreen(const glm::vec4& clip, const glm::vec2& viewportSize, ImVec2& screenPoint) {
+bool clipPointToScreen(const glm::vec4& clip, const WorkspaceRect& image, ImVec2& screenPoint) {
     if (!(clip.w > 1e-5f)) return false;
     const glm::vec3 ndc = glm::vec3(clip) / clip.w;
     if (!std::isfinite(ndc.x) || !std::isfinite(ndc.y)) return false;
-    screenPoint.x = (ndc.x * 0.5f + 0.5f) * viewportSize.x;
-    screenPoint.y = (0.5f - ndc.y * 0.5f) * viewportSize.y;
+    screenPoint.x = (ndc.x * 0.5f + 0.5f) * image.size.x + image.origin.x;
+    screenPoint.y = (0.5f - ndc.y * 0.5f) * image.size.y + image.origin.y;
     return true;
 }
 
 bool projectWorldPoint(const glm::vec3& worldPoint, const glm::mat4& viewProjection,
-    const glm::vec2& viewportSize, ImVec2& screenPoint) {
-    return clipPointToScreen(viewProjection * glm::vec4(worldPoint, 1.0f), viewportSize, screenPoint);
+    const WorkspaceRect& image, ImVec2& screenPoint) {
+    return clipPointToScreen(viewProjection * glm::vec4(worldPoint, 1.0f), image, screenPoint);
 }
 
 // 引擎稳定投影的六个半空间均为 w ± 分量 >= 0。只裁剪原边，不把裁剪面上的连线画成网格边。
@@ -175,7 +175,7 @@ bool clipFaceEdge(glm::dvec4& a, glm::dvec4& b) {
 }
 
 void drawSelectedFace(const SceneNode& node, const Mesh& mesh, std::uint32_t face, const CameraView& view,
-    const glm::vec2& viewportSize) {
+    const WorkspaceRect& image) {
     const auto& asset = mesh.geometryAsset();
     if (!asset || face >= asset->indices.size() / 3) return;
     const auto transform = glm::dmat4(view.viewProjection()) * glm::dmat4(node.getTransform().worldMatrix());
@@ -189,8 +189,8 @@ void drawSelectedFace(const SceneNode& node, const Mesh& mesh, std::uint32_t fac
         auto a = points[i];
         auto b = points[(i + 1) % 3];
         ImVec2 start, end;
-        if (clipFaceEdge(a, b) && clipPointToScreen(glm::vec4(a), viewportSize, start) &&
-            clipPointToScreen(glm::vec4(b), viewportSize, end))
+        if (clipFaceEdge(a, b) && clipPointToScreen(glm::vec4(a), image, start) &&
+            clipPointToScreen(glm::vec4(b), image, end))
             ImGui::GetBackgroundDrawList()->AddLine(start, end, IM_COL32(255, 191, 46, 240), 2.f);
     }
 }
@@ -221,7 +221,7 @@ bool intersectMouseRayPlane(const CameraView& view, const glm::vec2& mousePositi
 }
 
 void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
-    const glm::vec2& viewportSize, const Bounds& bounds) {
+    const WorkspaceRect& image, const Bounds& bounds) {
     if (!bounds.isValid()) return;
 
     const glm::vec3 min = bounds.min;
@@ -233,7 +233,7 @@ void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
     std::array<ImVec2, 8> projected;
     std::array<bool, 8> visible = {};
     for (size_t index = 0; index < corners.size(); ++index) {
-        visible[index] = projectWorldPoint(corners[index], viewProjection, viewportSize, projected[index]);
+        visible[index] = projectWorldPoint(corners[index], viewProjection, image, projected[index]);
     }
     constexpr int edges[][2] = {
         {0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4},
@@ -339,8 +339,8 @@ void EditorUI::applyGizmoDelta(SceneNode& object, const CameraView& view, const 
     }
 }
 
-bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
-    const glm::vec2& viewportSize, ProjectDocument& document) {
+bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
+    const WorkspaceRect& image, ProjectDocument* input) {
     Transform& transform = object.getTransform();
 
     const glm::mat4 viewProjection = view.viewProjection();
@@ -349,11 +349,11 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBoun
     const float axisLength = cameraDistance * 0.16f;
 
     ImDrawList* drawList = ImGui::GetForegroundDrawList();
-    drawSelectionOutline(drawList, viewProjection, viewportSize, selectionBounds);
+    if (!input) drawSelectionOutline(drawList, viewProjection, image, selectionBounds);
     if (gizmoOperation_ == GizmoOperation::Select) return false;
 
     ImVec2 pivotScreen;
-    if (!projectWorldPoint(gizmoPivot_, viewProjection, viewportSize, pivotScreen)) return false;
+    if (!projectWorldPoint(gizmoPivot_, viewProjection, image, pivotScreen)) return false;
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     std::array<ImVec2, 3> endPoints;
     std::array<glm::vec2, 3> dragDirections;
@@ -363,7 +363,7 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBoun
     float nearestDistance = 10.0f;
     for (int axis = 0; axis < 3; ++axis) {
         if (!projectWorldPoint(gizmoPivot_ + kWorldAxes[axis] * axisLength, viewProjection,
-            viewportSize, endPoints[axis])) continue;
+            image, endPoints[axis])) continue;
         visibleAxes[axis] = true;
         dragDirections[axis] = glm::vec2(endPoints[axis].x - pivotScreen.x, endPoints[axis].y - pivotScreen.y);
         float distance = distanceToSegment(mouse, pivotScreen, endPoints[axis]);
@@ -375,7 +375,7 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBoun
                 const glm::vec3 ringPoint = gizmoPivot_ + ringRadius *
                     (std::cos(angle) * kRotationPlaneBases[axis][0] + std::sin(angle) * kRotationPlaneBases[axis][1]);
                 ImVec2 screenPoint;
-                if (projectWorldPoint(ringPoint, viewProjection, viewportSize, screenPoint)) {
+                if (projectWorldPoint(ringPoint, viewProjection, image, screenPoint)) {
                     rotationRings[axis].push_back(screenPoint);
                 }
             }
@@ -385,7 +385,7 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBoun
             }
             ImVec2 dragPoint;
             if (projectWorldPoint(gizmoPivot_ + ringRadius * kRotationPlaneBases[axis][0], viewProjection,
-                viewportSize, dragPoint)) {
+                image, dragPoint)) {
                 dragDirections[axis] = glm::vec2(dragPoint.x - pivotScreen.x, dragPoint.y - pivotScreen.y);
             }
         }
@@ -401,52 +401,57 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBoun
         if (centerDistance < 10.0f) hoveredAxis = 3;
     }
 
-    for (int axis = 0; axis < 3; ++axis) {
-        if (!visibleAxes[axis]) continue;
-        const ImU32 color = activeGizmoAxis_ == axis ? IM_COL32(255, 220, 70, 255) : kAxisColors[axis];
-        if (gizmoOperation_ == GizmoOperation::Rotate) {
-            // 旋转模式以屏幕圆环作为可视提示；拖动轴向投影可调整相应 Euler 分量。
-            for (size_t point = 1; point < rotationRings[axis].size(); ++point) {
-                drawList->AddLine(rotationRings[axis][point - 1], rotationRings[axis][point], color, 2.5f);
-            }
-        }
-        else {
-            drawList->AddLine(pivotScreen, endPoints[axis], color, 3.0f);
-            if (gizmoOperation_ == GizmoOperation::Scale) {
-                drawList->AddRectFilled(ImVec2(endPoints[axis].x - 5.0f, endPoints[axis].y - 5.0f),
-                    ImVec2(endPoints[axis].x + 5.0f, endPoints[axis].y + 5.0f), color);
+    if (!input) {
+        for (int axis = 0; axis < 3; ++axis) {
+            if (!visibleAxes[axis]) continue;
+            const ImU32 color = activeGizmoAxis_ == axis ? IM_COL32(255, 220, 70, 255) : kAxisColors[axis];
+            if (gizmoOperation_ == GizmoOperation::Rotate) {
+                // 旋转模式以屏幕圆环作为可视提示；拖动轴向投影可调整相应 Euler 分量。
+                for (size_t point = 1; point < rotationRings[axis].size(); ++point) {
+                    drawList->AddLine(rotationRings[axis][point - 1], rotationRings[axis][point], color, 2.5f);
+                }
             }
             else {
-                // Move 模式使用箭头而不是圆点，清晰表达可沿该轴正方向平移。
-                const glm::vec2 axisDirection(endPoints[axis].x - pivotScreen.x,
-                    endPoints[axis].y - pivotScreen.y);
-                const float axisLengthOnScreen = glm::length(axisDirection);
-                if (axisLengthOnScreen > 1e-4f) {
-                    const glm::vec2 direction = axisDirection / axisLengthOnScreen;
-                    const glm::vec2 perpendicular(-direction.y, direction.x);
-                    const ImVec2 base(endPoints[axis].x - direction.x * 14.0f,
-                        endPoints[axis].y - direction.y * 14.0f);
-                    drawList->AddTriangleFilled(endPoints[axis],
-                        ImVec2(base.x + perpendicular.x * 6.0f, base.y + perpendicular.y * 6.0f),
-                        ImVec2(base.x - perpendicular.x * 6.0f, base.y - perpendicular.y * 6.0f), color);
+                drawList->AddLine(pivotScreen, endPoints[axis], color, 3.0f);
+                if (gizmoOperation_ == GizmoOperation::Scale) {
+                    drawList->AddRectFilled(ImVec2(endPoints[axis].x - 5.0f, endPoints[axis].y - 5.0f),
+                        ImVec2(endPoints[axis].x + 5.0f, endPoints[axis].y + 5.0f), color);
+                }
+                else {
+                    // Move 模式使用箭头而不是圆点，清晰表达可沿该轴正方向平移。
+                    const glm::vec2 axisDirection(endPoints[axis].x - pivotScreen.x,
+                        endPoints[axis].y - pivotScreen.y);
+                    const float axisLengthOnScreen = glm::length(axisDirection);
+                    if (axisLengthOnScreen > 1e-4f) {
+                        const glm::vec2 direction = axisDirection / axisLengthOnScreen;
+                        const glm::vec2 perpendicular(-direction.y, direction.x);
+                        const ImVec2 base(endPoints[axis].x - direction.x * 14.0f,
+                            endPoints[axis].y - direction.y * 14.0f);
+                        drawList->AddTriangleFilled(endPoints[axis],
+                            ImVec2(base.x + perpendicular.x * 6.0f, base.y + perpendicular.y * 6.0f),
+                            ImVec2(base.x - perpendicular.x * 6.0f, base.y - perpendicular.y * 6.0f), color);
+                    }
                 }
             }
         }
-    }
-    if (gizmoOperation_ == GizmoOperation::Scale) {
-        const ImU32 centerColor = activeGizmoAxis_ == 3 ? IM_COL32(255, 220, 70, 255) : IM_COL32(240, 240, 240, 255);
-        drawList->AddRectFilled(ImVec2(pivotScreen.x - 6.0f, pivotScreen.y - 6.0f),
-            ImVec2(pivotScreen.x + 6.0f, pivotScreen.y + 6.0f), centerColor);
-    }
-    else {
-        drawList->AddCircleFilled(pivotScreen, 5.0f, IM_COL32(240, 240, 240, 255));
+        if (gizmoOperation_ == GizmoOperation::Scale) {
+            const ImU32 centerColor = activeGizmoAxis_ == 3 ? IM_COL32(255, 220, 70, 255) : IM_COL32(240, 240, 240, 255);
+            drawList->AddRectFilled(ImVec2(pivotScreen.x - 6.0f, pivotScreen.y - 6.0f),
+                ImVec2(pivotScreen.x + 6.0f, pivotScreen.y + 6.0f), centerColor);
+        }
+        else {
+            drawList->AddCircleFilled(pivotScreen, 5.0f, IM_COL32(240, 240, 240, 255));
+        }
+
+        return false;
     }
 
+    const auto localMouse = glm::vec2(mouse.x, mouse.y) - glm::vec2(image.origin);
     const bool mouseAvailable = !ImGui::GetIO().WantCaptureMouse;
     if (activeGizmoAxis_ < 0 && hoveredAxis >= 0 && mouseAvailable &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         activeGizmoAxis_ = hoveredAxis;
-        gizmoDragStartMouse_ = glm::vec2(mouse.x, mouse.y);
+        gizmoDragStartMouse_ = localMouse;
         const glm::vec2 projectedAxis = hoveredAxis == 3 ? glm::vec2(0.707f, -0.707f) : dragDirections[hoveredAxis];
         const float projectedAxisLength = glm::length(projectedAxis);
         gizmoDragAxisScreen_ = projectedAxisLength > 1e-4f ? projectedAxis / projectedAxisLength : glm::vec2(1.0f, 0.0f);
@@ -459,7 +464,7 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBoun
         if (gizmoOperation_ == GizmoOperation::Rotate) {
             gizmoRotationPlaneNormal_ = kWorldAxes[hoveredAxis];
             glm::vec3 hitPoint;
-            if (!intersectMouseRayPlane(view, gizmoDragStartMouse_, viewportSize,
+            if (!intersectMouseRayPlane(view, gizmoDragStartMouse_, glm::vec2(image.size),
                 gizmoPivot_, gizmoRotationPlaneNormal_, hitPoint)) {
                 activeGizmoAxis_ = -1;
                 return false;
@@ -477,8 +482,8 @@ bool EditorUI::drawTransformGizmo(SceneNode& object, const Bounds& selectionBoun
     if (activeGizmoAxis_ >= 0) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             const ProjectDocument::NodeEditState previous(object);
-            applyGizmoDelta(object, view, viewportSize, glm::vec2(mouse.x, mouse.y));
-            document.noteNodeEdit(object, previous);
+            applyGizmoDelta(object, view, glm::vec2(image.size), localMouse);
+            input->noteNodeEdit(object, previous);
         }
         else {
             activeGizmoAxis_ = -1;
@@ -614,8 +619,49 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
     materialFirst_ = materialFirst;
 }
 
+void EditorUI::interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, bool cameraIsLooking) {
+    const auto& io = ImGui::GetIO();
+    if (!previous || cameraIsLooking || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+        activeGizmoAxis_ = -1;
+        return;
+    }
+    if (!io.WantCaptureKeyboard) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Q)) gizmoOperation_ = GizmoOperation::Select;
+        if (ImGui::IsKeyPressed(ImGuiKey_W)) gizmoOperation_ = GizmoOperation::Translate;
+        if (ImGui::IsKeyPressed(ImGuiKey_E)) gizmoOperation_ = GizmoOperation::Rotate;
+        if (ImGui::IsKeyPressed(ImGuiKey_R)) gizmoOperation_ = GizmoOperation::Scale;
+    }
+
+    const auto& image = previous->layout.image;
+    const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
+    // 捕获中的拖动允许移出原矩形，但不能在面板、弹窗或图像边缘发起新手势。
+    if (activeGizmoAxis_ < 0 && (io.WantCaptureMouse || !image.contains(mouse))) return;
+    auto* selected = selectionSceneId_ == scene.getInstanceId() ? scene.findNode(selectedNodeId_) : nullptr;
+    auto* mesh = selected && selectedMeshSlot_ ? selected->findMesh(*selectedMeshSlot_) : nullptr;
+    if (!scene.isVisibleInHierarchy(selected)) activeGizmoAxis_ = -1;
+    else if (transformGizmo(*selected, scene.visibleWorldBounds(*selected, mesh), previous->camera, image, &document)) return;
+    if (io.WantCaptureMouse || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) || !image.contains(mouse)) return;
+
+    // screenRay 接受连续坐标，不先量化到像素中心，也不使用 TAAU 内部目标尺寸。
+    const auto hit = scene.pickViewport(previous->camera, mouse - glm::vec2(image.origin), glm::vec2(image.size));
+    selectionSceneId_ = scene.getInstanceId();
+    selectedNodeId_ = hit ? hit->node : 0;
+    selectedMeshSlot_.reset();
+    selectedFace_.reset();
+    if (!hit) return;
+    selectedMeshSlot_ = hit->slot;
+    auto* object = scene.findNode(hit->node);
+    auto* target = object ? object->findMesh(hit->slot) : nullptr;
+    if (target && hit->hasFace) {
+        selectedFace_ = hit->face;
+        faceTarget_ = MeshTarget::capture(scene, *object, *target);
+        faceRange_ = target->range;
+        faceLod_ = target->lod;
+    }
+}
+
 void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
-    const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
+    const RenderedFrame& frame, const EditorPresentation& presentation,
     RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
     MaterialTextures& textures, const MaterialTextureAction& textureAction, EditorWindowControls* windowControls,
     ProjectInteraction* project) {
@@ -642,40 +688,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         faceLod_ = selectedMesh->lod;
     };
 
-    // 视口选择使用当前呈现视图。只有精确面命中才显示面轮廓和局部编辑。
-    ImGuiIO& io = ImGui::GetIO();
-    // 右键相机观察模式独占 WASDQE；此时不能触发 Gizmo 的 Q/W/E/R 模式切换。
-    if (!cameraIsLooking && !io.WantCaptureKeyboard) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Q)) gizmoOperation_ = GizmoOperation::Select;
-        if (ImGui::IsKeyPressed(ImGuiKey_W)) gizmoOperation_ = GizmoOperation::Translate;
-        if (ImGui::IsKeyPressed(ImGuiKey_E)) gizmoOperation_ = GizmoOperation::Rotate;
-        if (ImGui::IsKeyPressed(ImGuiKey_R)) gizmoOperation_ = GizmoOperation::Scale;
-    }
-
-    const glm::vec2 viewportSize(io.DisplaySize.x, io.DisplaySize.y);
-    if (viewportToolsEnabled && viewportSize.x > 0.0f && viewportSize.y > 0.0f) {
-        const bool selectedNodeVisible = scene.isVisibleInHierarchy(selectedObject);
-        if (!selectedNodeVisible) activeGizmoAxis_ = -1;
-        const bool gizmoCapturedMouse = selectedNodeVisible &&
-            drawTransformGizmo(*selectedObject, scene.visibleWorldBounds(*selectedObject, selectedMesh),
-                frame.view, viewportSize, document);
-        const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && !gizmoCapturedMouse &&
-            mouse.x >= 0.0f && mouse.x < viewportSize.x && mouse.y >= 0.0f && mouse.y < viewportSize.y) {
-            const auto hit = scene.pickViewport(frame.view, mouse, viewportSize);
-            selectedObject = hit ? scene.findNode(hit->node) : nullptr;
-            selectedMesh = selectedObject ? selectedObject->findMesh(hit->slot) : nullptr;
-            selectedFace_.reset();
-            if (selectedMesh && hit->hasFace) {
-                selectedFace_ = hit->face;
-                rememberFace();
-            }
-        }
-    }
-    else {
-        activeGizmoAxis_ = -1;
-    }
-
+    const auto& image = presentation.layout.image;
     const auto checkFace = [&] {
         if (selectedFace_ && (!selectedMesh || faceTarget_.resolve(scene) != selectedMesh ||
             faceLod_ != selectedMesh->lod || faceRange_ != selectedMesh->range)) selectedFace_.reset();
@@ -695,8 +708,40 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     const auto submitProject = [&](ProjectActionKind kind, std::string value = {}) {
         if (project && !project->action) project->action = ProjectAction{kind, project->generation, std::move(value)};
     };
-    ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
-    const bool editorVisible = ImGui::Begin("Render Engine Editor");
+    const auto& layout = presentation.layout;
+    const auto beginPanel = [](const char* name, WorkspaceRect rect) {
+        ImGui::SetNextWindowPos({float(rect.origin.x), float(rect.origin.y)});
+        ImGui::SetNextWindowSize({float(rect.size.x), float(rect.size.y)});
+        return ImGui::Begin(name, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    };
+    const auto hierarchy = [&] {
+        if (ImGui::CollapsingHeader("Scene Hierarchy", ImGuiTreeNodeFlags_DefaultOpen)) {
+            for (const auto& object : scene.getRootChildren()) {
+                drawHierarchyNode(*object, selectedObject, selectedMesh);
+            }
+        }
+
+    };
+    const auto gizmo = [&] {
+        if (presented && !viewportToolsEnabled) {
+            ImGui::TextWrapped(scenePresented ? "Viewport tools paused during lens preview."
+                : "Viewport tools paused during diagnostic preview.");
+        }
+        if (ImGui::RadioButton("Select (Q)", gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Move (W)", gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Rotate (E)", gizmoOperation_ == GizmoOperation::Rotate)) gizmoOperation_ = GizmoOperation::Rotate;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Scale (R)", gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
+
+    };
+    if (project) beginPanel("Workspace header", layout.header);
+    else {
+        ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
+        ImGui::Begin("Render Engine Editor");
+    }
     // 与选图和模型对话框共用同一选择器。文档操作期间不能保留待发布的异步修改。
     auto* dialog = ImGuiFileDialog::Instance();
     const bool pending = modelAction.busy || modelAction.retry || !modelAction.selectedPath.empty() || textures.busy();
@@ -747,26 +792,63 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         }
         ImGui::EndPopup();
     }
-    if (editorVisible) {
-        if (windowControls) {
-            const auto& status = windowControls->applied;
-            ImGui::Text("%.*s | %.*s | %d x %d", int(status.backend.size()), status.backend.data(),
-                int(status.presentMode.size()), status.presentMode.data(), status.framebufferSize.x, status.framebufferSize.y);
-        }
-        if (project) {
-            ImGui::Text("%s%s", project->title.c_str(), document.hasUnsavedChanges() ? " *" : "");
-            const auto active = std::find_if(project->scenes.begin(), project->scenes.end(),
-                [&](const auto& choice) { return choice.id == project->sceneId; });
-            if (active != project->scenes.end() && ImGui::BeginCombo("Scene", active->label.data())) {
-                for (const auto& sceneChoice : project->scenes) {
-                    const bool selected = sceneChoice.id == project->sceneId;
-                    if (ImGui::Selectable(sceneChoice.label.data(), selected) && !selected)
-                        submitProject(ProjectActionKind::SelectScene, std::string(sceneChoice.id));
-                    if (selected) ImGui::SetItemDefaultFocus();
-                }
-                ImGui::EndCombo();
+    bool editorVisible = true;
+    if (project) {
+        ImGui::SetNextItemWidth(180);
+        const auto active = std::find_if(project->scenes.begin(), project->scenes.end(),
+            [&](const auto& choice) { return choice.id == project->sceneId; });
+        if (active != project->scenes.end() && ImGui::BeginCombo("Scene", active->label.data())) {
+            for (const auto& sceneChoice : project->scenes) {
+                const bool selected = sceneChoice.id == project->sceneId;
+                if (ImGui::Selectable(sceneChoice.label.data(), selected) && !selected)
+                    submitProject(ProjectActionKind::SelectScene, std::string(sceneChoice.id));
+                if (selected) ImGui::SetItemDefaultFocus();
             }
-            if (inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::Text("%s%s", project->title.c_str(), document.hasUnsavedChanges() ? " *" : "");
+        ImGui::End();
+        beginPanel("Workspace tools", layout.toolbar);
+        const bool compact = !layout.right.size.x;
+        if (compact) {
+            if (ImGui::Button("Panels")) compactOpen_ = !compactOpen_;
+            ImGui::SameLine();
+        }
+        if (inspector_.drawHistory(scene, history)) frameOptions.resetMotionHistory = true;
+        ImGui::SameLine();
+        gizmo();
+        ImGui::End();
+        if (layout.left.size.x) {
+            beginPanel("Workspace hierarchy", layout.left);
+            hierarchy();
+            ImGui::End();
+        }
+        if (layout.bottom.size.y) {
+            beginPanel("Workspace assets", layout.bottom);
+            ImGui::Text("Scene assets  |  %zu mesh nodes", scene.getMeshNodes().size());
+            for (const auto* node : scene.getMeshNodes()) {
+                ImGui::Text("%s  (%zu)", node->GetName().c_str(), node->getMeshes().size());
+            }
+            ImGui::End();
+        }
+        beginPanel("Workspace status", layout.status);
+        const auto status = windowControls ? windowControls->applied : ViewerWindowStatus{"Viewer", "Window"};
+        ImGui::Text("%.*s  |  %.*s  |  Scene %d x %d  |  Display %d x %d", int(status.backend.size()),
+            status.backend.data(), int(status.presentMode.size()), status.presentMode.data(),
+            frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
+        ImGui::End();
+
+        editorVisible = !compact || compactOpen_;
+        if (editorVisible) {
+            const WorkspaceRect temporary{image.origin, {(std::min)(320, image.size.x), image.size.y}};
+            beginPanel("Render Engine Editor", compact ? temporary : layout.right);
+            if (compact) hierarchy();
+        }
+    }
+    if (editorVisible) {
+        if (!project) gizmo();
+        if (project) {
             if (selectedObject) {
                 drawModelAnimation(scene, selectedObject->getId());
                 if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh);
@@ -779,19 +861,6 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::Checkbox("Volumes", &showVolumes_);
         ImGui::Checkbox("ImGui Demo", &showDemoWindow_);
         ImGui::Checkbox("Auxiliary Window", &showAuxiliaryWindow_);
-
-        ImGui::Text("Gizmo");
-        if (presented && !viewportToolsEnabled) {
-            ImGui::TextWrapped(scenePresented ? "Viewport tools paused during lens preview."
-                : "Viewport tools paused during diagnostic preview.");
-        }
-        if (ImGui::RadioButton("Select (Q)", gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Move (W)", gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Rotate (E)", gizmoOperation_ == GizmoOperation::Rotate)) gizmoOperation_ = GizmoOperation::Rotate;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Scale (R)", gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
 
         ImGui::Checkbox("Light Markers", &frameOptions.debugLightMarkers);
         if (windowControls && ImGui::CollapsingHeader("Window presentation")) {
@@ -1184,11 +1253,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             dialog->Close();
         }
 
-        if (ImGui::CollapsingHeader("Scene Hierarchy", ImGuiTreeNodeFlags_DefaultOpen)) {
-            for (const auto& object : scene.getRootChildren()) {
-                drawHierarchyNode(*object, selectedObject, selectedMesh);
-            }
-        }
+        if (!project) hierarchy();
 
         if (selectedObject) {
             ImGui::Separator();
@@ -1314,7 +1379,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             hasLens ? " -> " : "", hasLens ? lensLabel : "");
         ImGui::Text("%.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
     }
-    ImGui::End();
+    if (editorVisible) ImGui::End();
 
     const auto nodeId = selectedObject ? selectedObject->getId() : 0;
     if (sceneId != selectionSceneId_ || nodeId != selectedNodeId_) activeGizmoAxis_ = -1;
@@ -1323,8 +1388,20 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     selectedMeshSlot_.reset();
     if (selectedMesh) selectedMeshSlot_ = selectedMesh->slotId();
     checkFace();
-    if (selectedFace_ && viewportToolsEnabled && selectedMesh->visible && scene.isVisibleInHierarchy(selectedObject))
-        drawSelectedFace(*selectedObject, *selectedMesh, *selectedFace_, frame.view, viewportSize);
+    if (viewportToolsEnabled && scene.isVisibleInHierarchy(selectedObject)) {
+        const ImVec2 start(float(image.origin.x), float(image.origin.y));
+        const ImVec2 end(start.x + image.size.x, start.y + image.size.y);
+        auto* foreground = ImGui::GetForegroundDrawList();
+        foreground->PushClipRect(start, end, true);
+        transformGizmo(*selectedObject, scene.visibleWorldBounds(*selectedObject, selectedMesh), frame.view, image, nullptr);
+        foreground->PopClipRect();
+        if (selectedFace_ && selectedMesh->visible) {
+            auto* background = ImGui::GetBackgroundDrawList();
+            background->PushClipRect(start, end, true);
+            drawSelectedFace(*selectedObject, *selectedMesh, *selectedFace_, frame.view, image);
+            background->PopClipRect();
+        }
+    }
 
     if (showVolumes_) drawVolumes(frameOptions, frame, presentation);
     if (showAuxiliaryWindow_) {

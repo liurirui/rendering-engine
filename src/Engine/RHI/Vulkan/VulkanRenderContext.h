@@ -72,7 +72,8 @@ public:
     std::optional<VulkanWindowPixels> takeWindowReadback();
     // 只在交换链颜色附件的渲染段内向宿主借出命令缓冲。宿主不提交或结束该缓冲。
     VkCommandBuffer windowDrawCommands() const;
-    void present();
+    // 成功或次优呈现可用于输入。过期交换链返回 false，下一帧重建。
+    bool present();
     void waitIdle();
     // 按上下文累计，包含此前各帧的验证错误。
     unsigned int validationErrors() const;
