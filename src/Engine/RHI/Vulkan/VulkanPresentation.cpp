@@ -47,13 +47,18 @@ TextureFormat swapchainTextureFormat(VkFormat format) {
     }
 }
 
-VkPresentModeKHR selectPresentMode(VkPhysicalDevice device, VkSurfaceKHR surface, bool vsync) {
-    if (vsync) return VK_PRESENT_MODE_FIFO_KHR;
+std::vector<VkPresentModeKHR> surfacePresentModes(VkPhysicalDevice device, VkSurfaceKHR surface) {
     std::uint32_t count = 0;
     requireVulkan(vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &count, nullptr), "Count Vulkan present modes");
     std::vector<VkPresentModeKHR> modes(count);
     requireVulkan(vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &count, modes.data()), "Read Vulkan present modes");
     modes.resize(count);
+    return modes;
+}
+
+VkPresentModeKHR selectPresentMode(VkPhysicalDevice device, VkSurfaceKHR surface, bool vsync) {
+    if (vsync) return VK_PRESENT_MODE_FIFO_KHR;
+    const auto modes = surfacePresentModes(device, surface);
     const auto available = [&](VkPresentModeKHR mode) {
         return std::find(modes.begin(), modes.end(), mode) != modes.end();
     };
@@ -413,7 +418,8 @@ void VulkanRenderContext::State::createSwapchain(int width, int height) {
     const auto engineFormat = swapchainTextureFormat(format.format);
     VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     info.surface = surface;
-    info.minImageCount = capabilities.minImageCount + 1;
+    info.minImageCount = requestedWindowImages
+        ? (std::max)(requestedWindowImages, capabilities.minImageCount) : capabilities.minImageCount + 1;
     if (capabilities.maxImageCount) info.minImageCount = (std::min)(info.minImageCount, capabilities.maxImageCount);
     info.imageFormat = format.format;
     info.imageColorSpace = format.colorSpace;
@@ -453,6 +459,7 @@ void VulkanRenderContext::State::createSwapchain(int width, int height) {
     requestedHeight = height;
     swapchainFormat = format.format;
     swapchainMinimumImages = info.minImageCount;
+    surfaceMaximumImages = capabilities.maxImageCount;
     presentMode = info.presentMode;
     resizePending = false;
     Logger::Info("Vulkan swapchain ready. width=" + std::to_string(extent.width) + ", height=" + std::to_string(extent.height) +
@@ -513,7 +520,7 @@ VulkanWindowDevice VulkanRenderContext::windowDevice() const {
 VulkanWindowAttachment VulkanRenderContext::windowAttachment() const {
     const auto& s = *state_;
     return {s.swapchainFormat, s.swapchainMinimumImages, static_cast<std::uint32_t>(s.images.size()),
-        s.windowReadbackSupported};
+        s.windowReadbackSupported, s.surfaceMaximumImages};
 }
 
 void VulkanRenderContext::setVSync(bool enabled) {
@@ -523,8 +530,18 @@ void VulkanRenderContext::setVSync(bool enabled) {
     state_->resizePending = true;
 }
 
+void VulkanRenderContext::requestWindowImageCount(std::uint32_t minimum) {
+    if (state_->requestedWindowImages == minimum) return;
+    state_->requestedWindowImages = minimum;
+    state_->resizePending = true;
+}
+
 VkPresentModeKHR VulkanRenderContext::windowPresentMode() const {
     return state_->presentMode;
+}
+
+std::vector<VkPresentModeKHR> VulkanRenderContext::windowPresentModes() const {
+    return surfacePresentModes(state_->physical, state_->surface);
 }
 
 void VulkanRenderContext::enableWindowReadback(VulkanWindowColorPreference color) {

@@ -34,6 +34,8 @@ set(Main_SOURCES
         "${CURRENT_DIR}/ViewerSession.h"
         "${CURRENT_DIR}/ViewerClockSmoke.h"
         "${CURRENT_DIR}/ViewerWindowInput.h"
+        "${CURRENT_DIR}/ViewerWindowRecovery.cpp"
+        "${CURRENT_DIR}/ViewerWindowRecovery.h"
         "${CURRENT_DIR}/ViewerModelImport.h"
         )
 

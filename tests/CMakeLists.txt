@@ -362,7 +362,8 @@ if(BUILD_VIEWER)
     add_test(NAME model_viewer_gl COMMAND example --model-smoke)
     add_test(NAME model_close_gl COMMAND example --model-close-smoke)
     add_test(NAME viewer_clock_gl COMMAND example --session-clock-smoke)
-    set_tests_properties(model_viewer_gl model_close_gl viewer_clock_gl PROPERTIES
+    add_test(NAME viewer_window_recovery_gl COMMAND example --window-recovery-smoke)
+    set_tests_properties(model_viewer_gl model_close_gl viewer_clock_gl viewer_window_recovery_gl PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 RUN_SERIAL TRUE)
     if(BUILD_VULKAN)
         add_test(NAME model_viewer_vk COMMAND example --backend=vulkan --vk-validation --model-smoke)
@@ -371,10 +372,14 @@ if(BUILD_VIEWER)
         add_test(NAME vulkan_workbench_ui COMMAND example --backend=vulkan --vulkan-ui-smoke)
         add_test(NAME vulkan_workbench_ui_color COMMAND example --backend=vulkan --vulkan-ui-color-smoke)
         add_test(NAME vulkan_workbench_ui_srgb COMMAND example --backend=vulkan --vulkan-ui-srgb-smoke)
+        add_test(NAME viewer_window_recovery_vk COMMAND example --backend=vulkan --window-recovery-smoke)
+        add_test(NAME model_close_workbench_vk COMMAND example --backend=vulkan --vk-validation --model-close-workbench-smoke)
         set_tests_properties(model_viewer_vk model_close_vk viewer_clock_vk
-            vulkan_workbench_ui vulkan_workbench_ui_color vulkan_workbench_ui_srgb PROPERTIES
+            vulkan_workbench_ui vulkan_workbench_ui_color vulkan_workbench_ui_srgb
+            viewer_window_recovery_vk model_close_workbench_vk PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 RUN_SERIAL TRUE)
         set_tests_properties(vulkan_workbench_ui vulkan_workbench_ui_color vulkan_workbench_ui_srgb
+            viewer_window_recovery_vk model_close_workbench_vk
             PROPERTIES ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
         set_tests_properties(vulkan_workbench_ui_color vulkan_workbench_ui_srgb PROPERTIES SKIP_RETURN_CODE 77)
     endif()

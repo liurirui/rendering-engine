@@ -30,6 +30,8 @@ struct VulkanWindowAttachment {
     std::uint32_t minimumImages;
     std::uint32_t imageCount;
     bool readbackSupported;
+    // 交换链建立时的表面上限，零表示没有上限。
+    std::uint32_t maximumImages = 0;
 };
 
 enum class VulkanWindowColorPreference { Default, Srgb };
@@ -60,7 +62,10 @@ public:
     VulkanWindowDevice windowDevice() const;
     VulkanWindowAttachment windowAttachment() const;
     void setVSync(bool enabled);
+    // 零采用默认交换链数量。非零请求会按当前表面能力收敛。
+    void requestWindowImageCount(std::uint32_t minimum);
     VkPresentModeKHR windowPresentMode() const;
+    std::vector<VkPresentModeKHR> windowPresentModes() const;
     // 诊断入口。只为请求读回的交换链增加传输用途，可优先选择 sRGB 颜色附件。
     void enableWindowReadback(VulkanWindowColorPreference color = VulkanWindowColorPreference::Default);
     bool recordWindowReadback();

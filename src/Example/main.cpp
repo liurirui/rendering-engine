@@ -7,6 +7,7 @@
 #include <glfw3.h>
 #include "ViewerWindowInput.h"
 #include "ViewerWindowPresentation.h"
+#include "ViewerWindowRecovery.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -47,7 +48,7 @@ using std::to_string;
 #ifdef RENDER_ENGINE_VULKAN
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
     ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports,
-    bool clockSmoke, bool noUi, ViewerWorkbenchSmoke uiSmoke, ViewerPresentationSettings windowOptions);
+    bool clockSmoke, bool noUi, ViewerWorkbenchSmoke uiSmoke, bool windowRecovery, ViewerPresentationSettings windowOptions);
 #endif
 
 static void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
@@ -55,7 +56,7 @@ void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 static glm::vec3 processInput(GLFWwindow* window, FlyCameraController& flyCamera, bool inputAvailable);
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
-    ViewerPresentationSettings windowOptions);
+    bool windowRecovery, ViewerPresentationSettings windowOptions);
 
 class OpenGLCameraCallbacks {
 public:
@@ -144,6 +145,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     bool smoke = false;
     bool clockSmoke = false;
     bool noUi = false;
+    bool windowRecovery = false;
     auto vulkanUiSmoke = ViewerWorkbenchSmoke::None;
     ViewerImportOptions imports;
     ViewerSceneKind sceneKind = ViewerSceneKind::Default;
@@ -160,7 +162,11 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--play-model") imports.play = true;
         else if (argument == "--model-smoke") imports.smoke = true;
         else if (argument == "--model-close-smoke") imports.smoke = imports.closeDuringUpload = true;
+        else if (argument == "--model-close-workbench-smoke") {
+            imports.smoke = imports.closeDuringUpload = imports.keepWorkbenchInSmoke = true;
+        }
         else if (argument == "--session-clock-smoke") clockSmoke = true;
+        else if (argument == "--window-recovery-smoke") windowRecovery = true;
         else if (argument == "--no-ui") noUi = true;
         else if (argument == "--vulkan-ui-smoke") vulkanUiSmoke = ViewerWorkbenchSmoke::Controls;
         else if (argument == "--vulkan-ui-color-smoke") vulkanUiSmoke = ViewerWorkbenchSmoke::WindowColor;
@@ -343,18 +349,23 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     } else if (vulkanUiSmoke != ViewerWorkbenchSmoke::None && (backend != "vulkan" || smoke || clockSmoke || imports.smoke || noUi ||
         !imports.path.empty() || sceneKind != ViewerSceneKind::Default)) {
         Logger::Error("The Vulkan UI smoke requires the default Vulkan workbench scene.");
+    } else if (windowRecovery && (noUi || !windowOptions.vsync || imports.smoke || smoke || clockSmoke ||
+        vulkanUiSmoke != ViewerWorkbenchSmoke::None || sceneKind != ViewerSceneKind::Default || !imports.path.empty())) {
+        Logger::Error("The window recovery smoke requires the default workbench with VSync on.");
     } else {
         if (clockSmoke) {
             imports.path = "tests/fixtures/two_joints_morph.gltf";
             imports.play = true;
         }
         if (backend == "opengl") {
-            result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports, clockSmoke, noUi, windowOptions);
+            result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports, clockSmoke, noUi,
+                windowRecovery, windowOptions);
         }
         else if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
-            result = runVulkanViewer(rootPath, validation || smoke || vulkanUiSmoke != ViewerWorkbenchSmoke::None, smoke, frameOptions,
-                sceneKind, shadowOptions, imports, clockSmoke, noUi, vulkanUiSmoke, windowOptions);
+            result = runVulkanViewer(rootPath, validation || smoke || windowRecovery ||
+                vulkanUiSmoke != ViewerWorkbenchSmoke::None, smoke, frameOptions, sceneKind, shadowOptions, imports,
+                clockSmoke, noUi, vulkanUiSmoke, windowRecovery, windowOptions);
 #else
             Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
@@ -369,9 +380,31 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     return result;
 }
 
+static std::vector<std::uint8_t> readOpenGLWindowRgb(int width, int height) {
+    const auto rowBytes = std::size_t(width) * 3;
+    std::vector<std::uint8_t> pixels(rowBytes * height);
+    GLint packAlignment = 0;
+    glGetIntegerv(GL_PACK_ALIGNMENT, &packAlignment);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+    glPixelStorei(GL_PACK_ALIGNMENT, packAlignment);
+    // OpenGL 从窗口左下角读回，验收图像按左上角开始存储。
+    for (int y = 0; y < height / 2; ++y) {
+        const auto first = pixels.begin() + y * rowBytes;
+        std::swap_ranges(first, first + rowBytes, pixels.begin() + (height - 1 - y) * rowBytes);
+    }
+    return pixels;
+}
+
+static int requestOpenGLSwapInterval(bool vsync) {
+    const int interval = vsync ? 1 : 0;
+    glfwSwapInterval(interval);
+    return interval;
+}
+
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
-    ViewerPresentationSettings windowOptions) try {
+    bool windowRecovery, ViewerPresentationSettings windowOptions) try {
     // 选择当前平台的 OpenGL 上下文和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
     // OpenGL ES 2.0 对应 GLSL 100
@@ -411,9 +444,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     }
     glfwMakeContextCurrent(window);
     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-    bool requestedVsync = windowOptions.vsync;
-    glfwSwapInterval(requestedVsync ? 1 : 0);
-    Logger::Info("OpenGL window requested VSync=" + std::to_string(requestedVsync) +
+    auto requestedSwapInterval = requestOpenGLSwapInterval(windowOptions.vsync);
+    Logger::Info("OpenGL window requested VSync=" + std::to_string(requestedSwapInterval) +
         ", frame limit=" + std::to_string(windowOptions.frameLimit));
 
         // 通过 GLAD 加载 OpenGL 函数指针
@@ -471,6 +503,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         Logger::Error("Failed to initialize the OpenGL workbench UI.");
         return 1;
     }
+    std::optional<ViewerWindowRecovery> recovery;
+    if (windowRecovery) recovery.emplace(window, std::filesystem::u8path(rootPath) / "logs/viewer-recovery/gl", false);
+    bool recoveryPassed = false;
 
     const glm::vec3 outputLevels = openGLColorQuantizationLevels(GL_BACK_LEFT);
     std::uint32_t presentationFrame = 0;
@@ -490,13 +525,12 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) || display_w <= 0 || display_h <= 0) {
             processInput(window, flyCamera, false);
             session.suspendFrame();
+            if (recovery) recovery->observeMinimizedWindow();
             glfwWaitEventsTimeout(0.01);
             continue;
         }
-        if (requestedVsync != windowOptions.vsync) {
-            requestedVsync = windowOptions.vsync;
-            glfwSwapInterval(requestedVsync ? 1 : 0);
-        }
+        if (requestedSwapInterval != static_cast<int>(windowOptions.vsync))
+            requestedSwapInterval = requestOpenGLSwapInterval(windowOptions.vsync);
         session.pollImports(frameOptions);
         if (!noUi) workbenchUi.beginFrame();
 
@@ -515,7 +549,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             input.temporalKeys = readViewerTemporalKeys(window);
             input.acceptTemporalKeys = focused && (noUi || !ImGui::GetIO().WantCaptureKeyboard);
         }
-        session.advanceFrame(clockTest.frameTime(glfwGetTime(), session), input, frameOptions);
+        session.advanceFrame(recovery ? recovery->frameTime() : clockTest.frameTime(glfwGetTime(), session), input, frameOptions);
         if (session.isTemporalDemo()) {
             const auto label = session.sceneLabel();
             if (shownDemoLabel != label) {
@@ -555,20 +589,30 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 presentation.content = EditorDisplayContent::TemporalDiagnostic;
             presentation.dither = shaderDither;
         }
+        const auto windowStatus = viewerWindowStatus(window, "OpenGL",
+            requestedSwapInterval ? "Requested interval 1" : "Requested interval 0", display_w, display_h);
         if (!noUi) {
             ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
-            EditorWindowControls windowControls{windowOptions,
-                viewerWindowStatus(window, "OpenGL", requestedVsync ? "Requested interval 1" : "Requested interval 0",
-                    display_w, display_h)};
+            EditorWindowControls windowControls{windowOptions, windowStatus};
             editorUI.draw(renderer, scene, assetManager, frame, presentation, flyCamera.isLooking(),
                 frameOptions, action, document, session.textures(), textureAction, &windowControls);
             if (action.cancel) loader.cancel();
             else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
             else if (action.retry) loader.retry(scene);
+            if (recovery) recovery->afterEditorDraw();
             workbenchUi.render();
         }
 
+        auto windowPixels = recovery ? readOpenGLWindowRgb(display_w, display_h) : std::vector<std::uint8_t>{};
         glfwSwapBuffers(window);
+        if (recovery) {
+            if (!displayedFrame) throw std::runtime_error("OpenGL recovery did not present its scene.");
+            const auto expectedMode = recovery->frame() < 3 ? "Requested interval 1" : "Requested interval 0";
+            if (recovery->afterPresent(windowStatus, frameOptions.time, windowOptions.vsync, expectedMode, &windowPixels)) {
+                recoveryPassed = true;
+                break;
+            }
+        }
         if (clockTest.presented(session, frameOptions.time, displayedFrame, frameStart)) break;
         if (loader.presented(renderer.getRenderStats(), displayedFrame)) break;
         limitViewerFrameRate(frameStart, windowOptions.frameLimit);
@@ -578,7 +622,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 #endif
     session.close();
     workbenchUi.shutdown();
-    return loader.succeeded() && clockTest.succeeded() ? 0 : 1;
+    return loader.succeeded() && clockTest.succeeded() && (!recovery || recoveryPassed) ? 0 : 1;
 }
 catch (const std::exception& error) {
     Logger::Error(error.what());

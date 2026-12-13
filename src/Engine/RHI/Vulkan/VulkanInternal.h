@@ -71,6 +71,8 @@ struct VulkanRenderContext::State {
     std::vector<VkSemaphore> rendered;
     VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
     std::uint32_t swapchainMinimumImages = 0;
+    std::uint32_t surfaceMaximumImages = 0;
+    std::uint32_t requestedWindowImages = 0;
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
     bool vsync = true;
     bool windowReadbackEnabled = false;

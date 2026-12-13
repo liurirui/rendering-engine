@@ -18,6 +18,7 @@ struct ViewerImportOptions {
     bool smoke = false;
     bool closeDuringUpload = false;
     bool play = false;
+    bool keepWorkbenchInSmoke = false;
 };
 
 // 当前 Viewer 每个项目独占一个资产管理器和场景。导入目标为发起请求时的场景根。
