@@ -11,8 +11,6 @@
 #include <string>
 #include <glm/glm.hpp>
 
-struct GLFWwindow;
-
 namespace realtimerenderingengine {
 
 class AssetManager;
@@ -51,18 +49,14 @@ struct EditorPresentation {
 class EditorUI {
 public:
     EditorUI() = default;
-    ~EditorUI();
     EditorUI(const EditorUI&) = delete;
     EditorUI& operator=(const EditorUI&) = delete;
 
-    bool initialize(GLFWwindow* window, const char* glslVersion);
-    void beginFrame();
+    // 在宿主已开始的 ImGui 帧内构造面板和绘制数据。
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,
         const RenderedFrame& frame, const EditorPresentation& presentation, bool cameraIsLooking,
         RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
         MaterialTextures& textures, const MaterialTextureAction& textureAction = {});
-    void render();
-    void shutdown();
 
 private:
     enum class GizmoOperation {
@@ -79,7 +73,6 @@ private:
     void applyGizmoDelta(SceneNode& object, const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);
 
-    bool initialized_ = false;
     bool showDemoWindow_ = false;
     bool showAuxiliaryWindow_ = false;
     bool showVolumes_ = false;

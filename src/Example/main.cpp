@@ -1,6 +1,7 @@
 #include "ViewerSession.h"
 #include "ViewerClockSmoke.h"
 #include "OpenGLPresentation.h"
+#include "OpenGLWorkbenchUi.h"
 
 #include <glad.h>
 #include <glfw3.h>
@@ -422,6 +423,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     glfwGetFramebufferSize(window, &initialFramebufferWidth, &initialFramebufferHeight);
     renderer.resize(initialFramebufferWidth, initialFramebufferHeight);
 
+    OpenGLWorkbenchUi workbenchUi;
     EditorUI editorUI;
     ViewerSession session(assetManager, sceneKind, ViewerLegacyScene::OpenGL, shadowOptions, imports);
     ViewerClockSmoke clockTest(clockSmoke);
@@ -438,8 +440,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 
     // GLFW 事件只在窗口和会话同时存活时交给该会话的相机。
     const OpenGLCameraCallbacks cameraCallbacks(window, flyCamera);
-    if (!editorUI.initialize(window, glsl_version)) {
-        Logger::Error("Failed to initialize EditorUI.");
+    if (!workbenchUi.initialize(window, glsl_version)) {
+        Logger::Error("Failed to initialize the OpenGL workbench UI.");
         return 1;
     }
 
@@ -464,7 +466,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             continue;
         }
         session.pollImports(frameOptions);
-        editorUI.beginFrame();
+        workbenchUi.beginFrame();
 
         // 与 Vulkan 一样按当前物理帧缓冲同步，分配失败后下一帧可以重试。
         renderer.resize(display_w, display_h);
@@ -527,7 +529,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         if (action.cancel) loader.cancel();
         else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
         else if (action.retry) loader.retry(scene);
-        editorUI.render();
+        workbenchUi.render();
 
         glfwSwapBuffers(window);
         if (clockTest.presented(session, frameOptions.time, displayedFrame)) break;
@@ -537,7 +539,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     EMSCRIPTEN_MAINLOOP_END;
 #endif
     session.close();
-    editorUI.shutdown();
+    workbenchUi.shutdown();
     return loader.succeeded() && clockTest.succeeded() ? 0 : 1;
 }
 catch (const std::exception& error) {

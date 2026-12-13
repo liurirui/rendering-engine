@@ -3,6 +3,7 @@
 #include <glfw3.h>
 #include <Application/MaterialTextures.h>
 #include <Editor/EditorUI.h>
+#include <Example/OpenGLWorkbenchUi.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
@@ -110,8 +111,9 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     RenderFrameOptions options;
     options.display.enabled = true;
     ModelImportAction modelAction;
+    OpenGLWorkbenchUi workbenchUi;
     EditorUI editor;
-    require(editor.initialize(window, "#version 420 core"), "viewport editor initialization failed");
+    require(workbenchUi.initialize(window, "#version 420 core"), "viewport editor initialization failed");
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     const char* title = "Render Engine Editor";
@@ -125,7 +127,7 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     unsigned char pixel[4]{};
     const auto draw = [&](ImGuiID activateNext = 0, const char* shot = nullptr) {
         glfwPollEvents();
-        editor.beginFrame();
+        workbenchUi.beginFrame();
         const auto frame = renderer.renderFrame(scene, camera, options);
         options.resetMotionHistory = false;
         require(frame.displayColor && !frame.displayLensRemapsCoordinates, "scene viewport unavailable");
@@ -147,7 +149,7 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
             if (vertex.col == IM_COL32(255, 191, 46, 240)) outline.push_back(vertex.pos);
         }
         if (activateNext) ImGui::ActivateItemByID(activateNext);
-        editor.render();
+        workbenchUi.render();
         if (shot) {
             glReadPixels(sample.x, sample.y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
             std::cout << shot << " RGB=" << int(pixel[0]) << "," << int(pixel[1]) << "," << int(pixel[2]) << '\n';
@@ -292,8 +294,9 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     RenderFrameOptions options;
     options.display.enabled = true;
     ModelImportAction modelAction;
+    OpenGLWorkbenchUi workbenchUi;
     EditorUI editor;
-    require(editor.initialize(window, "#version 420 core"), "animation editor initialization failed");
+    require(workbenchUi.initialize(window, "#version 420 core"), "animation editor initialization failed");
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     const auto quad = createFullscreenQuad(context);
@@ -310,7 +313,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     const auto draw = [&](double seconds = 0., const char* shot = nullptr, bool inspectLabels = false) {
         glfwPollEvents();
         scene.advanceModelPlaybacks(seconds);
-        editor.beginFrame();
+        workbenchUi.beginFrame();
         const auto frame = renderer.renderFrame(scene, camera, options);
         options.resetMotionHistory = false;
         require(frame.displayColor && renderer.getRenderStats().visibleItems == 1, "animation viewport did not render the actor");
@@ -335,7 +338,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
             log.close();
             std::filesystem::remove(labelLog);
         }
-        editor.render();
+        workbenchUi.render();
         if (shot) {
             const int left = width / 2;
             latest.resize(std::size_t(width - left) * height * 4);

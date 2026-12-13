@@ -62,6 +62,7 @@ if(BUILD_VIEWER)
                 "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll"
                 $<TARGET_FILE_DIR:${test_target}>)
     endforeach()
+    target_link_libraries(mesh_viewport_tests PRIVATE viewer_ui_gl)
     set_tests_properties(mesh_viewport PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     if(MSVC)
         target_link_libraries(mesh_viewport_tests PRIVATE legacy_stdio_definitions)

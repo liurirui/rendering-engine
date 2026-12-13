@@ -715,21 +715,18 @@ OpenGL 和 Vulkan 1.3 均已接入同一个 Renderer。Example 通过 `--backend
 
 ## 16. Editor/UI 与第三方依赖阶段
 
-当前 Example 只负责创建窗口、初始化 Engine 和驱动主循环；ImGui 上下文、GLFW/OpenGL3 backend、文件选择器和编辑器面板由独立的 `editor_ui` target 管理。
+当前 `editor_ui` 只在宿主提供的 ImGui 帧内构造面板、文件选择器和绘制数据。Example 的 `viewer_ui_window` 持有 ImGui 上下文和 GLFW 输入桥，`viewer_ui_gl` 持有 OpenGL3 后端并在呈现场景后提交 UI。关闭时，先排空会话导入，再销毁 UI GPU 资源和窗口输入桥，最后释放渲染器、设备和窗口。
 
 ```text
 example
- ├── engine
- └── editor_ui
-      ├── imgui
-      ├── ImGuiFileDialog
-      ├── GLFW
-      └── GLAD
+ ├── engine_opengl
+ ├── editor_ui → imgui、ImGuiFileDialog、editing
+ └── viewer_ui_gl → GLAD、viewer_ui_window
+                            └── imgui、GLFW
 ```
 
-- `src/Example` 不再使用 GLOB 编译所有文件，只显式编译 `main.cpp`。
-- 删除 Example 中重复的 ImGui backend 源码，统一使用 `src/3rdparty/imgui/backends` 官方实现。
-- 增加 `src/Editor/EditorUI.*`，集中管理编辑器初始化、Frame 生命周期、模型/贴图选择、渲染统计、Shader 热重载和后处理控制。
+- `src/Example` 显式声明 Viewer 和宿主桥的源文件，官方 ImGui backend 统一从 `src/3rdparty/imgui/backends` 编译。
+- `src/Editor/EditorUI.*` 负责模型和贴图选择、渲染统计、Shader 热重载入口及后处理控制。
 - `Engine` 通过 `target_link_libraries(... PUBLIC ...)` 声明 Assimp、stb_image、GLAD 等静态库依赖，最终应用不再重复手工列出底层库。
 - 为当前平铺式 GLFW 头文件增加 `<GLFW/glfw3.h>` 兼容转发头，以匹配官方 backend 的标准 include 方式。
 

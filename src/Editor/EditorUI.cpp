@@ -1,10 +1,6 @@
 #include "EditorUI.h"
 
-#define GLFW_INCLUDE_NONE
-#include <GLFW/glfw3.h>
 #include <imgui.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_opengl3.h>
 #include <ImGuiFileDialog.h>
 
 #include <Engine/Assets/AssetManager.h>
@@ -251,39 +247,6 @@ void drawSelectionOutline(ImDrawList* drawList, const glm::mat4& viewProjection,
 }
 
 } // 匿名命名空间结束
-
-EditorUI::~EditorUI() {
-    shutdown();
-}
-
-bool EditorUI::initialize(GLFWwindow* window, const char* glslVersion) {
-    if (initialized_) return true;
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
-    ImGui::StyleColorsDark();
-
-    if (!ImGui_ImplGlfw_InitForOpenGL(window, true)) {
-        ImGui::DestroyContext();
-        return false;
-    }
-    if (!ImGui_ImplOpenGL3_Init(glslVersion)) {
-        ImGui_ImplGlfw_Shutdown();
-        ImGui::DestroyContext();
-        return false;
-    }
-    initialized_ = true;
-    return true;
-}
-
-void EditorUI::beginFrame() {
-    if (!initialized_) return;
-    ImGui_ImplOpenGL3_NewFrame();
-    ImGui_ImplGlfw_NewFrame();
-    ImGui::NewFrame();
-}
 
 void EditorUI::drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh) {
     const auto& meshes = object.getMeshes();
@@ -640,7 +603,6 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
     MaterialTextures& textures, const MaterialTextureAction& textureAction) {
     auto& history = document.history();
-    if (!initialized_) return;
     if (frameOptions.screenSpaceReflection.measureTrace) {
         reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
         frameOptions.screenSpaceReflection.measureTrace = false;
@@ -1276,26 +1238,6 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
         ImGui::Text("Editor tool window.");
         ImGui::End();
     }
-}
-
-void EditorUI::render() {
-    if (!initialized_) return;
-    ImGui::Render();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-}
-
-void EditorUI::shutdown() {
-    if (!initialized_) return;
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
-    initialized_ = false;
-    selectedFace_.reset();
-    faceTarget_ = {};
-    selectionSceneId_ = 0;
-    selectedNodeId_ = 0;
-    selectedMeshSlot_.reset();
-    activeGizmoAxis_ = -1;
 }
 
 } // 命名空间 realtimerenderingengine 结束
