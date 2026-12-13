@@ -25,6 +25,7 @@
 #include<Engine/Base/Logger.h>
 #include <RHI/Shader.h>
 #include <Editor/EditorUI.h>
+#include "ViewerStyle.h"
 #include <imgui.h>
 
 #include <iostream>
@@ -543,12 +544,14 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         Logger::Error("Failed to initialize the OpenGL workbench UI.");
         return 1;
     }
+    if (!noUi) prepareViewerStyle();
     if (!noUi) glfwSetWindowSize(window, 1280, 720);
     const bool snapshot = !replay.snapshot.empty();
     if (snapshot && !noUi) ImGui::GetIO().IniFilename = nullptr;
     bool snapshotWritten = false;
     std::optional<ViewerWindowRecovery> recovery;
     if (windowRecovery) recovery.emplace(window, std::filesystem::u8path(rootPath) / "logs/viewer-recovery/gl", false);
+    ViewerCadence cadence;
     bool recoveryPassed = false;
     std::optional<ViewerProjectReplay> projectReplay;
     if (!replay.projectTrace.empty()) projectReplay.emplace(window, replay.projectTrace / "gl");
@@ -597,6 +600,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         glfwGetFramebufferSize(window, &display_w, &display_h);
         if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) || display_w <= 0 || display_h <= 0) {
             windowInput.suspend();
+            cadence = {};
             session.suspendFrame();
             if (recovery) recovery->observeMinimizedWindow();
             glfwWaitEventsTimeout(0.01);
@@ -610,8 +614,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             windowInput.beforeUiFrame();
             workbenchUi.beginFrame();
         }
-        const auto windowStatus = viewerWindowStatus(window, "OpenGL",
+        auto windowStatus = viewerWindowStatus(window, "OpenGL",
             requestedSwapInterval ? "Requested interval 1" : "Requested interval 0", display_w, display_h);
+        windowStatus.presentationFps = cadence.fps;
         if (!noUi) {
             if (windowInput.closeShortcut(workspace)) glfwSetWindowShouldClose(window, GLFW_TRUE);
             editorUI.workspaceKeys(workspace, windowStatus);
@@ -697,6 +702,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         const bool capture = recovery || snapshot || (projectReplay && projectReplay->wantsPixels());
         auto windowPixels = capture ? readOpenGLWindowRgb(display_w, display_h) : std::vector<std::uint8_t>{};
         glfwSwapBuffers(window);
+        cadence.presented(glfwGetTime());
         windowInput.presented({layout, scene.getInstanceId(), frameOptions.viewId, frame.view,
             presentation.content, frame.displayLensRemapsCoordinates, meshRevision});
         if (projectReplay) {

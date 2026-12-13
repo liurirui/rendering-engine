@@ -25,6 +25,8 @@ if(MSVC)
 endif()
 
 set(Main_SOURCES
+        "${CURRENT_DIR}/ViewerStyle.cpp"
+        "${CURRENT_DIR}/ViewerStyle.h"
         "${CURRENT_DIR}/main.cpp"
         "${CURRENT_DIR}/FlyCameraController.cpp"
         "${CURRENT_DIR}/FlyCameraController.h"

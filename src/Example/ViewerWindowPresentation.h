@@ -28,6 +28,29 @@ void saveViewerWorkspace(const Workspace& workspace, const std::filesystem::path
 void writeViewerWindowSnapshot(const std::filesystem::path& path, glm::ivec2 size,
     const std::vector<std::uint8_t>& rgb);
 
+// 仅统计窗口成功呈现之间的墙钟间隔，不使用回放场景时间，也不推测 CPU 或 GPU 耗时。
+class ViewerCadence {
+public:
+    void presented(double now) {
+        if (!start_) {
+            start_ = now;
+            return;
+        }
+        ++intervals_;
+        const auto elapsed = now - *start_;
+        if (elapsed >= .25) {
+            fps = intervals_ / elapsed;
+            start_ = now;
+            intervals_ = 0;
+        }
+    }
+
+    double fps = 0.;
+private:
+    std::optional<double> start_;
+    unsigned intervals_ = 0;
+};
+
 inline ViewerWindowStatus viewerWindowStatus(GLFWwindow* window, std::string_view backend, std::string_view presentMode,
     int framebufferWidth, int framebufferHeight) {
     ViewerWindowStatus status{backend, presentMode, {}, {framebufferWidth, framebufferHeight}};

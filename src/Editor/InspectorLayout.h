@@ -1,9 +1,16 @@
 #pragma once
 
 #include <imgui.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/color_space.hpp>
 #include <string>
 
 namespace realtimerenderingengine {
+
+// 仅对显示色卡截断超出 SDR 范围的分量，线性材质参数保留 HDR 精度。
+inline glm::vec3 materialPreviewColor(glm::vec3 linear) {
+    return glm::convertLinearToSRGB(glm::clamp(linear, 0.f, 1.f));
+}
 
 // 窄面板的复合输入单独占行，避免标签和最后一个分量被滚动条截断。
 inline bool narrowInspector() {

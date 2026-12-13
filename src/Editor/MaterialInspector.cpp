@@ -1,6 +1,8 @@
 #include "InspectorLayout.h"
 #include "MaterialInspector.h"
 #include <imgui.h>
+#include <algorithm>
+#include <array>
 #include <Assets/MeshResource.h>
 
 namespace realtimerenderingengine {
@@ -83,6 +85,30 @@ void drawTextureActions(MaterialTextures& textures, Scene& scene, const Material
     ImGui::EndDisabled();
 }
 
+bool editLinearColor(const char* name, glm::vec3& linear) {
+    ImGui::Text("%s (linear RGB)", name);
+    ImGui::BeginGroup();
+    const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - gap);
+    bool changed = ImGui::ColorEdit3(name, &linear.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR |
+        ImGuiColorEditFlags_DisplayRGB | ImGuiColorEditFlags_InputRGB | ImGuiColorEditFlags_NoLabel |
+        ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_NoOptions | ImGuiColorEditFlags_NoDragDrop);
+    ImGui::SameLine(0.f, gap);
+    const auto preview = materialPreviewColor(linear);
+    auto encoded = preview;
+    // 选色器输入和预览均为 sRGB。只回写实际编辑的通道，避免把其他 HDR 值压到 1。
+    if (ImGui::ColorEdit3("sRGB", &encoded.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
+        ImGuiColorEditFlags_InputRGB | ImGuiColorEditFlags_Float)) {
+        const auto decoded = glm::convertSRGBToLinear(encoded);
+        for (int i = 0; i < 3; ++i) {
+            if (preview[i] != encoded[i]) linear[i] = decoded[i];
+        }
+        changed = true;
+    }
+    ImGui::EndGroup();
+    return changed;
+}
+
 bool drawValue(const MaterialParameter& parameter, MaterialValue& value) {
     const auto* name = label(parameter.id);
     const bool color = parameter.domain == MaterialDomain::LinearRGB && std::holds_alternative<glm::vec3>(value);
@@ -96,15 +122,7 @@ bool drawValue(const MaterialParameter& parameter, MaterialValue& value) {
         return ImGui::DragFloat(name, scalar, .01f, parameter.minimum, parameter.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp);
     }
     if (auto* rgb = std::get_if<glm::vec3>(&value)) {
-        if (color) {
-            const bool narrow = narrowInspector();
-            if (narrow) {
-                ImGui::TextUnformatted(name);
-                ImGui::SetNextItemWidth(-1.f);
-            }
-            return ImGui::ColorEdit3(name, &rgb->x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR |
-                (narrow ? ImGuiColorEditFlags_NoLabel : 0));
-        }
+        if (color) return editLinearColor(name, *rgb);
         return ImGui::DragFloat3(name, &rgb->x, .01f, parameter.minimum, parameter.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp);
     }
     if (auto* flag = std::get_if<bool>(&value)) return ImGui::Checkbox(name, flag);
@@ -138,10 +156,12 @@ bool MaterialInspector::drawHistory(Scene& scene, EditHistory& history) {
     ImGui::BeginDisabled(!history.canUndo());
     const bool undo = ImGui::Button("Undo");
     ImGui::EndDisabled();
+    if (!history.canUndo() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("No edit to undo");
     ImGui::SameLine();
     ImGui::BeginDisabled(!history.canRedo());
     const bool redo = ImGui::Button("Redo");
     ImGui::EndDisabled();
+    if (!history.canRedo() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("No edit to redo");
     bool changed = false;
     if (undo || redo) {
         activeId_.clear();
@@ -166,9 +186,9 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
     if (!target) return false;
     const bool local = scope_ == MaterialScope::Instance;
     const auto nodes = target->affectedNodes(scene);
-    ImGui::TextWrapped("Source  %s", asset->name.c_str());
-    ImGui::TextWrapped("%s", target->assetKey().empty() ? "Session material" : target->assetKey().c_str());
-    if (ImGui::TreeNode("references", "Referenced objects in scene (%zu)", nodes.size())) {
+    if (ImGui::TreeNode("references", "Source and references (%zu)", nodes.size())) {
+        ImGui::TextWrapped("Source  %s", asset->name.c_str());
+        ImGui::TextWrapped("%s", target->assetKey().empty() ? "Session material" : target->assetKey().c_str());
         for (auto id : nodes) {
             auto* node = scene.findNode(id);
             ImGui::Text("%s [%llu]%s", node->GetName().c_str(), static_cast<unsigned long long>(id),
@@ -176,7 +196,7 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
         }
         ImGui::TreePop();
     }
-    ImGui::TextWrapped("%s", scenePresented ? "Live scene preview" : "Scene preview unavailable");
+    if (!scenePresented) ImGui::TextDisabled("Scene preview unavailable");
     if (local && !nodes.empty() && !scene.isVisibleInHierarchy(scene.findNode(nodes.front())))
         ImGui::TextDisabled("Selected object is hidden");
     if (!local) ImGui::TextWrapped("Shared edits affect inheriting fields, including references in other scenes.");
@@ -191,9 +211,7 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
     ImGui::PushID(&mesh);
     ImGui::PushID(static_cast<int>(scope_));
     // 常用参数始终可见。其余字段保留 schema 顺序和原有覆盖语义。
-    const auto common = [](std::string_view id) {
-        return id == "baseColor" || id == "roughness" || id == "metallic" || id == "shadingModel";
-    };
+    constexpr std::array common{"baseColor", "roughness", "metallic", "shadingModel"};
     const auto drawParameter = [&](const MaterialParameter& parameter) {
         const bool overridden = mesh.materialInstance && mesh.materialInstance->overrides.find(parameter.id);
         const bool applicable = activeField(parameter, material);
@@ -245,9 +263,11 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
         }
         ImGui::PopID();
     };
-    for (const auto& parameter : materialSchema()) if (common(parameter.id)) drawParameter(parameter);
+    for (const auto* id : common)
+        drawParameter(*materialParameter(id));
     if (!narrowInspector() || ImGui::CollapsingHeader("More properties"))
-        for (const auto& parameter : materialSchema()) if (!common(parameter.id)) drawParameter(parameter);
+        for (const auto& parameter : materialSchema())
+            if (std::find(common.begin(), common.end(), parameter.id) == common.end()) drawParameter(parameter);
     ImGui::PopID();
     ImGui::PopID();
     return changed;

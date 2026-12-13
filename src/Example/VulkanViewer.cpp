@@ -12,6 +12,7 @@
 #include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Editor/EditorUI.h>
+#include "ViewerStyle.h"
 #include <imgui.h>
 
 #include <RHI/Shader.h>
@@ -169,6 +170,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         const bool showUi = !noUi && !smoke && (!imports.smoke || imports.keepWorkbenchInSmoke);
         if (showUi) glfwSetWindowSize(window.get(), 1280, 720);
         if (showUi && !workbench.initialize(window.get())) throw std::runtime_error("Could not initialize Vulkan workbench input.");
+        if (showUi) prepareViewerStyle();
         const bool snapshot = !replay.snapshot.empty();
         if (snapshot) {
             context.enableWindowReadback();
@@ -200,6 +202,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         unsigned int targetExtents = 0;
         unsigned int clearFrames = 0;
         bool uiSmokePassed = false;
+        ViewerCadence cadence;
         bool recoveryPassed = false;
         if (recovery || workbenchSmoke) workspace.activate(WorkspacePanel::Rendering);
         const auto workspaceFile = showUi
@@ -244,6 +247,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             glfwGetFramebufferSize(window.get(), &width, &height);
             if (glfwGetWindowAttrib(window.get(), GLFW_ICONIFIED) || width <= 0 || height <= 0) {
                 windowInput.suspend();
+                cadence = {};
                 session.suspendFrame();
                 if (recovery) recovery->observeMinimizedWindow();
                 glfwWaitEventsTimeout(0.05);
@@ -254,6 +258,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             context.setVSync(windowOptions.vsync);
             if (!context.beginFrame(width, height)) {
                 windowInput.suspend();
+                cadence = {};
                 session.suspendFrame();
                 glfwWaitEventsTimeout(0.05);
                 continue;
@@ -273,8 +278,9 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             const auto screenShader = assets.getShaderLibrary().getPassStrict(screenHandle, ShaderPassType::Forward);
             const int displayWidth = static_cast<int>(backbuffer.width());
             const int displayHeight = static_cast<int>(backbuffer.height());
-            const auto windowStatus = viewerWindowStatus(window.get(), "Vulkan", presentModeLabel(context.windowPresentMode()),
+            auto windowStatus = viewerWindowStatus(window.get(), "Vulkan", presentModeLabel(context.windowPresentMode()),
                 displayWidth, displayHeight);
+            windowStatus.presentationFps = cadence.fps;
             if (showUi) {
                 if (windowInput.closeShortcut(workspace)) glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
                 editor.workspaceKeys(workspace, windowStatus);
@@ -385,6 +391,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if ((recoveryReadback || snapshot || projectReadback) && !context.recordWindowReadback())
                 throw std::runtime_error("Vulkan recovery could not record a window readback.");
             const bool presented = acquired.finish();
+            if (presented) cadence.presented(glfwGetTime());
+            else cadence = {};
             windowInput.presented({layout, scene.getInstanceId(), options.viewId, frame.view,
                 presented && uiDrawn ? state.content : EditorDisplayContent::None, frame.displayLensRemapsCoordinates, meshRevision});
             const bool cleared = presentation == Presentation::Clear;

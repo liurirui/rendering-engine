@@ -7,6 +7,15 @@
 
 namespace realtimerenderingengine {
 namespace {
+const char* tabLabel(WorkspacePanel tab) {
+    // 内部 ID 不依赖显示语言。无中文系统字体时保留短标签，窄栏仍能切换常用页。
+    constexpr const char* chinese[]{"层级###Hierarchy", "检查器###Inspector", "环境###Environment", "渲染###Rendering",
+        "资产###Assets", "导入###Imports", "控制台###Console", "分析器###Profiler", "帧图###Graph"};
+    constexpr const char* latin[]{"Hierarchy###Hierarchy", "Inspect###Inspector", "Env###Environment", "Render###Rendering",
+        "Assets###Assets", "Imports###Imports", "Console###Console", "Profiler###Profiler", "Graph###Graph"};
+    return (ImGui::GetFont()->FindGlyphNoFallback(0x4e2d) ? chinese : latin)[static_cast<unsigned>(tab)];
+}
+
 constexpr char payloadType[] = "WorkspacePanel";
 constexpr const char* regionNames[]{"Left", "Right", "Bottom"};
 
@@ -116,20 +125,31 @@ void WorkspaceDock::tabs(DockRegion region) {
     const auto available = ImGui::GetContentRegionAvail().x;
     const auto gap = ImGui::GetStyle().ItemSpacing.x;
     const auto moreWidth = ImGui::GetFrameHeight() + 5.f;
+    const auto padding = ImGui::GetStyle().FramePadding.x;
+    const auto tabWidth = [padding](WorkspacePanel tab) {
+        return ImGui::CalcTextSize(tabLabel(tab), nullptr, true).x + 2 * padding;
+    };
     float total = moreWidth;
     for (auto tab : group.tabs)
-        if (!workspace_.hidden(tab)) total += gap + ImGui::CalcTextSize(panelKey(tab)).x;
+        if (!workspace_.hidden(tab)) total += gap + tabWidth(tab);
     const bool overflow = total > available;
     const float end = ImGui::GetCursorPosX() + available - moreWidth;
     for (std::size_t i = 0; i < group.tabs.size(); ++i) {
         const auto tab = group.tabs[i];
         if (workspace_.hidden(tab) || (overflow && tab != active)) continue;
-        const auto key = panelKey(tab);
-        const float width = (std::min)(ImGui::CalcTextSize(key).x, available - moreWidth - gap);
-        if (ImGui::Selectable(key, tab == active, 0, {width, 0})) workspace_.activate(tab);
+        const auto key = tabLabel(tab);
+        const float width = (std::min)(tabWidth(tab), available - moreWidth - gap);
+        ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, {.5f, .5f});
+        if (ImGui::Selectable(key, tab == active, 0, {width, ImGui::GetFrameHeight()})) workspace_.activate(tab);
+        ImGui::PopStyleVar();
+        if (tab == active) {
+            const auto a = ImGui::GetItemRectMin();
+            const auto b = ImGui::GetItemRectMax();
+            ImGui::GetWindowDrawList()->AddRectFilled({a.x, b.y - 2.f}, b, ImGui::GetColorU32(ImGuiCol_CheckMark));
+        }
         if (ImGui::BeginDragDropSource()) {
             ImGui::SetDragDropPayload(payloadType, &tab, sizeof(tab));
-            ImGui::TextUnformatted(key);
+            ImGui::TextUnformatted(panelKey(tab));
             ImGui::EndDragDropSource();
         }
         dropTarget(region, i, true);

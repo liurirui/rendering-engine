@@ -1,4 +1,6 @@
 set(EDITOR_UI_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/WorkbenchStyle.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/WorkbenchStyle.h"
     "${CMAKE_CURRENT_LIST_DIR}/MeshInspector.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/MeshInspector.h"
     "${CMAKE_CURRENT_LIST_DIR}/MaterialInspector.cpp"

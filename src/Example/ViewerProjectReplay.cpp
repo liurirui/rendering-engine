@@ -30,6 +30,30 @@ ImGuiWindow& panel(const char* name = editor) {
     return *window;
 }
 
+void verifyColorPreviews(std::string_view shot, glm::ivec2 size, const std::vector<std::uint8_t>& rgb) {
+    if (shot != "selected" && shot != "edited" && shot != "undone") return;
+    // 线性 (0.875 或 0.125, 0.375, 0.1875) 按标准 sRGB 分段曲线编码到 8 位。
+    // 分别在检查器和资产区找色块内部，不依赖具体字宽、滚动条或场景光照。
+    const std::array<int, 3> expected{shot == "edited" ? 99 : 240, 165, 120};
+    const auto count = [&](int x0, int y0, int x1, int y1) {
+        std::size_t matches = 0;
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                const auto pixel = (std::size_t(y) * size.x + x) * 3;
+                bool close = true;
+                for (int i = 0; i < 3; ++i) close &= std::abs(int(rgb.at(pixel + i)) - expected[i]) <= 1;
+                if (close) ++matches;
+            }
+        }
+        return matches;
+    };
+    const auto inspector = count(size.x * 1000 / 1280, size.y * 110 / 720, size.x, size.y * 558 / 720);
+    const auto assets = count(0, size.y * 597 / 720, size.x, size.y * 694 / 720);
+    Logger::Info("Viewer sRGB preview " + std::string(shot) + " expected red=" + std::to_string(expected[0]) +
+        ", inspector pixels=" + std::to_string(inspector) + ", asset pixels=" + std::to_string(assets));
+    require(inspector >= 16 * 16 && assets >= 16 * 16, "Material preview colors differ from the sRGB reference.");
+}
+
 void activate(const char* text) {
     const std::string_view id(text);
     const auto* name = id == "Scene" ? "Workspace header" : id == "Undo" ? "Workspace tools" : editor;
@@ -144,6 +168,8 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
     case 0:
         expectProject(session, "pbr");
         noteSize(status);
+        require(status.presentationFps == 0. && ImGui::GetFont()->FindGlyphNoFallback(0x2212),
+            "Unexpected first-frame cadence or missing minus sign.");
         break;
     case 1: {
         const auto* target = savedSphere(session.scene());
@@ -308,33 +334,34 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         glfwSetWindowSize(window_, 1280, 720);
         break;
     case 33:
-        ImGui::ActivateItemByID(panel("Right tabs").GetID("Environment"));
+        ImGui::ActivateItemByID(panel("Right tabs").GetID("###Environment"));
         break;
     case 35:
         require(panel("Environment").Active && !panel(editor).Active, "Environment did not replace the inspector.");
         capture_ = "environment";
-        ImGui::ActivateItemByID(panel("Right tabs").GetID("Rendering"));
+        ImGui::ActivateItemByID(panel("Right tabs").GetID("###Rendering"));
         break;
     case 37:
         require(panel("Rendering").Active, "Missing rendering settings.");
         capture_ = "rendering";
-        ImGui::ActivateItemByID(panel("Right tabs").GetID(editor));
+        ImGui::ActivateItemByID(panel("Right tabs").GetID("###Inspector"));
         break;
     case 39:
         require(panel(editor).Active && selected == attachedNode_, "Changing tabs lost the selection.");
-        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("Imports"));
+        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("###Imports"));
         break;
     case 41:
         require(panel("Imports").Active, "Missing import queue.");
-        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("Console"));
+        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("###Console"));
         break;
     case 43:
         require(panel("Console").Active, "Missing console.");
-        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("Profiler"));
+        ImGui::ActivateItemByID(panel("Workspace status").GetID("Profiler"));
         break;
     case 45:
-        require(panel("Profiler").Active, "Missing profiler.");
-        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("Graph"));
+        require(panel("Profiler").Active, "Status bar did not open the profiler.");
+        Logger::Info("Viewer status opened the profiler. FPS=" + std::to_string(status.presentationFps));
+        ImGui::ActivateItemByID(panel("Bottom tabs").GetID("###Graph"));
         break;
     case 47:
         require(panel("Graph").Active && selected == attachedNode_, "Missing graph or changed selection.");
@@ -489,6 +516,7 @@ bool ViewerProjectReplay::afterPresent(const ViewerWindowStatus& status, const s
         ++captures_;
         if (rgb) {
             writeViewerWindowSnapshot(output_ / (std::string(capture_) + ".ppm"), status.framebufferSize, *rgb);
+            verifyColorPreviews(capture_, status.framebufferSize, *rgb);
             ++written_;
         }
     }

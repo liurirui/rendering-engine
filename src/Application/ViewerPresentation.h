@@ -16,6 +16,8 @@ struct ViewerWindowStatus {
     std::string_view presentMode;
     glm::ivec2 logicalSize{0};
     glm::ivec2 framebufferSize{0};
+    // 最近一个窗口呈现采样区间的平均帧率，首帧和暂停恢复时尚无可用值。
+    double presentationFps = 0.;
 };
 
 }
