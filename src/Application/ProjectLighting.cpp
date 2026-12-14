@@ -2,6 +2,7 @@
 #include "ProjectText.h"
 #include <Assets/AssetIdentity.h>
 #include <Scene/Scene.h>
+#include <Renderer/RenderFrameOptions.h>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -147,6 +148,13 @@ const char* defaultName(const LightingState& value) {
 }
 }
 
+void enableLocalFog(RenderFrameOptions& options) {
+    if (!options.froxelFog.enabled && !options.analyticFog.enabled) options.analyticFog.extinction = 0.f;
+    options.froxelFog.enabled = true;
+    options.froxelFog.localLighting.enabled = true;
+    options.froxelFog.directionalLighting.enabled = true;
+}
+
 LightingState LightingState::capture(const SceneNode& node) {
     const auto& transform = node.getTransform();
     return {transform.localPosition(), transform.localRotation(), transform.localScale(),
@@ -275,7 +283,7 @@ std::shared_ptr<ProjectLighting::Target> ProjectLighting::find(SceneNode::Id id)
 bool ProjectLighting::owns(SceneNode::Id id) const { return bool(find(id)); }
 
 SceneNode::Id ProjectLighting::add(const LightingState& value) {
-    if (!value.valid() || bool(value.light) == bool(value.fog)) return 0;
+    if (preview_ || !value.valid() || bool(value.light) == bool(value.fog)) return 0;
     // 已移除且不再被历史持有的新增节点无需长期保留。
     targets_.erase(std::remove_if(targets_.begin(), targets_.end(), [](const auto& item) {
         return !item->preset && item->detached && item.use_count() == 1;
@@ -290,7 +298,7 @@ SceneNode::Id ProjectLighting::add(const LightingState& value) {
 
 bool ProjectLighting::remove(SceneNode::Id id) {
     const auto item = find(id);
-    if (!item) return false;
+    if (preview_ || !item) return false;
     const auto old = LightingState::capture(*scene_.findNode(id));
     if (!old.light && !old.fog) return false;
     std::optional<LightingState> next;
@@ -302,10 +310,32 @@ bool ProjectLighting::remove(SceneNode::Id id) {
     return history_.execute(scene_, std::make_unique<Command>(*this, item, old, next));
 }
 
+bool ProjectLighting::preview(SceneNode::Id id, const LightingState& next) {
+    const auto target = find(id);
+    if (!target || !target->accepts(next)) return false;
+    auto& node = *scene_.findNode(id);
+    const auto before = LightingState::capture(node);
+    if (preview_ && (preview_->id != id || !(preview_->current == before))) return false;
+    if (!preview_) preview_ = Preview{id, before, next};
+    preview_->current = next;
+    next.preview(node);
+    return true;
+}
+
+bool ProjectLighting::finishPreview(bool commit) {
+    if (!preview_) return false;
+    const auto change = *preview_;
+    preview_.reset();
+    auto* node = scene_.findNode(change.id);
+    if (!node || !(LightingState::capture(*node) == change.current)) return false;
+    change.before.preview(*node);
+    return !commit || change.before == change.current || edit(change.id, change.before, change.current);
+}
+
 bool ProjectLighting::edit(SceneNode::Id id, const LightingState& before,
     const LightingState& after, std::uint64_t gesture) {
     const auto target = find(id);
-    if (!target || !target->accepts(before) || !target->accepts(after) || before == after ||
+    if (preview_ || !target || !target->accepts(before) || !target->accepts(after) || before == after ||
         bool(before.fog) != bool(after.fog) || bool(before.light) != bool(after.light) ||
         (before.light && before.light->type != after.light->type)) return false;
     return history_.execute(scene_, std::make_unique<Command>(*this, target, before, after, gesture));

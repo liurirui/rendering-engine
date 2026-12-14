@@ -366,6 +366,91 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     require(outline.empty(), "triangle behind the eye still had a visible outline");
     std::cout << "Selected outline clipped at screen y=" << top << ", fully hidden behind eye\n";
 }
+void verifyLightingViewport(GLFWwindow* window) {
+    OpenGLRenderContext context;
+    AssetManager assets(context, ".");
+    Scene scene("Lighting viewport");
+    auto lamp = std::make_unique<SceneNode>("Spot Light");
+    SceneLight value;
+    value.type = LightType::Spot;
+    value.direction = {.45f, 0, -1};
+    lamp->setLight(value);
+    const auto id = lamp->getId();
+    require(scene.attach(std::move(lamp)), "cannot attach light");
+    ProjectDocument document(scene, assets, "lights");
+    ModelLoadQueue queue(assets, 1);
+    MaterialTextures textures(assets, queue);
+    Renderer renderer(context, assets);
+    Camera camera({0.f, 0.f, 3.f});
+    RenderFrameOptions options;
+    ModelImportAction model;
+    OpenGLWorkbenchUi ui;
+    EditorUI editor;
+    Workspace workspace;
+    require(ui.initialize(window, "#version 420 core"), "lighting editor initialization failed");
+    ImGui::GetIO().IniFilename = nullptr;
+    ViewerWindowStatus status{"GL", {}, {}, {}};
+    glfwGetWindowSize(window, &status.logicalSize.x, &status.logicalSize.y);
+    glfwGetFramebufferSize(window, &status.framebufferSize.x, &status.framebufferSize.y);
+    PresentedViewport previous;
+    const auto draw = [&](EditorDisplayContent content = EditorDisplayContent::Scene) {
+        glfwPollEvents();
+        ui.beginFrame();
+        const auto layout = workspace.layout(status);
+        editor.interact(scene, document, previous.matches(layout, scene.getInstanceId(), options.viewId,
+            camera.getView(1.f).cameraId, scene.meshEditRevision()) ? &previous : nullptr, false);
+        renderer.resize(layout.pixels.size.x, layout.pixels.size.y);
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        editor.draw(renderer, scene, assets, frame, {content, false, layout}, options, model, document, textures,
+            {}, nullptr, nullptr, &workspace);
+        unsigned markers = 0;
+        for (const auto& vertex : ImGui::GetForegroundDrawList()->VtxBuffer)
+            if (vertex.col == IM_COL32(255, 211, 100, 255) || vertex.col == IM_COL32(255, 211, 100, 190)) ++markers;
+        ui.render();
+        glfwSwapBuffers(window);
+        previous = {layout, scene.getInstanceId(), options.viewId, frame.view, content, false, scene.meshEditRevision()};
+        return markers;
+    };
+    draw();
+    const auto rect = previous.layout.image;
+    const auto middle = glm::vec2(rect.origin) + glm::vec2(rect.size) * .5f;
+    ImGui_ImplGlfw_CursorEnterCallback(window, GLFW_TRUE);
+    ImGui_ImplGlfw_CursorPosCallback(window, middle.x, middle.y);
+    const auto icon = draw();
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    const auto cone = draw();
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    draw();
+    require(icon && cone > icon && editor.selectedNodeId() == id && !editor.selectedFace(),
+        "spot icon did not select a node and draw the cone");
+    const auto activate = [&](const char* label) {
+        auto* inspector = ImGui::FindWindowByName("Inspector");
+        require(inspector, "missing lighting inspector");
+        const auto base = inspector->GetID(std::to_string(editor.selectedNodeId()).c_str());
+        ImGui::ActivateItemByID(ImHashStr(label, 0, base));
+        draw();
+    };
+    activate("Light enabled");
+    require(!scene.findNode(id)->getLight()->enabled && document.history().undo(scene),
+        "spot inspector did not change illumination or record history");
+    activate("Duplicate component");
+    const auto copy = editor.selectedNodeId();
+    require(copy != id && scene.findNode(copy) && scene.findNode(copy)->getLight(), "duplicate did not select a new light");
+    activate("Remove component");
+    require(!scene.findNode(copy) && !editor.selectedNodeId() && document.history().undo(scene) && scene.findNode(copy),
+        "remove did not clear selection or undo");
+    editor.selectNode(scene, 0, false);
+    require(draw(EditorDisplayContent::FroxelSlice) == 0, "light icon appeared in a fog slice");
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    draw();
+    require(!editor.selectedNodeId(), "a diagnostic image accepted a light pick");
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    draw();
+    workspace.switchMode(WorkspaceMode::Presentation);
+    require(draw() == 0, "presentation included an editing marker");
+    std::cout << "Lighting editor icon/cone vertices=" << icon << '/' << cone << ", preview and presentation clean\n";
+}
+
 void verifyAnimationViewport(GLFWwindow* window, bool present) {
     OpenGLRenderContext context;
     int width, height;
@@ -665,6 +750,7 @@ int main(int argc, char** argv) {
         verifyViewport(window, path, false, present);
         verifyViewport(window, path, true, present);
         verifyAnimationViewport(window, present);
+        verifyLightingViewport(window);
         if (!present) std::filesystem::remove(path);
         std::cout << "Mesh viewport regression passed\n";
     } catch (const std::exception& error) {

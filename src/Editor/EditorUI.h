@@ -138,6 +138,7 @@ private:
     std::size_t faceLod_ = 0;
     std::optional<MeshRange> faceRange_;
     GizmoOperation gizmoOperation_ = GizmoOperation::Select;
+    bool cancelLightingDrag_ = false;
     int activeGizmoAxis_ = -1;
     glm::vec2 gizmoDragStartMouse_ = glm::vec2(0.0f);
     glm::vec2 gizmoDragAxisScreen_ = glm::vec2(1.0f, 0.0f);

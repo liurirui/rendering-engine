@@ -1,5 +1,6 @@
 #include "WorkbenchText.h"
 #include "InspectorLayout.h"
+#include "LightingInspector.h"
 #include "WorkspaceDock.h"
 #include "EditorUI.h"
 
@@ -198,6 +199,104 @@ void drawSelectedFace(const SceneNode& node, const Mesh& mesh, std::uint32_t fac
     }
 }
 
+// 图标只在工作台绘制。拾取和绘制共用相同的逻辑像素半径与稳定投影。
+SceneNode::Id lightIcons(Scene& scene, const CameraView& view, const WorkspaceRect& image, float scale, bool draw) {
+    auto* list = ImGui::GetForegroundDrawList();
+    SceneNode::Id hit = 0;
+    const float r = 9.f * scale;
+    float best = (r + 3.f) * (r + 3.f);
+    const auto mouse = ImGui::GetIO().MousePos;
+    for (const auto* node : scene.getVisibleRenderNodes()) {
+        const auto& light = node->getLight();
+        if (!light) continue;
+        ImVec2 p;
+        const auto clip = view.viewProjection() * node->getTransform().worldMatrix()[3];
+        if (!clipPointToScreen(clip, image, p) || std::abs(clip.z) > clip.w) continue;
+        if (!draw) {
+            const float d = (p.x - mouse.x) * (p.x - mouse.x) + (p.y - mouse.y) * (p.y - mouse.y);
+            if (d <= best) {
+                hit = node->getId();
+                best = d;
+            }
+            continue;
+        }
+        const auto ink = light->enabled ? IM_COL32(255, 211, 100, 255) : IM_COL32(153, 162, 176, 255);
+        list->AddCircleFilled(p, r + 2.f * scale, IM_COL32(20, 24, 30, 220));
+        const auto at = [&](float x, float y) { return ImVec2(p.x + x * r, p.y + y * r); };
+        if (light->type == LightType::Spot) {
+            list->AddTriangle(at(-.45f, -.35f), at(.9f, -.65f), at(.55f, .85f), ink, 1.6f * scale);
+            list->AddCircleFilled(at(-.45f, -.35f), .33f * r, ink);
+        } else {
+            list->AddCircleFilled(p, .43f * r, ink);
+            const int count = light->type == LightType::Direction ? 8 : 4;
+            for (int i = 0; i < count; ++i) {
+                const auto a = 6.2831853f * i / count;
+                const float x = std::cos(a), y = std::sin(a);
+                list->AddLine(at(.65f * x, .65f * y), at(x, y), ink, 1.5f * scale);
+            }
+        }
+    }
+    return hit;
+}
+
+void drawLightingExtent(const SceneNode& node, const CameraView& view, const WorkspaceRect& image) {
+    if (!node.getLight() && !node.getFogMedium()) return;
+    auto* draw = ImGui::GetForegroundDrawList();
+    const auto& world = node.getTransform().worldMatrix();
+    const auto projection = glm::dmat4(view.viewProjection());
+    const auto line = [&](glm::vec3 a, glm::vec3 b, ImU32 color) {
+        auto p = projection * glm::dvec4(a, 1.);
+        auto q = projection * glm::dvec4(b, 1.);
+        ImVec2 u, v;
+        if (clipFaceEdge(p, q) && clipPointToScreen(glm::vec4(p), image, u) && clipPointToScreen(glm::vec4(q), image, v))
+            draw->AddLine(u, v, color, 1.4f);
+    };
+    const auto ring = [&](glm::vec3 center, glm::vec3 u, glm::vec3 v, ImU32 color) {
+        auto previous = center + u;
+        for (int i = 1; i <= 48; ++i) {
+            const float a = 6.2831853f * i / 48.f;
+            const auto next = center + std::cos(a) * u + std::sin(a) * v;
+            line(previous, next, color);
+            previous = next;
+        }
+    };
+    const auto center = glm::vec3(world[3]);
+    if (const auto& fog = node.getFogMedium()) {
+        const ImU32 color = IM_COL32(117, 211, 237, 190);
+        const glm::mat3 axes(world);
+        for (int i = 0; i < 3; ++i) {
+            const auto u = axes[(i + 1) % 3], v = axes[(i + 2) % 3];
+            if (fog->shape == FogMediumShape::Sphere) ring(center, u, v, color);
+            else for (float x : {-1.f, 1.f}) for (float y : {-1.f, 1.f}) {
+                const auto base = center + x * u + y * v;
+                line(base - axes[i], base + axes[i], color);
+            }
+        }
+    }
+    if (!node.getLight()) return;
+    const auto& light = *node.getLight();
+    const ImU32 color = IM_COL32(255, 211, 100, 190);
+    if (light.type == LightType::Point) {
+        const glm::mat3 axes(light.range);
+        for (int i = 0; i < 3; ++i) ring(center, axes[i], axes[(i + 1) % 3], color);
+        return;
+    }
+    const auto direction = node.worldLightDirection();
+    if (!direction) return;
+    const auto axis = *direction;
+    line(center, center + axis * (light.type == LightType::Spot ? light.range : 2.f), color);
+    if (light.type == LightType::Direction) return;
+    const auto u = glm::normalize(glm::cross(axis, std::abs(axis.y) < .9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0)));
+    const auto v = glm::cross(axis, u);
+    // 有效距离是球半径。半角对应的圆位于球面上，不能把半径直接当作锥高。
+    for (const float angle : {light.innerAngle, light.outerAngle}) {
+        const auto base = center + axis * (light.range * std::cos(glm::radians(angle)));
+        const auto radius = light.range * std::sin(glm::radians(angle));
+        ring(base, u * radius, v * radius, color);
+        for (const auto delta : {u, -u, v, -v}) line(center, base + radius * delta, color);
+    }
+}
+
 float distanceToSegment(const ImVec2& point, const ImVec2& a, const ImVec2& b) {
     const ImVec2 ab(b.x - a.x, b.y - a.y);
     const float lengthSquared = ab.x * ab.x + ab.y * ab.y;
@@ -289,9 +388,16 @@ void EditorUI::drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, 
     ImGui::PushID(std::to_string(object.getId()).c_str());
     bool visible = object.isVisibleSelf();
     if (ImGui::Checkbox("##Visible", &visible)) {
-        const ProjectDocument::NodeEditState previous(object);
-        object.setVisible(visible);
-        document.noteNodeEdit(object, previous);
+        if (document.lighting().owns(object.getId())) {
+            const auto before = LightingState::capture(object);
+            auto next = before;
+            next.visible = visible;
+            document.lighting().edit(object.getId(), before, next);
+        } else {
+            const ProjectDocument::NodeEditState previous(object);
+            object.setVisible(visible);
+            document.noteNodeEdit(object, previous);
+        }
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", visible ? uiText("Hide node") : uiText("Show node"));
     ImGui::SameLine();
@@ -535,8 +641,13 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
     if (activeGizmoAxis_ >= 0) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             const ProjectDocument::NodeEditState previous(object);
+            const auto original = LightingState::capture(object);
             applyGizmoDelta(object, view, glm::vec2(image.size), localMouse);
-            input->noteNodeEdit(object, previous);
+            if (input->lighting().owns(object.getId())) {
+                const auto next = LightingState::capture(object);
+                original.preview(object);
+                if (!(original == next)) input->lighting().preview(object.getId(), next);
+            } else input->noteNodeEdit(object, previous);
         }
         else {
             activeGizmoAxis_ = -1;
@@ -558,7 +669,7 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
     selectionSceneId_ = scene.getInstanceId();
     selectedNodeId_ = node ? id : 0;
     selectedMeshSlot_.reset();
-    if (node && node->getMeshes().size() == 1) selectedMeshSlot_ = node->getMeshes().front()->slotId();
+    if (node && !node->getLight() && node->getMeshes().size() == 1) selectedMeshSlot_ = node->getMeshes().front()->slotId();
     selectedFace_.reset();
     activeGizmoAxis_ = -1;
     materialFirst_ = materialFirst;
@@ -576,7 +687,19 @@ void EditorUI::workspaceKeys(Workspace& workspace, const ViewerWindowStatus& win
 
 void EditorUI::interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, bool cameraIsLooking) {
     const auto& io = ImGui::GetIO();
-    if (!previous || previous->layout.presentation || cameraIsLooking || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+    const bool blocked = !previous || previous->layout.presentation || previous->content != EditorDisplayContent::Scene ||
+        previous->remapped || cameraIsLooking;
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) cancelLightingDrag_ = false;
+    if (document.lighting().previewing()) {
+        if (blocked || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            document.lighting().finishPreview(false);
+            cancelLightingDrag_ = true;
+            activeGizmoAxis_ = -1;
+        } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            document.lighting().finishPreview(true);
+        }
+    }
+    if (blocked || cancelLightingDrag_ || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
         activeGizmoAxis_ = -1;
         return;
     }
@@ -597,6 +720,10 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     else if (transformGizmo(*selected, scene.visibleWorldBounds(*selected, mesh), previous->camera, image, previous->layout.uiScale, &document)) return;
     if (io.WantCaptureMouse || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) || !previous->layout.visible.contains(mouse)) return;
 
+    if (const auto id = lightIcons(scene, previous->camera, image, previous->layout.uiScale, false)) {
+        selectNode(scene, id, false);
+        return;
+    }
     // screenRay 接受连续坐标，不先量化到像素中心，也不使用 TAAU 内部目标尺寸。
     const auto hit = scene.pickViewport(previous->camera, mouse - glm::vec2(image.origin), glm::vec2(image.size));
     selectionSceneId_ = scene.getInstanceId();
@@ -604,8 +731,10 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     selectedMeshSlot_.reset();
     selectedFace_.reset();
     if (!hit) return;
-    selectedMeshSlot_ = hit->slot;
     auto* object = scene.findNode(hit->node);
+    // 外观只负责显示。点击灯体优先选灯，编辑外观可在层级中显式展开网格槽。
+    if (object && object->getLight()) return;
+    selectedMeshSlot_ = hit->slot;
     auto* target = object ? object->findMesh(hit->slot) : nullptr;
     if (target && hit->hasFace) {
         selectedFace_ = hit->face;
@@ -908,9 +1037,9 @@ void EditorUI::drawFiles(PanelContext& ui) {
             dialog->OpenDialog("OpenProject", uiText("Open meshes, materials and model instances"), ".renderproj", config);
         }
         ImGui::EndDisabled();
-        ImGui::TextDisabled(uiText("Project v2 saves mesh edits, materials and imported models"));
+        ImGui::TextWrapped("%s", uiText("Project saves models, materials, meshes, lights and fog"));
         if (document.hasUnstoredSceneEdits())
-            ImGui::TextWrapped(uiText("Unsaved node transforms or visibility. Project v2 cannot save these edits."));
+            ImGui::TextWrapped(uiText("Unsupported node transforms or visibility"));
         else if (document.hasUnsavedChanges())
             ImGui::TextUnformatted(uiText("Unsaved project changes"));
         const auto fileStatus = project ? project->status : std::string_view(document.status());
@@ -941,7 +1070,17 @@ void EditorUI::drawToolbar(PanelContext& ui) {
     if (ui.presentation.layout.presentation && ui.workspace) {
         ImGui::Checkbox(uiText("Stats"), &ui.workspace->showPresentationStats);
     } else {
-        if (inspector_.drawHistory(ui.scene, ui.document.history())) ui.options.resetMotionHistory = true;
+        ImGui::BeginDisabled(ui.document.lighting().previewing());
+        if (inspector_.drawHistory(ui.scene, ui.document.history())) {
+            ui.options.resetMotionHistory = true;
+            // 撤销添加或重做移除时，原选择可能已经离开场景。
+            if (ui.selectedObject && !ui.scene.findNode(ui.selectedObject->getId())) {
+                ui.selectedObject = nullptr;
+                ui.selectedMesh = nullptr;
+                selectedFace_.reset();
+            }
+        }
+        ImGui::EndDisabled();
         if (!shortBar) ImGui::SameLine();
         ImGui::BeginDisabled(!viewportToolsEnabled);
         if (toolButton(uiText("Select (Q)"), gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
@@ -1026,11 +1165,51 @@ void EditorUI::drawInspector(PanelContext& ui) {
     else if (selectedMesh->geometryAsset() && selectedMesh->geometryAsset()->deformation)
         ImGui::TextDisabled("%s", uiText("Posed bounds only"));
     else ImGui::TextDisabled("%s", uiText("Whole mesh slot"));
+    auto& lights = document.lighting();
+    const auto id = selectedObject->getId();
+    const bool managed = lights.owns(id);
+    if (managed && !selectedMesh && (selectedObject->getLight() || selectedObject->getFogMedium())) {
+        ImGui::PushID(std::to_string(id).c_str());
+        const auto before = LightingState::capture(*selectedObject);
+        auto next = before;
+        ImGui::BeginDisabled(!scenePresented || frame.displayLensRemapsCoordinates || cancelLightingDrag_);
+        const bool copy = ImGui::Button(uiText("Duplicate component"));
+        ImGui::SameLine();
+        const bool remove = ImGui::Button(uiText("Remove component"));
+        if (!selectedObject->getMeshes().empty()) ImGui::TextWrapped("%s", uiText("Emitter mesh is retained"));
+        const bool changed = lightingFields(next, frameOptions, frame);
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        if (copy) {
+            next.position.x += .4f;
+            if (const auto duplicate = lights.add(next)) {
+                ui.selectedObject = scene.findNode(duplicate);
+                frameOptions.resetMotionHistory = true;
+            }
+        } else if (remove && lights.remove(id)) {
+            ui.selectedObject = nullptr;
+            selectedFace_.reset();
+            frameOptions.resetMotionHistory = true;
+        } else if (changed && !(before == next)) {
+            const bool dragging = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+            const bool applied = dragging ? lights.preview(id, next) : lights.edit(id, before, next);
+            if (applied) frameOptions.resetMotionHistory = true;
+            else ImGui::TextWrapped("%s", uiText("Invalid light or fog settings"));
+        }
+        return;
+    }
     bool visible = selectedObject->isVisibleSelf();
     if (ImGui::Checkbox(uiText("Visible"), &visible)) {
-        const ProjectDocument::NodeEditState previous(*selectedObject);
-        selectedObject->setVisible(visible);
-        document.noteNodeEdit(*selectedObject, previous);
+        if (managed) {
+            const auto before = LightingState::capture(*selectedObject);
+            auto next = before;
+            next.visible = visible;
+            lights.edit(id, before, next);
+        } else {
+            const ProjectDocument::NodeEditState previous(*selectedObject);
+            selectedObject->setVisible(visible);
+            document.noteNodeEdit(*selectedObject, previous);
+        }
     }
 
     drawModelAnimation(scene, selectedObject->getId());
@@ -1051,6 +1230,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
         auto rotation = transform.localRotation();
         auto scale = transform.localScale();
         const ProjectDocument::NodeEditState previous(*selectedObject);
+        const auto original = LightingState::capture(*selectedObject);
         bool changed = false;
         if (ImGui::DragFloat3(fieldLabel(uiText("Position")).c_str(), &position.x, 0.05f)) {
             transform.setLocalPosition(position);
@@ -1064,7 +1244,15 @@ void EditorUI::drawInspector(PanelContext& ui) {
             transform.setLocalScale(scale);
             changed = true;
         }
-        if (changed) document.noteNodeEdit(*selectedObject, previous);
+        if (changed) {
+            if (!managed) document.noteNodeEdit(*selectedObject, previous);
+            else {
+                const auto next = LightingState::capture(*selectedObject);
+                original.preview(*selectedObject);
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) lights.preview(id, next);
+                else lights.edit(id, original, next);
+            }
+        }
     }
 }
 
@@ -1122,6 +1310,18 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
     const auto& textureAction = ui.texture;
     switch (panel) {
     case Panel::Hierarchy: {
+        ImGui::BeginDisabled(ui.presentation.content != EditorDisplayContent::Scene || ui.frame.displayLensRemapsCoordinates);
+        if (const auto value = lightingMenu(ui.frame.view)) {
+            if (const auto id = ui.document.lighting().add(*value)) {
+                ui.selectedObject = scene.findNode(id);
+                ui.selectedMesh = nullptr;
+                selectedFace_.reset();
+                search_[0] = 0;
+                if (value->fog) enableLocalFog(ui.options);
+                ui.options.resetMotionHistory = true;
+            }
+        }
+        ImGui::EndDisabled();
         ImGui::SetNextItemWidth(-1.f);
         ImGui::InputTextWithHint("##Search", uiText("Search hierarchy"), search_, sizeof(search_));
         const bool filtered = search_[0] != 0;
@@ -1307,11 +1507,17 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     if (selectedFace_ && (!selectedMesh || faceTarget_.resolve(scene) != selectedMesh ||
         faceLod_ != selectedMesh->lod || faceRange_ != selectedMesh->range)) selectedFace_.reset();
     const auto& visible = presentation.layout.visible;
-    if (!presentation.layout.presentation && viewportToolsEnabled && visible.size.x > 0 && scene.isVisibleInHierarchy(selectedObject)) {
+    if (!presentation.layout.presentation && viewportToolsEnabled && visible.size.x > 0) {
         const ImVec2 start(float(visible.origin.x), float(visible.origin.y));
         const ImVec2 end(start.x + visible.size.x, start.y + visible.size.y);
         auto* foreground = ImGui::GetForegroundDrawList();
         foreground->PushClipRect(start, end, true);
+        lightIcons(scene, frame.view, image, presentation.layout.uiScale, true);
+        if (!scene.isVisibleInHierarchy(selectedObject)) {
+            foreground->PopClipRect();
+            return;
+        }
+        if (!selectedMesh) drawLightingExtent(*selectedObject, frame.view, image);
         transformGizmo(*selectedObject, scene.visibleWorldBounds(*selectedObject, selectedMesh), frame.view, image, presentation.layout.uiScale, nullptr);
         foreground->PopClipRect();
         if (selectedFace_ && selectedMesh->visible) {

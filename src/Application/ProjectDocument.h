@@ -36,7 +36,7 @@ public:
     ProjectLighting& lighting() { return lighting_; }
     bool attachModel(const ModelAsset& model);
     SceneNode::Id modelInstanceNode(std::string_view persistentId) const;
-    bool hasUnsavedChanges() const { return !history_.atSavePoint() || modelInstancesModified_ || hasUnstoredSceneEdits(); }
+    bool hasUnsavedChanges() const { return lighting_.previewing() || !history_.atSavePoint() || modelInstancesModified_ || hasUnstoredSceneEdits(); }
     bool hasUnstoredSceneEdits() const { return !unstoredNodes_.empty(); }
     // 仅登记的灯和雾支持保存变换和显隐，其余节点沿用原有保护。播放进度、临时 morph 和相机属于会话。
     void noteNodeEdit(const SceneNode& node, const NodeEditState& previous);

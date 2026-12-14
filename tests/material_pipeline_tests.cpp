@@ -1890,6 +1890,15 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
         edited.light->innerAngle = 7.f;
         require(objects.edit(id, initial, edited) && document.hasUnsavedChanges() &&
             !objects.edit(id, initial, edited), "missing light edit or stale edit target accepted");
+        auto drag = edited;
+        drag.light->intensity += 1.f;
+        require(history.undo(scene) && objects.preview(id, drag) && history.canRedo() &&
+            document.hasUnsavedChanges() && !document.save(folder / "preview.renderproj") &&
+            objects.finishPreview(false) && history.canRedo() && !document.hasUnsavedChanges() &&
+            LightingState::capture(*lamp) == initial, "escape lost lighting state, save point or redo");
+        require(objects.preview(id, drag) && objects.preview(id, edited) && objects.finishPreview(true) &&
+            history.undo(scene) && LightingState::capture(*lamp) == initial && history.redo(scene),
+            "multi-frame lighting drag did not become a single command");
         auto invalid = edited;
         invalid.light->innerAngle = 70.f;
         require(!objects.edit(id, edited, invalid) && history.undo(scene) && !document.hasUnsavedChanges() &&
@@ -1965,6 +1974,31 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
         require(document.open(prior) && scene.findNode(id) == lamp && LightingState::capture(*lamp) == initial &&
             !scene.findNode(fog) && !scene.findNode(copy) && !history.canUndo() && !document.hasUnsavedChanges(),
             "legacy project did not reset lighting to the preset");
+    }
+    {
+        // 保留外观槽及其材质编辑，移除照明组件并从独立的预设重新打开。
+        AssetManager assets(context, ".");
+        const auto addLamp = [&](Scene& scene) {
+            const auto emitter = addViewerPointLight(scene, assets, "Blue Point Light",
+                {0, 1, 2}, {0, 0, 1}, 7.f, 4.f, {0, 0, 9});
+            return scene.findNode(emitter.nodeId);
+        };
+        Scene scene("emitter");
+        auto* lamp = addLamp(scene);
+        ProjectDocument project(scene, assets, "emitter");
+        auto target = MaterialTarget::capture(scene, *lamp->getMeshes().front(), MaterialScope::Instance).value();
+        const auto file = folder / "emitter.renderproj";
+        require(editMaterial(project.history(), scene, target, {{"roughness", .42f}}) &&
+            project.lighting().remove(lamp->getId()) && !lamp->getLight() && project.history().undo(scene) &&
+            lamp->getLight()->intensity == 7.f && project.history().redo(scene) && project.save(file),
+            "could not remove only the illumination of a mesh emitter");
+        Scene other("emitter");
+        const auto* copy = addLamp(other);
+        ProjectDocument reopened(other, assets, "emitter");
+        require(reopened.open(file) && !copy->getLight() && extractRenderFrameInput(other).pointLights.empty() &&
+            copy->getMeshes().front()->resolvedMaterial().roughness == .42f &&
+            copy->getMeshes().front()->resolvedMaterial().emissiveColor.b == 9.f,
+            "project restored a removed light or lost its mesh material");
     }
     {
         const auto legacyFolder = folder / "schema2";

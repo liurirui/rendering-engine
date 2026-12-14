@@ -24,6 +24,9 @@ void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous,
         }
         applyViewerSceneOptions(next, options);
     }
+    const auto& roots = session.scene().getRootChildren();
+    if (std::any_of(roots.begin(), roots.end(), [](const auto& node) { return node->getFogMedium().has_value(); }))
+        enableLocalFog(options);
     options.clearColor = session.clearColor();
     options.resetMotionHistory = true;
     if (tick) session.sampleTick(*tick, options);

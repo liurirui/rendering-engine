@@ -330,8 +330,12 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
 }
 
 bool ProjectDocument::save(const fs::path& path) try {
+    if (lighting_.previewing()) {
+        status_ = "Finish the current light or fog edit first.";
+        return false;
+    }
     if (hasUnstoredSceneEdits()) {
-        status_ = "Project v2 cannot save changed node transforms or visibility.";
+        status_ = "Unsupported node transforms or visibility";
         return false;
     }
     status_ = "Save failed. Check scene bindings, source files and destination.";
@@ -371,7 +375,7 @@ bool ProjectDocument::save(const fs::path& path) try {
 
 bool ProjectDocument::open(const fs::path& path) try {
     status_ = "Open failed. Check preset, model instances and referenced files.";
-    if (!valid_ || path.extension() != ".renderproj" || !read(readFile(path), false)) return false;
+    if (!valid_ || lighting_.previewing() || path.extension() != ".renderproj" || !read(readFile(path), false)) return false;
     status_ = "Project opened";
     return true;
 } catch (const std::exception&) {

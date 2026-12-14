@@ -210,6 +210,40 @@ void verifyFroxelLocalShadows(realtimerenderingengine::RenderContext& context, c
         on.scattering.b > dark.scattering.b + .009f && moved.scattering.b > dark.scattering.b + .009f &&
         std::abs(turned.surface.b - dark.surface.b) < .001f && std::abs(turned.scattering.b - dark.scattering.b) < .001f,
         "turning, moving or disabling the node spot did not update fog, shadows and surfaces together");
+    // 全场无网格，关灯和隐藏父节点后只能得到黑底。开启照明时只能由聚光的入射散射产生亮度。
+    Scene empty("Only a spot and a local volume");
+    auto rig = std::make_unique<SceneNode>("rig");
+    auto* parent = rig.get();
+    auto beam = std::make_unique<SceneNode>("spot");
+    auto* emitter = beam.get();
+    SceneLight source;
+    source.type = LightType::Spot;
+    source.color = {0.f, 0.f, 1.f};
+    source.intensity = 12.f;
+    source.outerAngle = 32.f;
+    beam->getTransform().setLocalPosition({0, 2, 2.8f});
+    auto cloud = std::make_unique<SceneNode>("fog");
+    cloud->getTransform().setLocalPosition({0, 2, 1});
+    cloud->setFogMedium(FogMedium{FogMediumShape::Box, .8f, glm::vec3(1.f), 0.f, 1.f, FogDensityProfile{}});
+    require(empty.attach(std::move(rig)) && empty.attach(std::move(beam), parent) && empty.attach(std::move(cloud)),
+        "meshless spot setup failed");
+    options.analyticFog.extinction = 0.f;
+    options.froxelFog.tileSize = 8;
+    const auto meshless = [&](bool enabled, bool visible) {
+        source.enabled = enabled;
+        emitter->setLight(source);
+        parent->setVisible(visible);
+        beginFrame();
+        const auto frame = renderer.renderFrame(empty, camera, options);
+        submitFrame();
+        require(frame.color && frame.sceneFog == SceneFogStatus::Froxel && frame.froxelFog.localMediaCount == 1 &&
+            empty.getMeshNodes().empty() && !renderer.getLastRenderGraphStats().failedPassCount,
+            "meshless spot failed to render the fog volume");
+        return readPixels(*frame.color)[center].b;
+    };
+    const float lit = meshless(true, true), disabled = meshless(false, true), hidden = meshless(true, false);
+    std::cout << backend << " meshless spot B on/off/hidden=" << lit << '/' << disabled << '/' << hidden << '\n';
+    require(lit > .03f && disabled == 0.f && hidden == 0.f, "meshless spot left scattering after switch-off or hide");
 }
 
 } // 命名空间 volume_test 结束
