@@ -9,6 +9,7 @@ class MaterialInspector {
 public:
     const std::string& status() const { return status_; }
     bool drawHistory(Scene& scene, EditHistory& history);
+    bool applyHistory(Scene& scene, EditHistory& history, bool undo);
     bool draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented,
         MaterialTextures* textures = nullptr);
 

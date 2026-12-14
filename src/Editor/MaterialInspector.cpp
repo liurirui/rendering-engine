@@ -163,12 +163,14 @@ bool MaterialInspector::drawHistory(Scene& scene, EditHistory& history) {
     const bool redo = ImGui::Button(uiText("Redo"));
     ImGui::EndDisabled();
     if (!history.canRedo() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(uiText("No edit to redo"));
-    bool changed = false;
-    if (undo || redo) {
-        activeId_.clear();
-        changed = undo ? history.undo(scene) : history.redo(scene);
-        status_ = changed ? "" : uiText("Target or value changed. History was not applied.");
-    }
+    return (undo || redo) && applyHistory(scene, history, undo);
+}
+
+bool MaterialInspector::applyHistory(Scene& scene, EditHistory& history, bool undo) {
+    if (undo ? !history.canUndo() : !history.canRedo()) return false;
+    activeId_.clear();
+    const bool changed = undo ? history.undo(scene) : history.redo(scene);
+    status_ = changed ? "" : uiText("Target or value changed. History was not applied.");
     return changed;
 }
 

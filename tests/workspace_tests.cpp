@@ -1,4 +1,4 @@
-#include <Application/Workspace.h>
+#include <Application/WorkbenchInput.h>
 #include <Assets/AssetIdentity.h>
 #include <fstream>
 #include <iostream>
@@ -14,6 +14,52 @@ void check(bool condition, const char* error) {
 
 WorkspaceLayout screen(glm::ivec2 size, glm::ivec2 pixels) {
     return WorkspaceLayout::arrange({{}, {}, size, pixels}, true);
+}
+
+void checkRouting() {
+    PresentedViewport shown;
+    shown.content = EditorDisplayContent::Scene;
+    shown.layout.visible = {{240, 76}, {880, 628}};
+    WorkbenchInput input;
+    input.pointer = {680, 390};
+    input.key = WorkbenchKey::Translate;
+    const auto route = [&](bool looking = false, bool dragging = false) {
+        return routeWorkbench(input, &shown, looking, dragging);
+    };
+    input.panelKeyboard = true;
+    input.rightDown = true;
+    check(route().allowLook && route().command == WorkbenchKey::None, "right W also changed tools");
+    input.pointer.x = 1120;
+    input.panelMouse = true;
+    input.wheel = 1.f;
+    check(!route().allowLook && route(true).allowLook && !route(true).cameraWheel, "capture or wheel leaked");
+    input.rightDown = false;
+    input.leftPressed = input.leftDown = true;
+    check(!route().beginScene && !route(false, true).cancel, "drag changed owner over a panel");
+    input.pointer.x = 680;
+    input.panelMouse = false;
+    check(route().beginScene && !route().allowLook && !route().cameraWheel, "click also moved camera");
+    input.leftPressed = input.leftDown = false;
+    input.text = true;
+    check(!route().allowLook && route().command == WorkbenchKey::None, "text key became a tool");
+    input.text = false;
+    check(route().command == WorkbenchKey::Translate, "passive navigation swallowed tool shortcut");
+    input.key = WorkbenchKey::Escape;
+    check(route(false, true).cancel && route(false, true).command == WorkbenchKey::None &&
+        route(true).cancel && !route(true).allowLook && route(true).command == WorkbenchKey::None,
+        "escape dismissed a layer as well as the gesture");
+    input.key = WorkbenchKey::None;
+    input.popup = true;
+    check(route(false, true).cancel && !route().allowLook, "popup did not preempt release");
+    input.popup = false;
+    input.focused = false;
+    check(route(false, true).cancel && !route().allowLook, "unfocused release committed");
+    input.focused = true;
+    shown.remapped = true;
+    check(route(false, true).cancel && !route().allowLook, "lens preview accepted editing");
+    shown.remapped = false;
+    shown.layout.presentation = true;
+    check(route(false, true).cancel && route().allowLook, "presentation did not separate editing from flight");
 }
 
 void checkPanels() {
@@ -203,6 +249,7 @@ void checkHistory() {
 }
 
 int main() try {
+    checkRouting();
     checkPanels();
     checkProfiles();
     checkMapping();

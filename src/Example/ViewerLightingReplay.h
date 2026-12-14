@@ -3,6 +3,7 @@
 #include "ViewerWindowPresentation.h"
 #include <Application/ProjectInteraction.h>
 #include <algorithm>
+#include <Application/WorkbenchInput.h>
 
 namespace realtimerenderingengine {
 
@@ -18,10 +19,12 @@ public:
     bool wantsPixels() const { return !capture_.empty(); }
     bool complete() const { return complete_; }
     void afterEditorDraw(ViewerSession& session, const RenderedFrame& frame, std::uint64_t selected,
-        std::optional<ProjectAction>& action, FroxelFogOptions& options);
+        std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions);
     bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>& rgb, double seconds);
 
 private:
+    void replayLookRelease(ViewerSession& session, const WorkbenchActions& actions, unsigned step);
+    void replayCapture(ViewerSession& session, unsigned step);
     GLFWwindow* window_;
     std::filesystem::path output_;
     std::string capture_;

@@ -5,7 +5,7 @@
 #include "MeshInspector.h"
 #include <Application/ProjectDocument.h>
 #include <Application/ProjectInteraction.h>
-#include <Application/Workspace.h>
+#include <Application/WorkbenchInput.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -60,6 +60,9 @@ public:
     EditorUI(const EditorUI&) = delete;
     EditorUI& operator=(const EditorUI&) = delete;
 
+    bool dragging(ProjectDocument& document) const;
+    bool workspaceActions(Workspace& workspace, const ViewerWindowStatus& window, const WorkbenchActions& actions);
+    void interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, const WorkbenchActions& actions);
     void workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window);
     std::uint64_t selectedNodeId() const { return selectedNodeId_; }
     std::optional<std::uint32_t> selectedFace() const { return selectedFace_; }
@@ -77,12 +80,9 @@ public:
         EditorWindowControls* windowControls = nullptr, ProjectInteraction* project = nullptr, Workspace* workspace = nullptr);
 
 private:
-    enum class GizmoOperation {
-        Select,
-        Translate,
-        Rotate,
-        Scale
-    };
+    using GizmoOperation = TransformTool;
+    WorkbenchInput pointerInput_;
+    WorkbenchKey historyKey_ = WorkbenchKey::None;
 
     void drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
     void drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh,

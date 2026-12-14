@@ -49,6 +49,7 @@ void verifyCameraFocus(GLFWwindow* window) {
     Camera camera(glm::vec3(0, 0, 3));
     FlyCameraController flight(camera);
     PresentedViewport viewport;
+    viewport.content = EditorDisplayContent::Scene;
     viewport.layout.visible = {{300, 0}, {800, 800}};
     const glm::vec3 forward{0, 0, 1};
     const auto route = [&](bool right, bool focused = true) {
@@ -80,6 +81,21 @@ void verifyCameraFocus(GLFWwindow* window) {
     require(flight.isLooking() && motion == forward, "panel navigation focus swallowed camera movement");
     flight.move(motion, .04f);
     require(camera.position().z < 3.f, "camera position did not advance");
+    // 飞行跨过真实面板时，ImGui 已在帧首给悬停窗口派发滚轮。相机不能再缩放一次。
+    const float initialFov = camera.verticalFov();
+    panel(false);
+    ImGui_ImplGlfw_CursorPosCallback(window, 80, 130);
+    ui.beginFrame();
+    panel(false);
+    ImGui_ImplGlfw_ScrollCallback(window, 0, 1);
+    ui.beginFrame();
+    require(io.WantCaptureMouse && io.MouseWheel != 0, "panel wheel event was not delivered");
+    require(route(true) == forward, "a panel wheel interrupted flying");
+    std::cout << "Captured panel wheel=" << io.MouseWheel << " FOV=" << initialFov << " -> " << camera.verticalFov() << '\n';
+    require(camera.verticalFov() == initialFov, "a panel wheel also changed the flying camera");
+    panel(false);
+    ImGui_ImplGlfw_CursorPosCallback(window, 550, 200);
+    ui.beginFrame();
     require(route(true, false) == glm::vec3(0) && !flight.isLooking() && route(true) == glm::vec3(0),
         "focus loss did not cancel capture until release");
     route(false);
@@ -109,6 +125,23 @@ void verifyCameraFocus(GLFWwindow* window) {
     require(io.WantTextInput && route(true) == glm::vec3(0) && !flight.isLooking(),
         "camera took control during text editing");
     panel(false);
+    const auto stationary = camera.position();
+    for (const auto ch : std::string("WER")) {
+        const auto key = static_cast<ImGuiKey>(ImGuiKey_A + (ch - 'A'));
+        io.AddKeyEvent(key, true);
+        io.AddInputCharacter(ch);
+        ui.beginFrame();
+        const auto snapshot = readWorkbenchInput();
+        const auto actions = routeWorkbench(snapshot, &viewport, flight.isLooking(), false);
+        require(snapshot.text && actions.command == WorkbenchKey::None, "text key changed the tool");
+        flight.move(applyCameraInput(flight, actions, snapshot.flight), .04f);
+        panel(false);
+        io.AddKeyEvent(key, false);
+        ui.beginFrame();
+        panel(false);
+    }
+    require(std::string_view(search) == "WER" && camera.position() == stationary, "text editing moved the camera");
+    std::cout << "Search=" << search << " camera unchanged, no tool command" << '\n';
     verifyWorkbenchText();
 }
 
@@ -377,6 +410,25 @@ void verifyLightingViewport(GLFWwindow* window) {
     lamp->setLight(value);
     const auto id = lamp->getId();
     require(scene.attach(std::move(lamp)), "cannot attach light");
+    auto emitter = std::make_unique<SceneNode>("Emitter");
+    value.type = LightType::Point;
+    emitter->setLight(value);
+    emitter->getTransform().setLocalPosition({1, 0, 0});
+    const auto pointId = emitter->getId();
+    auto slot = std::make_unique<Mesh>();
+    slot->materialAsset = std::make_shared<MaterialAsset>();
+    slot->materialAsset->material.emissiveColor = {1, 0, 0};
+    MeshAsset triangle;
+    triangle.hasNormals = true;
+    triangle.vertices = {{{-.1f, 0, 0}, {0, 0, 1}}, {{.1f, 0, 0}, {0, 0, 1}}, {{0, .1f, 0}, {0, 0, 1}}};
+    triangle.indices = {0, 1, 2};
+    slot->source = assets.loadProceduralMesh("emitter", triangle);
+    require(slot->source && slot->source->resource, "missing emitter mesh");
+    slot->publishGeometry(slot->source);
+    slot->name = "Emitter";
+    auto* body = slot.get();
+    emitter->addMesh(std::move(slot));
+    require(scene.attach(std::move(emitter)), "cannot attach point light");
     ProjectDocument document(scene, assets, "lights");
     ModelLoadQueue queue(assets, 1);
     MaterialTextures textures(assets, queue);
@@ -433,6 +485,64 @@ void verifyLightingViewport(GLFWwindow* window) {
     activate("Light enabled");
     require(!scene.findNode(id)->getLight()->enabled && document.history().undo(scene),
         "spot inspector did not change illumination or record history");
+    // 松开时若已出现模态窗口，必须先取消，原有重做分支和保存点不能被截断。
+    const auto before = LightingState::capture(*scene.findNode(id));
+    auto preview = before;
+    preview.position.x = 3.f;
+    require(document.lighting().preview(id, preview), "cannot start cancelled lamp preview");
+    ui.beginFrame();
+    ImGui::OpenPopup("Interruption");
+    editor.interact(scene, document, &previous, false);
+    require(!document.hasUnsavedChanges() && document.history().canRedo() &&
+        LightingState::capture(*scene.findNode(id)) == before, "popup release committed an interrupted preview");
+    if (ImGui::BeginPopup("Interruption")) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ui.render();
+    draw();
+    // 通过资产栏选中点灯的网格槽，折叠网格和材质两段，直接拖动变换中的位置 X。
+    auto* assetsPanel = ImGui::FindWindowByName("Assets");
+    auto* inspector = ImGui::FindWindowByName("Inspector");
+    require(assetsPanel && inspector, "missing asset or inspector window");
+    for (auto label : {"Mesh", "Material"}) inspector->StateStorage.SetInt(inspector->GetID(label), 0);
+    ImGui::ActivateItemByID(ImHashStr("##Asset", 0, assetsPanel->GetID(body)));
+    draw();
+    draw();
+    require(editor.selectedNodeId() == pointId, "point light mesh slot not selected");
+    const auto start = LightingState::capture(*scene.findNode(pointId));
+    const float left = inspector->Pos.x + 32.f;
+    const float field = inspector->DC.CursorMaxPos.y - ImGui::GetFrameHeight() * .5f -
+        2.f * (ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing());
+    const auto move = [&](float offset) { ImGui_ImplGlfw_CursorPosCallback(window, left + offset, field); draw(); };
+    const auto button = [&](int state) {
+        ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, state, 0);
+        draw();
+    };
+    move(0);
+    button(GLFW_PRESS);
+    move(30);
+    const auto lampX = [&] { return scene.findNode(pointId)->getTransform().localPosition().x; };
+    std::cout << "Point mesh field=" << left << "," << field << " preview x=" << lampX() << '\n';
+    require(document.lighting().previewing() && lampX() > start.position.x, "missing mesh position preview");
+    previous = {};
+    move(40);
+    move(50);
+    move(60);
+    button(GLFW_RELEASE);
+    require(!document.lighting().previewing() && LightingState::capture(*scene.findNode(pointId)) == start &&
+        !document.hasUnsavedChanges() && !document.history().canUndo() && document.history().canRedo() &&
+        document.history().atSavePoint(), "stale viewport restarted a cancelled lamp gesture");
+    // 错开首次按下位置，避免 ImGui 将紧邻的两次按下识别为双击输入数字。
+    move(12);
+    button(GLFW_PRESS);
+    move(37);
+    button(GLFW_RELEASE);
+    require(lampX() > start.position.x && document.history().undo(scene) && !document.hasUnsavedChanges(),
+        "fresh press did not commit exactly once");
+    std::cout << "Point mesh cancel saved=1 redo=1, fresh gesture undone once\n";
+    editor.selectNode(scene, id);
+    draw();
     activate("Duplicate component");
     const auto copy = editor.selectedNodeId();
     require(copy != id && scene.findNode(copy) && scene.findNode(copy)->getLight(), "duplicate did not select a new light");

@@ -26,7 +26,7 @@ ViewerLightingReplay::ViewerLightingReplay(GLFWwindow* window, const std::filesy
 }
 
 void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& frame,
-    std::uint64_t selected, std::optional<ProjectAction>& action, FroxelFogOptions& options) {
+    std::uint64_t selected, std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions) {
     capture_.clear();
     const auto move = [&](float x, float y) { ImGui_ImplGlfw_CursorPosCallback(window_, x, y); };
     const auto button = [&](int state) { ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, state, 0); };
@@ -51,6 +51,8 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
     auto& lamp = *roots[0];
     auto& mist = *roots[1];
     const auto& fog = frame.froxelFog;
+    if (frame_ >= 235) return replayLookRelease(session, actions, frame_ - 235);
+    if (frame_ > 186) return replayCapture(session, frame_ - 187);
     if (frame_ > 180) {
         if (frame_ == 183 || frame_ == 186) {
             capture_ = frame_ == 183 ? "large" : "shrunk";
@@ -224,6 +226,116 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
         ", enabled=" + std::to_string(light.enabled) + ", extinction=" + std::to_string(extinction));
 }
 
+void ViewerLightingReplay::replayLookRelease(ViewerSession& session, const WorkbenchActions& actions, unsigned step) {
+    // 一轮事件中先按键再松右键。窗口释放回调须结算位移，路由仍记得按键属于飞行。
+    const bool escape = step >= 10;
+    const auto key = escape ? GLFW_KEY_ESCAPE : GLFW_KEY_W;
+    const auto command = escape ? WorkbenchKey::Escape : WorkbenchKey::Translate;
+    const auto press = [&](int state) { ImGui_ImplGlfw_KeyCallback(window_, key, 0, state, 0); };
+    switch (step % 10) {
+    case 0: ImGui_ImplGlfw_CursorPosCallback(window_, 700, 350); break;
+    case 1: ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_RIGHT, GLFW_PRESS, 0); break;
+    case 2:
+        require(session.flyCamera().isLooking(), "right button failed to capture");
+        press(GLFW_PRESS);
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_RIGHT, GLFW_RELEASE, 0);
+        require(!session.flyCamera().isLooking(), "release callback missed the camera");
+        break;
+    case 3:
+        require(!actions.input.rightDown && actions.input.key == command, "release and key did not share one frame");
+        require(actions.command == WorkbenchKey::None, "release leaked a flight key into the workbench");
+        press(GLFW_RELEASE);
+        break;
+    case 4:
+        // 为独立的 Esc 建立最大化层，避免关闭回放窗口。
+        if (escape) ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_M, 0, GLFW_PRESS, 0);
+        break;
+    case 5:
+        if (escape) ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_M, 0, GLFW_RELEASE, 0);
+        break;
+    case 7: press(GLFW_PRESS); break;
+    case 8:
+        require(actions.input.key == command && actions.command == command, "independent key was swallowed after release");
+        press(GLFW_RELEASE);
+        Logger::Info(std::string("Flight release isolated ") + (escape ? "Escape" : "W") + ", independent key accepted");
+        break;
+    }
+}
+
+void ViewerLightingReplay::replayCapture(ViewerSession& session, unsigned step) {
+    auto& document = session.document();
+    const auto& history = document.history();
+    const auto& lamp = *session.scene().getRootChildren().front();
+    const float x = lamp.getTransform().localPosition().x;
+    const auto move = [&](int px, int py) { ImGui_ImplGlfw_CursorPosCallback(window_, px, py); };
+    const auto button = [&](int state) { ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, state, 0); };
+    const auto historyKey = [](ImGuiKey key, bool pressed) {
+        auto& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Ctrl, pressed);
+        io.AddKeyEvent(key, pressed);
+    };
+    // 层级选灯，在检查器按下，跨到图像内松开。一次撤销返回刚重开的保存点。
+    if (step == 0) move(88, 196);
+    if (step == 1) button(GLFW_PRESS);
+    if (step == 2) button(GLFW_RELEASE);
+    if (step == 4) move(1050, 250);
+    if (step == 5) button(GLFW_PRESS);
+    if (step == 6) move(980, 250);
+    if (step == 7) move(950, 250);
+    if (step == 8) button(GLFW_RELEASE);
+    if (step == 10) {
+        require(std::abs(x + 4.45f) < .001f && history.canUndo() && !history.canRedo() &&
+            !document.lighting().previewing(), "cross-panel release did not commit");
+        capture_ = "cross-panel";
+        historyKey(ImGuiKey_Z, true);
+    }
+    if (step == 11) historyKey(ImGuiKey_Z, false);
+    if (step >= 13 && step < 43) {
+        // 同一重做分支上依次尝试 Esc、平台失焦和弹窗。回到窗口不能恢复已取消的预览。
+        const auto run = (step - 13) / 10;
+        const auto phase = (step - 13) % 10;
+        if (phase == 0 || phase == 8) {
+            require(x == -2.45f && !history.canUndo() && history.canRedo() && history.atSavePoint() &&
+                !document.hasUnsavedChanges(), "interrupted drag changed history or left a dirty lamp");
+            if (phase == 0) move(1028 + 13 * run, 250);
+            else Logger::Info(std::string("Input replay restored lamp after ") +
+                (run == 0 ? "Escape" : run == 1 ? "focus loss" : "popup") +
+                ", x=" + std::to_string(x) + ", undo=0, redo=1, saved=1");
+        }
+        if (phase == 1) button(GLFW_PRESS);
+        if (phase == 2) move(930, 250);
+        if (phase == 3) {
+            require(x < -3.f && document.lighting().previewing(), "missing cross-panel preview");
+            if (run == 0) ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_PRESS, 0);
+            if (run == 1) ImGui_ImplGlfw_WindowFocusCallback(window_, GLFW_FALSE);
+            if (run == 2) ImGui::OpenPopup("Capture interruption");
+        }
+        if (phase == 4) {
+            require(x == -2.45f && !document.lighting().previewing(), "capture did not cancel immediately");
+            if (run == 0) ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_RELEASE, 0);
+            if (run == 1) ImGui_ImplGlfw_WindowFocusCallback(window_, GLFW_TRUE);
+            if (run == 2 && ImGui::BeginPopup("Capture interruption")) {
+                ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+            move(1040, 250);
+        }
+        if (phase == 5) move(900, 250);
+        if (phase == 6) button(GLFW_RELEASE);
+    }
+    if (step == 43) historyKey(ImGuiKey_Y, true);
+    if (step == 44) historyKey(ImGuiKey_Y, false);
+    if (step == 45) {
+        require(std::abs(x + 4.45f) < .001f && history.canUndo() && !history.canRedo(), "redo branch lost");
+        historyKey(ImGuiKey_Z, true);
+    }
+    if (step == 46) historyKey(ImGuiKey_Z, false);
+    if (step == 47) {
+        require(!document.hasUnsavedChanges() && history.canRedo(), "second undo failed");
+        capture_ = "cross-restored";
+    }
+}
+
 bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>& rgb,
     double seconds) {
     if (wantsPixels()) writeViewerWindowSnapshot(output_ / (capture_ + ".ppm"), status.framebufferSize, rgb);
@@ -233,7 +345,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 187;
+    complete_ = ++frame_ == 255;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

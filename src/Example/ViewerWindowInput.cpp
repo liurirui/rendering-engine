@@ -12,11 +12,13 @@ const ImGuiIO* editorInput() {
 
 ViewerWindowInput::ViewerWindowInput(GLFWwindow* window) : window_(window) {
     glfwSetWindowUserPointer(window_, this);
+    glfwSetWindowFocusCallback(window_, onFocus);
     glfwSetMouseButtonCallback(window_, onButton);
     glfwSetScrollCallback(window_, onScroll);
 }
 
 ViewerWindowInput::~ViewerWindowInput() {
+    glfwSetWindowFocusCallback(window_, nullptr);
     glfwSetMouseButtonCallback(window_, nullptr);
     glfwSetScrollCallback(window_, nullptr);
     glfwSetWindowUserPointer(window_, nullptr);
@@ -46,22 +48,48 @@ const PresentedViewport* ViewerWindowInput::previous(const WorkspaceLayout& layo
         ? &presented_ : nullptr;
 }
 
-ViewerFrameInput ViewerWindowInput::sample(bool temporal, const PresentedViewport* previous) {
+void ViewerWindowInput::onFocus(GLFWwindow* window, int focused) {
+    auto* input = static_cast<ViewerWindowInput*>(glfwGetWindowUserPointer(window));
+    // 失焦与恢复可能发生在同一次事件轮询内。保留边沿，不能只查末尾的焦点电平。
+    if (input && !focused) input->lostFocus_ = true;
+}
+
+WorkbenchActions ViewerWindowInput::route(const PresentedViewport* previous, bool dragging) {
+    auto input = readWorkbenchInput();
+    input.focused &= !lostFocus_ && glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE;
+    lostFocus_ = false;
+    input.escapeOwned = uiOwnedEscape_;
+    // GLFW 在轮询中先结算位移，ImGui 可能稍后才合并松键。直到释放帧结束都由相机占用，
+    // 同时禁止用尚未更新的右键电平重新捕获。
+    auto actions = routeWorkbench(input, previous, camera_->isLooking() || lookReleasePending_, dragging);
+    if (lookReleasePending_) {
+        actions.allowLook = false;
+        if (!input.rightDown) lookReleasePending_ = false;
+    }
+    return actions;
+}
+
+ViewerFrameInput ViewerWindowInput::sample(bool temporal, const PresentedViewport* previous,
+    const WorkbenchActions* actions) {
     ViewerFrameInput input;
     const auto* io = editorInput();
     const bool focused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE;
     const auto down = [this](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
     if (temporal) {
         input.temporalKeys = {down(GLFW_KEY_F6), down(GLFW_KEY_F7), down(GLFW_KEY_HOME), down(GLFW_KEY_F8)};
-        input.acceptTemporalKeys = focused && (!io || !io->WantCaptureKeyboard);
+        input.acceptTemporalKeys = actions ? actions->temporalKeys : focused && (!io || !io->WantCaptureKeyboard);
     }
     const bool wasLooking = camera_->isLooking();
-    const bool rightDown = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
-    const auto axis = [&](int positive, int negative) {
-        return static_cast<float>(down(positive)) - static_cast<float>(down(negative));
-    };
-    const glm::vec3 motion{axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E), axis(GLFW_KEY_W, GLFW_KEY_S)};
-    input.cameraMotion = routeCameraInput(*camera_, previous, focused, rightDown, motion);
+    if (actions) {
+        input.cameraMotion = applyCameraInput(*camera_, *actions, actions->input.flight);
+    } else {
+        const bool rightDown = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+        const auto axis = [&](int positive, int negative) {
+            return static_cast<float>(down(positive)) - static_cast<float>(down(negative));
+        };
+        const glm::vec3 motion{axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E), axis(GLFW_KEY_W, GLFW_KEY_S)};
+        input.cameraMotion = routeCameraInput(*camera_, previous, focused, rightDown, motion);
+    }
     const bool looking = camera_->isLooking();
     if (looking != wasLooking)
         glfwSetInputMode(window_, GLFW_CURSOR, looking ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
@@ -115,6 +143,7 @@ void ViewerWindowInput::onButton(GLFWwindow* window, int button, int action, int
     if (!input || !input->camera_) return;
     auto& camera = *input->camera_;
     const bool wasLooking = camera.isLooking();
+    if (wasLooking && editorInput()) input->lookReleasePending_ = true;
     if (wasLooking && glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE &&
         glfwGetWindowAttrib(window, GLFW_ICONIFIED) == GLFW_FALSE) {
         double x, y;

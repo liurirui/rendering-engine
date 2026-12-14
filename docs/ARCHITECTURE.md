@@ -79,7 +79,7 @@ Compute 读取二维颜色或深度时，RenderGraph 使用原有 `ShaderSample`
 
 - OpenGL 在结束时间戳可用时读取这对结果。起始查询与结束查询同类型且先提交，此时已完成。支持查询缓冲区的上下文暂时解除宿主绑定，使结果写入 CPU 内存，在取样后恢复绑定。 [OpenGL 核心规范](https://registry.khronos.org/OpenGL/specs/gl/glspec46.core.pdf#page=71)
 - Vulkan 根据提交凭据、现有帧 fence 和非阻塞查询读取已完成的区间。复用查询槽时先确认该批次完成，以免读到重置命令前的旧值。池按现有 fence 退休流程回收。 [Vulkan 查询结果规范](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueryPoolResults.html)
-- `Camera` 提供姿态、投影和拾取视图。`CameraView::cameraId` 标识产生该视图的相机，在进程内有效。构造（包括复制和移动构造）生成新身份，赋值保留目标相机身份。Renderer 用它判定运动模糊历史是否属于当前相机，同一地址上重建相机会从当前帧重新累积。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。`ViewerWindowInput::sample` 在 ImGui 合并事件后调用 `routeCameraInput`。右键在有效视口内按下并由飞行控制器捕获后，旋转和移动共用同一手势。被动键盘导航焦点不拦截移动。文字编辑、活动控件、左键拖动、弹窗、窗口失焦和失效视口阻止捕获，解除后须重新按右键。切换到 GLFW 捕获模式后立即读取虚拟游标位置作为基准，随后每帧在事件轮询结束后更新。右键释放回调在恢复普通游标前结算末段位移，窗口失焦时取消捕获。
+- `Camera` 提供姿态、投影和拾取视图。`CameraView::cameraId` 标识产生该视图的相机，在进程内有效。构造（包括复制和移动构造）生成新身份，赋值保留目标相机身份。Renderer 用它判定运动模糊历史是否属于当前相机，同一地址上重建相机会从当前帧重新累积。飞行控制器在 Example 中处理移动速度、鼠标灵敏度、俯仰和缩放约束。OpenGL 工作台在 ImGui 合并事件后先由 `ViewerWindowInput::route` 仲裁输入，再由 `sample` 消费相机分量。独立相机入口保留 `routeCameraInput`。右键在有效视口内按下并由飞行控制器捕获后，旋转和移动共用同一手势。被动键盘导航焦点不拦截移动。文字编辑、活动控件、左键拖动、弹窗、窗口失焦和失效视口阻止捕获，解除后须重新按右键。切换到 GLFW 捕获模式后立即读取虚拟游标位置作为基准，随后每帧在事件轮询结束后更新。右键释放回调在恢复普通游标前结算末段位移，OpenGL 工作台保留飞行对释放帧的按键归属，直到 ImGui 合并这次释放。窗口失焦时取消捕获。
 - 工作台的 `WorkbenchText` 在 Editor 层按当前字体提供中文标签、状态和预设对象显示名。自定义名称、导入文件名、持久槽键及布局内的面板标识保持原值。Viewer 的交互回放使用相同的控件标签。文件选择器通过构建时配置接入翻译。界面用法见[工作台操作指南](WORKBENCH_GUIDE.md)。
 - 方向光在 Scene 内保存方向与阴影配置。Renderer 将未抖动的相机视图交给 MeshRenderer，默认以相机近端至 `maxDistance` 的视锥切片拟合单个正交投影。包围球固定投影宽高，灯空间中心按各轴阴影纹素对齐。MeshRenderer 复用阴影目标，并把同一光空间矩阵传给 Shadow 和 Forward Pass。设置 `fitCamera = false` 时用原有 `extent`、`nearPlane` 和 `farPlane` 的固定投影。
 - 拟合模式支持 `cascadeCount = 3` 或 `4`。通过 `splitLambda` 混合线性和对数分割，相邻层通过 `cascadeBlendFraction` 保留重叠的接收距离。MeshRenderer 在一个图阶段内写完 2×2 深度图集，默认前向技术按视距选层并混合交界样本。渲染级联时仍写出单区图，供旧技术和图集阶段失效时使用。
@@ -425,6 +425,8 @@ Editor 的 `WorkspaceDock` 使用 ImGui 拖放和三个分隔条，不持有项�
 宿主持有独立于项目的 `Workspace`，Application 用稳定的 `WorkspacePanel` 和三组标签记录活动页。Editor 每帧借用 `PanelContext`，在固定区域按面板 ID 绘制并隔离滚动，跨帧只记选择身份和交互状态。层级、场景网格列表和检查器共用节点与稳定网格槽选择。文件对话框和未保存确认由常驻顶栏处理，切页不会中断它们。环境与渲染页编辑帧选项，分析器和帧图读取现有统计。控制台可见时只读日志末尾。
 
 Application 的 `WorkspaceLayout` 用左上原点和半开区间描述工作台。宿主在帧开始时用窗口逻辑尺寸排版，以帧缓冲和逻辑尺寸之比换算图像两端，再相减得到物理显示尺寸。Renderer 由此设置显示目标和投影宽高比，内部场景另按渲染倍率缩放。OpenGL 仅在设定呈现视口时换成左下原点，Vulkan 沿用窗口附件的坐标约定。两端直接绘制显示结果，UI 在全窗叠加，不增加颜色转换。
+
+OpenGL 工作台在 NewFrame 后采集一次 `WorkbenchInput`。Example 额外保留同一轮轮询中的失焦边沿和 NewFrame 前已由控件占用的 Esc。Application 的 `routeWorkbench` 根据这些信息、上一呈现、飞行和编辑捕获返回一份动作。弹窗与失焦先取消手势，捕获中的编辑器或相机优先于当前悬停位置，文本与活动控件阻止新手势。相机只消费分配给视口的滚轮。布局命令后重新核对画面，Editor 在模拟前处理拾取、工具和灯雾预览，撤销与重做快捷键复用按钮的历史入口。灯雾预览中断时恢复原值，左键仍按住时不重启。无界面宿主继续直接读取 GLFW。
 
 `ViewerWindowInput` 记录成功交换后的 `PresentedViewport`，包括未抖动相机、场景与视图身份、渲染时的网格修订号、图像矩形和实际内容。两端都在帧获取与交互前轮询导入。ProjectDocument 成功挂接模型后推进场景的网格修订号；若新几何还没呈现，旧快照立即失效。Vulkan 的 `present()` 返回是否已接受呈现，过期交换链不发布可交互快照。下一帧模拟前，Editor 用上一张可用画面的逻辑局部坐标调用 `screenRay`，Gizmo 同样使用图像原点和尺寸。尺寸、场景、视图或相机身份不匹配，画面缺失或坐标重映射时拒绝拾取。窄窗临时面板覆盖 image 左部，投影仍使用整幅图像，叠加裁剪和新手势命中共用未遮挡的 visible 区域。面板捕获、弹窗和图像外点击不能发起视口操作。无 UI 时使用整个窗口。
 

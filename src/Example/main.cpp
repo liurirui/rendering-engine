@@ -636,14 +636,18 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             requestedSwapInterval ? "Requested interval 1" : "Requested interval 0", display_w, display_h);
         windowStatus.presentationFps = cadence.fps;
         windowStatus.uiScale = uiScale;
-        if (!noUi) {
-            if (windowInput.closeShortcut(workspace)) glfwSetWindowShouldClose(window, GLFW_TRUE);
-            editorUI.workspaceKeys(workspace, windowStatus);
-        }
-        const auto layout = workspace.layout(windowStatus, !noUi);
+        auto layout = workspace.layout(windowStatus, !noUi);
         const auto* previous = windowInput.previous(layout, session, frameOptions.viewId);
-        const auto input = windowInput.sample(session.isTemporalDemo(), previous);
-        if (!noUi) editorUI.interact(scene, session.document(), previous, session.flyCamera().isLooking());
+        WorkbenchActions actions;
+        if (!noUi) {
+            actions = windowInput.route(previous, editorUI.dragging(session.document()));
+            if (editorUI.workspaceActions(workspace, windowStatus, actions)) glfwSetWindowShouldClose(window, GLFW_TRUE);
+            // 最大化或退出临时层会改变可见区域。新布局必须与上一呈现重新比对。
+            layout = workspace.layout(windowStatus);
+            previous = windowInput.previous(layout, session, frameOptions.viewId);
+            editorUI.interact(scene, session.document(), previous, actions);
+        }
+        const auto input = windowInput.sample(session.isTemporalDemo(), previous, noUi ? nullptr : &actions);
         const auto& area = layout.pixels;
         renderer.resize(area.size.x, area.size.y);
         glViewport(0, 0, display_w, display_h);
@@ -719,7 +723,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus,
                 frameOptions.renderScale, editorUI.selectedNodeId(), editorUI.selectedFace(), workspace);
             if (lightingReplay) lightingReplay->afterEditorDraw(session, frame, editorUI.selectedNodeId(),
-                projectAction, frameOptions.froxelFog);
+                projectAction, frameOptions.froxelFog, actions);
             workbenchUi.render();
         }
 

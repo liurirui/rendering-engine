@@ -38,6 +38,7 @@ public:
     WorkspaceMode mode() const { return mode_; }
     void switchMode(WorkspaceMode mode);
     bool dismissLayer();
+    void toggleMaximized() { temporaryOpen = false; maximized = !maximized; }
     const PanelGroup& group(DockRegion region) const;
     DockRegion regionOf(WorkspacePanel panel) const;
     bool hidden(WorkspacePanel panel) const;

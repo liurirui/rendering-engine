@@ -3,6 +3,7 @@
 #include "LightingInspector.h"
 #include "WorkspaceDock.h"
 #include "EditorUI.h"
+#include "WorkbenchInput.h"
 
 #include <imgui.h>
 #include <ImGuiFileDialog.h>
@@ -200,12 +201,11 @@ void drawSelectedFace(const SceneNode& node, const Mesh& mesh, std::uint32_t fac
 }
 
 // 图标只在工作台绘制。拾取和绘制共用相同的逻辑像素半径与稳定投影。
-SceneNode::Id lightIcons(Scene& scene, const CameraView& view, const WorkspaceRect& image, float scale, bool draw) {
+SceneNode::Id lightIcons(Scene& scene, const CameraView& view, const WorkspaceRect& image, float scale, bool draw, glm::vec2 mouse = {}) {
     auto* list = ImGui::GetForegroundDrawList();
     SceneNode::Id hit = 0;
     const float r = 9.f * scale;
     float best = (r + 3.f) * (r + 3.f);
-    const auto mouse = ImGui::GetIO().MousePos;
     for (const auto* node : scene.getVisibleRenderNodes()) {
         const auto& light = node->getLight();
         if (!light) continue;
@@ -512,7 +512,7 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
 
     ImVec2 pivotScreen;
     if (!projectWorldPoint(gizmoPivot_, viewProjection, image, pivotScreen)) return false;
-    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const ImVec2 mouse(pointerInput_.pointer.x, pointerInput_.pointer.y);
     std::array<ImVec2, 3> endPoints;
     std::array<glm::vec2, 3> dragDirections;
     std::array<std::vector<ImVec2>, 3> rotationRings;
@@ -606,9 +606,7 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
     }
 
     const auto localMouse = glm::vec2(mouse.x, mouse.y) - glm::vec2(image.origin);
-    const bool mouseAvailable = !ImGui::GetIO().WantCaptureMouse;
-    if (activeGizmoAxis_ < 0 && hoveredAxis >= 0 && mouseAvailable &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (activeGizmoAxis_ < 0 && hoveredAxis >= 0 && pointerInput_.leftPressed) {
         activeGizmoAxis_ = hoveredAxis;
         gizmoDragStartMouse_ = localMouse;
         const glm::vec2 projectedAxis = hoveredAxis == 3 ? glm::vec2(0.707f, -0.707f) : dragDirections[hoveredAxis];
@@ -639,7 +637,7 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
     }
 
     if (activeGizmoAxis_ >= 0) {
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (pointerInput_.leftDown) {
             const ProjectDocument::NodeEditState previous(object);
             const auto original = LightingState::capture(object);
             applyGizmoDelta(object, view, glm::vec2(image.size), localMouse);
@@ -675,52 +673,61 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
     materialFirst_ = materialFirst;
 }
 
-void EditorUI::workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window) {
+bool EditorUI::dragging(ProjectDocument& document) const {
+    return activeGizmoAxis_ >= 0 || document.lighting().previewing();
+}
+
+bool EditorUI::workspaceActions(Workspace& workspace, const ViewerWindowStatus& window, const WorkbenchActions& actions) {
     if (!workspace.layout(window).needsTemporaryPanels()) workspace.temporaryOpen = false;
-    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) || ImGui::IsAnyItemActive() ||
-        ImGui::GetIO().WantTextInput) return;
-    if (ImGui::IsKeyPressed(ImGuiKey_M, false) && !ImGui::GetIO().KeyMods) {
-        workspace.temporaryOpen = false;
-        workspace.maximized = !workspace.maximized;
-    }
+    if (actions.command == WorkbenchKey::Maximize) workspace.toggleMaximized();
+    if (actions.command == WorkbenchKey::Escape)
+        return !workspace.dismissLayer() && !actions.input.panelKeyboard;
+    return false;
+}
+
+void EditorUI::workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window) {
+    auto actions = routeWorkbench(readWorkbenchInput(), nullptr, false, false);
+    // 旧调用方另行处理关窗。
+    if (actions.command == WorkbenchKey::Escape) actions.command = WorkbenchKey::None;
+    workspaceActions(workspace, window, actions);
 }
 
 void EditorUI::interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, bool cameraIsLooking) {
-    const auto& io = ImGui::GetIO();
-    const bool blocked = !previous || previous->layout.presentation || previous->content != EditorDisplayContent::Scene ||
-        previous->remapped || cameraIsLooking;
-    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) cancelLightingDrag_ = false;
-    if (document.lighting().previewing()) {
-        if (blocked || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-            document.lighting().finishPreview(false);
-            cancelLightingDrag_ = true;
-            activeGizmoAxis_ = -1;
-        } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            document.lighting().finishPreview(true);
-        }
-    }
-    if (blocked || cancelLightingDrag_ || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+    interact(scene, document, previous, routeWorkbench(readWorkbenchInput(), previous, cameraIsLooking, dragging(document)));
+}
+
+void EditorUI::interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous,
+    const WorkbenchActions& actions) {
+    pointerInput_ = actions.input;
+    historyKey_ = actions.command;
+    if (!pointerInput_.leftDown) cancelLightingDrag_ = false;
+    const bool blocked = actions.cancel || !previous || previous->layout.presentation ||
+        previous->content != EditorDisplayContent::Scene || previous->remapped;
+    if (blocked) {
+        if (document.lighting().previewing()) document.lighting().finishPreview(false);
+        cancelLightingDrag_ = pointerInput_.leftDown || !pointerInput_.focused;
         activeGizmoAxis_ = -1;
         return;
     }
-    if (!io.WantCaptureKeyboard) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Q)) gizmoOperation_ = GizmoOperation::Select;
-        if (ImGui::IsKeyPressed(ImGuiKey_W)) gizmoOperation_ = GizmoOperation::Translate;
-        if (ImGui::IsKeyPressed(ImGuiKey_E)) gizmoOperation_ = GizmoOperation::Rotate;
-        if (ImGui::IsKeyPressed(ImGuiKey_R)) gizmoOperation_ = GizmoOperation::Scale;
+    if (cancelLightingDrag_) return;
+    if (!pointerInput_.leftDown && document.lighting().previewing()) document.lighting().finishPreview(true);
+    switch (actions.command) {
+    case WorkbenchKey::Select: gizmoOperation_ = GizmoOperation::Select; break;
+    case WorkbenchKey::Translate: gizmoOperation_ = GizmoOperation::Translate; break;
+    case WorkbenchKey::Rotate: gizmoOperation_ = GizmoOperation::Rotate; break;
+    case WorkbenchKey::Scale: gizmoOperation_ = GizmoOperation::Scale; break;
+    default: break;
     }
-
+    if (!actions.beginScene && activeGizmoAxis_ < 0) return;
     const auto& image = previous->layout.image;
-    const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
-    // 捕获中的拖动允许移出原矩形，但不能在面板、弹窗或图像边缘发起新手势。
-    if (activeGizmoAxis_ < 0 && (io.WantCaptureMouse || !previous->layout.visible.contains(mouse))) return;
+    const auto mouse = pointerInput_.pointer;
     auto* selected = selectionSceneId_ == scene.getInstanceId() ? scene.findNode(selectedNodeId_) : nullptr;
     auto* mesh = selected && selectedMeshSlot_ ? selected->findMesh(*selectedMeshSlot_) : nullptr;
     if (!scene.isVisibleInHierarchy(selected)) activeGizmoAxis_ = -1;
     else if (transformGizmo(*selected, scene.visibleWorldBounds(*selected, mesh), previous->camera, image, previous->layout.uiScale, &document)) return;
-    if (io.WantCaptureMouse || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) || !previous->layout.visible.contains(mouse)) return;
+    if (!actions.beginScene) return;
 
-    if (const auto id = lightIcons(scene, previous->camera, image, previous->layout.uiScale, false)) {
+    if (const auto id = lightIcons(scene, previous->camera, image, previous->layout.uiScale, false, mouse)) {
         selectNode(scene, id, false);
         return;
     }
@@ -1113,10 +1120,7 @@ void EditorUI::drawToolbar(PanelContext& ui) {
         ui.windowControls->resetCamera = ImGui::Button(uiText("Reset camera"));
         if (!shortBar && !overflow && ui.workspace) ImGui::SameLine();
     }
-    if (ui.workspace && ImGui::Button(maximize)) {
-        ui.workspace->temporaryOpen = false;
-        ui.workspace->maximized = !ui.workspace->maximized;
-    }
+    if (ui.workspace && ImGui::Button(maximize)) ui.workspace->toggleMaximized();
     if (shortBar || overflow) ImGui::EndPopup();
 }
 
@@ -1168,11 +1172,12 @@ void EditorUI::drawInspector(PanelContext& ui) {
     auto& lights = document.lighting();
     const auto id = selectedObject->getId();
     const bool managed = lights.owns(id);
+    const bool blockLighting = !scenePresented || frame.displayLensRemapsCoordinates || cancelLightingDrag_;
     if (managed && !selectedMesh && (selectedObject->getLight() || selectedObject->getFogMedium())) {
         ImGui::PushID(std::to_string(id).c_str());
         const auto before = LightingState::capture(*selectedObject);
         auto next = before;
-        ImGui::BeginDisabled(!scenePresented || frame.displayLensRemapsCoordinates || cancelLightingDrag_);
+        ImGui::BeginDisabled(blockLighting);
         const bool copy = ImGui::Button(uiText("Duplicate component"));
         ImGui::SameLine();
         const bool remove = ImGui::Button(uiText("Remove component"));
@@ -1225,6 +1230,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
     }
     if (!materialFirst_) drawMaterial();
     if (ImGui::CollapsingHeader(uiText("Transform"), ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::BeginDisabled(managed && blockLighting);
         Transform& transform = selectedObject->getTransform();
         auto position = transform.localPosition();
         auto rotation = transform.localRotation();
@@ -1244,6 +1250,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
             transform.setLocalScale(scale);
             changed = true;
         }
+        ImGui::EndDisabled();
         if (changed) {
             if (!managed) document.noteNodeEdit(*selectedObject, previous);
             else {
@@ -1474,6 +1481,12 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     const bool scenePresented = presentation.content == EditorDisplayContent::Scene;
     const bool viewportToolsEnabled = scenePresented && !frame.displayLensRemapsCoordinates;
 
+    // 在解析面板目标前处理快捷键。窄窗工具菜单即使未展开也沿用相同的命令入口。
+    if ((historyKey_ == WorkbenchKey::Undo || historyKey_ == WorkbenchKey::Redo) &&
+        viewportToolsEnabled && !presentation.layout.presentation && !dragging(document) &&
+        inspector_.applyHistory(scene, document.history(), historyKey_ == WorkbenchKey::Undo))
+        frameOptions.resetMotionHistory = true;
+    historyKey_ = WorkbenchKey::None;
     const auto sceneId = scene.getInstanceId();
     SceneNode* selectedObject = sceneId == selectionSceneId_ ? scene.findNode(selectedNodeId_) : nullptr;
     Mesh* selectedMesh = selectedObject && selectedMeshSlot_ ? selectedObject->findMesh(*selectedMeshSlot_) : nullptr;

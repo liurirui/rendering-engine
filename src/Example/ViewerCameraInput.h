@@ -1,26 +1,27 @@
 #pragma once
 
 #include "FlyCameraController.h"
-#include <Application/Workspace.h>
-#include <imgui.h>
+#include <Editor/WorkbenchInput.h>
 
 namespace realtimerenderingengine {
 
-// 在 ImGui 合并本帧事件之后判定手势归属。调用者负责 GLFW 光标模式和虚拟光标位置。
+inline glm::vec3 applyCameraInput(FlyCameraController& camera, const WorkbenchActions& actions, glm::vec3 motion) {
+    // 即使被拒绝也记录右键电平，避免移回视口或关闭弹窗时把长按当成新手势。
+    const bool looking = camera.updateLookCapture(actions.input.rightDown, actions.allowLook, false);
+    if (actions.cameraWheel != 0.f) camera.scroll(actions.cameraWheel);
+    return looking ? motion : glm::vec3(0.f);
+}
+
+// 兼容单独驱动相机和无界面的宿主。普通工作台共用同一次路由结果。
 inline glm::vec3 routeCameraInput(FlyCameraController& camera, const PresentedViewport* previous,
     bool focused, bool rightDown, glm::vec3 motion) {
-    const auto* io = ImGui::GetCurrentContext() ? &ImGui::GetIO() : nullptr;
-    const bool popup = io && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
-    const bool blocked = io && (io->WantCaptureMouse || !previous ||
-        !previous->layout.visible.contains({io->MousePos.x, io->MousePos.y}));
-    // 操作过面板后，仅导航焦点也会令 WantCaptureKeyboard 为真。旋转和移动共用一次
-    // 右键捕获，实际输入框、控件拖动与弹窗才阻止相机接管，避免两种运动各自判定。
-    const bool editing = io && (io->WantTextInput || ImGui::IsAnyItemActive() ||
-        ImGui::IsMouseDown(ImGuiMouseButton_Left));
-    const bool available = focused && !popup && !editing && (!io || previous);
-    const bool looking = camera.updateLookCapture(rightDown, available, blocked);
-    if (io && available && (looking || !blocked) && io->MouseWheel != 0.f) camera.scroll(io->MouseWheel);
-    return looking ? motion : glm::vec3(0.f);
+    if (!ImGui::GetCurrentContext()) {
+        return camera.updateLookCapture(rightDown, focused, false) ? motion : glm::vec3(0.f);
+    }
+    auto input = readWorkbenchInput();
+    input.focused &= focused;
+    input.rightDown = rightDown;
+    return applyCameraInput(camera, routeWorkbench(input, previous, camera.isLooking(), false), motion);
 }
 
 }
