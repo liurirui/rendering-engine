@@ -1,0 +1,36 @@
+#pragma once
+
+#include "ViewerWindowPresentation.h"
+#include <Application/ProjectInteraction.h>
+#include <algorithm>
+
+namespace realtimerenderingengine {
+
+class ViewerSession;
+struct RenderedFrame;
+struct FroxelFogOptions;
+
+// 使用默认工作区发出真实输入，对照图冻结场景时间，流动序列按 60 Hz 取样。
+class ViewerLightingReplay {
+public:
+    ViewerLightingReplay(GLFWwindow* window, const std::filesystem::path& output);
+    double frameTime() const { return frame_ > 120 ? double((std::min)(frame_, 180u) - 120) / 60. : 0.; }
+    bool wantsPixels() const { return !capture_.empty(); }
+    bool complete() const { return complete_; }
+    void afterEditorDraw(ViewerSession& session, const RenderedFrame& frame, std::uint64_t selected,
+        std::optional<ProjectAction>& action, FroxelFogOptions& options);
+    bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>& rgb, double seconds);
+
+private:
+    GLFWwindow* window_;
+    std::filesystem::path output_;
+    std::string capture_;
+    unsigned frame_ = 0;
+    bool complete_ = false;
+    std::uint64_t generation_ = 0;
+    float savedIntensity_ = 0.f, savedExtinction_ = 0.f;
+    double frameSeconds_ = 0.;
+    unsigned timedFrames_ = 0;
+};
+
+}

@@ -22,7 +22,7 @@ class SceneNode;
 struct RenderFrameOptions;
 
 enum class ViewerSceneKind {
-    Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog, Character
+    Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog, Character, LightShaft
 };
 
 struct ViewerSceneEntry {
@@ -34,7 +34,7 @@ struct ViewerSceneEntry {
     const char* presetModelId = nullptr;
 };
 
-const std::array<ViewerSceneEntry, 10>& viewerScenes();
+const std::array<ViewerSceneEntry, 11>& viewerScenes();
 const ViewerSceneEntry& viewerScene(ViewerSceneKind kind);
 const ViewerSceneEntry* findViewerScene(std::string_view id);
 void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options);
@@ -85,6 +85,7 @@ struct ViewerPbrGrid {
 
 ViewerPbrGrid addViewerPbrGrid(Scene& scene, AssetManager& assets);
 bool addViewerLocalFog(Scene& scene);
+bool addViewerLightShaft(Scene& scene, AssetManager& assets);
 
 inline const glm::vec3 viewerGlassCameraPosition(0.f, 0.f, 4.f);
 bool addViewerGlassDemo(Scene& scene, AssetManager& assets);

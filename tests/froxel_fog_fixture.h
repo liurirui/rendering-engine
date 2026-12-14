@@ -237,6 +237,23 @@ void main() {
         std::cout << backend << " fog textures after lowering budget: " << countLiveImages() << '\n';
         require(countLiveImages() == 0, "fog image cache retained its two native textures after lowering the budget");
     }
+    // 41×25，3 像素瓦片正好占 14×9 列。手动模式不能擅自改瓦片，自适应也不能突破上限。
+    volume.budgetTileLimit = 8;
+    require(render(SceneFogStatus::Analytic).froxelFog.fallback == FroxelFogFallback::ImageBudgetExceeded,
+        "automatic tile size ignored an impossibly small budget");
+    volume.imageBudgetBytes = 14u * 9u * 64u * 16u;
+    const auto fitted = render(SceneFogStatus::Froxel).froxelFog;
+    require(fitted.extent == glm::uvec3(14, 9, 64) && fitted.tileSize == 3 && volume.tileSize == 1 &&
+        fitted.imageBytes == volume.imageBudgetBytes, "automatic tile size missed the exact budget");
+    volume.budgetTileLimit = 2;
+    require(render(SceneFogStatus::Analytic).froxelFog.fallback == FroxelFogFallback::ImageBudgetExceeded,
+        "automatic tile size exceeded the configured limit");
+    volume.budgetTileLimit = 0;
+    require(render(SceneFogStatus::Analytic).froxelFog.fallback == FroxelFogFallback::ImageBudgetExceeded,
+        "manual tile size changed to fit the budget");
+    volume.tileSize = 4;
+    require(render(SceneFogStatus::Froxel).froxelFog.tileSize == 4, "manual tile size did not take precedence");
+    volume.tileSize = 1;
     volume.imageBudgetBytes = FroxelFogOptions{}.imageBudgetBytes;
     const auto restoredBudget = render(SceneFogStatus::Froxel);
     if (countLiveImages) require(countLiveImages() == 2, "expected two recreated fog images");

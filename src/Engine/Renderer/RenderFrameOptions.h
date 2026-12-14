@@ -338,10 +338,12 @@ inline const char* froxelDirectionalLightingText(FroxelDirectionalLightingStatus
 
 struct FroxelLocalLightingOptions {
     bool enabled = false;
-    std::uint32_t maxLightsPerVoxel = 16; // 按簇灯表顺序选取有贡献的灯。零旁路局部灯。
+    std::uint32_t maxLightsPerVoxel = 16; // 每采样点按簇灯表顺序选取有贡献的灯。零旁路局部灯。
     glm::vec3 scatteringAlbedo{1.f}; // 全局介质对局部灯的线性 RGB 反照率。
     float anisotropy = 0.f;
     std::uint32_t maxShadowedLightsPerVoxel = 4; // 从有贡献且持有瓦片的灯中选取。零旁路体积阴影采样。
+    // 每层沿视线的局部光采样数，限制为 1–8。灯数与阴影灯数上限分别作用于每个采样点。
+    std::uint32_t depthSamples = 1;
 };
 
 enum class FroxelLocalLightingStatus { Disabled, Unavailable, Clustered, ClusteredShadowed };
@@ -389,6 +391,8 @@ struct FroxelFogOptions {
     FroxelDirectionalLightingOptions directionalLighting;
     FroxelLocalLightingOptions localLighting;
     FroxelTemporalOptions temporal;
+    // 大于 tileSize 时允许在图像预算内增大瓦片，单位为场景像素。默认严格使用请求尺寸。
+    std::uint32_t budgetTileLimit = 0;
 };
 
 enum class FroxelFogFallback { None, ComputeUnavailable, InvalidGrid, ImageBudgetExceeded, Unavailable, ShaderUnavailable, LocalMediumBudgetExceeded };
@@ -440,6 +444,7 @@ struct FroxelFogStats {
     std::uint32_t localShadowProjections = 0; // 本帧体积注入所用图集的有效瓦片数。
     FroxelTemporalStatus temporal = FroxelTemporalStatus::Disabled;
     FroxelGpuStats gpu;
+    std::uint32_t tileSize = 0; // 成功合成使用的实际瓦片边长，单位为场景像素。
     std::optional<std::uint32_t> debugSlice; // 成功绘出诊断时的实际切片。
 };
 

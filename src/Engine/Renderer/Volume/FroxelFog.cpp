@@ -24,7 +24,7 @@ struct alignas(16) FogGridParameters {
     glm::vec4 extinction; // 相机处消光的自然对数、高度衰减、近距、最大雾距。
     glm::vec4 fogColor; // RGB 为全局雾色，A 为全局介质启用标记。
     glm::uvec4 raster; // 场景宽高、瓦片宽度、局部介质数量。
-    glm::vec4 sampleOffset; // XYZ 在各自子格内的采样偏移，零为格中心。
+    glm::vec4 sampleOffset; // XYZ 在各自子格内的采样偏移，零为格中心。W 为局部光层内采样数。
 };
 
 // 与 froxel_fog_storage.glsl 中的 std430 列主序声明配对。
@@ -107,12 +107,31 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
     if (sceneExtent.x <= 0 || sceneExtent.y <= 0 || !options.tileSize || !options.depthSlices ||
         !std::isfinite(maxDistance) || maxDistance <= Camera::nearPlane ||
         (fog && glm::any(glm::greaterThan(fog->color, glm::vec3(65504.f))))) return {};
-    const auto tileSize = (std::min)(options.tileSize, std::uint32_t((std::max)(sceneExtent.x, sceneExtent.y)));
-    const glm::uvec3 extent{1 + (std::uint32_t(sceneExtent.x) - 1) / tileSize,
-        1 + (std::uint32_t(sceneExtent.y) - 1) / tileSize, options.depthSlices};
+    const auto longest = static_cast<std::uint32_t>((std::max)(sceneExtent.x, sceneExtent.y));
+    const auto gridSize = [&](std::uint32_t tile) {
+        return glm::uvec3{1 + (std::uint32_t(sceneExtent.x) - 1) / tile,
+            1 + (std::uint32_t(sceneExtent.y) - 1) / tile, options.depthSlices};
+    };
+    const auto maxColumns = options.imageBudgetBytes / pairedBytesPerVoxel / options.depthSlices;
+    const auto fits = [&](std::uint32_t tile) {
+        const auto size = gridSize(tile);
+        return std::uint64_t(size.x) * size.y <= maxColumns;
+    };
+    // 先保证介质和积分两张图。列数随瓦片增大单调不增，二分找满足预算的最小值。
+    // 请求值不回写，视口缩小时自动恢复。可选历史继续使用剩余预算。
+    auto tileSize = (std::min)(options.tileSize, longest);
+    if (!fits(tileSize)) {
+        auto upper = (std::min)(options.budgetTileLimit, longest);
+        fallback = FroxelFogFallback::ImageBudgetExceeded;
+        if (upper <= tileSize || !fits(upper)) return {};
+        while (tileSize < upper) {
+            const auto middle = tileSize + (upper - tileSize) / 2;
+            if (fits(middle)) upper = middle;
+            else tileSize = middle + 1;
+        }
+    }
+    const auto extent = gridSize(tileSize);
     const auto columns = std::uint64_t(extent.x) * extent.y;
-    fallback = FroxelFogFallback::ImageBudgetExceeded;
-    if (columns > options.imageBudgetBytes / pairedBytesPerVoxel / extent.z) return {};
 
     fallback = FroxelFogFallback::LocalMediumBudgetExceeded;
     auto local = buildFroxelLocalMedia(localMedia, view, glm::uvec2(sceneExtent), glm::uvec2(extent),
@@ -137,9 +156,10 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
         history->prepare(context, {extent, glm::uvec2(sceneExtent), tileSize, maxDistance},
             imageBytes_, options.imageBudgetBytes - imageBytes_, temporalPrograms);
     const glm::vec3 jitter = historyReady && options.temporal.jitter ? history->sampleOffset() : glm::vec3(0.f);
+    const float depthSamples = static_cast<float>(std::clamp(options.localLighting.depthSamples, 1u, 8u));
     const FogGridParameters gridParameters{glm::inverse(view.projection), glm::inverse(view.view),
         {fog ? fog->logEyeExtinction : 0.f, fog ? fog->heightFalloff : 0.f, Camera::nearPlane, maxDistance},
-        fog ? glm::vec4(fog->color, 1.f) : glm::vec4(0.f), {glm::uvec2(sceneExtent), tileSize, localCount}, {jitter, 0.f}};
+        fog ? glm::vec4(fog->color, 1.f) : glm::vec4(0.f), {glm::uvec2(sceneExtent), tileSize, localCount}, {jitter, depthSamples}};
     parameters_ = context.createBuffer({parameterRange.byteSize, BufferUsage::Storage, BufferHostAccess::None,
         "fog/grid-parameters"}, &gridParameters);
     // 即使帧中只有全局介质，带局部介质接口的程序也需要绑定有效的最小范围。

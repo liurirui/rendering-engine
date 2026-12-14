@@ -38,11 +38,12 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
 
 } // 匿名命名空间结束
 
-const std::array<ViewerSceneEntry, 10>& viewerScenes() {
+const std::array<ViewerSceneEntry, 11>& viewerScenes() {
     // CLI 使用稳定名称，旧项目中的预设键按原值读取与写入。
-    static constexpr std::array<ViewerSceneEntry, 10> entries{{
+    static constexpr std::array<ViewerSceneEntry, 11> entries{{
         {ViewerSceneKind::PbrGrid, "pbr", "PBR material spheres", "viewer-5"},
         {ViewerSceneKind::LocalFog, "local-fog", "Local fog", "viewer-8"},
+        {ViewerSceneKind::LightShaft, "light-shaft", "Spotlight shaft", "viewer-shaft"},
         {ViewerSceneKind::Temporal, "motion", "Motion", "viewer-1"},
         {ViewerSceneKind::Character, "character", "Vampire", "viewer-character",
             "resources/objects/vampire/dancing_vampire.dae", "50a726d817d34b4c83e056fad49d2f81"},
@@ -70,8 +71,15 @@ const ViewerSceneEntry* findViewerScene(std::string_view id) {
 }
 
 void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options) {
+    if (kind == ViewerSceneKind::LightShaft) {
+        options.froxelFog.localLighting.depthSamples = 6;
+        if (options.froxelFog.tileSize == FroxelFogOptions{}.tileSize) {
+            options.froxelFog.tileSize = 4;
+            options.froxelFog.budgetTileLimit = 8;
+        }
+    }
     if (kind == ViewerSceneKind::Temporal) options.nativeTaa = true;
-    if (kind == ViewerSceneKind::LocalFog) {
+    if (kind == ViewerSceneKind::LocalFog || kind == ViewerSceneKind::LightShaft) {
         options.froxelFog.enabled = true;
         options.analyticFog.extinction = 0.f;
     }
@@ -215,7 +223,8 @@ ViewerPointShadowDemo addViewerPointShadowDemo(Scene& scene, AssetManager& asset
     return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
 }
 
-ViewerPbrGrid addViewerPbrGrid(Scene& scene, AssetManager& assets) {
+namespace {
+MeshAsset viewerSphere() {
     constexpr unsigned rings = 32, sectors = 48;
     constexpr float radius = .49f;
     MeshAsset sphere;
@@ -244,6 +253,12 @@ ViewerPbrGrid addViewerPbrGrid(Scene& scene, AssetManager& assets) {
         }
     }
 
+    return sphere;
+}
+}
+
+ViewerPbrGrid addViewerPbrGrid(Scene& scene, AssetManager& assets) {
+    auto sphere = viewerSphere();
     constexpr std::array<int, ViewerPbrGrid::columnCount> roughnessPercent{8, 26, 44, 66, 91};
     ViewerPbrGrid grid;
     for (std::size_t row = 0; row < grid.spheres.size(); ++row) {
@@ -280,6 +295,56 @@ bool addViewerLocalFog(Scene& scene) {
             FogMediumShape::Box, .52f, {.72f, .81f, .88f}, .85f, 2.6f, FogDensityProfile{.72f, {.04f, 0.f, .02f}, .24f}}) &&
         add("Sphere fog", {.55f, .12f, .75f}, {1.45f, .95f, .75f}, {
             FogMediumShape::Sphere, .9f, {.9f, .82f, .71f}, .8f, 2.f, FogDensityProfile{.68f, {-.03f, .05f, 0.f}, .32f}});
+}
+
+bool addViewerLightShaft(Scene& scene, AssetManager& assets) {
+    auto lamp = std::make_unique<SceneNode>("Spot Light");
+    lamp->getTransform().setLocalPosition({-2.45f, 4.85f, .45f});
+    SceneLight spot;
+    spot.type = LightType::Spot;
+    spot.direction = glm::normalize(glm::vec3(3.9f, -4.85f, -1.15f));
+    spot.color = {1.f, .77f, .48f};
+    spot.intensity = 34.f;
+    spot.range = 10.f;
+    spot.innerAngle = 6.f;
+    spot.outerAngle = 17.f;
+    spot.castShadows = true;
+    lamp->setLight(spot);
+    if (!scene.attach(std::move(lamp))) return false;
+
+    // 雾箱覆盖舞台，环境源项为零。锥内亮度只来自投影聚光灯的单次散射。
+    auto mist = std::make_unique<SceneNode>("Box fog");
+    mist->getTransform().setLocalPosition({0.f, 2.f, -.5f});
+    mist->getTransform().setLocalScale({5.f, 4.f, 3.4f});
+    mist->setFogMedium(FogMedium{FogMediumShape::Box, .22f, {.87f, .93f, 1.f}, .55f, 7.f,
+        FogDensityProfile{.35f, {.018f, .023f, 0.f}, 0.f}});
+    if (!scene.attach(std::move(mist))) return false;
+
+    auto stage = demoSurface("Stage floor", 0.f);
+    stage.material->material.diffuseColor = {.08f, .12f, .18f};
+    addDemoQuad(stage, -60.f, -5.f, 60.f, 48.f, 0.f);
+    auto* floor = attachViewerMesh(scene, assets, stage, "viewer:stage", false);
+    if (!floor) return false;
+    floor->getTransform().setLocalRotation({-90.f, 0.f, 0.f});
+
+    // 上方球体截断部分光路，余下的光束落到地面和下方球体。
+    const auto orb = [&](const char* name, glm::vec3 position, float scale, glm::vec3 color) {
+        auto sphere = viewerSphere();
+        sphere.name = name;
+        sphere.material = std::make_shared<MaterialAsset>();
+        sphere.material->name = name;
+        auto& surface = sphere.material->material;
+        surface.workflow = MaterialWorkflow::MetallicRoughness;
+        surface.diffuseColor = color;
+        surface.roughness = .42f;
+        auto* node = attachViewerMesh(scene, assets, sphere, "viewer:pbr-sphere", true);
+        if (!node) return false;
+        node->getTransform().setLocalPosition(position);
+        node->getTransform().setLocalScale(glm::vec3(scale));
+        return true;
+    };
+    return orb("Shaft occluder", {-.86f, 2.4f, -.18f}, .62f, {.18f, .3f, .42f}) &&
+        orb("Ceramic sphere", {1.66f, .686f, -.7f}, 1.4f, {.85f, .68f, .45f});
 }
 
 bool addViewerGlassDemo(Scene& scene, AssetManager& assets) {

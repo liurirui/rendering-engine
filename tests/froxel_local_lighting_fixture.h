@@ -106,6 +106,35 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
     require(all.r > .07f && all.b > .04f && all.b - one.b > .03f && allError < .002f && oneError < .002f &&
         bypass == glm::vec3(0.f), "ninth point or cone scattering did not match the cluster and budget reference");
 
+    // 让横向光锥的轴线穿过第 39 个层边界。锥宽小于相邻中心间距，中心点采样会完全漏光。
+    const auto initialPosition = spot->getPosition();
+    const auto initialDirection = spot->getDirection();
+    const auto boundaryDepth = Camera::nearPlane * std::pow(options.analyticFog.maxDistance / Camera::nearPlane, 39.f / 64.f);
+    spot->setPosition({.3f, 2.f, camera.position().z - boundaryDepth});
+    spot->setDirection({-1.f, 0.f, 0.f});
+    spot->setCone(2.75f, 4.7f);
+    local.maxLightsPerVoxel = 16;
+    local.depthSamples = 0; // 下限钳到原有单点。
+    const auto missed = render(FroxelLocalLightingStatus::Clustered, FroxelDirectionalLightingStatus::Disabled);
+    local.depthSamples = 6;
+    const auto shaft = render(FroxelLocalLightingStatus::Clustered, FroxelDirectionalLightingStatus::Disabled);
+    // 用均匀的世界距离小步长积分，独立于 GPU 的对数层和层内分段。
+    constexpr float step = .0001f;
+    double reference = 0.;
+    for (int i = 0; i < 50000; ++i) {
+        const float depth = (float(i) + .5f) * step;
+        const auto position = camera.position() - glm::vec3(0.f, 0.f, depth);
+        reference += sampleLight(*spot, spot, position).b * options.analyticFog.extinction * step *
+            std::exp(-options.analyticFog.extinction * depth);
+    }
+    std::cout << backend << " narrow shaft center/substeps/reference B=" << missed.b << '/' << shaft.b << '/' << reference << '\n';
+    require(missed.b < .00001f && reference > .004 && std::abs(shaft.b - reference) < .0006,
+        "a narrow shaft crossing a depth boundary was lost or overbright");
+    local.depthSamples = 1;
+    spot->setPosition(initialPosition);
+    spot->setDirection(initialDirection);
+    spot->setCone(15.f, 31.f);
+
     // 蓝色只来自聚光灯，移出视锥和突然关灯都应立刻回到零，红色点光保持不动。
     local.maxLightsPerVoxel = 16;
     options.froxelFog.temporal.enabled = true;

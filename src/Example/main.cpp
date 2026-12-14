@@ -8,6 +8,7 @@
 #include <glad.h>
 #include <glfw3.h>
 #include "ViewerWindowInput.h"
+#include "ViewerLightingReplay.h"
 #include "ViewerWindowPresentation.h"
 #include "ViewerWindowRecovery.h"
 
@@ -193,6 +194,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument.compare(0, 20, "--project-ui-replay=") == 0) {
             replay.projectTrace = std::filesystem::u8path(argument.substr(20));
             if (replay.projectTrace.empty()) invalidReplayRequest = true;
+        }
+        else if (argument.compare(0, 21, "--lighting-ui-replay=") == 0) {
+            replay.lightingTrace = std::filesystem::u8path(argument.substr(21));
+            if (replay.lightingTrace.empty()) invalidReplayRequest = true;
         }
         else if (argument == "--workspace-dpi-replay") replay.dpiReplay = true;
         else if (argument == "--play-model") imports.play = true;
@@ -386,6 +391,10 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     const bool smokeMode = smoke || imports.smoke || clockSmoke || windowRecovery || vulkanUiSmoke != ViewerWorkbenchSmoke::None;
     if (!sceneSpecified && sceneKind == ViewerSceneKind::Default && !smokeMode && imports.path.empty() && projectPath.empty())
         sceneKind = ViewerSceneKind::PbrGrid;
+    const bool lightingTrace = !replay.lightingTrace.empty();
+    if (lightingTrace && (backend != "opengl" || noUi || smokeMode || sceneKind != ViewerSceneKind::PbrGrid ||
+        !projectPath.empty() || !replay.workspaceDirectory.empty() || replay.tick || !replay.snapshot.empty()))
+        invalidReplayRequest = true;
     if (!arguments || invalidReplayRequest || (replay.dpiReplay && replay.projectTrace.empty()) ||
         ((replay.tick || !replay.snapshot.empty()) && smokeMode) ||
         (!replay.snapshot.empty() && !imports.path.empty()) ||
@@ -557,9 +566,14 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     bool recoveryPassed = false;
     std::optional<ViewerProjectReplay> projectReplay;
     if (!replay.projectTrace.empty()) projectReplay.emplace(window, replay.projectTrace / "gl", replay.dpiReplay);
+    std::optional<ViewerLightingReplay> lightingReplay;
+    if (!replay.lightingTrace.empty()) {
+        lightingReplay.emplace(window, replay.lightingTrace);
+        Logger::Info(std::string("Lighting replay GPU: ") + reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
+    }
     if (recovery) workspace.activate(WorkspacePanel::Rendering);
     const auto workspaceFile = !noUi
-        ? openViewerWorkspace(workspace, replay, clockSmoke || imports.smoke || windowRecovery)
+        ? openViewerWorkspace(workspace, replay, clockSmoke || imports.smoke || windowRecovery || lightingReplay.has_value())
         : std::filesystem::path{};
     bool projectReplayPassed = false;
 
@@ -613,7 +627,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         if (requestedSwapInterval != static_cast<int>(windowOptions.vsync))
             requestedSwapInterval = requestOpenGLSwapInterval(windowOptions.vsync);
         const float uiScale = projectReplay ? projectReplay->uiScale() :
-            (recovery || noUi ? 1.f : viewerWindowScale(window));
+            (recovery || noUi || lightingReplay ? 1.f : viewerWindowScale(window));
         if (!noUi) {
             windowInput.beforeUiFrame();
             workbenchUi.beginFrame(style.prepare(uiScale));
@@ -639,8 +653,11 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 
 
         if (!replay.tick) {
-            const auto time = recovery ? recovery->frameTime() :
-                (projectReplay ? projectReplay->frameTime() : clockTest.frameTime(glfwGetTime(), session));
+            double time;
+            if (lightingReplay) time = lightingReplay->frameTime();
+            else if (recovery) time = recovery->frameTime();
+            else if (projectReplay) time = projectReplay->frameTime();
+            else time = clockTest.frameTime(glfwGetTime(), session);
             session.advanceFrame(time, input, frameOptions);
         }
         if (session.isTemporalDemo()) {
@@ -701,15 +718,22 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             if (recovery) recovery->afterEditorDraw();
             if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus,
                 frameOptions.renderScale, editorUI.selectedNodeId(), editorUI.selectedFace(), workspace);
+            if (lightingReplay) lightingReplay->afterEditorDraw(session, frame, editorUI.selectedNodeId(),
+                projectAction, frameOptions.froxelFog);
             workbenchUi.render();
         }
 
-        const bool capture = recovery || snapshot || (projectReplay && projectReplay->wantsPixels());
+        const bool capture = recovery || snapshot || (lightingReplay && lightingReplay->wantsPixels()) ||
+            (projectReplay && projectReplay->wantsPixels());
         auto windowPixels = capture ? readOpenGLWindowRgb(display_w, display_h) : std::vector<std::uint8_t>{};
         glfwSwapBuffers(window);
         cadence.presented(glfwGetTime());
         windowInput.presented({layout, scene.getInstanceId(), frameOptions.viewId, frame.view,
             presentation.content, frame.displayLensRemapsCoordinates, meshRevision});
+        if (lightingReplay) {
+            if (!displayedFrame) throw std::runtime_error("Lighting replay did not present its scene.");
+            if (lightingReplay->afterPresent(windowStatus, windowPixels, glfwGetTime() - frameStart)) break;
+        }
         if (projectReplay) {
             if (!displayedFrame) throw std::runtime_error("OpenGL project replay did not present its scene.");
             projectReplayPassed = projectReplay->afterPresent(windowStatus, capture ? &windowPixels : nullptr);
@@ -743,7 +767,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     saveViewerWorkspace(workspace, workspaceFile);
     workbenchUi.shutdown();
     return session.modelImport().succeeded() && clockTest.succeeded() && (!recovery || recoveryPassed) &&
-        (!snapshot || snapshotWritten) && (!projectReplay || projectReplayPassed) ? 0 : 1;
+        (!lightingReplay || lightingReplay->complete()) && (!snapshot || snapshotWritten) && (!projectReplay || projectReplayPassed) ? 0 : 1;
 }
 catch (const std::exception& error) {
     Logger::Error(error.what());

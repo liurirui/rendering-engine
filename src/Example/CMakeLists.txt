@@ -36,6 +36,7 @@ set(Main_SOURCES
         "${CURRENT_DIR}/ViewerSession.h"
         "${CURRENT_DIR}/ViewerProjects.cpp"
         "${CURRENT_DIR}/ViewerProjectReplay.cpp"
+        "${CURRENT_DIR}/ViewerLightingReplay.cpp"
         "${CURRENT_DIR}/ViewerDockReplay.cpp"
         "${CURRENT_DIR}/ViewerDpiReplay.cpp"
         "${CURRENT_DIR}/ViewerClockSmoke.h"

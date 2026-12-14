@@ -87,13 +87,17 @@ bool hasSavedColor(const Mesh& mesh) {
 }
 }
 
-ViewerProjectReplay::ViewerProjectReplay(GLFWwindow* window, const std::filesystem::path& output, bool dpiReplay)
-    : dpiReplay_(dpiReplay), window_(window), output_(output) {
+void prepareViewerReplayInput(GLFWwindow* window) {
     ImGui::GetIO().IniFilename = nullptr;
     // 仅回放进程接管指针位置。窗口缩放可能触发系统位置通知，不能覆盖回放刚注入的逻辑坐标。
-    glfwSetCursorPosCallback(window_, nullptr);
-    glfwSetCursorEnterCallback(window_, nullptr);
-    ImGui_ImplGlfw_CursorEnterCallback(window_, GLFW_TRUE);
+    glfwSetCursorPosCallback(window, nullptr);
+    glfwSetCursorEnterCallback(window, nullptr);
+    ImGui_ImplGlfw_CursorEnterCallback(window, GLFW_TRUE);
+}
+
+ViewerProjectReplay::ViewerProjectReplay(GLFWwindow* window, const std::filesystem::path& output, bool dpiReplay)
+    : dpiReplay_(dpiReplay), window_(window), output_(output) {
+    prepareViewerReplayInput(window_);
     std::filesystem::create_directories(output_);
     if (dpiReplay_) {
         // 只对尺寸回放放宽系统默认的桌面边界，仍使用真实窗口和原交换链读回。

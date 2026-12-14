@@ -17,8 +17,15 @@ void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous,
     std::optional<unsigned> tick) {
     const auto next = session.sceneEntry().kind;
     if (previous != next) {
+        if (previous == ViewerSceneKind::LightShaft) {
+            options.froxelFog.localLighting.depthSamples = FroxelLocalLightingOptions{}.depthSamples;
+            if (options.froxelFog.budgetTileLimit) {
+                options.froxelFog.tileSize = FroxelFogOptions{}.tileSize;
+                options.froxelFog.budgetTileLimit = 0;
+            }
+        }
         if (previous == ViewerSceneKind::Temporal) options.nativeTaa = false;
-        if (previous == ViewerSceneKind::LocalFog) {
+        if (previous == ViewerSceneKind::LocalFog || previous == ViewerSceneKind::LightShaft) {
             options.froxelFog.enabled = false;
             options.analyticFog.extinction = RenderFrameOptions{}.analyticFog.extinction;
         }

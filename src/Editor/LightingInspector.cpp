@@ -43,7 +43,9 @@ bool scalar(const char* label, float& value, float step, float low, float high) 
 }
 
 bool vector(const char* label, glm::vec3& value, float step, float low = 0.f, float high = 0.f) {
-    return ImGui::DragFloat3(fieldLabel(uiText(label)).c_str(), &value.x, step, low, high, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+    // 无界向量沿用 ImGui 的 0/0 约定。AlwaysClamp 会同时开启 ClampZeroRange，导致变换跳到零。
+    const auto flags = low < high ? ImGuiSliderFlags_AlwaysClamp : ImGuiSliderFlags_None;
+    return ImGui::DragFloat3(fieldLabel(uiText(label)).c_str(), &value.x, step, low, high, "%.3f", flags);
 }
 
 bool lightFields(SceneLight& light) {

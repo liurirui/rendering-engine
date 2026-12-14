@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "WorkbenchText.h"
 #include "InspectorLayout.h"
 #include "EditorUI.h"
@@ -183,7 +184,11 @@ void EditorUI::drawEnvironment(RenderFrameOptions& frameOptions, const RenderedF
         ImGui::Checkbox(uiText("Enable Analytic Fog"), &fog.enabled);
         ImGui::Checkbox(uiText("Enable Froxel Fog"), &volume.enabled);
         if (volume.enabled) {
-            ImGui::InputScalar(fieldLabel(uiText("Tile Size (px)")).c_str(), ImGuiDataType_U32, &volume.tileSize);
+            if (ImGui::InputScalar(fieldLabel(uiText("Tile Size (px)")).c_str(), ImGuiDataType_U32, &volume.tileSize))
+                volume.budgetTileLimit = 0; // 手动指定后严格使用用户的分块。
+            if (volume.budgetTileLimit)
+                ImGui::TextWrapped(uiText("Budget tile limit: %u px. Editing the size disables automatic fitting."),
+                    volume.budgetTileLimit);
             ImGui::InputScalar(fieldLabel(uiText("Depth Slices")).c_str(), ImGuiDataType_U32, &volume.depthSlices);
             int fogDebugView = static_cast<int>(volume.debugView);
             if (settingCombo("Fog Slice View", fogDebugView,
@@ -225,8 +230,12 @@ void EditorUI::drawEnvironment(RenderFrameOptions& frameOptions, const RenderedF
             }
             ImGui::Checkbox(uiText("Local Light Scattering"), &volume.localLighting.enabled);
             if (volume.localLighting.enabled) {
-                ImGui::InputScalar(fieldLabel(uiText("Lights per Voxel")).c_str(), ImGuiDataType_U32, &volume.localLighting.maxLightsPerVoxel);
-                ImGui::InputScalar(fieldLabel(uiText("Shadowed Lights per Voxel")).c_str(), ImGuiDataType_U32, &volume.localLighting.maxShadowedLightsPerVoxel);
+                int samples = static_cast<int>(std::clamp(volume.localLighting.depthSamples, 1u, 8u));
+                if (ImGui::SliderInt(fieldLabel(uiText("Local light samples per layer")).c_str(), &samples, 1, 8,
+                    "%d", ImGuiSliderFlags_AlwaysClamp))
+                    volume.localLighting.depthSamples = static_cast<std::uint32_t>(samples);
+                ImGui::InputScalar(fieldLabel(uiText("Lights per Sample")).c_str(), ImGuiDataType_U32, &volume.localLighting.maxLightsPerVoxel);
+                ImGui::InputScalar(fieldLabel(uiText("Shadowed Lights per Sample")).c_str(), ImGuiDataType_U32, &volume.localLighting.maxShadowedLightsPerVoxel);
                 ImGui::ColorEdit3(fieldLabel(uiText("Local Light Albedo")).c_str(), &volume.localLighting.scatteringAlbedo.x, ImGuiColorEditFlags_Float);
                 ImGui::SliderFloat(fieldLabel(uiText("Local Light Anisotropy")).c_str(), &volume.localLighting.anisotropy, -.95f, .95f);
                 if (frame.color) {
@@ -250,6 +259,7 @@ void EditorUI::drawEnvironment(RenderFrameOptions& frameOptions, const RenderedF
                 ImGui::TextUnformatted(uiText(froxelFogFallbackText(frame.froxelFog.fallback)));
             if (frame.sceneFog == SceneFogStatus::Froxel) {
                 const auto grid = frame.froxelFog.extent;
+                ImGui::Text(uiText("Applied fog tile: %u px"), frame.froxelFog.tileSize);
                 ImGui::Text(uiText("Grid %u x %u x %u, %.2f MiB"), grid.x, grid.y, grid.z, frame.froxelFog.imageBytes / (1024.0 * 1024.0));
                 if (frame.froxelFog.localMediaCount > 0)
                     ImGui::Text(uiText("Local media %u, tile references %u"), frame.froxelFog.localMediaCount, frame.froxelFog.localTileReferences);

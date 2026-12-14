@@ -104,6 +104,10 @@ Scene& ViewerSession::initializeScene(AssetManager& assets, ViewerLegacyScene le
         if (kind_ == ViewerSceneKind::PbrGrid) initialSelection_ = grid.spheres.front().front()->getId();
         break;
     }
+    case ViewerSceneKind::LightShaft:
+        if (!addViewerLightShaft(scene_, assets)) throw std::runtime_error("Light shaft scene unavailable.");
+        camera_.setPosition({0.f, 2.35f, 7.5f});
+        break;
     case ViewerSceneKind::Glass:
         if (!addViewerGlassDemo(scene_, assets)) throw std::runtime_error("Glass demo geometry unavailable.");
         camera_.setPosition(viewerGlassCameraPosition);
@@ -176,6 +180,7 @@ std::string ViewerSession::sceneLabel() const {
 glm::vec4 ViewerSession::clearColor() const {
     if (kind_ == ViewerSceneKind::PbrGrid || kind_ == ViewerSceneKind::LocalFog)
         return {.023f, .026f, .031f, 1.f};
+    if (kind_ == ViewerSceneKind::LightShaft) return {.007f, .011f, .021f, 1.f};
     return {.45f, .55f, .60f, 1.f};
 }
 

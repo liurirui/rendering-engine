@@ -108,6 +108,7 @@ void addSceneFogPass(RenderGraph& graph, ShaderLibrary& shaders, const Geometry&
             status = useVolume ? SceneFogStatus::Froxel : SceneFogStatus::Analytic;
             if (useVolume) {
                 stats.extent = grid.extent;
+                stats.tileSize = grid.tileSize;
                 stats.imageBytes = grid.imageBytes;
                 stats.fallback = FroxelFogFallback::None;
                 stats.localMediaCount = grid.localMediaCount;

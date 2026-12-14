@@ -1,0 +1,242 @@
+#include "ViewerLightingReplay.h"
+#include "ViewerSession.h"
+#include "ViewerProjectReplay.h"
+
+#include <Editor/WorkbenchText.h>
+#include <Engine/Base/Logger.h>
+#include <Engine/Renderer/Renderer.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_internal.h>
+#include <cmath>
+#include <stdexcept>
+
+namespace realtimerenderingengine {
+namespace {
+void require(bool valid, const char* message) {
+    if (!valid) throw std::runtime_error(message);
+}
+}
+
+ViewerLightingReplay::ViewerLightingReplay(GLFWwindow* window, const std::filesystem::path& output)
+    : window_(window), output_(std::filesystem::absolute(output)) {
+    std::filesystem::create_directories(output_);
+    require(std::filesystem::is_empty(output_), "Use an empty lighting replay directory");
+    prepareViewerReplayInput(window_);
+    glfwSetWindowSizeLimits(window_, GLFW_DONT_CARE, GLFW_DONT_CARE, 2560, 1440);
+}
+
+void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& frame,
+    std::uint64_t selected, std::optional<ProjectAction>& action, FroxelFogOptions& options) {
+    capture_.clear();
+    const auto move = [&](float x, float y) { ImGui_ImplGlfw_CursorPosCallback(window_, x, y); };
+    const auto button = [&](int state) { ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, state, 0); };
+    const auto activate = [](const char* panel, const char* label) {
+        auto* window = ImGui::FindWindowByName(panel);
+        require(window, "Missing lighting replay panel");
+        ImGui::ActivateItemByID(window->GetID(uiText(label)));
+    };
+    if (frame_ < 4) {
+        if (frame_ == 1) activate("Workspace header", "Scene");
+        if (frame_ == 2) {
+            auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+            require(!stack.empty() && stack.back().Window, "Scene menu did not open");
+            ImGui::ActivateItemByID(stack.back().Window->GetID(uiText("Spotlight shaft")));
+        }
+        if (frame_ == 3) capture_ = "menu";
+        return;
+    }
+    const auto& roots = session.scene().getRootChildren();
+    require(session.sceneEntry().kind == ViewerSceneKind::LightShaft && roots.size() == 5 &&
+        roots[0]->getLight() && roots[1]->getFogMedium(), "Missing spotlight or mist");
+    auto& lamp = *roots[0];
+    auto& mist = *roots[1];
+    const auto& fog = frame.froxelFog;
+    if (frame_ > 180) {
+        if (frame_ == 183 || frame_ == 186) {
+            capture_ = frame_ == 183 ? "large" : "shrunk";
+            Logger::Info("Lighting replay " + capture_ + " scene=" + std::to_string(frame.sceneExtent.x) + "x" +
+                std::to_string(frame.sceneExtent.y) + ", tile=" + std::to_string(fog.tileSize) + ", grid=" + std::to_string(fog.extent.x) + "x" +
+                std::to_string(fog.extent.y) + "x" + std::to_string(fog.extent.z) +
+                ", bytes=" + std::to_string(fog.imageBytes) + ", " + froxelFogFallbackText(fog.fallback) +
+                ", " + froxelLocalLightingText(fog.localLighting));
+            const bool large = frame_ == 183;
+            require(frame.sceneFog == SceneFogStatus::Froxel && fog.localShadowProjections == 1 &&
+                fog.localLighting == FroxelLocalLightingStatus::ClusteredShadowed &&
+                fog.imageBytes <= options.imageBudgetBytes && options.tileSize == 4 && fog.tileSize == (large ? 5u : 4u) &&
+                frame.sceneExtent == (large ? glm::ivec2(2000, 1168) : glm::ivec2(788, 482)) &&
+                fog.extent == (large ? glm::uvec3(400, 234, 64) : glm::uvec3(197, 121, 64)),
+                "Light shaft lost its shadowed fog or tile size after resizing");
+        }
+        return;
+    }
+    require(frame.sceneFog == SceneFogStatus::Froxel && fog.temporal == FroxelTemporalStatus::Disabled &&
+        frame.sceneExtent == glm::ivec2(788, 482), "Lighting replay requires default spatial froxel rendering");
+    // 保持同一机位、灯、介质和曝光。先保留启动帧，再仅改变下一帧采样设置作独立对照。
+    if (frame_ >= 4 && frame_ <= 6) {
+        require(fog.localLighting == FroxelLocalLightingStatus::ClusteredShadowed &&
+            fog.localShadowProjections == 1, "Missing volumetric spot shadow");
+        Logger::Info(std::string("Lighting replay ") + froxelLocalLightingText(fog.localLighting) +
+            ", tile=" + std::to_string(options.tileSize) + ", samples=" +
+            std::to_string(options.localLighting.depthSamples) + ", grid=" + std::to_string(fog.extent.x) + "x" + std::to_string(fog.extent.y) + "x" +
+            std::to_string(fog.extent.z) + ", bytes=" + std::to_string(fog.imageBytes));
+    }
+    // 1280×720 默认布局的逻辑坐标。通过回读节点及命令状态检出控件位置或输入时序变化。
+    const auto click = [&](unsigned first, float x, float y) {
+        if (frame_ == first) move(x, y);
+        if (frame_ == first + 1) button(GLFW_PRESS);
+        if (frame_ == first + 2) button(GLFW_RELEASE);
+    };
+    const auto drag = [&](unsigned first, float x, float y, float delta) {
+        if (frame_ == first) move(x, y);
+        if (frame_ == first + 1) button(GLFW_PRESS);
+        if (frame_ == first + 2) move(x + delta, y);
+        if (frame_ == first + 3) button(GLFW_RELEASE);
+    };
+    const auto undo = [&] { activate("Workspace tools", "Undo"); };
+    auto& document = session.document();
+    const float x = lamp.getTransform().localPosition().x;
+    const auto& light = *lamp.getLight();
+    const float extinction = mist.getFogMedium()->extinction;
+    const auto file = (output_ / "shaft.renderproj").u8string();
+    click(6, 401, 108);
+    // 保持按下时取消，随后再连续拖动一次并松开。
+    if (frame_ == 11) move(1030, 250);
+    if (frame_ == 18) move(1050, 250);
+    if (frame_ == 12 || frame_ == 19) button(GLFW_PRESS);
+    if (frame_ == 13) move(1110, 250);
+    if (frame_ >= 20 && frame_ < 28) move(1050.f + 8.f * (frame_ - 19), 250);
+    // 当帧面板修改下一帧的场景，逐步核对 8 像素 × 每像素 0.02 米，不能只判断终点发生变化。
+    if (frame_ >= 21 && frame_ <= 28) {
+        const float expected = -2.45f + .16f * float(frame_ - 20);
+        require(std::abs(x - expected) < .001f && document.lighting().previewing(), "Lamp drag step mismatch");
+    }
+    if (frame_ >= 22 && frame_ <= 29) capture_ = "move-" + std::to_string(frame_);
+    if (frame_ == 28) button(GLFW_RELEASE);
+    click(31, 900, 160);
+    click(37, 86, 196);
+    drag(40, 1120, 356, -360);
+    drag(48, 1120, 548, -85);
+    click(56, 1026, 305);
+    click(63, 86, 227);
+    drag(67, 1120, 356, -17);
+    click(75, 86, 196);
+    drag(79, 1120, 356, -240);
+    click(84, 86, 227);
+    drag(88, 1120, 356, -9);
+    switch (frame_) {
+    case 4:
+        require(options.tileSize == 4 && options.localLighting.depthSamples == 6, "Missing shaft quality preset");
+        capture_ = "shaft";
+        options.tileSize = 8;
+        break;
+    case 5:
+        capture_ = "tile8-six";
+        options.localLighting.depthSamples = 1;
+        break;
+    case 6:
+        capture_ = "tile8-one";
+        options.localLighting.depthSamples = 6;
+        options.tileSize = 4;
+        break;
+    case 7: capture_ = "baseline"; break;
+    case 10:
+        require(selected == lamp.getId(), "Spot icon click missed");
+        capture_ = "lamp";
+        break;
+    case 14:
+        require(std::abs(x + .85f) < .001f && document.lighting().previewing(), "Position did not preview");
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_PRESS, 0);
+        break;
+    case 15:
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_RELEASE, 0);
+        button(GLFW_RELEASE);
+        break;
+    case 17:
+        require(x == -2.45f && !document.hasUnsavedChanges(), "Escape did not restore the lamp");
+        capture_ = "cancelled";
+        break;
+    case 34:
+        require(!selected && std::abs(x + 1.17f) < .001f && document.hasUnsavedChanges(), "Lamp drag missed");
+        capture_ = "moved";
+        break;
+    case 35: case 46: case 54: case 61: case 73: undo(); break;
+    case 37:
+        require(x == -2.45f && !document.hasUnsavedChanges(), "Drag undo did not recover save point");
+        capture_ = "undone";
+        break;
+    case 45:
+        require(selected == lamp.getId() && light.intensity == 16.f, "Lamp intensity drag missed");
+        capture_ = "dim";
+        break;
+    case 53:
+        require(light.intensity == 34.f && light.outerAngle == 8.5f, "Cone drag missed");
+        capture_ = "narrow";
+        break;
+    case 60:
+        require(!light.enabled && light.outerAngle == 17.f && !fog.localShadowProjections, "Light remained on");
+        capture_ = "off";
+        break;
+    case 66:
+        require(selected == mist.getId() && light.enabled, "Mist selection failed");
+        capture_ = "mist";
+        break;
+    case 72:
+        require(std::abs(extinction - .05f) < .0001f, "Mist drag missed");
+        capture_ = "thin";
+        break;
+    case 75: require(!document.hasUnsavedChanges(), "Lighting undo left unsaved changes"); break;
+    case 93:
+        generation_ = session.scene().getInstanceId();
+        savedIntensity_ = light.intensity;
+        savedExtinction_ = extinction;
+        require(light.intensity == 22.f && std::abs(extinction - .13f) < .0001f && document.hasUnsavedChanges(), "Missing edits to save");
+        action = ProjectAction{ProjectActionKind::Save, generation_, file};
+        break;
+    case 95:
+        require(!document.hasUnsavedChanges(), "Saving lighting edits failed");
+        capture_ = "saved";
+        action = ProjectAction{ProjectActionKind::Open, generation_, file};
+        break;
+    case 98:
+        require(session.scene().getInstanceId() != generation_ && light.intensity == savedIntensity_ &&
+            extinction == savedExtinction_ && !document.hasUnsavedChanges() && !document.history().canUndo(),
+            "Reopened document did not recover lamp and mist");
+        Logger::Info("Lighting replay restored intensity=" + std::to_string(light.intensity) +
+            ", extinction=" + std::to_string(extinction));
+        capture_ = "reopened";
+        break;
+    }
+    // 单独平移上方遮挡球，保持灯、介质与相机不动。一般网格变换不写入灯雾项目。
+    if (frame_ >= 99 && frame_ <= 118) {
+        auto& blocker = *roots[3];
+        require(blocker.GetName() == "Shaft occluder", "Missing shaft blocker");
+        const float offset = frame_ == 118 ? 0.f : -.1f * float(frame_ - 98);
+        blocker.getTransform().setLocalPosition({-.86f + offset, 2.4f, -.18f});
+        if (frame_ >= 100) capture_ = "blocker-" + std::to_string(frame_);
+    }
+    if (frame_ == 120) capture_ = "restored";
+    if (frame_ >= 130 && frame_ % 10 == 0) capture_ = "flow-" + std::to_string(frame_);
+    // 场景已在绘制面板前渲染。世界矩阵在下一次提取时才更新，记录本次呈现使用的坐标。
+    if (wantsPixels()) Logger::Info("Lighting replay " + capture_ +
+        " lampX=" + std::to_string(lamp.getTransform().worldMatrix()[3].x) +
+        ", blockerX=" + std::to_string(roots[3]->getTransform().worldMatrix()[3].x) +
+        ", intensity=" + std::to_string(light.intensity) + ", outer=" + std::to_string(light.outerAngle) +
+        ", enabled=" + std::to_string(light.enabled) + ", extinction=" + std::to_string(extinction));
+}
+
+bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>& rgb,
+    double seconds) {
+    if (wantsPixels()) writeViewerWindowSnapshot(output_ / (capture_ + ".ppm"), status.framebufferSize, rgb);
+    if (frame_ == 180) glfwSetWindowSize(window_, 2560, 1440);
+    if (frame_ == 183) glfwSetWindowSize(window_, 1280, 720);
+    if (!wantsPixels() && frame_ > 120 && frame_ <= 180) {
+        frameSeconds_ += seconds;
+        ++timedFrames_;
+    }
+    complete_ = ++frame_ == 187;
+    if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
+        std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
+    return complete_;
+}
+
+}

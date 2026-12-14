@@ -23,6 +23,8 @@ inline constexpr std::string_view sphereName = "Dielectric | Roughness 91%";
 inline const glm::vec3 savedColor{.875f, .375f, .1875f};
 }
 
+void prepareViewerReplayInput(GLFWwindow* window);
+
 // 通过正在呈现的工作台控件重放编辑。图像来自实际 GLFW 窗口。
 class ViewerProjectReplay {
 public:
