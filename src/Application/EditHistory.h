@@ -21,7 +21,9 @@ struct EditCommand {
 // 由应用文档持有。历史可能保留贴图，关闭项目时须在设备销毁之前清空。
 class EditHistory {
 public:
+    bool previewing() const { return previewing_; }
     bool execute(Scene& scene, std::unique_ptr<EditCommand> command) {
+        if (previewing_) return false;
         // 在执行之前保证有空间记录命令，失败仍可重做原分支。
         if (entries_.capacity() < limit_ + 1) entries_.reserve(limit_ + 1);
         if (!command || !command->apply(scene)) return false;
@@ -41,26 +43,37 @@ public:
         return true;
     }
     bool undo(Scene& scene) {
-        if (!canUndo() || !entries_[cursor_ - 1].command->revert(scene)) return false;
+        if (previewing_ || !canUndo() || !entries_[cursor_ - 1].command->revert(scene)) return false;
         --cursor_;
         return true;
     }
     bool redo(Scene& scene) {
-        if (!canRedo() || !entries_[cursor_].command->apply(scene)) return false;
+        if (previewing_ || !canRedo() || !entries_[cursor_].command->apply(scene)) return false;
         ++cursor_;
         return true;
     }
     bool canUndo() const { return cursor_ != 0; }
     bool canRedo() const { return cursor_ < entries_.size(); }
     bool atSavePoint() const { return currentState() == savedState_; }
-    void markSaved() { savedState_ = currentState(); }
+    void markSaved() { if (!previewing_) savedState_ = currentState(); }
     void clear() {
+        if (previewing_) return;
         firstState_ = currentState();
         entries_.clear();
         cursor_ = 0;
     }
 
 private:
+    // 预览独占文档写入，历史游标和既有分支仍可查询。持有者先恢复原值并归还，再提交命令。
+    friend class ProjectLighting;
+    friend class ProjectTransforms;
+    bool beginPreview() {
+        if (previewing_) return false;
+        previewing_ = true;
+        return true;
+    }
+    void endPreview() { previewing_ = false; }
+    bool previewing_ = false;
     struct Entry {
         std::unique_ptr<EditCommand> command;
         std::uint64_t state;

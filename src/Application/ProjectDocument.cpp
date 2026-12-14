@@ -96,16 +96,17 @@ struct Attachments {
 };
 }
 
-ProjectDocument::NodeEditState::NodeEditState(const SceneNode& node)
-    : position(node.getTransform().localPosition()), rotation(node.getTransform().localRotation()),
-      scale(node.getTransform().localScale()), visible(node.isVisibleSelf()) {}
-
 void ProjectDocument::noteNodeEdit(const SceneNode& node, const NodeEditState& previous) {
     const NodeEditState current(node);
-    if (current == previous || scene_.findNode(node.getId()) != &node) return;
+    if (scene_.findNode(node.getId()) == &node) trackUnstored(unstoredNodes_, node.getId(), previous, current);
+}
+
+void ProjectDocument::trackUnstored(UnstoredNodes& values, SceneNode::Id id,
+    const NodeEditState& previous, const NodeEditState& current) {
     // 记录本轮编辑前的值，恢复整个节点的原值后即可再次完整保存。
-    const auto entry = unstoredNodes_.try_emplace(node.getId(), previous).first;
-    if (entry->second == current) unstoredNodes_.erase(entry);
+    if (current == previous) return;
+    const auto entry = values.try_emplace(id, previous).first;
+    if (entry->second == current) values.erase(entry);
 }
 
 ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string preset, std::optional<PresetModel> initialModel)
@@ -141,7 +142,7 @@ ProjectMeshSlots ProjectDocument::meshSlots(const ProjectMaterials& section) con
 }
 
 bool ProjectDocument::attachModel(const ModelAsset& model) {
-    return attachModel(model, newPersistentId());
+    return !previewing() && attachModel(model, newPersistentId());
 }
 
 SceneNode::Id ProjectDocument::modelInstanceNode(std::string_view persistentId) const {
@@ -330,8 +331,8 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
 }
 
 bool ProjectDocument::save(const fs::path& path) try {
-    if (lighting_.previewing()) {
-        status_ = "Finish the current light or fog edit first.";
+    if (previewing()) {
+        status_ = "Finish the current edit first.";
         return false;
     }
     if (hasUnstoredSceneEdits()) {
@@ -375,7 +376,7 @@ bool ProjectDocument::save(const fs::path& path) try {
 
 bool ProjectDocument::open(const fs::path& path) try {
     status_ = "Open failed. Check preset, model instances and referenced files.";
-    if (!valid_ || lighting_.previewing() || path.extension() != ".renderproj" || !read(readFile(path), false)) return false;
+    if (!valid_ || previewing() || path.extension() != ".renderproj" || !read(readFile(path), false)) return false;
     status_ = "Project opened";
     return true;
 } catch (const std::exception&) {

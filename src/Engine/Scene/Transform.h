@@ -31,13 +31,17 @@ public:
 
     // 运行时编辑矩阵放在导入矩阵左侧，既能移动实例，又不会破坏模型层级变换。
     glm::mat4 getLocalMatrix() const {
+        return editMatrix() * (sampledLocal_ ? *sampledLocal_ : local_.source);
+    }
+
+    glm::mat4 editMatrix() const {
         glm::mat4 modelMatrix = glm::mat4(1.0f);
         modelMatrix = glm::translate(modelMatrix, local_.position);
         modelMatrix = glm::scale(modelMatrix, local_.scale);
         modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.z), glm::vec3(0, 0, 1)); // 滚转
         modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.y), glm::vec3(0, 1, 0)); // 偏航
         modelMatrix = glm::rotate(modelMatrix, glm::radians(local_.rotation.x), glm::vec3(1, 0, 0)); // 俯仰
-        return modelMatrix * (sampledLocal_ ? *sampledLocal_ : local_.source);
+        return modelMatrix;
     }
 
     const glm::mat4& worldMatrix() const { return world_; }

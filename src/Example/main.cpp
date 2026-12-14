@@ -584,6 +584,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_BEGIN
 #else
+    unsigned replayInputFrame = 0;
     while (true)
 #endif
     {
@@ -641,6 +642,15 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         WorkbenchActions actions;
         if (!noUi) {
             actions = windowInput.route(previous, editorUI.dragging(session.document()));
+            if (lightingReplay || projectReplay) {
+                const auto& keys = actions.input;
+                Logger::Info("Replay input frame=" + std::to_string(replayInputFrame++) +
+                    " focused=" + std::to_string(keys.focused) + " popup=" + std::to_string(keys.popup) +
+                    " panel=" + std::to_string(keys.panelMouse) + " active=" + std::to_string(keys.panelActive) +
+                    " left=" + std::to_string(keys.leftDown) + " key=" + std::to_string(int(keys.key)) +
+                    " pointer=" + std::to_string(keys.pointer.x) + "," + std::to_string(keys.pointer.y) +
+                    " presented=" + std::to_string(previous != nullptr) + " cancel=" + std::to_string(actions.cancel));
+            }
             if (editorUI.workspaceActions(workspace, windowStatus, actions)) glfwSetWindowShouldClose(window, GLFW_TRUE);
             // 最大化或退出临时层会改变可见区域。新布局必须与上一呈现重新比对。
             layout = workspace.layout(windowStatus);

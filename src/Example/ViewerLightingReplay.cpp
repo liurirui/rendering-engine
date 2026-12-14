@@ -30,6 +30,7 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
     const WorkbenchSelection& selection, std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions) {
     capture_.clear();
     const auto selected = selection.primary().node;
+    if (frame_ >= 301) return replayTransforms(session, selection, frame_ - 301);
     if (frame_ >= 255) return replaySelection(session, selection, frame_ - 255);
     const auto move = [&](float x, float y) { ImGui_ImplGlfw_CursorPosCallback(window_, x, y); };
     const auto button = [&](int state) { ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, state, 0); };
@@ -229,6 +230,88 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
         ", enabled=" + std::to_string(light.enabled) + ", extinction=" + std::to_string(extinction));
 }
 
+void ViewerLightingReplay::replayTransforms(ViewerSession& session, const WorkbenchSelection& selection, unsigned step) {
+    const auto& roots = session.scene().getRootChildren();
+    auto& document = session.document();
+    const auto& history = document.history();
+    auto& io = ImGui::GetIO();
+    const auto position = [&](int i) { return roots[i]->getTransform().localPosition().x; };
+    const auto moved = position(4) - 1.66f;
+    const auto restored = [&] {
+        return position(3) == -.86f && position(4) == 1.66f && !document.hasUnsavedChanges() &&
+            !history.canUndo() && history.canRedo() && history.atSavePoint() && !document.previewing();
+    };
+    const auto tool = [](const char* label) {
+        auto* window = ImGui::FindWindowByName("Workspace tools");
+        require(window, "missing transform toolbar");
+        ImGui::ActivateItemByID(window->GetID(uiText(label)));
+    };
+    require(selection.items().size() == 2 && selection.primary().node == roots[4]->getId() &&
+        selection.contains(roots[3]->getId()), "transform changed selection");
+    if (step == 0) io.AddKeyEvent(ImGuiKey_W, true);
+    if (step == 1) io.AddKeyEvent(ImGuiKey_W, false);
+    if (step == 2) tool("World axes");
+    if (step == 3) tool("Snap");
+    // 主选球中心在 (724,436)，从红轴按下并跨到检查器松手。每次取消都要保留灯光重做分支。
+    if (step >= 5 && step < 35) {
+        const auto run = (step - 5) / 10;
+        switch ((step - 5) % 10) {
+        case 0:
+            require(restored(), "transform did not start from the saved state");
+            io.AddMousePosEvent(768.f + 10.f * run, 436);
+            break;
+        case 1: io.AddMouseButtonEvent(0, true); break;
+        case 2: io.AddMousePosEvent(1040, 436); break;
+        case 3:
+            require(moved > 1.f && document.transforms().active() && history.canRedo() && !history.canUndo(),
+                "missing model preview or premature history mutation");
+            if (run == 0) io.AddKeyEvent(ImGuiKey_Escape, true);
+            if (run == 1) ImGui_ImplGlfw_WindowFocusCallback(window_, GLFW_FALSE);
+            if (run == 2) ImGui::OpenPopup("Model drag interruption");
+            break;
+        case 4:
+            require(restored(), "interrupted model group was not restored");
+            if (run == 0) io.AddKeyEvent(ImGuiKey_Escape, false);
+            if (run == 1) ImGui_ImplGlfw_WindowFocusCallback(window_, GLFW_TRUE);
+            if (run == 2 && ImGui::BeginPopup("Model drag interruption")) {
+                ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+            io.AddMousePosEvent(825, 436);
+            break;
+        case 5: io.AddMousePosEvent(892, 436); break;
+        case 6: io.AddMouseButtonEvent(0, false); break;
+        case 8: require(restored(), "holding the button restarted the cancelled model drag"); break;
+        }
+    }
+    if (step == 35) io.AddMousePosEvent(759, 436);
+    if (step == 36) io.AddMouseButtonEvent(0, true);
+    if (step >= 37 && step < 77) io.AddMousePosEvent(759.f + 7.f * (step - 36), 436);
+    if (step >= 38 && step <= 77) {
+        require(document.transforms().active() && !history.canUndo() && history.canRedo() &&
+            std::abs(position(3) + .86f - moved) < .0001f && std::abs(std::round(moved * 4) - moved * 4) < .0001f,
+            "unmatched or unsnapped preview");
+        if (step == 50) capture_ = "model-group";
+    }
+    if (step == 77) io.AddMouseButtonEvent(0, false);
+    if (step == 79) {
+        require(moved > 1.f && document.hasUnstoredSceneEdits() && history.canUndo() && !history.canRedo() &&
+            !document.save(output_ / "ordinary.renderproj"), "ordinary transform was not protected");
+        Logger::Info("Transform replay 40 steps, 2 objects, snapped dx=" + std::to_string(moved) +
+            ", Escape/focus/popup preserved redo, save rejected");
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_Z, true);
+    }
+    if (step == 80) {
+        io.AddKeyEvent(ImGuiKey_Z, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    }
+    if (step == 82) {
+        require(restored(), "one undo did not restore the group");
+        capture_ = "model-restored";
+    }
+}
+
 void ViewerLightingReplay::replaySelection(ViewerSession& session, const WorkbenchSelection& selection, unsigned step) {
     const auto& roots = session.scene().getRootChildren();
     const auto lamp = roots[0]->getId(), mist = roots[1]->getId(), blocker = roots[3]->getId(), ball = roots[4]->getId();
@@ -425,7 +508,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 301;
+    complete_ = ++frame_ == 385;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

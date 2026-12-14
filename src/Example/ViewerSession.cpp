@@ -185,6 +185,8 @@ glm::vec4 ViewerSession::clearColor() const {
 }
 
 void ViewerSession::pollImports(RenderFrameOptions& options) {
+    // 预览释放或取消前不发布异步编辑，避免加载完成在手势中间改写历史分支或相机。
+    if (document_.previewing()) return;
     modelImport_.advance(scene_, &document_, &camera_);
     if (textures_.poll(scene_, document_.history())) options.resetMotionHistory = true;
 }

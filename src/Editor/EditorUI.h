@@ -94,7 +94,7 @@ private:
     std::unordered_set<std::uint64_t> matchingNodes_;
     bool transformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
         const WorkspaceRect& image, float uiScale, ProjectDocument* input);
-    void applyGizmoDelta(SceneNode& object, const CameraView& view, const glm::vec2& viewportSize,
+    bool applyGizmoDelta(ProjectTransforms& transforms, const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);
 
     struct PanelContext;
@@ -152,15 +152,16 @@ private:
     std::optional<BoxDrag> box_;
     void choose(Scene& scene, SelectionItem item);
     GizmoOperation gizmoOperation_ = GizmoOperation::Select;
-    bool cancelLightingDrag_ = false;
+    bool cancelInspectorDrag_ = false;
     int activeGizmoAxis_ = -1;
     glm::vec2 gizmoDragStartMouse_ = glm::vec2(0.0f);
     glm::vec2 gizmoDragAxisScreen_ = glm::vec2(1.0f, 0.0f);
     glm::vec3 gizmoPivot_ = glm::vec3(0.0f);
     glm::vec3 gizmoAxisWorld_ = glm::vec3(1.0f, 0.0f, 0.0f);
-    glm::vec3 gizmoDragStartPosition_ = glm::vec3(0.0f);
-    glm::vec3 gizmoDragStartRotation_ = glm::vec3(0.0f);
-    glm::vec3 gizmoDragStartScale_ = glm::vec3(1.0f);
+    TransformAxisSpace space_ = TransformAxisSpace::World;
+    bool snap_ = false;
+    bool transformRejected_ = false;
+    glm::vec3 dragPivot_{};
     glm::vec3 gizmoRotationStartVector_ = glm::vec3(1.0f, 0.0f, 0.0f);
     glm::vec3 gizmoRotationPlaneNormal_ = glm::vec3(1.0f, 0.0f, 0.0f);
     float gizmoWorldPerPixel_ = 0.0f;

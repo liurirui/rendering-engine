@@ -2,7 +2,7 @@
 add_library(editing STATIC EditHistory.h MaterialEditing.h MaterialEditing.cpp MaterialTextures.h MaterialTextures.cpp
     Workspace.h Workspace.cpp WorkbenchInput.h WorkbenchInput.cpp WorkbenchSelection.h WorkbenchSelection.cpp
     MeshEditing.h MeshEditing.cpp
-    ProjectLighting.h ProjectLighting.cpp
+    ProjectLighting.h ProjectLighting.cpp ProjectTransforms.h ProjectTransforms.cpp
     ProjectText.h ProjectMeshes.h ProjectMeshes.cpp
     ProjectMaterials.h ProjectMaterials.cpp ProjectDocument.h ProjectDocument.cpp)
 target_link_libraries(editing PUBLIC engine)

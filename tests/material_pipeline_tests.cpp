@@ -2863,6 +2863,111 @@ static void verifyTextureRequests(FaultInjectingContext& context) {
         !closing.claimed && !queue.pollTexture() && !queue.requestTexture(variant), "texture shutdown leaked");
 }
 
+static void checkTransformHistory(AssetManager& assets) {
+    Scene scene("Transform history");
+    const auto add = [&](const char* name, SceneNode* parent = nullptr) {
+        auto node = std::make_unique<SceneNode>(name);
+        auto* result = node.get();
+        require(scene.attach(std::move(node), parent), "could not attach transform fixture");
+        return result;
+    };
+    auto* group = add("Group");
+    auto* child = add("Child", group);
+    auto* lamp = add("Lamp");
+    auto* mist = add("Mist");
+    lamp->setLight(SceneLight{});
+    mist->setFogMedium(FogMedium{});
+    group->getTransform().setLocalPosition({4, 2, 0});
+    group->getTransform().setLocalRotation({0, 0, 90});
+    child->getTransform().SetSourceLocalMatrix(glm::translate(glm::mat4(1), glm::vec3(2, 0, 0)));
+    ProjectDocument document(scene, assets, "transform");
+    auto& edits = document.transforms();
+    auto& history = document.history();
+    const auto pos = [&](SceneNode* node) {
+        scene.updateWorldTransforms();
+        return glm::vec3(node->getTransform().worldMatrix()[3]);
+    };
+    const auto close = [](glm::vec3 a, glm::vec3 b) { return glm::distance(a, b) < .0001f; };
+    const auto a = group->getId(), b = child->getId(), c = lamp->getId(), d = mist->getId();
+    const auto x = glm::vec3(1, 0, 0), y = glm::vec3(0, 1, 0), z = glm::vec3(0, 0, 1);
+    const auto origin = pos(child);
+    const auto basis = transformAxes(*child, TransformAxisSpace::Local);
+    require(close(origin, {4, 4, 0}) && basis && close((*basis)[0], y), "parent or source matrix lost");
+    const auto translate = [&](glm::vec3 axis, float amount, bool snap = false) {
+        return edits.preview({TransformTool::Translate, {}, axis, amount, snap});
+    };
+    const auto path = std::filesystem::path("logs/material-regression/ordinary.renderproj");
+    require(edits.begin({{a}, {b}, {c}, {d}}), "mixed gesture refused");
+    for (int i = 1; i <= 40; ++i)
+        require(translate(x, .019f * i, true) && !history.canUndo(), "preview became a command");
+    require(close(pos(child), origin + .75f * x) && close(pos(lamp), .75f * x) && close(pos(mist), .75f * x) &&
+        child->getTransform().localPosition() == glm::vec3(0) && !document.save(path) &&
+        edits.finish(true) && document.hasUnstoredSceneEdits() && !document.save(path), "parent applied twice or save guard missing");
+    require(history.undo(scene) && !document.hasUnsavedChanges() && close(pos(child), origin) && !history.canUndo() &&
+        history.redo(scene) && close(pos(child), origin + .75f * x) && history.undo(scene), "mixed undo/redo failed");
+    require(edits.begin({{b}}) && translate((*basis)[0], 1.f) && close(pos(child), origin + y) &&
+        edits.finish(false) && close(pos(child), origin) && history.canRedo(), "local drag did not cancel");
+    require(edits.begin({{b}}) && translate(x, 0.f) && edits.finish(true) && history.atSavePoint() && history.canRedo(),
+        "zero change truncated redo");
+    for (bool hide : {false, true}) {
+        require(edits.begin({{c}, {b}}) && translate(x, 2.f), "final validation preview failed");
+        if (hide) group->setVisible(false);
+        else group->getTransform().setLocalScale({0, 1, 1});
+        const bool committed = edits.finish(true);
+        std::cout << "Parent " << (hide ? "hidden" : "singular") << " at finish: committed=" << committed << '\n';
+        require(!committed && !document.hasUnsavedChanges() && history.canRedo() &&
+            pos(lamp) == glm::vec3(0) && child->getTransform().localPosition() == glm::vec3(0) &&
+            (hide ? !group->isVisibleSelf() : group->getTransform().localScale().x == 0.f),
+            "finish used an invalid parent or overwrote an external edit");
+        group->setVisible(true);
+        group->getTransform().setLocalScale({1, 1, 1});
+    }
+    const auto light = LightingState::capture(*lamp);
+    require(edits.begin({{c}, {b}}) && translate(x, 2.f), "interlock preview failed");
+    auto temporary = LightingState::capture(*lamp);
+    auto brighter = temporary;
+    brighter.light->intensity += 1.f;
+    const bool removed = document.lighting().remove(c);
+    std::cout << "Remove light during preview=" << removed << '\n';
+    require(!removed && !document.lighting().add(light) && !document.lighting().preview(c, brighter) &&
+        !document.lighting().edit(c, temporary, brighter) && !history.redo(scene) &&
+        edits.finish(false) && !history.canUndo() && history.canRedo() && !document.hasUnsavedChanges() &&
+        pos(lamp) == glm::vec3(0) && close(pos(child), origin), "lighting command captured temporary values");
+    require(document.lighting().remove(c) && !scene.findNode(c) && history.undo(scene) &&
+        scene.findNode(c) == lamp && pos(lamp) == glm::vec3(0) && history.atSavePoint(), "normal light undo failed");
+    require(document.lighting().preview(c, brighter) && !edits.begin({{b}}) && !history.redo(scene) &&
+        document.lighting().finishPreview(false) && history.canRedo() && pos(lamp) == glm::vec3(0),
+        "lighting preview allowed overlapping edits");
+    require(edits.begin({{c}, {b}}) && translate(x, 2.f), "hidden test preview failed");
+    child->setVisible(false);
+    require(!translate(x, 3.f) && !child->isVisibleSelf() && close(pos(child), origin) &&
+        pos(lamp) == glm::vec3(0) && history.canRedo(), "external visibility edit was lost or preview leaked");
+    child->setVisible(true);
+    group->getTransform().setLocalScale({2, 1, 1});
+    require(edits.begin({{c}, {b}}) && translate(y, .25f) &&
+        !edits.preview({TransformTool::Rotate, {}, z, 45, false}) && !edits.active() &&
+        pos(lamp) == glm::vec3(0) && child->getTransform().localPosition() == glm::vec3(0) &&
+        !document.hasUnsavedChanges() && history.canRedo(), "shear left a partial edit");
+    group->getTransform().setLocalScale({0, 1, 1});
+    require(edits.begin({{c}, {b}}) && !translate(x, 1) && pos(lamp) == glm::vec3(0) && history.canRedo(),
+        "singular parent allowed a partial edit");
+    group->getTransform().setLocalScale({1, 1, 1});
+    require(edits.begin({{c}, {b}}) && translate(x, 2) && scene.reparent(child, nullptr) &&
+        !edits.finish(true) && pos(lamp) == glm::vec3(0) && child->getTransform().localPosition() == glm::vec3(0) &&
+        history.canRedo() && scene.reparent(child, group), "stale target left a partial edit");
+    // 绕自身世界原点旋转，导入偏移不可改变轴心；随后按世界 X 放大，验证角度和倍率吸附。
+    require(edits.begin({{b}}) && edits.preview({TransformTool::Rotate, origin, z, 83.f, true}) &&
+        edits.finish(true) && close(pos(child), origin) && close(child->getTransform().localRotation(), 90.f * z) &&
+        history.undo(scene), "snapped world rotation lost pivot");
+    require(edits.begin({{b}}) && edits.preview({TransformTool::Scale, origin, x, 1.24f, true}) &&
+        edits.finish(true) && close(pos(child), origin) && close(child->getTransform().localScale(), {1, 1.2f, 1}) &&
+        history.undo(scene), "world scale did not map into the rotated parent");
+    require(edits.begin({{c}, {d}}) && translate(x, 1.f) && edits.finish(true) &&
+        !document.hasUnstoredSceneEdits() && document.save(path) && history.undo(scene) && history.redo(scene) &&
+        !document.hasUnsavedChanges(), "managed lights/fog cannot be saved");
+    std::cout << "Transforms: 40 updates, mixed parent+child+lamp+mist x=0.75 once, shear/singular/stale rolled back, light/fog saved\n";
+}
+
 static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& assets) {
     struct Files {
         std::string base = "retry-model-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
@@ -3702,6 +3807,7 @@ static void run() {
     verifyModelPlayback(context);
     verifyInstanceMorphOverride(context);
     verifyAuthoredRootPalette(context);
+    checkTransformHistory(assets);
     checkModelImportRetry(context, assets);
     verifyModelPublication(context);
     verifyTexturePriority(context);

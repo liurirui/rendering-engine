@@ -173,9 +173,18 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
             generation_ == session.scene().getInstanceId(), "Workspace shortcut requested departure or lost selection.");
     }
     if (frame_ >= 90) {
-        require(!session.document().history().canUndo() && !session.document().history().canRedo(),
-            "A workspace drag created an edit command.");
+        auto& history = session.document().history();
+        require(!history.canUndo() && history.canRedo() && history.atSavePoint() &&
+            !session.document().hasUnstoredSceneEdits(), "A workspace drag changed transform history.");
         replayDock(frame_ - 90, workspace, rendered);
+        if (dockComplete_) {
+            const auto& transform = session.scene().findNode(attachedNode_)->getTransform();
+            require(history.redo(session.scene()) && transform.localScale().x > 1.f &&
+                transform.localScale().x < scaleBeforeDrag_ && history.redo(session.scene()) &&
+                transform.localScale().x == scaleBeforeDrag_ && !history.canRedo() &&
+                session.document().hasUnstoredSceneEdits(), "Dock actions lost the two scale commands");
+            Logger::Info("Dock preserved both scale commands, redone x=" + std::to_string(scaleBeforeDrag_));
+        }
         return;
     }
     const auto escape = [&](int action) { ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, action, 0); };
@@ -523,10 +532,19 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         require(workspace.mode() == WorkspaceMode::Edit && panel("Graph").Active && panel(editor).Active &&
             !ImGui::GetForegroundDrawList()->VtxBuffer.empty(), "Escape did not restore editing overlays.");
         break;
-    case 89:
+    case 89: {
+        // 两次真实缩放均记录命令。撤销回初始比例，再确认后续停靠操作不写入或截断重做分支。
+        auto& history = session.document().history();
+        const auto& transform = session.scene().findNode(attachedNode_)->getTransform();
+        require(!history.canRedo() && session.document().hasUnstoredSceneEdits() &&
+            history.undo(session.scene()) && transform.localScale().x < scaleBeforeDrag_ &&
+            transform.localScale().x > 1.f && history.undo(session.scene()) &&
+            transform.localScale() == glm::vec3(1.f) && history.atSavePoint() && !history.canUndo() &&
+            !session.document().hasUnstoredSceneEdits(), "Two scales did not undo to the original model");
         capture_ = "edit-restored";
         Logger::Info("Viewer project replay restored the selection and tabs after M and mode switches.");
         break;
+    }
     }
 }
 

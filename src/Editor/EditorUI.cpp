@@ -34,17 +34,9 @@ namespace realtimerenderingengine {
 
 namespace {
 
-const std::array<glm::vec3, 3> kWorldAxes = {
-    glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f)
-};
 const std::array<ImU32, 3> kAxisColors = {
     IM_COL32(235, 75, 75, 255), IM_COL32(90, 220, 110, 255), IM_COL32(80, 140, 245, 255)
 };
-const std::array<std::array<glm::vec3, 2>, 3> kRotationPlaneBases = {{
-    {{ glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f) }}, // 法线沿 X 轴，投影到 YZ 平面
-    {{ glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(1.0f, 0.0f, 0.0f) }}, // 法线沿 Y 轴，投影到 ZX 平面
-    {{ glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f) }}  // 法线沿 Z 轴，投影到 XY 平面
-}};
 
 std::string animationItemLabel(const std::string& name, const char* prefix, std::size_t index) {
     return name.empty() ? prefix + std::to_string(index + 1) : name;
@@ -314,7 +306,7 @@ bool intersectMouseRayPlane(const CameraView& view, const glm::vec2& mousePositi
     glm::vec3 rayDirection;
     if (!view.screenRay(mousePosition, viewportSize, rayOrigin, rayDirection)) return false;
     const float denominator = glm::dot(planeNormal, rayDirection);
-    // 相机几乎沿旋转平面观察时，求交距离不稳定；保留上一帧角度即可。
+    // 相机几乎沿旋转平面观察时，求交距离不稳定，拒绝起拖或取消本次预览。
     if (glm::abs(denominator) < 1e-5f) return false;
     const float distance = glm::dot(planePoint - rayOrigin, planeNormal) / denominator;
     if (distance < 0.0f) return false;
@@ -394,9 +386,7 @@ void EditorUI::drawHierarchyNode(Scene& scene, SceneNode& object, SceneNode*& se
             next.visible = visible;
             document.lighting().edit(object.getId(), before, next);
         } else {
-            const ProjectDocument::NodeEditState previous(object);
-            object.setVisible(visible);
-            document.noteNodeEdit(object, previous);
+            transformRejected_ = !document.transforms().setVisible(object, visible);
         }
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", visible ? uiText("Hide node") : uiText("Show node"));
@@ -446,55 +436,24 @@ void EditorUI::drawHierarchyNode(Scene& scene, SceneNode& object, SceneNode*& se
     ImGui::PopID();
 }
 
-void EditorUI::applyGizmoDelta(SceneNode& object, const CameraView& view, const glm::vec2& viewportSize,
+bool EditorUI::applyGizmoDelta(ProjectTransforms& transforms, const CameraView& view, const glm::vec2& viewportSize,
     const glm::vec2& mousePosition) {
-    if (activeGizmoAxis_ < 0 || activeGizmoAxis_ > 3) {
-        return;
+    const ImVec2 pointer(pointerInput_.pointer.x, pointerInput_.pointer.y);
+    if (!transforms.matches(selection_.items()) || !ImGui::IsMousePosValid(&pointer)) return false;
+    const float pixels = glm::dot(mousePosition - gizmoDragStartMouse_, gizmoDragAxisScreen_);
+    TransformDelta delta{gizmoOperation_, dragPivot_, gizmoAxisWorld_, pixels * gizmoWorldPerPixel_, snap_};
+    if (gizmoOperation_ == GizmoOperation::Scale) {
+        delta.amount = (std::max)(.01f, 1.f + pixels * .01f);
+    } else if (gizmoOperation_ == GizmoOperation::Rotate) {
+        glm::vec3 hit;
+        if (!intersectMouseRayPlane(view, mousePosition, viewportSize, dragPivot_, gizmoRotationPlaneNormal_, hit) ||
+            glm::length(hit - dragPivot_) < 1.e-4f) return false;
+        const auto current = glm::normalize(hit - dragPivot_);
+        // 右手系有符号夹角使用起拖时的世界轴与主选原点，不能随着预览的旋转漂移。
+        delta.amount = glm::degrees(std::atan2(glm::dot(gizmoRotationPlaneNormal_,
+            glm::cross(gizmoRotationStartVector_, current)), glm::dot(gizmoRotationStartVector_, current)));
     }
-
-    Transform& transform = object.getTransform();
-
-    const glm::vec2 pixelDelta = mousePosition - gizmoDragStartMouse_;
-    const float axisPixels = glm::dot(pixelDelta, gizmoDragAxisScreen_);
-    if (gizmoOperation_ == GizmoOperation::Scale && activeGizmoAxis_ == 3) {
-        const float uniformFactor = glm::max(0.01f, 1.0f + axisPixels * 0.01f);
-        transform.setLocalScale(gizmoDragStartScale_ * uniformFactor);
-        return;
-    }
-    if (gizmoOperation_ == GizmoOperation::Translate) {
-        const glm::vec3 worldDelta = gizmoAxisWorld_ * (axisPixels * gizmoWorldPerPixel_);
-        glm::vec3 localDelta = worldDelta;
-        if (const auto* parent = object.getParent()) {
-            const glm::mat4 parentInverse = glm::inverse(parent->getTransform().worldMatrix());
-            localDelta = glm::vec3(parentInverse * glm::vec4(worldDelta, 0.0f));
-        }
-        transform.setLocalPosition(gizmoDragStartPosition_ + localDelta);
-    }
-    else if (gizmoOperation_ == GizmoOperation::Rotate) {
-        glm::vec3 hitPoint;
-        if (!intersectMouseRayPlane(view, mousePosition, viewportSize,
-            gizmoPivot_, gizmoRotationPlaneNormal_, hitPoint)) {
-            return;
-        }
-        const glm::vec3 currentVector = hitPoint - gizmoPivot_;
-        if (glm::dot(currentVector, currentVector) < 1e-8f) {
-            return;
-        }
-        const glm::vec3 normalizedCurrent = glm::normalize(currentVector);
-        // 右手系有符号夹角：轴方向决定正负，鼠标在环上沿哪个方向移动都稳定。
-        const float angleRadians = std::atan2(
-            glm::dot(gizmoRotationPlaneNormal_, glm::cross(gizmoRotationStartVector_, normalizedCurrent)),
-            glm::dot(gizmoRotationStartVector_, normalizedCurrent));
-        auto rotation = gizmoDragStartRotation_;
-        rotation[activeGizmoAxis_] += glm::degrees(angleRadians);
-        transform.setLocalRotation(rotation);
-    }
-    else if (gizmoOperation_ == GizmoOperation::Scale) {
-        auto scale = gizmoDragStartScale_;
-        scale[activeGizmoAxis_] = glm::max(0.01f,
-            gizmoDragStartScale_[activeGizmoAxis_] + axisPixels * gizmoWorldPerPixel_);
-        transform.setLocalScale(scale);
-    }
+    return transforms.preview(delta);
 }
 
 bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
@@ -510,6 +469,8 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
     if (!input) drawSelectionOutline(drawList, viewProjection, image, selectionBounds);
     if (gizmoOperation_ == GizmoOperation::Select) return false;
 
+    const auto axes = transformAxes(object, space_);
+    if (!axes) return false;
     ImVec2 pivotScreen;
     if (!projectWorldPoint(gizmoPivot_, viewProjection, image, pivotScreen)) return false;
     const ImVec2 mouse(pointerInput_.pointer.x, pointerInput_.pointer.y);
@@ -521,7 +482,7 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
     const float hitRadius = 10.f * uiScale;
     float nearestDistance = hitRadius;
     for (int axis = 0; axis < 3; ++axis) {
-        if (!projectWorldPoint(gizmoPivot_ + kWorldAxes[axis] * axisLength, viewProjection,
+        if (!projectWorldPoint(gizmoPivot_ + (*axes)[axis] * axisLength, viewProjection,
             image, endPoints[axis])) continue;
         visibleAxes[axis] = true;
         dragDirections[axis] = glm::vec2(endPoints[axis].x - pivotScreen.x, endPoints[axis].y - pivotScreen.y);
@@ -532,7 +493,7 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
             for (int segment = 0; segment <= segments; ++segment) {
                 const float angle = (static_cast<float>(segment) / static_cast<float>(segments)) * glm::two_pi<float>();
                 const glm::vec3 ringPoint = gizmoPivot_ + ringRadius *
-                    (std::cos(angle) * kRotationPlaneBases[axis][0] + std::sin(angle) * kRotationPlaneBases[axis][1]);
+                    (std::cos(angle) * (*axes)[(axis + 1) % 3] + std::sin(angle) * (*axes)[(axis + 2) % 3]);
                 ImVec2 screenPoint;
                 if (projectWorldPoint(ringPoint, viewProjection, image, screenPoint)) {
                     rotationRings[axis].push_back(screenPoint);
@@ -543,7 +504,7 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
                 distance = glm::min(distance, distanceToSegment(mouse, rotationRings[axis][point - 1], rotationRings[axis][point]));
             }
             ImVec2 dragPoint;
-            if (projectWorldPoint(gizmoPivot_ + ringRadius * kRotationPlaneBases[axis][0], viewProjection,
+            if (projectWorldPoint(gizmoPivot_ + ringRadius * (*axes)[(axis + 1) % 3], viewProjection,
                 image, dragPoint)) {
                 dragDirections[axis] = glm::vec2(dragPoint.x - pivotScreen.x, dragPoint.y - pivotScreen.y);
             }
@@ -565,7 +526,7 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
             if (!visibleAxes[axis]) continue;
             const ImU32 color = activeGizmoAxis_ == axis ? IM_COL32(255, 220, 70, 255) : kAxisColors[axis];
             if (gizmoOperation_ == GizmoOperation::Rotate) {
-                // 旋转模式以屏幕圆环作为可视提示；拖动轴向投影可调整相应 Euler 分量。
+                // 旋转环由操作平面上的世界坐标投影，命中也使用同一组线段。
                 for (size_t point = 1; point < rotationRings[axis].size(); ++point) {
                     drawList->AddLine(rotationRings[axis][point - 1], rotationRings[axis][point], color, 2.5f * uiScale);
                 }
@@ -612,14 +573,12 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
         const glm::vec2 projectedAxis = hoveredAxis == 3 ? glm::vec2(0.707f, -0.707f) : dragDirections[hoveredAxis];
         const float projectedAxisLength = glm::length(projectedAxis);
         gizmoDragAxisScreen_ = projectedAxisLength > 1e-4f ? projectedAxis / projectedAxisLength : glm::vec2(1.0f, 0.0f);
-        gizmoAxisWorld_ = hoveredAxis == 3 ? glm::vec3(0.0f) : kWorldAxes[hoveredAxis];
-        gizmoDragStartPosition_ = transform.localPosition();
-        gizmoDragStartRotation_ = transform.localRotation();
-        gizmoDragStartScale_ = transform.localScale();
+        gizmoAxisWorld_ = hoveredAxis == 3 ? glm::vec3(0.0f) : (*axes)[hoveredAxis];
+        dragPivot_ = gizmoPivot_;
         gizmoWorldPerPixel_ = hoveredAxis != 3 && projectedAxisLength > 1e-4f
             ? axisLength / projectedAxisLength : 0.0f;
         if (gizmoOperation_ == GizmoOperation::Rotate) {
-            gizmoRotationPlaneNormal_ = kWorldAxes[hoveredAxis];
+            gizmoRotationPlaneNormal_ = (*axes)[hoveredAxis];
             glm::vec3 hitPoint;
             if (!intersectMouseRayPlane(view, gizmoDragStartMouse_, glm::vec2(image.size),
                 gizmoPivot_, gizmoRotationPlaneNormal_, hitPoint)) {
@@ -633,23 +592,8 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
             }
             gizmoRotationStartVector_ = glm::normalize(startVector);
         }
-        return true;
-    }
-
-    if (activeGizmoAxis_ >= 0) {
-        if (pointerInput_.leftDown) {
-            const ProjectDocument::NodeEditState previous(object);
-            const auto original = LightingState::capture(object);
-            applyGizmoDelta(object, view, glm::vec2(image.size), localMouse);
-            if (input->lighting().owns(object.getId())) {
-                const auto next = LightingState::capture(object);
-                original.preview(object);
-                if (!(original == next)) input->lighting().preview(object.getId(), next);
-            } else input->noteNodeEdit(object, previous);
-        }
-        else {
-            activeGizmoAxis_ = -1;
-        }
+        transformRejected_ = !input->transforms().begin(selection_.items());
+        if (transformRejected_) activeGizmoAxis_ = -1;
         return true;
     }
     return hoveredAxis >= 0;
@@ -667,6 +611,7 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
     SelectionItem item{node ? id : 0};
     if (node && !node->getLight() && node->getMeshes().size() == 1) item.slot = node->getMeshes().front()->slotId();
     selection_.choose(scene, item);
+    transformRejected_ = false;
     box_.reset();
     focusRequested_ = false;
     face_.index.reset();
@@ -679,6 +624,7 @@ void EditorUI::FaceSelection::validate(Scene& scene, Mesh* mesh) {
 }
 
 void EditorUI::choose(Scene& scene, SelectionItem item) {
+    transformRejected_ = false;
     selection_.choose(scene, item, pointerInput_.ctrl, pointerInput_.shift);
     face_ = selection_.locked().node && selection_.locked() == selection_.primary() ? lockedFace_ : FaceSelection{};
 }
@@ -692,7 +638,7 @@ bool EditorUI::applyFocus(Scene& scene, Camera& camera, const WorkspaceLayout& l
 }
 
 bool EditorUI::dragging(ProjectDocument& document) const {
-    return box_ || activeGizmoAxis_ >= 0 || document.lighting().previewing();
+    return box_ || activeGizmoAxis_ >= 0 || document.previewing();
 }
 
 bool EditorUI::workspaceActions(Workspace& workspace, const ViewerWindowStatus& window, const WorkbenchActions& actions) {
@@ -719,7 +665,7 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     selection_.sync(scene);
     pointerInput_ = actions.input;
     historyKey_ = actions.command;
-    if (!pointerInput_.leftDown) cancelLightingDrag_ = false;
+    if (!pointerInput_.leftDown) cancelInspectorDrag_ = false;
     const bool blocked = actions.cancel || !previous || previous->layout.presentation ||
         previous->content != EditorDisplayContent::Scene || previous->remapped;
     if (box_ && box_->view.scene != scene.getInstanceId()) box_.reset();
@@ -735,13 +681,29 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
             }
             box_.reset();
         }
+        if (document.transforms().active()) document.transforms().finish(false);
         if (document.lighting().previewing()) document.lighting().finishPreview(false);
-        cancelLightingDrag_ = pointerInput_.leftDown || !pointerInput_.focused;
+        cancelInspectorDrag_ = pointerInput_.leftDown || !pointerInput_.focused;
         activeGizmoAxis_ = -1;
         return;
     }
-    if (cancelLightingDrag_) return;
-    if (!pointerInput_.leftDown && document.lighting().previewing()) document.lighting().finishPreview(true);
+    if (cancelInspectorDrag_) return;
+    if (activeGizmoAxis_ >= 0) {
+        // 即使主选消失或移出了图像，原手势也必须在这里得到唯一终态。
+        auto& transforms = document.transforms();
+        const auto& image = previous->layout.image;
+        transformRejected_ = !applyGizmoDelta(transforms, previous->camera, glm::vec2(image.size),
+            pointerInput_.pointer - glm::vec2(image.origin));
+        if (transformRejected_ || !pointerInput_.leftDown) {
+            activeGizmoAxis_ = -1;
+            if (transforms.active() && !transforms.finish(!transformRejected_)) transformRejected_ = true;
+        }
+        return;
+    }
+    if (!pointerInput_.leftDown) {
+        if (document.lighting().previewing()) document.lighting().finishPreview(true);
+        if (document.transforms().active()) transformRejected_ = !document.transforms().finish(true);
+    }
     switch (actions.command) {
     case WorkbenchKey::Focus: focusRequested_ = true; break;
     case WorkbenchKey::Select: gizmoOperation_ = GizmoOperation::Select; break;
@@ -767,13 +729,12 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
         }
         return;
     }
-    if (!actions.beginScene && activeGizmoAxis_ < 0) return;
+    if (!actions.beginScene) return;
     const auto& image = previous->layout.image;
     auto* selected = scene.findNode(selectedNodeId());
     auto* mesh = selection_.primary().mesh(scene);
     if (!scene.isVisibleInHierarchy(selected)) activeGizmoAxis_ = -1;
     else if (transformGizmo(*selected, scene.visibleWorldBounds(*selected, mesh), previous->camera, image, previous->layout.uiScale, &document)) return;
-    if (!actions.beginScene) return;
 
     // 按下即反馈点选。超过阈值改为框选，取消或叠加选择时使用按下前的集合。
     if (gizmoOperation_ == GizmoOperation::Select && pointerInput_.leftDown)
@@ -1132,7 +1093,7 @@ void EditorUI::drawToolbar(PanelContext& ui) {
     if (ui.presentation.layout.presentation && ui.workspace) {
         ImGui::Checkbox(uiText("Stats"), &ui.workspace->showPresentationStats);
     } else {
-        ImGui::BeginDisabled(ui.document.lighting().previewing());
+        ImGui::BeginDisabled(ui.document.previewing());
         if (inspector_.drawHistory(ui.scene, ui.document.history())) {
             ui.options.resetMotionHistory = true;
             // 历史操作可能移除当前节点，先按身份重新解析，再交给其余面板。
@@ -1143,7 +1104,7 @@ void EditorUI::drawToolbar(PanelContext& ui) {
         }
         ImGui::EndDisabled();
         if (!shortBar) ImGui::SameLine();
-        ImGui::BeginDisabled(!viewportToolsEnabled);
+        ImGui::BeginDisabled(!viewportToolsEnabled || ui.document.previewing());
         if (toolButton(uiText("Select (Q)"), gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
         if (!shortBar) ImGui::SameLine();
         if (toolButton(uiText("Move (W)"), gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
@@ -1153,6 +1114,13 @@ void EditorUI::drawToolbar(PanelContext& ui) {
         if (toolButton(uiText("Scale (R)"), gizmoOperation_ == GizmoOperation::Scale)) gizmoOperation_ = GizmoOperation::Scale;
         if (!shortBar) ImGui::SameLine();
         if (ImGui::Button(uiText("Focus (F)"))) focusRequested_ = true;
+        if (!shortBar) ImGui::SameLine();
+        const bool local = space_ == TransformAxisSpace::Local;
+        if (ImGui::Button(uiText(local ? "Local axes" : "World axes")))
+            space_ = local ? TransformAxisSpace::World : TransformAxisSpace::Local;
+        if (!shortBar) ImGui::SameLine();
+        ImGui::Checkbox(uiText("Snap"), &snap_);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", uiText("Snap steps"));
         ImGui::EndDisabled();
     }
     if (!viewportToolsEnabled) {
@@ -1195,6 +1163,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
     const bool scenePresented = ui.presentation.content == EditorDisplayContent::Scene;
     if (!inspector_.status().empty())
         ImGui::TextColored({1.f, .65f, .3f, 1.f}, "%s", inspector_.status().c_str());
+    if (transformRejected_) ImGui::TextWrapped("%s", uiText("Transform rejected"));
     if (!selectedObject) {
         ImGui::TextWrapped(uiText("Select a scene object to inspect its properties."));
         return;
@@ -1222,8 +1191,11 @@ void EditorUI::drawInspector(PanelContext& ui) {
         selection_.toggleLock();
         if (selection_.locked().node) lockedFace_ = face_;
     }
-    if (!pinned.node && selection_.items().size() > 1)
+    if (!pinned.node && selection_.items().size() > 1) {
         ImGui::TextDisabled(uiText("%d selected"), static_cast<int>(selection_.items().size()));
+        ImGui::TextWrapped("%s", uiText("Batch transform hint"));
+        return;
+    }
     if (selectedMesh && selectedMesh->name != selectedObject->GetName())
         ImGui::TextWrapped(uiText("Mesh  %s"), meshCaption(*selectedMesh));
     checkFace();
@@ -1235,12 +1207,12 @@ void EditorUI::drawInspector(PanelContext& ui) {
     auto& lights = document.lighting();
     const auto id = selectedObject->getId();
     const bool managed = lights.owns(id);
-    const bool blockLighting = !scenePresented || frame.displayLensRemapsCoordinates || cancelLightingDrag_;
+    const bool blockInspector = !scenePresented || frame.displayLensRemapsCoordinates || cancelInspectorDrag_;
     if (managed && !selectedMesh && (selectedObject->getLight() || selectedObject->getFogMedium())) {
         ImGui::PushID(std::to_string(id).c_str());
         const auto before = LightingState::capture(*selectedObject);
         auto next = before;
-        ImGui::BeginDisabled(blockLighting);
+        ImGui::BeginDisabled(blockInspector);
         const bool copy = ImGui::Button(uiText("Duplicate component"));
         ImGui::SameLine();
         const bool remove = ImGui::Button(uiText("Remove component"));
@@ -1279,9 +1251,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
             next.visible = visible;
             lights.edit(id, before, next);
         } else {
-            const ProjectDocument::NodeEditState previous(*selectedObject);
-            selectedObject->setVisible(visible);
-            document.noteNodeEdit(*selectedObject, previous);
+            transformRejected_ = !document.transforms().setVisible(*selectedObject, visible);
         }
     }
 
@@ -1300,35 +1270,27 @@ void EditorUI::drawInspector(PanelContext& ui) {
     }
     if (!materialFirst_) drawMaterial();
     if (ImGui::CollapsingHeader(uiText("Transform"), ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::BeginDisabled(managed && blockLighting);
-        Transform& transform = selectedObject->getTransform();
-        auto position = transform.localPosition();
-        auto rotation = transform.localRotation();
-        auto scale = transform.localScale();
-        const ProjectDocument::NodeEditState previous(*selectedObject);
-        const auto original = LightingState::capture(*selectedObject);
-        bool changed = false;
-        if (ImGui::DragFloat3(fieldLabel(uiText("Position")).c_str(), &position.x, 0.05f)) {
-            transform.setLocalPosition(position);
-            changed = true;
-        }
-        if (ImGui::DragFloat3(fieldLabel(uiText("Rotation")).c_str(), &rotation.x, 0.5f)) {
-            transform.setLocalRotation(rotation);
-            changed = true;
-        }
-        if (ImGui::DragFloat3(fieldLabel(uiText("Scale")).c_str(), &scale.x, 0.05f, 0.01f, 100.0f)) {
-            transform.setLocalScale(scale);
-            changed = true;
-        }
+        ImGui::BeginDisabled(blockInspector || activeGizmoAxis_ >= 0);
+        NodeTransform value(*selectedObject);
+        bool changed = ImGui::DragFloat3(fieldLabel(uiText("Position")).c_str(), &value.position.x, .05f);
+        changed |= ImGui::DragFloat3(fieldLabel(uiText("Rotation")).c_str(), &value.rotation.x, .5f);
+        changed |= ImGui::DragFloat3(fieldLabel(uiText("Scale")).c_str(), &value.scale.x, .05f, .01f, 100.f);
         ImGui::EndDisabled();
         if (changed) {
-            if (!managed) document.noteNodeEdit(*selectedObject, previous);
-            else {
-                const auto next = LightingState::capture(*selectedObject);
-                original.preview(*selectedObject);
-                if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) lights.preview(id, next);
-                else lights.edit(id, original, next);
+            if (managed) {
+                const auto original = LightingState::capture(*selectedObject);
+                auto next = original;
+                next.position = value.position;
+                next.rotation = value.rotation;
+                next.scale = value.scale;
+                transformRejected_ = !(pointerInput_.leftDown ? lights.preview(id, next) : lights.edit(id, original, next));
+            } else {
+                auto& transforms = document.transforms();
+                const auto target = pinned.node ? pinned : selection_.primary();
+                transformRejected_ = !transforms.previewLocal(target, value) ||
+                    (!pointerInput_.leftDown && !transforms.finish(true));
             }
+            if (transformRejected_) cancelInspectorDrag_ = pointerInput_.leftDown;
         }
     }
 }
@@ -1491,9 +1453,9 @@ void EditorUI::drawStatus(PanelContext& ui) {
     const auto status = ui.windowControls ? ui.windowControls->applied : ViewerWindowStatus{uiText("Viewer"), uiText("Window")};
     beginPanel("Workspace status", layout.status);
     ImGui::SetCursorPosY(std::floor((layout.status.size.y - ImGui::GetFontSize()) * .5f));
-    if (!inspector_.status().empty()) {
+    if (transformRejected_ || !inspector_.status().empty()) {
         ImGui::TextColored({1.f, .65f, .3f, 1.f}, "%s", layout.needsTemporaryPanels() ? uiText("! Edit") : uiText("! Edit rejected"));
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", inspector_.status().c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", transformRejected_ ? uiText("Transform rejected") : inspector_.status().c_str());
         ImGui::SameLine();
     }
     const bool shortBar = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 42.f;

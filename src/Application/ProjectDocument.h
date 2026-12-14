@@ -2,6 +2,7 @@
 
 #include "ProjectMaterials.h"
 #include "ProjectLighting.h"
+#include "ProjectTransforms.h"
 #include <map>
 #include <memory>
 #include <optional>
@@ -13,16 +14,7 @@ NAMESPACE_START
 // 所有操作均在设备线程串行执行。读写文件前宿主须停止编辑，等待模型和单图请求完成。
 class ProjectDocument {
 public:
-    struct NodeEditState {
-        explicit NodeEditState(const SceneNode& node);
-        bool operator==(const NodeEditState& other) const {
-            return position == other.position && rotation == other.rotation && scale == other.scale && visible == other.visible;
-        }
-
-    private:
-        glm::vec3 position, rotation, scale;
-        bool visible;
-    };
+    using NodeEditState = NodeTransform;
 
     struct PresetModel {
         std::shared_ptr<const ModelAsset> asset;
@@ -33,10 +25,12 @@ public:
     ProjectDocument(const ProjectDocument&) = delete;
     ProjectDocument& operator=(const ProjectDocument&) = delete;
     EditHistory& history() { return history_; }
+    ProjectTransforms& transforms() { return transforms_; }
+    bool previewing() const { return history_.previewing(); }
     ProjectLighting& lighting() { return lighting_; }
     bool attachModel(const ModelAsset& model);
     SceneNode::Id modelInstanceNode(std::string_view persistentId) const;
-    bool hasUnsavedChanges() const { return lighting_.previewing() || !history_.atSavePoint() || modelInstancesModified_ || hasUnstoredSceneEdits(); }
+    bool hasUnsavedChanges() const { return previewing() || !history_.atSavePoint() || modelInstancesModified_ || hasUnstoredSceneEdits(); }
     bool hasUnstoredSceneEdits() const { return !unstoredNodes_.empty(); }
     // 仅登记的灯和雾支持保存变换和显隐，其余节点沿用原有保护。播放进度、临时 morph 和相机属于会话。
     void noteNodeEdit(const SceneNode& node, const NodeEditState& previous);
@@ -67,9 +61,14 @@ private:
     bool valid_ = true;
     std::vector<Instance> instances_;
     EditHistory history_;
+    friend class ProjectTransforms;
     ProjectLighting lighting_;
+    ProjectTransforms transforms_{*this, scene_};
     bool modelInstancesModified_ = false;
-    std::map<SceneNode::Id, NodeEditState> unstoredNodes_;
+    using UnstoredNodes = std::map<SceneNode::Id, NodeEditState>;
+    static void trackUnstored(UnstoredNodes& values, SceneNode::Id id,
+        const NodeEditState& previous, const NodeEditState& current);
+    UnstoredNodes unstoredNodes_;
     std::string status_;
 };
 
