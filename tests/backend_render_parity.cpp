@@ -2776,8 +2776,8 @@ void verifyViewerProjectSwitch(RenderContext& context, RenderContext& vulkan, co
     object->setVisible(false);
     document.noteNodeEdit(*object, previous);
     apply(ProjectActionKind::Close);
-    require(projects.interaction().confirmLeave && !projects.interaction().canSave &&
-        !apply(ProjectActionKind::SaveBeforeLeaving).closeWindow, "unsupported node edits were treated as saved");
+    require(projects.interaction().confirmLeave && projects.interaction().canSave && document.hasUnsavedChanges(),
+        "node visibility edit did not allow saving before close");
     require(!apply(ProjectActionKind::Cancel).closeWindow && !object->isVisibleSelf(), "cancel closed or altered the project");
     apply(ProjectActionKind::Close);
     require(apply(ProjectActionKind::Discard).closeWindow, "explicitly discarding did not allow close");

@@ -990,7 +990,7 @@ void EditorUI::drawFiles(PanelContext& ui) {
     if (project && ImGui::BeginPopupModal(uiText("Unsaved project"), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted(uiText("Save changes before leaving this project?"));
         if (!project->canSave)
-            ImGui::TextDisabled(uiText("Finish pending uploads or resolve unsupported node edits before saving."));
+            ImGui::TextDisabled(uiText("Finish pending uploads and edits before saving."));
         ImGui::BeginDisabled(!project->canSave);
         if (ImGui::Button(uiText("Save"))) {
             ui.submit(ProjectActionKind::SaveBeforeLeaving);
@@ -1062,9 +1062,7 @@ void EditorUI::drawFiles(PanelContext& ui) {
     }
     if (!project || ImGui::BeginPopup("Project files")) {
         ImGui::BeginDisabled(pending || dialog->IsOpened());
-        ImGui::BeginDisabled(document.hasUnstoredSceneEdits());
         if (ImGui::Button(uiText("Save project"))) chooseSaveProject();
-        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button(uiText("Open project"))) {
             IGFD::FileDialogConfig config;
@@ -1073,10 +1071,8 @@ void EditorUI::drawFiles(PanelContext& ui) {
             dialog->OpenDialog("OpenProject", uiText("Open meshes, materials and model instances"), ".renderproj", config);
         }
         ImGui::EndDisabled();
-        ImGui::TextWrapped("%s", uiText("Project saves models, materials, meshes, lights and fog"));
-        if (document.hasUnstoredSceneEdits())
-            ImGui::TextWrapped(uiText("Unsupported node transforms or visibility"));
-        else if (document.hasUnsavedChanges())
+        ImGui::TextWrapped("%s", uiText("Project saves models, transforms, visibility, materials, meshes, lights and fog"));
+        if (document.hasUnsavedChanges())
             ImGui::TextUnformatted(uiText("Unsaved project changes"));
         const auto fileStatus = project ? project->status : std::string_view(document.status());
         if (!fileStatus.empty()) ImGui::TextWrapped("%s", uiMessage(fileStatus).c_str());

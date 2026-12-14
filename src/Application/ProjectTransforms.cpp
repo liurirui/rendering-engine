@@ -117,7 +117,7 @@ struct ProjectTransforms::Command final : EditCommand {
     bool revert(Scene& scene) override { return publish(scene, false); }
     bool publish(Scene& scene, bool forward) {
         if (&scene != &document.scene_ || document.previewing()) return false;
-        // 先准备全部普通节点的保存保护，再无分配地发布整组。灯雾沿用文档原有持久化。
+        // 先准备普通节点的脏标记，再无分配地发布整组。灯雾沿用对应的文档段。
         auto pending = document.unstoredNodes_;
         for (const auto& item : entries) {
             const auto& expected = forward ? item.before : item.current;

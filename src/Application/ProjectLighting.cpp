@@ -345,10 +345,6 @@ bool ProjectLighting::edit(SceneNode::Id id, const LightingState& before,
     return history_.execute(scene_, std::make_unique<Command>(*this, target, before, after, gesture));
 }
 
-bool ProjectLighting::hasSection() const {
-    return std::any_of(targets_.begin(), targets_.end(), [](const auto& item) { return item->preset || !item->detached; });
-}
-
 void ProjectLighting::write(std::ostream& out) const {
     const auto count = std::count_if(targets_.begin(), targets_.end(), [](const auto& item) {
         return item->preset || !item->detached;

@@ -2,7 +2,7 @@
 
 #include "ProjectMaterials.h"
 #include "ProjectLighting.h"
-#include "ProjectTransforms.h"
+#include "ProjectNodes.h"
 #include <map>
 #include <memory>
 #include <optional>
@@ -63,7 +63,9 @@ public:
     SceneNode::Id modelInstanceNode(std::string_view persistentId) const;
     bool hasUnsavedChanges() const { return previewing() || !history_.atSavePoint() || modelInstancesModified_ || hasUnstoredSceneEdits(); }
     bool hasUnstoredSceneEdits() const { return !unstoredNodes_.empty(); }
-    // 仅登记的灯和雾支持保存变换和显隐，其余节点沿用原有保护。播放进度、临时 morph 和相机属于会话。
+    // 旧版项目未记录普通节点变换。宿主仅在这种情况下补入预设布局。
+    bool restoredNodeState() const { return restoredNodeState_; }
+    // 兼容直接编辑局部值的宿主。工作台经 ProjectTransforms 进入命令栈。
     void noteNodeEdit(const SceneNode& node, const NodeEditState& previous);
     // 供宿主先选择候选场景，完整验证仍由候选文档的 open 执行。
     static std::optional<std::string> filePreset(const std::filesystem::path& path);
@@ -78,7 +80,11 @@ private:
         ModelSource source;
         SceneNode::Id root;
         // 会话内不允许同名替代节点接管已登记对象的覆盖。
-        std::vector<SceneNode::Id> nodes;
+        ProjectNodes::Bindings nodes;
+        Instance(std::string persistent, ModelSource origin, const SceneNode& node)
+            : id(std::move(persistent)), source(std::move(origin)), root(node.getId()),
+              nodes(ProjectNodes::model(node, id)) {}
+        bool matches(const SceneNode& node) const;
     };
     class AddInstance;
     bool publishInstance(const Instance& instance, std::unique_ptr<SceneNode>& node);
@@ -91,6 +97,9 @@ private:
     AssetManager& assets_;
     std::string preset_;
     ProjectMaterials builtins_;
+    ProjectNodes::Bindings presetNodes_;
+    ProjectNodes nodeTable(const std::vector<Instance>& instances) const;
+    bool restoredNodeState_ = false;
     bool valid_ = true;
     std::vector<Instance> instances_;
     EditHistory history_;

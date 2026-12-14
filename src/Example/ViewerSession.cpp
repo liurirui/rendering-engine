@@ -47,12 +47,26 @@ void ViewerSession::prepareCharacter(bool play, bool applyShowcaseMaterial) {
     state.playing = play;
     if (!scene_.setModelPlayback(character_, state)) throw std::runtime_error("Could not pose the Viewer preset model.");
     const auto bounds = frameViewerModel(scene_, *root, camera_);
-    if (!bounds.isValid()) throw std::runtime_error("Viewer preset model has no visible bounds.");
+    if (!bounds.isValid()) {
+        // 可见性是项目状态。全隐藏时没有构图依据，保持相机和地板，不替用户重新显示角色。
+        const auto visible = scene_.getVisibleMeshNodes();
+        const bool hasVisibleSlot = std::any_of(visible.begin(), visible.end(), [&](const auto* node) {
+            if (scene_.modelPlaybackRootId(node->getId()) != character_) return false;
+            const auto& slots = node->getMeshes();
+            return std::any_of(slots.begin(), slots.end(), [](const auto& mesh) { return mesh->visible; });
+        });
+        if (applyShowcaseMaterial || hasVisibleSlot)
+            throw std::runtime_error("Viewer preset model has no visible bounds.");
+        return;
+    }
     const auto centre = bounds.center();
     const float radius = glm::length(bounds.extents());
-    auto& floor = scene_.getRootChildren().front()->getTransform();
-    floor.setLocalPosition({centre.x, bounds.min.y - .08f * radius, centre.z});
-    floor.setLocalScale(glm::vec3(.16f * radius));
+    // 新项目已恢复用户编辑的地板，只有首次创建或读旧版时才按角色范围自动布置。
+    if (!document_.restoredNodeState()) {
+        auto& floor = scene_.getRootChildren().front()->getTransform();
+        floor.setLocalPosition({centre.x, bounds.min.y - .08f * radius, centre.z});
+        floor.setLocalScale(glm::vec3(.16f * radius));
+    }
     if (!applyShowcaseMaterial) return;
     // 该 Collada 示例的透明材质在普通展示中不可见。只为展台实例设置不透明材质。
     for (const auto* node : scene_.getMeshNodes()) {

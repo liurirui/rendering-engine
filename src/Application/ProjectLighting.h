@@ -47,7 +47,6 @@ private:
         std::vector<std::shared_ptr<Target>> targets;
         std::vector<std::optional<LightingState>> values;
     };
-    bool hasSection() const;
     void write(std::ostream& out) const;
     Candidate read(std::istream& in, bool version3) const;
     bool publish(Candidate& candidate);

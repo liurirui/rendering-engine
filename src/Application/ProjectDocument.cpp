@@ -65,13 +65,15 @@ struct ProjectHeader {
     std::string preset;
     bool withMeshes = false;
     bool withLighting = false;
+    bool withNodes = false;
 };
 
 std::optional<ProjectHeader> readHeader(std::istream& in) {
     std::string magic;
     ProjectHeader header;
     if (!(in >> magic >> std::quoted(header.preset))) return {};
-    header.withLighting = magic == "render-project-v3";
+    header.withNodes = magic == "render-project-v4";
+    header.withLighting = header.withNodes || magic == "render-project-v3";
     if (header.withLighting || magic == "render-project-v2") header.withMeshes = true;
     else if (magic != "render-project-v1") return {};
     return header;
@@ -103,14 +105,15 @@ void ProjectDocument::noteNodeEdit(const SceneNode& node, const NodeEditState& p
 
 void ProjectDocument::trackUnstored(UnstoredNodes& values, SceneNode::Id id,
     const NodeEditState& previous, const NodeEditState& current) {
-    // 记录本轮编辑前的值，恢复整个节点的原值后即可再次完整保存。
+    // 从最近的保存点或载入点起比较，恢复整个节点后消除变换脏标记。
     if (current == previous) return;
     const auto entry = values.try_emplace(id, previous).first;
     if (entry->second == current) values.erase(entry);
 }
 
 ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string preset, std::optional<PresetModel> initialModel)
-    : scene_(scene), assets_(assets), preset_(std::move(preset)), lighting_(scene, history_) {
+    : scene_(scene), assets_(assets), preset_(std::move(preset)),
+      presetNodes_(ProjectNodes::preset(scene)), lighting_(scene, history_) {
     // 预设按唯一节点名和原始槽号配对。共享同一材质时用最小的持久槽键标识，避免依赖显示顺序。
     std::map<std::string, Mesh*> slots;
     for (auto* node : scene.getMeshNodes()) {
@@ -153,6 +156,10 @@ SceneNode::Id ProjectDocument::modelInstanceNode(std::string_view persistentId) 
 }
 
 bool ProjectDocument::publishInstance(const Instance& instance, std::unique_ptr<SceneNode>& node) {
+    if (instance.nodes.empty()) {
+        status_ = "Invalid model node path. Check node names and hierarchy depth.";
+        return false;
+    }
     if (!node || instances_.size() >= maxInstances || !validInstanceId(instance.id) || modelInstanceNode(instance.id))
         return false;
     instances_.push_back(instance);
@@ -177,7 +184,7 @@ ModelSource modelSource(const ModelAsset& model, const AssetManager& assets) {
 
 bool ProjectDocument::attachModel(const ModelAsset& model, std::string id) {
     auto node = Scene::instantiateModel(model);
-    if (!node || !publishInstance({std::move(id), modelSource(model, assets_), node->getId(), subtree(*node)}, node))
+    if (!node || !publishInstance({std::move(id), modelSource(model, assets_), *node}, node))
         return false;
     modelInstancesModified_ = true;
     return true;
@@ -187,8 +194,8 @@ bool ProjectDocument::attachModel(const ModelAsset& model, std::string id) {
 class ProjectDocument::AddInstance final : public EditCommand {
 public:
     AddInstance(ProjectDocument& document, const ModelAsset& model, std::unique_ptr<SceneNode> root)
-        : document_(document), instance_{newPersistentId(), modelSource(model, document.assets_),
-            root->getId(), subtree(*root)}, root_(std::move(root)) {}
+        : document_(document), instance_{newPersistentId(), modelSource(model, document.assets_), *root},
+          root_(std::move(root)) {}
 
     bool apply(Scene& scene) override {
         return &scene == &document_.scene_ && document_.publishInstance(instance_, root_);
@@ -200,7 +207,7 @@ public:
             [&](const auto& item) { return item.id == instance_.id && item.root == instance_.root; });
         auto* root = scene.findNode(instance_.root);
         if (!root || entry == instances.end() || !root->getParent() || root->getParent()->getParent() ||
-            subtree(*root) != instance_.nodes) return false;
+            !instance_.matches(*root)) return false;
         root_ = scene.detach(root);
         if (!root_) return false;
         instances.erase(entry);
@@ -256,9 +263,28 @@ ProjectDocument::Drop ProjectDocument::dropAsset(const AssetDrag& drag, Mesh* de
     return {Result::Applied, id};
 }
 
+bool ProjectDocument::Instance::matches(const SceneNode& node) const {
+    const auto ids = subtree(node);
+    return ids.size() == nodes.size() && std::equal(ids.begin(), ids.end(), nodes.begin(),
+        [](auto id, const auto& binding) { return id == binding.runtime; });
+}
+
+ProjectNodes ProjectDocument::nodeTable(const std::vector<Instance>& instances) const {
+    ProjectNodes nodes;
+    nodes.bind(scene_, presetNodes_);
+    for (const auto& instance : instances) nodes.bind(scene_, instance.nodes);
+    // 网格表无法发现没有几何的游离对象。显式拒绝未登记节点，避免界面显示保存成功却丢失它们。
+    const auto verify = [&](auto&& self, const SceneNode& node) -> void {
+        project_text::check(nodes.contains(node.getId()) || lighting_.owns(node.getId()));
+        for (const auto& child : node.getChildren()) self(self, *child);
+    };
+    for (const auto& root : scene_.getRootChildren()) verify(verify, *root);
+    return nodes;
+}
+
 bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& instance) const {
     auto* root = scene_.findNode(instance.root);
-    if (!root || subtree(*root) != instance.nodes) return false;
+    if (!root || !instance.matches(*root)) return false;
     auto sourceInfo = instance.source;
     sourceInfo.path = assets_.resolvePath(sourceInfo.path);
     const auto expected = sourceInfo.key();
@@ -373,7 +399,7 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
             const auto runtimeId = root->getId();
             if (!scene_.attach(std::move(root))) return false;
             rollback.added.push_back(runtimeId);
-            candidate.push_back({id, source, runtimeId, subtree(*scene_.findNode(runtimeId))});
+            candidate.emplace_back(id, source, *scene_.findNode(runtimeId));
         }
         const auto it = std::find_if(candidate.begin(), candidate.end(), [&](const auto& item) { return item.id == id; });
         if (it == candidate.end() || it->source.path != source.path || it->source.id != source.id ||
@@ -381,6 +407,9 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     }
     status_ = failure + "Check light and fog nodes.";
     auto lighting = lighting_.read(in, header->withLighting);
+    status_ = failure + "Check node identities, source transforms and editable values.";
+    auto nodes = nodeTable(candidate);
+    nodes.read(in, header->withNodes);
     ProjectMeshes meshes;
     if (withMeshes) {
         status_ = failure + "Check registered mesh slots.";
@@ -401,6 +430,9 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
 
     // 先完成上传和目标复核，再交换场景引用，成功后才清除旧历史。
     if (!lighting_.publish(lighting)) return false;
+    nodes.publish();
+    restoredNodeState_ = header->withNodes;
+    unstoredNodes_.clear();
     materials.publish();
     if (withMeshes) meshes.publish(scene_);
     scene_.notifyMeshEdit();
@@ -417,23 +449,19 @@ bool ProjectDocument::save(const fs::path& path) try {
         status_ = "Finish the current edit first.";
         return false;
     }
-    if (hasUnstoredSceneEdits()) {
-        status_ = "Unsupported node transforms or visibility";
-        return false;
-    }
     status_ = "Save failed. Check scene bindings, source files and destination.";
     if (!valid_ || path.extension() != ".renderproj" || instances_.size() > maxInstances) return false;
     ProjectMaterials section = builtins_;
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    const bool withLighting = lighting_.hasSection();
-    out << (withLighting ? "render-project-v3 " : "render-project-v2 ") << std::quoted(preset_) << ' ' << instances_.size() << '\n';
+    out << "render-project-v4 " << std::quoted(preset_) << ' ' << instances_.size() << '\n';
     for (const auto& item : instances_) {
         if (!bindModel(section, item)) return false;
         out << item.id << ' ' << std::quoted(item.source.path) << ' ' << std::quoted(item.source.id)
             << ' ' << item.source.options.flipUVs << '\n';
     }
-    if (withLighting) lighting_.write(out);
+    lighting_.write(out);
+    nodeTable(instances_).write(out);
     if (!ProjectMeshes::write(out, scene_, meshSlots(section)) ||
         !section.write(out, scene_, assets_, ProjectMaterials::Format::WithBindings) ||
         out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;
@@ -448,6 +476,7 @@ bool ProjectDocument::save(const fs::path& path) try {
     status_ = "Save failed. Could not replace the project file.";
     fs::rename(temp.path, path);
     temp.path.clear();
+    unstoredNodes_.clear();
     history_.markSaved();
     modelInstancesModified_ = false;
     status_ = "Project saved";

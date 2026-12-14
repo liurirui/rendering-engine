@@ -401,7 +401,7 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
                     project.save(file), "could not save mesh edits");
                 std::ifstream saved(file);
                 std::string magic;
-                require((saved >> magic) && magic == "render-project-v2", "mesh project did not use version 2");
+                require((saved >> magic) && magic == "render-project-v4", "mesh project did not use version 4");
             }
             const auto hit = world.pickRay({-.5, 0, 3}, {0, 0, -1});
             require(hit && hit->node == target->getId() && hit->slot == copy.slotId() && hit->face == 1 &&

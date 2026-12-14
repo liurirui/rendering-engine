@@ -85,7 +85,7 @@ std::unique_ptr<ViewerProject> ViewerProjects::open(const fs::path& path) {
 }
 
 bool ViewerProjects::canSave() const {
-    return !active_->session.hasPendingProjectWork() && !active_->session.document().hasUnstoredSceneEdits();
+    return !active_->session.hasPendingProjectWork() && !active_->session.document().previewing();
 }
 
 ProjectInteraction ViewerProjects::interaction() {
@@ -98,7 +98,7 @@ ProjectInteraction ViewerProjects::interaction() {
 bool ViewerProjects::save(const fs::path& path) {
     auto& session = active_->session;
     if (!canSave()) {
-        status_ = "Save blocked. Finish pending uploads and resolve unsupported edits.";
+        status_ = "Save blocked. Finish pending uploads and edits.";
         return false;
     }
     if (!session.document().save(path)) {

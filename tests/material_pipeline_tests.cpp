@@ -1869,6 +1869,81 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
         return std::string(std::istreambuf_iterator<char>(in), {});
     };
     {
+        // 导入矩阵在编辑层右侧。直接保存采样后的局部矩阵会重复平移或丢掉镜像。
+        AssetManager assets(context, ".");
+        Scene scene("Local transforms");
+        ProjectDocument project(scene, assets, "ordinary");
+        const auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
+        require(model && project.attachModel(*model) && project.attachModel(*model), "cannot prepare model pair");
+        const auto file = folder / "pair.renderproj";
+        auto* first = scene.getMeshNodes().front();
+        auto* second = scene.getMeshNodes().back();
+        const auto sourceMatrix = first->getTransform().GetSourceLocalMatrix();
+        NodeTransform expected(*first);
+        expected.position = {2.f, -3.f, 4.f};
+        expected.rotation = {11.f, 22.f, 33.f};
+        expected.scale = {-2.f, 3.f, .5f};
+        auto& edits = project.transforms();
+        auto& history = project.history();
+        const SelectionItem target{first->getId()};
+        require(edits.begin({target}) && edits.previewLocal(target, expected) && edits.finish(true) &&
+            edits.setVisible(*second, false) && project.save(file) && !project.hasUnsavedChanges(),
+            "ordinary TRS and visibility did not save");
+        const auto bytes = read(file);
+        require(history.undo(scene) && second->isVisibleSelf() && project.hasUnsavedChanges() &&
+            history.redo(scene) && !project.hasUnsavedChanges(), "ordinary save point lost");
+        Scene restored("Pair");
+        AssetManager fresh(context, ".");
+        ProjectDocument opened(restored, fresh, "ordinary");
+        require(opened.open(file) && restored.getRootChildren().size() == 2 && !opened.hasUnsavedChanges(),
+            "ordinary saved pair did not reopen");
+        auto* a = restored.getMeshNodes().front();
+        auto* b = restored.getMeshNodes().back();
+        require(a->getTransform().GetSourceLocalMatrix() == sourceMatrix && NodeTransform(*a) == expected &&
+            !b->isVisibleSelf() && b->getTransform().localPosition() == glm::vec3(0) &&
+            a->getMeshes().front()->source == b->getMeshes().front()->source,
+            "model slots, source matrix or independent edits lost");
+        require(history.undo(scene), "cannot stage failed read");
+        const auto reject = [&](const std::string& bad) {
+            const auto invalid = folder / "invalid-nodes.renderproj";
+            std::ofstream(invalid, std::ios::binary) << bad;
+            require(!project.open(invalid) && second->isVisibleSelf() && NodeTransform(*first) == expected &&
+                history.canRedo() && project.hasUnsavedChanges() && read(file) == bytes,
+                "invalid node data polluted the live project");
+        };
+        const auto field = bytes.find(" 2 -3 4 11 22 33 -2 3 0.5");
+        require(field != std::string::npos, "missing editable TRS fields");
+        reject(std::string(bytes).replace(field, 2, " nan"));
+        reject(std::string(bytes).replace(field, 2, " inf"));
+        reject(bytes.substr(0, field));
+        const auto key = bytes.find("node \"");
+        require(key != std::string::npos, "missing node binding");
+        reject(std::string(bytes).replace(key + 6, 1, "!"));
+        const auto next = bytes.find("node \"", key + 6);
+        require(next != std::string::npos, "pair missing second key");
+        reject(std::string(bytes).replace(next + 6, 41, bytes.substr(key + 6, 41)));
+        const auto source = bytes.find(" 1 0 0 0 ", field);
+        require(source != std::string::npos, "source matrix missing");
+        reject(std::string(bytes).replace(source, 2, " 2"));
+        // 非法来源节点必须在发布前拒绝，不能让登记异常逃到宿主主循环。
+        auto invalid = std::make_shared<ModelAsset>(*model);
+        invalid->root = std::make_shared<ModelNodeAsset>(*model->root);
+        auto child = std::make_shared<ModelNodeAsset>();
+        invalid->root->children.push_back(child);
+        for (const auto& name : {std::string("A\nB"), std::string(65536, 'x')}) {
+            child->name = name;
+            require(!project.attachModel(*invalid) && scene.getRootChildren().size() == 2 &&
+                history.canRedo() && project.hasUnsavedChanges() && read(file) == bytes,
+                "malformed model registration changed live state");
+        }
+        require(history.redo(scene) && !project.hasUnsavedChanges(), "failed read consumed redo");
+        require(!project.attachModel(*invalid) && history.atSavePoint() && !project.hasUnsavedChanges() &&
+            edits.setVisible(*second, true) && history.undo(scene) && history.atSavePoint(),
+            "rejected registration lost save point or prevented editing");
+        std::cout << "Ordinary scene: mirrored TRS, hidden sibling, shared source, cold open, corrupt rollback "
+            "and malformed model names rejected before attach\n";
+    }
+    {
         AssetManager assets(context, ".");
         const auto preset = [](Scene& scene) {
             auto* original = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, {1, 2, 3}, glm::vec3(1.f), 7.f));
@@ -1936,7 +2011,9 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
             history.undo(scene) && scene.getRootChildren().front().get() == lamp && history.redo(scene) && history.atSavePoint(),
             "undo could not retry after restoring the original sibling");
         const auto bytes = read(file);
-        require(bytes.find("render-project-v3 ") == 0 && bytes.find("\nlighting 1 3\n") != std::string::npos,
+        require(!document.save(file) && read(file) == bytes && history.atSavePoint() && scene.detach(rig),
+            "an unregistered empty node was silently lost on save");
+        require(bytes.find("render-project-v4 ") == 0 && bytes.find("\nlighting 1 3\n") != std::string::npos,
             "lighting was not written as a versioned section");
 
         Scene other("lighting");
@@ -1967,7 +2044,14 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
 
         // 相同预设的 v2 没有灯雾段，重开应恢复原预设，不能带入会话中新增、编辑或删除的灯。
         const auto prior = folder / "prior.renderproj";
-        auto old = bytes;
+        auto v3 = bytes;
+        v3.replace(0, 17, "render-project-v3");
+        v3.erase(v3.find("nodes 1 "), v3.find("meshes ") - v3.find("nodes 1 "));
+        std::ofstream(prior, std::ios::binary) << v3;
+        require(document.open(prior) && scene.getRootChildren().size() == 2 && !scene.findNode(id) &&
+            document.open(prior) && scene.getRootChildren().size() == 2 &&
+            document.save(resaved) && read(resaved) == bytes, "legacy added lights duplicated or deletion lost");
+        auto old = v3;
         old.replace(0, 17, "render-project-v2");
         old.erase(old.find("lighting 1 3\n"), old.find("meshes ") - old.find("lighting 1 3\n"));
         std::ofstream(prior, std::ios::binary) << old;
@@ -2039,8 +2123,16 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
             const auto opened = project.open(legacy);
             require(opened, project.status().c_str());
             verifyRestored(scene);
-            require(project.save(roundTrip) && read(roundTrip) == read(legacy),
-                "schema2 project slot keys or mesh source fingerprints changed on save");
+            require(project.save(roundTrip), "schema2 project migration failed");
+            // 只剥离新版本头和新增段。原实例、几何、材质及其共享关系仍须逐字节相同。
+            auto upgraded = read(roundTrip);
+            const auto extra = upgraded.find("lighting 1 0\nnodes 1 2\n");
+            const auto meshes = upgraded.find("meshes 1 ");
+            require(upgraded.find("render-project-v4 ") == 0 && extra < meshes && meshes != std::string::npos,
+                "schema2 migration is missing the ordinary node table");
+            upgraded.erase(extra, meshes - extra);
+            upgraded.replace(0, 17, "render-project-v2");
+            require(upgraded == read(legacy), "schema2 project slot keys or mesh source fingerprints changed on save");
         }
         {
             AssetManager assets(context, legacyFolder.generic_string());
@@ -2175,9 +2267,11 @@ end
         auto shared = MaterialTarget::capture(scene, a, MaterialScope::Shared).value();
         auto local = MaterialTarget::capture(scene, a, MaterialScope::Instance).value();
         require(editMaterial(project.history(), scene, shared, {{"roughness", .625f}}) &&
-            editMaterial(project.history(), scene, local, {{"baseColor", red}, {"map.emissive", MaterialTexture{}}}) &&
-            project.save(path) && !project.hasUnsavedChanges() && project.history().canUndo() && project.save(path),
-            "atomic save or replace failed");
+            editMaterial(project.history(), scene, local, {{"baseColor", red}, {"map.emissive", MaterialTexture{}}}),
+            "atomic save setup failed");
+        if (!project.save(path)) throw std::runtime_error("initial save: " + project.status());
+        require(!project.hasUnsavedChanges() && project.history().canUndo(), "save point mismatch");
+        if (!project.save(path)) throw std::runtime_error("atomic replace: " + project.status());
         saved = read(path);
         require(!saved.empty() && saved.find(folder.generic_string()) == std::string::npos, "project paths not portable");
         require(project.history().undo(scene) && project.hasUnsavedChanges() && !a.hasMaterialOverrides() &&
@@ -2243,13 +2337,19 @@ end
             project.noteNodeEdit(node, previous);
         };
         editNode(before + glm::vec3(1.f, 0.f, 0.f), false);
-        require(project.hasUnstoredSceneEdits() && project.hasUnsavedChanges() && !project.save(floor) &&
-            read(floor) == fileBeforeEdit, "unsupported node edits passed as saved");
+        require(project.hasUnstoredSceneEdits() && project.hasUnsavedChanges(), "changed node passed as saved");
         editNode(before, false);
         require(project.hasUnstoredSceneEdits() && project.hasUnsavedChanges(), "partially restored node passed as clean");
         editNode(before, true);
         require(!project.hasUnstoredSceneEdits() && !project.hasUnsavedChanges() && project.save(floor),
             "restoring the complete node left unsaved edits");
+        require(read(floor) == fileBeforeEdit, "restoring the same values changed file data");
+        editNode(before + glm::vec3(1, 0, 0), false);
+        require(project.save(floor) && !project.hasUnsavedChanges(), "ordinary floor save rejected");
+        editNode(before, true);
+        require(project.open(floor) && !node.isVisibleSelf() && transform.localPosition().x == before.x + 1.f &&
+            !project.hasUnsavedChanges(), "ordinary floor save lost data");
+        editNode(before, true);
 
         const auto animated = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
         require(animated && project.attachModel(*animated) && project.save(floor) && !project.hasUnsavedChanges(),
@@ -3063,9 +3163,11 @@ static void checkTransformHistory(AssetManager& assets) {
         require(translate(x, .019f * i, true) && !history.canUndo(), "preview became a command");
     require(close(pos(child), origin + .75f * x) && close(pos(lamp), .75f * x) && close(pos(mist), .75f * x) &&
         child->getTransform().localPosition() == glm::vec3(0) && !document.save(path) &&
-        edits.finish(true) && document.hasUnstoredSceneEdits() && !document.save(path), "parent applied twice or save guard missing");
-    require(history.undo(scene) && !document.hasUnsavedChanges() && close(pos(child), origin) && !history.canUndo() &&
-        history.redo(scene) && close(pos(child), origin + .75f * x) && history.undo(scene), "mixed undo/redo failed");
+        edits.finish(true) && document.hasUnstoredSceneEdits() && document.save(path) && history.atSavePoint(),
+        "parent applied twice or ordinary save failed");
+    require(history.undo(scene) && document.hasUnsavedChanges() && close(pos(child), origin) && !history.canUndo() &&
+        history.redo(scene) && !document.hasUnsavedChanges() && close(pos(child), origin + .75f * x) &&
+        history.undo(scene) && document.save(path) && history.canRedo(), "mixed undo/redo failed");
     require(edits.begin({{b}}) && translate((*basis)[0], 1.f) && close(pos(child), origin + y) &&
         edits.finish(false) && close(pos(child), origin) && history.canRedo(), "local drag did not cancel");
     require(edits.begin({{b}}) && translate(x, 0.f) && edits.finish(true) && history.atSavePoint() && history.canRedo(),

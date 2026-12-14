@@ -325,6 +325,34 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         capture_ = "asset-reopened";
         Logger::Info("Asset drop restored two model instances, original drop root=" + std::to_string(droppedRoot_));
         break;
+    case 35: {
+        auto* original = scene.findNode(document.modelInstanceNode(session.sceneEntry().presetModelId));
+        NodeTransform floor(*roots.front());
+        floor.position.x = 7.f;
+        require(original && document.transforms().setVisible(*original, false) &&
+            document.transforms().previewLocal({roots.front()->getId()}, floor) && document.transforms().finish(true),
+            "cannot hide original character or edit floor");
+        generation_ = scene.getInstanceId();
+        action = ProjectAction{ProjectActionKind::Save, generation_, (output_ / "hidden.renderproj").u8string()};
+        break;
+    }
+    case 37:
+        require(!document.hasUnsavedChanges(), "hidden character save failed");
+        action = ProjectAction{ProjectActionKind::Open, generation_, (output_ / "hidden.renderproj").u8string()};
+        break;
+    case 39: {
+        auto* original = scene.findNode(document.modelInstanceNode(session.sceneEntry().presetModelId));
+        require(generation_ != scene.getInstanceId() && !document.hasUnsavedChanges() && original &&
+            !original->isVisibleSelf() && roots.size() == 4 && roots.back().get() != original &&
+            scene.visibleWorldBounds(*roots.back()).isValid() && roots.front()->getTransform().localPosition().x == 7.f,
+            "hidden character, visible sibling or floor lost on reopen");
+        require(document.transforms().setVisible(*original, true) && scene.visibleWorldBounds(*original).isValid() &&
+            history.undo(scene) && !original->isVisibleSelf() && !document.hasUnsavedChanges(),
+            "cannot reveal and undo the restored character");
+        Logger::Info("Hidden preset restored, sibling visible, floor x=7, reveal and undo retained save point");
+        capture_ = "asset-hidden";
+        break;
+    }
     }
 }
 
@@ -491,9 +519,10 @@ void ViewerLightingReplay::replayTransforms(ViewerSession& session, const Workbe
     if (step == 77) io.AddMouseButtonEvent(0, false);
     if (step == 79) {
         require(moved > 1.f && document.hasUnstoredSceneEdits() && history.canUndo() && !history.canRedo() &&
-            !document.save(output_ / "ordinary.renderproj"), "ordinary transform was not protected");
+            document.save(output_ / "ordinary.renderproj") && !document.hasUnsavedChanges(),
+            "ordinary transform did not save");
         Logger::Info("Transform replay 40 steps, 2 objects, snapped dx=" + std::to_string(moved) +
-            ", Escape/focus/popup preserved redo, save rejected");
+            ", Escape/focus/popup preserved redo, ordinary transform saved");
         io.AddKeyEvent(ImGuiMod_Ctrl, true);
         io.AddKeyEvent(ImGuiKey_Z, true);
     }
@@ -502,7 +531,8 @@ void ViewerLightingReplay::replayTransforms(ViewerSession& session, const Workbe
         io.AddKeyEvent(ImGuiMod_Ctrl, false);
     }
     if (step == 82) {
-        require(restored(), "one undo did not restore the group");
+        require(document.hasUnsavedChanges() && history.canRedo() && document.save(output_ / "ordinary-undone.renderproj") &&
+            restored(), "one undo did not restore the group and preserve redo");
         capture_ = "model-restored";
     }
 }
@@ -703,7 +733,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 513;
+    complete_ = ++frame_ == 518;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

@@ -92,7 +92,7 @@ void verifyMeshProject(Context& context) {
             "could not save reordered mesh slots");
     }
     const auto saved = read(path);
-    check(saved.rfind("render-project-v2 ", 0) == 0 && saved.find("\nmeshes 1 5 3\n") != std::string::npos &&
+    check(saved.rfind("render-project-v4 ", 0) == 0 && saved.find("\nmeshes 1 5 3\n") != std::string::npos &&
         saved.find("\nmaterials 2 3 5\n") != std::string::npos, "unexpected mesh project sections or alias counts");
     {
         AssetManager assets(context, folder.generic_string());
