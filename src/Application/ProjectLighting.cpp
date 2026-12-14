@@ -231,7 +231,7 @@ struct ProjectLighting::Command final : EditCommand {
         if (bool(node) != expected.has_value() || (node && !(LightingState::capture(*node) == *expected))) return false;
         if (!next) {
             // 光源也占普通根序中的位置，不能只按下一盏灯复位。
-            if (!order.remember(scene, *node)) return false;
+            if (!order.remember(*node)) return false;
             target->detached = scene.detach(node);
             return bool(target->detached);
         }

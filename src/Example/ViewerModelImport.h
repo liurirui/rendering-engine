@@ -115,7 +115,7 @@ public:
             (!observed_ || observed_ == event->model);
         active_.reset();
         attached_ = matches && event->status == ModelStatus::Ready && event->model &&
-            (document ? document->attachModel(*event->model) :
+            (document ? document->addModel(*event->model) != 0 :
                 scene.attachModel(*event->model, event->request.consumerId));
         if (attached_) {
             status_ = "Model loaded";

@@ -121,6 +121,49 @@ bool Scene::reparent(SceneNode* node, SceneNode* parent) {
 	return true;
 }
 
+std::unique_ptr<SceneNode> Scene::copySubtree(const SceneNode& source) const {
+    if (!owns(&source) || &source == root_.get()) return {};
+    std::unordered_map<SceneNode::Id, SceneNode*> copies;
+    const auto clone = [&](auto&& self, const SceneNode& node) -> std::unique_ptr<SceneNode> {
+        auto result = std::make_unique<SceneNode>(node.name_);
+        copies.emplace(node.id_, result.get());
+        result->visible_ = node.visible_;
+        result->light_ = node.light_;
+        result->fogMedium_ = node.fogMedium_;
+        // 采样局部矩阵由 attach 从新播放器同步，不复制旧姿态的借用指针。
+        result->transform_.SetSourceLocalMatrix(node.transform_.GetSourceLocalMatrix());
+        result->transform_.setLocalPosition(node.transform_.localPosition());
+        result->transform_.setLocalRotation(node.transform_.localRotation());
+        result->transform_.setLocalScale(node.transform_.localScale());
+        result->nextSlot_ = node.nextSlot_;
+        for (const auto& mesh : node.meshes_) {
+            auto slot = std::make_unique<Mesh>(*mesh);
+            if (mesh->materialInstance) slot->publishMaterialOverrides(mesh->materialInstance->overrides);
+            result->meshes_.push_back(std::move(slot));
+        }
+        for (const auto& child : node.children_) result->linkChild(self(self, *child));
+        return result;
+    };
+    auto result = clone(clone, source);
+    for (auto [id, copy] : copies) {
+        const auto& node = *findNode(id);
+        if (!node.modelRoot_) continue;
+        const auto root = copies.find(node.modelRoot_);
+        if (root == copies.end() || !modelPlaybackRoot(node)) return {};
+        copy->modelRoot_ = root->second->id_;
+        copy->modelNode_ = node.modelNode_;
+        if (!node.modelPlayback_) continue;
+        // 只读姿态可共享，后续换片和播放时各自发布新姿态。
+        copy->modelPlayback_ = std::make_unique<ModelPlayback>(*node.modelPlayback_);
+        for (auto& target : copy->modelPlayback_->nodes_) {
+            const auto it = copies.find(target);
+            if (it == copies.end()) return {};
+            target = it->second->id_;
+        }
+    }
+    return result;
+}
+
 Scene::Hierarchy Scene::hierarchy() const {
     Hierarchy result;
     result.reserve(nodesById_.size() - 1);

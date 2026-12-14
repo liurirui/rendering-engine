@@ -3,7 +3,7 @@ add_library(editing STATIC EditHistory.h MaterialEditing.h MaterialEditing.cpp M
     Workspace.h Workspace.cpp WorkbenchInput.h WorkbenchInput.cpp WorkbenchSelection.h WorkbenchSelection.cpp
     MeshEditing.h MeshEditing.cpp
     ProjectLighting.h ProjectLighting.cpp ProjectTransforms.h ProjectTransforms.cpp
-    ProjectNodes.h ProjectNodes.cpp ProjectHierarchy.cpp ProjectRootOrder.h ProjectText.h ProjectMeshes.h ProjectMeshes.cpp
+    ProjectNodes.h ProjectNodes.cpp ProjectHierarchy.cpp ProjectObjects.cpp ProjectRootOrder.h ProjectText.h ProjectMeshes.h ProjectMeshes.cpp
     ProjectMaterials.h ProjectMaterials.cpp ProjectDocument.h ProjectDocument.cpp)
 target_link_libraries(editing PUBLIC engine)
 set_property(TARGET editing PROPERTY FOLDER "Application")

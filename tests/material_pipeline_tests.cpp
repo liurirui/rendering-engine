@@ -1974,6 +1974,58 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
                 ordered.findNode(child)->getParent() == ordered.findNode(dropped), "late import reordered redone model");
             std::cout << "Late roots: lamp and model retain insertion position, save is byte-identical, redo chain valid\n";
         }
+        {
+            Scene objects("Groups");
+            ProjectDocument doc(objects, assets, "groups");
+            auto& history = doc.history();
+            const auto file = folder / "groups.renderproj";
+            const auto group = doc.createGroup("Pair A");
+            auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
+            require(group && model && !doc.createGroup("") && !doc.createGroup("bad\nname"),
+                "group creation or validation failed");
+            const auto first = doc.addModel(*model);
+            require(first && history.undo(objects) && !objects.findNode(first) &&
+                history.redo(objects) && objects.findNode(first) &&
+                doc.reparent({first}, group, ProjectDocument::Keep::Local), "model creation missing from history");
+            auto& original = *objects.getMeshNodes().front()->getMeshes().front();
+            const auto target = MaterialTarget::capture(objects, original, MaterialScope::Instance).value();
+            require(editMaterial(history, objects, target, {{"roughness", .25f}}), "copy material setup failed");
+            const auto copy = doc.duplicateObject(group);
+            require(copy && copy != group && objects.getMeshNodes().size() == 2, "copy of group failed");
+            auto* root = objects.findNode(copy);
+            const auto second = root->getChildren().front()->getId();
+            auto& local = *objects.getMeshNodes().back()->getMeshes().front();
+            require(second != first && original.geometryAsset() == local.geometryAsset() &&
+                original.effectiveMaterialAsset() == local.effectiveMaterialAsset() &&
+                original.materialInstance != local.materialInstance && local.resolvedMaterial().roughness == .25f &&
+                editMaterial(history, objects, MaterialTarget::capture(objects, local, MaterialScope::Instance).value(),
+                    {{"roughness", .75f}}) && original.resolvedMaterial().roughness == .25f && doc.save(file),
+                "group copy shared an instance override or failed to save");
+            const auto saved = read(file);
+            const auto order = objects.hierarchy();
+            const auto drag = AssetDrag::capture(objects, local, AssetKind::Model, nullptr).value();
+            require(doc.removeObject(copy) && !objects.findNode(second) && !doc.removeObject(copy) &&
+                history.undo(objects) && objects.findNode(copy) == root && objects.hierarchy() == order &&
+                doc.dropAsset(drag, nullptr).result == AssetDropResult::Expired && !doc.hasUnsavedChanges() &&
+                doc.save(file) && read(file) == saved && history.canRedo(), "deletion lost identity, ordering or save point");
+            AssetManager fresh(context, ".");
+            Scene reopened("Groups");
+            ProjectDocument other(reopened, fresh, "groups");
+            require(other.open(file) && reopened.getRootChildren().size() == 2 && reopened.getMeshNodes().size() == 2 &&
+                reopened.getMeshNodes().front()->getMeshes().front()->resolvedMaterial().roughness == .25f &&
+                reopened.getMeshNodes().back()->getMeshes().front()->resolvedMaterial().roughness == .75f &&
+                other.save(file) && read(file) == saved, "cold group reload changed identity or edits");
+            require(history.redo(objects) && !objects.findNode(second) && doc.save(file) && !doc.hasUnsavedChanges(),
+                "group removal not saved");
+            Scene trimmed("Groups");
+            ProjectDocument deleted(trimmed, fresh, "groups");
+            require(deleted.open(file) && trimmed.getRootChildren().size() == 1 &&
+                trimmed.getMeshNodes().size() == 1 && !deleted.history().canUndo(), "deleted group came back");
+            require(history.undo(objects) && doc.removeObject(first) && history.undo(objects) &&
+                objects.hierarchy() == order && !doc.duplicateObject(0) && !doc.removeObject(0),
+                "nested deletion or stale command changed order");
+            std::cout << "Groups: stable IDs after undo, shared source, independent overrides, cold deletion persisted\n";
+        }
         Scene scene("Local transforms");
         ProjectDocument project(scene, assets, "ordinary");
         const auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
@@ -2496,6 +2548,14 @@ end
         require(project.reparent({root}, node.getId(), ProjectDocument::Keep::Local) &&
             scene.modelPlayback(root)->pose() == pose && project.history().undo(scene) && !project.hasUnsavedChanges(),
             "moving the complete instance lost animation or save point");
+        const auto copied = project.duplicateObject(root);
+        require(copied && !project.duplicateObject(joint->getId()) && !project.removeObject(joint->getId()) &&
+            scene.modelPlayback(copied) != scene.modelPlayback(root) &&
+            scene.modelPlayback(copied)->state().morphOverrides == playback.morphOverrides &&
+            scene.findModelNode(copied, animated->animations.at(0).tracks.at(1).node) != joint &&
+            scene.stepModelPlayback(copied, .25) && scene.modelPlayback(root)->pose() == pose &&
+            scene.modelPlayback(copied)->pose() != pose && project.history().undo(scene) && !scene.findNode(copied),
+            "copied skeleton referenced the old playback");
     }
     {
         AssetManager assets(context, folder.generic_string());
@@ -2931,7 +2991,7 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
 
 static void verifyTextureEditing(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
-    UploadProbe delayed;
+    UploadProbe delayed, deletedUpload;
     auto executor = std::make_unique<ManualModelExecutor>();
     auto& tasks = *executor;
     ModelLoadQueue queue(assets, 12, 1, std::move(executor));
@@ -3020,6 +3080,41 @@ static void verifyTextureEditing(FaultInjectingContext& context) {
             auto detached = target.detach(target.getMeshNodes().back());
             require(detached && doc.dropAsset(current, &destination).result == Result::Expired &&
                 doc.history().canRedo(), "deleted material source published");
+        }
+        {
+            Scene pending("Deleted texture destination");
+            ProjectDocument doc(pending, assets, "pending");
+            const auto id = doc.addModel(*model);
+            require(id && doc.addModel(*donor), "cannot prepare deletion during texture request");
+            auto& destination = *pending.getMeshNodes().front()->getMeshes().front();
+            auto& source = *pending.getMeshNodes().back()->getMeshes().front();
+            const auto donorId = pending.getRootChildren().back()->getId();
+            auto& commands = doc.history();
+            require(setMeshMaterial(commands, pending, destination, source.effectiveMaterialAsset()) &&
+                !doc.removeObject(donorId) && commands.undo(pending), "removed last source of a bound material");
+            const auto choice = MaterialTarget::capture(pending, destination, MaterialScope::Instance).value();
+            const auto revision = destination.materialBindingRevision();
+            require(textures.choose(pending, choice, "map.baseColor") &&
+                textures.select(pending, "resources/textures/wood.png") && !textures.poll(pending, commands),
+                "cannot start late image");
+            tasks.finish(tasks.tasks.size() - 1);
+            context.nextProbe = &deletedUpload;
+            require(!textures.poll(pending, commands) && !context.nextProbe && textures.busy() &&
+                !deletedUpload.destroyed, "cannot hold upload for object removal");
+            WorkbenchSelection selection;
+            selection.choose(pending, {pending.getMeshNodes().front()->getId(), destination.slotId()});
+            selection.toggleLock();
+            require(doc.removeObject(id), "could not delete pending destination");
+            selection.sync(pending);
+            require(!selection.primary().node && !selection.locked().node && commands.undo(pending) &&
+                pending.findNode(id) && destination.materialBindingRevision() != revision &&
+                !textures.poll(pending, commands) && textures.busy() && !deletedUpload.destroyed,
+                "deleted target remained selected or retired the upload too early");
+            deletedUpload.complete = true;
+            require(!textures.poll(pending, commands) && !textures.busy() && deletedUpload.destroyed == 1 &&
+                !deletedUpload.claimed && !destination.hasMaterialOverrides() && commands.canRedo(),
+                "late image survived delete and undo");
+            std::cout << "Late image: delete and undo invalidated the pending target, redo retained\n";
         }
         require(scene.detach(otherNode) != nullptr, "could not detach material switch fixture");
         history.clear();

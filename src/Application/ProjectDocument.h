@@ -54,6 +54,12 @@ public:
     bool previewing() const { return history_.previewing(); }
     ProjectLighting& lighting() { return lighting_; }
     bool attachModel(const ModelAsset& model);
+    // 命令式导入供工作台使用。attachModel 仍供构造基线和无交互宿主登记。
+    SceneNode::Id addModel(const ModelAsset& model);
+    SceneNode::Id createGroup(std::string name);
+    // 操作单位为完整组或模型实例。只覆盖部分来源层级时拒绝，不能截断骨架和材质绑定。
+    SceneNode::Id duplicateObject(SceneNode::Id id);
+    bool removeObject(SceneNode::Id id);
     enum class Keep { World, Local };
     // 零为场景根。父子同选只移动最高层节点，保留选择中的相对层级。
     bool reparent(const std::vector<SceneNode::Id>& ids, SceneNode::Id parent, Keep keep);
@@ -78,6 +84,7 @@ public:
     const std::string& status() const { return status_; }
 
 private:
+    static constexpr std::size_t maxInstances = 4096;
     struct Instance {
         std::string id;
         ModelSource source;
@@ -87,10 +94,14 @@ private:
         Instance(std::string persistent, ModelSource origin, const SceneNode& node)
             : id(std::move(persistent)), source(std::move(origin)), root(node.getId()),
               nodes(ProjectNodes::model(node, id)) {}
-        bool matches(const SceneNode& node) const;
+        // 非空名称表示用户新建组，组没有模型来源。
+        std::string group;
     };
     class Reparent;
-    class AddInstance;
+    class ObjectCommand;
+    SceneNode::Id insertObject(std::unique_ptr<SceneNode> root, std::vector<Instance> instances,
+        SceneNode::Id parent = 0);
+    std::vector<Instance> subtreeInstances(const SceneNode& node) const;
     bool publishInstance(const Instance& instance, std::unique_ptr<SceneNode>& node);
     bool read(const std::string& bytes, bool validateOnly);
     bool attachModel(const ModelAsset& model, std::string id);

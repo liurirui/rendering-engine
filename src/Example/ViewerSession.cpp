@@ -41,6 +41,8 @@ bool ViewerSession::loadProject(const std::filesystem::path& path) {
 void ViewerSession::prepareCharacter(bool play, bool applyShowcaseMaterial) {
     initialSelection_ = character_ = document_.modelInstanceNode(sceneEntry().presetModelId);
     auto* root = scene_.findNode(character_);
+    // v4 的对象表是完整清单，允许用户删除最初的角色。旧版仍必须含预设模型。
+    if (!root && document_.restoredNodeState()) return;
     if (!root) throw std::runtime_error("Viewer project is missing its preset character.");
     ModelPlaybackState state;
     state.sample.first = ModelClipSample{0, .5};
@@ -225,7 +227,7 @@ void ViewerSession::sampleTick(unsigned tick, RenderFrameOptions& options) {
     const double seconds = double(tick) / 60.;
     options.time = static_cast<float>(seconds);
     if (isTemporalDemo()) temporalDemo_.setTick(scene_, tick);
-    if (character_) {
+    if (character_ && scene_.findNode(character_)) {
         ModelPlaybackState state;
         state.sample.first = ModelClipSample{0, seconds};
         if (!scene_.setModelPlayback(character_, state)) throw std::runtime_error("Could not sample the Viewer character tick.");

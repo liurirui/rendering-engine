@@ -1,5 +1,4 @@
 #include "ProjectDocument.h"
-#include "ProjectRootOrder.h"
 #include "ProjectMeshes.h"
 #include "ProjectText.h"
 #include <Assets/AssetTypes.h>
@@ -17,7 +16,6 @@ NAMESPACE_START
 namespace {
 namespace fs = std::filesystem;
 constexpr std::size_t maxBytes = 32 * 1024 * 1024;
-constexpr std::size_t maxInstances = 4096;
 
 std::string field(const std::string& text) {
     return std::to_string(text.size()) + ":" + text;
@@ -41,16 +39,6 @@ bool validInstance(const AssetManager& assets, const std::string& id, const std:
     if (!path.is_absolute() && (path.has_root_path() || uri.find(':') != std::string::npos ||
         *path.lexically_normal().begin() == "..")) return false;
     return modelUri(assets, assets.resolvePath(uri)) == uri;
-}
-
-std::vector<SceneNode::Id> subtree(const SceneNode& root) {
-    std::vector<SceneNode::Id> ids;
-    const auto visit = [&](auto&& self, const SceneNode& node) -> void {
-        ids.push_back(node.getId());
-        for (const auto& child : node.getChildren()) self(self, *child);
-    };
-    visit(visit, root);
-    return ids;
 }
 
 std::string readFile(const fs::path& path) {
@@ -192,42 +180,12 @@ bool ProjectDocument::attachModel(const ModelAsset& model, std::string id) {
     return true;
 }
 
-// 撤销期间由命令持有完整子树。重做归还同一批节点，后续命令记录的槽和持久实例编号均不变。
-class ProjectDocument::AddInstance final : public EditCommand {
-public:
-    AddInstance(ProjectDocument& document, const ModelAsset& model, std::unique_ptr<SceneNode> root)
-        : document_(document), instance_{newPersistentId(), modelSource(model, document.assets_), *root},
-          root_(std::move(root)) {}
-
-    bool apply(Scene& scene) override {
-        SceneNode* sibling;
-        if (&scene != &document_.scene_ || !order_.resolve(scene, sibling)) return false;
-        auto* node = root_.get();
-        if (!document_.publishInstance(instance_, root_)) return false;
-        // 同一设备线程已验证后继，追加根不改变节点地址。
-        if (sibling) scene.moveBefore(*node, *sibling);
-        return true;
-    }
-    bool revert(Scene& scene) override {
-        if (&scene != &document_.scene_ || root_) return false;
-        auto& instances = document_.instances_;
-        const auto entry = std::find_if(instances.begin(), instances.end(),
-            [&](const auto& item) { return item.id == instance_.id && item.root == instance_.root; });
-        auto* root = scene.findNode(instance_.root);
-        if (!root || entry == instances.end() || !root->getParent() || root->getParent()->getParent() ||
-            !instance_.matches(*root) || !order_.remember(scene, *root)) return false;
-        root_ = scene.detach(root);
-        if (!root_) return false;
-        instances.erase(entry);
-        scene.notifyMeshEdit();
-        return true;
-    }
-private:
-    ProjectDocument& document_;
-    Instance instance_;
-    ProjectRootOrder order_;
-    std::unique_ptr<SceneNode> root_;
-};
+SceneNode::Id ProjectDocument::addModel(const ModelAsset& model) {
+    auto root = Scene::instantiateModel(model);
+    if (!root) return 0;
+    Instance entry{newPersistentId(), modelSource(model, assets_), *root};
+    return insertObject(std::move(root), {entry});
+}
 
 Mesh* AssetDrag::Slot::resolve(Scene& scene) const {
     auto* mesh = target.resolve(scene);
@@ -264,18 +222,8 @@ ProjectDocument::Drop ProjectDocument::dropAsset(const AssetDrag& drag, Mesh* de
     if (destination) return {Result::WrongKind};
     const auto model = drag.model_.lock();
     if (!model || source->sourceModel != model) return {Result::Expired};
-    auto root = Scene::instantiateModel(*model);
-    if (!root) return {Result::Rejected};
-    const auto id = root->getId();
-    if (!history_.execute(scene_, std::make_unique<AddInstance>(*this, *model, std::move(root))))
-        return {Result::Rejected};
-    return {Result::Applied, id};
-}
-
-bool ProjectDocument::Instance::matches(const SceneNode& node) const {
-    const auto ids = subtree(node);
-    return ids.size() == nodes.size() && std::equal(ids.begin(), ids.end(), nodes.begin(),
-        [](auto id, const auto& binding) { return id == binding.runtime; });
+    const auto id = addModel(*model);
+    return {id ? Result::Applied : Result::Rejected, id};
 }
 
 ProjectNodes ProjectDocument::nodeTable(const std::vector<Instance>& instances) const {
@@ -378,7 +326,23 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     for (size_t i = 0; i < count; ++i) {
         std::string id;
         ModelSource source;
-        if (!(in >> id >> std::quoted(source.path) >> std::quoted(source.id))) return false;
+        if (!(in >> id)) return false;
+        if (header->withNodes && id == "group") {
+            if (!(in >> id) || !validInstanceId(id) || !ids.insert(id).second) return false;
+            const auto name = project_text::quotedId(in);
+            if (rebuild) {
+                auto root = std::make_unique<SceneNode>(name);
+                const auto runtime = root->getId();
+                if (!scene_.attach(std::move(root))) return false;
+                rollback.added.push_back(runtime);
+                candidate.emplace_back(id, ModelSource{}, *scene_.findNode(runtime));
+                candidate.back().group = name;
+            }
+            const auto it = std::find_if(candidate.begin(), candidate.end(), [&](const auto& item) { return item.id == id; });
+            if (it == candidate.end() || it->group != name) return false;
+            continue;
+        }
+        if (!(in >> std::quoted(source.path) >> std::quoted(source.id))) return false;
         const auto flip = project_text::number<unsigned>(in);
         if (flip > 1 || !validInstance(assets_, id, source.path) || !ids.insert(id).second ||
             source.id.find_first_of("\r\n") != std::string::npos || source.id.find(char(0)) != std::string::npos)
@@ -483,6 +447,12 @@ bool ProjectDocument::save(const fs::path& path) try {
     out.imbue(std::locale::classic());
     out << "render-project-v4 " << std::quoted(preset_) << ' ' << instances_.size() << '\n';
     for (const auto& item : instances_) {
+        if (!item.group.empty()) {
+            auto* node = scene_.findNode(item.root);
+            if (!node || node->GetName() != item.group || !node->getMeshes().empty()) return false;
+            out << "group " << item.id << ' ' << std::quoted(item.group) << '\n';
+            continue;
+        }
         if (!bindModel(section, item)) return false;
         out << item.id << ' ' << std::quoted(item.source.path) << ' ' << std::quoted(item.source.id)
             << ' ' << item.source.options.flipUVs << '\n';

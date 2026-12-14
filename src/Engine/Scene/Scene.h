@@ -86,6 +86,10 @@ public:
 	// 重新指定父节点时保留节点的局部变换。
 	bool reparent(SceneNode* node, SceneNode* parent = nullptr);
 
+    // 复制完整子树，返回尚未挂接的独立对象。几何和基础材质共享，播放器改绑到新节点。
+    // 跨越子树边界的动画引用不能复制。
+    std::unique_ptr<SceneNode> copySubtree(const SceneNode& source) const;
+
     // 完整层级，零表示场景根。同父对象在表中出现的次序就是显示次序。
     struct Link {
         SceneNode::Id node, parent;
