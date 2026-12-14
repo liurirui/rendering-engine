@@ -606,6 +606,9 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
         if (dialog->IsOpened()) dialog->Close();
         openModelDialog_ = false;
         inspector_ = {};
+        assetDrag_.reset();
+        dropMessage_ = nullptr;
+        materialSlotRect_ = {};
         search_[0] = 0;
     }
     SelectionItem item{node ? id : 0};
@@ -638,7 +641,7 @@ bool EditorUI::applyFocus(Scene& scene, Camera& camera, const WorkspaceLayout& l
 }
 
 bool EditorUI::dragging(ProjectDocument& document) const {
-    return box_ || activeGizmoAxis_ >= 0 || document.previewing();
+    return assetDrag_ || box_ || activeGizmoAxis_ >= 0 || document.previewing();
 }
 
 bool EditorUI::workspaceActions(Workspace& workspace, const ViewerWindowStatus& window, const WorkbenchActions& actions) {
@@ -670,6 +673,14 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
         previous->content == EditorDisplayContent::Scene && !previous->remapped;
     inspector_.settlePreview(document.materialPreview(), pointerInput_, validView);
     const bool blocked = actions.cancel || !validView;
+    if (pointerInput_.leftPressed) {
+        ignoreAssetClick_ = false;
+        dropMessage_ = nullptr;
+    }
+    if (assetDrag_) {
+        updateAssetDrag(scene, document, previous, blocked);
+        return;
+    }
     if (box_ && box_->view.scene != scene.getInstanceId()) box_.reset();
     if (blocked) {
         if (box_) {
@@ -1205,10 +1216,26 @@ void EditorUI::drawInspector(PanelContext& ui) {
         ImGui::TextWrapped(uiText("Mesh  %s"), meshCaption(*selectedMesh));
     checkFace();
     if (!selectedMesh) ImGui::TextDisabled("%s", uiText("Node selection"));
-    else if (inspectedFace.index) ImGui::TextDisabled(uiText("Selected face %u"), *inspectedFace.index);
+    else if (assetDrag_ && assetMoved_) {
+        ImGui::Button(uiText("Drop base material here"), {ImGui::GetContentRegionAvail().x, 0});
+    } else if (inspectedFace.index) ImGui::TextDisabled(uiText("Selected face %u"), *inspectedFace.index);
     else if (selectedMesh->geometryAsset() && selectedMesh->geometryAsset()->deformation)
         ImGui::TextDisabled("%s", uiText("Posed bounds only"));
     else ImGui::TextDisabled("%s", uiText("Whole mesh slot"));
+    if (selectedMesh) {
+        // 槽提示行沿用检查器可见裁剪区。下一帧松开时只认这次实际呈现的范围。
+        auto* draw = ImGui::GetWindowDrawList();
+        const auto start = ImGui::GetItemRectMin();
+        const auto clip = draw->GetClipRectMin();
+        const auto end = draw->GetClipRectMax();
+        const ImVec2 low((std::max)(start.x, clip.x), (std::max)(start.y, clip.y));
+        const ImVec2 high(end.x, (std::min)(ImGui::GetItemRectMax().y, end.y));
+        if (high.x > low.x && high.y > low.y) {
+            materialSlotRect_ = {{int(low.x), int(low.y)}, {int(high.x - low.x), int(high.y - low.y)}};
+            if (assetDrag_ && assetMoved_)
+                draw->AddRect(low, high, ImGui::GetColorU32(ImGuiCol_CheckMark), 2.f);
+        }
+    }
     auto& lights = document.lighting();
     const auto id = selectedObject->getId();
     const bool managed = lights.owns(id);
@@ -1300,6 +1327,48 @@ void EditorUI::drawInspector(PanelContext& ui) {
     }
 }
 
+void EditorUI::updateAssetDrag(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, bool cancel) {
+    const auto point = pointerInput_.pointer;
+    assetMoved_ |= glm::distance(point, assetOrigin_) >= ImGui::GetIO().MouseDragThreshold;
+    const bool stop = cancel || !previous || previous->scene != scene.getInstanceId();
+    ignoreAssetClick_ = stop || assetMoved_;
+    if (!stop && pointerInput_.leftDown) {
+        if (assetMoved_) ImGui::SetTooltip("%s", uiText(assetDrag_->kind() == AssetKind::Model ?
+            "Drop model in viewport" : "Drop material on slot"));
+        return;
+    }
+    auto drag = std::move(*assetDrag_);
+    assetDrag_.reset();
+    if (stop || !assetMoved_) return;
+    dropMessageUntil_ = ImGui::GetTime() + 4.;
+
+    // 拖动中 ImGui 仍捕获左键，不能用 WantCaptureMouse 判断落点是否被面板覆盖。
+    const bool overWindow = ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    Mesh* destination = nullptr;
+    if (overWindow && materialSlotRect_.contains(point)) {
+        const auto pinned = selection_.locked();
+        destination = (pinned.node ? pinned : selection_.primary()).mesh(scene);
+        if (!destination) {
+            dropMessage_ = "Drop expired";
+            return;
+        }
+    } else if (overWindow || !previous->layout.visible.contains(point)) {
+        dropMessage_ = "Drop outside";
+        return;
+    }
+    const auto drop = document.dropAsset(drag, destination);
+    switch (drop.result) {
+    case AssetDropResult::Applied:
+        if (drop.root) selectNode(scene, drop.root);
+        dropMessage_ = drop.root ? "Model added at source transform" : "Material assigned";
+        break;
+    case AssetDropResult::Expired: dropMessage_ = "Drop expired"; break;
+    case AssetDropResult::Unchanged: dropMessage_ = "Same material"; break;
+    case AssetDropResult::Rejected: dropMessage_ = "Drop rejected"; break;
+    case AssetDropResult::WrongKind: dropMessage_ = destination ? "Material required" : "Model required"; break;
+    }
+}
+
 void EditorUI::drawAssets(PanelContext& ui) {
     const auto nodes = ui.scene.getMeshNodes();
     std::unordered_map<const MeshAsset*, std::size_t> references;
@@ -1319,7 +1388,20 @@ void EditorUI::drawAssets(PanelContext& ui) {
             if (index++ % columns) ImGui::SameLine();
             ImGui::PushID(mesh.get());
             const auto start = ImGui::GetCursorScreenPos();
-            if (ImGui::Selectable("##Asset", mesh.get() == ui.selectedMesh, 0, {width, height})) {
+            const bool clicked = ImGui::Selectable("##Asset", mesh.get() == ui.selectedMesh, 0, {width, height});
+            const bool enabled = ui.presentation.content == EditorDisplayContent::Scene && !ui.frame.displayLensRemapsCoordinates &&
+                !ui.document.previewing() && pointerInput_.focused && !pointerInput_.popup && !pointerInput_.rightDown;
+            if (enabled && ImGui::IsItemClicked() && !assetDrag_) {
+                // 色块引用基础材质，导入对象的文字区引用整个来源模型。
+                const auto kind = mesh->sourceModel && pointerInput_.pointer.y >= start.y + em * 2.3f ?
+                    AssetKind::Model : AssetKind::Material;
+                const auto pinned = selection_.locked();
+                const auto* destination = pinned.node ? pinned.mesh(ui.scene) : ui.selectedMesh;
+                assetDrag_ = AssetDrag::capture(ui.scene, *mesh, kind, destination);
+                assetOrigin_ = pointerInput_.pointer;
+                assetMoved_ = false;
+            }
+            if (enabled && clicked && !ignoreAssetClick_) {
                 choose(ui.scene, {node->getId(), mesh->slotId()});
                 ui.selectedObject = ui.scene.findNode(selectedNodeId());
                 ui.selectedMesh = selection_.primary().mesh(ui.scene);
@@ -1340,8 +1422,14 @@ void EditorUI::drawAssets(PanelContext& ui) {
                 ImGui::GetColorU32({color.r, color.g, color.b, 1.f}), ImGui::GetStyle().FrameRounding);
             draw->AddText({x, start.y + em * 2.5f}, ImGui::GetColorU32(ImGuiCol_Text), caption.c_str());
             draw->AddText({x, start.y + em * 3.7f}, ImGui::GetColorU32(ImGuiCol_TextDisabled), detail.c_str());
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip(uiText("%s\nBase color (sRGB) %.2f  %.2f  %.2f\n%zu vertices, %s"),
-                label.c_str(), color.r, color.g, color.b, geometry ? geometry->vertices.size() : 0, detail.c_str());
+            if (ImGui::IsItemHovered() && !assetDrag_) {
+                ImGui::BeginTooltip();
+                ImGui::Text(uiText("%s\nBase color (sRGB) %.2f  %.2f  %.2f\n%zu vertices, %s"),
+                    label.c_str(), color.r, color.g, color.b, geometry ? geometry->vertices.size() : 0, detail.c_str());
+                ImGui::TextUnformatted(uiText("Drop material on slot"));
+                if (mesh->sourceModel) ImGui::TextUnformatted(uiText("Drop model in viewport"));
+                ImGui::EndTooltip();
+            }
         }
     }
 }
@@ -1458,6 +1546,11 @@ void EditorUI::drawStatus(PanelContext& ui) {
     const auto status = ui.windowControls ? ui.windowControls->applied : ViewerWindowStatus{uiText("Viewer"), uiText("Window")};
     beginPanel("Workspace status", layout.status);
     ImGui::SetCursorPosY(std::floor((layout.status.size.y - ImGui::GetFontSize()) * .5f));
+    if (dropMessage_ && ImGui::GetTime() < dropMessageUntil_) {
+        ImGui::TextUnformatted(uiText(dropMessage_));
+        ImGui::End();
+        return;
+    }
     if (transformRejected_ || !inspector_.status().empty()) {
         ImGui::TextColored({1.f, .65f, .3f, 1.f}, "%s", layout.needsTemporaryPanels() ? uiText("! Edit") : uiText("! Edit rejected"));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", transformRejected_ ? uiText("Transform rejected") : inspector_.status().c_str());
@@ -1532,6 +1625,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
 
     PanelContext ui{renderer, scene, assetManager, frame, presentation, frameOptions, modelAction, document,
         textures, textureAction, windowControls, project, workspace, selectedObject, selectedMesh};
+    materialSlotRect_ = {};
     if (workspace) drawWorkspace(ui);
     else {
         // 嵌入式调用方没有项目工作区，仍使用同一组检查器。

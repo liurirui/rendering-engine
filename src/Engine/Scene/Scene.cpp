@@ -125,7 +125,11 @@ std::unique_ptr<SceneNode> Scene::detach(SceneNode* node) {
 	if (!node || node == root_.get() || !owns(node)) return {};
 	auto detached = node->getParent()->unlinkChild(node);
 	unindexSubtree(*detached);
-	visitSubtree(*detached, [](SceneNode& entry) { entry.transform_.setSampledLocal(nullptr); });
+	visitSubtree(*detached, [](SceneNode& entry) {
+        entry.transform_.setSampledLocal(nullptr);
+        // 撤销后可重新挂回同一子树。旧拖放和换图请求不得跨越离场再入场。
+        for (const auto& mesh : entry.getMeshes()) ++mesh->materialBindingRevision_;
+    });
 	return detached;
 }
 

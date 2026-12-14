@@ -10,6 +10,30 @@
 
 NAMESPACE_START
 
+enum class AssetKind { Model, Material };
+enum class AssetDropResult { Applied, WrongKind, Expired, Unchanged, Rejected };
+
+// 拖放仅引用按下时已在场景中的资源。目标槽也在按下时固定，不能随检查器切换。
+class AssetDrag {
+public:
+    static std::optional<AssetDrag> capture(const Scene& scene, const Mesh& source, AssetKind kind,
+        const Mesh* destination);
+    AssetKind kind() const { return kind_; }
+
+private:
+    friend class ProjectDocument;
+    struct Slot {
+        MaterialTarget target;
+        std::uint64_t revision;
+        Mesh* resolve(Scene& scene) const;
+    };
+    AssetDrag(Slot source, AssetKind kind) : source_(std::move(source)), kind_(kind) {}
+    Slot source_;
+    AssetKind kind_;
+    std::weak_ptr<const ModelAsset> model_;
+    std::optional<Slot> destination_;
+};
+
 // 宿主持有一个场景的文档。构造时记录预设网格，后续模型通过 attachModel 获得持久实例 ID。
 // 所有操作均在设备线程串行执行。读写文件前宿主须停止编辑，等待模型和单图请求完成。
 class ProjectDocument {
@@ -30,6 +54,12 @@ public:
     bool previewing() const { return history_.previewing(); }
     ProjectLighting& lighting() { return lighting_; }
     bool attachModel(const ModelAsset& model);
+    // 空目标表示场景。模型按原始层级和变换实例化，返回可供选中的运行时根节点。
+    struct Drop {
+        AssetDropResult result;
+        SceneNode::Id root = 0;
+    };
+    Drop dropAsset(const AssetDrag& drag, Mesh* destination);
     SceneNode::Id modelInstanceNode(std::string_view persistentId) const;
     bool hasUnsavedChanges() const { return previewing() || !history_.atSavePoint() || modelInstancesModified_ || hasUnstoredSceneEdits(); }
     bool hasUnstoredSceneEdits() const { return !unstoredNodes_.empty(); }
@@ -50,6 +80,8 @@ private:
         // 会话内不允许同名替代节点接管已登记对象的覆盖。
         std::vector<SceneNode::Id> nodes;
     };
+    class AddInstance;
+    bool publishInstance(const Instance& instance, std::unique_ptr<SceneNode>& node);
     bool read(const std::string& bytes, bool validateOnly);
     bool attachModel(const ModelAsset& model, std::string id);
     // 网格段与材质段使用完全相同的对象槽集合。

@@ -30,6 +30,7 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
     const WorkbenchSelection& selection, std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions) {
     capture_.clear();
     const auto selected = selection.primary().node;
+    if (frame_ >= 477) return replayAssets(session, selection, action, frame_ - 477);
     if (frame_ >= 385) return replayColors(session, selection, frame_ - 385);
     if (frame_ >= 301) return replayTransforms(session, selection, frame_ - 301);
     if (frame_ >= 255) return replaySelection(session, selection, frame_ - 255);
@@ -229,6 +230,102 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
         ", blockerX=" + std::to_string(roots[3]->getTransform().worldMatrix()[3].x) +
         ", intensity=" + std::to_string(light.intensity) + ", outer=" + std::to_string(light.outerAngle) +
         ", enabled=" + std::to_string(light.enabled) + ", extinction=" + std::to_string(extinction));
+}
+
+void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchSelection& selection,
+    std::optional<ProjectAction>& action, unsigned step) {
+    auto& scene = session.scene();
+    auto& document = session.document();
+    auto& history = document.history();
+    const auto& roots = scene.getRootChildren();
+    const auto move = [&](float x, float y) { ImGui_ImplGlfw_CursorPosCallback(window_, x, y); };
+    const auto press = [&](bool down) {
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, down ? GLFW_PRESS : GLFW_RELEASE, 0);
+    };
+    if (step == 15 || step == 16) return;
+    if (step < 15) {
+        auto& destination = *roots.at(3)->getMeshes().front();
+        const auto source = roots.at(2)->getMeshes().front()->effectiveMaterialAsset();
+        switch (step) {
+        case 0:
+            require(history.undo(scene) && history.undo(scene) && !document.hasUnsavedChanges(), "asset setup failed");
+            move(190, 625);
+            break;
+        case 1: press(true); break;
+        case 2: press(false); break;
+        case 3:
+            require(selection.primary().mesh(scene) == &destination, "asset click did not select mesh slot");
+            capture_ = "asset-slot";
+            move(55, 625);
+            break;
+        case 4: case 9: press(true); break;
+        case 5: move(555, 225); break;
+        case 6: case 12: press(false); break;
+        case 7:
+            require(history.canRedo() && !document.hasUnsavedChanges() && roots.size() == 5 &&
+                selection.primary().mesh(scene) == &destination, "material instantiated as model");
+            capture_ = "asset-wrong-type";
+            break;
+        case 8: move(55, 625); break;
+        case 10: move(1100, 146); break;
+        case 11: capture_ = "asset-hover"; break;
+        case 13:
+            require(selection.primary().mesh(scene) == &destination && destination.effectiveMaterialAsset() == source &&
+                history.canUndo() && !history.canRedo(), "asset drag missed the material slot");
+            capture_ = "asset-bound";
+            break;
+        case 14:
+            require(history.undo(scene) && !document.hasUnsavedChanges() && destination.effectiveMaterialAsset() != source &&
+                history.redo(scene) && destination.effectiveMaterialAsset() == source && history.undo(scene),
+                "material drop undo/redo failed");
+            action = ProjectAction{ProjectActionKind::SelectScene, scene.getInstanceId(), "character"};
+            break;
+        }
+        return;
+    }
+    // 角色预设有地板、可编辑方向灯和模型根节点。
+    require(session.sceneEntry().kind == ViewerSceneKind::Character, "asset replay scene not loaded");
+    const auto file = (output_ / "model.renderproj").generic_string();
+    switch (step) {
+    case 17:
+        require(roots.size() == 3 && !document.hasUnsavedChanges(), "missing model");
+        capture_ = "asset-character";
+        move(185, 650);
+        break;
+    case 18: case 24: press(true); break;
+    case 19: case 25: move(500, 250); break;
+    case 20: ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_PRESS, 0); break;
+    case 21:
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_RELEASE, 0);
+        press(false);
+        break;
+    case 23:
+        require(roots.size() == 3 && !document.hasUnsavedChanges(), "cancelled drop changed model");
+        move(185, 650);
+        break;
+    case 26: press(false); break;
+    case 27:
+        droppedRoot_ = selection.primary().node;
+        require(roots.size() == 4 && roots.back()->getId() == droppedRoot_ && history.canUndo(), "model drop failed");
+        capture_ = "asset-added";
+        break;
+    case 28:
+        require(history.undo(scene) && !document.hasUnsavedChanges() && !scene.findNode(droppedRoot_) &&
+            history.redo(scene) && scene.findNode(droppedRoot_), "model drop lost stable root");
+        generation_ = scene.getInstanceId();
+        action = ProjectAction{ProjectActionKind::Save, generation_, file};
+        break;
+    case 30:
+        require(!document.hasUnsavedChanges(), "model drop did not save");
+        action = ProjectAction{ProjectActionKind::Open, generation_, file};
+        break;
+    case 34:
+        require(generation_ != scene.getInstanceId() && roots.size() == 4 && !history.canUndo() &&
+            !document.hasUnsavedChanges(), "saved model drop did not reopen");
+        capture_ = "asset-reopened";
+        Logger::Info("Asset drop restored two model instances, original drop root=" + std::to_string(droppedRoot_));
+        break;
+    }
 }
 
 void ViewerLightingReplay::replayColors(ViewerSession& session, const WorkbenchSelection& selection, unsigned step) {
@@ -606,7 +703,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 477;
+    complete_ = ++frame_ == 513;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

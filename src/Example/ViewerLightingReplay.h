@@ -24,6 +24,9 @@ public:
     bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>& rgb, double seconds);
 
 private:
+    void replayAssets(ViewerSession& session, const WorkbenchSelection& selection,
+        std::optional<ProjectAction>& action, unsigned step);
+    std::uint64_t droppedRoot_ = 0;
     void replayColors(ViewerSession& session, const WorkbenchSelection& selection, unsigned step);
     void replayTransforms(ViewerSession& session, const WorkbenchSelection& selection, unsigned step);
     void replaySelection(ViewerSession& session, const WorkbenchSelection& selection, unsigned step);

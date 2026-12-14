@@ -55,7 +55,7 @@ struct ModelAsset;
             return originalMaterial_ ? originalMaterial_ : effectiveMaterialAsset();
         }
         bool hasMaterialBindingOverride() const { return originalMaterial_ != nullptr; }
-        // 异步请求另行保存世代，换走再撤销也不能接收旧结果。
+        // 异步请求另行保存世代，换绑或节点离场后再恢复也不能接收旧结果。
         std::uint64_t materialBindingRevision() const { return materialBindingRevision_; }
         // 调用方应预先准备好对应新基础材质的实例，保证整批发布期间不分配内存。
         void publishMaterialBinding(std::shared_ptr<MaterialAsset> asset, std::shared_ptr<MaterialInstance> instance) {

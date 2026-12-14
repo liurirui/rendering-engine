@@ -152,18 +152,13 @@ SceneNode::Id ProjectDocument::modelInstanceNode(std::string_view persistentId) 
     return found != instances_.end() ? found->root : SceneNode::Id{};
 }
 
-bool ProjectDocument::attachModel(const ModelAsset& model, std::string id) {
-    if (!validInstanceId(id) || std::any_of(instances_.begin(), instances_.end(),
-        [&](const Instance& instance) { return instance.id == id; })) return false;
-    auto node = Scene::instantiateModel(model);
-    if (!node) return false;
-    ModelSource source{modelUri(assets_, model.sourcePath), model.version.assetId, model.version.options};
-    instances_.push_back({std::move(id), std::move(source), node->getId(), subtree(*node)});
+bool ProjectDocument::publishInstance(const Instance& instance, std::unique_ptr<SceneNode>& node) {
+    if (!node || instances_.size() >= maxInstances || !validInstanceId(instance.id) || modelInstanceNode(instance.id))
+        return false;
+    instances_.push_back(instance);
     try {
         if (scene_.attach(std::move(node))) {
-            // 挂接不会更换场景身份，但会改变可命中的几何和时域历史。
             scene_.notifyMeshEdit();
-            modelInstancesModified_ = true;
             return true;
         }
     } catch (...) {
@@ -172,6 +167,93 @@ bool ProjectDocument::attachModel(const ModelAsset& model, std::string id) {
     }
     instances_.pop_back();
     return false;
+}
+
+namespace {
+ModelSource modelSource(const ModelAsset& model, const AssetManager& assets) {
+    return {modelUri(assets, model.sourcePath), model.version.assetId, model.version.options};
+}
+}
+
+bool ProjectDocument::attachModel(const ModelAsset& model, std::string id) {
+    auto node = Scene::instantiateModel(model);
+    if (!node || !publishInstance({std::move(id), modelSource(model, assets_), node->getId(), subtree(*node)}, node))
+        return false;
+    modelInstancesModified_ = true;
+    return true;
+}
+
+// 撤销期间由命令持有完整子树。重做归还同一批节点，后续命令记录的槽和持久实例编号均不变。
+class ProjectDocument::AddInstance final : public EditCommand {
+public:
+    AddInstance(ProjectDocument& document, const ModelAsset& model, std::unique_ptr<SceneNode> root)
+        : document_(document), instance_{newPersistentId(), modelSource(model, document.assets_),
+            root->getId(), subtree(*root)}, root_(std::move(root)) {}
+
+    bool apply(Scene& scene) override {
+        return &scene == &document_.scene_ && document_.publishInstance(instance_, root_);
+    }
+    bool revert(Scene& scene) override {
+        if (&scene != &document_.scene_ || root_) return false;
+        auto& instances = document_.instances_;
+        const auto entry = std::find_if(instances.begin(), instances.end(),
+            [&](const auto& item) { return item.id == instance_.id && item.root == instance_.root; });
+        auto* root = scene.findNode(instance_.root);
+        if (!root || entry == instances.end() || !root->getParent() || root->getParent()->getParent() ||
+            subtree(*root) != instance_.nodes) return false;
+        root_ = scene.detach(root);
+        if (!root_) return false;
+        instances.erase(entry);
+        scene.notifyMeshEdit();
+        return true;
+    }
+private:
+    ProjectDocument& document_;
+    Instance instance_;
+    std::unique_ptr<SceneNode> root_;
+};
+
+Mesh* AssetDrag::Slot::resolve(Scene& scene) const {
+    auto* mesh = target.resolve(scene);
+    return mesh && mesh->materialBindingRevision() == revision ? mesh : nullptr;
+}
+
+std::optional<AssetDrag> AssetDrag::capture(const Scene& scene, const Mesh& source,
+    AssetKind kind, const Mesh* destination) {
+    const auto from = MaterialTarget::capture(scene, source, MaterialScope::Instance);
+    if (!from || (kind != AssetKind::Model && kind != AssetKind::Material) ||
+        (kind == AssetKind::Model && !source.sourceModel)) return {};
+    AssetDrag drag({*from, source.materialBindingRevision()}, kind);
+    drag.model_ = source.sourceModel;
+    if (destination && kind == AssetKind::Material) {
+        const auto to = MaterialTarget::capture(scene, *destination, MaterialScope::Instance);
+        if (!to) return {};
+        drag.destination_ = Slot{*to, destination->materialBindingRevision()};
+    }
+    return drag;
+}
+
+ProjectDocument::Drop ProjectDocument::dropAsset(const AssetDrag& drag, Mesh* destination) {
+    using Result = AssetDropResult;
+    if (previewing()) return {Result::Rejected};
+    const auto* source = drag.source_.resolve(scene_);
+    if (!source) return {Result::Expired};
+    if (drag.kind() == AssetKind::Material) {
+        if (!destination) return {Result::WrongKind};
+        if (!drag.destination_ || drag.destination_->resolve(scene_) != destination) return {Result::Expired};
+        auto material = source->effectiveMaterialAsset();
+        if (material == destination->effectiveMaterialAsset()) return {Result::Unchanged};
+        return {setMeshMaterial(history_, scene_, *destination, std::move(material)) ? Result::Applied : Result::Rejected};
+    }
+    if (destination) return {Result::WrongKind};
+    const auto model = drag.model_.lock();
+    if (!model || source->sourceModel != model) return {Result::Expired};
+    auto root = Scene::instantiateModel(*model);
+    if (!root) return {Result::Rejected};
+    const auto id = root->getId();
+    if (!history_.execute(scene_, std::make_unique<AddInstance>(*this, *model, std::move(root))))
+        return {Result::Rejected};
+    return {Result::Applied, id};
 }
 
 bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& instance) const {

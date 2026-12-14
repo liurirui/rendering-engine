@@ -104,6 +104,14 @@ private:
     void drawLayoutMenu(Workspace& workspace, bool compact);
     void drawInspector(PanelContext& ui);
     void drawAssets(PanelContext& ui);
+    void updateAssetDrag(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, bool cancel);
+    std::optional<AssetDrag> assetDrag_;
+    WorkspaceRect materialSlotRect_;
+    glm::vec2 assetOrigin_{};
+    bool assetMoved_ = false;
+    bool ignoreAssetClick_ = false;
+    const char* dropMessage_ = nullptr;
+    double dropMessageUntil_ = 0.;
     void drawStatus(PanelContext& ui);
     void drawPanel(PanelContext& ui, WorkspacePanel panel);
     void drawGroup(PanelContext& ui, class WorkspaceDock& dock, DockRegion region, WorkspaceRect rect);

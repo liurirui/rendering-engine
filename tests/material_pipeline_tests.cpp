@@ -2127,6 +2127,39 @@ end
     const ModelSource identified{source.filename().string(), newPersistentId(), {false}};
     fs::copy_file("tests/fixtures/uv_sampler.gltf", source);
     fs::copy_file(source, copy);
+    {
+        AssetManager assets(context, folder.generic_string());
+        Scene scene("Model drop");
+        const auto model = assets.loadModelAsset(identified);
+        ProjectDocument doc(scene, assets, "drop", ProjectDocument::PresetModel{model, newPersistentId()});
+        const auto& mesh = *scene.getMeshNodes().front()->getMeshes().front();
+        auto& history = doc.history();
+        const auto drag = AssetDrag::capture(scene, mesh, AssetKind::Model, nullptr).value();
+        Scene other("Other");
+        ProjectDocument switched(other, assets, "other");
+        using Result = AssetDropResult;
+        require(switched.dropAsset(drag, nullptr).result == Result::Expired && !switched.hasUnsavedChanges() &&
+            doc.dropAsset(drag, scene.getMeshNodes().front()->getMeshes().front().get()).result == Result::WrongKind &&
+            !doc.hasUnsavedChanges(), "model drop crossed project or slot");
+        const auto drop = doc.dropAsset(drag, nullptr);
+        const auto file = folder / "drop.renderproj";
+        require(drop.result == Result::Applied && drop.root && scene.getRootChildren().size() == 2 &&
+            scene.getMeshNodes().back()->getMeshes().front()->sourceModel == model &&
+            doc.hasUnsavedChanges() && history.undo(scene) && !scene.findNode(drop.root) &&
+            !doc.hasUnsavedChanges() && history.redo(scene) && scene.findNode(drop.root) && doc.save(file),
+            "model instance undo lost registration");
+        const auto& added = *scene.getMeshNodes().back()->getMeshes().front();
+        const auto stale = AssetDrag::capture(scene, added, AssetKind::Model, nullptr).value();
+        const auto contents = read(file);
+        require(history.undo(scene) && doc.hasUnsavedChanges() && history.redo(scene) && !doc.hasUnsavedChanges() &&
+            doc.dropAsset(stale, nullptr).result == Result::Expired && doc.save(file) && contents == read(file),
+            "reattached instance lost its persistent ID or accepted stale drop");
+        Scene restored("Restore");
+        ProjectDocument reopen(restored, assets, "drop");
+        require(reopen.open(file) && restored.getRootChildren().size() == 2 && !reopen.hasUnsavedChanges(),
+            "dropped model did not reopen");
+        std::cout << "Asset drop: same runtime root " << drop.root << ", identical project bytes, two instances reopened\n";
+    }
     const glm::vec3 red(1, 0, 0);
     std::string saved;
     {
@@ -2729,6 +2762,30 @@ static void verifyTextureEditing(FaultInjectingContext& context) {
             mesh.resolvedMaterial().diffuseMap == original.diffuseMap &&
             sibling.resolvedMaterial().diffuseMap == original.diffuseMap && !mesh.hasMaterialOverrides() &&
             !history.canUndo() && history.canRedo(), "late upload overwrote a restored material or its redo branch");
+        {
+            Scene target("Material drop");
+            ProjectDocument doc(target, assets, "drop");
+            require(doc.attachModel(*model) && doc.attachModel(*donor), "material drop setup failed");
+            auto* owner = target.getMeshNodes().front();
+            auto& destination = *owner->getMeshes().front();
+            auto& source = *target.getMeshNodes().back()->getMeshes().front();
+            owner->addMesh(std::make_unique<Mesh>(destination));
+            auto& neighbor = *owner->getMeshes().back();
+            const auto drag = AssetDrag::capture(target, source, AssetKind::Material, &destination).value();
+            using Result = AssetDropResult;
+            require(owner->swapMeshes(destination.slotId(), neighbor.slotId()) &&
+                doc.dropAsset(drag, nullptr).result == Result::WrongKind &&
+                doc.dropAsset(drag, &neighbor).result == Result::Expired && !doc.history().canUndo() &&
+                doc.dropAsset(drag, &destination).result == Result::Applied &&
+                destination.effectiveMaterialAsset() == b && neighbor.effectiveMaterialAsset() == a &&
+                doc.history().undo(target) && destination.effectiveMaterialAsset() == a &&
+                doc.dropAsset(drag, &destination).result == Result::Expired && doc.history().canRedo(),
+                "material drop followed index or stale binding");
+            const auto current = AssetDrag::capture(target, source, AssetKind::Material, &destination).value();
+            auto detached = target.detach(target.getMeshNodes().back());
+            require(detached && doc.dropAsset(current, &destination).result == Result::Expired &&
+                doc.history().canRedo(), "deleted material source published");
+        }
         require(scene.detach(otherNode) != nullptr, "could not detach material switch fixture");
         history.clear();
     }
@@ -2779,6 +2836,20 @@ static void verifyTextureEditing(FaultInjectingContext& context) {
     require(newer && scene.refreshModel(*newer) == 2 && !finish() && !mesh.hasMaterialOverrides(),
         "late image crossed asset versions");
     const auto replacement = MaterialTarget::capture(scene, mesh, MaterialScope::Instance).value();
+    start(replacement, "map.baseColor");
+    {
+        Scene replacementScene("Later project");
+        EditHistory nextHistory;
+        require(replacementScene.attach(Scene::instantiateModel(*newer)), "project switch fixture missing");
+        tasks.finish(tasks.tasks.size() - 1);
+        require(!textures.poll(replacementScene, nextHistory) && !textures.busy() && !nextHistory.canUndo() &&
+            !replacementScene.getMeshNodes().front()->getMeshes().front()->hasMaterialOverrides() &&
+            !mesh.hasMaterialOverrides(), "late image crossed projects");
+    }
+    start(replacement, "map.baseColor");
+    auto returning = scene.detach(node);
+    require(returning && scene.attach(std::move(returning)) && !finish() && !history.canUndo() &&
+        !mesh.hasMaterialOverrides(), "late image crossed subtree detach and reattach");
     start(replacement, "map.baseColor");
     auto removed = scene.detach(node);
     require(removed && !finish() && !history.canUndo() && !sibling.hasMaterialOverrides(),
