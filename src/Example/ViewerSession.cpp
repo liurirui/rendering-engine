@@ -122,6 +122,10 @@ Scene& ViewerSession::initializeScene(AssetManager& assets, ViewerLegacyScene le
         initializeLegacyScene(assets, legacyScene);
         break;
     }
+    // 阴影等旧示例先按原 API 配灯。在文档登记和首帧提取之前移交给可编辑层级。
+    const auto count = scene_.GetAllLights().size();
+    if (scene_.promoteLightsToNodes().size() != count)
+        throw std::runtime_error("Viewer light nodes could not be attached.");
     return scene_;
 }
 
@@ -137,8 +141,9 @@ void ViewerSession::initializeLegacyScene(AssetManager& assets, ViewerLegacyScen
     }
     scene_.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
     scene_.AddLight(LightType::Direction, glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1.f), 2.f);
+    std::array<ViewerLightEmitter, 4> pointLights{};
     if (legacyScene == ViewerLegacyScene::OpenGL) {
-        pointLights_ = {
+        pointLights = {
             addViewerPointLight(scene_, assets, "Red Point Light",
                 {0.f, 6.f, 5.f}, {1.f, 0.f, 0.f}, 1.f, 7.f, {6.f, 0.f, 0.f}),
             addViewerPointLight(scene_, assets, "Green Point Light",
@@ -151,12 +156,12 @@ void ViewerSession::initializeLegacyScene(AssetManager& assets, ViewerLegacyScen
     } else {
         camera_.setPosition({0.f, 1.75f, 2.f});
         camera_.setOrientation(-90.f, -26.f);
-        pointLights_[0] = addViewerPointLight(scene_, assets, "Violet Point Light",
+        pointLights[0] = addViewerPointLight(scene_, assets, "Violet Point Light",
             {.6f, 1.f, -.75f}, {.8f, .6f, 1.f}, 1.f, 8.f, {2.5f, 1.55f, 4.1f});
     }
-    accentLights_ = addViewerAccentLights(scene_, assets);
+    const auto accentLights = addViewerAccentLights(scene_, assets);
     if (legacyScene == ViewerLegacyScene::VulkanSmoke) {
-        if (!pointLights_[0].hasEmitter() || std::any_of(accentLights_.begin(), accentLights_.end(),
+        if (!pointLights[0].hasEmitter() || std::any_of(accentLights.begin(), accentLights.end(),
             [](const ViewerLightEmitter& light) { return !light.hasEmitter(); }))
             throw std::runtime_error("Vulkan Viewer light emitter failed to load.");
     }
@@ -190,8 +195,6 @@ void ViewerSession::advanceFrame(double monotonicSeconds, const ViewerFrameInput
     sceneSeconds_ += elapsed;
     options.time = static_cast<float>(sceneSeconds_);
     flyCamera_.move(input.cameraMotion, static_cast<float>(elapsed));
-    for (const auto& light : pointLights_) light.syncLightPosition(scene_);
-    for (const auto& light : accentLights_) light.syncLightPosition(scene_);
     if (isTemporalDemo() && temporalInput_.update(input.temporalKeys, temporalDemo_, scene_, camera_, input.acceptTemporalKeys))
         options.resetMotionHistory = true;
     if (elapsed > 0.) scene_.advanceModelPlaybacks(elapsed);

@@ -87,9 +87,13 @@ public:
 	// 按标识在当前场景树中查找，返回的指针仅供借用。
 	SceneNode* findNode(SceneNode::Id id) const;
 	// 方向光的 param 是方向，点光和聚光灯的 param 是位置。
+	// 旧接口只管理独立灯。节点灯随可见层级提取，不重复放入旧列表。
 	Light* AddLight(LightType type, const glm::vec3& param,
 		const glm::vec3& color, float intensity);
 
+	// 初始化结束后可一次性把独立灯转为根下的可编辑节点。此后不能再借用原灯指针。
+	// 已提取的旧帧继续持有原集合。返回节点按原灯序排列。
+	std::vector<SceneNode*> promoteLightsToNodes();
 	const LightCollection& GetAllLights() const { return *lights_; }
 	std::shared_ptr<const LightCollection> retainLights() const { return lights_; }
 	const std::vector<std::unique_ptr<SceneNode>>& getRootChildren() const { return root_->getChildren(); }
@@ -122,7 +126,7 @@ private:
 		bool allowDeformedBounds);
 	std::optional<MeshHit> pickRay(const glm::dvec3& origin, const glm::dvec3& direction, bool allowDeformedBounds);
 	std::size_t updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged);
-	static void collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeFog);
+	static void collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeComponents);
 	std::string environmentHdrPath_;
 };
 

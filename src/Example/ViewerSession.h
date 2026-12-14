@@ -64,8 +64,6 @@ private:
     ViewerTemporalDemo temporalDemo_;
     ViewerTemporalInput temporalInput_;
     std::optional<MaterialTarget> floorTarget_;
-    std::array<ViewerLightEmitter, 4> pointLights_{};
-    std::array<ViewerLightEmitter, 3> accentLights_{};
     SceneNode* directionalShadowCaster_ = nullptr;
     SceneNode::Id initialSelection_ = 0;
     SceneNode::Id character_ = 0;

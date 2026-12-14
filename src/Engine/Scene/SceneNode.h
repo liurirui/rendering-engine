@@ -3,6 +3,7 @@
 #include "Transform.h"
 #include <Scene/Mesh.h>
 #include <Base/FogMedium.h>
+#include <Base/Light.h>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -13,6 +14,23 @@ NAMESPACE_START
 
 class Scene;
 class ModelPlayback;
+
+// 灯的位置就是节点原点。方向从灯指向受光区，按世界矩阵的线性部分变换后归一化。
+// 范围按世界米计算，锥角为度。模型缩放不改变范围、角度或强度。
+struct SceneLight {
+    LightType type = LightType::Point;
+    bool enabled = true;
+    glm::vec3 color{1.f};
+    float intensity = 1.f;
+    glm::vec3 direction{0.f, 0.f, -1.f};
+    float range = 8.f;
+    LocalLightAttenuationModel attenuationModel = LocalLightAttenuationModel::Legacy;
+    glm::vec3 attenuation{1.f, .09f, .032f};
+    float innerAngle = 20.f;
+    float outerAngle = 28.f;
+    bool castShadows = false;
+    DirectionalShadowSettings directionalShadow;
+};
 
 class SceneNode final {
 public:
@@ -36,6 +54,10 @@ public:
     const std::vector<std::unique_ptr<Mesh>>& getMeshes() const { return meshes_; }
     const std::vector<std::unique_ptr<SceneNode>>& getChildren() const { return children_; }
     SceneNode* getParent() const { return parent_; }
+    const std::optional<SceneLight>& getLight() const { return light_; }
+    void setLight(std::optional<SceneLight> light) { light_ = light; }
+    // 读取已同步世界矩阵。没有有效照射方向时返回空值，点光无需方向。
+    std::optional<glm::vec3> worldLightDirection() const;
     const std::optional<FogMedium>& getFogMedium() const { return fogMedium_; }
     void setFogMedium(std::optional<FogMedium> medium) { fogMedium_ = medium; }
     // 槽号按挂入顺序分配，在节点存活期间不复用。移除后旧目标立即失效。
@@ -64,6 +86,7 @@ private:
     std::vector<std::unique_ptr<Mesh>> meshes_;
     std::vector<std::unique_ptr<SceneNode>> children_;
     std::optional<FogMedium> fogMedium_;
+    std::optional<SceneLight> light_;
     SceneNode* parent_ = nullptr;
     bool sceneRoot_ = false;
     bool visible_ = true;

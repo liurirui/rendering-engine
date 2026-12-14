@@ -292,7 +292,7 @@ MSAA 开启时，Scene Pass 写入多采样 HDR、Bloom mask 和深度。Light D
 
 OpenGL RHI 在顶层 Pass 开始时报告并清除遗留错误。多采样 Pass 临时禁用宿主的 sample mask、sample coverage、alpha-to-coverage、alpha-to-one 和 sample shading，结束后恢复其开关，保留宿主设定的覆盖值和最小逐采样着色比例。Vulkan RHI 每帧记录验证错误计数基线，只用相对该基线新增的错误判断当前输出。Context 的累计诊断仍用于日志和测试。
 
-具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。同一相机服务多个视口时，宿主可在每次提交的 `RenderFrameOptions::viewId` 中指定视口槽和世代，重用槽位时递增世代。两项默认均为零，保留单视口用法。Renderer 当前保存一套 Afterimage 残影历史，切换槽位或世代时从本次 HDR 重新累积，切回也会重新累积。两种输入入口共用渲染队列、Pass 和帧输出。 Scene 适配函数声明在 `Scene/SceneRendering.h`。它复制世界矩阵、局部 Bounds 和环境路径，共享网格与材质，并在输入的 `lightLifetime` 中持有 Scene 的灯光集合。复制输入会延长同一批灯光对象的生命周期；Scene 销毁后仍可提交。提取时记录点光顺序与主方向光，之后对这些灯光的属性编辑仍然可见。手工填入灯光指针的宿主继续负责其生命周期；并发编辑与提交需要由宿主同步。显式提交该结果使用直接提交入口的历史身份规则。每个提取的 `RenderInstance::key` 由节点 ID 与节点内按挂入顺序分配且不复用的 Mesh 槽号组成，使用范围为本世界。可见性、改父和其他子网格是否具备资源均不影响键。新节点使用新 ID。直接提交的宿主可提供自己的稳定键，默认留空仍可渲染。
+具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。同一相机服务多个视口时，宿主可在每次提交的 `RenderFrameOptions::viewId` 中指定视口槽和世代，重用槽位时递增世代。两项默认均为零，保留单视口用法。Renderer 当前保存一套 Afterimage 残影历史，切换槽位或世代时从本次 HDR 重新累积，切回也会重新累积。两种输入入口共用渲染队列、Pass 和帧输出。 Scene 适配函数声明在 `Scene/SceneRendering.h`。它复制世界矩阵、局部 Bounds 和环境路径，共享网格与材质，并在输入的 `lightLifetime` 中持有 Scene 的旧独立灯光集合。复制输入会延长同一批灯光对象的生命周期；Scene 销毁后仍可提交。提取时记录点光顺序与主方向光，之后对旧独立灯的属性编辑仍然可见。节点灯的世界空间副本则由 `nodeLightLifetime` 持有，后续编辑和移除不影响旧帧。手工填入灯光指针的宿主继续负责其生命周期；并发编辑与提交需要由宿主同步。显式提交该结果使用直接提交入口的历史身份规则。每个提取的 `RenderInstance::key` 由节点 ID 与节点内按挂入顺序分配且不复用的 Mesh 槽号组成，使用范围为本世界。可见性、改父和其他子网格是否具备资源均不影响键。新节点使用新 ID。直接提交的宿主可提供自己的稳定键，默认留空仍可渲染。
 
 宿主可用 `extractRenderFrameInput(scene, previous)` 传入前一次模拟的快照。同世界内唯一匹配的实例把前次的世界矩阵复制到 `previousWorldMatrix`。新出现的实例、已换世界或前次键重复的实例保留空值。宿主选择何时替换前次快照，因此为多个视口提取不会推进姿态。单参数提取只提供当前矩阵，直接提交也可自行提供前次矩阵。
 
@@ -362,9 +362,11 @@ Renderer 按设备均匀块字节上限准备 `Skin` 调色板。关节表超限
 
 Viewer 创建的默认地板经同一个 `Scene::attach` 入树。Example 用 `MeshAsset` 描述几何，经 AssetManager 创建 `MeshResource` 并加载 sRGB 木纹。地板快捷入口与材质面板共用异步换图命令。
 
-Example 为点光源配上同位置的灯体网格。灯体共用轴对齐的立方体几何，材质的 HDR 自发光颜色独立于点光照明参数，由 PBR 场景 Pass 写入场景颜色和 Bloom mask。灯体不投影。OpenGL Viewer 在提交帧前用灯体当前的场景树变换更新点光位置。
+场景节点可持有一个 `SceneLight`，与外观网格或雾独立共存。灯的位置取节点世界原点，方向取局部照射向量经世界矩阵线性部分变换后的单位向量，非均匀缩放会改变斜向向量的方向。作用范围、光强和锥角不跟随缩放。层级隐藏、灯关闭或照射方向退化时不提取该灯。Renderer 仍支持一盏主方向光，先取旧集合的首个方向光，否则取可见层级里首个已开启且方向有效的方向光。独立灯和节点灯分开持有，点光与聚光的世界空间副本进入原有表面、阴影和体积路径。
 
-Scene 独占根节点，并与提取结果共享灯光集合的生命周期。每个 `SceneNode` 独占其子节点和 Mesh 实例，节点是声明为 `final` 的具体类型。用具名的 `std::unique_ptr<SceneNode>` 调用 `scene.attach(std::move(node), parent)` 时，成功才转移所有权，失败后可用同一个指针重试。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点地址、ID 和局部矩阵。`Scene::detach` 将子树的 `unique_ptr` 交回调用方。`getChildren()`、`getRootChildren()`、`getMeshes()` 和 `GetAllLights()` 返回集合的常量引用。遍历时可用 `const auto&` 访问条目，需要传递借用指针时用 `.get()`。调整树或追加元素后应重新取得迭代器。
+Viewer 初始化完成时，`Scene::promoteLightsToNodes` 将示例按旧接口创建的独立灯一次性转成层级节点。转交后旧的借用指针失效，已提取快照保留原集合。经典示例为点光源配上同节点的灯体网格。灯体共用轴对齐的立方体几何，材质的 HDR 自发光颜色独立于点光照明参数，由 PBR 场景 Pass 写入场景颜色和 Bloom mask。灯体不投影。场景提取从同一世界矩阵读取灯体和灯的位置。显式开启的旧渲染调试标记包含聚光灯。
+
+Scene 独占根节点，并与提取结果共享旧独立灯光集合的生命周期。每个 `SceneNode` 独占其子节点和 Mesh 实例，节点是声明为 `final` 的具体类型。用具名的 `std::unique_ptr<SceneNode>` 调用 `scene.attach(std::move(node), parent)` 时，成功才转移所有权，失败后可用同一个指针重试。`Scene::reparent` 拒绝跨场景节点和循环关系，保留节点地址、ID 和局部矩阵。`Scene::detach` 将子树的 `unique_ptr` 交回调用方。`getChildren()`、`getRootChildren()`、`getMeshes()` 和 `GetAllLights()` 返回集合的常量引用。遍历时可用 `const auto&` 访问条目，需要传递借用指针时用 `.get()`。调整树或追加元素后应重新取得迭代器。
 
 节点只保存自身的可见开关。生成绘制、阴影候选和拾取时统一遍历可见网格，隐藏父节点会跳过整棵子树。恢复父节点时仍遵守子节点自己的开关。Editor 的场景树始终列出隐藏节点。Editor 跨帧保存场景 ID、节点 ID 和可选的稳定 Mesh 槽号。槽号在列表重排后保持不变，节点 ID 在换父节点后保持有效。Scene 的 ID 索引借用根节点和全部已挂载后代。attach 登记整棵子树，detach 移除其所有条目，场景内改父保留条目。`Scene::findNode` 通过该索引解析 ID，切换场景或子树已摘除时，Editor 清除失效选择。
 

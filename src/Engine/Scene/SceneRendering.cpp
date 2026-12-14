@@ -8,6 +8,45 @@
 
 NAMESPACE_START
 
+namespace {
+std::unique_ptr<Light> snapshotLight(const SceneNode& node) {
+    const auto& source = *node.getLight();
+    if (!source.enabled) return {};
+    const auto direction = node.worldLightDirection();
+    if (source.type == LightType::Direction) {
+        if (!direction) return {};
+        auto sun = std::make_unique<DirectionLight>(*direction, source.color, source.intensity);
+        sun->shadowSettings = source.directionalShadow;
+        if (!source.castShadows) sun->shadowSettings.width = sun->shadowSettings.height = 0;
+        return sun;
+    }
+    const auto position = glm::vec3(node.getTransform().worldMatrix()[3]);
+    if (glm::any(glm::isnan(position)) || glm::any(glm::isinf(position))) return {};
+    std::unique_ptr<PointLight> light;
+    if (source.type == LightType::Spot) {
+        if (!direction) return {};
+        auto spot = std::make_unique<SpotLight>(position, *direction, source.color, source.intensity);
+        spot->setCone(source.innerAngle, source.outerAngle);
+        light = std::move(spot);
+    } else if (source.type == LightType::Point) {
+        light = std::make_unique<PointLight>(position, source.color, source.intensity);
+    } else return {};
+    light->setRange(source.range);
+    light->castShadows = source.castShadows;
+    if (source.attenuationModel == LocalLightAttenuationModel::InverseSquare)
+        light->setIntensityCandela(source.intensity);
+    else
+        light->setAttenuation(source.attenuation.x, source.attenuation.y, source.attenuation.z);
+    return light;
+}
+
+void appendLight(RenderFrameInput& input, const Light& light) {
+    if (const auto* spot = dynamic_cast<const SpotLight*>(&light)) input.spotLights.push_back(spot);
+    else if (const auto* point = dynamic_cast<const PointLight*>(&light)) input.pointLights.push_back(point);
+    else if (!input.directionalLight) input.directionalLight = dynamic_cast<const DirectionLight*>(&light);
+}
+}
+
 RenderFrameInput extractRenderFrameInput(Scene& scene) {
     scene.updateWorldTransforms();
     RenderFrameInput input;
@@ -15,15 +54,16 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
     input.meshEditRevision = scene.meshEditRevision();
     input.environmentHdrPath = scene.getEnvironmentHdrPath();
     input.lightLifetime = scene.retainLights();
-    input.directionalLight = scene.GetMainDirectionalLight();
-    for (const auto& light : *input.lightLifetime) {
-        if (const auto* spot = dynamic_cast<const SpotLight*>(light.get())) {
-            input.spotLights.push_back(spot);
-        } else if (const auto* point = dynamic_cast<const PointLight*>(light.get())) {
-            input.pointLights.push_back(point);
-        }
-    }
+    for (const auto& light : *input.lightLifetime) appendLight(input, *light);
+    std::shared_ptr<LightCollection> snapshots;
     for (const SceneNode* node : scene.getVisibleRenderNodes()) {
+        if (node->getLight()) {
+            if (auto light = snapshotLight(*node)) {
+                if (!snapshots) snapshots = std::make_shared<LightCollection>();
+                appendLight(input, *light);
+                snapshots->push_back(std::move(light));
+            }
+        }
         const auto& world = node->getTransform().worldMatrix();
         if (const auto& medium = node->getFogMedium()) input.fogMedia.push_back({*medium, world});
         for (const auto& mesh : node->getMeshes()) {
@@ -50,6 +90,7 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
             input.instances.push_back(std::move(instance));
         }
     }
+    input.nodeLightLifetime = std::move(snapshots);
     return input;
 }
 

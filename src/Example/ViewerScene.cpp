@@ -395,9 +395,6 @@ bool ViewerTemporalDemo::update(Scene& scene, bool toggle, bool step, bool rewin
 ViewerLightEmitter addViewerPointLight(Scene& scene, AssetManager& assets, const char* name,
     const glm::vec3& position, const glm::vec3& lightColor, float intensity, float range,
     const glm::vec3& emissiveColor) {
-    auto* light = static_cast<PointLight*>(scene.AddLight(LightType::Point, position, lightColor, intensity));
-    light->setRange(range);
-
     MeshAsset emitter;
     emitter.name = name;
     emitter.hasNormals = true;
@@ -429,9 +426,14 @@ ViewerLightEmitter addViewerPointLight(Scene& scene, AssetManager& assets, const
     emitter.material->material.emissiveColor = emissiveColor;
 
     auto* node = attachViewerMesh(scene, assets, emitter, "viewer:point-light-emitter", false);
-    if (!node) return {light, 0};
+    if (!node) return {};
+    SceneLight light;
+    light.color = lightColor;
+    light.intensity = intensity;
+    light.range = range;
+    node->setLight(light);
     node->getTransform().setLocalPosition(position);
-    return {light, node->getId()};
+    return {node->getId()};
 }
 
 std::array<ViewerLightEmitter, 3> addViewerAccentLights(Scene& scene, AssetManager& assets) {
@@ -445,18 +447,6 @@ std::array<ViewerLightEmitter, 3> addViewerAccentLights(Scene& scene, AssetManag
         addViewerPointLight(scene, assets, "Magenta Point Light",
             {13.f, .24f, -10.f}, {1.f, .14f, .72f}, .8f, 2.5f, {7.5f, 1.2f, 5.2f}),
     };
-}
-
-void ViewerLightEmitter::syncLightPosition(const Scene& scene) const {
-    const auto* node = scene.findNode(nodeId);
-    if (!node || !light) return;
-
-    // 上次渲染后编辑器可能已修改变换，因此使用当前局部矩阵。
-    glm::vec4 position(0.0f, 0.0f, 0.0f, 1.0f);
-    for (auto* ancestor = node; ancestor; ancestor = ancestor->getParent()) {
-        position = ancestor->getTransform().getLocalMatrix() * position;
-    }
-    light->setPosition(glm::vec3(position));
 }
 
 }

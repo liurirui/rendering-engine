@@ -57,6 +57,8 @@ cmake --build build/vulkan --config Release
 
 用 `--pbr-grid-demo` 打开材质球网格。上排为非金属，下排为金属，粗糙度从左到右为 0.08、0.26、0.44、0.66、0.91。启用 Vulkan 的构建可运行 CTest `pbr_grid_parity`，用固定 HDR 热点测量两端的线性 HDR 峰值及法线偏转。将 Vulkan Release 构建到 `build/vulkan` 后，可从仓库根目录在 PowerShell 中运行 `./build/vulkan/tests/Release/backend_render_parity.exe --capture-pbr-grid build/pbr-grid-evidence` 导出两端的基准与法线偏转预览，输出目录须为空。
 
+经典场景与阴影示例中的灯可在层级里找到。隐藏父节点会同时停用下级灯。点光灯体材质的自发光与灯的照明强度彼此独立。
+
 未指定演示或模型时，Viewer 直接打开材质展台并选中首颗材质球。两个后端接受同一组展示 ID，`--scene=pbr` 是材质展台，`--scene=local-fog` 是光雾，`--scene=motion` 是运动测试，`--scene=character` 是可播放的 Vampire。已有演示参数仍可使用。`--tick=30` 将场景时间固定为 0.5 秒。`--scene-snapshot=build/character.ppm` 将已呈现的首帧写入现有目录后退出，可加 `--no-ui` 获取纯画面。Vulkan 窗口截图需要交换链传输读回能力。
 
 工作台默认以 1280×720 启动。中间的场景画面用于左键选取、滚轮变焦和按住右键漫游。工具栏提供选择、移动、旋转与缩放。窄窗下用 **Panels** 临时打开面板。调整窗口大小后，等新画面显示再操作。体积切片、时域诊断和改变画面坐标的镜头效果下暂停视口交互。`--no-ui` 沿用全窗呈现。

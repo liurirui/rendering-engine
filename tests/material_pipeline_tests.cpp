@@ -426,14 +426,19 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     const glm::vec3 blueLight(0.f, 0.f, 1.f);
     const auto lamp = addViewerPointLight(lampScene, assets, "Test Point Light",
         {1.f, 0.f, 0.f}, blueLight, 1.f, 4.f, {0.f, 0.f, 9.2f});
-    require(lamp.hasEmitter() && lamp.light != nullptr, "Viewer point light did not create an emitter");
+    const auto before = extractRenderFrameInput(lampScene);
+    require(lamp.hasEmitter() && before.pointLights.size() == 1 && lampScene.GetAllLights().empty(),
+        "Viewer point light did not create exactly one node light");
     auto* lampNode = lampScene.findNode(lamp.nodeId);
-    require(lampNode && lampNode->getTransform().localPosition() == lamp.light->getPosition() &&
-        lamp.light->getColor() == blueLight && !lampNode->getMeshes().front()->castShadows,
+    const auto* lampLight = before.pointLights.front();
+    require(lampNode && lampNode->getTransform().localPosition() == lampLight->getPosition() &&
+        lampLight->getColor() == blueLight && !lampNode->getMeshes().front()->castShadows,
         "Viewer light emitter changed the point light's illumination");
+    const auto oldPosition = lampLight->getPosition();
     lampNode->getTransform().setLocalPosition(glm::vec3(0.f));
-    lamp.syncLightPosition(lampScene);
-    require(lamp.light->getPosition() == glm::vec3(0.f), "moving the Viewer emitter did not move the point light");
+    const auto after = extractRenderFrameInput(lampScene);
+    require(after.pointLights.size() == 1 && after.pointLights.front()->getPosition() == glm::vec3(0.f) &&
+        lampLight->getPosition() == oldPosition, "moving the Viewer emitter did not isolate the old light snapshot");
 
     options.clearColor = glm::vec4(.28f, .14f, .06f, 1.f);
     options.bloom.enabled = false;

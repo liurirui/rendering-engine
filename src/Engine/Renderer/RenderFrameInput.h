@@ -76,6 +76,8 @@ struct RenderFrameInput {
     std::vector<RenderFogMedium> fogMedia;
     // 同一世界内发布网格编辑后递增，避免时域累积混合修改前的画面。
     std::uint64_t meshEditRevision = 0;
+    // 节点灯的世界空间副本随帧共享，节点被移动或移除也不会改写旧快照。
+    std::shared_ptr<const LightCollection> nodeLightLifetime;
 };
 
 NAMESPACE_END

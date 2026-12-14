@@ -32,11 +32,11 @@ Scene::Scene(const std::string& sceneName)
 	nodesById_.emplace(root_->getId(), root_.get());
 }
 
-void Scene::collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeFog) {
+void Scene::collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeComponents) {
 	if (visibleOnly && !node->isVisibleSelf()) return;
-	if (!node->getMeshes().empty() || (includeFog && node->getFogMedium())) objects.push_back(node);
+	if (!node->getMeshes().empty() || (includeComponents && (node->getFogMedium() || node->getLight()))) objects.push_back(node);
 	for (const auto& child : node->getChildren()) {
-		collectRenderNodes(child.get(), objects, visibleOnly, includeFog);
+		collectRenderNodes(child.get(), objects, visibleOnly, includeComponents);
 	}
 }
 
@@ -489,6 +489,49 @@ void Scene::createModel(const std::string& modelPath, AssetManager& assets) {
 	Logger::Info("Scene model created. path=" + modelPath);
 }
 
+
+std::vector<SceneNode*> Scene::promoteLightsToNodes() {
+    std::vector<SceneNode*> nodes;
+    if (lights_->empty()) return nodes;
+    nodes.reserve(lights_->size());
+    for (const auto& light : *lights_) {
+        SceneLight data;
+        data.type = light->getType();
+        data.enabled = light->Switch;
+        data.color = light->getColor();
+        data.intensity = light->getIntensity();
+        const auto* spot = dynamic_cast<const SpotLight*>(light.get());
+        const auto* point = dynamic_cast<const PointLight*>(light.get());
+        auto node = std::make_unique<SceneNode>(spot ? "Spot Light" : point ? "Point Light" : "Directional Light");
+        if (point) {
+            node->getTransform().setLocalPosition(point->getPosition());
+            data.range = point->getRange();
+            data.attenuationModel = point->attenuationModel();
+            data.attenuation = {point->getConstantAttenuation(), point->getLinearAttenuation(), point->getQuadraticAttenuation()};
+            data.castShadows = point->castShadows;
+            if (spot) {
+                data.direction = spot->getDirection();
+                data.innerAngle = spot->innerHalfAngle();
+                data.outerAngle = spot->outerHalfAngle();
+            }
+        } else {
+            const auto& sun = static_cast<const DirectionLight&>(*light);
+            data.direction = sun.getDirection();
+            data.directionalShadow = sun.shadowSettings;
+            data.castShadows = sun.shadowSettings.width > 0 && sun.shadowSettings.height > 0;
+        }
+        node->setLight(data);
+        nodes.push_back(node.get());
+        if (!attach(std::move(node))) {
+            nodes.pop_back();
+            for (auto* previous : nodes) detach(previous);
+            return {};
+        }
+    }
+    lights_ = std::make_shared<LightCollection>();
+    mainDirectionalLight = nullptr;
+    return nodes;
+}
 
 DirectionLight* Scene::GetMainDirectionalLight() const {
 	return mainDirectionalLight;

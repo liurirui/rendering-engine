@@ -31,6 +31,14 @@ if(MSVC)
 endif()
 add_test(NAME material_schema COMMAND material_schema_tests)
 
+add_executable(scene_lights_tests scene_lights_tests.cpp)
+set_property(TARGET scene_lights_tests PROPERTY FOLDER "Tests")
+target_link_libraries(scene_lights_tests PRIVATE engine)
+if(MSVC)
+    target_compile_options(scene_lights_tests PRIVATE /utf-8)
+endif()
+add_test(NAME scene_lights COMMAND scene_lights_tests)
+
 add_executable(mesh_picking_tests mesh_picking_tests.cpp)
 set_property(TARGET mesh_picking_tests PROPERTY FOLDER "Tests")
 target_link_libraries(mesh_picking_tests PRIVATE engine)
@@ -88,7 +96,7 @@ if(MSVC)
     target_link_libraries(material_pipeline_tests PRIVATE legacy_stdio_definitions)
     target_compile_options(material_pipeline_tests PRIVATE /utf-8)
 endif()
-foreach(test_target IN ITEMS mesh_picking_tests render_graph_tests material_pipeline_tests model_import_tests material_schema_tests material_edit_tests)
+foreach(test_target IN ITEMS scene_lights_tests mesh_picking_tests render_graph_tests material_pipeline_tests model_import_tests material_schema_tests material_edit_tests)
     add_custom_command(TARGET ${test_target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_SOURCE_DIR}/src/3rdparty/assimp/lib/dll/assimp-vc142-mt.dll"

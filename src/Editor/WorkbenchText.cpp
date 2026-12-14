@@ -166,6 +166,9 @@ const char* translation(std::string_view key) {
         {"Metal | Roughness 44%", "金属 · 粗糙度 44%"},
         {"Metal | Roughness 66%", "金属 · 粗糙度 66%"},
         {"Metal | Roughness 91%", "金属 · 粗糙度 91%"},
+        {"Directional Light", "方向光"},
+        {"Spot Light", "聚光灯"},
+        {"Point Light", "点光源"},
         {"Red Point Light", "红色点光源"},
         {"Green Point Light", "绿色点光源"},
         {"Blue Point Light", "蓝色点光源"},
@@ -726,6 +729,8 @@ const char* meshCaption(const Mesh& mesh) {
 const char* nodeCaption(const SceneNode& node) {
     const auto& meshes = node.getMeshes();
     if (meshes.size() == 1 && node.GetName() == meshes.front()->name) return meshCaption(*meshes.front());
+    if (node.getLight() && (node.GetName() == "Directional Light" || node.GetName() == "Point Light" ||
+        node.GetName() == "Spot Light")) return uiText(node.GetName().c_str());
     if (node.getFogMedium() && (node.GetName() == "Box fog" || node.GetName() == "Sphere fog"))
         return uiText(node.GetName().c_str());
     return node.GetName().c_str();

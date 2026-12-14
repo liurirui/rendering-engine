@@ -1198,7 +1198,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         }
         addForwardPass("sceneTransparent", transparentFramebuffer_, ForwardQueue::Transparent, transmission, fogInputs);
     }
-    if (options.debugLightMarkers && (mainLight || !input.pointLights.empty())) {
+    if (options.debugLightMarkers && (mainLight || !input.pointLights.empty() || !input.spotLights.empty())) {
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
     }
     if (!multisampled) {
@@ -1259,7 +1259,8 @@ void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const Camera
     }
 
     const auto* direction = input.directionalLight;
-    const auto& pointLights = input.pointLights;
+    auto pointLights = input.pointLights;
+    pointLights.insert(pointLights.end(), input.spotLights.begin(), input.spotLights.end());
     graph.addPass("lightDebugPass",
         {RenderGraphResourceAccess::colorAttachment(sceneResource, lightDebugFramebuffer_.colorAttachments.front()),
             RenderGraphResourceAccess::depthAttachment(sceneDepth, lightDebugFramebuffer_.depthStencilAttachment,

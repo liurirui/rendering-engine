@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <utility>
 
 NAMESPACE_START
@@ -16,6 +17,14 @@ SceneNode::Id nextNodeId() {
 
 SceneNode::SceneNode(const std::string& name) : id_(nextNodeId()), name_(name) {}
 SceneNode::~SceneNode() = default;
+
+std::optional<glm::vec3> SceneNode::worldLightDirection() const {
+    if (!light_ || light_->type == LightType::Point) return {};
+    const auto axis = glm::dmat3(transform_.worldMatrix()) * glm::dvec3(light_->direction);
+    const auto length = glm::length(axis);
+    if (!(length > 0.) || !std::isfinite(length)) return {};
+    return glm::vec3(axis / length);
+}
 
 void SceneNode::markMotionDiscontinuity() {
     ++motionGeneration_;

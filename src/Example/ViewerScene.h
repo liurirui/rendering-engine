@@ -107,11 +107,9 @@ private:
 };
 
 struct ViewerLightEmitter {
-    PointLight* light = nullptr; // 从场景借用。
     std::uint64_t nodeId = 0;
 
     bool hasEmitter() const { return nodeId != 0; }
-    void syncLightPosition(const Scene& scene) const;
 };
 
 ViewerLightEmitter addViewerPointLight(Scene& scene, AssetManager& assets, const char* name,

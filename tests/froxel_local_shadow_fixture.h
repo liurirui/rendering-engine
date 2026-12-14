@@ -171,6 +171,45 @@ void verifyFroxelLocalShadows(realtimerenderingengine::RenderContext& context, c
         std::cout << backend << " fog integration failure published zero volume shadow projections, analytic RGB error="
             << error << '\n';
     }
+    // 同一旧夹具交给节点层级后只保留聚光，验证提取、表面、阴影图集和体积看见同一盏灯。
+    const auto nodes = scene.promoteLightsToNodes();
+    require(nodes.size() == 3 && scene.GetAllLights().empty(), "legacy light migration duplicated a light");
+    nodes[0]->setVisible(false);
+    nodes[2]->setVisible(false);
+    auto* lamp = nodes[1];
+    board->getTransform().setLocalPosition({-4.f, 2.f, .84f});
+    options.froxelFog.directionalLighting.enabled = false;
+    const auto sample = [&](bool active) {
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        submitFrame();
+        require(frame.color && frame.opaqueColor && frame.sceneFog == SceneFogStatus::Froxel &&
+            frame.froxelFog.localShadowProjections == (active ? 1u : 0u) &&
+            frame.localShadows.requestedTiles == (active ? 1u : 0u) && !renderer.getLastRenderGraphStats().failedPassCount,
+            "node spotlight did not publish the expected surface and volume shadow projection");
+        const auto surface = glm::vec3(readPixels(*frame.opaqueColor)[center]);
+        const auto fogged = glm::vec3(readPixels(*frame.color)[center]);
+        return Probe{surface, fogged - transmittance * surface, frame.localShadows};
+    };
+    const auto on = sample(true);
+    const auto repeat = sample(true);
+    lamp->getTransform().setLocalRotation({0.f, 180.f, 0.f});
+    const auto turned = sample(true);
+    lamp->getTransform().setLocalRotation({});
+    lamp->getTransform().setLocalPosition(lightPosition + glm::vec3(.12f, 0.f, 0.f));
+    const auto moved = sample(true);
+    auto data = *lamp->getLight();
+    data.enabled = false;
+    lamp->setLight(data);
+    const auto dark = sample(false);
+    std::cout << backend << " node spot surface B on/turned/moved/off=" << on.surface.b << '/' << turned.surface.b
+              << '/' << moved.surface.b << '/' << dark.surface.b << ", fog B=" << on.scattering.b << '/'
+              << turned.scattering.b << '/' << moved.scattering.b << '/' << dark.scattering.b << '\n';
+    require(on.atlas.renderedTiles == 1 && repeat.atlas.reusedTiles == 1 && turned.atlas.renderedTiles == 1 &&
+        moved.atlas.renderedTiles == 1 && on.surface.b > dark.surface.b + .05f && moved.surface.b > dark.surface.b + .05f &&
+        on.scattering.b > dark.scattering.b + .009f && moved.scattering.b > dark.scattering.b + .009f &&
+        std::abs(turned.surface.b - dark.surface.b) < .001f && std::abs(turned.scattering.b - dark.scattering.b) < .001f,
+        "turning, moving or disabling the node spot did not update fog, shadows and surfaces together");
 }
 
 } // 命名空间 volume_test 结束
