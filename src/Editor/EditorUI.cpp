@@ -396,7 +396,7 @@ void EditorUI::drawHierarchyNode(Scene& scene, SceneNode& object, SceneNode*& se
         object.GetName().find(search_) == std::string::npos);
     if (dim) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     const auto caption = compactLabel(name, ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing());
-    if (filtered && !children.empty()) ImGui::SetNextItemOpen(true);
+    if ((filtered && !children.empty()) || revealParents_.count(object.getId())) ImGui::SetNextItemOpen(true);
     const bool isOpen = ImGui::TreeNodeEx(filtered ? "match" : "node", flags, "%s", caption.c_str());
     if (dim) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) {
@@ -607,6 +607,8 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
         openModelDialog_ = false;
         inspector_ = {};
         assetDrag_.reset();
+        objectTargets_.clear();
+        revealParents_.clear();
         dropMessage_ = nullptr;
         materialSlotRect_ = {};
         search_[0] = 0;
@@ -1087,6 +1089,102 @@ void EditorUI::drawFiles(PanelContext& ui) {
     }
 }
 
+// 在遍历树之前提交命令，避免在展开节点时使当前子数组或检查器引用失效。
+void EditorUI::drawObjectMenu(PanelContext& ui) {
+    auto& scene = ui.scene;
+    auto& document = ui.document;
+    ImGui::BeginDisabled(document.previewing());
+    if (ImGui::Button(uiText("Objects"), {-1.f, 0.f})) {
+        objectScene_ = scene.getInstanceId();
+        includeDescendants_ = false;
+        objectTargets_ = selection_.items();
+        ImGui::OpenPopup("Object menu");
+    }
+    const float em = ImGui::GetFontSize();
+    ImGui::SetNextWindowSizeConstraints({em * 18.f, 0.f}, {em * 28.f, ImGui::GetIO().DisplaySize.y * .7f});
+    if (ImGui::BeginPopup("Object menu")) {
+        if (objectScene_ != scene.getInstanceId() || selection_.items() != objectTargets_ || document.previewing()) {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            ImGui::EndDisabled();
+            return;
+        }
+        using Id = SceneNode::Id;
+        Id created = 0;
+        bool changed = false;
+        const auto notify = [&](const char* message) {
+            dropMessage_ = message;
+            dropMessageUntil_ = ImGui::GetTime() + 4.;
+        };
+        const bool canMove = !objectTargets_.empty() && std::none_of(objectTargets_.begin(), objectTargets_.end(),
+            [&](const auto& item) {
+                const auto root = scene.modelPlaybackRootId(item.node);
+                return document.lighting().owns(item.node) || (root && root != item.node);
+            });
+        const auto selected = selectedNodeId();
+        const bool single = objectTargets_.size() == 1 && document.isObjectRoot(selected);
+        if (ImGui::MenuItem(uiText("New group"))) {
+            created = document.createGroup(uiText("Object group"));
+            changed = created != 0;
+            if (!changed) notify("Object change rejected");
+        }
+        if (ImGui::MenuItem(uiText("Duplicate object"), nullptr, false, single)) {
+            created = document.duplicateObject(selected);
+            changed = created != 0;
+            if (!changed) notify("Object change rejected");
+        }
+        if (ImGui::MenuItem(uiText("Delete object"), nullptr, false, single)) {
+            changed = document.removeObject(selected);
+            notify(changed ? "Object removed" : "Object change rejected");
+        }
+        if (!single) ImGui::TextDisabled("%s", uiText("Select a group or model root"));
+        if (canMove && !changed) {
+            ImGui::Separator();
+            ImGui::TextDisabled("%s", uiText("Change parent"));
+            if (ImGui::RadioButton(uiText("Keep world"), keepWorld_)) keepWorld_ = true;
+            ImGui::SameLine();
+            if (ImGui::RadioButton(uiText("Keep local"), !keepWorld_)) keepWorld_ = false;
+            ImGui::Checkbox(uiText("Show nested targets"), &includeDescendants_);
+            std::optional<Id> parent;
+            if (ImGui::Selectable(uiText("Scene root"))) parent = 0;
+            // 同名节点按可见树次序区分。行号只用于显示，按钮和命令始终使用节点身份。
+            int line = 0;
+            const auto visit = [&](auto&& self, const SceneNode& node, int depth) -> void {
+                ++line;
+                const auto id = node.getId();
+                if (selection_.contains(id) || document.lighting().owns(id)) return;
+                const auto prefix = std::string((std::min)(depth, 6) * 2, ' ') + std::to_string(line) + "  ";
+                const auto label = compactLabel(prefix + nodeCaption(node), 23.f * em) + "###parent-" + std::to_string(id);
+                if (ImGui::Selectable(label.c_str())) parent = id;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", nodeCaption(node));
+                if (includeDescendants_)
+                    for (const auto& child : node.getChildren()) self(self, *child, depth + 1);
+            };
+            for (const auto& root : scene.getRootChildren()) visit(visit, *root, 0);
+            if (parent) {
+                std::vector<Id> ids;
+                for (const auto& item : objectTargets_) ids.push_back(item.node);
+                changed = document.reparent(ids, *parent,
+                    keepWorld_ ? ProjectDocument::Keep::World : ProjectDocument::Keep::Local);
+                notify(changed ? "Parent updated" : "Parent change rejected");
+            }
+        }
+        if (changed) {
+            if (created) selectNode(scene, created);
+            else selection_.sync(scene);
+            ui.selectedObject = scene.findNode(selectedNodeId());
+            ui.selectedMesh = selection_.primary().mesh(scene);
+            face_.validate(scene, ui.selectedMesh);
+            for (auto* p = ui.selectedObject; p; p = p->getParent())
+                if (p != ui.selectedObject) revealParents_.insert(p->getId());
+            search_[0] = 0;
+            ui.options.resetMotionHistory = true;
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::EndDisabled();
+}
+
 void EditorUI::drawToolbar(PanelContext& ui) {
     const bool scenePresented = ui.presentation.content == EditorDisplayContent::Scene;
     const bool viewportToolsEnabled = scenePresented && !ui.frame.displayLensRemapsCoordinates;
@@ -1439,7 +1537,12 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
     switch (panel) {
     case Panel::Hierarchy: {
         ImGui::BeginDisabled(ui.presentation.content != EditorDisplayContent::Scene || ui.frame.displayLensRemapsCoordinates);
-        if (const auto value = lightingMenu(ui.frame.view)) {
+        const float remaining = ImGui::GetContentRegionAvail().x;
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float actionWidth = ImGui::CalcTextSize(uiText("Objects")).x + ImGui::GetStyle().FramePadding.x * 2.f;
+        const bool sameRow = remaining >= ImGui::CalcTextSize(uiText("Add light or fog")).x +
+            ImGui::GetStyle().FramePadding.x * 2.f + gap + actionWidth;
+        if (const auto value = lightingMenu(ui.frame.view, sameRow ? remaining - actionWidth - gap : -1.f)) {
             if (const auto id = ui.document.lighting().add(*value)) {
                 selection_.choose(scene, {id});
                 ui.selectedObject = scene.findNode(id);
@@ -1450,6 +1553,8 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
                 ui.options.resetMotionHistory = true;
             }
         }
+        if (sameRow) ImGui::SameLine();
+        drawObjectMenu(ui);
         ImGui::EndDisabled();
         ImGui::SetNextItemWidth(-1.f);
         ImGui::InputTextWithHint("##Search", uiText("Search hierarchy"), search_, sizeof(search_));
@@ -1469,6 +1574,7 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
         }
         for (const auto& object : scene.getRootChildren())
             drawHierarchyNode(scene, *object, ui.selectedObject, ui.selectedMesh, ui.document, filtered);
+        revealParents_.clear();
         break;
     }
     case Panel::Inspector: drawInspector(ui); break;

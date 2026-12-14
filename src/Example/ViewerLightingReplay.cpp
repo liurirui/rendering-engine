@@ -286,6 +286,19 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
     // 角色预设有地板、可编辑方向灯和模型根节点。
     require(session.sceneEntry().kind == ViewerSceneKind::Character, "asset replay scene not loaded");
     const auto file = (output_ / "model.renderproj").generic_string();
+    const auto objects = (output_ / "objects.renderproj").generic_string();
+    const auto removed = (output_ / "removed.renderproj").generic_string();
+    const auto primary = document.modelInstanceNode(session.sceneEntry().presetModelId);
+    const auto openMenu = [] {
+        auto* panel = ImGui::FindWindowByName("Hierarchy");
+        require(panel, "missing hierarchy panel");
+        ImGui::ActivateItemByID(panel->GetID(uiText("Objects")));
+    };
+    const auto menuItem = [](const char* label) {
+        auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+        require(!stack.empty() && stack.back().Window, "missing object menu");
+        ImGui::ActivateItemByID(stack.back().Window->GetID(label));
+    };
     switch (step) {
     case 17:
         require(roots.size() == 3 && !document.hasUnsavedChanges(), "missing model");
@@ -353,6 +366,90 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         capture_ = "asset-hidden";
         break;
     }
+    case 40: move(178, 133); break;
+    case 41: press(true); break;
+    case 42: press(false); break;
+    case 44:
+        capture_ = "object-menu";
+        require(selection.primary().node == primary, "hidden model not selected");
+        menuItem(uiText("Duplicate object"));
+        break;
+    case 46:
+        droppedRoot_ = selection.primary().node;
+        require(roots.size() == 5 && roots.back()->getId() == droppedRoot_ && droppedRoot_ != primary &&
+            scene.modelPlayback(droppedRoot_), "object menu did not duplicate the model");
+        capture_ = "object-copy";
+        openMenu();
+        break;
+    case 48: menuItem(uiText("Delete object")); break;
+    case 50:
+        require(roots.size() == 4 && !scene.findNode(droppedRoot_) && !selection.primary().node &&
+            history.undo(scene) && scene.findNode(droppedRoot_) && history.redo(scene) && !scene.findNode(droppedRoot_),
+            "object deletion or stable undo failed");
+        openMenu();
+        break;
+    case 52: menuItem(uiText("New group")); break;
+    case 54:
+        require(roots.size() == 5 && roots.back()->getId() == selection.primary().node &&
+            roots.back()->getChildren().empty() && !scene.modelPlayback(selection.primary().node), "group not created");
+        droppedRoot_ = roots.back()->getId();
+        move(103, 260);
+        break;
+    case 55: press(true); break;
+    case 56: press(false); break;
+    case 58:
+        require(selection.primary().node == primary, "hierarchy row did not select the original");
+        openMenu();
+        break;
+    case 60: {
+        capture_ = "object-targets";
+        auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+        require(!stack.empty() && stack.back().Window, "missing parent targets");
+        // 组是最后一个顶层候选。按实际弹窗边界点击，避免通过控件 ID 跳过滚动和遮挡检查。
+        const auto* popup = stack.back().Window;
+        move(popup->Pos.x + 42.f, popup->Pos.y + popup->Size.y - 16.f);
+        break;
+    }
+    case 61: press(true); break;
+    case 62: press(false); break;
+    case 64:
+        require(roots.size() == 4 && selection.primary().node == primary && scene.findNode(primary) &&
+            scene.findNode(primary)->getParent() == scene.findNode(droppedRoot_) &&
+            history.undo(scene) && roots.size() == 5 && history.redo(scene) && roots.size() == 4,
+            "reparent selection or redo failed");
+        capture_ = "object-grouped";
+        generation_ = scene.getInstanceId();
+        action = ProjectAction{ProjectActionKind::Save, generation_, objects};
+        break;
+    case 66:
+        require(!document.hasUnsavedChanges(), "object save failed");
+        action = ProjectAction{ProjectActionKind::Open, generation_, objects};
+        break;
+    case 69:
+        require(scene.getInstanceId() != generation_ && roots.size() == 4 && primary &&
+            scene.findNode(primary)->getParent() == roots.back().get() && selection.primary().node == primary &&
+            !document.hasUnsavedChanges() && !history.canUndo(), "grouped character did not reopen");
+        capture_ = "object-reopened";
+        openMenu();
+        break;
+    case 71: menuItem(uiText("Delete object")); break;
+    case 73:
+        require(!primary && !selection.primary().node && roots.size() == 4 && roots.back()->getChildren().empty(),
+            "preset character not removed");
+        generation_ = scene.getInstanceId();
+        action = ProjectAction{ProjectActionKind::Save, generation_, removed};
+        break;
+    case 75:
+        require(!document.hasUnsavedChanges(), "preset removal did not save");
+        action = ProjectAction{ProjectActionKind::Open, generation_, removed};
+        break;
+    case 78:
+        require(generation_ != scene.getInstanceId() && !primary && !selection.primary().node &&
+            roots.size() == 4 && !history.canUndo() && !document.hasUnsavedChanges() &&
+            scene.modelPlayback(roots.at(2)->getId()), "deleted character returned or sibling lost");
+        capture_ = "object-removed";
+        Logger::Info("Object menu: copy, delete, undo, group, reparent, reopen and preset removal passed");
+        break;
     }
 }
 
@@ -733,7 +830,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 518;
+    complete_ = ++frame_ == 557;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

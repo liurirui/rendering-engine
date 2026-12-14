@@ -58,6 +58,7 @@ public:
     SceneNode::Id addModel(const ModelAsset& model);
     SceneNode::Id createGroup(std::string name);
     // 操作单位为完整组或模型实例。只覆盖部分来源层级时拒绝，不能截断骨架和材质绑定。
+    bool isObjectRoot(SceneNode::Id id) const;
     SceneNode::Id duplicateObject(SceneNode::Id id);
     bool removeObject(SceneNode::Id id);
     enum class Keep { World, Local };

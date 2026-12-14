@@ -137,6 +137,11 @@ std::vector<ProjectDocument::Instance> ProjectDocument::subtreeInstances(const S
     return result;
 }
 
+bool ProjectDocument::isObjectRoot(Id id) const {
+    return scene_.findNode(id) && std::any_of(instances_.begin(), instances_.end(),
+        [id](const auto& item) { return item.root == id; });
+}
+
 SceneNode::Id ProjectDocument::duplicateObject(Id id) {
     auto* node = scene_.findNode(id);
     if (previewing() || !node) return 0;

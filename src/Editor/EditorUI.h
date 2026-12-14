@@ -99,6 +99,12 @@ private:
 
     struct PanelContext;
     void drawFiles(PanelContext& ui);
+    void drawObjectMenu(PanelContext& ui);
+    bool keepWorld_ = true;
+    bool includeDescendants_ = false;
+    std::uint64_t objectScene_ = 0;
+    std::vector<SelectionItem> objectTargets_;
+    std::unordered_set<std::uint64_t> revealParents_;
     void drawToolbar(PanelContext& ui);
     void showPanel(Workspace& workspace, WorkspacePanel panel, bool temporary);
     void drawLayoutMenu(Workspace& workspace, bool compact);

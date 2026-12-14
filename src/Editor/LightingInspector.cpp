@@ -7,8 +7,8 @@
 
 namespace realtimerenderingengine {
 
-std::optional<LightingState> lightingMenu(const CameraView& view) {
-    if (ImGui::Button(uiText("Add light or fog"), {-1.f, 0.f})) ImGui::OpenPopup("LightingAdd");
+std::optional<LightingState> lightingMenu(const CameraView& view, float width) {
+    if (ImGui::Button(uiText("Add light or fog"), {width, 0.f})) ImGui::OpenPopup("LightingAdd");
     if (!ImGui::BeginPopup("LightingAdd")) return {};
     // 将新对象放在镜头前方 3 米，沿相机朝向投射。位置和方向都在世界空间。
     const auto forward = -glm::vec3(glm::transpose(view.view)[2]);
