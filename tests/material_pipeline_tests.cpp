@@ -1944,6 +1944,59 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
         AssetManager assets(context, ".");
         checkHierarchy(assets, folder);
         {
+            Scene scene("Viewpoints");
+            Camera camera({1, 2, 3});
+            ProjectDocument doc(scene, assets, "views");
+            auto& views = doc.cameras();
+            views.bind(camera);
+            const auto initial = views.active();
+            const auto identity = camera.getView(1.f).cameraId;
+            const auto path = folder / "views.renderproj";
+            auto& history = doc.history();
+            camera.setPosition({4, 5, 6});
+            camera.setOrientation(27, -22);
+            camera.setVerticalFov(62);
+            require(!doc.hasUnsavedChanges() && views.add() && views.active() != initial && doc.hasUnsavedChanges(),
+                "camera capture did not edit the document");
+            const auto other = views.active();
+            camera.setPosition({7, 8, 9});
+            require(views.update() && views.select(initial) && camera.position() == glm::vec3(1, 2, 3) &&
+                history.undo(scene) && views.active() == other && camera.position() == glm::vec3(7, 8, 9) &&
+                camera.getView(1.f).cameraId == identity && history.redo(scene) && doc.save(path),
+                "camera switching or history lost the pose or runtime identity");
+            require(views.select(other) && history.undo(scene) && !views.select("stale") && history.canRedo() &&
+                !doc.hasUnsavedChanges(), "stale camera edit consumed redo");
+            // 当前自由取景可不同于保存的机位，手动保存项目时两者都要保留。
+            camera.setPosition({11, 12, 13});
+            require(doc.save(path) && history.canRedo(), "free view did not save");
+            const auto bytes = read(path);
+            const auto corrupt = [&](std::string key, std::string value) {
+                auto bad = bytes;
+                const auto start = bad.find(key, bad.find("cameras 1 "));
+                require(start != std::string::npos, "missing camera field");
+                bad.replace(start, key.size(), value);
+                std::ofstream(folder / "bad-camera.renderproj", std::ios::binary) << bad;
+                require(!doc.open(folder / "bad-camera.renderproj") && history.canRedo() && history.atSavePoint() &&
+                    camera.position() == glm::vec3(11, 12, 13) && views.active() == initial && read(path) == bytes,
+                    "damaged camera replaced live data");
+            };
+            corrupt(initial, newPersistentId());
+            corrupt(other, initial);
+            corrupt(" 11 12 13 ", " nan 12 13 ");
+            corrupt(" 27 -22 62", " 27 -22 180");
+            Scene fresh("Views");
+            Camera second;
+            ProjectDocument restored(fresh, assets, "views");
+            require(restored.open(path), "camera project did not open");
+            restored.cameras().bind(second);
+            require(restored.cameras().active() == initial && second.position() == camera.position() &&
+                !restored.hasUnsavedChanges() && restored.cameras().select(other) &&
+                second.position() == glm::vec3(7, 8, 9) && second.yaw() == 27 && second.pitch() == -22 &&
+                second.verticalFov() == 62 && restored.history().undo(fresh) && !restored.hasUnsavedChanges() &&
+                restored.save(path) && read(path) == bytes, "active, live or named view lost on reopen");
+            std::cout << "Cameras: active and live distinct, switch, undo, redo, FOV and duplicate ID guards passed\n";
+        }
+        {
             Scene ordered("Interleaved imports");
             auto a = std::make_unique<SceneNode>("A"), b = std::make_unique<SceneNode>("B");
             auto lamp = std::make_unique<SceneNode>("L");

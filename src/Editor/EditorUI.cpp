@@ -24,6 +24,7 @@
 
 #include <array>
 #include <cfloat>
+#include <cstdio>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -1249,8 +1250,11 @@ void EditorUI::drawToolbar(PanelContext& ui) {
     }
     const char* maximize = ui.workspace && ui.workspace->maximized ? uiText("Restore (M)") : uiText("Maximize (M)");
     const auto& style = ImGui::GetStyle();
+    auto& cameras = ui.document.cameras();
+    const bool hasCameras = !cameras.views().empty();
     const auto width = ImGui::CalcTextSize(maximize).x + ImGui::CalcTextSize(uiText("Reset camera")).x +
-        style.FramePadding.x * 4 + style.ItemSpacing.x;
+        style.FramePadding.x * 4 + style.ItemSpacing.x +
+        (hasCameras ? ImGui::CalcTextSize(uiText("Cameras")).x + 2.f * style.FramePadding.x + style.ItemSpacing.x : 0.f);
     if (!shortBar) ImGui::SameLine();
     const float remaining = ImGui::GetContentRegionAvail().x;
     const bool overflow = !shortBar && ui.workspace && remaining < width;
@@ -1259,6 +1263,36 @@ void EditorUI::drawToolbar(PanelContext& ui) {
         if (!ImGui::BeginPopup("View tools")) return;
     } else if (!shortBar && ui.workspace) {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + remaining - width);
+    }
+    if (hasCameras) {
+        const bool editable = viewportToolsEnabled && !ui.document.previewing();
+        ImGui::BeginDisabled(!editable);
+        if (ImGui::Button(uiText("Cameras"))) ImGui::OpenPopup("Camera views");
+        if (ImGui::BeginPopup("Camera views")) {
+            const bool add = ImGui::MenuItem(uiText("Capture new camera"));
+            const bool update = ImGui::MenuItem(uiText("Update active camera"));
+            ImGui::Separator();
+            std::string chosen;
+            std::size_t number = 0;
+            for (const auto& view : cameras.views()) {
+                char label[64];
+                std::snprintf(label, sizeof(label), uiText("Camera %zu"), ++number);
+                ImGui::PushID(view.id.c_str());
+                if (ImGui::MenuItem(label, nullptr, view.id == cameras.active())) chosen = view.id;
+                ImGui::PopID();
+            }
+            if (editable && (add || update || !chosen.empty())) {
+                const bool ok = add ? cameras.add() : update ? cameras.update() : cameras.select(chosen);
+                if (ok) ui.options.resetMotionHistory = true;
+                else {
+                    dropMessage_ = "Camera unavailable";
+                    dropMessageUntil_ = ImGui::GetTime() + 4.;
+                }
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::EndDisabled();
+        if (!shortBar && !overflow && ui.workspace) ImGui::SameLine();
     }
     if (ui.windowControls) {
         ui.windowControls->resetCamera = ImGui::Button(uiText("Reset camera"));

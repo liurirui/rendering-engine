@@ -4,6 +4,7 @@
 #include "ProjectLighting.h"
 #include "ProjectNodes.h"
 #include "ProjectAnimation.h"
+#include "ProjectCameras.h"
 #include <map>
 #include <memory>
 #include <optional>
@@ -54,6 +55,7 @@ public:
     MaterialPreview& materialPreview() { return materialPreview_; }
     ProjectTransforms& transforms() { return transforms_; }
     bool previewing() const { return history_.previewing(); }
+    ProjectCameras& cameras() { return cameras_; }
     ProjectLighting& lighting() { return lighting_; }
     bool attachModel(const ModelAsset& model);
     // 命令式导入供工作台使用。attachModel 仍供构造基线和无交互宿主登记。
@@ -124,6 +126,7 @@ private:
     EditHistory history_;
     friend class ProjectTransforms;
     ProjectLighting lighting_;
+    ProjectCameras cameras_{scene_, history_};
     ProjectTransforms transforms_{*this, scene_};
     PlaybackPreview playbackPreview_{scene_, history_};
     MaterialPreview materialPreview_{scene_, history_};

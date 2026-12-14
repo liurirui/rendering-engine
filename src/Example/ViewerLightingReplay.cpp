@@ -9,6 +9,7 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_internal.h>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 
 namespace realtimerenderingengine {
@@ -289,6 +290,13 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
     const auto objects = (output_ / "objects.renderproj").generic_string();
     const auto removed = (output_ / "removed.renderproj").generic_string();
     const auto primary = document.modelInstanceNode(session.sceneEntry().presetModelId);
+    auto& views = document.cameras();
+    const auto cameraFile = (output_ / "cameras.renderproj").generic_string();
+    const auto cameraMenu = [] {
+        auto* tools = ImGui::FindWindowByName("Workspace tools");
+        require(tools, "missing camera tools");
+        ImGui::ActivateItemByID(tools->GetID(uiText("Cameras")));
+    };
     const auto openMenu = [] {
         auto* panel = ImGui::FindWindowByName("Hierarchy");
         require(panel, "missing hierarchy panel");
@@ -507,6 +515,49 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
             scene.modelPlayback(roots.at(2)->getId()), "deleted character returned or sibling lost");
         capture_ = "object-removed";
         Logger::Info("Object menu: copy, delete, undo, group, reparent, reopen and preset removal passed");
+        break;
+    case 99:
+        require(views.views().size() == 1 && !history.canUndo(), "expected one initial camera");
+        session.camera().setPosition({3, 2, 5});
+        session.camera().setOrientation(-115.f, -12.f);
+        session.camera().setVerticalFov(36.f);
+        cameraMenu();
+        break;
+    case 101: menuItem(uiText("Capture new camera")); break;
+    case 103:
+        require(views.views().size() == 2 && views.active() == views.views().back().id &&
+            document.hasUnsavedChanges(), "camera was not captured");
+        cameraMenu();
+        break;
+    case 105: {
+        auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+        require(!stack.empty() && stack.back().Window, "missing camera menu");
+        capture_ = "camera-menu";
+        char first[64];
+        std::snprintf(first, sizeof(first), uiText("Camera %zu"), std::size_t{1});
+        const auto seed = stack.back().Window->GetID(views.views().front().id.c_str());
+        ImGui::ActivateItemByID(ImHashStr(first, 0, seed));
+        break;
+    }
+    case 107:
+        require(views.active() == views.views().front().id && history.undo(scene) &&
+            session.camera().position() == glm::vec3(3, 2, 5) && history.redo(scene) &&
+            views.active() == views.views().front().id && history.undo(scene), "camera menu switch or undo failed");
+        generation_ = scene.getInstanceId();
+        action = ProjectAction{ProjectActionKind::Save, generation_, cameraFile};
+        break;
+    case 109:
+        require(!document.hasUnsavedChanges() && history.canRedo(), "camera save point lost");
+        action = ProjectAction{ProjectActionKind::Open, generation_, cameraFile};
+        break;
+    case 112:
+        require(scene.getInstanceId() != generation_ && views.views().size() == 2 &&
+            views.active() == views.views().back().id && session.camera().position() == glm::vec3(3, 2, 5) &&
+            session.camera().yaw() == -115.f && session.camera().pitch() == -12.f &&
+            session.camera().verticalFov() == 36.f && !document.hasUnsavedChanges() && !history.canUndo(),
+            "camera view was replaced by the preset");
+        capture_ = "camera-reopened";
+        Logger::Info("Camera views: 2, active=second, position=(3,2,5), yaw=-115, pitch=-12, fov=36");
         break;
     }
 }
@@ -888,7 +939,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 577;
+    complete_ = ++frame_ == 591;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

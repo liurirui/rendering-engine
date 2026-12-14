@@ -25,6 +25,7 @@ ViewerSession::ViewerSession(AssetManager& assets, ViewerSceneKind kind, ViewerL
           restoreProject ? std::nullopt : loadSceneModel(assets, viewerScene(kind))),
       modelImport_(assets, scene_, importOptions), textures_(assets, modelImport_.queue()) {
     if (kind_ == ViewerSceneKind::Character && !restoreProject) prepareCharacter(importOptions.play, true);
+    if (!restoreProject) document_.cameras().bind(camera_);
     if (kind_ == ViewerSceneKind::Default && legacyScene == ViewerLegacyScene::VulkanSmoke) {
         // 七帧烟测的模型在首帧前同步挂接，文档仍按导入模型登记。
         const auto model = assets.loadModelAsset("tests/fixtures/packed.gltf");
@@ -35,6 +36,7 @@ ViewerSession::ViewerSession(AssetManager& assets, ViewerSceneKind kind, ViewerL
 bool ViewerSession::loadProject(const std::filesystem::path& path) {
     if (!document_.open(path)) return false;
     if (kind_ == ViewerSceneKind::Character) prepareCharacter(false, false);
+    document_.cameras().bind(camera_);
     return true;
 }
 
@@ -52,6 +54,7 @@ void ViewerSession::prepareCharacter(bool play, bool applyShowcaseMaterial) {
     } else if (!scene_.modelPlayback(character_)) {
         throw std::runtime_error("Viewer preset character lost its animation binding.");
     }
+    if (!document_.cameras().views().empty()) return;
     const auto bounds = frameViewerModel(scene_, *root, camera_);
     if (!bounds.isValid()) {
         // 可见性是项目状态。全隐藏时没有构图依据，保持相机和地板，不替用户重新显示角色。

@@ -406,6 +406,8 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     ProjectAnimation animation;
     for (const auto& item : candidate) animation.bind(scene_, item.id, item.root);
     animation.read(in, scene_, header->withNodes);
+    status_ = failure + "Check saved cameras and active view.";
+    auto cameras = cameras_.read(in, header->withNodes);
     ProjectMeshes meshes;
     if (withMeshes) {
         status_ = failure + "Check registered mesh slots.";
@@ -428,6 +430,7 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     if (!lighting_.publish(lighting, order)) return false;
     nodes.publish();
     animation.publish(scene_);
+    cameras_.publish(std::move(cameras));
     restoredNodeState_ = header->withNodes;
     unstoredNodes_.clear();
     materials.publish();
@@ -468,6 +471,7 @@ bool ProjectDocument::save(const fs::path& path) try {
     ProjectAnimation animation;
     for (const auto& item : instances_) animation.bind(scene_, item.id, item.root);
     animation.write(out, scene_);
+    cameras_.write(out);
     if (!ProjectMeshes::write(out, scene_, meshSlots(section)) ||
         !section.write(out, scene_, assets_, ProjectMaterials::Format::WithBindings) ||
         out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;
