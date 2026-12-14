@@ -291,6 +291,13 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
     const auto removed = (output_ / "removed.renderproj").generic_string();
     const auto primary = document.modelInstanceNode(session.sceneEntry().presetModelId);
     auto& views = document.cameras();
+    const auto settingsFile = (output_ / "effects.renderproj").generic_string();
+    const auto* settings = document.effects().current();
+    const auto environment = [](const char* key) {
+        auto* panel = ImGui::FindWindowByName("Environment");
+        require(panel && panel->Active, "environment panel inactive");
+        ImGui::ActivateItemByID(panel->GetID(uiText(key)));
+    };
     const auto cameraFile = (output_ / "cameras.renderproj").generic_string();
     const auto cameraMenu = [] {
         auto* tools = ImGui::FindWindowByName("Workspace tools");
@@ -558,6 +565,85 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
             "camera view was replaced by the preset");
         capture_ = "camera-reopened";
         Logger::Info("Camera views: 2, active=second, position=(3,2,5), yaw=-115, pitch=-12, fov=36");
+        move(1080, 93);
+        break;
+    case 113: press(true); break;
+    case 114: press(false); break;
+    case 117:
+        require(settings && settings->volumeProfiles.empty(), "unexpected initial volumes");
+        capture_ = "effects-before";
+        environment("Volumes");
+        break;
+    case 120: environment("Add volume"); break;
+    case 122:
+        capture_ = "effects-panel";
+        require(settings->volumeProfiles.size() == 1 && history.undo(scene) && !document.hasUnsavedChanges() &&
+            settings->volumeProfiles.empty() && history.canRedo(), "add volume history failed");
+        move(1070, 204);
+        break;
+    case 123: press(true); break;
+    case 124: move(1190, 204); break;
+    case 125:
+        require(document.effects().active() && history.canRedo(), "exposure did not start preview");
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_PRESS, 0);
+        break;
+    case 126:
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_RELEASE, 0);
+        move(1170, 204);
+        break;
+    case 127: press(false); break;
+    case 129:
+        require(history.canRedo() && settings->display.exposure == DisplayOptions{}.exposure &&
+            history.redo(scene) && settings->volumeProfiles.size() == 1, "cancelled exposure lost redo");
+        move(1070, 204);
+        break;
+    case 130: press(true); break;
+    case 131: move(1120, 204); break;
+    case 132: move(1210, 204); break;
+    case 133: press(false); break;
+    case 135:
+        require(settings->display.exposure > 3.f && history.undo(scene) &&
+            settings->display.exposure == DisplayOptions{}.exposure && history.redo(scene),
+            "exposure was not one history command");
+        capture_ = "effects-applied";
+        generation_ = scene.getInstanceId();
+        action = ProjectAction{ProjectActionKind::Save, generation_, settingsFile};
+        break;
+    case 137:
+        require(!document.hasUnsavedChanges(), "effects did not save");
+        action = ProjectAction{ProjectActionKind::Open, generation_, settingsFile};
+        break;
+    case 140:
+        require(generation_ != scene.getInstanceId() && settings && settings->display.exposure > 3.f &&
+            settings->volumeProfiles.size() == 1 && !history.canUndo() && !document.hasUnsavedChanges(),
+            "effects did not reopen");
+        capture_ = "effects-reopened";
+        Logger::Info("Effects restored: 1 volume, exposure=" + std::to_string(settings->display.exposure));
+        move(1245, 150);
+        break;
+    case 141: press(true); break;
+    case 142: press(false); break;
+    case 145: case 147: {
+        const auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+        require(!stack.empty() && stack.back().Window, "color picker did not open");
+        const auto origin = stack.back().Window->Pos;
+        move(origin.x + (step == 145 ? 35.f : 90.f), origin.y + 60.f);
+        break;
+    }
+    case 146: press(true); break;
+    case 148:
+        require(document.effects().active(), "color picker cancelled its own drag");
+        capture_ = "effect-picker";
+        press(false);
+        break;
+    case 150:
+        require(!document.effects().active() && document.hasUnsavedChanges() && history.undo(scene) &&
+            !document.hasUnsavedChanges() && history.canRedo(), "color picker did not commit once");
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_PRESS, 0);
+        break;
+    case 151:
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_RELEASE, 0);
+        Logger::Info("Effect color picker committed one edit and undo restored the save point");
         break;
     }
 }
@@ -939,7 +1025,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 591;
+    complete_ = ++frame_ == 630;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

@@ -1944,6 +1944,100 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
         AssetManager assets(context, ".");
         checkHierarchy(assets, folder);
         {
+            Scene scene("Effects");
+            RenderFrameOptions options;
+            ProjectDocument doc(scene, assets, "effects");
+            auto& effects = doc.effects();
+            auto& history = doc.history();
+            effects.bind(options);
+            LightingState fog;
+            fog.fog.emplace();
+            const auto id = doc.lighting().add(fog);
+            require(id && options.froxelFog.enabled && options.froxelFog.localLighting.enabled &&
+                options.analyticFog.extinction == 0 && history.undo(scene) && !scene.findNode(id) &&
+                !options.froxelFog.enabled && options.analyticFog.extinction == AnalyticFogOptions{}.extinction &&
+                !doc.hasUnsavedChanges(), "fog switch was not part of add command");
+            auto draft = options;
+            draft.display.exposure = 2.f;
+            require(effects.edit(draft, true) && options.display.exposure == 2.f && history.canRedo() &&
+                !doc.save(folder / "effects.renderproj") && effects.finish(false) && !doc.hasUnsavedChanges() &&
+                options.display.exposure == DisplayOptions{}.exposure && history.redo(scene) &&
+                scene.findNode(id) && options.froxelFog.enabled, "effect preview ate redo or lost the fog");
+            draft = options;
+            draft.clearColor = {.25f, .5f, .1f, 1.f};
+            draft.froxelFog.enabled = false;
+            draft.froxelFog.tileSize = 12;
+            draft.froxelFog.localLighting.depthSamples = 6;
+            draft.display.exposure = 1.75f;
+            draft.display.grade.enabled = true;
+            draft.display.grade.highlights = {.1f, .2f, .3f};
+            draft.display.autoExposure.enabled = true;
+            draft.display.toneCurve = ToneCurve::Filmic;
+            draft.display.lens.enabled = true;
+            draft.display.lens.zoom = 1.25f;
+            draft.depthOfField.enabled = true;
+            draft.screenSpaceAo.algorithm = ScreenSpaceAoAlgorithm::Gtao;
+            draft.screenSpaceReflection.enabled = true;
+            draft.effect = PostProcessEffect::RadialBlur;
+            draft.radialBlur.pixelFilter.samples = RadialSampleCount::Sixteen;
+            draft.bloom.enabled = false;
+            draft.pixelRipple.radiusPx = 127.f;
+            draft.shutterBlur.samples = 11;
+            VolumeProfile zone;
+            zone.name = "同名区域";
+            zone.global = false;
+            zone.center = {3, 2, 1};
+            zone.tone.mode = VolumeOverride::Bypass;
+            draft.volumeProfiles.push_back(zone);
+            zone.tone.mode = VolumeOverride::Blend;
+            zone.weight = .4f;
+            draft.volumeProfiles.push_back(zone);
+            require(effects.edit(draft, true), "effects draft was not displayed");
+            draft.display.exposure = 2.25f;
+            const auto file = folder / "effects.renderproj";
+            require(effects.edit(draft, true) && effects.finish(true) && doc.save(file) && history.undo(scene) &&
+                options.volumeProfiles.empty() && options.froxelFog.enabled && history.redo(scene) &&
+                !doc.hasUnsavedChanges() && options.display.exposure == 2.25f, "effect drag was not atomic");
+            const auto bytes = read(file);
+            draft.volumeProfiles.front().weight = 1.1f;
+            require(!effects.edit(draft) && !doc.hasUnsavedChanges(), "bad volume accepted");
+            const auto reject = [&](std::string field, std::string value) {
+                auto bad = bytes;
+                const auto start = bad.find(field, bad.find("effects 1 "));
+                require(start != std::string::npos, "missing effect field");
+                bad.replace(start, field.size(), value);
+                std::ofstream(folder / "bad-effect.renderproj", std::ios::binary) << bad;
+                require(!doc.open(folder / "bad-effect.renderproj") && history.canUndo() && history.atSavePoint() &&
+                    options.volumeProfiles.size() == 2 && read(file) == bytes, "bad effect overwrote the live project");
+            };
+            reject("grid 12", "grid 0");
+            reject("post 2", "post 77");
+            reject("profiles ", "profiles 99999999");
+            reject("tone 0", "tone 42");
+            reject("exposure 0 2.25", "exposure 0 nan");
+            Scene fresh("Effects");
+            RenderFrameOptions live;
+            live.renderScale = .67f;
+            live.froxelFog.enabled = true;
+            live.froxelFog.measureGpu = true;
+            live.depthOfField.exportCircleOfConfusion = true;
+            live.time = 73.f;
+            live.pixelRipple.startTimeSeconds = 29.f;
+            ProjectDocument reopened(fresh, assets, "effects");
+            require(reopened.open(file), "effect project did not reopen");
+            reopened.effects().bind(live);
+            require(live.clearColor == draft.clearColor && !live.froxelFog.enabled && live.froxelFog.tileSize == 12 &&
+                live.froxelFog.localLighting.depthSamples == 6 && live.display.exposure == 2.25f &&
+                live.display.lens.zoom == 1.25f && live.display.grade.highlights == draft.display.grade.highlights &&
+                live.effect == draft.effect && live.shutterBlur.samples == 11 && live.bloom.enabled == false &&
+                live.volumeProfiles.size() == 2 && live.volumeProfiles[0].name == zone.name &&
+                live.volumeProfiles[0].tone.mode == VolumeOverride::Bypass && live.volumeProfiles[1].weight == .4f &&
+                live.renderScale == .67f && live.froxelFog.measureGpu && live.depthOfField.exportCircleOfConfusion &&
+                live.time == 73.f && live.pixelRipple.startTimeSeconds == 29.f && reopened.save(file) && read(file) == bytes,
+                "effects or host settings did not survive project load");
+            std::cout << "Effects: 2 ordered volumes, fog off, host diagnostics retained, exact round trip\n";
+        }
+        {
             Scene scene("Viewpoints");
             Camera camera({1, 2, 3});
             ProjectDocument doc(scene, assets, "views");

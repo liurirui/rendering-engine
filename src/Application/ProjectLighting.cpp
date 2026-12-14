@@ -1,4 +1,5 @@
 #include "ProjectLighting.h"
+#include "ProjectEffects.h"
 #include "ProjectRootOrder.h"
 #include "ProjectText.h"
 #include <Assets/AssetIdentity.h>
@@ -220,6 +221,7 @@ struct ProjectLighting::Command final : EditCommand {
     std::optional<LightingState> before, after;
     std::uint64_t gesture;
     ProjectRootOrder order;
+    std::unique_ptr<EditCommand> fogSwitch;
 
     Command(ProjectLighting& document, std::shared_ptr<Target> item, std::optional<LightingState> from,
         std::optional<LightingState> to, std::uint64_t serial = 0)
@@ -250,8 +252,13 @@ struct ProjectLighting::Command final : EditCommand {
         next->preview(*node);
         return true;
     }
-    bool apply(Scene& scene) override { return replace(scene, before, after); }
-    bool revert(Scene& scene) override { return replace(scene, after, before); }
+    // 新建雾时可能同时开启散射。绑定在文档存活期间不变，节点通过后再交换已准备的设置。
+    bool apply(Scene& scene) override {
+        return replace(scene, before, after) && (!fogSwitch || fogSwitch->apply(scene));
+    }
+    bool revert(Scene& scene) override {
+        return replace(scene, after, before) && (!fogSwitch || fogSwitch->revert(scene));
+    }
     bool absorb(EditCommand& next) noexcept override {
         auto* change = dynamic_cast<Command*>(&next);
         if (!gesture || !change || target != change->target || change->gesture != gesture) return false;
@@ -260,7 +267,8 @@ struct ProjectLighting::Command final : EditCommand {
     }
 };
 
-ProjectLighting::ProjectLighting(Scene& scene, EditHistory& history) : scene_(scene), history_(history) {
+ProjectLighting::ProjectLighting(Scene& scene, EditHistory& history, ProjectEffects& effects)
+    : scene_(scene), history_(history), effects_(effects) {
     for (const auto& node : scene.getRootChildren()) {
         if (node->getLight() || node->getFogMedium()) targets_.push_back(std::make_shared<Target>(*node));
     }
@@ -282,8 +290,10 @@ SceneNode::Id ProjectLighting::add(const LightingState& value) {
     }), targets_.end());
     if (targets_.size() >= maxObjects) return 0;
     auto target = std::make_shared<Target>(newPersistentId(), value);
+    auto command = std::make_unique<Command>(*this, target, std::nullopt, value);
+    if (value.fog) command->fogSwitch = effects_.enableFogCommand();
     targets_.push_back(target);
-    if (history_.execute(scene_, std::make_unique<Command>(*this, target, std::nullopt, value))) return target->id;
+    if (history_.execute(scene_, std::move(command))) return target->id;
     targets_.pop_back();
     return 0;
 }

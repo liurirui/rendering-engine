@@ -544,6 +544,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     const auto prepareProject = [&](ViewerSceneKind previous) {
         auto& session = projects.current().session;
         prepareViewerProjectFrame(session, previous, frameOptions, replay.tick);
+        session.document().effects().bind(frameOptions);
         windowInput.bind(session);
         editorUI.selectNode(session.scene(), session.initialSelection(), session.sceneEntry().kind == ViewerSceneKind::PbrGrid);
         shownDemoLabel = session.sceneLabel();
@@ -602,7 +603,13 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             projectAction.reset();
             if (update.closeWindow) break;
             if (update.previous) {
-                prepareProject(update.previous->session.sceneEntry().kind);
+                // 新项目不继承上一项目的区域、后处理或雾。设备参数和工作台诊断继续沿用。
+                RenderFrameOptions defaults;
+                defaults.bloom.enabled = false;
+                ProjectEffects::copySettings(frameOptions, defaults);
+                const auto oldKind = update.previous->session.sceneEntry().kind;
+                if (oldKind == projects.current().session.sceneEntry().kind) applyViewerSceneOptions(oldKind, frameOptions);
+                prepareProject(oldKind);
                 screenShader.reset();
                 update.previous->session.close();
             }

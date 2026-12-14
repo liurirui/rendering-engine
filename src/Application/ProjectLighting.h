@@ -8,6 +8,7 @@
 NAMESPACE_START
 
 struct RenderFrameOptions;
+class ProjectEffects;
 // 新增或重开有局部雾的项目时使用。若全局雾原本关闭，不能带入默认全局消光。
 void enableLocalFog(RenderFrameOptions& options);
 
@@ -41,7 +42,7 @@ public:
 
 private:
     friend class ProjectDocument;
-    ProjectLighting(Scene& scene, EditHistory& history);
+    ProjectLighting(Scene& scene, EditHistory& history, ProjectEffects& effects);
     struct Target;
     struct Command;
     struct Candidate {
@@ -61,6 +62,7 @@ private:
     std::optional<Preview> preview_;
     Scene& scene_;
     EditHistory& history_;
+    ProjectEffects& effects_;
     std::vector<std::shared_ptr<Target>> targets_;
 };
 

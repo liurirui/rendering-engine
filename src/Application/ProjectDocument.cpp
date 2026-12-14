@@ -103,7 +103,7 @@ void ProjectDocument::trackUnstored(UnstoredNodes& values, SceneNode::Id id,
 
 ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string preset, std::optional<PresetModel> initialModel)
     : scene_(scene), assets_(assets), preset_(std::move(preset)),
-      presetNodes_(ProjectNodes::preset(scene)), lighting_(scene, history_) {
+      presetNodes_(ProjectNodes::preset(scene)), lighting_(scene, history_, effects_) {
     for (const auto& root : scene.getRootChildren()) presetRoots_.push_back(root->getId());
     // 预设按唯一节点名和原始槽号配对。共享同一材质时用最小的持久槽键标识，避免依赖显示顺序。
     std::map<std::string, Mesh*> slots;
@@ -408,6 +408,8 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     animation.read(in, scene_, header->withNodes);
     status_ = failure + "Check saved cameras and active view.";
     auto cameras = cameras_.read(in, header->withNodes);
+    status_ = failure + "Check effect settings and volumes.";
+    auto effects = effects_.read(in, header->withNodes);
     ProjectMeshes meshes;
     if (withMeshes) {
         status_ = failure + "Check registered mesh slots.";
@@ -431,6 +433,7 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     nodes.publish();
     animation.publish(scene_);
     cameras_.publish(std::move(cameras));
+    effects_.publish(std::move(effects));
     restoredNodeState_ = header->withNodes;
     unstoredNodes_.clear();
     materials.publish();
@@ -472,6 +475,7 @@ bool ProjectDocument::save(const fs::path& path) try {
     for (const auto& item : instances_) animation.bind(scene_, item.id, item.root);
     animation.write(out, scene_);
     cameras_.write(out);
+    effects_.write(out);
     if (!ProjectMeshes::write(out, scene_, meshSlots(section)) ||
         !section.write(out, scene_, assets_, ProjectMaterials::Format::WithBindings) ||
         out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;

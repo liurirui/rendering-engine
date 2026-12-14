@@ -167,6 +167,8 @@ private:
     void choose(Scene& scene, SelectionItem item);
     GizmoOperation gizmoOperation_ = GizmoOperation::Select;
     bool cancelInspectorDrag_ = false;
+    bool cancelEffectDrag_ = false;
+    unsigned effectPopup_ = 0;
     int activeGizmoAxis_ = -1;
     glm::vec2 gizmoDragStartMouse_ = glm::vec2(0.0f);
     glm::vec2 gizmoDragAxisScreen_ = glm::vec2(1.0f, 0.0f);

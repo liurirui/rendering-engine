@@ -786,6 +786,49 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         ImGui_ImplGlfw_KeyCallback(window, GLFW_KEY_ENTER, 0, GLFW_RELEASE, 0);
         draw();
     };
+    auto& effects = document.effects();
+    effects.bind(options);
+    const auto baseline = labelLog + ".renderproj";
+    require(document.save(baseline) && !document.hasUnsavedChanges(), "effect baseline did not save");
+    std::filesystem::remove(baseline);
+    auto draft = options;
+    draft.display.exposure = 3.f;
+    auto& effectHistory = document.history();
+    require(effects.edit(draft) && effectHistory.undo(scene) && effects.edit(draft, true), "effect setup failed");
+    // 关闭请求在滑动中途打开确认框。保持按下、松开均不应接管原先的重做分支。
+    WorkbenchInput input;
+    input.leftDown = input.popup = true;
+    editor.interact(scene, document, &previous, routeWorkbench(input, &previous, false, true));
+    input.leftDown = false;
+    editor.interact(scene, document, &previous, routeWorkbench(input, &previous, false, true));
+    const bool cancelled = !effects.active() && effectHistory.canRedo() && !document.hasUnsavedChanges() &&
+        options.display.exposure == DisplayOptions{}.exposure;
+    content = EditorDisplayContent::FroxelSlice;
+    activate(panel->GetID("Volumes"));
+    activate(panel->GetID("Add volume"));
+    const bool readOnly = options.volumeProfiles.empty() && effectHistory.canRedo() && !document.hasUnsavedChanges();
+    std::cout << "Effect popup cancelled=" << cancelled << ", fog slice protected=" << readOnly << '\n';
+    require(cancelled && readOnly, "popup or fog slice corrupted effect history");
+    content = EditorDisplayContent::Scene;
+    draw();
+    activate(panel->GetID("Add volume"));
+    require(options.volumeProfiles.size() == 1 && effectHistory.undo(scene) && !document.hasUnsavedChanges(),
+        "same volume action did not work in a normal view");
+    activate(panel->GetID("Volumes"));
+    content = EditorDisplayContent::TemporalDiagnostic;
+    activate(panel->GetID("Display Dither"));
+    require(!options.display.dither && effectHistory.canRedo(), "temporal diagnostic edited dither");
+    content = EditorDisplayContent::Scene;
+    draw();
+    draft = options;
+    draft.display.lens.enabled = true;
+    draft.display.lens.distortion = .1f;
+    require(effects.edit(draft), "cannot enable remapping");
+    draw();
+    require(previous.remapped, "lens did not remap the presentation");
+    activate(panel->GetID("Display Lens"));
+    require(!options.display.lens.enabled && effectHistory.undo(scene) && effectHistory.undo(scene) &&
+        !document.hasUnsavedChanges(), "remapped lens could not be disabled");
     content = EditorDisplayContent::FroxelSlice;
     activate(panel->GetID("Play"));
     require(!state().playing, "read-only view started the animation");

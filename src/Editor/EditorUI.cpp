@@ -7,6 +7,7 @@
 #include <Application/ProjectAnimation.h>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <ImGuiFileDialog.h>
 
 #include <Engine/Assets/AssetManager.h>
@@ -35,6 +36,15 @@
 namespace realtimerenderingengine {
 
 namespace {
+// 颜色弹窗自己可以持有连续手势。其他窗口（例如关闭项目的确认框）不能接手这次编辑。
+ImGuiID effectPopup(bool requireActiveControl) {
+    const auto* context = ImGui::GetCurrentContext();
+    if (!context || context->OpenPopupStack.empty()) return 0;
+    const auto& top = context->OpenPopupStack.back();
+    if (requireActiveControl && (!top.Window || top.Window != context->ActiveIdWindow)) return 0;
+    return top.PopupId;
+}
+
 
 const std::array<ImU32, 3> kAxisColors = {
     IM_COL32(235, 75, 75, 255), IM_COL32(90, 220, 110, 255), IM_COL32(80, 140, 245, 255)
@@ -683,6 +693,19 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     pointerInput_ = actions.input;
     historyKey_ = actions.command;
     if (!pointerInput_.leftDown) cancelInspectorDrag_ = false;
+    // 镜头畸变会封锁拾取，但面板仍须允许把畸变调回零。按效果手势自身的输入确定终态。
+    if (!pointerInput_.leftDown && !pointerInput_.text) cancelEffectDrag_ = false;
+    if (document.effects().active()) {
+        const bool interrupted = pointerInput_.popup && (!effectPopup_ || effectPopup_ != effectPopup(false));
+        const bool cancel = interrupted || !pointerInput_.focused || pointerInput_.key == WorkbenchKey::Escape ||
+            !previous || previous->layout.presentation || previous->content != EditorDisplayContent::Scene;
+        if (cancel || (!pointerInput_.leftDown && !pointerInput_.text)) {
+            document.effects().finish(!cancel);
+            effectPopup_ = 0;
+            cancelEffectDrag_ = cancel;
+        }
+        return;
+    }
     const bool validView = previous && !previous->layout.presentation &&
         previous->content == EditorDisplayContent::Scene && !previous->remapped;
     inspector_.settlePreview(document.materialPreview(), pointerInput_, validView);
@@ -1390,7 +1413,9 @@ void EditorUI::drawInspector(PanelContext& ui) {
         ImGui::SameLine();
         const bool remove = ImGui::Button(uiText("Remove component"));
         if (!selectedObject->getMeshes().empty()) ImGui::TextWrapped("%s", uiText("Emitter mesh is retained"));
+        const auto prior = frameOptions;
         const bool changed = lightingFields(next, frameOptions, frame);
+        document.effects().acceptPanel(prior, false, blockInspector);
         ImGui::EndDisabled();
         ImGui::PopID();
         if (copy) {
@@ -1599,7 +1624,7 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
                 ui.selectedMesh = nullptr;
                 face_.index.reset();
                 search_[0] = 0;
-                if (value->fog) enableLocalFog(ui.options);
+                if (value->fog && !ui.document.effects().bound()) enableLocalFog(ui.options);
                 ui.options.resetMotionHistory = true;
             }
         }
@@ -1628,11 +1653,30 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
         break;
     }
     case Panel::Inspector: drawInspector(ui); break;
-    case Panel::Environment: drawEnvironment(ui.options, ui.frame, ui.presentation); break;
-    case Panel::Rendering:
-        drawRendering(ui.options, ui.frame, ui.presentation.content != EditorDisplayContent::None,
+    case Panel::Environment:
+    case Panel::Rendering: {
+        auto& effects = ui.document.effects();
+        const auto prior = ui.options;
+        if (panel == Panel::Environment) drawEnvironment(ui.options, ui.frame, ui.presentation);
+        else drawRendering(ui.options, ui.frame, ui.presentation.content != EditorDisplayContent::None,
             ui.windowControls, ui.renderer);
+        // 诊断视图保留雾切片和时域调试的退出控件，只拒绝项目持久字段的变化。
+        const bool readOnly = ui.presentation.content != EditorDisplayContent::Scene;
+        const bool continuing = effects.active();
+        const bool preview = ImGui::IsMouseDown(0) || ImGui::GetIO().WantTextInput || continuing;
+        if (!effects.acceptPanel(prior, preview, readOnly || cancelEffectDrag_ || !pointerInput_.focused)) {
+            dropMessage_ = "Invalid effect or volume settings";
+            dropMessageUntil_ = ImGui::GetTime() + 4.;
+        }
+        if (readOnly && continuing) {
+            effects.finish(false);
+            cancelEffectDrag_ = true;
+            effectPopup_ = 0;
+        } else if (effects.active() && !continuing) {
+            effectPopup_ = effectPopup(true);
+        }
         break;
+    }
     case Panel::Imports:
         if (modelAction.busy) modelAction.cancel = ImGui::Button(uiText("Cancel Import"));
         else if (ImGui::Button(uiText("Load Model"))) openModelDialog_ = true;
