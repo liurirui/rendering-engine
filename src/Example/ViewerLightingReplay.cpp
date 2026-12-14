@@ -30,6 +30,7 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
     const WorkbenchSelection& selection, std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions) {
     capture_.clear();
     const auto selected = selection.primary().node;
+    if (frame_ >= 385) return replayColors(session, selection, frame_ - 385);
     if (frame_ >= 301) return replayTransforms(session, selection, frame_ - 301);
     if (frame_ >= 255) return replaySelection(session, selection, frame_ - 255);
     const auto move = [&](float x, float y) { ImGui_ImplGlfw_CursorPosCallback(window_, x, y); };
@@ -228,6 +229,103 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
         ", blockerX=" + std::to_string(roots[3]->getTransform().worldMatrix()[3].x) +
         ", intensity=" + std::to_string(light.intensity) + ", outer=" + std::to_string(light.outerAngle) +
         ", enabled=" + std::to_string(light.enabled) + ", extinction=" + std::to_string(extinction));
+}
+
+void ViewerLightingReplay::replayColors(ViewerSession& session, const WorkbenchSelection& selection, unsigned step) {
+    const auto& roots = session.scene().getRootChildren();
+    auto& document = session.document();
+    auto& io = ImGui::GetIO();
+    const auto& history = document.history();
+    const auto& a = *roots[3]->getMeshes().front();
+    const auto& b = *roots[4]->getMeshes().front();
+    const auto mixed = [&] {
+        return a.resolvedMaterial().diffuseColor == glm::vec3(.18f, .3f, .42f) &&
+            b.resolvedMaterial().diffuseColor == glm::vec3(.85f, .68f, .45f);
+    };
+    const auto same = [&] {
+        const auto value = b.resolvedMaterial().diffuseColor;
+        return a.resolvedMaterial().diffuseColor == value && value.r < .85f;
+    };
+    const auto original = [&] { return mixed() && history.atSavePoint() && history.canRedo() &&
+        !history.canUndo() && !document.hasUnsavedChanges(); };
+    const auto key = [&](ImGuiKey k, bool down) { io.AddKeyEvent(ImGuiMod_Ctrl, down); io.AddKeyEvent(k, down); };
+    const auto x = roots[4]->getTransform().localPosition().x;
+    require(selection.items().size() == 2, "material drag changed selection");
+    if (step < 30) {
+        const auto run = step / 10;
+        switch (step % 10) {
+        case 0:
+            require(original(), "material cancellation lost the original values or redo");
+            io.AddMousePosEvent(1025.f + 16.f * run, 260);
+            break;
+        case 1: io.AddMouseButtonEvent(0, true); break;
+        case 2: io.AddMousePosEvent(955, 260); break;
+        case 3:
+            require(same() && history.canRedo() && document.materialPreview().active(), "missing color preview");
+            if (!run) io.AddKeyEvent(ImGuiKey_Escape, true);
+            if (run == 1) ImGui_ImplGlfw_WindowFocusCallback(window_, GLFW_FALSE);
+            if (run == 2) ImGui::OpenPopup("Color interruption");
+            break;
+        case 4:
+            require(original(), "color cancellation left changes");
+            if (!run) io.AddKeyEvent(ImGuiKey_Escape, false);
+            if (run == 1) ImGui_ImplGlfw_WindowFocusCallback(window_, GLFW_TRUE);
+            if (run == 2 && ImGui::BeginPopup("Color interruption")) {
+                ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+            io.AddMousePosEvent(1040, 260);
+            break;
+        case 5: io.AddMousePosEvent(930, 260); break;
+        case 6: io.AddMouseButtonEvent(0, false); break;
+        case 9: require(original(), "held button restarted color edit"); break;
+        }
+        return;
+    }
+    if (step == 30) io.AddMousePosEvent(1070, 260);
+    if (step == 31) io.AddMouseButtonEvent(0, true);
+    if (step >= 32 && step < 72) io.AddMousePosEvent(1070.f - (step - 31) * 4.f, 260);
+    if (step >= 34 && step <= 72)
+        require(same() && document.materialPreview().active() && !history.canUndo() && history.canRedo(),
+            "continuous color gesture committed early");
+    switch (step) {
+    case 72: io.AddMouseButtonEvent(0, false); break;
+    case 74:
+        require(same() && history.canUndo() && !history.canRedo() && !document.previewing(), "color commit failed");
+        capture_ = "batch-color";
+        io.AddMousePosEvent(764, 436);
+        break;
+    case 75: io.AddMouseButtonEvent(0, true); break;
+    case 76: io.AddMousePosEvent(821, 436); break;
+    case 77: io.AddMouseButtonEvent(0, false); break;
+    case 79:
+        require(x > 1.66f && same() && document.hasUnstoredSceneEdits(), "batch move after color failed");
+        capture_ = "batch-moved";
+        key(ImGuiKey_Z, true);
+        break;
+    case 80: case 83: key(ImGuiKey_Z, false); break;
+    case 82:
+        require(x == 1.66f && same() && !document.hasUnstoredSceneEdits(), "first undo did not isolate movement");
+        key(ImGuiKey_Z, true);
+        break;
+    case 85:
+        require(original(), "second undo did not restore colors and save point");
+        capture_ = "batch-undone";
+        key(ImGuiKey_Y, true);
+        break;
+    case 86: case 89: key(ImGuiKey_Y, false); break;
+    case 88:
+        require(x == 1.66f && same(), "first redo did not restore colors");
+        key(ImGuiKey_Y, true);
+        break;
+    case 91:
+        require(x > 1.66f && same() && !history.canRedo() && document.hasUnstoredSceneEdits(),
+            "second redo did not restore movement");
+        capture_ = "batch-redone";
+        Logger::Info("Batch color 40 steps, two undo/redo, red=" + std::to_string(b.resolvedMaterial().diffuseColor.r) +
+            ", x=" + std::to_string(x));
+        break;
+    }
 }
 
 void ViewerLightingReplay::replayTransforms(ViewerSession& session, const WorkbenchSelection& selection, unsigned step) {
@@ -508,7 +606,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 385;
+    complete_ = ++frame_ == 477;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

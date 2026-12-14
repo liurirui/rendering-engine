@@ -580,11 +580,11 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     const glm::vec3 outputLevels = openGLColorQuantizationLevels(GL_BACK_LEFT);
     std::uint32_t presentationFrame = 0;
 
+    unsigned replayInputFrame = 0;
     // 主循环
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_BEGIN
 #else
-    unsigned replayInputFrame = 0;
     while (true)
 #endif
     {

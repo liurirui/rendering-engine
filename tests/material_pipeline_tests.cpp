@@ -2863,6 +2863,96 @@ static void verifyTextureRequests(FaultInjectingContext& context) {
         !closing.claimed && !queue.pollTexture() && !queue.requestTexture(variant), "texture shutdown leaked");
 }
 
+static void checkMaterialPreview(AssetManager& assets) {
+    Scene scene("Material gestures");
+    const auto asset = std::make_shared<MaterialAsset>();
+    const glm::vec3 white(1), red(1, 0, 0), green(0, 1, 0);
+    asset->material.diffuseColor = white;
+    const auto add = [&](const char* name) {
+        auto node = std::make_unique<SceneNode>(name);
+        auto mesh = std::make_unique<Mesh>();
+        mesh->materialAsset = asset;
+        auto* result = mesh.get();
+        node->addMesh(std::move(mesh));
+        require(scene.attach(std::move(node)), "cannot attach color target");
+        return result;
+    };
+    auto* a = add("A");
+    auto* b = add("B");
+    ProjectDocument document(scene, assets, "color");
+    const auto first = *MaterialTarget::capture(scene, *a, MaterialScope::Instance);
+    const auto second = *MaterialTarget::capture(scene, *b, MaterialScope::Instance);
+    const auto shared = *MaterialTarget::capture(scene, *a, MaterialScope::Shared);
+    auto& preview = document.materialPreview();
+    auto& history = document.history();
+    const auto clean = [&] {
+        return !a->hasMaterialOverrides() && !b->hasMaterialOverrides() && !history.canUndo() && history.canRedo() &&
+            asset->material.diffuseColor == white && !document.hasUnsavedChanges();
+    };
+    require(preview.update({first, second}, "baseColor", red) && !history.canUndo() &&
+        preview.update({first, second}, "baseColor", green) && preview.finish(true) && history.undo(scene) && clean(),
+        "color preview was not one command");
+    require(preview.update({first}, "baseColor", red) && history.canRedo() &&
+        preview.update({first}, "baseColor", white) && preview.finish(true) && clean(), "no-op created a local override");
+    require(preview.update({shared}, "baseColor", red) && b->resolvedMaterial().diffuseColor == red &&
+        preview.finish(false) && clean(), "shared cancel left color or truncated redo");
+    require(!preview.update({first, first}, "baseColor", red) && !preview.update({shared, second}, "baseColor", red) &&
+        !preview.update({first, second}, "baseColor", glm::vec3(-1)) && clean(), "invalid color batch published");
+    require(preview.update({first, second}, "baseColor", red) && !preview.update({first}, "baseColor", green) &&
+        clean(), "changed batch membership leaked a preview");
+    require(a->setMaterialOverride("baseColor", green) && preview.update({first, second}, "baseColor", red) &&
+        preview.update({first, second}, "baseColor", white) && preview.finish(true) &&
+        a->resolvedMaterial().diffuseColor == green && !b->hasMaterialOverrides() && history.canRedo() &&
+        !document.hasUnsavedChanges(), "return to primary color flattened mixed values");
+    a->resetMaterialInstance();
+    require(preview.update({first, second}, "baseColor", red), "hidden member setup failed");
+    scene.findNode(first.nodeId())->setVisible(false);
+    require(!preview.finish(true) && clean(), "hidden member accepted batch");
+    scene.findNode(first.nodeId())->setVisible(true);
+    {
+        ProjectDocument closing(scene, assets, "closing");
+        require(closing.materialPreview().update({shared}, "baseColor", red), "closing setup failed");
+    }
+    require(clean(), "closing document left a shared preview");
+    // 模拟外部通过可写引用修改。取消只移除预览字段，提交也不能抢占冲突值。
+    const auto unchangedHistory = [&] {
+        return !history.canUndo() && history.canRedo() && history.atSavePoint() && !document.hasUnsavedChanges();
+    };
+    require(preview.update({first, second}, "baseColor", red) &&
+        b->ensureMaterialInstance().overrides.set("roughness", .37f), "external roughness setup failed");
+    const bool cancelled = preview.finish(false);
+    const bool keptRoughness = !a->hasMaterialOverrides() && b->materialInstance && b->resolvedMaterial().roughness == .37f &&
+        !b->materialInstance->overrides.find("baseColor") && unchangedHistory();
+    b->resetMaterialInstance();
+    require(preview.update({first, second}, "baseColor", red) &&
+        b->ensureMaterialInstance().overrides.set("baseColor", green), "conflicting color setup failed");
+    const bool committed = preview.finish(true);
+    const bool keptColor = !a->hasMaterialOverrides() && b->resolvedMaterial().diffuseColor == green && unchangedHistory();
+    a->resetMaterialInstance();
+    b->resetMaterialInstance();
+    require(preview.update({first, second}, "baseColor", red), "same-instance rebind setup failed");
+    b->publishMaterialBinding(asset, b->materialInstance);
+    const bool rebound = preview.finish(true);
+    std::cout << "External edits: cancelled=" << cancelled << " keptRoughness=" << keptRoughness
+        << " committed=" << committed << " keptColor=" << keptColor << " rebound=" << rebound
+        << " leftover=" << b->hasMaterialOverrides() << '\n';
+    require(cancelled && keptRoughness && !committed && keptColor && !rebound && clean(), "preview rollback lost external edits");
+    require(preview.update({first, second}, "baseColor", red), "replacement setup failed");
+    auto replacement = std::make_shared<MaterialInstance>(asset);
+    require(replacement->overrides.set("baseColor", red), "replacement color setup failed");
+    b->publishMaterialBinding(asset, replacement);
+    require(!preview.finish(true) && !a->hasMaterialOverrides() && b->materialInstance == replacement &&
+        b->resolvedMaterial().diffuseColor == red && unchangedHistory(), "replacement mistaken for preview");
+    b->resetMaterialInstance();
+    require(preview.update({first, second}, "baseColor", red), "stale slot setup failed");
+    b->publishMaterialBinding(std::make_shared<MaterialAsset>(), {});
+    require(!preview.finish(true) && clean(), "stale slot did not roll back the rest");
+    require(preview.update({shared}, "baseColor", green), "shared setup failed");
+    auto detached = scene.detach(scene.findNode(first.nodeId()));
+    require(detached && !preview.finish(true) && clean(), "orphaned shared preview changed the asset");
+    std::cout << "Color preview: shared and local cancel, no-op, stale slot and orphan rollback preserved redo\n";
+}
+
 static void checkTransformHistory(AssetManager& assets) {
     Scene scene("Transform history");
     const auto add = [&](const char* name, SceneNode* parent = nullptr) {
@@ -3807,6 +3897,7 @@ static void run() {
     verifyModelPlayback(context);
     verifyInstanceMorphOverride(context);
     verifyAuthoredRootPalette(context);
+    checkMaterialPreview(assets);
     checkTransformHistory(assets);
     checkModelImportRetry(context, assets);
     verifyModelPublication(context);

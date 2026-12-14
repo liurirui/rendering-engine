@@ -12,6 +12,7 @@ public:
     static std::optional<MaterialTarget> capture(const Scene& scene, const Mesh& mesh, MaterialScope scope);
     Mesh* resolve(Scene& scene) const;
     bool sameTarget(const MaterialTarget& other) const;
+    SceneNode::Id nodeId() const { return mesh_.nodeId(); }
     MaterialScope scope() const { return scope_; }
     // 导入器生成的完整材质子资源键。程序化和歧义来源允许会话内编辑，不能据空键跨版本匹配。
     const std::string& assetKey() const { return assetKey_; }
@@ -36,5 +37,23 @@ struct MaterialEdit {
 bool editMaterial(EditHistory& history, Scene& scene, const MaterialTarget& target,
     const std::vector<MaterialEdit>& edits, bool continueGesture = false);
 bool resetMaterialOverrides(EditHistory& history, Scene& scene, const MaterialTarget& target);
+
+// 文档内一次连续手势仅编辑一个参数。多选只写实例覆盖，禁止共享和局部作用域混用。
+class MaterialPreview {
+public:
+    MaterialPreview(const MaterialPreview&) = delete;
+    ~MaterialPreview();
+    bool active() const { return bool(batch_); }
+    bool update(const std::vector<MaterialTarget>& targets, std::string_view id, const MaterialValue& value);
+    bool finish(bool commit);
+
+private:
+    friend class ProjectDocument;
+    MaterialPreview(Scene& scene, EditHistory& history);
+    struct Batch;
+    std::unique_ptr<Batch> batch_;
+    Scene& scene_;
+    EditHistory& history_;
+};
 
 NAMESPACE_END

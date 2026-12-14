@@ -67,6 +67,7 @@ private:
     // 预览独占文档写入，历史游标和既有分支仍可查询。持有者先恢复原值并归还，再提交命令。
     friend class ProjectLighting;
     friend class ProjectTransforms;
+    friend class MaterialPreview;
     bool beginPreview() {
         if (previewing_) return false;
         previewing_ = true;

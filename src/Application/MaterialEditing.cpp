@@ -89,13 +89,36 @@ bool matches(const Mesh& mesh, MaterialScope scope, const MaterialParameter& par
     return actual && expected ? sameMaterialValue(*actual, *expected) : actual == expected;
 }
 
+struct Publication {
+    Mesh* mesh = nullptr;
+    const MaterialOverrides* shared = nullptr;
+    std::shared_ptr<MaterialInstance> instance;
+
+    void publish() {
+        if (shared) shared->applyTo(mesh->effectiveMaterialAsset()->material);
+        else if (instance) mesh->materialInstance = std::move(instance);
+        else mesh->resetMaterialInstance();
+    }
+};
+
 class MaterialCommand final : public EditCommand {
 public:
     MaterialCommand(const MaterialTarget& target, MaterialPatch patch, bool continuation)
         : target_(target), patch_(std::move(patch)), continuation_(continuation) {}
 
-    bool apply(Scene& scene) override { return transition(scene, patch_.before, patch_.after, true); }
-    bool revert(Scene& scene) override { return transition(scene, patch_.after, patch_.before, false); }
+    bool apply(Scene& scene) override { return transition(scene, true); }
+    bool revert(Scene& scene) override { return transition(scene, false); }
+
+    void restoreSharedPreview(const std::weak_ptr<MaterialAsset>& original) const {
+        // 拖动中若原槽消失，其他实例仍可能引用原资产。仅恢复仍等于本次预览的参数。
+        const auto asset = original.lock();
+        if (!asset || target_.scope() != MaterialScope::Shared) return;
+        for (auto id : patch_.ids) {
+            const auto* expected = patch_.after.find(id);
+            if (!expected || !sameMaterialValue(materialParameter(id)->read(asset->material), *expected)) return;
+        }
+        patch_.before.applyTo(asset->material);
+    }
 
     bool absorb(EditCommand& next) noexcept override {
         auto* edit = dynamic_cast<MaterialCommand*>(&next);
@@ -109,8 +132,9 @@ public:
         return true;
     }
 
-private:
-    bool transition(Scene& scene, const MaterialOverrides& expected, const MaterialOverrides& replacement, bool forward) {
+    bool prepare(Scene& scene, bool forward, Publication& result) const {
+        const auto& expected = forward ? patch_.before : patch_.after;
+        const auto& replacement = forward ? patch_.after : patch_.before;
         auto* mesh = target_.resolve(scene);
         if (!mesh) return false;
         for (auto id : patch_.ids) {
@@ -124,16 +148,27 @@ private:
             }
         }
 
+        result.mesh = mesh;
         if (target_.scope() == MaterialScope::Shared) {
-            replacement.applyTo(mesh->effectiveMaterialAsset()->material);
+            result.shared = &replacement;
         } else {
             // 先构造完整候选，分配失败时保留原实例；其他参数可能已由独立操作更新。
             MaterialOverrides next;
             if (mesh->materialInstance) next = mesh->materialInstance->overrides;
             for (auto id : patch_.ids) next.copyFrom(id, replacement);
-            if (next.empty()) mesh->resetMaterialInstance();
-            else mesh->publishMaterialOverrides(std::move(next));
+            if (!next.empty()) {
+                result.instance = std::make_shared<MaterialInstance>(mesh->effectiveMaterialAsset());
+                result.instance->overrides = std::move(next);
+            }
         }
+        return true;
+    }
+
+private:
+    bool transition(Scene& scene, bool forward) {
+        Publication result;
+        if (!prepare(scene, forward, result)) return false;
+        result.publish();
         return true;
     }
 
@@ -141,13 +176,10 @@ private:
     MaterialPatch patch_;
     bool continuation_;
 };
-}
 
-bool editMaterial(EditHistory& history, Scene& scene, const MaterialTarget& target,
-    const std::vector<MaterialEdit>& edits, bool continueGesture) {
+bool buildPatch(Scene& scene, const MaterialTarget& target, const std::vector<MaterialEdit>& edits, MaterialPatch& patch) {
     auto* mesh = target.resolve(scene);
     if (!mesh) return false;
-    MaterialPatch patch;
     std::set<std::string_view> seen;
     for (const auto& edit : edits) {
         const auto* parameter = materialParameter(edit.id);
@@ -167,7 +199,15 @@ bool editMaterial(EditHistory& history, Scene& scene, const MaterialTarget& targ
         else if (mesh->materialInstance)
             patch.before.copyFrom(parameter->id, mesh->materialInstance->overrides);
     }
-    return !patch.ids.empty() && history.execute(scene, std::make_unique<MaterialCommand>(target, std::move(patch), continueGesture));
+    return true;
+}
+}
+
+bool editMaterial(EditHistory& history, Scene& scene, const MaterialTarget& target,
+    const std::vector<MaterialEdit>& edits, bool continueGesture) {
+    MaterialPatch patch;
+    return buildPatch(scene, target, edits, patch) && !patch.ids.empty() &&
+        history.execute(scene, std::make_unique<MaterialCommand>(target, std::move(patch), continueGesture));
 }
 
 bool resetMaterialOverrides(EditHistory& history, Scene& scene, const MaterialTarget& target) {
@@ -177,6 +217,126 @@ bool resetMaterialOverrides(EditHistory& history, Scene& scene, const MaterialTa
     for (const auto& parameter : materialSchema())
         if (mesh->materialInstance->overrides.find(parameter.id)) edits.push_back({std::string(parameter.id), std::nullopt});
     return editMaterial(history, scene, target, edits);
+}
+
+struct MaterialPreview::Batch final : EditCommand {
+    struct Member {
+        MaterialTarget target;
+        std::uint64_t binding;
+        std::weak_ptr<MaterialAsset> asset;
+        std::optional<MaterialCommand> command;
+        // 只在预览期借助写时复制的实例恢复旧值，提交后历史仍按参数差量处理。
+        std::shared_ptr<MaterialInstance> original;
+        // 需强持有本次发布值，令外部 ensureMaterialInstance 在写入时分离，不能原地改变预览。
+        std::shared_ptr<MaterialInstance> installed;
+    };
+    std::vector<Member> members;
+    std::string id;
+    bool changed = false;
+
+    bool apply(Scene& scene) override { return publish(scene, true); }
+    bool revert(Scene& scene) override { return publish(scene, false); }
+    bool publish(Scene& scene, bool forward) {
+        std::vector<Publication> prepared;
+        for (const auto& item : members) {
+            if (!item.target.resolve(scene)) return false;
+            if (item.command && !item.command->prepare(scene, forward, prepared.emplace_back())) return false;
+        }
+        for (auto& result : prepared) result.publish();
+        return true;
+    }
+
+    // 取消和下一次预览都回到按下时的值。个别目标已离开场景也要恢复仍有效的成员。
+    bool restore(Scene& scene) {
+        bool current = true;
+        for (auto& item : members) {
+            auto* mesh = item.target.resolve(scene);
+            if (!mesh || mesh->materialBindingRevision() != item.binding) {
+                current = false;
+                // 换绑同一实例时仍须撤掉临时值。新实例即使字段相等也不能写入。
+                if (mesh && item.installed && mesh->materialInstance == item.installed)
+                    mesh->materialInstance = std::move(item.original);
+                if (item.command) item.command->restoreSharedPreview(item.asset);
+                continue;
+            }
+            if (members.size() > 1 && (!mesh->visible || !scene.isVisibleInHierarchy(scene.findNode(item.target.nodeId()))))
+                current = false;
+            if (!item.command) continue;
+            if (item.target.scope() == MaterialScope::Shared) {
+                if (!item.command->revert(scene)) current = false;
+            } else if (mesh->materialInstance && mesh->materialInstance == item.installed) {
+                mesh->materialInstance = std::move(item.original);
+            } else {
+                // 外部写入已更换了实例，仅回退仍匹配的预览参数。
+                if (!item.command->revert(scene)) current = false;
+            }
+            item.original.reset();
+            item.installed.reset();
+        }
+        return current;
+    }
+};
+
+MaterialPreview::MaterialPreview(Scene& scene, EditHistory& history) : scene_(scene), history_(history) {}
+MaterialPreview::~MaterialPreview() {
+    if (batch_) finish(false);
+}
+
+bool MaterialPreview::update(const std::vector<MaterialTarget>& targets, std::string_view id, const MaterialValue& value) {
+    if (batch_) {
+        auto old = std::move(batch_);
+        const bool restored = old->restore(scene_);
+        history_.endPreview();
+        if (!restored || old->id != id || old->members.size() != targets.size()) return false;
+        for (std::size_t i = 0; i < targets.size(); ++i)
+            if (!targets[i].sameTarget(old->members[i].target)) return false;
+    }
+    const auto* parameter = materialParameter(id);
+    if (history_.previewing() || !parameter || targets.empty()) return false;
+    auto next = std::make_unique<Batch>();
+    next->id = id;
+    std::set<const Mesh*> seen;
+    for (const auto& target : targets) {
+        const auto* mesh = target.resolve(scene_);
+        const bool shared = target.scope() == MaterialScope::Shared;
+        if (!mesh || !seen.insert(mesh).second || (targets.size() > 1 && shared)) return false;
+        if (targets.size() > 1 && (!mesh->visible || !scene_.isVisibleInHierarchy(scene_.findNode(target.nodeId()))))
+            return false;
+        const auto material = shared ? mesh->effectiveMaterialAsset()->material : mesh->resolvedMaterial();
+        if (!parameter->appliesTo(material)) return false;
+        Batch::Member member{target, mesh->materialBindingRevision(), mesh->effectiveMaterialAsset()};
+        MaterialPatch patch;
+        if (!buildPatch(scene_, target, {{next->id, value}}, patch)) return false;
+        // 回到原有效值不制造同值覆盖。需要显式锁定继承值时仍使用检查器的覆盖按钮。
+        if (!patch.ids.empty() && !sameMaterialValue(parameter->read(material), value)) {
+            member.command.emplace(target, std::move(patch), false);
+            next->changed = true;
+        }
+        next->members.push_back(std::move(member));
+    }
+    // 末项是控件显示的主选值。拖回起点时恢复每个成员，而非用主选值覆盖混合值。
+    if (!next->members.back().command) {
+        for (auto& member : next->members) member.command.reset();
+        next->changed = false;
+    }
+    for (auto& item : next->members)
+        if (item.command && item.target.scope() == MaterialScope::Instance)
+            item.original = item.target.resolve(scene_)->materialInstance;
+    if (!next->apply(scene_)) return false;
+    for (auto& item : next->members)
+        if (item.command && item.target.scope() == MaterialScope::Instance)
+            item.installed = item.target.resolve(scene_)->materialInstance;
+    history_.beginPreview();
+    batch_ = std::move(next);
+    return true;
+}
+
+bool MaterialPreview::finish(bool commit) {
+    if (!batch_) return false;
+    auto batch = std::move(batch_);
+    const bool restored = batch->restore(scene_);
+    history_.endPreview();
+    return restored && (!commit || !batch->changed || history_.execute(scene_, std::move(batch)));
 }
 
 NAMESPACE_END

@@ -2,12 +2,19 @@
 #include "InspectorLayout.h"
 #include "MaterialInspector.h"
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <algorithm>
 #include <array>
 #include <Assets/MeshResource.h>
 
 namespace realtimerenderingengine {
 namespace {
+// ImGui 的颜色选择器也是弹窗。仅识别当前顶层弹窗的身份，另一个弹窗打开仍要取消。
+ImGuiID topPopup() {
+    const auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+    return stack.empty() ? 0 : stack.back().PopupId;
+}
+
 const char* label(std::string_view id) {
     if (id == "baseColor") return uiText("Base Color");
     if (id == "emissive") return uiText("Emissive Color");
@@ -174,8 +181,63 @@ bool MaterialInspector::applyHistory(Scene& scene, EditHistory& history, bool un
     return changed;
 }
 
+void MaterialInspector::settlePreview(MaterialPreview& preview, const WorkbenchInput& input, bool validView) {
+    pressed_ = input.leftDown;
+    if (!pressed_) suppress_ = false;
+    const bool cancel = !validView || !input.focused || input.key == WorkbenchKey::Escape ||
+        (preview.active() && picker_ != topPopup());
+    if (cancel && pressed_) suppress_ = true;
+    if (!preview.active() || (!cancel && pressed_)) return;
+    if (!preview.finish(!cancel)) {
+        status_ = uiText("Material preview expired");
+        suppress_ = pressed_;
+    }
+    picker_ = 0;
+}
+
+bool MaterialInspector::previewValue(MaterialPreview& preview, const std::vector<MaterialTarget>& targets,
+    std::string_view id, const MaterialValue& value) {
+    if (suppress_) return false;
+    const bool ongoing = preview.active();
+    if (!ongoing) picker_ = topPopup();
+    if (!preview.update(targets, id, value) || (!pressed_ && !preview.finish(true))) {
+        if (ongoing) suppress_ = pressed_;
+        status_ = uiText("Material preview expired");
+        return false;
+    }
+    status_.clear();
+    return true;
+}
+
+bool MaterialInspector::drawBatch(Scene& scene, const WorkbenchSelection& selection, MaterialPreview& preview) {
+    std::vector<MaterialTarget> targets;
+    glm::vec3 color{};
+    bool mixed = false;
+    for (auto item : selection.items()) {
+        const auto* node = scene.findNode(item.node);
+        auto* mesh = item.mesh(scene);
+        if (node && !item.slot && node->getMeshes().size() == 1) mesh = node->getMeshes().front().get();
+        if (!mesh || !mesh->visible || !scene.isVisibleInHierarchy(node) || !mesh->effectiveMaterialAsset()) {
+            ImGui::TextWrapped("%s", uiText("Batch color unavailable"));
+            return false;
+        }
+        const auto target = MaterialTarget::capture(scene, *mesh, MaterialScope::Instance);
+        if (!target) return false;
+        const auto next = mesh->resolvedMaterial().diffuseColor;
+        if (!targets.empty() && next != color) mixed = true;
+        color = next;
+        targets.push_back(*target);
+    }
+    ImGui::SeparatorText(uiText("Instance"));
+    ImGui::TextWrapped("%s", uiText(mixed ? "Mixed colors" : "Batch color"));
+    ImGui::PushID("BatchColor");
+    const bool changed = editLinearColor(uiText("Base Color"), color);
+    ImGui::PopID();
+    return changed && previewValue(preview, targets, "baseColor", color);
+}
+
 bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented,
-    MaterialTextures* textures) {
+    MaterialTextures* textures, MaterialPreview* preview) {
     const auto asset = mesh.effectiveMaterialAsset();
     if (!asset) {
         ImGui::TextDisabled(uiText("No material asset"));
@@ -257,7 +319,11 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
             const int frame = ImGui::GetFrameCount();
             const bool continuing = activeId_ == parameter.id && lastActiveFrame_ == frame - 1 && !ImGui::IsItemActivated();
             // 被拒绝的首个拖动值没有建立命令，不能把后面的合法输入合并到上次点击。
-            const bool applied = edited && submit(value, continuing);
+            const bool continuous = std::holds_alternative<float>(value) || std::holds_alternative<glm::vec3>(value) ||
+                std::holds_alternative<MaterialUV>(value);
+            const bool applied = edited && (preview && continuous ?
+                previewValue(*preview, {*target}, parameter.id, value) : submit(value, continuing));
+            if (preview && continuous) changed |= applied;
             if (ImGui::IsItemActive()) {
                 if (applied || continuing) activeId_ = parameter.id;
                 else activeId_.clear();

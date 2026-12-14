@@ -25,6 +25,7 @@ public:
     ProjectDocument(const ProjectDocument&) = delete;
     ProjectDocument& operator=(const ProjectDocument&) = delete;
     EditHistory& history() { return history_; }
+    MaterialPreview& materialPreview() { return materialPreview_; }
     ProjectTransforms& transforms() { return transforms_; }
     bool previewing() const { return history_.previewing(); }
     ProjectLighting& lighting() { return lighting_; }
@@ -64,6 +65,7 @@ private:
     friend class ProjectTransforms;
     ProjectLighting lighting_;
     ProjectTransforms transforms_{*this, scene_};
+    MaterialPreview materialPreview_{scene_, history_};
     bool modelInstancesModified_ = false;
     using UnstoredNodes = std::map<SceneNode::Id, NodeEditState>;
     static void trackUnstored(UnstoredNodes& values, SceneNode::Id id,

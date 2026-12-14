@@ -666,8 +666,10 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     pointerInput_ = actions.input;
     historyKey_ = actions.command;
     if (!pointerInput_.leftDown) cancelInspectorDrag_ = false;
-    const bool blocked = actions.cancel || !previous || previous->layout.presentation ||
-        previous->content != EditorDisplayContent::Scene || previous->remapped;
+    const bool validView = previous && !previous->layout.presentation &&
+        previous->content == EditorDisplayContent::Scene && !previous->remapped;
+    inspector_.settlePreview(document.materialPreview(), pointerInput_, validView);
+    const bool blocked = actions.cancel || !validView;
     if (box_ && box_->view.scene != scene.getInstanceId()) box_.reset();
     if (blocked) {
         if (box_) {
@@ -1181,7 +1183,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
         if (material.shadingModel == ShadingModel::Toon && material.toonOutlineWidth > 0.f &&
             !material.isTransparent() && frame.sceneSamples > 1)
             ImGui::TextDisabled(uiText("Toon outline requires single-sample scene depth"));
-        if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures))
+        if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures, &document.materialPreview()))
             frameOptions.resetMotionHistory = true;
     };
     ImGui::TextWrapped("%s", nodeCaption(*selectedObject));
@@ -1194,6 +1196,9 @@ void EditorUI::drawInspector(PanelContext& ui) {
     if (!pinned.node && selection_.items().size() > 1) {
         ImGui::TextDisabled(uiText("%d selected"), static_cast<int>(selection_.items().size()));
         ImGui::TextWrapped("%s", uiText("Batch transform hint"));
+        ImGui::BeginDisabled(!scenePresented || frame.displayLensRemapsCoordinates || activeGizmoAxis_ >= 0);
+        if (inspector_.drawBatch(scene, selection_, document.materialPreview())) frameOptions.resetMotionHistory = true;
+        ImGui::EndDisabled();
         return;
     }
     if (selectedMesh && selectedMesh->name != selectedObject->GetName())
