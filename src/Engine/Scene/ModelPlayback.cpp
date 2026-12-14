@@ -48,7 +48,7 @@ bool ModelPlayback::publish(ModelPlaybackState next) {
     auto& sample = next.sample;
     if (!std::isfinite(next.rate) || !std::isfinite(sample.blend) || sample.blend < 0.f || sample.blend > 1.f ||
         !clampSample(*asset_, sample.first) || !clampSample(*asset_, sample.second)) return false;
-    if (sample.blend != state_.sample.blend ||
+    if (capturePose_ || sample.blend != state_.sample.blend ||
         (sample.blend < 1.f && !sameSample(sample.first, state_.sample.first)) ||
         (sample.blend > 0.f && !sameSample(sample.second, state_.sample.second)) ||
         next.morphOverrides != state_.morphOverrides) {
@@ -63,8 +63,16 @@ bool ModelPlayback::publish(ModelPlaybackState next) {
         }
         pose_ = std::make_shared<const ModelPose>(std::move(*candidate));
     }
+    capturePose_ = false;
     state_ = std::move(next);
     return true;
+}
+
+std::optional<ModelPlaybackState> ModelPlayback::stepped(double elapsedSeconds) const {
+    auto candidate = *this;
+    bool wrapped = false;
+    if (!candidate.step(elapsedSeconds, wrapped)) return {};
+    return std::move(candidate.state_);
 }
 
 bool ModelPlayback::step(double elapsedSeconds, bool& wrapped) {

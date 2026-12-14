@@ -44,10 +44,14 @@ void ViewerSession::prepareCharacter(bool play, bool applyShowcaseMaterial) {
     // v4 的对象表是完整清单，允许用户删除最初的角色。旧版仍必须含预设模型。
     if (!root && document_.restoredNodeState()) return;
     if (!root) throw std::runtime_error("Viewer project is missing its preset character.");
-    ModelPlaybackState state;
-    state.sample.first = ModelClipSample{0, .5};
-    state.playing = play;
-    if (!scene_.setModelPlayback(character_, state)) throw std::runtime_error("Could not pose the Viewer preset model.");
+    if (!document_.restoredNodeState()) {
+        ModelPlaybackState state;
+        state.sample.first = ModelClipSample{0, .5};
+        state.playing = play;
+        if (!scene_.setModelPlayback(character_, state)) throw std::runtime_error("Could not pose the Viewer preset model.");
+    } else if (!scene_.modelPlayback(character_)) {
+        throw std::runtime_error("Viewer preset character lost its animation binding.");
+    }
     const auto bounds = frameViewerModel(scene_, *root, camera_);
     if (!bounds.isValid()) {
         // 可见性是项目状态。全隐藏时没有构图依据，保持相机和地板，不替用户重新显示角色。
@@ -220,7 +224,7 @@ void ViewerSession::advanceFrame(double monotonicSeconds, const ViewerFrameInput
     flyCamera_.move(input.cameraMotion, static_cast<float>(elapsed));
     if (isTemporalDemo() && temporalInput_.update(input.temporalKeys, temporalDemo_, scene_, camera_, input.acceptTemporalKeys))
         options.resetMotionHistory = true;
-    if (elapsed > 0.) scene_.advanceModelPlaybacks(elapsed);
+    if (elapsed > 0.) scene_.advanceModelPlaybacks(elapsed, document_.playbackPreview().root());
 }
 
 void ViewerSession::sampleTick(unsigned tick, RenderFrameOptions& options) {
@@ -228,9 +232,8 @@ void ViewerSession::sampleTick(unsigned tick, RenderFrameOptions& options) {
     options.time = static_cast<float>(seconds);
     if (isTemporalDemo()) temporalDemo_.setTick(scene_, tick);
     if (character_ && scene_.findNode(character_)) {
-        ModelPlaybackState state;
-        state.sample.first = ModelClipSample{0, seconds};
-        if (!scene_.setModelPlayback(character_, state)) throw std::runtime_error("Could not sample the Viewer character tick.");
+        if (!scene_.samplePlaybackAt(character_, seconds))
+            throw std::runtime_error("Could not sample the Viewer character tick.");
     }
 }
 

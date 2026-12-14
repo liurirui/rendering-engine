@@ -3,6 +3,7 @@
 #include "ProjectMaterials.h"
 #include "ProjectLighting.h"
 #include "ProjectNodes.h"
+#include "ProjectAnimation.h"
 #include <map>
 #include <memory>
 #include <optional>
@@ -49,6 +50,7 @@ public:
     ProjectDocument(const ProjectDocument&) = delete;
     ProjectDocument& operator=(const ProjectDocument&) = delete;
     EditHistory& history() { return history_; }
+    PlaybackPreview& playbackPreview() { return playbackPreview_; }
     MaterialPreview& materialPreview() { return materialPreview_; }
     ProjectTransforms& transforms() { return transforms_; }
     bool previewing() const { return history_.previewing(); }
@@ -123,6 +125,7 @@ private:
     friend class ProjectTransforms;
     ProjectLighting lighting_;
     ProjectTransforms transforms_{*this, scene_};
+    PlaybackPreview playbackPreview_{scene_, history_};
     MaterialPreview materialPreview_{scene_, history_};
     bool modelInstancesModified_ = false;
     using UnstoredNodes = std::map<SceneNode::Id, NodeEditState>;

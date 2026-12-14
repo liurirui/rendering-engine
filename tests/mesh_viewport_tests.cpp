@@ -685,6 +685,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     const auto labelLog = "logs/mesh-viewport/" + newPersistentId() + ".txt";
     const auto layout = WorkspaceLayout::arrange({"OpenGL", {}, {width, height}, {width, height}}, false);
     PresentedViewport previous;
+    auto content = EditorDisplayContent::Scene;
     const auto draw = [&](double seconds = 0., const char* shot = nullptr, bool inspectLabels = false) {
         glfwPollEvents();
         workbenchUi.beginFrame();
@@ -705,7 +706,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         context.bindTexture2D(0, frame.displayColor);
         context.draw(*quad, 0, 6);
         if (inspectLabels) ImGui::LogToFile(0, labelLog.c_str());
-        editor.draw(renderer, scene, assets, frame, {EditorDisplayContent::Scene, false, layout},
+        editor.draw(renderer, scene, assets, frame, {content, false, layout},
             options, modelAction, document, textures, {}, windowControls);
         boxX = objectOutlineX();
         if (inspectLabels) {
@@ -729,7 +730,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
                       << ", playing=" << state().playing << '\n';
         }
         glfwSwapBuffers(window);
-        previous = {layout, scene.getInstanceId(), options.viewId, frame.view, EditorDisplayContent::Scene,
+        previous = {layout, scene.getInstanceId(), options.viewId, frame.view, content,
             frame.displayLensRemapsCoordinates, meshRevision};
     };
 
@@ -785,6 +786,13 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         ImGui_ImplGlfw_KeyCallback(window, GLFW_KEY_ENTER, 0, GLFW_RELEASE, 0);
         draw();
     };
+    content = EditorDisplayContent::FroxelSlice;
+    activate(panel->GetID("Play"));
+    require(!state().playing, "read-only view started the animation");
+    require(!document.history().canUndo(), "read-only view created a history entry");
+    content = EditorDisplayContent::Scene;
+    draw();
+    draw();
     activate(panel->GetID("Play"));
     require(state().playing && state().sample.first && state().sample.first->clip == 0, "Play did not select the first source clip");
     draw(.25, "animation-playing");
@@ -836,6 +844,12 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     require(state().morphOverrides.at({binding->node, binding->attachment, 0}) == .75f &&
         shapeWeight() == .75f && latest != blended, "morph slider did not affect the instance and back buffer");
     checkRight(5.75f);
+    content = EditorDisplayContent::FroxelSlice;
+    activate(ImHashStr("Use Animation", 0, morphSeed));
+    require(!state().morphOverrides.empty() && shapeWeight() == .75f, "read-only view cleared the manual morph");
+    content = EditorDisplayContent::Scene;
+    draw();
+    draw();
     activate(ImHashStr("Use Animation", 0, morphSeed));
     draw(0., "animation-morph-reset");
     require(state().morphOverrides.empty() && shapeWeight() == sampledWeight && latest == blended,

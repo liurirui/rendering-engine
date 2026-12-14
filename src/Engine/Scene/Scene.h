@@ -53,8 +53,21 @@ public:
 	SceneNode* findModelNode(SceneNode::Id root, std::size_t sourceIndex) const;
 	// 播放命令以秒计时。跳转和切片会标记运动不连续；无效候选保留当前状态及姿态。
 	bool setModelPlayback(SceneNode::Id root, ModelPlaybackState next);
+    // 固定时间采集只覆盖显示姿态，保留文档内的片段、播放位置及所有手动权重。
+    bool samplePlaybackAt(SceneNode::Id root, double seconds);
+    // 在同一场景的设备线程上先采样候选，整批校验后才交换。期间不得移除根或更换模型来源。
+    class PreparedPlayback {
+        friend class Scene;
+        SceneNode::Id root_;
+        std::unique_ptr<ModelPlayback> value_;
+        PreparedPlayback(SceneNode::Id root, std::unique_ptr<ModelPlayback> value)
+            : root_(root), value_(std::move(value)) {}
+    };
+    // 不传新配置时保留原始播放器，包括固定时间采集的临时显示姿态，用于取消编辑。
+    std::optional<PreparedPlayback> preparePlayback(SceneNode::Id root, std::optional<ModelPlaybackState> state = {});
+    bool publishPlayback(PreparedPlayback&& candidate);
 	bool stepModelPlayback(SceneNode::Id root, double elapsedSeconds);
-	std::size_t advanceModelPlaybacks(double elapsedSeconds);
+	std::size_t advanceModelPlaybacks(double elapsedSeconds, SceneNode::Id frozenRoot = 0);
 	// 返回值是当前实例的网格局部形变，包含节点级 morph 权重。
 	std::optional<MeshPose> modelMeshPose(const SceneNode& node, const Mesh& mesh) const;
 	// 延迟挂接时重新查找父节点。父标识为零表示场景根，场景更换或父节点移除时拒绝。

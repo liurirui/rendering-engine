@@ -346,6 +346,42 @@ bool Scene::setModelPlayback(SceneNode::Id id, ModelPlaybackState next) {
     return true;
 }
 
+bool Scene::samplePlaybackAt(SceneNode::Id id, double seconds) {
+    auto* node = findNode(id);
+    if (!node || !node->modelPlayback_ || !std::isfinite(seconds) || seconds < 0.) return false;
+    auto& player = *node->modelPlayback_;
+    auto sample = player.state_;
+    if (sample.sample.first) sample.sample.first->seconds = seconds;
+    if (sample.sample.second) sample.sample.second->seconds = seconds;
+    auto candidate = player;
+    if (!candidate.publish(std::move(sample))) return false;
+    player.pose_ = std::move(candidate.pose_);
+    player.capturePose_ = true;
+    applyModelPose(*node);
+    node->markMotionDiscontinuity();
+    return true;
+}
+
+std::optional<Scene::PreparedPlayback> Scene::preparePlayback(SceneNode::Id id, std::optional<ModelPlaybackState> state) {
+    auto* node = findNode(id);
+    if (!node || !node->modelPlayback_) return {};
+    auto candidate = std::make_unique<ModelPlayback>(*node->modelPlayback_);
+    if (state && !candidate->publish(std::move(*state))) return {};
+    return PreparedPlayback(id, std::move(candidate));
+}
+
+bool Scene::publishPlayback(PreparedPlayback&& candidate) {
+    auto* node = findNode(candidate.root_);
+    if (!node || !node->modelPlayback_ || !candidate.value_ ||
+        node->modelPlayback_->asset_ != candidate.value_->asset_ ||
+        node->modelPlayback_->nodes_ != candidate.value_->nodes_) return false;
+    node->modelPlayback_.swap(candidate.value_);
+    candidate.root_ = 0;
+    applyModelPose(*node);
+    node->markMotionDiscontinuity();
+    return true;
+}
+
 bool Scene::stepModelPlayback(SceneNode::Id id, double elapsedSeconds) {
     auto* node = findNode(id);
     auto* playback = node ? node->modelPlayback_.get() : nullptr;
@@ -358,9 +394,10 @@ bool Scene::stepModelPlayback(SceneNode::Id id, double elapsedSeconds) {
     return true;
 }
 
-std::size_t Scene::advanceModelPlaybacks(double elapsedSeconds) {
+std::size_t Scene::advanceModelPlaybacks(double elapsedSeconds, SceneNode::Id frozenRoot) {
     std::size_t advanced = 0;
     for (const auto& [id, node] : nodesById_) {
+        if (id == frozenRoot) continue;
         const auto* playback = node->modelPlayback_.get();
         if (!playback || !playback->state().playing) continue;
         const auto previous = playback->pose();

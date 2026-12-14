@@ -7,6 +7,7 @@
 #include "mesh_editing_fixture.h"
 #include "mesh_project_fixture.h"
 #include <Application/ProjectDocument.h>
+#include <Application/ProjectAnimation.h>
 #include <sstream>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Assets/ModelLoadQueue.h>
@@ -2556,6 +2557,96 @@ end
             scene.stepModelPlayback(copied, .25) && scene.modelPlayback(root)->pose() == pose &&
             scene.modelPlayback(copied)->pose() != pose && project.history().undo(scene) && !scene.findNode(copied),
             "copied skeleton referenced the old playback");
+        auto& history = project.history();
+        const auto beforeClock = scene.modelPlayback(root)->state();
+        auto edit = beforeClock;
+        edit.playing = false;
+        edit.looping = false;
+        edit.rate = 1.25;
+        edit.sample.first->seconds = .125;
+        edit.sample.second = ModelClipSample{1, .25};
+        edit.sample.blend = .375f;
+        auto& drag = project.playbackPreview();
+        require(drag.update(root, edit) && !project.save(floor) && !history.undo(scene) && drag.finish(false) &&
+            !project.hasUnsavedChanges() && history.canRedo() && scene.modelPlayback(root)->state().rate == beforeClock.rate,
+            "cancelled playback edit lost redo");
+        require(drag.update(root, edit), "playback edit refused");
+        edit.sample.first->seconds = .375;
+        edit.morphOverrides.begin()->second = -.35f;
+        require(drag.update(root, edit) && drag.finish(true) && history.undo(scene) &&
+            scene.modelPlayback(root)->state().rate == beforeClock.rate && !project.hasUnsavedChanges() &&
+            history.redo(scene) && project.hasUnsavedChanges() && project.save(floor),
+            "animation gesture did not merge or save");
+        const auto savedAnimation = read(floor);
+        const auto sample = scene.modelPlayback(root)->pose();
+        auto invalidEdit = edit;
+        invalidEdit.sample.first->seconds = 1.e10;
+        require(!editPlayback(history, scene, root, invalidEdit) && history.atSavePoint(),
+            "out-of-range time was clamped into the project");
+        const auto cold = folder / "bad-playback.renderproj";
+        const auto reject = [&](const std::string& from, const std::string& to) {
+            auto damaged = savedAnimation;
+            const auto field = damaged.find(from, damaged.find("animation 1 "));
+            require(field != std::string::npos, "animation record missing");
+            damaged.replace(field, from.size(), to);
+            std::ofstream(cold, std::ios::binary) << damaged;
+            require(!project.open(cold) && history.atSavePoint() && history.canUndo() &&
+                scene.modelPlayback(root)->pose() == sample && read(floor) == savedAnimation,
+                "broken playback replaced current state");
+        };
+        reject("clip/", "missing/");
+        reject("morph/", "missing/");
+        reject(" 1.25 ", " nan ");
+        reject(" 1.25 ", " 1.25 2 ");
+        Scene restored("Playback");
+        createViewerFloor(restored, assets);
+        ProjectDocument opened(restored, assets, "floor");
+        require(opened.open(floor) && restored.getRootChildren().size() == 2, "cannot restore animation");
+        const auto played = restored.getRootChildren().back()->getId();
+        const auto* player = restored.modelPlayback(played);
+        require(player && player->state().sample.first && player->state().sample.second &&
+            player->state().sample.first->seconds == .375 && player->state().sample.second->clip == 1 &&
+            player->state().sample.second->seconds == .25 && player->state().sample.blend == .375f &&
+            player->state().rate == 1.25 && !player->state().looping && !player->state().playing &&
+            player->state().morphOverrides == edit.morphOverrides && player->pose()->nodes.size() == sample->nodes.size(),
+            "playback state or morph binding changed on reopen");
+        for (std::size_t i = 0; i < sample->nodes.size(); ++i)
+            require(player->pose()->nodes[i].local == sample->nodes[i].local &&
+                player->pose()->nodes[i].morphWeights == sample->nodes[i].morphWeights,
+                "double-baked animation or missing morph weight");
+        auto running = edit;
+        running.playing = true;
+        auto& replay = opened.history();
+        require(editPlayback(replay, restored, played, running) && opened.save(cold) &&
+            restored.advanceModelPlaybacks(100.) == 1 && !player->state().playing &&
+            !opened.hasUnsavedChanges(), "natural end dirtied playback");
+        auto stopped = player->state();
+        stopped.rate = 2.;
+        require(editPlayback(replay, restored, played, stopped) && replay.undo(restored) && replay.canRedo() &&
+            replay.atSavePoint(), "end frame no-op setup failed");
+        const auto last = player->stepped(1. / 30.);
+        require(last && editPlayback(replay, restored, played, *last) && replay.canRedo() && !opened.hasUnsavedChanges(),
+            "end frame step changed history");
+        require(replay.undo(restored) &&
+            replay.redo(restored) && replay.redo(restored) && !player->state().playing && player->state().rate == 2.,
+            "natural end broke playback redo");
+        const auto fixed = folder / "fixed.renderproj";
+        require(opened.save(fixed), "fixed sampling setup failed");
+        const auto configured = read(fixed);
+        const auto endPose = player->pose();
+        require(restored.samplePlaybackAt(played, 0.) && player->pose() != endPose &&
+            player->state().sample.first->seconds == stopped.sample.first->seconds &&
+            player->state().sample.second->seconds == stopped.sample.second->seconds &&
+            player->state().morphOverrides == stopped.morphOverrides && player->state().rate == 2. &&
+            !player->state().looping && opened.save(fixed) && read(fixed) == configured &&
+            restored.setModelPlayback(played, stopped) && player->pose()->nodes[0].local == endPose->nodes[0].local,
+            "capture time overwrote project playback configuration");
+        require(restored.samplePlaybackAt(played, 0.), "cannot sample fixed display pose");
+        const auto previewPose = player->pose();
+        require(opened.playbackPreview().update(played, edit) && opened.playbackPreview().finish(false) &&
+            restored.modelPlayback(played)->pose() == previewPose && !opened.hasUnsavedChanges(),
+            "preview cancellation lost the fixed display pose");
+        std::cout << "Playback: two clips, independent times, sample and morph exact, invalid keys rejected, end redo passed\n";
     }
     {
         AssetManager assets(context, folder.generic_string());

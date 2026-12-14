@@ -4,6 +4,7 @@
 #include "WorkspaceDock.h"
 #include "EditorUI.h"
 #include "WorkbenchInput.h"
+#include <Application/ProjectAnimation.h>
 
 #include <imgui.h>
 #include <ImGuiFileDialog.h>
@@ -75,7 +76,12 @@ bool drawAnimationTime(const char* label, const ModelAsset& asset, std::optional
     return changed;
 }
 
-void drawModelAnimation(Scene& scene, SceneNode::Id selected) {
+bool changePlayback(ProjectDocument& document, Scene& scene, SceneNode::Id root, ModelPlaybackState next) {
+    if (ImGui::IsMouseDown(0)) return document.playbackPreview().update(root, next);
+    return editPlayback(document.history(), scene, root, std::move(next));
+}
+
+void drawModelAnimation(Scene& scene, SceneNode::Id selected, ProjectDocument& document, bool editable) {
     const auto* playback = scene.modelPlayback(selected);
     if (!playback || playback->asset().animations.empty() ||
         !ImGui::CollapsingHeader(uiText("Animation"), ImGuiTreeNodeFlags_DefaultOpen)) return;
@@ -108,14 +114,19 @@ void drawModelAnimation(Scene& scene, SceneNode::Id selected) {
     changed |= ImGui::SliderScalar(uiText("Playback Speed"), ImGuiDataType_Double, &state.rate,
         &slow, &fast, "%.2f x", ImGuiSliderFlags_AlwaysClamp);
 
+    // 控件禁用同时阻断指针和视觉反馈，提交前仍须拒绝上一帧排队的键盘激活。
+    if (!editable) return;
     const auto root = scene.modelPlaybackRootId(selected);
-    if (changed && !scene.setModelPlayback(root, state))
+    if (changed && !changePlayback(document, scene, root, std::move(state)))
         ImGui::TextDisabled(uiText("Could not apply animation state"));
-    else if (step && !scene.stepModelPlayback(root, 1. / (30. * std::abs(state.rate))))
-        ImGui::TextDisabled(uiText("Could not step animation"));
+    else if (!changed && step) {
+        auto next = playback->stepped(1. / (30. * std::abs(state.rate)));
+        if (!next || !editPlayback(document.history(), scene, root, std::move(*next)))
+            ImGui::TextDisabled(uiText("Could not step animation"));
+    }
 }
 
-void drawModelMorph(Scene& scene, SceneNode::Id selected, const Mesh& mesh) {
+void drawModelMorph(Scene& scene, SceneNode::Id selected, const Mesh& mesh, ProjectDocument& document, bool editable) {
     const auto binding = scene.modelMorphAttachment(selected, mesh.slotId());
     const auto* playback = binding ? scene.modelPlayback(selected) : nullptr;
     if (!playback || !ImGui::CollapsingHeader(uiText("Morph Targets"))) return;
@@ -139,7 +150,7 @@ void drawModelMorph(Scene& scene, SceneNode::Id selected, const Mesh& mesh) {
         }
         ImGui::PopID();
     }
-    if (changed && !scene.setModelPlayback(scene.modelPlaybackRootId(selected), std::move(state)))
+    if (editable && changed && !changePlayback(document, scene, scene.modelPlaybackRootId(selected), std::move(state)))
         ImGui::TextDisabled(uiText("Could not apply morph weight"));
 }
 
@@ -698,6 +709,7 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
         }
         if (document.transforms().active()) document.transforms().finish(false);
         if (document.lighting().previewing()) document.lighting().finishPreview(false);
+        if (document.playbackPreview().active()) document.playbackPreview().finish(false);
         cancelInspectorDrag_ = pointerInput_.leftDown || !pointerInput_.focused;
         activeGizmoAxis_ = -1;
         return;
@@ -717,6 +729,7 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     }
     if (!pointerInput_.leftDown) {
         if (document.lighting().previewing()) document.lighting().finishPreview(true);
+        if (document.playbackPreview().active()) document.playbackPreview().finish(true);
         if (document.transforms().active()) transformRejected_ = !document.transforms().finish(true);
     }
     switch (actions.command) {
@@ -1381,8 +1394,11 @@ void EditorUI::drawInspector(PanelContext& ui) {
         }
     }
 
-    drawModelAnimation(scene, selectedObject->getId());
-    if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh);
+    const bool playbackEditable = !blockInspector && (!document.previewing() || document.playbackPreview().active());
+    ImGui::BeginDisabled(!playbackEditable);
+    drawModelAnimation(scene, selectedObject->getId(), document, playbackEditable);
+    if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh, document, playbackEditable);
+    ImGui::EndDisabled();
     if (materialFirst_) drawMaterial();
     // 载入、撤销和重做都可能切换当前级别，面板提交前须再次核对面号。
     checkFace();

@@ -366,42 +366,83 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         capture_ = "asset-hidden";
         break;
     }
-    case 40: move(178, 133); break;
+    // 上一步撤销显隐留下重做分支。取消后继续按住并移动，旧手势不能重新开启。
+    case 40: move(1100, 325); break;
     case 41: press(true); break;
-    case 42: press(false); break;
-    case 44:
+    case 42:
+        require(document.playbackPreview().active() && history.canRedo() &&
+            scene.modelPlayback(primary)->state().sample.blend > 0.f, "blend drag did not preview");
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_PRESS, 0);
+        break;
+    case 43:
+        ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_RELEASE, 0);
+        move(1065, 325);
+        break;
+    case 45:
+        require(!document.hasUnsavedChanges() && history.canRedo() &&
+            scene.modelPlayback(primary)->state().sample.blend == 0.f, "cancelled animation revived on hold");
+        press(false);
+        break;
+    case 47: move(1044, 325); break;
+    case 48: press(true); break;
+    case 49: move(1100, 325); break;
+    case 50: press(false); break;
+    case 52:
+        require(!document.previewing() && history.canUndo() && !history.canRedo() &&
+            scene.modelPlayback(primary)->state().sample.blend > 0.f && history.undo(scene) &&
+            !document.hasUnsavedChanges() && scene.modelPlayback(primary)->state().sample.blend == 0.f,
+            "fresh animation drag was not one command");
+        Logger::Info("Animation drag: Escape and hold preserved redo, next drag undone once");
+        break;
+    // 检查器中单步一次。回放时钟已冻结，重开分组文件时必须仍是同一采样。
+    case 54: move(1082, 360); break;
+    case 55: press(true); break;
+    case 56: press(false); break;
+    case 58: {
+        const auto* player = scene.modelPlayback(primary);
+        require(player && player->state().sample.first && !player->state().playing &&
+            std::abs(player->state().sample.first->seconds - (.5 + 1. / 30.)) < 1.e-8 &&
+            history.undo(scene) && !document.hasUnsavedChanges() && player->state().sample.first->seconds == .5 &&
+            history.redo(scene) && document.hasUnsavedChanges(), "animation step or undo failed");
+        capture_ = "animation-step";
+        break;
+    }
+    case 60: move(178, 133); break;
+    case 61: press(true); break;
+    case 62: press(false); break;
+    case 64:
         capture_ = "object-menu";
         require(selection.primary().node == primary, "hidden model not selected");
         menuItem(uiText("Duplicate object"));
         break;
-    case 46:
+    case 66:
         droppedRoot_ = selection.primary().node;
         require(roots.size() == 5 && roots.back()->getId() == droppedRoot_ && droppedRoot_ != primary &&
             scene.modelPlayback(droppedRoot_), "object menu did not duplicate the model");
         capture_ = "object-copy";
         openMenu();
         break;
-    case 48: menuItem(uiText("Delete object")); break;
-    case 50:
+    case 68: menuItem(uiText("Delete object")); break;
+    case 70:
         require(roots.size() == 4 && !scene.findNode(droppedRoot_) && !selection.primary().node &&
             history.undo(scene) && scene.findNode(droppedRoot_) && history.redo(scene) && !scene.findNode(droppedRoot_),
             "object deletion or stable undo failed");
         openMenu();
         break;
-    case 52: menuItem(uiText("New group")); break;
-    case 54:
+    case 72: menuItem(uiText("New group")); break;
+    case 74:
         require(roots.size() == 5 && roots.back()->getId() == selection.primary().node &&
             roots.back()->getChildren().empty() && !scene.modelPlayback(selection.primary().node), "group not created");
         droppedRoot_ = roots.back()->getId();
         move(103, 260);
         break;
-    case 55: press(true); break;
-    case 56: press(false); break;
-    case 58:
+    case 75: press(true); break;
+    case 76: press(false); break;
+    case 78:
         require(selection.primary().node == primary, "hierarchy row did not select the original");
         openMenu();
         break;
-    case 60: {
+    case 80: {
         capture_ = "object-targets";
         auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
         require(!stack.empty() && stack.back().Window, "missing parent targets");
@@ -410,9 +451,9 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         move(popup->Pos.x + 42.f, popup->Pos.y + popup->Size.y - 16.f);
         break;
     }
-    case 61: press(true); break;
-    case 62: press(false); break;
-    case 64:
+    case 81: press(true); break;
+    case 82: press(false); break;
+    case 84:
         require(roots.size() == 4 && selection.primary().node == primary && scene.findNode(primary) &&
             scene.findNode(primary)->getParent() == scene.findNode(droppedRoot_) &&
             history.undo(scene) && roots.size() == 5 && history.redo(scene) && roots.size() == 4,
@@ -421,29 +462,46 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         generation_ = scene.getInstanceId();
         action = ProjectAction{ProjectActionKind::Save, generation_, objects};
         break;
-    case 66:
+    case 86:
         require(!document.hasUnsavedChanges(), "object save failed");
         action = ProjectAction{ProjectActionKind::Open, generation_, objects};
         break;
-    case 69:
+    case 89: {
         require(scene.getInstanceId() != generation_ && roots.size() == 4 && primary &&
             scene.findNode(primary)->getParent() == roots.back().get() && selection.primary().node == primary &&
             !document.hasUnsavedChanges() && !history.canUndo(), "grouped character did not reopen");
+        require(scene.modelPlayback(primary) && scene.modelPlayback(primary)->state().sample.first &&
+            std::abs(scene.modelPlayback(primary)->state().sample.first->seconds - (.5 + 1. / 30.)) < 1.e-8,
+            "preset reset the saved clip time");
+        auto configured = scene.modelPlayback(primary)->state();
+        configured.rate = 2.;
+        configured.looping = false;
+        configured.sample.second = configured.sample.first;
+        configured.sample.blend = .25f;
+        require(scene.setModelPlayback(primary, configured), "tick setup failed");
+        RenderFrameOptions fixed;
+        session.sampleTick(0, fixed);
+        const auto& sampled = scene.modelPlayback(primary)->state();
+        require(sampled.rate == 2. && !sampled.looping && sampled.sample.first && sampled.sample.second && sampled.sample.blend == .25f &&
+            sampled.sample.first->seconds == configured.sample.first->seconds &&
+            document.save(output_ / "tick.renderproj"), "tick replaced playback settings");
+        Logger::Info("Animation step restored with group, t=0.533333");
         capture_ = "object-reopened";
         openMenu();
         break;
-    case 71: menuItem(uiText("Delete object")); break;
-    case 73:
+    }
+    case 91: menuItem(uiText("Delete object")); break;
+    case 93:
         require(!primary && !selection.primary().node && roots.size() == 4 && roots.back()->getChildren().empty(),
             "preset character not removed");
         generation_ = scene.getInstanceId();
         action = ProjectAction{ProjectActionKind::Save, generation_, removed};
         break;
-    case 75:
+    case 95:
         require(!document.hasUnsavedChanges(), "preset removal did not save");
         action = ProjectAction{ProjectActionKind::Open, generation_, removed};
         break;
-    case 78:
+    case 98:
         require(generation_ != scene.getInstanceId() && !primary && !selection.primary().node &&
             roots.size() == 4 && !history.canUndo() && !document.hasUnsavedChanges() &&
             scene.modelPlayback(roots.at(2)->getId()), "deleted character returned or sibling lost");
@@ -830,7 +888,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 557;
+    complete_ = ++frame_ == 577;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

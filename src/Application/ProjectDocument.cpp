@@ -1,4 +1,5 @@
 #include "ProjectDocument.h"
+#include "ProjectAnimation.h"
 #include "ProjectMeshes.h"
 #include "ProjectText.h"
 #include <Assets/AssetTypes.h>
@@ -401,6 +402,10 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
         std::stable_sort(order.begin(), order.end(),
             [&](const auto& a, const auto& b) { return priority(a) < priority(b); });
     }
+    status_ = failure + "Check animation bindings and playback state.";
+    ProjectAnimation animation;
+    for (const auto& item : candidate) animation.bind(scene_, item.id, item.root);
+    animation.read(in, scene_, header->withNodes);
     ProjectMeshes meshes;
     if (withMeshes) {
         status_ = failure + "Check registered mesh slots.";
@@ -422,6 +427,7 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     // 先完成上传和目标复核，再交换场景引用，成功后才清除旧历史。
     if (!lighting_.publish(lighting, order)) return false;
     nodes.publish();
+    animation.publish(scene_);
     restoredNodeState_ = header->withNodes;
     unstoredNodes_.clear();
     materials.publish();
@@ -459,6 +465,9 @@ bool ProjectDocument::save(const fs::path& path) try {
     }
     lighting_.write(out);
     nodeTable(instances_).write(out, scene_, lighting_.keys());
+    ProjectAnimation animation;
+    for (const auto& item : instances_) animation.bind(scene_, item.id, item.root);
+    animation.write(out, scene_);
     if (!ProjectMeshes::write(out, scene_, meshSlots(section)) ||
         !section.write(out, scene_, assets_, ProjectMaterials::Format::WithBindings) ||
         out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;

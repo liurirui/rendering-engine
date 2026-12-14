@@ -26,6 +26,8 @@ class ModelPlayback {
 public:
     const ModelAsset& asset() const { return *asset_; }
     const ModelPlaybackState& state() const { return state_; }
+    // 计算下一次单步的配置，不改变当前播放器。elapsedSeconds 为非负实秒。
+    std::optional<ModelPlaybackState> stepped(double elapsedSeconds) const;
     const std::shared_ptr<const ModelPose>& pose() const { return pose_; }
 
 private:
@@ -38,6 +40,8 @@ private:
     std::shared_ptr<const ModelAsset> asset_;
     std::shared_ptr<const ModelPose> pose_;
     std::vector<std::uint64_t> nodes_;
+    // 固定时刻采集只改变显示姿态。下一次发布配置时须重新采样，不能复用采集姿态。
+    bool capturePose_ = false;
     ModelPlaybackState state_;
 };
 
