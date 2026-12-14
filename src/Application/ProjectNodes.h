@@ -25,7 +25,9 @@ public:
     // 只在本次读写内借用已挂接节点。文件的全部段校验后，才能发布预先解析的值。
     void bind(Scene& scene, const Bindings& bindings);
     bool contains(SceneNode::Id id) const { return registered_.count(id) != 0; }
-    void write(std::ostream& out) const;
+    using Keys = std::vector<std::pair<std::string, SceneNode::Id>>;
+    void write(std::ostream& out, const Scene& scene, const Keys& lighting) const;
+    Scene::Hierarchy readHierarchy(std::istream& in, bool present, const Keys& lighting) const;
     void read(std::istream& in, bool present);
     void publish() const;
 
@@ -36,6 +38,8 @@ private:
     };
     std::map<std::string, Entry> entries_;
     std::set<SceneNode::Id> registered_;
+    Scene::Hierarchy original_;
+    std::set<SceneNode::Id> boundChildren_;
 };
 
 NAMESPACE_END

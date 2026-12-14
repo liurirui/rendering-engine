@@ -121,6 +121,71 @@ bool Scene::reparent(SceneNode* node, SceneNode* parent) {
 	return true;
 }
 
+Scene::Hierarchy Scene::hierarchy() const {
+    Hierarchy result;
+    result.reserve(nodesById_.size() - 1);
+    const auto visit = [&](auto&& self, const SceneNode& parent, SceneNode::Id id) -> void {
+        for (const auto& child : parent.children_) {
+            result.push_back({child->id_, id});
+            self(self, *child, child->id_);
+        }
+    };
+    visit(visit, *root_, 0);
+    return result;
+}
+
+bool Scene::setHierarchy(const Hierarchy& links) {
+    if (links.size() != nodesById_.size() - 1) return false;
+    // 每个对象只对应一个新位置。先算出各父节点需要的容量，原树此时仍拥有全部子对象。
+    struct Position {
+        SceneNode* node;
+        SceneNode* parent;
+        std::size_t children = 0;
+        bool changed = false;
+        std::unique_ptr<SceneNode> owned;
+    };
+    std::unordered_map<SceneNode*, Position> positions;
+    positions.emplace(root_.get(), Position{root_.get(), nullptr});
+    std::vector<Position*> order;
+    order.reserve(links.size());
+    for (const auto& link : links) {
+        auto* node = findNode(link.node);
+        auto* parent = link.parent ? findNode(link.parent) : root_.get();
+        if (!node || node == root_.get() || !parent || (link.parent && parent == root_.get())) return false;
+        if (node->modelRoot_ && node->modelRoot_ != node->id_ && node->parent_ != parent) return false;
+        auto [item, inserted] = positions.emplace(node, Position{node, parent});
+        if (!inserted) return false;
+        order.push_back(&item->second);
+    }
+    for (auto* entry : order) {
+        ++positions.at(entry->parent).children;
+        // 限制递归遍历深度，同时拒绝自环和多节点环。
+        std::size_t depth = 0;
+        for (auto* p = entry->node; p; p = positions.at(p).parent)
+            if (++depth > 257) return false;
+    }
+    for (auto& [node, entry] : positions) node->children_.reserve(entry.children);
+
+    // 以下仅移动所有权，不经过 detach，不改变槽世代或播放器的来源绑定。
+    for (auto& [node, entry] : positions) {
+        for (auto& child : node->children_) positions.at(child.get()).owned = std::move(child);
+        node->children_.clear();
+    }
+    for (auto* entry : order) {
+        entry->parent->children_.push_back(std::move(entry->owned));
+        auto& node = *entry->node;
+        if (node.parent_ != entry->parent) {
+            entry->changed = true;
+            node.parent_ = entry->parent;
+            node.transform_.dirty_ = true;
+        }
+    }
+    for (auto* entry : order) {
+        if (entry->changed) entry->node->markMotionDiscontinuity();
+    }
+    return true;
+}
+
 std::unique_ptr<SceneNode> Scene::detach(SceneNode* node) {
 	if (!node || node == root_.get() || !owns(node)) return {};
 	auto detached = node->getParent()->unlinkChild(node);

@@ -54,6 +54,9 @@ public:
     bool previewing() const { return history_.previewing(); }
     ProjectLighting& lighting() { return lighting_; }
     bool attachModel(const ModelAsset& model);
+    enum class Keep { World, Local };
+    // 零为场景根。父子同选只移动最高层节点，保留选择中的相对层级。
+    bool reparent(const std::vector<SceneNode::Id>& ids, SceneNode::Id parent, Keep keep);
     // 空目标表示场景。模型按原始层级和变换实例化，返回可供选中的运行时根节点。
     struct Drop {
         AssetDropResult result;
@@ -86,6 +89,7 @@ private:
               nodes(ProjectNodes::model(node, id)) {}
         bool matches(const SceneNode& node) const;
     };
+    class Reparent;
     class AddInstance;
     bool publishInstance(const Instance& instance, std::unique_ptr<SceneNode>& node);
     bool read(const std::string& bytes, bool validateOnly);
@@ -98,6 +102,7 @@ private:
     std::string preset_;
     ProjectMaterials builtins_;
     ProjectNodes::Bindings presetNodes_;
+    std::vector<SceneNode::Id> presetRoots_;
     ProjectNodes nodeTable(const std::vector<Instance>& instances) const;
     bool restoredNodeState_ = false;
     bool valid_ = true;

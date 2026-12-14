@@ -1,7 +1,8 @@
 #pragma once
 
 #include "EditHistory.h"
-#include <Scene/SceneNode.h>
+#include <Scene/Scene.h>
+#include <utility>
 #include <iosfwd>
 
 NAMESPACE_START
@@ -49,8 +50,9 @@ private:
     };
     void write(std::ostream& out) const;
     Candidate read(std::istream& in, bool version3) const;
-    bool publish(Candidate& candidate);
-    bool restoreOrder(const Target& target, const std::vector<std::shared_ptr<Target>>& order);
+    // 统一层级使用独立命名空间，预设灯名不能与普通节点路径混用。
+    std::vector<std::pair<std::string, SceneNode::Id>> keys(const Candidate* candidate = nullptr) const;
+    bool publish(Candidate& candidate, const Scene::Hierarchy& order);
     std::shared_ptr<Target> find(SceneNode::Id id) const;
     struct Preview {
         SceneNode::Id id;

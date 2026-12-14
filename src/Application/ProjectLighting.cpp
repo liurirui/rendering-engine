@@ -1,4 +1,5 @@
 #include "ProjectLighting.h"
+#include "ProjectRootOrder.h"
 #include "ProjectText.h"
 #include <Assets/AssetIdentity.h>
 #include <Scene/Scene.h>
@@ -218,6 +219,7 @@ struct ProjectLighting::Command final : EditCommand {
     std::shared_ptr<Target> target;
     std::optional<LightingState> before, after;
     std::uint64_t gesture;
+    ProjectRootOrder order;
 
     Command(ProjectLighting& document, std::shared_ptr<Target> item, std::optional<LightingState> from,
         std::optional<LightingState> to, std::uint64_t serial = 0)
@@ -228,15 +230,19 @@ struct ProjectLighting::Command final : EditCommand {
         auto* node = scene.findNode(target->id);
         if (bool(node) != expected.has_value() || (node && !(LightingState::capture(*node) == *expected))) return false;
         if (!next) {
+            // 光源也占普通根序中的位置，不能只按下一盏灯复位。
+            if (!order.remember(scene, *node)) return false;
             target->detached = scene.detach(node);
             return bool(target->detached);
         }
         if (!node) {
             // 外部可以直接拆卸或改挂其他灯。先核对灯序依据，失败时保留原命令供重试。
             for (const auto& item : owner.targets_) if (!item->matches(scene)) return false;
+            SceneNode* sibling;
+            if (!order.resolve(scene, sibling)) return false;
             node = target->detached.get();
             if (!scene.attach(std::move(target->detached))) return false;
-            if (!owner.restoreOrder(*target, owner.targets_)) {
+            if (sibling && !scene.moveBefore(*node, *sibling)) {
                 target->detached = scene.detach(node);
                 return false;
             }
@@ -253,20 +259,6 @@ struct ProjectLighting::Command final : EditCommand {
         return true;
     }
 };
-
-// 灯表预算与主方向光选择依赖层级顺序。撤销时挂回原灯序，避免追加到尾部改变可见光源。
-bool ProjectLighting::restoreOrder(const Target& target, const std::vector<std::shared_ptr<Target>>& order) {
-    bool found = false;
-    for (const auto& item : order) {
-        if (item.get() == &target) found = true;
-        else if (found && !item->detached) {
-            auto* node = scene_.findNode(target.id);
-            auto* sibling = scene_.findNode(item->id);
-            return node && sibling && scene_.moveBefore(*node, *sibling);
-        }
-    }
-    return found;
-}
 
 ProjectLighting::ProjectLighting(Scene& scene, EditHistory& history) : scene_(scene), history_(history) {
     for (const auto& node : scene.getRootChildren()) {
@@ -398,7 +390,17 @@ ProjectLighting::Candidate ProjectLighting::read(std::istream& in, bool version3
     return result;
 }
 
-bool ProjectLighting::publish(Candidate& candidate) {
+std::vector<std::pair<std::string, SceneNode::Id>> ProjectLighting::keys(const Candidate* candidate) const {
+    std::vector<std::pair<std::string, SceneNode::Id>> result;
+    const auto& targets = candidate ? candidate->targets : targets_;
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+        if (candidate ? !candidate->values[i] : bool(targets[i]->detached)) continue;
+        result.emplace_back("lighting/" + targets[i]->key, targets[i]->id);
+    }
+    return result;
+}
+
+bool ProjectLighting::publish(Candidate& candidate, const Scene::Hierarchy& order) {
     for (const auto& target : targets_) if (!target->matches(scene_)) return false;
     // 先挂入可能分配内存的独立节点。若失败则收回本批挂接，旧节点和历史均保持原样。
     std::vector<Target*> attached;
@@ -410,7 +412,15 @@ bool ProjectLighting::publish(Candidate& candidate) {
             check(scene_.attach(std::move(item.detached)));
             attached.push_back(&item);
         }
-        for (auto it = attached.rbegin(); it != attached.rend(); ++it) check(restoreOrder(**it, candidate.targets));
+        // 此时新旧灯短暂共存。把将移除的旧灯放到根末尾，换树失败时原序未动。
+        auto complete = order;
+        for (const auto& old : targets_)
+            if (!old->preset && !old->detached) complete.push_back({old->id, 0});
+        for (std::size_t i = 0; i < candidate.targets.size(); ++i) {
+            const auto& item = *candidate.targets[i];
+            if (!candidate.values[i] && !item.detached) complete.push_back({item.id, 0});
+        }
+        check(scene_.setHierarchy(complete));
     } catch (...) {
         for (auto* item : attached) item->detached = scene_.detach(scene_.findNode(item->id));
         throw;

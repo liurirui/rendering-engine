@@ -85,6 +85,16 @@ public:
 	bool moveBefore(SceneNode& node, SceneNode& sibling);
 	// 重新指定父节点时保留节点的局部变换。
 	bool reparent(SceneNode* node, SceneNode* parent = nullptr);
+
+    // 完整层级，零表示场景根。同父对象在表中出现的次序就是显示次序。
+    struct Link {
+        SceneNode::Id node, parent;
+        bool operator==(const Link& other) const { return node == other.node && parent == other.parent; }
+    };
+    using Hierarchy = std::vector<Link>;
+    Hierarchy hierarchy() const;
+    // 校验完整性、环和模型动画归属后才换树。节点与网格的地址、身份不变。
+    bool setHierarchy(const Hierarchy& links);
 	std::unique_ptr<SceneNode> detach(SceneNode* node);
 	// 按标识在当前场景树中查找，返回的指针仅供借用。
 	SceneNode* findNode(SceneNode::Id id) const;

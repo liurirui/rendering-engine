@@ -223,6 +223,7 @@ const char* translation(std::string_view key) {
         {"Invalid light or fog settings", "灯雾参数无效，已保留原值。"},
         {"Project saves models, transforms, visibility, materials, meshes, lights and fog", "项目保存模型、节点变换与显隐、材质、网格、光源和局部雾。"},
         {"Invalid model node path. Check node names and hierarchy depth.", "无法登记模型节点，请检查节点名和层级深度。"},
+        {"Check node hierarchy and animation bindings.", "请检查节点层级和动画绑定。"},
         {"Check node identities, source transforms and editable values.", "请检查节点标识、来源变换和编辑值。"},
         {"Drag to preview. Escape cancels the drag.", "拖动预览，按 Esc 取消本次拖动。"},
         {"Box half size / sphere radius", "盒半边长或球半径（米）"},

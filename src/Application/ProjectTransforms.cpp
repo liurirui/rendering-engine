@@ -47,6 +47,11 @@ bool decompose(const glm::dmat4& matrix, NodeTransform& value) {
     }
     for (int i = 0; i < 3; ++i)
         if (std::abs(glm::dot(axes[i], axes[(i + 1) % 3])) > 1.e-5) return false;
+    // 换父跨过镜像时必须再翻转一个缩放轴，保证后续提取的是旋转。
+    if (glm::determinant(axes) < 0.) {
+        value.scale.x = -value.scale.x;
+        axes[0] = -axes[0];
+    }
     const auto r = glm::transpose(axes);
     const double cy = std::hypot(r[0].x, r[0].y);
     const double y = std::atan2(-r[0].z, cy);
@@ -87,6 +92,27 @@ std::optional<glm::dmat4> worldChange(const TransformDelta& delta) {
     const glm::dvec3 pivot(delta.pivot);
     return glm::translate(glm::dmat4(1), pivot) * glm::translate(change, -pivot);
 }
+}
+
+std::optional<NodeTransform> keepWorldTransform(const SceneNode& node, const glm::mat4& newParent) {
+    if (!node.getParent()) return {};
+    const auto validParent = [](const glm::dmat4& m) {
+        return glm::transpose(m)[3] == glm::dvec4(0, 0, 0, 1) && invertible(glm::dmat3(m));
+    };
+    const glm::dmat4 from(node.getParent()->getTransform().worldMatrix()), to(newParent);
+    if (!validParent(from) || !validParent(to)) return {};
+    // W = P E B，B 不变，且可能奇异。只对新父矩阵求逆。
+    const auto worldEdit = from * glm::dmat4(node.getTransform().editMatrix());
+    NodeTransform next(node);
+    if (!decompose(glm::inverse(to) * worldEdit, next)) return {};
+    Transform check;
+    check.setLocalPosition(next.position);
+    check.setLocalScale(next.scale);
+    check.setLocalRotation(next.rotation);
+    const auto actual = to * glm::dmat4(check.editMatrix());
+    for (int c = 0; c < 4; ++c)
+        if (!(glm::length(actual[c] - worldEdit[c]) <= 2.e-5 * glm::length(worldEdit[c]))) return {};
+    return next;
 }
 
 std::optional<glm::mat3> transformAxes(const SceneNode& primary, TransformAxisSpace space) {

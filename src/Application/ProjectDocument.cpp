@@ -1,4 +1,5 @@
 #include "ProjectDocument.h"
+#include "ProjectRootOrder.h"
 #include "ProjectMeshes.h"
 #include "ProjectText.h"
 #include <Assets/AssetTypes.h>
@@ -114,6 +115,7 @@ void ProjectDocument::trackUnstored(UnstoredNodes& values, SceneNode::Id id,
 ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string preset, std::optional<PresetModel> initialModel)
     : scene_(scene), assets_(assets), preset_(std::move(preset)),
       presetNodes_(ProjectNodes::preset(scene)), lighting_(scene, history_) {
+    for (const auto& root : scene.getRootChildren()) presetRoots_.push_back(root->getId());
     // 预设按唯一节点名和原始槽号配对。共享同一材质时用最小的持久槽键标识，避免依赖显示顺序。
     std::map<std::string, Mesh*> slots;
     for (auto* node : scene.getMeshNodes()) {
@@ -198,7 +200,13 @@ public:
           root_(std::move(root)) {}
 
     bool apply(Scene& scene) override {
-        return &scene == &document_.scene_ && document_.publishInstance(instance_, root_);
+        SceneNode* sibling;
+        if (&scene != &document_.scene_ || !order_.resolve(scene, sibling)) return false;
+        auto* node = root_.get();
+        if (!document_.publishInstance(instance_, root_)) return false;
+        // 同一设备线程已验证后继，追加根不改变节点地址。
+        if (sibling) scene.moveBefore(*node, *sibling);
+        return true;
     }
     bool revert(Scene& scene) override {
         if (&scene != &document_.scene_ || root_) return false;
@@ -207,7 +215,7 @@ public:
             [&](const auto& item) { return item.id == instance_.id && item.root == instance_.root; });
         auto* root = scene.findNode(instance_.root);
         if (!root || entry == instances.end() || !root->getParent() || root->getParent()->getParent() ||
-            !instance_.matches(*root)) return false;
+            !instance_.matches(*root) || !order_.remember(scene, *root)) return false;
         root_ = scene.detach(root);
         if (!root_) return false;
         instances.erase(entry);
@@ -217,6 +225,7 @@ public:
 private:
     ProjectDocument& document_;
     Instance instance_;
+    ProjectRootOrder order_;
     std::unique_ptr<SceneNode> root_;
 };
 
@@ -284,7 +293,7 @@ ProjectNodes ProjectDocument::nodeTable(const std::vector<Instance>& instances) 
 
 bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& instance) const {
     auto* root = scene_.findNode(instance.root);
-    if (!root || !instance.matches(*root)) return false;
+    if (!root) return false;
     auto sourceInfo = instance.source;
     sourceInfo.path = assets_.resolvePath(sourceInfo.path);
     const auto expected = sourceInfo.key();
@@ -294,11 +303,12 @@ bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& insta
     const auto modelKey = identity + (sourceInfo.options.flipUVs ? "/flip/" : "/native/");
     bool found = false;
     const auto revision = published->version.projectSourceVersion + std::to_string(published->version.content);
+    // 按登记时的来源前序找回节点。工作台改父、挂入其他实例都不能重编号来源槽。
+    std::size_t cursor = 0;
     const auto visit = [&](auto&& self, const SceneNode& node, const ModelNodeAsset& original,
         const std::string& object, bool ambiguous) -> bool {
-        // 本版不持久化节点增删、重命名和槽位结构变化。保存前确认原模型能重建同一目标。
-        if (node.GetName() != original.name || node.getMeshes().size() != original.meshIndices.size() ||
-            node.getChildren().size() != original.children.size()) return false;
+        if (cursor >= instance.nodes.size() || node.getId() != instance.nodes[cursor++].runtime ||
+            node.GetName() != original.name || node.getMeshes().size() != original.meshIndices.size()) return false;
         ambiguous = ambiguous || original.generatedName || original.name.empty();
         for (const auto& entry : node.getMeshes()) {
             auto& mesh = *entry;
@@ -328,18 +338,22 @@ bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& insta
             if (!section.bind(scene_, mesh, slot, shared, *asset->imported)) return false;
             found = true;
         }
-        const auto& children = node.getChildren();
         std::map<std::string, size_t> occurrences;
-        for (const auto& child : children) ++occurrences[child->GetName()];
-        for (size_t i = 0; i < children.size(); ++i) {
-            const auto key = object + "/" + std::to_string(i) + "/" + field(children[i]->GetName());
-            const auto& name = children[i]->GetName();
-            if (!original.children[i] || !self(self, *children[i], *original.children[i], key,
-                ambiguous || occurrences[name] > 1)) return false;
+        for (const auto& child : original.children) {
+            if (!child) return false;
+            ++occurrences[child->name];
+        }
+        for (size_t i = 0; i < original.children.size(); ++i) {
+            if (cursor >= instance.nodes.size()) return false;
+            const auto& sourceChild = *original.children[i];
+            auto* child = scene_.findNode(instance.nodes[cursor].runtime);
+            const auto key = object + "/" + std::to_string(i) + "/" + field(sourceChild.name);
+            if (!child || !self(self, *child, sourceChild, key,
+                ambiguous || occurrences[sourceChild.name] > 1)) return false;
         }
         return true;
     };
-    return visit(visit, *root, *published->root, "instance/" + instance.id + "/" + field(root->GetName()), false) && found;
+    return visit(visit, *root, *published->root, "instance/" + instance.id + "/" + field(root->GetName()), false) && found && cursor == instance.nodes.size();
 }
 
 bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
@@ -410,6 +424,19 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     status_ = failure + "Check node identities, source transforms and editable values.";
     auto nodes = nodeTable(candidate);
     nodes.read(in, header->withNodes);
+    status_ = failure + "Check node hierarchy and animation bindings.";
+    auto order = nodes.readHierarchy(in, header->withNodes, lighting_.keys(&lighting));
+    if (!header->withNodes) {
+        // 旧版预设灯与普通节点交错。按构造时的顺序合并后再追加实例和独立灯。
+        std::map<SceneNode::Id, std::size_t> rank;
+        for (std::size_t i = 0; i < presetRoots_.size(); ++i) rank.emplace(presetRoots_[i], i);
+        const auto priority = [&](const Scene::Link& link) {
+            const auto it = rank.find(link.node);
+            return it == rank.end() ? presetRoots_.size() : it->second;
+        };
+        std::stable_sort(order.begin(), order.end(),
+            [&](const auto& a, const auto& b) { return priority(a) < priority(b); });
+    }
     ProjectMeshes meshes;
     if (withMeshes) {
         status_ = failure + "Check registered mesh slots.";
@@ -429,7 +456,7 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     if (validateOnly) return true;
 
     // 先完成上传和目标复核，再交换场景引用，成功后才清除旧历史。
-    if (!lighting_.publish(lighting)) return false;
+    if (!lighting_.publish(lighting, order)) return false;
     nodes.publish();
     restoredNodeState_ = header->withNodes;
     unstoredNodes_.clear();
@@ -461,7 +488,7 @@ bool ProjectDocument::save(const fs::path& path) try {
             << ' ' << item.source.options.flipUVs << '\n';
     }
     lighting_.write(out);
-    nodeTable(instances_).write(out);
+    nodeTable(instances_).write(out, scene_, lighting_.keys());
     if (!ProjectMeshes::write(out, scene_, meshSlots(section)) ||
         !section.write(out, scene_, assets_, ProjectMaterials::Format::WithBindings) ||
         out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;

@@ -18,6 +18,9 @@ struct NodeTransform {
     void write(SceneNode& node) const;
 };
 
+// 仅解编辑矩阵，保留来源和当前动画采样。剪切、奇异或非仿射父变换不能保持世界姿态。
+std::optional<NodeTransform> keepWorldTransform(const SceneNode& node, const glm::mat4& newParent);
+
 enum class TransformAxisSpace { World, Local };
 // 以主选的世界矩阵构造正交操作轴，排除非均匀缩放造成的轴长差异。
 std::optional<glm::mat3> transformAxes(const SceneNode& primary, TransformAxisSpace space);

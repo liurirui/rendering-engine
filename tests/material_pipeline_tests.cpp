@@ -1859,6 +1859,76 @@ public:
     void shutdown() override { tasks.clear(); }
 };
 
+static void checkHierarchy(AssetManager& assets, const std::filesystem::path& folder) {
+    using Keep = ProjectDocument::Keep;
+    Scene scene("Hierarchy");
+    const auto add = [&](const char* name, SceneNode* parent = nullptr) {
+        auto node = std::make_unique<SceneNode>(name);
+        auto* result = node.get();
+        require(scene.attach(std::move(node), parent), "cannot attach hierarchy fixture");
+        return result;
+    };
+    auto* spare = add("Spare");
+    auto* left = add("Left");
+    auto* right = add("Right");
+    auto* a = add("A", left);
+    auto* b = add("B", left);
+    add("C", right);
+    const auto source = glm::translate(glm::mat4(1), glm::vec3(3, 0, 0));
+    a->getTransform().SetSourceLocalMatrix(source);
+    a->getTransform().setLocalPosition({2, 0, 0});
+    left->getTransform().setLocalPosition({10, 0, 0});
+    right->getTransform().setLocalPosition({-4, 0, 0});
+    ProjectDocument document(scene, assets, "tree");
+    auto& history = document.history();
+    const auto old = scene.hierarchy();
+    const auto id = a->getId(), target = right->getId();
+    const auto x = [&] {
+        scene.updateWorldTransforms();
+        return a->getTransform().worldMatrix()[3].x;
+    };
+    // 左侧 10 + 2 + 3 = 15，换到右侧为 -4 + 16 + 3。只保留局部值则为 -4 + 2 + 3。
+    const auto path = folder / "hierarchy.renderproj";
+    require(x() == 15 && document.reparent({id, b->getId()}, target, Keep::World) && x() == 15 &&
+        a->getTransform().localPosition().x == 16 && a->getTransform().GetSourceLocalMatrix() == source &&
+        right->getChildren().size() == 3 && right->getChildren().at(1).get() == a &&
+        document.save(path) && history.undo(scene) && scene.hierarchy() == old && x() == 15 &&
+        history.redo(scene) && history.atSavePoint() && !document.hasUnsavedChanges(), "world reparent or undo failed");
+    const auto saved = scene.hierarchy();
+    require(!document.reparent({target}, id, Keep::Local) && !document.reparent({id, 0}, target, Keep::World) &&
+        !document.reparent({id}, id, Keep::Local) && !document.reparent({id}, ~target, Keep::World) &&
+        history.atSavePoint() && scene.hierarchy() == saved, "bad target moved the group");
+    require(history.undo(scene) && document.reparent({id}, target, Keep::Local) && x() == 1 &&
+        a->getTransform().localPosition().x == 2 && !history.canRedo() && document.open(path) &&
+        scene.hierarchy() == saved && x() == 15 && !history.canUndo(), "local reparent or hierarchy reload failed");
+
+    // 新父旋转 45 度，旧父缩放 X 两倍。组内第一项可表示，第二项含剪切，必须整组拒绝。
+    right->getTransform().setLocalScale({2, 1, 1});
+    left->getTransform().setLocalRotation({0, 0, 45});
+    const auto before = NodeTransform(*b);
+    const auto untouched = NodeTransform(*spare);
+    require(!document.reparent({spare->getId(), b->getId()}, left->getId(), Keep::World) &&
+        NodeTransform(*b) == before && NodeTransform(*spare) == untouched && scene.hierarchy() == saved && history.atSavePoint() && !history.canUndo(),
+        "sheared basis accepted");
+    left->getTransform().setLocalScale({0, 1, 1});
+    require(!document.reparent({id}, left->getId(), Keep::World) && scene.hierarchy() == saved &&
+        history.atSavePoint(), "singular parent accepted");
+    left->getTransform().setLocalRotation({0, 0, 0});
+    left->getTransform().setLocalScale({-1, 1, 1});
+    const auto world = x();
+    require(document.reparent({id}, left->getId(), Keep::World) && x() == world &&
+        a->getTransform().localScale().x == -2 && history.undo(scene), "reflection lost");
+    // 来源矩阵可以不可逆，保持世界只要求父矩阵可逆。
+    b->getTransform().SetSourceLocalMatrix(glm::scale(glm::mat4(1), glm::vec3(0, 1, 1)));
+    require(keepWorldTransform(*b, glm::mat4(1)).has_value(), "inverted source matrix during reparent");
+    auto broken = saved;
+    broken.front().parent = broken.front().node;
+    require(!scene.setHierarchy(broken) && scene.hierarchy() == saved, "cycle accepted");
+    broken.front() = broken.back();
+    require(!scene.setHierarchy(broken) && scene.hierarchy() == saved, "duplicate identity accepted");
+    std::cout << "Hierarchy: world=15 edit=16 local=1, mirror, sibling order, undo, cycle/shear/singular rejected\n";
+}
+
 static void verifyProjectDocument(FaultInjectingContext& context) {
     namespace fs = std::filesystem;
     const auto folder = fs::path("logs/material-regression") / newPersistentId();
@@ -1871,6 +1941,39 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
     {
         // 导入矩阵在编辑层右侧。直接保存采样后的局部矩阵会重复平移或丢掉镜像。
         AssetManager assets(context, ".");
+        checkHierarchy(assets, folder);
+        {
+            Scene ordered("Interleaved imports");
+            auto a = std::make_unique<SceneNode>("A"), b = std::make_unique<SceneNode>("B");
+            auto lamp = std::make_unique<SceneNode>("L");
+            lamp->setLight(SceneLight{});
+            const auto parent = a->getId(), child = b->getId(), light = lamp->getId();
+            require(ordered.attach(std::move(a)) && ordered.attach(std::move(b)) && ordered.attach(std::move(lamp)),
+                "cannot create interleaved roots");
+            ProjectDocument doc(ordered, assets, "ordering");
+            auto& history = doc.history();
+            const auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
+            const auto file = folder / "order.renderproj";
+            require(model && doc.reparent({child}, parent, ProjectDocument::Keep::Local) &&
+                doc.lighting().remove(light) && doc.attachModel(*model) && history.undo(ordered) && doc.save(file),
+                "cannot prepare late import");
+            const auto saved = ordered.hierarchy();
+            const auto bytes = read(file);
+            require(history.undo(ordered) && history.redo(ordered) && history.atSavePoint() &&
+                ordered.hierarchy() == saved && doc.save(file) && read(file) == bytes &&
+                history.redo(ordered) && !ordered.findNode(light), "late import moved past the saved light");
+            require(history.undo(ordered) && ordered.getRootChildren().at(1)->getId() == light,
+                "restored tail crossed the new root");
+            // 末尾模型撤销期间又收到一个异步根。重做必须回到原位置，并允许下一条结构命令继续重做。
+            auto drag = AssetDrag::capture(ordered, *ordered.getMeshNodes().front()->getMeshes().front(), AssetKind::Model, nullptr);
+            require(bool(drag), "cannot capture model for replay");
+            const auto dropped = doc.dropAsset(*drag, nullptr).root;
+            require(dropped && doc.reparent({child}, dropped, ProjectDocument::Keep::Local) &&
+                history.undo(ordered) && history.undo(ordered) && doc.attachModel(*model) && history.redo(ordered) &&
+                ordered.getRootChildren().at(3)->getId() == dropped && history.redo(ordered) &&
+                ordered.findNode(child)->getParent() == ordered.findNode(dropped), "late import reordered redone model");
+            std::cout << "Late roots: lamp and model retain insertion position, save is byte-identical, redo chain valid\n";
+        }
         Scene scene("Local transforms");
         ProjectDocument project(scene, assets, "ordinary");
         const auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
@@ -1940,6 +2043,27 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
         require(!project.attachModel(*invalid) && history.atSavePoint() && !project.hasUnsavedChanges() &&
             edits.setVisible(*second, true) && history.undo(scene) && history.atSavePoint(),
             "rejected registration lost save point or prevented editing");
+        // 模型根之间建立父子关系，来源仍各有一份独立的槽寻址表。
+        const auto nested = moved / "nested.renderproj";
+        const auto parent = scene.getRootChildren().front()->getId();
+        const auto childId = scene.getRootChildren().back()->getId();
+        require(project.reparent({childId}, parent, ProjectDocument::Keep::Local) && project.save(nested),
+            "nested model save failed");
+        Scene tree("Nested pair");
+        ProjectDocument nestedProject(tree, fresh, "ordinary");
+        require(nestedProject.open(nested) && tree.getRootChildren().size() == 1 && tree.getMeshNodes().size() == 2 &&
+            NodeTransform(*tree.getMeshNodes().front()) == expected && !tree.getMeshNodes().back()->isVisibleSelf() &&
+            tree.getMeshNodes().front()->getMeshes().front()->source == tree.getMeshNodes().back()->getMeshes().front()->source,
+            "nested models lost shared geometry or edits");
+        auto badTree = read(nested);
+        const auto rootKey = badTree.find("link \"");
+        const auto rootParent = badTree.find("\"root\"", rootKey);
+        require(rootKey != std::string::npos && rootParent != std::string::npos, "missing hierarchy");
+        badTree.replace(rootParent, 6, badTree.substr(rootKey + 5, rootParent - rootKey - 6));
+        const auto corrupt = moved / "cycle.renderproj";
+        std::ofstream(corrupt, std::ios::binary) << badTree;
+        require(!project.open(corrupt) && history.atSavePoint() && history.canUndo() &&
+            scene.findNode(childId)->getParent() == scene.findNode(parent), "corrupt hierarchy damaged live state");
         std::cout << "Ordinary scene: mirrored TRS, hidden sibling, shared source, cold open, corrupt rollback "
             "and malformed model names rejected before attach\n";
     }
@@ -2361,6 +2485,17 @@ end
         playback.morphOverrides[{animated->animations.at(0).tracks.at(1).node, 0, 0}] = .75f;
         require(scene.setModelPlayback(root, playback) && scene.advanceModelPlaybacks(.25) == 1 &&
             !project.hasUnsavedChanges(), "session playback or morph dirtied the project");
+        auto* joint = scene.findModelNode(root, animated->animations.at(0).tracks.at(1).node);
+        require(joint && joint->getId() != root && !project.reparent({joint->getId()}, 0, ProjectDocument::Keep::Local) &&
+            !project.hasUnsavedChanges(), "detached an animated joint");
+        auto* originalParent = joint->getParent();
+        const auto originalFile = read(floor);
+        require(scene.reparent(joint) && !project.save(floor) && read(floor) == originalFile &&
+            scene.reparent(joint, originalParent), "external skeleton change silently saved");
+        const auto pose = scene.modelPlayback(root)->pose();
+        require(project.reparent({root}, node.getId(), ProjectDocument::Keep::Local) &&
+            scene.modelPlayback(root)->pose() == pose && project.history().undo(scene) && !project.hasUnsavedChanges(),
+            "moving the complete instance lost animation or save point");
     }
     {
         AssetManager assets(context, folder.generic_string());
