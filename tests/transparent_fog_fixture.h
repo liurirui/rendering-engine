@@ -161,16 +161,33 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
         const double length = glm::length(ray);
         const auto applyFog = [&](glm::vec3 color, float beginDepth, float endDepth) {
             if (!fog) return color;
-            const double start = (std::min)(beginDepth * length, double(options.analyticFog.maxDistance));
-            const double end = (std::min)(endDepth * length, double(options.analyticFog.maxDistance));
-            const double gradient = options.analyticFog.heightFalloff * ray.y / length;
-            const double eyeExtinction = options.analyticFog.extinction *
-                std::exp(-options.analyticFog.heightFalloff * (camera.position().y - options.analyticFog.referenceHeight));
-            // 用双精度直接计算两个距离端点间的密度积分，再合成各层。
-            const double integral = std::abs(gradient) < 1e-9 ? end - start :
-                (std::exp(-gradient * start) - std::exp(-gradient * end)) / gradient;
-            const float transmission = static_cast<float>(std::exp(-eyeExtinction * integral));
-            return glm::mix(options.analyticFog.color, color, transmission);
+            const auto transmissionAlong = [&](glm::dvec3 column) {
+                const auto length = glm::length(column);
+                const double start = (std::min)(beginDepth * length, double(options.analyticFog.maxDistance));
+                const double end = (std::min)(endDepth * length, double(options.analyticFog.maxDistance));
+                const double gradient = options.analyticFog.heightFalloff * column.y / length;
+                const double eyeExtinction = options.analyticFog.extinction *
+                    std::exp(-options.analyticFog.heightFalloff * (camera.position().y - options.analyticFog.referenceHeight));
+                // 用双精度直接计算两个距离端点间的密度积分，再合成各层。
+                const double integral = std::abs(gradient) < 1e-9 ? end - start :
+                    (std::exp(-gradient * start) - std::exp(-gradient * end)) / gradient;
+                return std::exp(-eyeExtinction * integral);
+            };
+            double transmission = transmissionAlong(glm::dvec3(ray));
+            if (options.froxelFog.enabled && options.froxelFog.tileSize == 8) {
+                // 两个探针均落在完整的四列之间，手算左下列中心，玻璃自身的吸收仍沿片元射线。
+                const glm::vec2 lower = pixel == probes[0] ? glm::vec2(20, 12) : glm::vec2(4, 20);
+                const auto weight = (glm::vec2(pixel) + .5f - lower) / 8.f;
+                transmission = 0.0;
+                for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+                    const auto center = lower + 8.f * glm::vec2(x, y);
+                    const auto ndc = 2.f * center / glm::vec2(extent) - 1.f;
+                    const auto point = invProjection * glm::vec4(ndc, 0.f, 1.f);
+                    transmission += transmissionAlong(glm::dvec3(point) / -double(point.z))
+                        * (x ? weight.x : 1.f - weight.x) * (y ? weight.y : 1.f - weight.y);
+                }
+            }
+            return glm::mix(options.analyticFog.color, color, float(transmission));
         };
         const auto opaque = applyFog(background, 0.f, backgroundDepth);
         const auto particles = glm::mix(opaque, applyFog(farColor, 0.f, farDepth), farAlpha);
@@ -255,6 +272,15 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
     options.analyticFog.referenceHeight = .25f;
     options.analyticFog.maxDistance = 3.1f;
     const float clippedHeightGlass = checkGlass(SceneFogStatus::Analytic);
+    if (volumeAvailable) {
+        options.froxelFog.enabled = true;
+        options.froxelFog.tileSize = 8;
+        options.analyticFog.heightFalloff = .95f;
+        options.analyticFog.maxDistance = 6.f;
+        const float tiledError = checkGlass(SceneFogStatus::Froxel);
+        std::cout << backend << " tiled fogged glass and particles RGB error=" << tiledError << '\n';
+        options.froxelFog.tileSize = 1;
+    }
     options.analyticFog = uniformGlassFog;
     options.froxelFog.enabled = true;
     std::cout << backend << " fogged glass and particles CPU RGB errors, clear/analytic/volume/clipped height="

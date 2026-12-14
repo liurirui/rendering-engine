@@ -263,7 +263,11 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         expectProject(session, "local-fog");
         require(rendered.sceneFog == SceneFogStatus::Froxel || rendered.froxelFog.fallback != FroxelFogFallback::None,
             "Viewer local fog did not render or report its fallback.");
-        Logger::Info(std::string("Viewer project replay fog=") + sceneFogStatusText(rendered.sceneFog));
+        Logger::Info(std::string("Viewer project replay fog=") + sceneFogStatusText(rendered.sceneFog)
+            + ", scene=" + std::to_string(rendered.sceneExtent.x) + "x" + std::to_string(rendered.sceneExtent.y)
+            + ", grid=" + std::to_string(rendered.froxelFog.extent.x) + "x" + std::to_string(rendered.froxelFog.extent.y)
+            + "x" + std::to_string(rendered.froxelFog.extent.z) + ", bytes=" + std::to_string(rendered.froxelFog.imageBytes)
+            + ", " + froxelTemporalStatusText(rendered.froxelFog.temporal) + ", " + upscalerModeText(rendered.appliedUpscaler));
         capture_ = "fog";
         activate("Scene");
         break;

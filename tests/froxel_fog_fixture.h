@@ -164,6 +164,70 @@ void main() {
     std::cout << backend << " height froxel RGB convergence 3/64=" << coarse << '/' << fine << '\n';
     require(fine < .008f && fine < coarse * .5f, "height fog did not converge as the froxel grid was refined");
 
+    // 用实际覆盖区间的中点列出参考射线，不复用着色器中的列索引算法。
+    const auto verifyReconstruction = [&](int width, int height, float falloff) {
+        renderer.resize(width, height);
+        volume.enabled = false;
+        const auto clear = readPixels(*render(SceneFogStatus::Disabled).color);
+        volume.tileSize = 8;
+        fog.heightFalloff = falloff;
+        volume.enabled = true;
+        const auto pixels = readPixels(*render(SceneFogStatus::Froxel).color);
+        const auto view = camera.getView(float(width) / height);
+        const auto centers = [](int size) {
+            std::vector<float> values;
+            for (int i = 0; i < size; i += 8) values.push_back(.5f * (i + (std::min)(i + 8, size)));
+            return values;
+        };
+        const auto xs = centers(width), ys = centers(height);
+        const auto interpolate = [](const auto& points, float p, auto sample) {
+            if (p <= points.front()) return sample(points.front());
+            if (p >= points.back()) return sample(points.back());
+            const auto b = std::upper_bound(points.begin(), points.end(), p);
+            const auto a = b - 1;
+            return glm::mix(sample(*a), sample(*b), double((p - *a) / (*b - *a)));
+        };
+        float worst = 0.f, step = 0.f;
+        unsigned panel = 0;
+        for (int y = 0; y < height; ++y) {
+            glm::vec3 previousError{};
+            for (int x = 0; x < width; ++x) {
+                const auto i = y * width + x;
+                const bool surface = clear[i].r > 1.f;
+                panel += surface;
+                // 各邻列都截在当前像素的面板视深（3 米）或天空远限。
+                const auto transmission = [&](float cx, float cy) {
+                    const auto ndc = glm::vec2(cx / width, cy / height) * 2.f - 1.f;
+                    const auto world = view.worldPointFromNdc(glm::vec3(ndc, 0.f));
+                    require(world.has_value(), "invalid fog reference column");
+                    const auto ray = glm::normalize(glm::dvec3(*world - camera.position()));
+                    const double distance = surface ? (std::min)(-3.0 / ray.z, double(fog.maxDistance)) : fog.maxDistance;
+                    // 射线起点就在参考高度，可直接积分指数高度密度。
+                    const double t = -falloff * ray.y * distance;
+                    return std::exp(-fog.extinction * distance * (t == 0.0 ? 1.0 : std::expm1(t) / t));
+                };
+                const auto value = interpolate(ys, y + .5f, [&](float cy) {
+                    return interpolate(xs, x + .5f, [&](float cx) { return transmission(cx, cy); });
+                });
+                const auto error = glm::vec3(pixels[i]) - glm::mix(fog.color, glm::vec3(clear[i]), float(value));
+                worst = (std::max)(worst, glm::length(error));
+                if (x && x % 8 == 0) step = (std::max)(step, glm::length(error - previousError));
+                previousError = error;
+            }
+        }
+        std::cout << backend << " reconstructed fog " << width << 'x' << height << ", falloff=" << falloff
+                  << ", panel=" << panel << ", max RGB and boundary step errors=" << worst << '/' << step << '\n';
+        require(panel > 0 && panel < pixels.size(), "fog test lacks a depth edge");
+        require(worst < .004f && step < .003f, "fog reconstruction disagrees with column integrals at the fragment depth");
+    };
+    verifyReconstruction(137, 89, .85f);
+    verifyReconstruction(137, 89, 0.f);
+    verifyReconstruction(5, 73, .85f);
+    renderer.resize(extent.x, extent.y);
+    fog.heightFalloff = 1.65f;
+    volume.tileSize = 1;
+    render(SceneFogStatus::Froxel);
+
     if (countLiveImages) require(countLiveImages() == 2, "expected two allocated fog images");
     volume.imageBudgetBytes = 1;
     const auto budgetFallback = render(SceneFogStatus::Analytic);
