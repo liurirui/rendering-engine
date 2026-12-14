@@ -715,6 +715,11 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             editorUI.draw(renderer, scene, assetManager, frame, presentation,
                 frameOptions, action, session.document(), session.textures(), textureAction, &windowControls, &controls, &workspace);
             if (windowControls.resetCamera) windowInput.resetCamera(session, frameOptions);
+            if (editorUI.applyFocus(scene, session.camera(), layout)) {
+                // 临时面板在图像上方，窄屏时会挡住聚焦后的中心。常驻停靠布局保持原样。
+                workspace.temporaryOpen = false;
+                frameOptions.resetMotionHistory = true;
+            }
             projectAction = std::move(controls.action);
             if (action.cancel) loader.cancel();
             else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
@@ -722,7 +727,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             if (recovery) recovery->afterEditorDraw();
             if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus,
                 frameOptions.renderScale, editorUI.selectedNodeId(), editorUI.selectedFace(), workspace);
-            if (lightingReplay) lightingReplay->afterEditorDraw(session, frame, editorUI.selectedNodeId(),
+            if (lightingReplay) lightingReplay->afterEditorDraw(session, frame, editorUI.selection(),
                 projectAction, frameOptions.froxelFog, actions);
             workbenchUi.render();
         }

@@ -1,0 +1,41 @@
+#pragma once
+
+#include "Workspace.h"
+#include <Scene/Scene.h>
+
+namespace realtimerenderingengine {
+
+// 同一节点最多一项。槽号用于材质与选面，节点变换仍作用于整棵子树。
+struct SelectionItem {
+    SceneNode::Id node = 0;
+    std::optional<Mesh::SlotId> slot;
+    bool operator==(const SelectionItem& other) const { return node == other.node && slot == other.slot; }
+    Mesh* mesh(const Scene& scene) const;
+};
+
+class WorkbenchSelection {
+public:
+    using Id = SceneNode::Id;
+    std::uint64_t sceneId() const { return scene_; }
+    SelectionItem primary() const { return items_.empty() ? SelectionItem{} : items_.back(); }
+    const std::vector<SelectionItem>& items() const { return items_; }
+    bool contains(Id id) const;
+    void sync(const Scene& scene);
+    void choose(const Scene& scene, SelectionItem item, bool toggle = false, bool range = false);
+    // 起止点均为逻辑窗口坐标，用上一成功呈现的稳定投影。只取框内的可见节点中心。
+    void box(const Scene& scene, const PresentedViewport& view, glm::vec2 a, glm::vec2 b, bool toggle, bool add);
+    void toggleLock() { locked_ = locked_.node ? SelectionItem{} : primary(); }
+    SelectionItem locked() const { return locked_; }
+    // 调用方先同步世界矩阵。聚焦保留相机朝向，并同时满足水平和垂直视场角。
+    Bounds bounds(const Scene& scene) const;
+    bool focus(const Scene& scene, Camera& camera, float aspect) const;
+
+private:
+    void include(SelectionItem item, bool toggle);
+    std::uint64_t scene_ = 0;
+    Id anchor_ = 0;
+    std::vector<SelectionItem> items_;
+    SelectionItem locked_;
+};
+
+}

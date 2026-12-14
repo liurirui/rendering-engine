@@ -8,6 +8,7 @@
 namespace realtimerenderingengine {
 
 class ViewerSession;
+class WorkbenchSelection;
 struct RenderedFrame;
 struct FroxelFogOptions;
 
@@ -18,11 +19,12 @@ public:
     double frameTime() const { return frame_ > 120 ? double((std::min)(frame_, 180u) - 120) / 60. : 0.; }
     bool wantsPixels() const { return !capture_.empty(); }
     bool complete() const { return complete_; }
-    void afterEditorDraw(ViewerSession& session, const RenderedFrame& frame, std::uint64_t selected,
+    void afterEditorDraw(ViewerSession& session, const RenderedFrame& frame, const WorkbenchSelection& selection,
         std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions);
     bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>& rgb, double seconds);
 
 private:
+    void replaySelection(ViewerSession& session, const WorkbenchSelection& selection, unsigned step);
     void replayLookRelease(ViewerSession& session, const WorkbenchActions& actions, unsigned step);
     void replayCapture(ViewerSession& session, unsigned step);
     GLFWwindow* window_;

@@ -3,6 +3,7 @@
 #include "ViewerProjectReplay.h"
 
 #include <Editor/WorkbenchText.h>
+#include <Application/WorkbenchSelection.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Renderer/Renderer.h>
 #include <imgui_impl_glfw.h>
@@ -26,8 +27,10 @@ ViewerLightingReplay::ViewerLightingReplay(GLFWwindow* window, const std::filesy
 }
 
 void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& frame,
-    std::uint64_t selected, std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions) {
+    const WorkbenchSelection& selection, std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions) {
     capture_.clear();
+    const auto selected = selection.primary().node;
+    if (frame_ >= 255) return replaySelection(session, selection, frame_ - 255);
     const auto move = [&](float x, float y) { ImGui_ImplGlfw_CursorPosCallback(window_, x, y); };
     const auto button = [&](int state) { ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, state, 0); };
     const auto activate = [](const char* panel, const char* label) {
@@ -226,6 +229,83 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
         ", enabled=" + std::to_string(light.enabled) + ", extinction=" + std::to_string(extinction));
 }
 
+void ViewerLightingReplay::replaySelection(ViewerSession& session, const WorkbenchSelection& selection, unsigned step) {
+    const auto& roots = session.scene().getRootChildren();
+    const auto lamp = roots[0]->getId(), mist = roots[1]->getId(), blocker = roots[3]->getId(), ball = roots[4]->getId();
+    auto& io = ImGui::GetIO();
+    const auto activate = [](const char* title, const char* key) {
+        auto* panel = ImGui::FindWindowByName(title);
+        require(panel, "missing selection replay panel");
+        ImGui::ActivateItemByID(panel->GetID(uiText(key)));
+    };
+    const auto click = [&](unsigned start, int y, ImGuiKey modifier) {
+        if (step == start) {
+            io.AddKeyEvent(modifier, true);
+            io.AddMousePosEvent(84, float(y));
+        }
+        if (step == start + 1) io.AddMouseButtonEvent(0, true);
+        if (step == start + 2) io.AddMouseButtonEvent(0, false);
+        if (step == start + 3) io.AddKeyEvent(modifier, false);
+    };
+    click(5, 228, ImGuiMod_Ctrl);
+    click(10, 294, ImGuiMod_Shift);
+    // 大框内还包含雾与地板中心。逐一切掉这两个大对象，再检查双球的聚焦构图。
+    click(23, 228, ImGuiMod_Ctrl);
+    click(27, 260, ImGuiMod_Ctrl);
+    switch (step) {
+    case 0: activate("Workspace tools", "Reset camera"); break;
+    case 2: activate("Workspace tools", "Select (Q)"); break;
+    case 3: activate("Inspector", "Lock"); break;
+    case 9:
+        require(selection.locked().node == lamp && selection.primary().node == mist && selection.contains(lamp) &&
+            selection.items().size() == 2, "Ctrl selection or lock failed");
+        capture_ = "selection-pin";
+        break;
+    case 14:
+        require(selection.primary().node == blocker && selection.contains(mist) && selection.items().size() == 3,
+            "Shift selection missed the range");
+        activate("Inspector", "Unlock");
+        break;
+    case 16: io.AddMousePosEvent(497, 265); break;
+    case 17: io.AddMouseButtonEvent(0, true); break;
+    case 18: io.AddMousePosEvent(835, 489); break;
+    case 20: capture_ = "selection-box"; io.AddMouseButtonEvent(0, false); break;
+    case 22:
+        require(!selection.locked().node && selection.contains(blocker) && selection.contains(ball), "box missed spheres");
+        capture_ = "selection-group";
+        require(selection.items().size() == 4 && selection.contains(mist) && selection.contains(roots[2]->getId()),
+            "box did not include the fog and floor centers");
+        break;
+    case 32:
+        require(selection.items().size() == 2 && selection.contains(blocker) && selection.contains(ball),
+            "Ctrl did not leave the two spheres");
+        io.AddKeyEvent(ImGuiKey_F, true);
+        break;
+    case 33: io.AddKeyEvent(ImGuiKey_F, false); break;
+    case 35: {
+        const auto bounds = selection.bounds(session.scene());
+        const auto clip = session.camera().getView(788.f / 482).viewProjection() * glm::vec4(bounds.center(), 1.f);
+        require(clip.w > 0 && glm::length(glm::vec2(clip) / clip.w) < .001f, "F did not center selection");
+        require(session.document().history().atSavePoint() && session.document().history().canRedo(),
+            "selection changed edit history");
+        Logger::Info("Selection replay Ctrl=2 Shift=3 box=4 focused=" + std::to_string(selection.items().size()) +
+            " selected=" + std::to_string(selection.primary().node) + ", F centered, saved=1 redo=1");
+        capture_ = "selection-focus";
+        break;
+    }
+    case 36: activate("Workspace tools", "Reset camera"); break;
+    case 38: io.AddMousePosEvent(448, 205); break;
+    case 39: io.AddMouseButtonEvent(0, true); break;
+    case 40: io.AddMousePosEvent(1100, 480); break;
+    case 41: io.AddKeyEvent(ImGuiKey_Escape, true); break;
+    case 42: io.AddKeyEvent(ImGuiKey_Escape, false); break;
+    case 43: io.AddMouseButtonEvent(0, false); break;
+    case 45:
+        require(selection.contains(blocker) && selection.contains(ball), "Escape did not restore the box selection");
+        break;
+    }
+}
+
 void ViewerLightingReplay::replayLookRelease(ViewerSession& session, const WorkbenchActions& actions, unsigned step) {
     // 一轮事件中先按键再松右键。窗口释放回调须结算位移，路由仍记得按键属于飞行。
     const bool escape = step >= 10;
@@ -345,7 +425,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 255;
+    complete_ = ++frame_ == 301;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

@@ -1,6 +1,6 @@
 # 应用命令不依赖窗口或图形后端，测试和宿主共用。
 add_library(editing STATIC EditHistory.h MaterialEditing.h MaterialEditing.cpp MaterialTextures.h MaterialTextures.cpp
-    Workspace.h Workspace.cpp WorkbenchInput.h WorkbenchInput.cpp
+    Workspace.h Workspace.cpp WorkbenchInput.h WorkbenchInput.cpp WorkbenchSelection.h WorkbenchSelection.cpp
     MeshEditing.h MeshEditing.cpp
     ProjectLighting.h ProjectLighting.cpp
     ProjectText.h ProjectMeshes.h ProjectMeshes.cpp

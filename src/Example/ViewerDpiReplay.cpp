@@ -45,7 +45,8 @@ struct PanelSample {
 const std::array panelSamples{
     PanelSample{"short-profiler", {1280, 400}, 1.f, WorkspacePanel::Profiler, false},
     PanelSample{"short-assets", {1920, 600}, 1.5f, WorkspacePanel::Assets, false},
-    PanelSample{"narrow-console", {920, 640}, 1.f, WorkspacePanel::Console, true}
+    PanelSample{"narrow-console", {920, 640}, 1.f, WorkspacePanel::Console, true},
+    PanelSample{"narrow-focus", {720, 540}, 1.5f, WorkspacePanel::Hierarchy, false}
 };
 constexpr unsigned panelSteps = 12;
 const unsigned restoreFrame = panelStart + unsigned(panelSamples.size()) * panelSteps;
@@ -67,6 +68,37 @@ float ViewerProjectReplay::uiScale() const {
 void ViewerProjectReplay::replayDpi(ViewerSession& session, const RenderedFrame& frame, const ViewerWindowStatus& status,
     std::uint64_t selected, std::optional<std::uint32_t> face, const Workspace& workspace) {
     if (frame_ >= panelStart) {
+        const auto relative = frame_ - panelStart;
+        if (frame_ < restoreFrame && panelSamples[relative / panelSteps].panel == WorkspacePanel::Hierarchy &&
+            relative % panelSteps >= 5) {
+            const auto layout = workspace.layout(status);
+            const auto* node = session.scene().findNode(selected);
+            if (!node || face != targetFace || status.logicalSize != glm::ivec2(720, 540))
+                throw std::runtime_error("Missing focus replay target");
+            switch (relative % panelSteps) {
+            case 5:
+                if (!workspace.temporaryOpen || layout.visible.origin.x != 480)
+                    throw std::runtime_error("Temporary panel did not cover the view center");
+                ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_F, 0, GLFW_PRESS, 0);
+                break;
+            case 6: ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_F, 0, GLFW_RELEASE, 0); break;
+            case 8: {
+                // 验证聚焦后真正渲染的相机与可见区，不把请求帧尚未更新的图像算入结果。
+                const auto clip = frame.view.viewProjection() * node->getTransform().worldMatrix()[3];
+                const auto point = glm::vec2(360, 307.5f) + glm::vec2(360, -193.5f) * glm::vec2(clip) / clip.w;
+                Logger::Info("Viewer narrow focus projected x=" + std::to_string(point.x) +
+                    ", visible from x=" + std::to_string(layout.visible.origin.x));
+                if (workspace.temporaryOpen || !layout.visible.contains(point) ||
+                    glm::distance(point, glm::vec2(360, 307.5f)) > 1.f || frame.displayExtent != glm::ivec2(720, 387) ||
+                    session.document().hasUnsavedChanges() || session.document().history().canUndo() ||
+                    session.document().history().canRedo())
+                    throw std::runtime_error("Narrow focus did not expose the selection or changed history");
+                capture_ = "narrow-focus";
+                break;
+            }
+            }
+            return;
+        }
         replayTemporaryPanel(workspace, status, selected, face);
         return;
     }

@@ -17,6 +17,8 @@ inline WorkbenchInput readWorkbenchInput() {
     input.panelActive = ImGui::IsAnyItemActive();
     input.panelMouse = io.WantCaptureMouse;
     input.panelKeyboard = io.WantCaptureKeyboard;
+    input.ctrl = io.KeyCtrl;
+    input.shift = io.KeyShift;
     input.leftPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     input.leftDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
     input.rightDown = ImGui::IsMouseDown(ImGuiMouseButton_Right);
@@ -31,6 +33,7 @@ inline WorkbenchInput readWorkbenchInput() {
         (io.KeyMods == (ImGuiMod_Ctrl | ImGuiMod_Shift) && pressed(ImGuiKey_Z))) input.key = WorkbenchKey::Redo;
     else if (!io.KeyMods) {
         if (pressed(ImGuiKey_M)) input.key = WorkbenchKey::Maximize;
+        else if (pressed(ImGuiKey_F)) input.key = WorkbenchKey::Focus;
         else if (pressed(ImGuiKey_Q)) input.key = WorkbenchKey::Select;
         else if (pressed(ImGuiKey_W)) input.key = WorkbenchKey::Translate;
         else if (pressed(ImGuiKey_E)) input.key = WorkbenchKey::Rotate;

@@ -229,6 +229,9 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     node->addMesh(std::move(otherSlot));
     require(scene.attach(std::move(node)), "viewport scene attachment failed");
 
+    auto another = std::make_unique<SceneNode>("Another");
+    const auto otherNode = another->getId();
+    require(scene.attach(std::move(another)), "second node attachment failed");
     ProjectDocument document(scene, assets, "viewport");
     if (reopen) require(document.open(path), "could not reopen viewport project");
     ModelLoadQueue queue(assets, 1);
@@ -332,6 +335,78 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
             mesh.effectiveMaterialAsset() == other.materialAsset && !outline.empty() && pixel[1] > pixel[0] &&
             !document.history().canUndo(), "reopened viewport did not reproduce selection, geometry and material");
         return;
+    }
+    const auto selectSecondFace = [&] {
+        ImGui_ImplGlfw_CursorPosCallback(window, point.x, point.y);
+        draw();
+        ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+        draw();
+        ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+        draw();
+        require(editor.selectedFace() == 1, "second face was not selected again");
+    };
+    for (bool whole : {true, false}) {
+        // 先锁面 1 再改整段，反向先锁整段再选默认面 0。换主选后按实际重算的顶点核验范围。
+        if (!whole) draw(control("Whole segment"));
+        draw(panel->GetID("Lock"));
+        draw(control(whole ? "Whole segment" : "Select face"));
+        draw();
+        require(editor.selection().locked().mesh(scene) == &mesh &&
+            (whole ? !editor.selectedFace() : editor.selectedFace() == 0), "locked edit scope not set");
+        editor.selectNode(scene, otherNode);
+        if (!whole) {
+            // 锁面 0，主选 B。从面 1 起拖后取消，再完成一次只覆盖空白中心的框选。
+            for (bool cancel : {true, false}) {
+                ImGui_ImplGlfw_CursorPosCallback(window, point.x, point.y);
+                draw();
+                ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+                draw();
+                require(editor.selectedFace() == 1, "box did not begin on face 1");
+                ImGui_ImplGlfw_CursorPosCallback(window, point.x + 80, point.y + 70);
+                draw();
+                if (cancel) {
+                    io.AddKeyEvent(ImGuiKey_Escape, true);
+                    draw();
+                    io.AddKeyEvent(ImGuiKey_Escape, false);
+                }
+                ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+                draw();
+                require(editor.selectedNodeId() == (cancel ? otherNode : 0), "unexpected primary after box");
+                if (cancel) {
+                    draw(control("Copy for this slot"));
+                    draw(control("Normals"));
+                    draw();
+                    const auto copy = mesh.geometryAsset();
+                    require(copy != original && copy->vertices[0].normal == z && copy->vertices[3].normal == y &&
+                        document.history().undo(scene), "cancelled box changed pinned face");
+                } else editor.selectNode(scene, otherNode);
+            }
+        }
+        draw(control("Copy for this slot"));
+        draw(control("Normals"));
+        draw();
+        const auto& copy = mesh.geometryAsset();
+        require(copy != original && other.geometryAsset() == original && editor.selectedNodeId() == otherNode &&
+            !editor.selectedFace(), "pinned inspector edited the new selection");
+        std::cout << "Pinned " << (whole ? "whole" : "face 0") << " z normals=" <<
+            copy->vertices[0].normal.z << "," << copy->vertices[3].normal.z << '\n';
+        for (unsigned i = 0; i < 6; ++i)
+            require(copy->vertices[i].normal == (whole || i < 3 ? z : y), "locked face scope went stale");
+        require(document.history().undo(scene) && mesh.geometryAsset() == original, "pinned edit undo failed");
+        if (!whole) {
+            // 正常点选仍应将锁定范围切换到面 1。
+            selectSecondFace();
+            editor.selectNode(scene, otherNode);
+            draw(control("Normals"));
+            draw();
+            const auto changed = mesh.geometryAsset();
+            require(changed != original && changed->vertices[0].normal == y && changed->vertices[3].normal == z &&
+                document.history().undo(scene), "confirmed face did not update pinned scope");
+            std::cout << "Pinned cancel and box keep face 0, confirmed click moved to face 1\n";
+        }
+        draw(panel->GetID("Unlock"));
+        draw();
+        selectSecondFace();
     }
     draw(control("Mesh visible"), "selected");
     require(!outline.empty(), "selected face outline missing");

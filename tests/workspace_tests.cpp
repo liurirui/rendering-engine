@@ -1,4 +1,5 @@
 #include <Application/WorkbenchInput.h>
+#include <Application/WorkbenchSelection.h>
 #include <Assets/AssetIdentity.h>
 #include <fstream>
 #include <iostream>
@@ -14,6 +15,87 @@ void check(bool condition, const char* error) {
 
 WorkspaceLayout screen(glm::ivec2 size, glm::ivec2 pixels) {
     return WorkspaceLayout::arrange({{}, {}, size, pixels}, true);
+}
+
+void checkSelection() {
+    Scene scene("selection");
+    const auto node = [&](glm::vec3 position, SceneNode* parent = nullptr) {
+        auto object = std::make_unique<SceneNode>("same name");
+        auto* result = object.get();
+        result->getTransform().setLocalPosition(position);
+        check(scene.attach(std::move(object), parent), "attach selection target");
+        return result;
+    };
+    auto* group = node({3, 0, 0});
+    auto* lamp = node({-3, 0, 0}, group);
+    lamp->setLight(SceneLight{});
+    auto* hidden = node({0, 0, 0});
+    hidden->setVisible(false);
+    node({0, 0, 0}, hidden)->setLight(SceneLight{});
+    auto* mist = node({1, 0, 0});
+    mist->setFogMedium(FogMedium{});
+    node({0, 0, 6})->setLight(SceneLight{});
+    scene.updateWorldTransforms();
+    WorkbenchSelection selected;
+    selected.choose(scene, {lamp->getId()});
+    selected.toggleLock();
+    selected.choose(scene, {mist->getId()}, false, true);
+    check(selected.items().size() == 2 && selected.primary().node == mist->getId() &&
+        selected.locked().node == lamp->getId(), "range included hidden or lost pin");
+    selected.choose(scene, {mist->getId()}, true);
+    check(selected.items().size() == 1 && selected.primary().node == lamp->getId(), "toggle lost primary");
+    selected.choose(scene, {mist->getId()}, true);
+    selected.choose(scene, {lamp->getId()}, false, true);
+    check(selected.items().size() == 2 && selected.primary().node == lamp->getId(), "backward range lost its end");
+
+    PresentedViewport view;
+    view.scene = scene.getInstanceId();
+    view.layout.image = view.layout.visible = {{240, 76}, {880, 628}};
+    view.layout.pixels = {{360, 114}, {1320, 942}};
+    view.content = EditorDisplayContent::Scene;
+    Camera camera({0, 0, 5});
+    view.camera = camera.getView(880.f / 628);
+    // 灯在非原点父节点下，世界中心投到逻辑 (680,390)，与物理中心 (1020,585) 不同。
+    selected.box(scene, view, {690, 400}, {670, 380}, false, false);
+    check(selected.items().size() == 1 && selected.contains(lamp->getId()), "box missed parent offset or included hidden/behind");
+    selected.box(scene, view, {790, 380}, {870, 400}, false, true);
+    check(selected.items().size() == 2 && selected.contains(mist->getId()), "box did not add local fog");
+    view.remapped = true;
+    selected.box(scene, view, {250, 80}, {300, 100}, false, false);
+    check(selected.items().size() == 2, "remapped image cleared selection");
+    view.remapped = false;
+    view.layout.visible = {{700, 76}, {420, 628}};
+    selected.box(scene, view, {1119, 400}, {240, 370}, false, false);
+    check(selected.items().size() == 1 && selected.contains(mist->getId()), "box saw through a panel");
+    check(selected.focus(scene, camera, .5f), "could not focus fog");
+    const auto clip = camera.getView(.5f).viewProjection() * glm::vec4(2, 1, 1, 1);
+    check(std::abs(clip.x) < clip.w && std::abs(clip.y) < clip.w && std::abs(camera.position().x - 1) < .001f,
+        "narrow focus clipped the transformed fog");
+    selected.choose(scene, {group->getId()});
+    check(selected.focus(scene, camera, 1.f) && std::abs(camera.position().x) < .001f, "focus ignored child lamp");
+    group->setVisible(false);
+    check(!selected.focus(scene, camera, 1.f), "focused a hidden subtree");
+    const auto detached = scene.detach(lamp);
+    node({0, 0, 0})->setLight(SceneLight{});
+    selected.sync(scene);
+    check(!selected.locked().node, "pin drifted to a replacement node");
+    auto* slotOwner = node({1, 0, 0});
+    slotOwner->addMesh(std::make_unique<Mesh>());
+    slotOwner->addMesh(std::make_unique<Mesh>());
+    const auto slot = slotOwner->getMeshes()[0]->slotId();
+    auto* mesh = slotOwner->findMesh(slot);
+    selected.choose(scene, {slotOwner->getId(), slot});
+    selected.toggleLock();
+    check(slotOwner->swapMeshes(slot, slotOwner->getMeshes()[1]->slotId()), "could not reorder slots");
+    selected.sync(scene);
+    check(selected.primary().mesh(scene) == mesh && selected.locked().mesh(scene) == mesh, "selection followed slot order");
+    check(slotOwner->removeMesh(slot), "could not remove pinned slot");
+    selected.sync(scene);
+    check(selected.items().empty() && !selected.locked().node, "slot selection drifted after removal");
+    selected.choose(scene, {mist->getId()});
+    Scene next("selection");
+    selected.sync(next);
+    check(selected.items().empty(), "selection leaked to another scene");
 }
 
 void checkRouting() {
@@ -250,6 +332,7 @@ void checkHistory() {
 
 int main() try {
     checkRouting();
+    checkSelection();
     checkPanels();
     checkProfiles();
     checkMapping();

@@ -6,6 +6,7 @@
 #include <Application/ProjectDocument.h>
 #include <Application/ProjectInteraction.h>
 #include <Application/WorkbenchInput.h>
+#include <Application/WorkbenchSelection.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -64,8 +65,10 @@ public:
     bool workspaceActions(Workspace& workspace, const ViewerWindowStatus& window, const WorkbenchActions& actions);
     void interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, const WorkbenchActions& actions);
     void workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window);
-    std::uint64_t selectedNodeId() const { return selectedNodeId_; }
-    std::optional<std::uint32_t> selectedFace() const { return selectedFace_; }
+    const WorkbenchSelection& selection() const { return selection_; }
+    std::uint64_t selectedNodeId() const { return selection_.primary().node; }
+    bool applyFocus(Scene& scene, Camera& camera, const WorkspaceLayout& layout);
+    std::optional<std::uint32_t> selectedFace() const { return face_.index; }
     // 材质展台可将选中槽的现有检查器放到工作台首屏。
     void selectNode(const Scene& scene, std::uint64_t id, bool materialFirst = false);
 
@@ -85,7 +88,7 @@ private:
     WorkbenchKey historyKey_ = WorkbenchKey::None;
 
     void drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
-    void drawHierarchyNode(SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh,
+    void drawHierarchyNode(Scene& scene, SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh,
         ProjectDocument& document, bool filtered = false);
     char search_[128]{};
     std::unordered_set<std::uint64_t> matchingNodes_;
@@ -129,14 +132,25 @@ private:
         bool composited = false;
     };
     std::optional<ReflectionSample> reflectionSample_;
-    std::uint64_t selectionSceneId_ = 0;
-    std::uint64_t selectedNodeId_ = 0;
-    std::optional<Mesh::SlotId> selectedMeshSlot_;
+    WorkbenchSelection selection_;
+    bool focusRequested_ = false;
     // 面号属于原始拓扑和当前级别。仅重算法线或切线不会改变选择。
-    std::optional<std::uint32_t> selectedFace_;
-    MeshTarget faceTarget_;
-    std::size_t faceLod_ = 0;
-    std::optional<MeshRange> faceRange_;
+    struct FaceSelection {
+        std::optional<std::uint32_t> index;
+        MeshTarget target;
+        std::size_t lod = 0;
+        std::optional<MeshRange> range;
+        void validate(Scene& scene, Mesh* mesh);
+    } face_, lockedFace_;
+    struct BoxDrag {
+        WorkbenchSelection before;
+        FaceSelection face, lockedFace;
+        PresentedViewport view;
+        WorkbenchInput press;
+        bool moved = false;
+    };
+    std::optional<BoxDrag> box_;
+    void choose(Scene& scene, SelectionItem item);
     GizmoOperation gizmoOperation_ = GizmoOperation::Select;
     bool cancelLightingDrag_ = false;
     int activeGizmoAxis_ = -1;
