@@ -64,13 +64,15 @@ std::string readFile(const fs::path& path) {
 struct ProjectHeader {
     std::string preset;
     bool withMeshes = false;
+    bool withLighting = false;
 };
 
 std::optional<ProjectHeader> readHeader(std::istream& in) {
     std::string magic;
     ProjectHeader header;
     if (!(in >> magic >> std::quoted(header.preset))) return {};
-    if (magic == "render-project-v2") header.withMeshes = true;
+    header.withLighting = magic == "render-project-v3";
+    if (header.withLighting || magic == "render-project-v2") header.withMeshes = true;
     else if (magic != "render-project-v1") return {};
     return header;
 }
@@ -107,7 +109,7 @@ void ProjectDocument::noteNodeEdit(const SceneNode& node, const NodeEditState& p
 }
 
 ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string preset, std::optional<PresetModel> initialModel)
-    : scene_(scene), assets_(assets), preset_(std::move(preset)) {
+    : scene_(scene), assets_(assets), preset_(std::move(preset)), lighting_(scene, history_) {
     // 预设按唯一节点名和原始槽号配对。共享同一材质时用最小的持久槽键标识，避免依赖显示顺序。
     std::map<std::string, Mesh*> slots;
     for (auto* node : scene.getMeshNodes()) {
@@ -294,6 +296,8 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
         if (it == candidate.end() || it->source.path != source.path || it->source.id != source.id ||
             it->source.options.flipUVs != source.options.flipUVs || !bindModel(section, *it)) return false;
     }
+    status_ = failure + "Check light and fog nodes.";
+    auto lighting = lighting_.read(in, header->withLighting);
     ProjectMeshes meshes;
     if (withMeshes) {
         status_ = failure + "Check registered mesh slots.";
@@ -313,6 +317,7 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     if (validateOnly) return true;
 
     // 先完成上传和目标复核，再交换场景引用，成功后才清除旧历史。
+    if (!lighting_.publish(lighting)) return false;
     materials.publish();
     if (withMeshes) meshes.publish(scene_);
     scene_.notifyMeshEdit();
@@ -334,12 +339,14 @@ bool ProjectDocument::save(const fs::path& path) try {
     ProjectMaterials section = builtins_;
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "render-project-v2 " << std::quoted(preset_) << ' ' << instances_.size() << '\n';
+    const bool withLighting = lighting_.hasSection();
+    out << (withLighting ? "render-project-v3 " : "render-project-v2 ") << std::quoted(preset_) << ' ' << instances_.size() << '\n';
     for (const auto& item : instances_) {
         if (!bindModel(section, item)) return false;
         out << item.id << ' ' << std::quoted(item.source.path) << ' ' << std::quoted(item.source.id)
             << ' ' << item.source.options.flipUVs << '\n';
     }
+    if (withLighting) lighting_.write(out);
     if (!ProjectMeshes::write(out, scene_, meshSlots(section)) ||
         !section.write(out, scene_, assets_, ProjectMaterials::Format::WithBindings) ||
         out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;

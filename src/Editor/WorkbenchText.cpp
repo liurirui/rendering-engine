@@ -696,6 +696,7 @@ const char* translation(std::string_view key) {
         {"Open failed. Check preset, model instances and referenced files.", "打开失败，请检查预设、模型实例和引用文件。"},
         {"Project opened", "项目已打开"},
         {"Check model instances and registered slots.", "请检查模型实例和已登记的槽位。"},
+        {"Check light and fog nodes.", "请检查灯光和雾节点。"},
         {"Check registered mesh slots.", "请检查已登记的网格槽。"},
         {"Check material bindings and images.", "请检查材质绑定和贴图。"},
 

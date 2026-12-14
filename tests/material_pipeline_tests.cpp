@@ -1869,6 +1869,104 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
         return std::string(std::istreambuf_iterator<char>(in), {});
     };
     {
+        AssetManager assets(context, ".");
+        const auto preset = [](Scene& scene) {
+            auto* original = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, {1, 2, 3}, glm::vec3(1.f), 7.f));
+            original->setCone(12.f, 31.f);
+            return scene.promoteLightsToNodes().at(0);
+        };
+        Scene scene("lighting");
+        auto* lamp = preset(scene);
+        const auto id = lamp->getId();
+        ProjectDocument document(scene, assets, "lighting");
+        auto& objects = document.lighting();
+        auto& history = document.history();
+        const auto initial = LightingState::capture(*lamp);
+        auto edited = initial;
+        edited.position = {.25f, 6.f, 3.f};
+        edited.light->direction = {1, 0, -1};
+        edited.light->intensity = 25.f;
+        edited.light->attenuationModel = LocalLightAttenuationModel::InverseSquare;
+        edited.light->innerAngle = 7.f;
+        require(objects.edit(id, initial, edited) && document.hasUnsavedChanges() &&
+            !objects.edit(id, initial, edited), "missing light edit or stale edit target accepted");
+        auto invalid = edited;
+        invalid.light->innerAngle = 70.f;
+        require(!objects.edit(id, edited, invalid) && history.undo(scene) && !document.hasUnsavedChanges() &&
+            LightingState::capture(*lamp) == initial && history.redo(scene), "invalid cone corrupted history");
+
+        LightingState mist;
+        mist.rotation = {5.f, 10.f, 15.f};
+        mist.scale = {-1.f, 2.f, .05f};
+        mist.fog = FogMedium{FogMediumShape::Sphere, .86f, {.8f, .7f, .66f}, .5f, 3.5f,
+            FogDensityProfile{.2f, {.11f, -.2f, .25f}, .15f}};
+        const auto fog = objects.add(mist);
+        auto duplicate = edited;
+        duplicate.light->enabled = false;
+        const auto copy = objects.add(duplicate);
+        require(fog && copy && objects.remove(id) && !scene.findNode(id) && history.undo(scene) &&
+            scene.findNode(id) == lamp && history.redo(scene) && !scene.findNode(id) && scene.findNode(copy),
+            "removing a preset light changed another node or lost identity");
+        require(history.undo(scene) && scene.getRootChildren().front().get() == lamp &&
+            extractRenderFrameInput(scene).spotLights.front()->getIntensity() == 25.f && history.redo(scene),
+            "undo changed the lighting priority");
+        const auto file = folder / "lighting.renderproj";
+        require(document.save(file) && !document.hasUnsavedChanges(), "could not save lighting project");
+        // 删除预设灯后，其下一项被外部拆走或改挂。撤销应可重试，不能插回半个节点或越过保存点。
+        auto missing = scene.detach(scene.findNode(fog));
+        const auto rejectedUndo = [&] {
+            return !history.undo(scene) && history.atSavePoint() && history.canUndo() && !history.canRedo() &&
+                !document.hasUnsavedChanges() && !scene.findNode(id);
+        };
+        require(missing && rejectedUndo(), "undo with missing sibling changed the scene or history");
+        auto parent = std::make_unique<SceneNode>("replacement parent");
+        auto* rig = parent.get();
+        require(scene.attach(std::move(parent)) && scene.attach(std::move(missing), rig) && rejectedUndo(),
+            "undo with reparented sibling changed the scene or history");
+        require(scene.reparent(scene.findNode(fog)) && scene.moveBefore(*scene.findNode(fog), *scene.findNode(copy)) &&
+            history.undo(scene) && scene.getRootChildren().front().get() == lamp && history.redo(scene) && history.atSavePoint(),
+            "undo could not retry after restoring the original sibling");
+        const auto bytes = read(file);
+        require(bytes.find("render-project-v3 ") == 0 && bytes.find("\nlighting 1 3\n") != std::string::npos,
+            "lighting was not written as a versioned section");
+
+        Scene other("lighting");
+        auto* otherLamp = preset(other);
+        const auto originalId = otherLamp->getId();
+        ProjectDocument opened(other, assets, "lighting");
+        const auto resaved = moved / "lighting.renderproj";
+        require(opened.open(file) && other.getRootChildren().size() == 2 && !other.findNode(originalId) &&
+            LightingState::capture(*other.getRootChildren()[0]) == mist &&
+            LightingState::capture(*other.getRootChildren()[1]) == duplicate &&
+            opened.save(resaved) && read(resaved) == bytes, "light or fog state changed after re-open");
+        require(history.undo(scene) && document.hasUnsavedChanges(), "undo after save lost the dirty flag");
+        const auto reject = [&](std::string data) {
+            const auto bad = folder / "broken-lighting.renderproj";
+            std::ofstream(bad, std::ios::binary) << data;
+            require(!document.open(bad) && scene.findNode(id) == lamp && scene.findNode(fog) && scene.findNode(copy) &&
+                LightingState::capture(*lamp) == edited && history.canRedo() && document.hasUnsavedChanges(),
+                "failed project read partially applied light changes");
+        };
+        auto corrupted = bytes;
+        corrupted.replace(bytes.find("preset/Spot Light"), 6, "broken");
+        reject(corrupted);
+        corrupted = bytes;
+        corrupted.replace(bytes.find(" 3.5 "), 5, " nan ");
+        reject(corrupted);
+        reject(bytes + "unexpected\n");
+        require(history.redo(scene) && !document.hasUnsavedChanges(), "redo after failed read lost save point");
+
+        // 相同预设的 v2 没有灯雾段，重开应恢复原预设，不能带入会话中新增、编辑或删除的灯。
+        const auto prior = folder / "prior.renderproj";
+        auto old = bytes;
+        old.replace(0, 17, "render-project-v2");
+        old.erase(old.find("lighting 1 3\n"), old.find("meshes ") - old.find("lighting 1 3\n"));
+        std::ofstream(prior, std::ios::binary) << old;
+        require(document.open(prior) && scene.findNode(id) == lamp && LightingState::capture(*lamp) == initial &&
+            !scene.findNode(fog) && !scene.findNode(copy) && !history.canUndo() && !document.hasUnsavedChanges(),
+            "legacy project did not reset lighting to the preset");
+    }
+    {
         const auto legacyFolder = folder / "schema2";
         fs::create_directories(legacyFolder);
         const auto legacy = legacyFolder / "saved.renderproj";

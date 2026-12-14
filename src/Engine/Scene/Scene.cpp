@@ -87,6 +87,20 @@ bool Scene::attach(std::unique_ptr<SceneNode>&& node, SceneNode* parent) {
 	return true;
 }
 
+bool Scene::moveBefore(SceneNode& node, SceneNode& sibling) {
+    auto* parent = node.getParent();
+    if (!parent || parent != sibling.getParent() || !owns(&node) || !owns(&sibling)) return false;
+    auto& children = parent->children_;
+    const auto index = [&](SceneNode& item) {
+        return std::find_if(children.begin(), children.end(), [&](const auto& child) { return child.get() == &item; });
+    };
+    const auto from = index(node);
+    const auto to = index(sibling);
+    if (from < to) std::rotate(from, from + 1, to);
+    else if (to < from) std::rotate(to, from, from + 1);
+    return true;
+}
+
 bool Scene::reparent(SceneNode* node, SceneNode* parent) {
 	if (!parent) parent = root_.get();
 	if (!node || node == root_.get() || !owns(node) || !owns(parent)) return false;

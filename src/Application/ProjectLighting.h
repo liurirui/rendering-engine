@@ -1,0 +1,53 @@
+#pragma once
+
+#include "EditHistory.h"
+#include <Scene/SceneNode.h>
+#include <iosfwd>
+
+NAMESPACE_START
+
+// 文档只登记预设根下的灯、雾和通过此入口新建的独立节点，不推断导入模型的子树。
+struct LightingState {
+    glm::vec3 position{}, rotation{}, scale{1.f};
+    bool visible = true;
+    std::optional<SceneLight> light;
+    std::optional<FogMedium> fog;
+
+    static LightingState capture(const SceneNode& node);
+    void preview(SceneNode& node) const;
+    bool valid() const;
+    bool operator==(const LightingState& other) const;
+};
+
+class ProjectLighting {
+public:
+    ProjectLighting(const ProjectLighting&) = delete;
+    bool owns(SceneNode::Id id) const;
+    // 建立或复制独立灯和雾。复制不复制灯体网格、材质或子树。
+    SceneNode::Id add(const LightingState& value);
+    bool remove(SceneNode::Id id);
+    // 提交时目标仍须等于 before。连续手势可用非零且唯一的手势编号合并。
+    bool edit(SceneNode::Id id, const LightingState& before,
+        const LightingState& after, std::uint64_t gesture = 0);
+
+private:
+    friend class ProjectDocument;
+    ProjectLighting(Scene& scene, EditHistory& history);
+    struct Target;
+    struct Command;
+    struct Candidate {
+        std::vector<std::shared_ptr<Target>> targets;
+        std::vector<std::optional<LightingState>> values;
+    };
+    bool hasSection() const;
+    void write(std::ostream& out) const;
+    Candidate read(std::istream& in, bool version3) const;
+    bool publish(Candidate& candidate);
+    bool restoreOrder(const Target& target, const std::vector<std::shared_ptr<Target>>& order);
+    std::shared_ptr<Target> find(SceneNode::Id id) const;
+    Scene& scene_;
+    EditHistory& history_;
+    std::vector<std::shared_ptr<Target>> targets_;
+};
+
+NAMESPACE_END

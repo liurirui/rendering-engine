@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ProjectMaterials.h"
+#include "ProjectLighting.h"
 #include <map>
 #include <memory>
 #include <optional>
@@ -32,11 +33,12 @@ public:
     ProjectDocument(const ProjectDocument&) = delete;
     ProjectDocument& operator=(const ProjectDocument&) = delete;
     EditHistory& history() { return history_; }
+    ProjectLighting& lighting() { return lighting_; }
     bool attachModel(const ModelAsset& model);
     SceneNode::Id modelInstanceNode(std::string_view persistentId) const;
     bool hasUnsavedChanges() const { return !history_.atSavePoint() || modelInstancesModified_ || hasUnstoredSceneEdits(); }
     bool hasUnstoredSceneEdits() const { return !unstoredNodes_.empty(); }
-    // 节点变换和节点显隐尚无 v2 字段。播放进度、临时 morph 和相机属于会话。
+    // 仅登记的灯和雾支持保存变换和显隐，其余节点沿用原有保护。播放进度、临时 morph 和相机属于会话。
     void noteNodeEdit(const SceneNode& node, const NodeEditState& previous);
     // 供宿主先选择候选场景，完整验证仍由候选文档的 open 执行。
     static std::optional<std::string> filePreset(const std::filesystem::path& path);
@@ -65,6 +67,7 @@ private:
     bool valid_ = true;
     std::vector<Instance> instances_;
     EditHistory history_;
+    ProjectLighting lighting_;
     bool modelInstancesModified_ = false;
     std::map<SceneNode::Id, NodeEditState> unstoredNodes_;
     std::string status_;

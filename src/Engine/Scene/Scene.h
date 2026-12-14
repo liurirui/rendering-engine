@@ -81,6 +81,8 @@ public:
 	// 成功时移交所有权。拒绝操作时，传入的 unique_ptr 仍持有原对象。
 	// 父节点传 nullptr 表示挂到场景根节点。
 	bool attach(std::unique_ptr<SceneNode>&& node, SceneNode* parent = nullptr);
+	// 让撤销恢复的节点回到指定兄弟之前。只调整同一父节点下的顺序，不变更局部变换。
+	bool moveBefore(SceneNode& node, SceneNode& sibling);
 	// 重新指定父节点时保留节点的局部变换。
 	bool reparent(SceneNode* node, SceneNode* parent = nullptr);
 	std::unique_ptr<SceneNode> detach(SceneNode* node);
