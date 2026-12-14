@@ -31,6 +31,7 @@ private:
             std::shared_ptr<MaterialAsset> asset;
             std::shared_ptr<MaterialInstance> instance;
         };
+        std::string missingImage;
         std::vector<Shared> shared;
         std::vector<Local> local;
         void publish() noexcept;

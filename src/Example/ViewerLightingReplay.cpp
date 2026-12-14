@@ -9,6 +9,8 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_internal.h>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <cstdio>
 #include <stdexcept>
 
@@ -31,6 +33,7 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
     const WorkbenchSelection& selection, std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions) {
     capture_.clear();
     const auto selected = selection.primary().node;
+    if (frame_ >= 630) return replayRecovery(session, selection, action, frame_ - 630);
     if (frame_ >= 477) return replayAssets(session, selection, action, frame_ - 477);
     if (frame_ >= 385) return replayColors(session, selection, frame_ - 385);
     if (frame_ >= 301) return replayTransforms(session, selection, frame_ - 301);
@@ -648,6 +651,87 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
     }
 }
 
+void ViewerLightingReplay::replayRecovery(ViewerSession& session, const WorkbenchSelection& selection,
+    std::optional<ProjectAction>& action, unsigned step) {
+    auto& scene = session.scene();
+    auto& document = session.document();
+    auto& history = document.history();
+    const auto source = output_ / "effects.renderproj";
+    const auto damaged = output_ / "truncated.renderproj";
+    const auto missing = output_ / "unresolved.renderproj";
+    const auto read = [](const auto& path) {
+        std::ifstream in(path, std::ios::binary);
+        require(in.good(), "missing recovery fixture");
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const auto activate = [](const char* window, const char* item) {
+        auto* target = ImGui::FindWindowByName(window);
+        require(target && target->Active, "missing recovery dialog");
+        ImGui::ActivateItemByID(target->GetID(uiText(item)));
+    };
+    const auto intact = [&] {
+        return generation_ == scene.getInstanceId() && selection.primary().node == recoverySelection_ &&
+            scene.findNode(recoverySelection_) && history.canUndo() && history.canRedo() && document.hasUnsavedChanges() &&
+            document.effects().current()->display.exposure == 2.f && read(source) == originalProject_;
+    };
+    switch (step) {
+    case 0: ImGui_ImplGlfw_CursorPosCallback(window_, 84, 196); break;
+    case 1: case 2:
+        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, step == 1 ? GLFW_PRESS : GLFW_RELEASE, 0);
+        break;
+    case 4: {
+        recoverySelection_ = selection.primary().node;
+        generation_ = scene.getInstanceId();
+        originalProject_ = read(source);
+        auto draft = *document.effects().current();
+        draft.display.exposure = 2.f;
+        require(document.effects().edit(draft), "cannot prepare recovery edit");
+        draft.display.exposure = 3.f;
+        require(document.effects().edit(draft) && history.undo(scene) && intact(), "recovery branch not ready");
+        std::ofstream(damaged, std::ios::binary) << originalProject_.substr(0, originalProject_.size() - 3);
+        auto bytes = originalProject_;
+        require(session.sceneEntry().modelPath, "no recovery model in the active preset");
+        const std::string uri = session.sceneEntry().modelPath;
+        const auto pos = bytes.find(uri);
+        require(pos != std::string::npos, "character URI missing");
+        bytes.replace(pos, uri.size(), "tests/fixtures/absent-recovery.dae");
+        std::ofstream(missing, std::ios::binary) << bytes;
+        action = ProjectAction{ProjectActionKind::Open, generation_, damaged.u8string()};
+        break;
+    }
+    case 6: case 12: case 21: activate(uiText("Unsaved project"), "Discard"); break;
+    case 9:
+        require(intact(), "truncated project damaged live state");
+        capture_ = "rejected-truncated";
+        action = ProjectAction{ProjectActionKind::Open, generation_, missing.u8string()};
+        break;
+    case 15:
+        require(intact(), "missing model damaged live state");
+        activate("Workspace header", "File");
+        break;
+    case 17: {
+        const auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+        require(!stack.empty() && stack.back().Window, "missing file menu");
+        capture_ = "missing-model";
+        // 恢复用于重试的项目副本，原始存档始终只读。
+        std::ofstream(missing, std::ios::binary) << originalProject_;
+        ImGui::ActivateItemByID(stack.back().Window->GetID(uiText("Retry opening project")));
+        break;
+    }
+    case 18:
+        require(intact() && action && action->kind == ProjectActionKind::Open && action->value == missing.u8string(),
+            "retry did not request the unresolved project");
+        break;
+    case 24:
+        require(generation_ != scene.getInstanceId() && !history.canUndo() && !document.hasUnsavedChanges() &&
+            document.effects().current()->display.exposure > 3.f && read(source) == originalProject_,
+            "repaired project did not replace the scene atomically");
+        Logger::Info("Open recovery: truncated and missing candidates kept selection, undo/redo and old bytes; retry published");
+        originalProject_.clear();
+        break;
+    }
+}
+
 void ViewerLightingReplay::replayColors(ViewerSession& session, const WorkbenchSelection& selection, unsigned step) {
     const auto& roots = session.scene().getRootChildren();
     auto& document = session.document();
@@ -1025,7 +1109,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 630;
+    complete_ = ++frame_ == 656;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

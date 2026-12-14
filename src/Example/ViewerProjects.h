@@ -55,6 +55,7 @@ private:
     std::optional<ProjectAction> leaving_;
     bool chooseSavePath_ = false;
     std::string status_;
+    std::string missingUri_, retryPath_;
 };
 
 }

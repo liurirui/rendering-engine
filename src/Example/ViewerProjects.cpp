@@ -69,17 +69,30 @@ std::unique_ptr<ViewerProject> ViewerProjects::open(const fs::path& path) {
         return {};
     }
 
+    std::string missingStatus;
     const auto onPreset = [&](ViewerLegacyScene legacy) -> std::unique_ptr<ViewerProject> {
         auto candidate = create(found->kind, legacy, {}, true);
         if (candidate->session.loadProject(path)) return candidate;
-        status_ = candidate->session.document().status();
+        const auto& document = candidate->session.document();
+        status_ = document.status();
+        if (document.missingAsset()) {
+            missingStatus = status_;
+            missingUri_ = document.missingAsset()->uri;
+            retryPath_ = path.u8string();
+        }
         return {};
     };
     if (auto candidate = onPreset(legacy_)) return candidate;
     // 两个旧宿主写过相同预设键。只有项目槽验证能区分其场景内容。
     if (found->kind == ViewerSceneKind::Default) {
         const auto alternate = legacy_ == ViewerLegacyScene::OpenGL ? ViewerLegacyScene::Vulkan : ViewerLegacyScene::OpenGL;
-        return onPreset(alternate);
+        if (auto candidate = onPreset(alternate)) {
+            retryPath_.clear();
+            missingUri_.clear();
+            return candidate;
+        }
+        // 第二个候选可能只是不匹配预设，保留第一个候选已经确认缺失的来源。
+        if (!missingStatus.empty()) status_ = missingStatus;
     }
     return {};
 }
@@ -92,10 +105,12 @@ ProjectInteraction ViewerProjects::interaction() {
     auto& session = active_->session;
     return {session.scene().getInstanceId(), choices_, session.sceneEntry().id,
         path_.empty() ? session.sceneEntry().label : path_.filename().u8string(),
-        status_, leaving_.has_value() && !chooseSavePath_, chooseSavePath_, canSave()};
+        status_, leaving_.has_value() && !chooseSavePath_, chooseSavePath_, canSave(), {}, missingUri_, retryPath_};
 }
 
 bool ViewerProjects::save(const fs::path& path) {
+    missingUri_.clear();
+    retryPath_.clear();
     auto& session = active_->session;
     if (!canSave()) {
         status_ = "Save blocked. Finish pending uploads and edits.";
@@ -103,6 +118,7 @@ bool ViewerProjects::save(const fs::path& path) {
     }
     if (!session.document().save(path)) {
         status_ = session.document().status();
+        if (session.document().missingAsset()) missingUri_ = session.document().missingAsset()->uri;
         return false;
     }
     path_ = path;
@@ -123,6 +139,8 @@ ViewerProjectUpdate ViewerProjects::confirmLeave() {
     chooseSavePath_ = false;
     if (action.kind == ProjectActionKind::Close) return {true, {}};
 
+    missingUri_.clear();
+    retryPath_.clear();
     fs::path nextPath;
     std::unique_ptr<ViewerProject> candidate;
     try {

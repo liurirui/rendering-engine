@@ -46,6 +46,7 @@ public:
 	const std::string& getEnvironmentHdrPath() const { return environmentHdrPath_; }
 	static std::unique_ptr<SceneNode> instantiateModel(const ModelAsset& asset);
 	// 借用当前实例的播放状态。参数可为实例根或仍挂在该实例内的导入节点。
+	// 发布播放状态、结束预览或移除实例后，须按节点身份重新查询。
 	const ModelPlayback* modelPlayback(SceneNode::Id node) const;
 	SceneNode::Id modelPlaybackRootId(SceneNode::Id node) const;
 	// 返回仍与来源模型绑定的形变槽。拆出模型树的节点没有挂接。

@@ -3,6 +3,10 @@
 #include <glfw3.h>
 #include <Engine/Assets/AssetManager.h>
 #include <Application/MaterialTextures.h>
+#include <Application/WorkbenchSelection.h>
+#ifdef _WIN32
+#include <share.h>
+#endif
 #include "mesh_primitives_fixture.h"
 #include "mesh_editing_fixture.h"
 #include "mesh_project_fixture.h"
@@ -2597,12 +2601,80 @@ end
         require(!project.hasUnsavedChanges() && project.history().canUndo(), "save point mismatch");
         if (!project.save(path)) throw std::runtime_error("atomic replace: " + project.status());
         saved = read(path);
+        // 模拟占用目标文件的读者。允许其他读取，但不允许替换，确保失败发生在最终改名时。
+#ifdef _WIN32
+        {
+            auto& history = project.history();
+            require(editMaterial(history, scene, shared, {{"roughness", .375f}}) &&
+                editMaterial(history, scene, shared, {{"roughness", .5f}}) && history.undo(scene), "lock setup failed");
+            const auto temporaryCount = [&] {
+                std::size_t count = 0;
+                for (const auto& item : fs::directory_iterator(folder)) count += item.path().extension() == ".tmp";
+                return count;
+            };
+            const auto count = temporaryCount();
+            auto* locked = _wfsopen(path.c_str(), L"rb", _SH_DENYNO);
+            require(locked != nullptr, "cannot lock project destination");
+            const bool replaced = project.save(path);
+            std::fclose(locked);
+            require(!replaced && project.status().find("Could not replace") != std::string::npos &&
+                read(path) == saved && temporaryCount() == count && history.canRedo() && history.canUndo() &&
+                !history.atSavePoint() && b.resolvedMaterial().roughness == .375f &&
+                history.redo(scene) && history.undo(scene) && history.undo(scene) && history.atSavePoint() &&
+                project.save(path) && read(path) == saved, "failed replacement lost the file, temporary or branch");
+            std::cout << "Atomic replacement: locked destination preserved bytes, temp count and redo, retry passed\n";
+        }
+#endif
         require(!saved.empty() && saved.find(folder.generic_string()) == std::string::npos, "project paths not portable");
         require(project.history().undo(scene) && project.hasUnsavedChanges() && !a.hasMaterialOverrides() &&
             project.open(path) && !project.hasUnsavedChanges() &&
             a.resolvedMaterial().diffuseColor == red && !b.hasMaterialOverrides() && !project.history().canRedo(),
             "same-document reload failed");
+        WorkbenchSelection selection;
+        selection.choose(scene, {nodes[0]->getId(), a.slotId()});
+        const auto preserved = [&] {
+            selection.sync(scene);
+            return selection.primary().mesh(scene) == &a && scene.getMeshNodes().size() == 2 &&
+                a.resolvedMaterial().diffuseColor == red && !b.hasMaterialOverrides() &&
+                read(path) == saved && project.history().atSavePoint() && project.history().canRedo();
+        };
+        const auto imagePath = folder / "paint.ppm";
+        std::ofstream(imagePath, std::ios::binary) << "P6\n1 1\n255\nRGB";
+        const auto image = assets.loadTexture2D("paint.ppm", true);
+        const auto painted = folder / "paint.renderproj";
+        auto brush = MaterialTarget::capture(scene, a, MaterialScope::Instance).value();
+        require(image && editMaterial(project.history(), scene, brush, {{"map.baseColor", image}}) &&
+            project.save(painted) && project.history().undo(scene) && project.save(path) && preserved(),
+            "missing texture guard setup failed");
+        const auto paintBytes = read(painted);
+        fs::remove(imagePath);
+        require(!project.open(painted) && project.missingAsset() &&
+            project.missingAsset()->kind == ProjectDocument::MissingAsset::Kind::Image &&
+            project.missingAsset()->uri == "paint.ppm" && read(painted) == paintBytes && preserved(),
+            "missing texture consumed the history or replaced the scene");
+        const auto broken = folder / "malformed.renderproj";
+        auto unquoted = saved;
+        unquoted.replace(unquoted.find("\"empty\""), 7, "empty");
+        std::ofstream(broken, std::ios::binary) << unquoted;
+        require(!ProjectDocument::filePreset(broken) && !project.open(broken) && !project.missingAsset() &&
+            preserved(), "unquoted preset accepted or stale missing asset retained");
+        std::ofstream(broken, std::ios::binary) << saved.substr(0, saved.size() - 3);
+        require(!project.open(broken) && !project.missingAsset() && preserved(),
+            "truncated document reported a missing file or changed live data");
+        std::ofstream(imagePath, std::ios::binary) << "P6\n1 1\n255\nRGB";
+        {
+            AssetManager otherAssets(context, folder.generic_string());
+            Scene retry("retry");
+            ProjectDocument fresh(retry, otherAssets, "empty");
+            require(fresh.open(painted) && !fresh.missingAsset() && retry.getMeshNodes().size() == 2 &&
+                retry.getMeshNodes()[0]->getMeshes().front()->resolvedMaterial().diffuseMap &&
+                read(painted) == paintBytes, "restored image did not load in a new asset manager");
+        }
         fs::remove(source);
+        require(!project.open(path) && project.missingAsset() &&
+            project.missingAsset()->kind == ProjectDocument::MissingAsset::Kind::Model &&
+            project.missingAsset()->uri == identified.path && preserved(), "missing model did not leave a diagnostic");
+        std::cout << "Missing model/image and truncated file: selection, history, saved bytes retained, image retried\n";
         require(editMaterial(project.history(), scene, shared, {{"roughness", .25f}}) &&
             !project.save(path) && project.hasUnsavedChanges() && read(path) == saved &&
             project.history().undo(scene) && !project.hasUnsavedChanges(),

@@ -1099,6 +1099,12 @@ void EditorUI::drawFiles(PanelContext& ui) {
             ImGui::SameLine();
         }
     }
+    if (project && !project->missingUri.empty()) {
+        // 给模型相对路径与重试按钮留出可读宽度，长路径仍在窄屏内换行。
+        const auto screen = ImGui::GetIO().DisplaySize;
+        const auto width = (std::min)(screen.x * .85f, ImGui::GetFontSize() * 30.f);
+        ImGui::SetNextWindowSizeConstraints({width, 0.f}, {width, screen.y * .8f});
+    }
     if (!project || ImGui::BeginPopup("Project files")) {
         ImGui::BeginDisabled(pending || dialog->IsOpened());
         if (ImGui::Button(uiText("Save project"))) chooseSaveProject();
@@ -1110,11 +1116,22 @@ void EditorUI::drawFiles(PanelContext& ui) {
             dialog->OpenDialog("OpenProject", uiText("Open meshes, materials and model instances"), ".renderproj", config);
         }
         ImGui::EndDisabled();
-        ImGui::TextWrapped("%s", uiText("Project saves models, transforms, visibility, materials, meshes, lights and fog"));
+        ImGui::TextWrapped("%s", uiText("Project saves objects, transforms, visibility, materials, meshes, lights, fog, animation, cameras and effects"));
         if (document.hasUnsavedChanges())
             ImGui::TextUnformatted(uiText("Unsaved project changes"));
         const auto fileStatus = project ? project->status : std::string_view(document.status());
         if (!fileStatus.empty()) ImGui::TextWrapped("%s", uiMessage(fileStatus).c_str());
+        if (project && !project->missingUri.empty()) {
+            ImGui::TextWrapped("%s", project->missingUri.c_str());
+            if (!project->retryPath.empty()) {
+                ImGui::TextWrapped("%s", project->retryPath.c_str());
+                ImGui::BeginDisabled(pending || dialog->IsOpened() || document.previewing());
+                if (ImGui::Button(uiText("Retry opening project"))) ui.submit(ProjectActionKind::Open, project->retryPath);
+                ImGui::EndDisabled();
+            }
+        } else if (!project && document.missingAsset()) {
+            ImGui::TextWrapped("%s", document.missingAsset()->uri.c_str());
+        }
         if (project) ImGui::EndPopup();
     }
     if (project) {

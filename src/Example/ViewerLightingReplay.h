@@ -26,6 +26,10 @@ public:
 private:
     void replayAssets(ViewerSession& session, const WorkbenchSelection& selection,
         std::optional<ProjectAction>& action, unsigned step);
+    void replayRecovery(ViewerSession& session, const WorkbenchSelection& selection,
+        std::optional<ProjectAction>& action, unsigned step);
+    std::uint64_t recoverySelection_ = 0;
+    std::string originalProject_;
     std::uint64_t droppedRoot_ = 0;
     void replayColors(ViewerSession& session, const WorkbenchSelection& selection, unsigned step);
     void replayTransforms(ViewerSession& session, const WorkbenchSelection& selection, unsigned step);

@@ -61,7 +61,8 @@ struct ProjectHeader {
 std::optional<ProjectHeader> readHeader(std::istream& in) {
     std::string magic;
     ProjectHeader header;
-    if (!(in >> magic >> std::quoted(header.preset))) return {};
+    if (!(in >> magic >> std::ws) || in.peek() != '"' || !(in >> std::quoted(header.preset)) ||
+        !project_text::validId(header.preset)) return {};
     header.withNodes = magic == "render-project-v4";
     header.withLighting = header.withNodes || magic == "render-project-v3";
     if (header.withLighting || magic == "render-project-v2") header.withMeshes = true;
@@ -343,7 +344,9 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
             if (it == candidate.end() || it->group != name) return false;
             continue;
         }
-        if (!(in >> std::quoted(source.path) >> std::quoted(source.id))) return false;
+        source.path = project_text::quotedId(in);
+        in >> std::ws;
+        if (in.peek() != '"' || !(in >> std::quoted(source.id))) return false;
         const auto flip = project_text::number<unsigned>(in);
         if (flip > 1 || !validInstance(assets_, id, source.path) || !ids.insert(id).second ||
             source.id.find_first_of("\r\n") != std::string::npos || source.id.find(char(0)) != std::string::npos)
@@ -355,6 +358,14 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
         // 已登记实例不自动换版，源文件已变时保留现场，等待显式重导或从空白预设打开。
         const auto [entry, first] = verified.emplace(resolved.key(), resolved.path);
         if (entry->second != resolved.path) return false;
+        if (first) {
+            std::error_code error;
+            if (fs::status(resolved.path, error).type() == fs::file_type::not_found) {
+                missingAsset_ = MissingAsset{MissingAsset::Kind::Model, source.path};
+                status_ = failure + "Missing model source. Restore the original file and retry.";
+                return false;
+            }
+        }
         if (first && !rebuild) {
             auto current = importModelAsset(resolved);
             auto published = assets_.loadModelAsset(resolved);
@@ -421,7 +432,13 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     status_ = failure + "Check material bindings and images.";
     ProjectMaterials::Prepared materials;
     const auto format = withMeshes ? ProjectMaterials::Format::WithBindings : ProjectMaterials::Format::Original;
-    if (!section.prepare(in, scene_, assets_, format, materials)) return false;
+    if (!section.prepare(in, scene_, assets_, format, materials)) {
+        if (!materials.missingImage.empty()) {
+            missingAsset_ = MissingAsset{MissingAsset::Kind::Image, std::move(materials.missingImage)};
+            status_ = failure + "Missing image source. Restore the original file and retry.";
+        }
+        return false;
+    }
     if (revision != scene_.meshEditRevision() || (withMeshes && !meshes.ready(scene_))) {
         status_ = "Mesh sources or edits changed during project validation.";
         return false;
@@ -448,6 +465,7 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
 }
 
 bool ProjectDocument::save(const fs::path& path) try {
+    missingAsset_.reset();
     if (previewing()) {
         status_ = "Finish the current edit first.";
         return false;
@@ -481,6 +499,7 @@ bool ProjectDocument::save(const fs::path& path) try {
         out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;
     TemporaryFile temp{path.parent_path() / (newPersistentId() + ".tmp")};
     const auto bytes = out.str();
+    status_ = "Save failed. Could not write and verify a temporary file.";
     std::ofstream file(temp.path, std::ios::binary);
     file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     file.close();
@@ -500,6 +519,7 @@ bool ProjectDocument::save(const fs::path& path) try {
 }
 
 bool ProjectDocument::open(const fs::path& path) try {
+    missingAsset_.reset();
     status_ = "Open failed. Check preset, model instances and referenced files.";
     if (!valid_ || previewing() || path.extension() != ".renderproj" || !read(readFile(path), false)) return false;
     status_ = "Project opened";

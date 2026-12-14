@@ -88,6 +88,13 @@ public:
     bool save(const std::filesystem::path& path);
     // 支持空白预设重建，或对同一组已登记实例恢复。不会用相同文件名猜测不同实例的对应关系。
     bool open(const std::filesystem::path& path);
+    // 首个缺失来源的只读占位。恢复文件后必须重新验证整份项目，不能据此发布部分场景。
+    struct MissingAsset {
+        enum class Kind { Model, Image };
+        Kind kind;
+        std::string uri;
+    };
+    const std::optional<MissingAsset>& missingAsset() const { return missingAsset_; }
     const std::string& status() const { return status_; }
 
 private:
@@ -138,6 +145,7 @@ private:
     static void trackUnstored(UnstoredNodes& values, SceneNode::Id id,
         const NodeEditState& previous, const NodeEditState& current);
     UnstoredNodes unstoredNodes_;
+    std::optional<MissingAsset> missingAsset_;
     std::string status_;
 };
 

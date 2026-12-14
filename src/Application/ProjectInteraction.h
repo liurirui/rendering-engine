@@ -35,6 +35,9 @@ struct ProjectInteraction {
     bool chooseSavePath = false;
     bool canSave = false;
     std::optional<ProjectAction> action;
+    // 只读失败信息，重试仍走带当前场景世代的打开请求。
+    std::string missingUri;
+    std::string retryPath;
 };
 
 }

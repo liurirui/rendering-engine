@@ -44,6 +44,10 @@ void writeImage(std::ostream& out, const AssetManager& assets, const MaterialPar
         << ' ' << int(sampler.addressMode) << ' ' << int(sampler.wrapV());
 }
 
+struct MissingImage {
+    std::string uri;
+};
+
 MaterialTexture readImage(std::istream& in, AssetManager& assets, const MaterialParameter& field) {
     std::string kind;
     check(bool(in >> kind));
@@ -66,6 +70,10 @@ MaterialTexture readImage(std::istream& in, AssetManager& assets, const Material
     variant.sampler.mipmapMode = enumeration(in, MipmapMode::Linear);
     variant.sampler.addressMode = enumeration(in, SamplerAddressMode::ClampToEdge);
     variant.sampler.addressModeV = enumeration(in, SamplerAddressMode::ClampToEdge);
+    check(variant.valid());
+    std::error_code error;
+    if (std::filesystem::status(assets.resolvePath(source.path), error).type() == std::filesystem::file_type::not_found)
+        throw MissingImage{source.path};
     auto image = assets.loadVariant(std::move(variant));
     check(bool(image));
     return image;
@@ -236,6 +244,9 @@ bool ProjectMaterials::prepare(std::istream& in, Scene& scene, AssetManager& ass
         result.local.push_back(std::move(update));
     }
     return true;
+} catch (const MissingImage& missing) {
+    result.missingImage = missing.uri;
+    return false;
 } catch (const std::exception&) {
     return false;
 }
