@@ -276,8 +276,10 @@ bool addViewerLocalFog(Scene& scene) {
         node->setFogMedium(medium);
         return scene.attach(std::move(node));
     };
-    return add("Box fog", {-.95f, -.30f, .62f}, {1.25f, .8f, .63f}, {FogMediumShape::Box, .7f, {.28f, .62f, .85f}}) &&
-        add("Sphere fog", {.55f, .12f, .75f}, {1.45f, .95f, .75f}, {FogMediumShape::Sphere, 1.f, {.85f, .48f, .22f}, .65f, 1.3f});
+    return add("Box fog", {-.95f, -.30f, .62f}, {1.25f, .8f, .63f}, {
+            FogMediumShape::Box, .52f, {.72f, .81f, .88f}, .85f, 2.6f, FogDensityProfile{.72f, {.04f, 0.f, .02f}, .24f}}) &&
+        add("Sphere fog", {.55f, .12f, .75f}, {1.45f, .95f, .75f}, {
+            FogMediumShape::Sphere, .9f, {.9f, .82f, .71f}, .8f, 2.f, FogDensityProfile{.68f, {-.03f, .05f, 0.f}, .32f}});
 }
 
 bool addViewerGlassDemo(Scene& scene, AssetManager& assets) {

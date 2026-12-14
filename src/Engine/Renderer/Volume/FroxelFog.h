@@ -36,7 +36,7 @@ class FroxelFog {
 public:
     void trimImagesToBudget(std::uint64_t budgetBytes);
     FroxelFogGrid schedule(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, const CameraView& view,
-        glm::ivec2 sceneExtent, const AnalyticFog* fog, float maxDistance, const std::vector<RenderFogMedium>& localMedia,
+        glm::ivec2 sceneExtent, const AnalyticFog* fog, float maxDistance, float sceneSeconds, const std::vector<RenderFogMedium>& localMedia,
         const FroxelFogOptions& options, const FroxelDirectionalInput& directionalInput,
         const std::shared_ptr<const ClusterLightGrid>& clusterGrid, const FroxelLocalShadowInput& localShadowInput,
         FroxelTemporalHistory* history, FroxelFogStats& stats);

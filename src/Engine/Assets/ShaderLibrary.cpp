@@ -105,7 +105,7 @@ constexpr auto fogLocalShadowsDirectionalInject = "engine/scene/fog-inject-local
 constexpr auto fogLocalShadowsCombinedInject = "engine/scene/fog-inject-local-and-directional-shadows";
 // 修改独立的存储声明时须同步核对 C++ 的矩阵主序、成员偏移、记录步长和绑定，再更新其指纹。
 constexpr std::uint64_t clusterStorageHash = 0xfc88255663aa225aull;
-constexpr std::uint64_t fogStorageHash = 0x589ec4096e6ee4e2ull;
+constexpr std::uint64_t fogStorageHash = 0x94805f4ee530eeeaull;
 
 bool matchesStorageContract(const std::vector<std::string>& declarations, std::uint64_t expected) {
     return declarations.size() == 1 && sourceHash(declarations.front()) == expected;

@@ -106,6 +106,36 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
     require(all.r > .07f && all.b > .04f && all.b - one.b > .03f && allError < .002f && oneError < .002f &&
         bypass == glm::vec3(0.f), "ninth point or cone scattering did not match the cluster and budget reference");
 
+    // 蓝色只来自聚光灯，移出视锥和突然关灯都应立刻回到零，红色点光保持不动。
+    local.maxLightsPerVoxel = 16;
+    options.froxelFog.temporal.enabled = true;
+    options.froxelFog.temporal.jitter = false;
+    const auto trackSpot = [&](FroxelTemporalStatus stage) {
+        options.time += .02f;
+        beginFrame();
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        submitFrame();
+        require(frame.color && frame.sceneFog == SceneFogStatus::Froxel && frame.froxelFog.temporal == stage &&
+            frame.froxelFog.localLighting == FroxelLocalLightingStatus::Clustered &&
+            !renderer.getLastRenderGraphStats().failedPassCount, "spot history path unavailable");
+        return glm::vec3(readPixels(*frame.color)[center]);
+    };
+    const auto initial = trackSpot(FroxelTemporalStatus::Seeded);
+    const auto origin = spot->getPosition();
+    spot->setPosition({20.f, 2.f, 1.9f});
+    const auto moved = trackSpot(FroxelTemporalStatus::Reprojected);
+    spot->setPosition(origin);
+    const auto returnedSpot = trackSpot(FroxelTemporalStatus::Reprojected);
+    spot->setIntensity(0.f);
+    const auto off = trackSpot(FroxelTemporalStatus::Reprojected);
+    require(glm::length(initial - all) < .001f && glm::length(returnedSpot - all) < .001f &&
+        moved.b == 0.f && off.b == 0.f && std::abs(moved.r - all.r) < .001f && std::abs(off.r - all.r) < .001f,
+        "moving or disabling the spot retained historical scattering or disturbed the other light");
+    std::cout << backend << " temporal spot blue on/moved/returnedSpot/off=" << initial.b << '/' << moved.b << '/'
+              << returnedSpot.b << '/' << off.b << '\n';
+    spot->setIntensity(9.f);
+    options.froxelFog.temporal.enabled = false;
+
     // 红色反照率滤掉排在第一位的蓝灯。两档预算应留下同一盏红灯。
     point->setColor({0.f, 0.f, 1.f});
     spot->setColor({1.f, 0.f, 0.f});

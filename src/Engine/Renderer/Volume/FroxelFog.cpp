@@ -96,7 +96,7 @@ bool FroxelFog::prepareImages(RenderContext& context, glm::uvec3 extent, std::ui
 
 FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
     const CameraView& view, glm::ivec2 sceneExtent, const AnalyticFog* fog, float maxDistance,
-    const std::vector<RenderFogMedium>& localMedia, const FroxelFogOptions& options,
+    float sceneSeconds, const std::vector<RenderFogMedium>& localMedia, const FroxelFogOptions& options,
     const FroxelDirectionalInput& directionalInput, const std::shared_ptr<const ClusterLightGrid>& clusterGrid,
     const FroxelLocalShadowInput& localShadowInput, FroxelTemporalHistory* history, FroxelFogStats& stats) {
     auto& fallback = stats.fallback;
@@ -116,7 +116,7 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
 
     fallback = FroxelFogFallback::LocalMediumBudgetExceeded;
     auto local = buildFroxelLocalMedia(localMedia, view, glm::uvec2(sceneExtent), glm::uvec2(extent),
-        tileSize, maxDistance, caps->maxStorageBufferRange);
+        tileSize, maxDistance, sceneSeconds, caps->maxStorageBufferRange);
     if (!local) return {};
     const auto localCount = static_cast<std::uint32_t>(local->media.size());
     const auto localReferences = localCount ? static_cast<std::uint32_t>(local->tileTable.size() - columns - 1) : 0;

@@ -149,6 +149,53 @@ void verifyFroxelHistory(realtimerenderingengine::RenderContext& context, const 
     }
     std::cout << backend << " froxel temporal jittered wide fog edge maximum RGB error=" << jitteredEdgeError << '\n';
     require(jitteredEdgeError < .0007f, "subcell jitter changed valid support at the fog distance edge");
+    // 中心雾列恰好擦过盒的右侧。停机后完整读取两个八相周期，照明抖动不能改变消光。
+    const auto savedOptions = options;
+    const auto savedIntensity = sun->getIntensity();
+    renderer.resize(72, 56);
+    camera.setVerticalFov(45.f);
+    options.clearColor = glm::vec4(1.f);
+    options.analyticFog.extinction = 0.f;
+    auto slab = std::make_unique<SceneNode>("Stationary fog boundary");
+    auto* edge = slab.get();
+    slab->getTransform().setLocalPosition({-1.f, 0.f, -2.f});
+    slab->getTransform().setLocalScale({1.f, 1.f, .5f});
+    require(scene.attach(std::move(slab)), "fog boundary fixture could not attach");
+    float worstJitter = 0.f;
+    for (bool soft : {false, true}) {
+        edge->setFogMedium(FogMedium{FogMediumShape::Box, 1.f, glm::vec3(1.f), soft ? .85f : 0.f,
+            2.5f, FogDensityProfile{soft ? .42f : 0.f}});
+        camera.setPosition(glm::vec3(0.f));
+        sun->setIntensity(0.f);
+        temporal.enabled = false;
+        const auto reference = readPixels(*draw(FroxelTemporalStatus::Disabled).color);
+        const auto probe = 28 * 72 + (soft ? 27 : 35);
+        require(reference[probe].r < .94f, "stationary fog boundary missed the probe");
+        temporal.enabled = true;
+        sun->setIntensity(6.f);
+        camera.setPosition({-.04f, 0.f, 0.f});
+        draw(FroxelTemporalStatus::Seeded);
+        camera.setPosition(glm::vec3(0.f));
+        const auto lit = readPixels(*draw(FroxelTemporalStatus::Reprojected).color);
+        require(lit[probe].r > reference[probe].r + .01f, "stationary fog did not receive light");
+        sun->setIntensity(0.f);
+        float low = 1.f, high = 0.f, error = 0.f;
+        for (int phase = 0; phase < 16; ++phase) {
+            const auto pixels = readPixels(*draw(FroxelTemporalStatus::Reprojected).color);
+            low = (std::min)(low, pixels[probe].r);
+            high = (std::max)(high, pixels[probe].r);
+            for (std::size_t i = 0; i < reference.size(); ++i)
+                error = (std::max)(error, glm::length(glm::vec3(pixels[i] - reference[i])));
+        }
+        std::cout << backend << " stationary fog soft=" << soft << " 16 frames reference/min/max/error="
+                  << reference[probe].r << '/' << low << '/' << high << '/' << error << '\n';
+        worstJitter = (std::max)(worstJitter, error);
+    }
+    require(worstJitter < .001f, "subcell jitter changed stationary local fog or retained switched-off lighting");
+    edge->setVisible(false);
+    renderer.resize(extent.x, extent.y);
+    options = savedOptions;
+    sun->setIntensity(savedIntensity);
     options.froxelFog.temporal.jitter = false;
 
     // 只保留局部介质，接收面位于积分段中间。过滤历史为纯存储图像，部分段合成仍有消光和累计散射。
@@ -162,6 +209,7 @@ void verifyFroxelHistory(realtimerenderingengine::RenderContext& context, const 
     medium->getTransform().setLocalPosition({0.f, 2.f, 1.f});
     medium->getTransform().setLocalScale({4.f, 4.f, 4.f});
     medium->setFogMedium(FogMedium{FogMediumShape::Box, .65f, {.55f, .12f, .07f}});
+    auto* moving = medium.get();
     require(scene.attach(std::move(medium)), "local fog history volume did not attach");
     options.froxelFog.temporal.enabled = false;
     const auto localRaw = capture(FroxelTemporalStatus::Disabled);
@@ -178,6 +226,35 @@ void verifyFroxelHistory(realtimerenderingengine::RenderContext& context, const 
             "optional filtered storage access lost or changed local-only fog during the current-volume fallback");
         require(capture(FroxelTemporalStatus::Seeded) == localSeed, "invalid filtered storage result became published history");
     }
+    // 先记录同一组位姿的无历史输出。平移后停机，再移动介质、关灯和切镜，逐帧核对亮度。
+    moving->setFogMedium(FogMedium{FogMediumShape::Sphere, 1.5f, {.9f, .85f, .8f}, .45f, 2.f,
+        FogDensityProfile{.55f, {}, 0.f}});
+    moving->getTransform().setLocalScale({.7f, .6f, .22f});
+    options.froxelFog.tileSize = 8;
+    const auto pose = [&](int frame) {
+        camera.setPosition({.04f * (std::min)(frame, 4), 2.f, frame == 10 ? 3.6f : 3.f});
+        moving->getTransform().setLocalPosition({frame < 7 ? 0.f : .3f, 2.f, frame < 7 ? 1.f : 1.16f});
+        sun->setIntensity(frame == 9 ? 0.f : 5.f);
+    };
+    temporal.enabled = false;
+    std::vector<float> baseline;
+    for (int i = 0; i <= 10; ++i) {
+        pose(i);
+        baseline.push_back(capture(FroxelTemporalStatus::Disabled).first);
+    }
+    temporal.enabled = true;
+    float maximum = 0.f;
+    for (int i = 0; i <= 10; ++i) {
+        pose(i);
+        options.resetMotionHistory = i == 10;
+        const float value = capture(i == 0 || i == 10 ? FroxelTemporalStatus::Seeded : FroxelTemporalStatus::Reprojected).first;
+        maximum = (std::max)(maximum, std::abs(value - baseline[i]));
+        if (i == 9) require(std::abs(value - baseline[i]) < .001f, "moving local fog retained switched-off light");
+    }
+    require(std::abs(baseline[8] - baseline[9]) > .015f && maximum < .004f,
+        "moving fog lost directional illumination or drifted with history");
+    std::cout << backend << " moving local fog history error=" << maximum << ", light on/off="
+              << baseline[8] << '/' << baseline[9] << '\n';
     std::cout << backend << " froxel temporal wide fog edge maximum RGB error=" << edgeError
         << ", local partial segment error=" << partialError << '\n';
 }

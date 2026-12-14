@@ -63,11 +63,12 @@ void forEachColumn(const TileRectangle& rect, std::uint32_t tileStride, Visitor 
 }
 
 // 与 froxel_fog_storage.glsl 中的 std430 列主序声明配对。
-static_assert(sizeof(FroxelMediumData) == 96 && offsetof(FroxelMediumData, localFromWorld) == 0 &&
-    offsetof(FroxelMediumData, albedoExtinction) == 64 && offsetof(FroxelMediumData, shapeNoise) == 80);
+static_assert(sizeof(FroxelMediumData) == 112 && offsetof(FroxelMediumData, localFromWorld) == 0 &&
+    offsetof(FroxelMediumData, albedoExtinction) == 64 && offsetof(FroxelMediumData, shapeNoise) == 80 &&
+    offsetof(FroxelMediumData, phaseAmbient) == 96);
 
 std::optional<FroxelLocalMedia> buildFroxelLocalMedia(const std::vector<RenderFogMedium>& entries, const CameraView& view,
-    glm::uvec2 sceneExtent, glm::uvec2 tileExtent, std::uint32_t tileSize, float maxDistance, std::uint64_t maxStorageBytes) {
+    glm::uvec2 sceneExtent, glm::uvec2 tileExtent, std::uint32_t tileSize, float maxDistance, float sceneSeconds, std::uint64_t maxStorageBytes) {
     FroxelLocalMedia data;
     std::vector<TileRectangle> rectangles;
     const std::uint64_t columns = std::uint64_t(tileExtent.x) * tileExtent.y;
@@ -79,6 +80,21 @@ std::optional<FroxelLocalMedia> buildFroxelLocalMedia(const std::vector<RenderFo
             medium.noiseFrequency < 0.f || !finite(worldFromLocal) ||
             glm::vec4(worldFromLocal[0].w, worldFromLocal[1].w, worldFromLocal[2].w, worldFromLocal[3].w) != glm::vec4(0, 0, 0, 1)) continue;
         if (medium.shape != FogMediumShape::Box && medium.shape != FogMediumShape::Sphere) continue;
+        float feather = -1.f;
+        glm::vec4 phaseAmbient(0.f, 0.f, 0.f, 1.f);
+        if (medium.profile) {
+            const auto& profile = *medium.profile;
+            if (!(profile.feather >= 0.f && profile.feather <= 1.f && profile.ambient >= 0.f && profile.ambient <= 1.f)
+                || medium.noiseFrequency > 1024.f || !std::isfinite(profile.velocity.x) ||
+                !std::isfinite(profile.velocity.y) || !std::isfinite(profile.velocity.z)) continue;
+            feather = profile.feather;
+            phaseAmbient.w = profile.ambient;
+            // 噪声格每 256 格重复。先用双精度约去整周期，长时间运行仍能保留格内的小数。
+            if (std::isfinite(sceneSeconds)) {
+                for (int axis = 0; axis < 3; ++axis)
+                    phaseAmbient[axis] = float(std::fmod(-double(sceneSeconds) * profile.velocity[axis] * medium.noiseFrequency, 256.));
+            }
+        }
         const float determinant = glm::determinant(glm::mat3(worldFromLocal));
         if (!std::isfinite(determinant) || determinant == 0.f) continue;
         const glm::mat4 localFromWorld = glm::inverse(worldFromLocal);
@@ -91,7 +107,7 @@ std::optional<FroxelLocalMedia> buildFroxelLocalMedia(const std::vector<RenderFo
         words += references;
         rectangles.push_back(*rect);
         data.media.push_back({localFromWorld, {medium.scatteringAlbedo, medium.extinction},
-            {medium.shape == FogMediumShape::Sphere ? 1.f : 0.f, medium.noiseStrength, medium.noiseFrequency, 0.f}});
+            {medium.shape == FogMediumShape::Sphere ? 1.f : 0.f, medium.noiseStrength, medium.noiseFrequency, feather}, phaseAmbient});
     }
     if (rectangles.empty()) return data;
 

@@ -1152,7 +1152,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (wantsFroxelFog) {
         if (!froxelFog_) froxelFog_ = std::make_unique<FroxelFog>();
         fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), fog ? &*fog : nullptr,
-            requestedFog.maxDistance, input.fogMedia, options.froxelFog,
+            requestedFog.maxDistance, options.time, input.fogMedia, options.froxelFog,
             {mainLight, shadowTarget, shadowAtlas, lightSpaceMatrix, cascades ? &*cascades : nullptr},
             volumeGrid, {local.handle, localShadowPlan.get(), local.tilesToRender != 0}, fogHistory, froxelFogStats_);
     }

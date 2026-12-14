@@ -303,6 +303,60 @@ void main() {
     volume.tileSize = 1;
     fog.heightFalloff = 0.f;
     const auto background = readPixels(*render(SceneFogStatus::Disabled).color);
+    // 12 毫米的片层远薄于第 44 层的跨度。沿轴线移动时球和盒的完整弦长都恒为 12 毫米。
+    FogMedium thin{FogMediumShape::Box, 50.f, {.8f, .65f, .55f}, 0.f, 2.f, FogDensityProfile{}};
+    auto* sheet = addMedium("Thin fog", {0, 2, 1}, {-1.f, 1.f, .006f}, thin);
+    const float boundary = Camera::nearPlane * std::pow(fog.maxDistance / Camera::nearPlane, 44.f / 64.f);
+    const auto farSample = [&] {
+        const auto frame = render(SceneFogStatus::Froxel);
+        require(frame.integratedFogVolume && frame.froxelFog.localMediaCount == 1, "missing thin fog volume");
+        readColumn(*frame.integratedFogVolume);
+        return column.back();
+    };
+    float thinError = 0.f;
+    for (auto shape : {FogMediumShape::Box, FogMediumShape::Sphere}) {
+        thin.shape = shape;
+        thin.profile->feather = 0.f;
+        sheet->setFogMedium(thin);
+        for (int step = -6; step <= 6; ++step) {
+            sheet->getTransform().setLocalPosition({0.f, 2.f, 3.f - boundary - .01f * step});
+            const auto value = farSample();
+            thinError = (std::max)(thinError, std::abs(value.a - std::exp(-.6f)));
+            require(glm::vec3(value) == glm::vec3(0.f), "unlit fog introduced radiance");
+        }
+        require(thinError < .001f, "a thin fog segment disappeared or gained mass across a layer");
+        thin.profile->feather = 1.f;
+        sheet->setFogMedium(thin);
+        // smoothstep 在半径 [0, 1] 上的平均值是 1/2。
+        require(std::abs(farSample().a - std::exp(-.3f)) < .005f, "feather did not attenuate a thin chord");
+    }
+    thin.noiseStrength = 1.f;
+    thin.profile->ambient = .25f;
+    sheet->setFogMedium(thin);
+    const auto still = farSample();
+    options.time = 4.f;
+    require(still == farSample() && still.r > 0.f, "stationary fog changed with scene time or lost ambient input");
+    thin.profile->velocity = {.28f, -.11f, .04f};
+    sheet->setFogMedium(thin);
+    const auto advected = farSample();
+    options.time = 0.f;
+    require(std::abs(advected.a - still.a) > .002f && farSample() == still, "flow did not reproduce its state at tick zero");
+    thin.profile->feather = -1.f;
+    sheet->setFogMedium(thin);
+    require(readPixels(*render(SceneFogStatus::Disabled).color) == background, "invalid profile entered local fog");
+    thin.profile->feather = .6f;
+    sheet->setFogMedium(thin);
+    volume.tileSize = 8;
+    renderer.resize(1921, 1081);
+    const auto large = render(SceneFogStatus::Froxel);
+    const auto bytes = std::uint64_t(241) * 136 * 64 * 16;
+    require(large.froxelFog.extent == glm::uvec3(241, 136, 64) && large.froxelFog.imageBytes == bytes
+        && large.froxelFog.temporal == FroxelTemporalStatus::Disabled, "incorrect large fog grid or allocation");
+    std::cout << backend << " thin fog max T error=" << thinError << ", static/flow T=" << still.a << '/' << advected.a
+              << ", 1921x1081 grid=241x136x64 bytes=" << large.froxelFog.imageBytes << '\n';
+    sheet->setVisible(false);
+    renderer.resize(extent.x, extent.y);
+    volume.tileSize = 1;
     auto parentNode = std::make_unique<SceneNode>("Fog box parent");
     auto* parent = parentNode.get();
     parent->getTransform().setLocalPosition({0.f, 2.f, 2.f});
