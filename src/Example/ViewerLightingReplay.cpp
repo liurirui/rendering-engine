@@ -21,8 +21,10 @@ void require(bool valid, const char* message) {
 }
 }
 
-ViewerLightingReplay::ViewerLightingReplay(GLFWwindow* window, const std::filesystem::path& output)
-    : window_(window), output_(std::filesystem::absolute(output)) {
+ViewerLightingReplay::ViewerLightingReplay(GLFWwindow* window, const std::filesystem::path& output,
+    const std::filesystem::path& root)
+    : window_(window), output_(std::filesystem::absolute(output)), legacyProject_(root / "tests/fixtures/viewer-shaft-v3.renderproj") {
+    require(std::filesystem::is_regular_file(legacyProject_), "Missing lighting replay v3 project");
     std::filesystem::create_directories(output_);
     require(std::filesystem::is_empty(output_), "Use an empty lighting replay directory");
     prepareViewerReplayInput(window_);
@@ -33,6 +35,7 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
     const WorkbenchSelection& selection, std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions) {
     capture_.clear();
     const auto selected = selection.primary().node;
+    if (frame_ >= 656) return replayDocument(session, action, frame_ - 656);
     if (frame_ >= 630) return replayRecovery(session, selection, action, frame_ - 630);
     if (frame_ >= 477) return replayAssets(session, selection, action, frame_ - 477);
     if (frame_ >= 385) return replayColors(session, selection, frame_ - 385);
@@ -1109,7 +1112,7 @@ bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const 
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 656;
+    complete_ = ++frame_ == 688;
     if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
     return complete_;

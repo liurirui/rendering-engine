@@ -15,7 +15,7 @@ struct FroxelFogOptions;
 // 使用默认工作区发出真实输入，对照图冻结场景时间，流动序列按 60 Hz 取样。
 class ViewerLightingReplay {
 public:
-    ViewerLightingReplay(GLFWwindow* window, const std::filesystem::path& output);
+    ViewerLightingReplay(GLFWwindow* window, const std::filesystem::path& output, const std::filesystem::path& root);
     double frameTime() const { return frame_ > 120 ? double((std::min)(frame_, 180u) - 120) / 60. : 0.; }
     bool wantsPixels() const { return !capture_.empty(); }
     bool complete() const { return complete_; }
@@ -26,6 +26,7 @@ public:
 private:
     void replayAssets(ViewerSession& session, const WorkbenchSelection& selection,
         std::optional<ProjectAction>& action, unsigned step);
+    void replayDocument(ViewerSession& session, std::optional<ProjectAction>& action, unsigned step);
     void replayRecovery(ViewerSession& session, const WorkbenchSelection& selection,
         std::optional<ProjectAction>& action, unsigned step);
     std::uint64_t recoverySelection_ = 0;
@@ -37,7 +38,7 @@ private:
     void replayLookRelease(ViewerSession& session, const WorkbenchActions& actions, unsigned step);
     void replayCapture(ViewerSession& session, unsigned step);
     GLFWwindow* window_;
-    std::filesystem::path output_;
+    std::filesystem::path output_, legacyProject_;
     std::string capture_;
     unsigned frame_ = 0;
     bool complete_ = false;

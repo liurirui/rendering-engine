@@ -569,7 +569,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     if (!replay.projectTrace.empty()) projectReplay.emplace(window, replay.projectTrace / "gl", replay.dpiReplay);
     std::optional<ViewerLightingReplay> lightingReplay;
     if (!replay.lightingTrace.empty()) {
-        lightingReplay.emplace(window, replay.lightingTrace);
+        lightingReplay.emplace(window, replay.lightingTrace, rootPath);
         Logger::Info(std::string("Lighting replay GPU: ") + reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
     }
     if (recovery) workspace.activate(WorkspacePanel::Rendering);

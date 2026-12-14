@@ -331,7 +331,19 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
         activate("Scene");
         break;
     }
-    case 26: chooseScene("PBR material spheres"); break;
+    case 26: {
+        // 播放和暂停已是两个文档命令。计时与滚轮不入历史，撤销两次才应恢复可直接切换的保存点。
+        auto& document = session.document();
+        auto& history = document.history();
+        require(document.hasUnsavedChanges() && history.undo(session.scene()) && characterState(session).playing &&
+            document.hasUnsavedChanges() && history.undo(session.scene()) && !document.hasUnsavedChanges() &&
+            !history.canUndo() && history.canRedo() && !characterState(session).playing &&
+            characterState(session).sample.first && characterState(session).sample.first->seconds == .5,
+            "Viewer playback history did not return to the original character pose");
+        Logger::Info("Viewer project replay undid Pause and Play before leaving the character.");
+        chooseScene("PBR material spheres");
+        break;
+    }
     case 28: {
         expectProject(session, "pbr");
         const auto* sphere = savedSphere(session.scene());
