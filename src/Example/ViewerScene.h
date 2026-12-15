@@ -24,7 +24,7 @@ struct RenderFrameOptions;
 
 enum class ViewerSceneKind {
     Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog, Character, LightShaft,
-    Orrery, Windtide
+    Orrery, Windtide, WindtideLegacy
 };
 
 struct ViewerSceneEntry {
@@ -34,9 +34,11 @@ struct ViewerSceneEntry {
     const char* projectPreset;
     const char* modelPath = nullptr;
     const char* presetModelId = nullptr;
+    // 新建时从模板恢复完整场景。用户另存的项目始终以自己的对象清单为准。
+    const char* projectTemplate = nullptr;
 };
 
-const std::array<ViewerSceneEntry, 13>& viewerScenes();
+const std::array<ViewerSceneEntry, 14>& viewerScenes();
 const ViewerSceneEntry& viewerScene(ViewerSceneKind kind);
 const ViewerSceneEntry* findViewerScene(std::string_view id);
 void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options);
@@ -46,6 +48,7 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
     const char* key, bool castShadows);
 SceneNode* addViewerOrrery(Scene& scene, AssetManager& assets);
 void addViewerIsland(Scene& scene, AssetManager& assets);
+void addHarborEnvironment(Scene& scene, AssetManager& assets);
 
 // 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);

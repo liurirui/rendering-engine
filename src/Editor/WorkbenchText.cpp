@@ -163,6 +163,7 @@ const char* translation(std::string_view key) {
         {"Switch, move or hide tabs", "切换、移动或隐藏页签"},
         {"Celestial gallery", "星仪展厅"},
         {"Windtide Island", "风汐岛 · 湖心城"},
+        {"Windtide prototype", "风汐岛 · 旧版对照"},
         {"Main view", "主机位"},
         {"Detail view", "近景"},
         {"Inspect subject", "主体材质"},

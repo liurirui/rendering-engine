@@ -11,7 +11,8 @@ namespace fs = std::filesystem;
 const char* sceneHint(ViewerSceneKind kind) {
     switch (kind) {
     case ViewerSceneKind::Orrery: return "查看星核材质、室内微尘与斜窗暖光，切换主机位和近景";
-    case ViewerSceneKind::Windtide: return "从长桥俯瞰钟堂与湖港，切到街道机位游览，性能面板可对照实例化与 LOD";
+    case ViewerSceneKind::Windtide: return "查看外部 glTF 城区的三级高差、湖港与材质，切到街景沿主路上山";
+    case ViewerSceneKind::WindtideLegacy: return "旧工程使用的程序几何版本，可与新版对照";
     case ViewerSceneKind::PbrGrid: return "比较两排材质球的金属度与粗糙度";
     case ViewerSceneKind::Temporal: return "在渲染页切换时域视图，观察移动遮挡与细线";
     case ViewerSceneKind::LocalFog: return "选择盒雾或球雾，调节消光系数";
@@ -37,6 +38,11 @@ void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous,
     const auto next = session.sceneEntry().kind;
     if (previous != next) {
         if (previous == ViewerSceneKind::Windtide) {
+            options.analyticFog = {};
+            options.screenSpaceAo = {};
+            options.display.grade = {};
+        }
+        if (previous == ViewerSceneKind::Windtide || previous == ViewerSceneKind::WindtideLegacy) {
             options.localLighting.mode = LocalLightingOptions{}.mode;
             options.nativeTaa = false;
             options.display.exposure = DisplayOptions{}.exposure;
@@ -80,7 +86,15 @@ ViewerProjects::ViewerProjects(RenderContext& context, std::string rootPath, Vie
 
 std::unique_ptr<ViewerProject> ViewerProjects::create(ViewerSceneKind kind, ViewerLegacyScene legacy,
     const ViewerImportOptions& imports, bool restore) {
-    return std::make_unique<ViewerProject>(context_, rootPath_, kind, legacy, shadow_, imports, restore);
+    const auto* source = restore ? nullptr : viewerScene(kind).projectTemplate;
+    auto project = std::make_unique<ViewerProject>(context_, rootPath_, kind, legacy, shadow_, imports,
+        restore || source != nullptr);
+    // 通过正常的项目加载器建立实例与编辑状态，模板路径不作为用户的保存目标。
+    if (source && !project->session.loadProject(fs::u8path(project->assets.resolvePath(source)))) {
+        throw std::runtime_error(std::string("Cannot open scene template ") + source + ". " +
+            project->session.document().status());
+    }
+    return project;
 }
 
 std::unique_ptr<ViewerProject> ViewerProjects::open(const fs::path& path) {
