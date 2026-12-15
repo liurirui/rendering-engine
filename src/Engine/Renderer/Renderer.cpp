@@ -13,6 +13,7 @@
 #include "Volume/FroxelTemporalHistory.h"
 #include <Assets/AssetManager.h>
 #include <Base/Logger.h>
+#include <algorithm>
 #include <array>
 #include <set>
 
@@ -702,7 +703,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         history->meshEditRevision = input.meshEditRevision;
         history->sceneInput = sceneInput;
         history->status = ViewHistoryStatus::Continuous;
-        if (sceneInput && (frame.sceneVelocity || options.usesShutterBlur())) {
+        const bool rememberMotion = frame.sceneVelocity || options.usesShutterBlur();
+        if (sceneInput && (rememberMotion || std::any_of(input.instances.begin(), input.instances.end(),
+            [](const RenderInstance& instance) { return bool(instance.lodPrimitive); }))) {
             // 快门首帧也可记录姿态。形变姿态只记录实际入队并成功绘制的当前数据。
             std::set<const MeshDeformationFrame*> drawnShapes;
             if (sceneOutput.surfaceQueue && lastRenderGraphStats_.failedPassCount == 0) {
@@ -711,9 +714,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             }
             auto& poses = history->scenePoses.emplace();
             for (const auto& instance : input.instances) {
+                if (!rememberMotion && !instance.lodPrimitive) continue;
                 if (!instance.key || (instance.deformation && !drawnShapes.count(instance.deformation.get()))) continue;
                 poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration,
-                    instance.range, instance.geometryRevision, instance.deformation});
+                    instance.range, instance.geometryRevision, instance.deformation, instance.selectedLevel});
             }
         }
         history->nextJitterSample = options.needsHaltonJitter() ? (jitterIndex + 1) % jitterPhaseCount : 0;

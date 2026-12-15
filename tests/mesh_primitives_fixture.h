@@ -6,6 +6,7 @@
 #include <Base/Camera.h>
 #include <Renderer/RenderQueue.h>
 #include <Renderer/RenderQueueBuilder.h>
+#include <Renderer/Renderer.h>
 #include <Scene/SceneRendering.h>
 #include <algorithm>
 #include <limits>
@@ -99,7 +100,7 @@ inline void verifyMeshSlotCommands(const ModelAsset& original, const ModelAsset&
         "reimport overwrote a manually bound material or blocked an independent slot");
 }
 
-inline void verifyMeshPrimitives(AssetManager& assets) {
+inline void verifyMeshPrimitives(AssetManager& assets, RenderContext& context) {
     const auto check = [](bool ok, const char* message) {
         if (!ok) throw std::runtime_error(message);
     };
@@ -138,6 +139,9 @@ inline void verifyMeshPrimitives(AssetManager& assets) {
     reject([](MeshAsset& mesh) { mesh.primitives[1].materialSlot = "missing"; });
     reject([](MeshAsset& mesh) { mesh.materials.at("paint").reset(); });
     reject([](MeshAsset& mesh) { mesh.primitives[0].levels.clear(); });
+    reject([](MeshAsset& mesh) { mesh.primitives[0].levels[1].geometricError = -1.f; });
+    reject([](MeshAsset& mesh) { mesh.primitives[0].levels[0].geometricError = .2f; });
+    reject([](MeshAsset& mesh) { mesh.primitives[0].levels[1].geometricError = std::numeric_limits<float>::infinity(); });
     for (MeshRange bad : {MeshRange{1, 3}, MeshRange{9, 4}, MeshRange{9, 6},
         MeshRange{(std::numeric_limits<std::uint32_t>::max)(), 3}}) {
         reject([bad](MeshAsset& mesh) { mesh.primitives[0].levels[1].range = bad; });
@@ -154,6 +158,40 @@ inline void verifyMeshPrimitives(AssetManager& assets) {
         model->meshes.push_back(std::make_shared<MeshAsset>(std::move(candidate)));
         return model;
     };
+    {
+        auto automatic = source;
+        automatic.primitives[0].levels[1].geometricError = .625f;
+        auto model = publish(automatic, "test:projected-lod");
+        Scene levelsScene("automatic levels");
+        auto instance = Scene::instantiateModel(*model);
+        const auto& panel = *instance->getMeshes().front();
+        check(levelsScene.attach(std::move(instance)), "LOD test scene");
+        const glm::ivec2 originalSize(context.windowsWidth, context.windowsHeight);
+        Renderer renderer(context, assets);
+        renderer.resize(100, 100);
+        Camera camera;
+        camera.setVerticalFov(90.f);
+        RenderFrameOptions options;
+        options.lodErrorPixels = 2.f;
+        // 误差为 31.25 / 距离。历史只在相同视口连续提交时生效。
+        const auto draw = [&](float distance, unsigned slot, bool coarse) {
+            options.viewId.slot = slot;
+            camera.setPosition({0, 0, distance});
+            auto result = renderer.renderFrame(levelsScene, camera, options);
+            check(result.color && result.lodCandidates == 1 && result.simplifiedItems == unsigned(coarse) &&
+                renderer.getRenderStats().visibleTriangles == (coarse ? 2u : 3u), "wrong projected LOD in GL queue");
+            check(panel.lod == 0 && panel.range == MeshRange{0, 6} && levelsScene.pickRay({-.625, 0, 2}, {0, 0, -1}),
+                "view-dependent LOD overwrote the editable scene");
+        };
+        draw(24, 1, true);
+        draw(15, 1, true);
+        draw(15, 2, false);
+        options.resetMotionHistory = true;
+        draw(15, 1, false);
+        options.lodErrorPixels = 0.f;
+        draw(24, 1, false);
+        renderer.resize(originalSize.x, originalSize.y);
+    }
     Scene scene("mesh primitives");
     // 两次发布借用同一批次中不同元素，所有权相同但网格版本不同。
     auto batch = std::make_shared<std::vector<MeshAsset>>(2);

@@ -24,6 +24,8 @@ struct MeshLevel {
     // 仅包围该级有效三角形的局部坐标。空段和全退化段没有有效包围盒。
     Bounds bounds;
     std::size_t degenerateFaces = 0;
+    // 相对最高精度表面的局部空间偏差上界。首级为零，后续级全为零表示只允许手动选级。
+    float geometricError = 0.f;
 };
 
 struct MeshPrimitive {

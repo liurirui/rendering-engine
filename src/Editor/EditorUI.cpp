@@ -919,6 +919,11 @@ void drawFrameProfile(EditorWindowControls& controls, RenderFrameOptions& option
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::SmallButton(zh ? "记录对照帧" : "Mark frame")) profiler.markReference();
+    ImGui::BeginDisabled(profiler.frozen());
+    ImGui::SliderFloat(zh ? "LOD 误差 (像素)" : "LOD error (px)", &options.lodErrorPixels, 0.f, 12.f, "%.1f");
+    ImGui::EndDisabled();
+    ImGui::TextWrapped(zh ? "已简化 %u / %u 项 · 设为 0 保留原级别" :
+        "Simplified %u / %u items · 0 keeps original", cpu.simplifiedItems, cpu.lodCandidates);
     ImGui::TextWrapped(zh ? "采样帧请求%s · 实例批次 %llu · 覆盖 %llu 项" :
         "Request %s · %llu batches · %llu items",
         cpu.instancingRequested ? (zh ? "开启" : "on") : (zh ? "关闭" : "off"),

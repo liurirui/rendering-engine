@@ -20,6 +20,7 @@ struct ViewerFrameCosts {
     // 统计实际执行的实例批次。相同对象进入多个渲染阶段时分别计数。
     bool instancingRequested = false;
     std::uint64_t instancedDraws = 0, batchedItems = 0;
+    std::uint32_t lodCandidates = 0, simplifiedItems = 0;
 };
 
 struct ViewerProfile {

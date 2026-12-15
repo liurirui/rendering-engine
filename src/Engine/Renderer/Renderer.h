@@ -65,6 +65,8 @@ struct ViewSamplingHistory {
 struct RenderedFrame {
     // Scene 入口的 CPU 提取与前姿态匹配墙钟耗时，单位毫秒，包含在 renderFrame 总时长内。
     double extractionMs = 0.;
+    // 选级在剔除前完成。统计参与自动选级的提交项及其中使用简化级的项。
+    std::uint32_t lodCandidates = 0, simplifiedItems = 0;
     // 借用的线性 HDR 颜色纹理。TAAU 可发布显示尺寸，有效期到下次渲染、调整尺寸或销毁为止。
     const Texture2D* color = nullptr;
     // 渲染颜色纹理时的相机快照，仅在有颜色输出时有效。
@@ -244,6 +246,7 @@ private:
         std::optional<MeshRange> range;
         std::uint64_t geometryRevision;
         std::shared_ptr<const MeshDeformationFrame> deformation;
+        std::size_t selectedLevel = 0;
     };
     class FroxelProfile;
     // 诊断计时按视口槽和世代归属，宿主无需提供场景时域历史键。

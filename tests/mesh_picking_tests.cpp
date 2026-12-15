@@ -2,6 +2,7 @@
 #include <Assets/AssetTypes.h>
 #include <Scene/Scene.h>
 #include <Base/Camera.h>
+#include <Renderer/MeshLod.h>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <algorithm>
 #include <cmath>
@@ -17,6 +18,33 @@ using namespace realtimerenderingengine;
 namespace {
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+void verifyProjectedLod() {
+    MeshPrimitive part;
+    part.levels.resize(3);
+    for (auto& level : part.levels) {
+        level.bounds.encapsulate({-1.f, -1.f, 0.f});
+        level.bounds.encapsulate({1.f, 1.f, 0.f});
+    }
+    part.levels[1].geometricError = .1f;
+    part.levels[2].geometricError = .4f;
+    CameraView camera;
+    // 1000 像素高、投影系数 1，对应焦距 500 像素。一级误差在 25 米处正好为两像素。
+    const auto at = [&](float distance, int last, float scale = 1.f, int height = 1000) {
+        glm::mat4 world(1.f);
+        world[3].z = -distance;
+        world[0].x = scale;
+        return projectedMeshLevel(part, world, camera, height, 2.f,
+            last < 0 ? std::nullopt : std::optional<std::size_t>(last));
+    };
+    require(at(24, -1) == 0 && at(26, -1) == 1 && at(110, -1) == 2, "incorrect projected size");
+    require(at(24, 1) == 1 && at(26, 0) == 0 && at(28, 0) == 1 && at(22, 1) == 0,
+        "LOD hysteresis lost its entry or exit threshold");
+    require(at(40, -1, -2) == 0 && at(40, -1, 1, 2000) == 0 && at(.05f, 2) == 0,
+        "LOD ignored scale, resolution or near plane");
+    part.levels[1].geometricError = 0.f;
+    require(at(900, 2) == 0, "legacy manual levels were selected automatically");
 }
 
 void triangle(MeshAsset& asset, const glm::vec3& center) {
@@ -278,6 +306,7 @@ void verifyTree() {
 }
 
 int main() try {
+    verifyProjectedLod();
     realtimerenderingengine::verifyMeshBasis();
     verifyHoleAndRebuild();
     verifyWorldDistance();

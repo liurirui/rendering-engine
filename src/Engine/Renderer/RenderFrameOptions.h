@@ -595,6 +595,8 @@ struct RenderFrameOptions {
     FroxelFogOptions froxelFog;
     DepthOfFieldOptions depthOfField;
     std::vector<VolumeProfile> volumeProfiles;
+    // 显示像素。只影响 Scene 中提供了几何误差的静态段，零固定为原始级别。
+    float lodErrorPixels = 3.f;
     // 允许相邻且绑定状态一致的不透明刚体合批，关闭时保留逐物绘制。
     bool enableInstancing = true;
     float effectiveRenderScale() const {

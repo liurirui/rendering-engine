@@ -4995,7 +4995,7 @@ static void run() {
     verifyMeshRanges(context);
     {
         AssetManager primitiveAssets(context, ".");
-        verifyMeshPrimitives(primitiveAssets);
+        verifyMeshPrimitives(primitiveAssets, context);
         verifyMeshEditing(context, primitiveAssets);
     }
     verifyExtractedInstanceKeys(red->meshes.front()->resource);

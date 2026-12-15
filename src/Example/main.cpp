@@ -778,6 +778,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         costs.upscaler = frame.appliedUpscaler;
         if (costs.detailed) {
             costs.instancingRequested = frameOptions.enableInstancing;
+            costs.lodCandidates = frame.lodCandidates;
+            costs.simplifiedItems = frame.simplifiedItems;
             const auto& stats = renderer.getRenderStats();
             for (const auto& pass : {stats.opaqueInstancing, stats.shadowInstancing, stats.surfaceInstancing}) {
                 costs.instancedDraws += pass.draws;

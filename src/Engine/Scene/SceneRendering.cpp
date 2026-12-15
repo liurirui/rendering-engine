@@ -3,6 +3,7 @@
 #include <Assets/AssetTypes.h>
 #include <Assets/MeshResource.h>
 #include <Renderer/Renderer.h>
+#include <Renderer/MeshLod.h>
 #include <chrono>
 #include <map>
 #include <utility>
@@ -87,6 +88,10 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
             if (geometry && geometry->deformation) {
                 instance.deformation = std::make_shared<const MeshDeformationFrame>(MeshDeformationFrame{
                     geometry, scene.modelMeshPose(*node, *mesh)});
+            } else if (geometry && mesh->lod == 0 && !mesh->primitiveId.empty() && mesh->matchesGeometryRange()) {
+                const auto* part = geometry->primitive(mesh->primitiveId);
+                if (part && part->levels.size() > 1 && part->levels[1].geometricError > 0.f)
+                    instance.lodPrimitive = std::shared_ptr<const MeshPrimitive>(geometry, part);
             }
             input.instances.push_back(std::move(instance));
         }
@@ -126,22 +131,47 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
     const auto start = std::chrono::steady_clock::now();
     auto input = extractRenderFrameInput(scene);
     const auto previous = viewHistories_.find(options.viewId.slot);
-    if ((options.needsSceneVelocity() || options.usesShutterBlur()) && previous != viewHistories_.end() && previous->second.viewId == options.viewId &&
-        previous->second.worldKey == input.historyKey && previous->second.hasSubmittedHistory() && previous->second.scenePoses) {
-        const auto& poses = *previous->second.scenePoses;
-        for (auto& instance : input.instances) {
-            const auto pose = poses.find(*instance.key);
-            if (pose != poses.end() && pose->second.motionGeneration == instance.motionGeneration &&
-                pose->second.geometry.lock() == instance.meshResource && pose->second.range == instance.range &&
-                pose->second.geometryRevision == instance.geometryRevision) {
-                instance.previousWorldMatrix = pose->second.world;
-                instance.previousDeformation = pose->second.deformation;
-            }
+    const auto view = camera.getView(requestedDisplayExtent_.y > 0 ?
+        float(requestedDisplayExtent_.x) / requestedDisplayExtent_.y : 1.f);
+    const auto* history = previous == viewHistories_.end() ? nullptr : &previous->second;
+    const bool continuous = history && !options.resetMotionHistory &&
+        history->match(options.viewId, input.historyKey, true, view.cameraId) == ViewHistoryStatus::Continuous &&
+        history->meshEditRevision == input.meshEditRevision;
+    const auto* poses = continuous && history->scenePoses ? &*history->scenePoses : nullptr;
+    const bool needsMotion = options.needsSceneVelocity() || options.usesShutterBlur();
+    std::uint32_t candidates = 0, simplified = 0;
+    for (auto& instance : input.instances) {
+        const ScenePose* last = nullptr;
+        if (poses && instance.key && (instance.lodPrimitive || needsMotion)) {
+            const auto found = poses->find(*instance.key);
+            if (found != poses->end() && found->second.motionGeneration == instance.motionGeneration &&
+                found->second.geometry.lock() == instance.meshResource &&
+                found->second.geometryRevision == instance.geometryRevision) last = &found->second;
+        }
+        if (instance.lodPrimitive) {
+            ++candidates;
+            const auto& part = *instance.lodPrimitive;
+            std::optional<std::size_t> old;
+            if (last && last->selectedLevel < part.levels.size() &&
+                last->range == part.levels[last->selectedLevel].range) old = last->selectedLevel;
+            instance.selectedLevel = projectedMeshLevel(part, instance.worldMatrix, view,
+                requestedDisplayExtent_.y, options.lodErrorPixels, old);
+            const auto& level = part.levels[instance.selectedLevel];
+            instance.range = level.range;
+            instance.localBounds = level.bounds;
+            if (instance.selectedLevel) ++simplified;
+        }
+        // 级别变化时没有可靠的跨网格顶点对应，禁止借用另一段的速度。
+        if (needsMotion && last && last->range == instance.range) {
+            instance.previousWorldMatrix = last->world;
+            instance.previousDeformation = last->deformation;
         }
     }
 
     const auto duration = std::chrono::steady_clock::now() - start;
     auto frame = renderFrame(input, camera, options, true, profiler);
+    frame.lodCandidates = candidates;
+    frame.simplifiedItems = simplified;
     frame.extractionMs = std::chrono::duration<double, std::milli>(duration).count();
     return frame;
 }

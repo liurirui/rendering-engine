@@ -1,6 +1,7 @@
 #include "AssetTypes.h"
 
 #include <set>
+#include <cmath>
 #include <string_view>
 #include <utility>
 
@@ -18,8 +19,17 @@ bool MeshAsset::rebuildGeometry() {
         if (part.id.empty() || !ids.insert(part.id).second || part.levels.empty()) return false;
         const auto slot = materials.find(part.materialSlot);
         if (part.materialSlot.empty() || slot == materials.end() || !slot->second) return false;
-        for (const auto& level : part.levels)
-            if (!level.range.valid(indices.size())) return false;
+        const bool automatic = part.levels.size() > 1 && part.levels[1].geometricError > 0.f;
+        const MeshLevel* previous = nullptr;
+        for (const auto& level : part.levels) {
+            if (!level.range.valid(indices.size()) || !std::isfinite(level.geometricError)) return false;
+            if (automatic && !level.range.indexCount) return false;
+            if (!automatic || !previous) {
+                if (level.geometricError != 0.f) return false;
+            } else if (level.geometricError <= previous->geometricError ||
+                level.range.indexCount >= previous->range.indexCount) return false;
+            previous = &level;
+        }
     }
 
     // 建树同时检查坐标、索引格式和顶点引用，成功后才能按索引访问顶点。
