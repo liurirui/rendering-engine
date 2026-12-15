@@ -43,12 +43,12 @@ NAMESPACE_START
 
 static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderItem& item, const std::shared_ptr<Shader>& fallbackShader) {
     if (item.deformation || item.material->shadingModel == ShadingModel::Toon) {
-        const auto program = assetManager.getShaderLibrary().getPassStrict(item.shader, ShaderPassType::Forward);
+        const auto program = assetManager.getShaderLibrary().getPassStrict(item.shader(), ShaderPassType::Forward);
         if (!program) throw std::runtime_error("Cannot load required forward material shader.");
         return program.get();
     }
     // 材质只保存 ShaderHandle。绘制时从 ShaderLibrary 查找着色器程序，找不到时使用默认光照着色器。
-    if (std::shared_ptr<Shader> shader = assetManager.getShaderLibrary().get(item.shader))
+    if (std::shared_ptr<Shader> shader = assetManager.getShaderLibrary().get(item.shader()))
         return shader.get();
     return fallbackShader.get();
 }
@@ -64,6 +64,19 @@ static const char* screenSpaceInput(const ShaderProgramLayout* layout) {
         if (sampler.name == screenSpaceAoUniform) return screenSpaceAoUniform;
     }
     return nullptr;
+}
+
+// 不透明队列按完整变体排序。同一变体的接口只需在本次建图时检查一次，下一帧重新读取热重载结果。
+static bool supportsScreenSpaceAo(ShaderLibrary& shaders, const std::vector<RenderItem>& items) {
+    const RenderItem* previous = nullptr;
+    for (const auto& item : items) {
+        if (item.shader().name != ShaderLibrary::DefaultLitShaderName()) return false;
+        if (previous && previous->sameShader(item)) continue;
+        const auto shader = shaders.getPassStrict(item.shader(), ShaderPassType::Forward);
+        if (!shader || !screenSpaceInput(shader->programLayout())) return false;
+        previous = &item;
+    }
+    return !items.empty();
 }
 
 class ScopedTransmissionTexture {
@@ -93,7 +106,7 @@ struct WeightedMaterialPlan {
 static std::shared_ptr<WeightedMaterialPlan> prepareWeightedMaterialPlan(RenderContext& context, ShaderLibrary& shaders,
     const RenderQueue& queue, const ClusteredMaterialShaders& regularClusters, const ClusterLightGrid* grid) {
     const auto wantsWeighted = [](const RenderItem& item) {
-        return item.material && item.material->usesWeightedTransparency() && item.shader.name == ShaderLibrary::DefaultLitShaderName();
+        return item.material && item.material->usesWeightedTransparency() && item.shader().name == ShaderLibrary::DefaultLitShaderName();
     };
     if (std::none_of(queue.transparentItems.begin(), queue.transparentItems.end(), wantsWeighted) ||
         !context.supportsColorAttachmentBlend(TextureFormat::RGBA32_Float)) return {};
@@ -104,14 +117,14 @@ static std::shared_ptr<WeightedMaterialPlan> prepareWeightedMaterialPlan(RenderC
             plan->sortedItems.push_back(item);
             continue;
         }
-        const auto& defines = item.shader.defines;
+        const auto& defines = item.shader().defines;
         const auto [fixed, newFixed] = plan->fixed.try_emplace(defines);
-        if (newFixed) fixed->second = shaders.getWeightedTransparencyVariant(item.shader, false);
+        if (newFixed) fixed->second = shaders.getWeightedTransparencyVariant(item.shader(), false);
         bool compatible = fixed->second != nullptr;
         const auto regular = regularClusters.find(defines);
         if (compatible && grid && regular != regularClusters.end() && regular->second) {
             const auto [clustered, newClustered] = plan->clustered.try_emplace(defines);
-            if (newClustered) clustered->second = shaders.getWeightedTransparencyVariant(item.shader, true, grid->addressContract);
+            if (newClustered) clustered->second = shaders.getWeightedTransparencyVariant(item.shader(), true, grid->addressContract);
             compatible = clustered->second != nullptr;
         }
         auto& items = compatible ? plan->weightedItems : plan->sortedItems;
@@ -132,13 +145,16 @@ static ClusteredMaterialShaders prepareClusteredMaterialShaders(ShaderLibrary& s
     const std::string& clusterAddressContract) {
     ClusteredMaterialShaders variants;
     const auto prepare = [&](const std::vector<RenderItem>& items) {
+        const RenderItem* previous = nullptr;
         for (const auto& item : items) {
-            if (item.shader.name != ShaderLibrary::DefaultLitShaderName()) continue;
+            if (item.shader().name != ShaderLibrary::DefaultLitShaderName()) continue;
+            if (previous && previous->sameShader(item)) continue;
+            previous = &item;
             // 天空只用太阳方向。编译器会移除所有局部灯表，不能按分簇光照的缓冲接口反射。
-            if (std::find(item.shader.defines.begin(), item.shader.defines.end(), "MATERIAL_OUTDOOR_SKY") !=
-                item.shader.defines.end()) continue;
-            const auto [position, inserted] = variants.try_emplace(item.shader.defines);
-            if (inserted) position->second = shaders.getClusteredLightingVariant(item.shader, clusterAddressContract);
+            if (std::find(item.shader().defines.begin(), item.shader().defines.end(), "MATERIAL_OUTDOOR_SKY") !=
+                item.shader().defines.end()) continue;
+            const auto [position, inserted] = variants.try_emplace(item.shader().defines);
+            if (inserted) position->second = shaders.getClusteredLightingVariant(item.shader(), clusterAddressContract);
         }
     };
     prepare(queue.opaqueItems);
@@ -221,18 +237,18 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         }
 
         Shader* clustered = nullptr;
-        if (clusteredShaders && item.shader.name == ShaderLibrary::DefaultLitShaderName()) {
-            const auto found = clusteredShaders->find(item.shader.defines);
+        if (clusteredShaders && item.shader().name == ShaderLibrary::DefaultLitShaderName()) {
+            const auto found = clusteredShaders->find(item.shader().defines);
             if (found != clusteredShaders->end()) clustered = found->second.get();
         }
         Shader* shader = clustered;
-        if (!shader) shader = weightedShaders ? weightedShaders->at(item.shader.defines).get() :
+        if (!shader) shader = weightedShaders ? weightedShaders->at(item.shader().defines).get() :
             resolveMaterialShader(assetManager, item, fallbackShader);
         if (!shader) continue;
         std::shared_ptr<Shader> outlineProgram;
         if (effects.captureToonOutline && item.material->shadingModel == ShadingModel::Toon &&
             item.material->toonOutlineWidth > 0.f) {
-            auto handle = item.shader;
+            auto handle = item.shader();
             handle.defines.emplace_back("ENGINE_TOON_OUTLINE_CAPTURE");
             auto& library = assetManager.getShaderLibrary();
             if (clustered) outlineProgram = library.getClusteredLightingVariant(handle, clusterAddress);
@@ -243,10 +259,10 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             if (outlineProgram) shader = outlineProgram.get();
         }
         Shader* foggedShader = nullptr;
-        if (effects.fog && effects.fog->active() && item.shader.name == ShaderLibrary::DefaultLitShaderName()) {
+        if (effects.fog && effects.fog->active() && item.shader().name == ShaderLibrary::DefaultLitShaderName()) {
             const bool glass = effects.transmission && item.material->hasTransmission();
-            const auto [program, inserted] = foggedPrograms.try_emplace(std::tuple(item.shader.defines, clustered != nullptr, glass));
-            if (inserted) program->second = assetManager.getShaderLibrary().getFoggedForwardVariant(item.shader,
+            const auto [program, inserted] = foggedPrograms.try_emplace(std::tuple(item.shader().defines, clustered != nullptr, glass));
+            if (inserted) program->second = assetManager.getShaderLibrary().getFoggedForwardVariant(item.shader(),
                 weightedShaders != nullptr, clustered != nullptr, clusterAddress, effects.fog->froxelComposite, glass);
             foggedShader = program->second.get();
         }
@@ -262,7 +278,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             basePipeline.shader = shader;
             renderContext->bindPipeline(basePipeline);
             setupLitShaderCommon(*renderContext, *shader, view, mainLight, lightSpaceMatrix, iblSystem);
-            if (std::find(item.shader.defines.begin(), item.shader.defines.end(), "MATERIAL_LAKE") != item.shader.defines.end())
+            if (std::find(item.shader().defines.begin(), item.shader().defines.end(), "MATERIAL_LAKE") != item.shader().defines.end())
                 shader->setFloat("lakeTime", effects.timeSeconds);
             if (foggedShader) effects.fog->setParameters(*shader);
             const auto* layout = shader->programLayout();
@@ -357,7 +373,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         shader->setBool("receiveLocalShadows", item.receiveShadows && localAtlas);
         shader->bindObjectParameters(object);
         const bool supportsTransmission = screenInputUniform == screenSpaceInputUniform &&
-            item.shader.name == ShaderLibrary::DefaultLitShaderName();
+            item.shader().name == ShaderLibrary::DefaultLitShaderName();
         ScopedTransmissionTexture transmission(*renderContext, supportsTransmission && material.hasTransmission() ? effects.transmission : nullptr);
         if (supportsTransmission) {
             // 透明材质按排序交替绘制。每次绘制结束即归还临时采样槽。
@@ -845,7 +861,12 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
     updateEnvironment(input.environmentHdrPath);
-    std::shared_ptr<RenderQueue> renderQueue(new RenderQueue());
+    auto renderQueue = std::make_shared<RenderQueue>();
+    // 只借用上一视图的数量估算容量。资源、可见性和顺序均由本次输入决定。
+    const auto count = input.instances.size();
+    renderQueue->opaqueItems.reserve((std::min<std::size_t>)(lastRenderStats_->opaqueItems, count));
+    renderQueue->shadowCasters.reserve((std::min<std::size_t>)(lastRenderStats_->shadowItems, count));
+    renderQueue->transparentItems.reserve((std::min<std::size_t>)(lastRenderStats_->transparentItems, count));
     RenderQueueBuilder().build(input, view, *renderQueue, &renderContext_);
     auto& shaders = assetManager_.getShaderLibrary();
     for (auto& caster : renderQueue->shadowCasters) {
@@ -969,12 +990,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto depth = rg.importTexture("scene.depth", *drawTarget.depthTexture());
     const bool wantsAo = !multisampled && options.screenSpaceAo.enabled && std::isfinite(options.screenSpaceAo.radius) &&
         std::isfinite(options.screenSpaceAo.strength) && options.screenSpaceAo.radius > 0.f && options.screenSpaceAo.strength > 0.f &&
-        !renderQueue->opaqueItems.empty() && std::all_of(renderQueue->opaqueItems.begin(), renderQueue->opaqueItems.end(),
-            [&](const RenderItem& item) {
-                if (item.shader.name != ShaderLibrary::DefaultLitShaderName()) return false;
-                const auto shader = shaders.getPassStrict(item.shader, ShaderPassType::Forward);
-                return shader && screenSpaceInput(shader->programLayout());
-            });
+        supportsScreenSpaceAo(shaders, renderQueue->opaqueItems);
     SceneNormalRoughnessOutput surface;
     const bool wantsReflectionTrace = !multisampled && options.screenSpaceReflection.requestsTrace() &&
         SceneTextureHierarchy::supported(renderContext_);
@@ -1133,7 +1149,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const bool captureOpaque = !multisampled && (options.exportOpaqueColor || (wantsReflectionTrace && surface.normalRoughness.isValid()));
     const bool wantsTransmission = !multisampled && std::any_of(renderQueue->transparentItems.begin(),
         renderQueue->transparentItems.end(), [](const RenderItem& item) {
-            return item.material && item.material->hasTransmission() && item.shader.name == ShaderLibrary::DefaultLitShaderName();
+            return item.material && item.material->hasTransmission() && item.shader().name == ShaderLibrary::DefaultLitShaderName();
         });
     const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted || fog ||
         wantsFroxelFog || wantsToonOutline) && !renderQueue->transparentItems.empty();

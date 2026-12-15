@@ -2,6 +2,8 @@
 #include <Renderer/DynamicResolution.h>
 #include <Renderer/RenderQueue.h>
 #include <Renderer/RenderQueueBuilder.h>
+#include <Assets/MaterialSchema.h>
+#include <Assets/MeshResource.h>
 #include <Renderer/Shadow/DirectionalShadow.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <RHI/Shader.h>
@@ -11,10 +13,14 @@
 #include <Base/Camera.h>
 #include <Base/Light.h>
 #include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
+#include <vector>
 #include "volume_profile_cpu_fixture.h"
 
 #include <Renderer/RenderGraph/GraphProfiler.h>
@@ -370,6 +376,71 @@ public:
     const Texture2D* rejectNextSample = nullptr;
     std::vector<BufferTransition> bufferTransitions;
 };
+
+void verifyRenderQueueOrder() {
+    TestContext context;
+    const auto mesh = [&] {
+        return std::make_shared<MeshResource>(context, std::vector<MeshVertex>(3),
+            std::vector<unsigned>{0, 1, 2, 0, 2, 1}, false, false, false);
+    };
+    const auto base = std::make_shared<MaterialAsset>();
+    const auto other = std::make_shared<MaterialAsset>();
+    const auto first = std::make_shared<MaterialInstance>(base);
+    const auto second = std::make_shared<MaterialInstance>(base);
+    const auto meshes = std::array{mesh(), mesh(), mesh()};
+    // 手列字典序，区分空宏、共同前缀、后续宏和程序名。两个实例与无覆盖的基础材质分别成组。
+    const ShaderHandle shaders[] = {
+        {"lit", {}}, {"lit", {"A"}}, {"lit", {"A", "Z"}}, {"lit", {"B"}}, {"lit2", {}}
+    };
+    for (const int count : {0, 1, 720}) {
+        std::vector<RenderItem> source;
+        // 参考键只含整数，最后一位显式记录各队列的提交顺序，不依赖资源地址或稳定排序实现。
+        using Key = std::tuple<int, int, int, int, int>;
+        std::vector<Key> opaque, shadow, transparent;
+        for (int i = 0; i < count; ++i) {
+            // 4 种材质和 3 个网格每 12 项配对一次，轮换着色器后每 60 项覆盖全部状态。
+            const int mat = i % 4, geometry = i % 3, shader = (3 + i + i / 12) % 5;
+            const int distance = 3 - (i / 60) % 3;
+            auto& item = source.emplace_back();
+            item.materialAsset = mat == 2 ? other : base;
+            if (mat == 0 || mat == 3) item.materialInstance = mat == 0 ? first : second;
+            item.meshResource = meshes[geometry];
+            item.shaderSelection = std::make_shared<const ShaderHandle>(shaders[shader]);
+            item.cameraDistance = float(distance);
+            item.geometryRevision = i + 1;
+            item.range = {i / 180 % 2 ? 3u : 0u, 3u};
+            item.worldMatrix[3].x = float(i);
+            if (i % 2) item.previousWorldMatrix = glm::mat4(float(i + 1));
+            item.worldBounds.encapsulate({float(i), 0, 0});
+            opaque.emplace_back(shader, mat, geometry, distance, i);
+            // 阴影逆序提交，材质和网格的首次出现顺序也各自反转，忽略距离。
+            shadow.emplace_back(shader, 3 - mat, 2 - geometry, 0, count - 1 - i);
+            transparent.emplace_back(0, 0, 0, -distance, i);
+        }
+        RenderQueue queue;
+        queue.opaqueItems = queue.transparentItems = source;
+        queue.shadowCasters.assign(source.rbegin(), source.rend());
+        queue.sort();
+        const auto check = [&](const auto& items, auto& keys, bool reversed, const char* message) {
+            std::sort(keys.begin(), keys.end());
+            require(items.size() == keys.size(), message);
+            for (std::size_t i = 0; i < keys.size(); ++i) {
+                const int index = std::get<4>(keys[i]);
+                const auto& expected = source[reversed ? count - 1 - index : index];
+                const auto& actual = items[i];
+                require(actual.geometryRevision == expected.geometryRevision && actual.range == expected.range &&
+                    actual.shaderSelection == expected.shaderSelection &&
+                    actual.materialAsset == expected.materialAsset && actual.materialInstance == expected.materialInstance &&
+                    actual.meshResource == expected.meshResource && actual.cameraDistance == expected.cameraDistance &&
+                    actual.worldMatrix == expected.worldMatrix && actual.previousWorldMatrix == expected.previousWorldMatrix &&
+                    actual.worldBounds.min == expected.worldBounds.min && actual.worldBounds.max == expected.worldBounds.max, message);
+            }
+        };
+        check(queue.opaqueItems, opaque, false, "opaque queue state, distance or stable order changed");
+        check(queue.shadowCasters, shadow, true, "shadow queue lost its independent submission order");
+        check(queue.transparentItems, transparent, false, "transparent queue lost stable back-to-front order");
+    }
+}
 
 void verifyProfiler() {
     TestContext context;
@@ -1127,6 +1198,7 @@ int main() {
     try {
         volume_test::verifyProfiles();
         verifyProfiler();
+        verifyRenderQueueOrder();
         verifyBoundsAndFrustum();
         verifyWorldTransformUpdates();
         verifyDynamicResolutionPolicy();

@@ -504,17 +504,24 @@ static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometr
     require(first.opaqueItems.size() == 3 && first.shadowCasters.size() == 3, "material snapshot fixture did not build three opaque draws");
     std::shared_ptr<const Material> shared;
     std::shared_ptr<const Material> overridden;
+    std::shared_ptr<const ShaderHandle> sharedShader;
     unsigned sharedCount = 0;
     for (const auto& item : first.opaqueItems) {
-        require(item.shader.name == originalShader.name && item.shader.defines == originalShader.defines,
+        require(item.shader().name == originalShader.name && item.shader().defines == originalShader.defines,
             "view snapshot omitted the resolved technique or its defines");
         if (item.materialInstance) {
             overridden = item.material;
         } else {
             if (!shared) shared = item.material;
+            if (!sharedShader) sharedShader = item.shaderSelection;
             require(shared == item.material, "repeated material did not share its view snapshot");
+            require(sharedShader && sharedShader == item.shaderSelection, "repeated draw duplicated its shader selection");
             ++sharedCount;
         }
+    }
+    for (const auto& caster : first.shadowCasters) {
+        if (!caster.materialInstance)
+            require(caster.shaderSelection == sharedShader, "shadow draw lost the visible shader selection");
     }
     require(shared && overridden && shared != overridden && sharedCount == 2 &&
         shared->emissiveColor.r == .25f && overridden->emissiveColor.r == .75f,
@@ -532,10 +539,10 @@ static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometr
         next.transparentItems[0].material->emissiveColor.r == .5f &&
         next.opaqueItems[0].material->emissiveColor.r == .75f,
         "editing a source material changed a queued snapshot or did not update the next view");
-    require(first.opaqueItems.front().shader.name == originalShader.name &&
-        first.shadowCasters.front().shader.defines == originalShader.defines &&
-        next.transparentItems.front().shader.name == nextShader.name &&
-        next.opaqueItems.front().shader.defines == nextShader.defines,
+    require(first.opaqueItems.front().shader().name == originalShader.name &&
+        first.shadowCasters.front().shader().defines == originalShader.defines &&
+        next.transparentItems.front().shader().name == nextShader.name &&
+        next.opaqueItems.front().shader().defines == nextShader.defines,
         "editing a technique changed a queued shader choice or did not update the next view");
     require(instance->overrides.reset("opacity"), "opacity reset failed");
     RenderQueue inherited;
@@ -552,7 +559,7 @@ static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometr
         inherited.opaqueItems.front().material->roughness == .125f &&
         inherited.opaqueItems.front().material->emissiveColor.r == .75f, "direct input reused the wrong base");
     for (const auto& item : inherited.transparentItems)
-        require(item.shader.name == nextShader.name && item.material->opacity == .5f, "instance lost its base shader");
+        require(item.shader().name == nextShader.name && item.material->opacity == .5f, "instance lost its base shader");
     std::cout << "Material snapshots: two shared draws, distinct override, edits visible on the next view\n";
 }
 
@@ -5177,6 +5184,25 @@ static void run() {
     const auto noBasis = MaterialSystem::resolveShaderHandle(packed->meshes[0]->material.get(), nullptr, false);
     require(assets.getShaderLibrary().get(noBasis) == assets.getShaderLibrary().get(removedHandle),
         "mesh without tangent basis selected normal variant");
+    {
+        // 同一快照交替用于两种几何能力，不能让第一次解析的法线宏污染后续队列项。
+        RenderFrameInput input;
+        RenderInstance draw;
+        draw.meshResource = red->meshes.front()->resource;
+        draw.materialAsset = packed->meshes.front()->material;
+        input.instances.assign(4, draw);
+        input.instances[0].supportsNormalMapping = input.instances[2].supportsNormalMapping = true;
+        RenderQueue queue;
+        RenderQueueBuilder{}.build(input, CameraView{}, queue);
+        require(queue.opaqueItems.size() == 4 && queue.shadowCasters.size() == 4,
+            "mixed tangent basis fixture lost a draw");
+        for (const auto& item : queue.opaqueItems) {
+            const auto& defines = item.shader().defines;
+            const bool normal = std::find(defines.begin(), defines.end(), "MATERIAL_NORMAL_MAP") != defines.end();
+            require(normal == item.supportsNormalMapping && item.material == queue.opaqueItems.front().material,
+                "shared material confused geometry-specific normal variants");
+        }
+    }
     checkRhiTextureUpload(context);
     shader->use(); IBLSystem::bindToShader(context, *shader, nullptr);
     Material full; full.workflow = MaterialWorkflow::MetallicRoughness;

@@ -26,8 +26,17 @@ struct RenderItem {
     std::shared_ptr<const MaterialInstance> materialInstance;
     // 同一视图内共享一份有效材质快照，图中的多个阶段读取相同的数据与纹理引用。
     std::shared_ptr<const Material> material;
-    // 同一视图的排序、前向和表面阶段使用建队列时解析的同一个着色器引用。
-    ShaderHandle shader;
+    // 队列项持有本视图解析的只读变体。可见项与阴影项共享选择，不引用构建器的临时字典。
+    std::shared_ptr<const ShaderHandle> shaderSelection;
+    const ShaderHandle& shader() const {
+        // 仅为包围盒或测试手工构造的队列项可以没有着色器。
+        static const ShaderHandle empty;
+        return shaderSelection ? *shaderSelection : empty;
+    }
+    bool sameShader(const RenderItem& other) const {
+        return shaderSelection == other.shaderSelection ||
+            (shader().name == other.shader().name && shader().defines == other.shader().defines);
+    }
     bool supportsNormalMapping = false;
     glm::mat4 worldMatrix = glm::mat4(1.0f);
     Bounds worldBounds;

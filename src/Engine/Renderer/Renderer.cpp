@@ -433,7 +433,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
                 reactive = TemporalReactiveInputs{reprojection.rawInput, upscaleInput.reactiveCoverage, history->transparentBounds};
                 // 自定义着色器未承诺写入覆盖率，不能把其未定义的附件值当作可见性。
                 const auto& queue = sceneOutput.surfaceQueue;
-                const auto builtin = [](const RenderItem& item) { return item.shader.name == ShaderLibrary::DefaultLitShaderName(); };
+                const auto builtin = [](const RenderItem& item) { return item.shader().name == ShaderLibrary::DefaultLitShaderName(); };
                 if (queue && !queue->transparentItems.empty() &&
                     std::all_of(queue->transparentItems.begin(), queue->transparentItems.end(), builtin) &&
                     std::all_of(queue->opaqueItems.begin(), queue->opaqueItems.end(), builtin)) {

@@ -2,7 +2,8 @@
 
 #include <Assets/Material.h>
 #include <algorithm>
-#include <tuple>
+#include <cmath>
+#include <map>
 #include <unordered_map>
 
 NAMESPACE_START
@@ -15,26 +16,81 @@ const void* materialIdentity(const RenderItem& item) {
     return item.materialAsset.get();
 }
 
-void sortByState(std::vector<RenderItem>& items, bool frontToBack) {
-    if (items.size() < 2) return;
+// 排序期间只搬动数字键。最后用提交序号打破平局，保留等深绘制和相同透明层的先后关系。
+struct DrawOrder {
+    std::size_t shader = 0, material = 0, mesh = 0;
+    float distance = 0.f;
+    std::size_t source = 0;
+
+    bool operator<(const DrawOrder& other) const {
+        if (shader != other.shader) return shader < other.shader;
+        if (material != other.material) return material < other.material;
+        if (mesh != other.mesh) return mesh < other.mesh;
+        if (distance != other.distance) return distance < other.distance;
+        return source < other.source;
+    }
+};
+
+// 各队列独立编号。Shader 沿用名称、宏列表的字典序，不能用哈希值或首次出现顺序替代。
+void assignStateKeys(const std::vector<RenderItem>& items, std::vector<DrawOrder>& order) {
+    const auto shaderLess = [](const ShaderHandle* a, const ShaderHandle* b) {
+        const auto byName = a->name.compare(b->name);
+        return byName ? byName < 0 : a->defines < b->defines;
+    };
+    std::map<const ShaderHandle*, std::size_t, decltype(shaderLess)> shaders(shaderLess);
+    std::vector<const std::size_t*> ranks;
+    ranks.reserve(items.size());
 
     // 地址只用来判断是否同一资源。按首次提交顺序编号，重开项目后等深片元仍以相同次序竞争。
     std::unordered_map<const void*, std::size_t> materials;
     std::unordered_map<const MeshResource*, std::size_t> meshes;
-    for (const auto& item : items) {
-        materials.try_emplace(materialIdentity(item), materials.size());
-        meshes.try_emplace(item.meshResource.get(), meshes.size());
+    materials.reserve(items.size());
+    meshes.reserve(items.size());
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items[i];
+        order[i].material = materials.try_emplace(materialIdentity(item), materials.size()).first->second;
+        order[i].mesh = meshes.try_emplace(item.meshResource.get(), meshes.size()).first->second;
+        if (i && items[i - 1].sameShader(item))
+            ranks.push_back(ranks.back());
+        else
+            ranks.push_back(&shaders.try_emplace(&item.shader(), 0).first->second);
     }
-    const auto key = [&](const RenderItem& item) {
-        return std::tie(item.shader.name, item.shader.defines,
-            materials.at(materialIdentity(item)), meshes.at(item.meshResource.get()));
-    };
-    std::stable_sort(items.begin(), items.end(), [&](const RenderItem& lhs, const RenderItem& rhs) {
-        const auto left = key(lhs);
-        const auto right = key(rhs);
-        if (frontToBack && left == right) return lhs.cameraDistance < rhs.cameraDistance;
-        return left < right;
-    });
+    // 字典构建完成后才确定序号。引用仅在本次编号期间有效，不随队列跨帧保存。
+    std::size_t rank = 0;
+    for (auto& shader : shaders) shader.second = rank++;
+    for (std::size_t i = 0; i < items.size(); ++i) order[i].shader = *ranks[i];
+}
+
+enum class DrawGroup { Opaque, Shadow, Transparent };
+
+void sortItems(std::vector<RenderItem>& items, DrawGroup group) {
+    if (items.size() < 2) return;
+    std::vector<DrawOrder> order(items.size());
+    if (group != DrawGroup::Transparent) assignStateKeys(items, order);
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        order[i].source = i;
+        // 阴影顺序与相机无关。异常距离按零处理，避免 NaN 破坏排序所需的严格弱序。
+        const float distance = items[i].cameraDistance;
+        if (group != DrawGroup::Shadow && !std::isnan(distance))
+            order[i].distance = group == DrawGroup::Transparent ? -distance : distance;
+    }
+    if (std::is_sorted(order.begin(), order.end())) return;
+    std::sort(order.data(), order.data() + order.size());
+
+    // 每个置换环只暂存首项，已归位的记录标为自映射，避免再分配一整份队列。
+    for (std::size_t first = 0; first < order.size(); ++first) {
+        if (order[first].source == first) continue;
+        auto saved = std::move(items[first]);
+        auto dest = first;
+        while (order[dest].source != first) {
+            const auto src = order[dest].source;
+            items[dest] = std::move(items[src]);
+            order[dest].source = dest;
+            dest = src;
+        }
+        items[dest] = std::move(saved);
+        order[dest].source = dest;
+    }
 }
 
 } // 匿名命名空间结束
@@ -49,12 +105,9 @@ void RenderQueue::clear() {
 }
 
 void RenderQueue::sort() {
-    sortByState(opaqueItems, true);
-    // 移动相机不应改变投影体的提交顺序。
-    sortByState(shadowCasters, false);
-    std::stable_sort(transparentItems.begin(), transparentItems.end(), [](const RenderItem& lhs, const RenderItem& rhs) {
-        return lhs.cameraDistance > rhs.cameraDistance;
-    });
+    sortItems(opaqueItems, DrawGroup::Opaque);
+    sortItems(shadowCasters, DrawGroup::Shadow);
+    sortItems(transparentItems, DrawGroup::Transparent);
 }
 
 NAMESPACE_END

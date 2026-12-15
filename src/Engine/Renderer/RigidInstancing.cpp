@@ -17,7 +17,7 @@ bool mirrored(const RenderItem& item) {
 // 材质快照按视图共享。即使来源资产相同，不同覆盖、索引段、绕序和速度有效位也不能共用一次绑定。
 bool compatible(const RenderItem& a, const RenderItem& b, bool velocity) {
     return !b.deformation && !b.transparent && a.meshResource == b.meshResource && a.range == b.range &&
-        a.material == b.material && a.shader.name == b.shader.name && a.shader.defines == b.shader.defines &&
+        a.material == b.material && a.sameShader(b) &&
         a.supportsNormalMapping == b.supportsNormalMapping && a.receiveShadows == b.receiveShadows &&
         (!velocity || bool(a.previousWorldMatrix) == bool(b.previousWorldMatrix)) && mirrored(a) == mirrored(b);
 }
@@ -28,7 +28,7 @@ std::size_t drawRenderRun(RenderContext& context, const Shader& shader, const st
     std::size_t first, bool enabled, InstancingStats* stats, const glm::mat4* previousClipFromWorld, const Frustum* lightFrustum) {
     const auto& item = items[first];
     const bool previous = previousClipFromWorld && item.previousWorldMatrix;
-    if (enabled && !item.transparent && !item.deformation && item.shader.name == ShaderLibrary::DefaultLitShaderName()) {
+    if (enabled && !item.transparent && !item.deformation && item.shader().name == ShaderLibrary::DefaultLitShaderName()) {
         constexpr auto capacity = ShaderLibrary::rigidInstanceCapacity;
         std::uint32_t count = 1;
         while (count < capacity && first + count < items.size()) {

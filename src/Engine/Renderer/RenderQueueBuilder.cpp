@@ -10,6 +10,7 @@
 #include <Assets/MaterialSchema.h>
 #include <Assets/MeshResource.h>
 #include <Scene/MeshPose.h>
+#include <array>
 #include <cmath>
 #include <map>
 
@@ -22,9 +23,25 @@ glm::vec4 normalizePlane(const glm::vec4& plane) {
     return length > 0.0f ? plane / length : plane;
 }
 
+// 键仅在本次构建中借用输入持有的资产。直接提交时，同一实例可能搭配不同的基础资产。
+struct MaterialKey {
+    const MaterialAsset* asset;
+    const MaterialInstance* instance;
+    bool uv0, uv1;
+
+    bool operator<(const MaterialKey& other) const {
+        if (asset != other.asset) return std::less<const MaterialAsset*>{}(asset, other.asset);
+        if (instance != other.instance) return std::less<const MaterialInstance*>{}(instance, other.instance);
+        if (uv0 != other.uv0) return uv0 < other.uv0;
+        return uv1 < other.uv1;
+    }
+};
+
 struct MaterialSnapshot {
     std::shared_ptr<const Material> value;
     std::vector<std::string> missing;
+    // 同一份快照可用于有、无切线基的几何。形变宏只写入队列项自己的副本。
+    std::array<std::shared_ptr<const ShaderHandle>, 2> shaders;
 };
 
 MaterialSnapshot snapshotFor(const RenderItem& item) {
@@ -87,8 +104,6 @@ bool Frustum::intersects(const Bounds& bounds) const {
 void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output, RenderContext* context) const {
     output.clear();
     const Frustum frustum(view.viewProjection());
-    // 同一实例也可能通过直接提交配合不同的基础资产，缓存键必须同时包含两者。
-    using MaterialKey = std::tuple<std::shared_ptr<const MaterialAsset>, std::shared_ptr<const MaterialInstance>, bool, bool>;
     std::map<MaterialKey, MaterialSnapshot> materials;
 
     for (const RenderInstance& instance : input.instances) {
@@ -110,7 +125,7 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         item.castShadows = instance.castShadows;
         item.receiveShadows = instance.receiveShadows;
         if (!item.materialAsset && item.materialInstance) item.materialAsset = item.materialInstance->baseMaterial;
-        auto& entry = materials[{item.materialAsset, item.materialInstance,
+        auto& entry = materials[{item.materialAsset.get(), item.materialInstance.get(),
             item.meshResource->hasUV(0), item.meshResource->hasUV(1)}];
         if (!entry.value) entry = snapshotFor(item);
         for (const auto& missing : entry.missing) {
@@ -140,10 +155,15 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         const bool castsOpaqueShadow = item.castShadows && !item.transparent;
         if (visible || castsOpaqueShadow) {
             item.material = snapshot;
-            item.shader = MaterialSystem::resolveShaderHandle(item.materialAsset.get(), *snapshot, item.supportsNormalMapping);
+            auto& shader = entry.shaders[item.supportsNormalMapping];
+            if (!shader) {
+                shader = std::make_shared<const ShaderHandle>(
+                    MaterialSystem::resolveShaderHandle(item.materialAsset.get(), *snapshot, item.supportsNormalMapping));
+            }
+            item.shaderSelection = shader;
             if (prepareShape) {
-                if (item.shader.name != ShaderLibrary::DefaultLitShaderName()) {
-                    Logger::Error("Shape and skin draws require a supported engine material. shader=" + item.shader.name);
+                if (shader->name != ShaderLibrary::DefaultLitShaderName()) {
+                    Logger::Error("Shape and skin draws require a supported engine material. shader=" + shader->name);
                     continue;
                 }
                 const auto& source = instance.deformation->geometry;
@@ -157,12 +177,14 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
                 }
                 item.deformationFrame = instance.deformation;
                 if (!item.deformation->hasPreviousPose) item.previousWorldMatrix.reset();
-                useDeformationDefines(item.shader, *item.deformation);
+                auto deformed = std::make_shared<ShaderHandle>(*shader);
+                useDeformationDefines(*deformed, *item.deformation);
+                item.shaderSelection = std::move(deformed);
             }
         }
         // 相机视野外的物体仍可能向画面内投影。
-        if (castsOpaqueShadow) output.shadowCasters.push_back(item);
         if (!visible) {
+            if (castsOpaqueShadow) output.shadowCasters.push_back(std::move(item));
             ++output.stats.culledItems;
             continue;
         }
@@ -170,10 +192,11 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         ++output.stats.visibleItems;
         output.stats.visibleTriangles += item.range.indexCount / 3;
         if (item.transparent) {
-            output.transparentItems.push_back(item);
+            output.transparentItems.push_back(std::move(item));
         }
         else {
-            output.opaqueItems.push_back(item);
+            if (castsOpaqueShadow) output.shadowCasters.push_back(item);
+            output.opaqueItems.push_back(std::move(item));
         }
     }
 
