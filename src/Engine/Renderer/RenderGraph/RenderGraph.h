@@ -12,6 +12,7 @@
 namespace realtimerenderingengine {
 class FrameGpuTimer;
 class GraphProfiler;
+struct GraphSnapshot;
 class RenderTargetPool;
 }
 
@@ -118,7 +119,7 @@ public:
 private:
     RenderGraphResourceHandle findOrImportTexture(const char* name, const realtimerenderingengine::Texture2D& texture);
     bool validate() const;
-    bool compileOrder(std::vector<std::size_t>& order) const;
+    bool compileOrder(std::vector<std::size_t>& order, realtimerenderingengine::GraphSnapshot* snapshot = nullptr) const;
     bool validateBufferReadbackOrder(const std::vector<std::size_t>& order) const;
     bool executePasses(realtimerenderingengine::RenderContext* context, bool outputsOnly,
         const std::vector<PassGpuTiming>& timings = {}, realtimerenderingengine::GraphProfiler* profiler = nullptr);

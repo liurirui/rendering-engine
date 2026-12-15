@@ -419,7 +419,7 @@ bool orderWriteChains(const SubresourceChains& data, PassDependencies& graph) {
 }
 }
 
-bool RenderGraph::compileOrder(std::vector<std::size_t>& order) const {
+bool RenderGraph::compileOrder(std::vector<std::size_t>& order, GraphSnapshot* snapshot) const {
     bool hasForwardReference = false;
     for (std::size_t i = 0; i < passes_.size(); ++i)
         for (const auto& use : passes_[i]->resources())
@@ -427,6 +427,37 @@ bool RenderGraph::compileOrder(std::vector<std::size_t>& order) const {
     if (!hasForwardReference) {
         order.resize(passes_.size());
         std::iota(order.begin(), order.end(), std::size_t{0});
+        // 无前向引用时无需排序。只在抓取时按登记顺序还原各子资源的读写和复用约束，
+        // 不能为了查看依赖让普通图额外经过前向版本校验或改变执行顺序。
+        if (snapshot) {
+            struct Accesses {
+                std::optional<std::size_t> writer;
+                std::vector<std::size_t> readers;
+            };
+            std::vector<std::vector<Accesses>> history(resources_.size());
+            for (const auto i : order) {
+                auto& deps = snapshot->passes[i].dependencies;
+                for (const auto& use : passes_[i]->resources()) {
+                    auto& parts = history[use.handle.index];
+                    const auto& resource = resources_[use.handle.index];
+                    if (parts.empty()) parts.resize(resourcePartCount(resource));
+                    visitResourceParts(resource, use, [&](std::size_t part) {
+                        auto& h = parts[part];
+                        if (h.writer && *h.writer != i) deps.push_back(*h.writer);
+                        if (use.access == RenderGraphAccess::Read && use.storeAction != AttachmentStoreAction::Discard) {
+                            h.readers.push_back(i);
+                        } else {
+                            for (const auto reader : h.readers) if (reader != i) deps.push_back(reader);
+                            h.readers.clear();
+                            h.writer = i;
+                        }
+                        return true;
+                    });
+                }
+                std::sort(deps.begin(), deps.end());
+                deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+            }
+        }
         return true;
     }
 
@@ -465,6 +496,10 @@ bool RenderGraph::compileOrder(std::vector<std::size_t>& order) const {
                 ", resource=" + resources_[data.resource].name);
             return false;
         }
+    }
+    if (snapshot) {
+        for (std::size_t from = 0; from < dependencies.outgoing.size(); ++from)
+            for (const auto& edge : dependencies.outgoing[from]) snapshot->passes[edge.target].dependencies.push_back(from);
     }
     if (dependencies.sort(order)) return true;
     for (std::size_t from = 0; from < passes_.size(); ++from) {
@@ -626,6 +661,42 @@ std::vector<RenderGraph::LeaseChanges> RenderGraph::framebufferLifetimes(const s
     return changes;
 }
 
+namespace {
+std::string versionList(const RenderGraphResource& resource, const RenderGraphResourceAccess& use) {
+    std::string versions;
+    visitResourceParts(resource, use, [&](std::size_t index) {
+        const auto& content = resource.contents[index];
+        if (!versions.empty()) versions += ", ";
+        if (resource.buffer) {
+            const auto part = bufferRangeAt(*resource.buffer, index);
+            versions += std::to_string(part.offset) + "+" + std::to_string(part.byteSize);
+        } else {
+            const auto part = subresourceAt(resource.textureDesc, index);
+            versions += "m" + std::to_string(part.mipLevel) + "/L" + std::to_string(part.layer);
+        }
+        versions += "=";
+        if (content.origin == Origin::Pass) versions += "P" + std::to_string(content.writer);
+        else versions += content.origin == Origin::Imported ? "导入" : "未定义";
+        return true;
+    });
+    return versions;
+}
+
+GraphUseInfo describeUse(const RenderGraphResource& resource, const RenderGraphResourceAccess& use) {
+    GraphUseInfo info{use.handle.index, use.access, use.optional};
+    if (use.producer) info.producer = use.producer->index;
+    if (use.buffer) {
+        info.range = "B " + std::to_string(use.buffer->range.offset) + "+" + std::to_string(use.buffer->range.byteSize);
+    } else {
+        auto range = use.range;
+        resolveRange(resource.textureDesc, range);
+        info.range = "m" + std::to_string(range.firstMip) + "+" + std::to_string(range.mipCount) +
+            " L" + std::to_string(range.firstLayer) + "+" + std::to_string(range.layerCount);
+    }
+    return info;
+}
+}
+
 bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly, const std::vector<PassGpuTiming>& timings, GraphProfiler* profiler) {
     for (auto& output : exports_) output.published = {};
     if (outputsOnly) releaseTransientResources();
@@ -638,10 +709,56 @@ bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly, const 
         else ++stats_.transientResourceCount;
     }
     std::vector<std::size_t> order;
-    if (!validate() || !compileOrder(order)) return false;
-
+    auto* inspection = profiler && profiler->inspection ? &*profiler->inspection : nullptr;
+    auto* snapshot = inspection ? &inspection->snapshot : nullptr;
+    if (snapshot) {
+        *snapshot = {profiler->frame(), profiler->view()};
+        inspection->copiedResource.reset();
+        inspection->copiedPass.reset();
+    }
+    if (!validate()) {
+        if (snapshot) snapshot->error = "图声明校验失败，详见日志";
+        return false;
+    }
+    std::optional<std::size_t> preview;
+    if (snapshot) {
+        for (const auto& resource : resources_) {
+            snapshot->resources.push_back({resource.name, bool(resource.transientFramebuffer), resource.textureDesc,
+                resource.buffer ? resource.buffer->native->desc().byteSize : 0});
+        }
+        if (!inspection->attachment.empty() && inspection->copy) {
+            const auto matches = [&](const auto& r) { return r.name == inspection->attachment; };
+            if (std::count_if(resources_.begin(), resources_.end(), matches) == 1)
+                preview = std::size_t(std::find_if(resources_.begin(), resources_.end(), matches) - resources_.begin());
+        }
+        for (const auto& pass : passes_) {
+            auto& info = snapshot->passes.emplace_back();
+            info.name = pass->name();
+            info.result = "未调度";
+            for (const auto& use : pass->resources()) info.uses.push_back(describeUse(resources_[use.handle.index], use));
+        }
+    }
+    if (!compileOrder(order, snapshot)) {
+        if (snapshot) snapshot->error = "版本冲突或依赖成环，详见日志";
+        return false;
+    }
     if (outputsOnly) cullUnusedPasses(order);
-    if (!validateBufferReadbackOrder(order)) return false;
+    if (!validateBufferReadbackOrder(order)) {
+        if (snapshot) snapshot->error = "缓冲读回后存在覆盖";
+        return false;
+    }
+    if (snapshot) {
+        for (auto& info : snapshot->passes) info.result = "已裁剪：无导出或副作用依赖";
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            auto& info = snapshot->passes[order[i]];
+            info.order = i;
+            for (const auto& use : info.uses) {
+                auto& resource = snapshot->resources[use.resource];
+                if (!resource.first) resource.first = i;
+                resource.last = i;
+            }
+        }
+    }
     std::vector<LeaseChanges> changes;
     if (outputsOnly) changes = framebufferLifetimes(order);
     else {
@@ -668,7 +785,29 @@ bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly, const 
     RenderGraphPassInputs inputs;
     for (std::size_t i = 0; i < order.size(); ++i) {
         if (outputsOnly) for (const auto group : changes[i].acquire) acquireFramebuffer(group);
-        executePass(order[i], context, ready, inputs, timings, profiler);
+        const auto index = order[i];
+        auto* info = snapshot ? &snapshot->passes[index] : nullptr;
+        const auto& uses = passes_[index]->resources();
+        if (info) {
+            for (std::size_t j = 0; j < uses.size(); ++j)
+                info->uses[j].before = versionList(resources_[uses[j].handle.index], uses[j]);
+        }
+        executePass(index, context, ready, inputs, timings, profiler);
+        if (info) {
+            for (std::size_t j = 0; j < uses.size(); ++j) {
+                const auto& use = uses[j];
+                const auto& r = resources_[use.handle.index];
+                info->uses[j].after = versionList(r, use);
+                // 只捕获这个阶段实际写成的基级附件。失败、丢弃和未定义输入不能借用池中的残留内容。
+                if (preview != use.handle.index || !r.texture || r.contents.empty() ||
+                    r.contents[0].origin != Origin::Pass || r.contents[0].writer != index ||
+                    (use.textureAccess != TextureAccess::ColorAttachment && use.textureAccess != TextureAccess::DepthAttachment))
+                    continue;
+                inspection->copiedResource = *preview;
+                inspection->copiedPass = index;
+                inspection->copy(*r.texture);
+            }
+        }
         if (outputsOnly) for (const auto group : changes[i].release) releaseFramebuffer(group);
     }
     for (auto& output : exports_) {
@@ -686,6 +825,7 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
     std::vector<const RenderGraphResourceAccess*>& ready, RenderGraphPassInputs& inputs,
     const std::vector<PassGpuTiming>& timings, GraphProfiler* profiler) {
     const auto& pass = passes_[passIndex];
+    auto* info = profiler && profiler->inspection ? &profiler->inspection->snapshot.passes[passIndex] : nullptr;
     // 记录本阶段的任何资源状态转换之前，先确认所需资源已就绪。
     ready.clear();
     ready.reserve(pass->resources().size());
@@ -717,6 +857,7 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
             if (resource.texture || resource.buffer)
                 detail += use.producer ? ", required producer=" + passes_[use.producer->index]->name() : ", reason=undefined contents";
             Logger::Warn("RenderGraph resource unavailable. pass=" + pass->name() + ", resource=" + resource.name + detail);
+            if (info) info->result = "跳过：资源不可用 " + resource.name + detail;
             requiredInputsReady = false;
             break;
         }
@@ -740,10 +881,12 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
                     Logger::Warn("RenderGraph optional buffer transition failed. pass=" + pass->name() + ", resource=" + resource.name);
                     continue;
                 }
+                if (info) info->result = "失败：缓冲转换 " + resource.name;
                 Logger::Error("RenderGraph buffer transition failed. pass=" + pass->name() + ", resource=" + resource.name);
                 transitionsSucceeded = false;
                 break;
             }
+            if (info) info->uses[use - pass->resources().data()].bound = true;
             inputs.buffers_.push_back({use->handle, buffer.native, requested.range});
             continue;
         }
@@ -753,11 +896,13 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
                     ", resource=" + resource.name);
                 continue;
             }
+            if (info) info->result = "失败：纹理转换 " + resource.name;
             Logger::Error("RenderGraph texture transition failed. pass=" + pass->name() +
                 ", resource=" + resource.name);
             transitionsSucceeded = false;
             break;
         }
+        if (info) info->uses[use - pass->resources().data()].bound = true;
         if (use->textureAccess == TextureAccess::ShaderSample) {
             inputs.samples_.push_back({use->handle, resource.texture});
         } else if (isStorageAccess(use->textureAccess)) {
@@ -777,6 +922,11 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
     const auto result = pass->execute(context, inputs);
     section.finish(result == RenderGraphPassResult::Success);
     timer.finish(measured && result == RenderGraphPassResult::Success && (!timing->keepSample || timing->keepSample()));
+    if (info) {
+        info->executed = true;
+        info->result = result == RenderGraphPassResult::Success ? "成功" :
+            result == RenderGraphPassResult::Failed ? "失败：阶段回调返回 Failed" : "跳过：阶段回调返回 Skipped";
+    }
     if (result == RenderGraphPassResult::Skipped) {
         ++stats_.skippedPassCount;
         return;

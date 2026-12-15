@@ -7,6 +7,7 @@
 #include <Application/ProjectAnimation.h>
 #include <Application/ViewerProfiler.h>
 #include <Application/ViewerMemory.h>
+#include <Application/ViewerGraph.h>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -670,8 +671,13 @@ bool EditorUI::dragging(ProjectDocument& document) const {
     return assetDrag_ || box_ || activeGizmoAxis_ >= 0 || document.previewing();
 }
 
-bool EditorUI::workspaceActions(Workspace& workspace, const ViewerWindowStatus& window, const WorkbenchActions& actions) {
-    if (!workspace.layout(window).needsTemporaryPanels()) workspace.temporaryOpen = false;
+bool EditorUI::workspaceActions(Workspace& workspace, const ViewerWindowStatus& window, const WorkbenchActions& actions,
+    bool frozenGraph) {
+    const bool compact = workspace.layout(window).needsTemporaryPanels();
+    if (!compact) workspace.temporaryOpen = false;
+    // 宽窗中的冻结快照随缩放移入临时层。只在越过布局阈值时打开，允许随后按 Escape 关闭。
+    if (frozenGraph && compact && !previousCompact_) showPanel(workspace, WorkspacePanel::Graph, true);
+    previousCompact_ = compact;
     if (actions.command == WorkbenchKey::Maximize) workspace.toggleMaximized();
     if (actions.command == WorkbenchKey::Escape)
         return !workspace.dismissLayer() && !actions.input.panelKeyboard;
@@ -1057,7 +1063,106 @@ void drawProfiler(Renderer& renderer, AssetManager& assetManager, EditorWindowCo
     }
 }
 
-void drawGraph(Renderer& renderer) {
+void drawGraphSnapshot(ViewerGraph& panel) {
+    const auto& graph = panel.snapshot;
+    if (!graph.frame) {
+        ImGui::TextWrapped("%s", panel.status.empty() ? "等待下一帧" : panel.status.c_str());
+        return;
+    }
+    if (ImGui::SmallButton(panel.frozen ? "恢复快照" : "冻结快照")) panel.frozen = !panel.frozen;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("导出快照")) panel.exportRequested = true;
+    ImGui::BeginDisabled(panel.frozen);
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##graphImage", graphImages[panel.requested].name)) {
+        for (std::size_t i = 0; i < std::size(graphImages); ++i) {
+            if (ImGui::Selectable(graphImages[i].name, panel.requested == i)) panel.requested = i;
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+    ImGui::TextWrapped("帧 #%llu  视图 %llu/%llu  %s  %dx%d", static_cast<unsigned long long>(graph.frame),
+        static_cast<unsigned long long>(graph.view.slot), static_cast<unsigned long long>(graph.view.generation),
+        graphImages[panel.captured].name, panel.image.x, panel.image.y);
+    ImGui::TextWrapped("场景 %dx%d · 显示 %dx%d", panel.scene.x, panel.scene.y, panel.display.x, panel.display.y);
+    if (panel.writer) ImGui::Text("P%zu -> R%zu", *panel.writer, *panel.resource);
+    if (!panel.exportStatus.empty()) ImGui::TextWrapped("上次导出 %s", panel.exportStatus.c_str());
+    if (panel.captured != panel.requested) ImGui::TextDisabled("切换中");
+    if (!panel.status.empty()) ImGui::TextWrapped("%s", panel.status.c_str());
+    if (!graph.error.empty()) ImGui::TextWrapped("%s", graph.error.c_str());
+    if (graph.milliseconds) ImGui::Text("GPU %.3f ms", *graph.milliseconds);
+    else ImGui::TextDisabled(panel.timingAvailable ? "等待 GPU 或本帧无样本" : "GPU 计时不可用");
+
+    // 同名阶段的登记编号与输出共同标识选择，避免缩减 Bloom 层数后误指向另一个阶段。
+    const auto passKey = [&](std::size_t i) {
+        const auto& pass = graph.passes[i];
+        auto text = "P" + std::to_string(i) + " " + pass.name;
+        for (const auto& use : pass.uses)
+            if (use.access != RenderGraphAccess::Read) text += " / " + graph.resources[use.resource].name;
+        return text;
+    };
+    const auto resourceKey = [&](std::size_t i) { return "R" + std::to_string(i) + " " + graph.resources[i].name; };
+    const auto select = [](const char* id, std::size_t count, std::string& key, const auto& label, std::size_t initial) {
+        if (key.empty() && initial < count) key = label(initial);
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo(id, key.c_str())) {
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto item = label(i);
+                ImGui::PushID(int(i));
+                if (ImGui::Selectable(item.c_str(), item == key)) key = item;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        for (std::size_t i = 0; i < count; ++i) if (label(i) == key) return i;
+        ImGui::TextDisabled(count ? "选择已失效，请重新选择" : "无记录");
+        return count;
+    };
+    if (panel.writer && ImGui::SmallButton("定位画面来源")) {
+        panel.passSelection = passKey(*panel.writer);
+        panel.resourceSelection = resourceKey(*panel.resource);
+    }
+    ImGui::TextDisabled("阶段 · 登记编号 / 写入目标");
+    const auto p = select("##graphPass", graph.passes.size(), panel.passSelection, passKey, panel.writer.value_or(0));
+    if (p < graph.passes.size()) {
+        const auto& pass = graph.passes[p];
+        const auto order = pass.order ? std::to_string(*pass.order) : "--";
+        ImGui::TextWrapped("调度 %s · %s · %s", order.c_str(), pass.executed ? "已调用" : "未调用", pass.result.c_str());
+        if (pass.milliseconds) ImGui::Text("%.3f ms", *pass.milliseconds);
+        else ImGui::TextDisabled("耗时 --");
+        std::string parents;
+        for (auto dep : pass.dependencies) parents += " P" + std::to_string(dep);
+        ImGui::TextWrapped("编译依赖%s", parents.empty() ? " 无" : parents.c_str());
+        for (const auto& use : pass.uses) {
+            ImGui::TextWrapped("%s  %s", graph.resources[use.resource].name.c_str(), graphUseText(use).c_str());
+        }
+    }
+    ImGui::TextDisabled("资源 · 登记编号 / 名称");
+    const auto r = select("##graphResource", graph.resources.size(), panel.resourceSelection,
+        resourceKey, panel.resource.value_or(0));
+    if (r < graph.resources.size()) {
+        const auto& resource = graph.resources[r];
+        ImGui::TextWrapped("%s  %s", resource.transient ? "临时" : "导入", graphResourceText(resource).c_str());
+        if (resource.first) ImGui::Text("调度首末 %zu - %zu", *resource.first, *resource.last);
+        else ImGui::TextDisabled("未调度");
+        for (std::size_t i = 0; i < graph.passes.size(); ++i) {
+            for (const auto& use : graph.passes[i].uses) {
+                if (use.resource == r)
+                    ImGui::TextWrapped("P%zu %s  %s", i, graph.passes[i].result.c_str(), graphUseText(use).c_str());
+            }
+        }
+    }
+}
+
+void drawGraph(Renderer& renderer, EditorWindowControls* controls) {
+    if (controls && controls->graph) {
+        controls->inspectGraph = controls->graph->visible;
+        ImGui::Checkbox("启用帧图快照", &controls->inspectGraph);
+        if (controls->inspectGraph) {
+            drawGraphSnapshot(*controls->graph);
+            return;
+        }
+    }
     const RenderGraph::Stats& stats = renderer.getLastRenderGraphStats();
     ImGui::Text(uiText("Passes: %llu"), static_cast<unsigned long long>(stats.passCount));
     ImGui::Text(uiText("Skipped / Failed: %llu / %llu"),
@@ -1871,7 +1976,7 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
     case Panel::Assets: drawAssets(ui); break;
     case Panel::Console: drawConsole(); break;
     case Panel::Profiler: drawProfiler(ui.renderer, ui.assets, ui.windowControls, memoryPage_); break;
-    case Panel::Graph: drawGraph(ui.renderer); break;
+    case Panel::Graph: drawGraph(ui.renderer, ui.windowControls); break;
     }
 }
 

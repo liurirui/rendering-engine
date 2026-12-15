@@ -384,7 +384,13 @@ void verifyProfiler() {
         require(graph.executeForOutputs(&context, {}, &profiler), "profiling changed graph execution");
         scope.finish(true);
     };
+    profiler.inspection.emplace();
     record(1, {4, 1});
+    const auto frozen = profiler.inspection->snapshot;
+    profiler.inspection.reset();
+    require(frozen.frame == 1 && frozen.view == RenderViewId{4, 1} && frozen.passes.size() == 3 &&
+        frozen.passes[0].order == 0 && frozen.passes[1].order == 1 && frozen.passes[2].executed &&
+        frozen.passes[2].result.find("Failed") != std::string::npos, "snapshot mixed same-name callbacks");
     record(2, {4, 1});
     require(!profiler.latest().milliseconds, "read an unfinished query");
     context.ready = 1;
@@ -895,9 +901,27 @@ void verifyOutputCulling() {
             return Result::Failed;
         });
     graph.addPass("unobserved callback", {}, record('X'));
-    require(graph.executeForOutputs(&context) && trace == "BSDRE" && graph.exportedTexture(hdr) == &base &&
+    GraphProfiler inspection(context);
+    inspection.prepare(123, {7, 1});
+    auto& debug = inspection.inspection.emplace();
+    debug.attachment = "effect";
+    bool copied = false;
+    debug.copy = [&](const Texture2D&) { copied = true; };
+    require(graph.executeForOutputs(&context, {}, &inspection) && trace == "BSDRE" && graph.exportedTexture(hdr) == &base &&
         graph.stats().culledPassCount == 2 && graph.stats().skippedPassCount == 1 && graph.stats().failedPassCount == 1,
         "culling lost a root, fallback candidate or subresource boundary");
+    // S 跳过后仍读 B 写出的 P0，X 被裁剪。E 虽然执行，但写入失败，不能抓取旧内容。
+    const auto& passes = debug.snapshot.passes;
+    std::cout << "Inspection: " << copied << " " << passes[1].result << " " << passes[2].result << " "
+        << passes[4].dependencies.size() << " " << passes[4].uses.front().before << " "
+        << passes[5].uses.front().before << " " << passes[5].uses.back().after << " "
+        << debug.snapshot.resources[0].first.value_or(999) << "-" << debug.snapshot.resources[0].last.value_or(999) << "\n";
+    require(!copied && passes.size() == 7 && passes[1].result.find("Skipped") != std::string::npos &&
+        !passes[2].order && !passes[2].executed && passes[2].result.find("裁剪") != std::string::npos &&
+        passes[4].dependencies == std::vector<std::size_t>{3} && passes[4].uses.front().before == "m0/L3=P3" &&
+        passes[5].uses.front().before == "m0/L0=P0" && passes[5].uses.back().after == "m0/L0=未定义" &&
+        debug.snapshot.resources[0].first == 0 && debug.snapshot.resources[0].last == 4,
+        "snapshot lost dependency, lifetime, skip or failed write");
     trace.clear();
     require(graph.execute(&context) && trace == "BSXDREX" && !graph.stats().culledPassCount,
         "full graph execution omitted an unmarked callback");

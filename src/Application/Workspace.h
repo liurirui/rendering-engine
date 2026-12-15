@@ -106,7 +106,7 @@ struct WorkspaceLayout {
     bool sameImage(const WorkspaceLayout& other) const;
 };
 
-enum class EditorDisplayContent { Scene, TemporalDiagnostic, FroxelSlice, None };
+enum class EditorDisplayContent { Scene, TemporalDiagnostic, FroxelSlice, None, GraphPreview };
 
 // 只保存实际成功呈现的映射与未抖动相机，不持有上一帧纹理或场景引用。
 struct PresentedViewport {

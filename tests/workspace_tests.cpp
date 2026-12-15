@@ -324,7 +324,7 @@ void checkHistory() {
     previous.remapped = true;
     check(!valid(), "lens remapping accepted a click");
     previous.remapped = false;
-    for (auto output : {EditorDisplayContent::TemporalDiagnostic, EditorDisplayContent::FroxelSlice, EditorDisplayContent::None}) {
+    for (auto output : {EditorDisplayContent::TemporalDiagnostic, EditorDisplayContent::FroxelSlice, EditorDisplayContent::GraphPreview, EditorDisplayContent::None}) {
         previous.content = output;
         check(!valid(), "read-only preview accepted a click");
     }

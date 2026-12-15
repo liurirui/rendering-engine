@@ -4,6 +4,7 @@
 #include "ViewerClockSmoke.h"
 #include "OpenGLPresentation.h"
 #include "OpenGLWorkbenchUi.h"
+#include "OpenGLGraphViewer.h"
 
 #include <glad.h>
 #include <glfw3.h>
@@ -449,13 +450,13 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     return result;
 }
 
-static std::vector<std::uint8_t> readOpenGLWindowRgb(int width, int height) {
+static std::vector<std::uint8_t> readOpenGLWindowRgb(int width, int height, int x = 0, int yOrigin = 0) {
     const auto rowBytes = std::size_t(width) * 3;
     std::vector<std::uint8_t> pixels(rowBytes * height);
     GLint packAlignment = 0;
     glGetIntegerv(GL_PACK_ALIGNMENT, &packAlignment);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+    glReadPixels(x, yOrigin, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
     glPixelStorei(GL_PACK_ALIGNMENT, packAlignment);
     // OpenGL 从窗口左下角读回，验收图像按左上角开始存储。
     for (int y = 0; y < height / 2; ++y) {
@@ -576,6 +577,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     std::optional<ViewerWindowRecovery> recovery;
     if (windowRecovery) recovery.emplace(window, std::filesystem::u8path(rootPath) / "logs/viewer-recovery/gl", false);
     ViewerProfiler profiler;
+    OpenGLGraphViewer graphViewer;
+    bool previewShader = false;
     ViewerMemory memory;
     bool sampleMemory = false;
     std::optional<GraphProfiler> graphProfiler;
@@ -635,6 +638,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 if (oldKind == projects.current().session.sceneEntry().kind) applyViewerSceneOptions(oldKind, frameOptions);
                 resetProfiler();
                 memory = {};
+                graphViewer.close();
                 prepareProject(oldKind);
                 screenShader.reset();
                 update.previous->session.close();
@@ -659,6 +663,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         if (!(lastView == frameOptions.viewId)) {
             resetProfiler();
             lastView = frameOptions.viewId;
+            graphViewer.close();
         }
         ViewerFrameCosts costs;
         costs.frame = ++hostFrame;
@@ -692,7 +697,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                     " pointer=" + std::to_string(keys.pointer.x) + "," + std::to_string(keys.pointer.y) +
                     " presented=" + std::to_string(previous != nullptr) + " cancel=" + std::to_string(actions.cancel));
             }
-            if (editorUI.workspaceActions(workspace, windowStatus, actions)) glfwSetWindowShouldClose(window, GLFW_TRUE);
+            if (editorUI.workspaceActions(workspace, windowStatus, actions, graphViewer.panel.frozen)) glfwSetWindowShouldClose(window, GLFW_TRUE);
             // 最大化或退出临时层会改变可见区域。新布局必须与上一呈现重新比对。
             layout = workspace.layout(windowStatus);
             previous = windowInput.previous(layout, session, frameOptions.viewId);
@@ -729,13 +734,26 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         const double renderStart = glfwGetTime();
         // 宿主下一帧才响应面板可见性。非工作台或面板关闭时不发逐阶段查询，也不读取绘制状态。
         costs.detailed = sampleProfiler;
-        if (costs.detailed) {
+        auto& graphPanel = graphViewer.panel;
+        const bool inspecting = graphPanel.visible;
+        const bool sampleGraph = graphViewer.needsSample(renderStart);
+        const bool recordTiming = costs.detailed || sampleGraph;
+        if (inspecting || costs.detailed) {
             if (!graphProfiler) graphProfiler.emplace(openGLRenderContext);
-            graphProfiler->prepare(hostFrame, frameOptions.viewId);
-            openGLRenderContext.beginDrawStatistics();
+            if (recordTiming) graphProfiler->prepare(hostFrame, frameOptions.viewId);
+            else graphProfiler->poll();
+            if (inspecting) graphPanel.match(graphProfiler->latest());
+            if (costs.detailed) openGLRenderContext.beginDrawStatistics();
         } else graphProfiler.reset();
-        const auto frame = renderer.renderFrame(scene, session.camera(), frameOptions,
-            graphProfiler ? &*graphProfiler : nullptr);
+        std::optional<RenderFrameOptions> inspectionOptions;
+        if (inspecting) {
+            inspectionOptions = frameOptions;
+            graphViewer.configure(*inspectionOptions);
+        }
+        if (sampleGraph) graphViewer.begin(*graphProfiler, openGLRenderContext, renderStart);
+        const auto frame = renderer.renderFrame(scene, session.camera(),
+            inspectionOptions ? *inspectionOptions : frameOptions, recordTiming ? &*graphProfiler : nullptr);
+        if (sampleGraph) graphViewer.finish(*graphProfiler, openGLRenderContext, frame);
         const double renderEnd = glfwGetTime();
         costs.update = 1000. * (editorStart - frameStart + resizeStart - editorEnd + renderStart - resizeEnd);
         costs.render = 1000. * (resizeEnd - resizeStart + renderEnd - renderStart);
@@ -751,18 +769,23 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         glDisable(GL_DEPTH_TEST); // 绘制屏幕四边形时关闭深度测试，确保画面能够呈现。
         glDepthMask(GL_FALSE);
         glDisable(GL_CULL_FACE);
-        if (!screenShader) {
-            screenShader = assetManager.getShaderLibrary().getPassStrict(
-                ShaderHandle(ShaderLibrary::ScreenShaderName()), ShaderPassType::Forward);
+        if (!screenShader || previewShader != inspecting) {
+            ShaderHandle handle(ShaderLibrary::ScreenShaderName());
+            if (inspecting) handle.defines.emplace_back("ENGINE_GRAPH_PREVIEW");
+            screenShader = assetManager.getShaderLibrary().getPassStrict(handle, ShaderPassType::Forward);
+            previewShader = inspecting;
         }
         const bool showsFogSlice = frame.froxelDebugColor != nullptr;
-        const auto* presentedColor = showsFogSlice ? frame.froxelDebugColor : frame.displayColor;
-        const bool displayedFrame = presentedColor && screenShader && screenQuad && frame.displayExtent == area.size;
-        const bool shaderDither = displayedFrame && frame.presentationDither && !showsFogSlice && outputLevels != glm::vec3(0.f);
+        const auto* presentedColor = inspecting ? graphViewer.preview() : showsFogSlice ? frame.froxelDebugColor : frame.displayColor;
+        const bool displayedFrame = presentedColor && screenShader && screenQuad && (inspecting || frame.displayExtent == area.size);
+        if (inspecting && presentedColor && !displayedFrame) graphPanel.status = "诊断呈现程序或屏幕几何不可用";
+        const bool shaderDither = !inspecting && displayedFrame && frame.presentationDither && !showsFogSlice &&
+            outputLevels != glm::vec3(0.f);
         if (displayedFrame) {
             const ScopedOpenGLShaderDither dither(shaderDither);
             screenShader->use();
             screenShader->setInt("screenTexture", 0);
+            if (inspecting) screenShader->setInt("previewMode", graphImages[graphPanel.captured].mode);
             screenShader->setVec3("outputQuantizationLevels", shaderDither ? outputLevels : glm::vec3(0.f));
             screenShader->setInt("ditherSeed", static_cast<int>(presentationFrame++ & 0x7fffffffu));
             openGLRenderContext.bindTexture2D(0, presentedColor);
@@ -776,7 +799,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         presentation.layout = layout;
         if (displayedFrame) {
             presentation.content = EditorDisplayContent::Scene;
-            if (showsFogSlice) presentation.content = EditorDisplayContent::FroxelSlice;
+            if (inspecting) presentation.content = EditorDisplayContent::GraphPreview;
+            else if (showsFogSlice) presentation.content = EditorDisplayContent::FroxelSlice;
             else if (frame.exposure == ExposureStatus::DisplayDiagnostic)
                 presentation.content = EditorDisplayContent::TemporalDiagnostic;
             presentation.dither = shaderDither;
@@ -792,10 +816,19 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 memory.nextSample = screenEnd + .5;
             }
             windowControls.memory = &memory;
+            windowControls.graph = &graphPanel;
             auto controls = projects.interaction();
             const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
             editorUI.draw(renderer, scene, assetManager, frame, presentation,
                 frameOptions, action, session.document(), session.textures(), textureAction, &windowControls, &controls, &workspace);
+            if (graphPanel.exportRequested) {
+                // 已绘制视口，尚未叠加工作台。只在显式导出时同步读取实际显示区域。
+                auto rgb = inspecting && displayedFrame ? readOpenGLWindowRgb(area.size.x, area.size.y, area.origin.x,
+                    display_h - area.origin.y - area.size.y) : std::vector<std::uint8_t>{};
+                graphViewer.save(std::filesystem::u8path(Logger::GetLogFilePath()).parent_path(), area.size, rgb);
+            }
+            if (windowControls.inspectGraph) graphPanel.visible = true;
+            else if (inspecting) graphViewer.close();
             sampleProfiler = windowControls.sampleProfiler;
             sampleMemory = windowControls.sampleMemory;
             if (!sampleMemory) memory.nextSample = 0.;
@@ -828,7 +861,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         const double presentedAt = glfwGetTime();
         costs.swap = 1000. * (presentedAt - swapStart);
         profiler.presented(presentedAt, costs);
-        if (graphProfiler) profiler.updateGpu(*graphProfiler);
+        if (costs.detailed) profiler.updateGpu(*graphProfiler);
         windowInput.presented({layout, scene.getInstanceId(), frameOptions.viewId, frame.view,
             presentation.content, frame.displayLensRemapsCoordinates, meshRevision});
         if (lightingReplay) {

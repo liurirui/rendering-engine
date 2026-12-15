@@ -1,6 +1,7 @@
 #pragma once
 
 #include <RHI/RenderContext.h>
+#include "GraphInspection.h"
 #include <Renderer/RenderFrameOptions.h>
 #include <array>
 #include <string>
@@ -29,7 +30,8 @@ public:
 
     // 每次录制前传入唯一递增的宿主帧号。旧查询可继续回收，但不会填入另一帧或另一视图。
     void prepare(std::uint64_t frame, RenderViewId view) {
-        if (!(current().view == view)) reset();
+        if (!(view_ == view)) reset();
+        view_ = view;
         collect();
         frame_ = frame;
         if (available() && current().hostFrame) ++discarded_;
@@ -37,11 +39,17 @@ public:
     }
 
     void reset() {
+        if (inspection) inspection->snapshot = {};
         pending_ = {};
         latest_ = {};
         discarded_ = 0;
     }
 
+    // 只有请求图诊断时才采集声明与版本，不改变导出、裁剪或资源池租期。
+    std::optional<GraphInspection> inspection;
+    // 冻结或降低图诊断采样频率时仍可回收已录制的帧，无需发起新查询。
+    void poll() { collect(); }
+    RenderViewId view() const { return view_; }
     bool available() const { return graph_ != nullptr; }
     std::uint64_t discarded() const { return discarded_; }
     const GpuGraphSample& latest() const { return latest_; }
@@ -90,6 +98,7 @@ private:
     // 限制诊断元数据的寿命。查询槽满、失败或过晚返回的整帧在覆盖时计为丢弃。
     std::array<GpuGraphSample, 8> pending_;
     GpuGraphSample latest_;
+    RenderViewId view_;
     std::uint64_t frame_ = 0, discarded_ = 0;
 };
 

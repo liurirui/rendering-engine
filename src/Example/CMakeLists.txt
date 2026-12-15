@@ -28,6 +28,8 @@ set(Main_SOURCES
         "${CURRENT_DIR}/ViewerStyle.cpp"
         "${CURRENT_DIR}/ViewerStyle.h"
         "${CURRENT_DIR}/main.cpp"
+        "${CURRENT_DIR}/OpenGLGraphViewer.cpp"
+        "${CURRENT_DIR}/OpenGLGraphViewer.h"
         "${CURRENT_DIR}/FlyCameraController.cpp"
         "${CURRENT_DIR}/FlyCameraController.h"
         "${CURRENT_DIR}/ViewerScene.cpp"

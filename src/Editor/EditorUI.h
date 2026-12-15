@@ -49,6 +49,7 @@ struct EditorPresentation {
 
 class ViewerProfiler;
 struct ViewerMemory;
+struct ViewerGraph;
 
 struct EditorWindowControls {
     ViewerPresentationSettings& requested;
@@ -57,6 +58,8 @@ struct EditorWindowControls {
     // 只借用当前界面帧；重置由宿主同步清除异步查询的历史。
     ViewerProfiler* profiler = nullptr;
     const ViewerMemory* memory = nullptr;
+    ViewerGraph* graph = nullptr;
+    bool inspectGraph = false;
     bool sampleMemory = false;
     bool setMemoryBaseline = false;
     bool resetProfiler = false;
@@ -72,7 +75,8 @@ public:
     EditorUI& operator=(const EditorUI&) = delete;
 
     bool dragging(ProjectDocument& document) const;
-    bool workspaceActions(Workspace& workspace, const ViewerWindowStatus& window, const WorkbenchActions& actions);
+    bool workspaceActions(Workspace& workspace, const ViewerWindowStatus& window, const WorkbenchActions& actions,
+        bool frozenGraph = false);
     void interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, const WorkbenchActions& actions);
     void workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window);
     const WorkbenchSelection& selection() const { return selection_; }
@@ -141,6 +145,7 @@ private:
     void drawPostProcessing(RenderFrameOptions& options, const RenderedFrame& frame);
     void drawConsole();
 
+    bool previousCompact_ = false;
     WorkspacePanel temporaryPanel_ = WorkspacePanel::Inspector;
     std::string consoleTail_;
     double nextLogRefresh_ = 0.;

@@ -344,6 +344,57 @@ unsigned int OpenGLRenderContext::textureName(const Texture2D* texture, TextureU
     return glTexture->name_;
 }
 
+std::unique_ptr<Texture2D> OpenGLRenderContext::copyPreview(const Texture2D& source) {
+    auto desc = source.desc();
+    if (!passStates_.empty() || desc.kind != TextureKind::TwoD || desc.samples != 1) return {};
+    const bool depth = hasUsage(desc.usage, TextureUsage::DepthStencilAttachment);
+    const auto usage = depth ? TextureUsage::DepthStencilAttachment : TextureUsage::ColorAttachment;
+    const auto from = textureName(&source, usage);
+    if (!from) return {};
+    desc.debugName = "graph/preview";
+    desc.usage = usage | TextureUsage::Sampled;
+    desc.mipLevels = 1;
+    desc.sampler = {};
+    desc.sampler.minFilter = desc.sampler.magFilter = TexelFilter::Nearest;
+    desc.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    auto image = createTexture(desc);
+    if (!image) return {};
+    const auto to = textureName(image.get(), usage);
+    if (!to) return {};
+
+    // 4.2 也支持同格式帧缓冲复制。两个临时帧缓冲隔离读写选择，不改变宿主附件状态。
+    GLint read = 0, draw = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+    const bool scissor = glIsEnabled(GL_SCISSOR_TEST), srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+    GLuint fbo[2]{};
+    glGenFramebuffers(2, fbo);
+    const auto attach = [&](GLuint name, GLuint texture) {
+        if (!name) return false;
+        glBindFramebuffer(GL_FRAMEBUFFER, name);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, depth ? GL_DEPTH_ATTACHMENT : GL_COLOR_ATTACHMENT0,
+            GL_TEXTURE_2D, texture, 0);
+        glReadBuffer(depth ? GL_NONE : GL_COLOR_ATTACHMENT0);
+        glDrawBuffer(depth ? GL_NONE : GL_COLOR_ATTACHMENT0);
+        return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    };
+    const bool ready = attach(fbo[0], from) && attach(fbo[1], to);
+    if (ready) {
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_FRAMEBUFFER_SRGB);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo[0]);
+        glBlitFramebuffer(0, 0, desc.width, desc.height, 0, 0, desc.width, desc.height,
+            depth ? GL_DEPTH_BUFFER_BIT : GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        if (scissor) glEnable(GL_SCISSOR_TEST);
+        if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+    glDeleteFramebuffers(2, fbo);
+    if (!checkErrors("graph preview copy") || !ready) return {};
+    return image;
+}
+
 void OpenGLRenderContext::bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) {
     glActiveTexture(GL_TEXTURE0 + slot);
     const auto target = textureTarget(kind);

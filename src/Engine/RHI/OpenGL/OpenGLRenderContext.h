@@ -19,6 +19,8 @@ public:
         counter_.reset();
         return result;
     }
+    // 在渲染阶段之间复制单采样二维附件的基级。返回值独占存储，可跨源目标重建使用。
+    std::unique_ptr<Texture2D> copyPreview(const Texture2D& source);
     DeviceMemoryStats memoryStats() const { return memory_; }
     ~OpenGLRenderContext() override;
     void beginViewParameters() override;
