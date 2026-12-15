@@ -335,9 +335,11 @@ RenderFrameInput
 
 风汐岛使用项目键 `viewer-harbor`。新建时，`ViewerProjects::create` 从场景条目的 `projectTemplate` 读取 `resources/levels/Windtide.renderproj`。模板使用正式项目加载器，恢复模型、层级、材质覆盖、灯光参数和机位。初次保存要选择自己的文件。显式打开已有项目或回到已另存的场景时直接读取用户文件，避免先导入一次模板或恢复已删除的模型。
 
-城区的地形、建筑、道路、桥梁、码头、灯柱与船只都在 `resources/objects/windtide/Harbor.gltf` 中。网格使用同目录的 `Harbor.bin`，各材质部分按名称拆分，实例共用模型资源。修改源模型要保留节点层级、名称和网格标识，重导后验证已有材质与对象的对应关系。标准 glTF 保存基础 PBR 数据，工程中的共享材质覆盖为粉灰墙、帆布与旗帜指定 Toon 参数。
+当前长崖城的地形、建筑、道路、桥梁、码头、灯柱、船只、岸林及远山来自 `resources/objects/windtide/Citadel.gltf`。网格使用同目录的 `Citadel.bin`，相同的房屋与树丛共享网格。林地和山景以 `Foliage.png` 分配色带，减少按树冠、树干和碎石颜色拆开的绘制。标准 glTF 保存基础 PBR 数据，工程中的共享材质覆盖为粉灰墙、帆布与旗帜指定 Toon 参数。修改源模型要保留节点层级、名称和网格标识，重导后验证已有材质与对象的对应关系。
 
-`ViewerIsland.cpp` 的 `addHarborEnvironment` 仍负责湖面、天空、远山、风动植被、HDR 环境路径和灯光初始对象。光照编辑由项目文档恢复，场景的分簇照明、AO、解析雾和调色默认值由 `applyViewerSceneOptions` 提供。单独导入 glTF 可以查看城区，完整展示依赖上述预设及项目文件。旧项目键 `viewer-windtide` 由 `windtide-v1` 继续提供原程序几何、对象顺序和机位，两个版本共用天空和湖面着色器。
+上一版港城和长崖城共用预设键，项目各自引用不同的 glTF。上一版的 `Harbor.gltf`、`Harbor.bin` 和原有纹理保持原样，随附的 `resources/levels/Windtide-Harbor.renderproj` 保留两个机位。长崖城的工程隐藏原有的「叠岭与湖床」，从模型读取新的山脉和水下地形，避免改动旧文档依赖的预设节点。
+
+`ViewerIsland.cpp` 的 `addHarborEnvironment` 负责建立预设的湖面、天空、远山、风动植被、HDR 环境路径和灯光初始对象。可见性、预设树木的变换、灯光和机位由项目文档恢复，场景的分簇照明、AO、解析雾和调色默认值由 `applyViewerSceneOptions` 提供，工程保存的效果设置优先。单独导入 glTF 可以查看城区，完整展示依赖上述预设及项目文件。早期项目键 `viewer-windtide` 由 `windtide-v1` 继续提供原程序几何、对象顺序和机位。各版本共用天空和湖面着色器。
 
 - 天空与湖面由材质选择着色变体。天空只取方向光，不申请分簇局部光缓冲。湖面复用透明阶段的不透明颜色与深度，以视深差控制浅水和岸边泡沫，以多频法线和菲涅耳项混合天空反射。远处按屏幕导数抑制高频波纹。没有额外的平面反射相机。植被的 `Mesh::windBend` 只在提取时改变实例矩阵，阴影与速度共用该姿态，编辑器和拾取仍使用原始几何。
 - `MeshLevel::geometricError` 表示相对原级别的局部空间误差。首级为零，后续全零时保留手动语义。具有递增误差的静态网格由 `projectedMeshLevel` 在入队前按未抖动投影、显示高度、最近视深和变换尺度上界选级。按视图保留上次选择，切换阈值带有 ±10% 滞回。预算为零或穿过近裁面时使用原级别。只改本帧绘制区间，不改共享资产或拾取网格。
