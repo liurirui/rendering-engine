@@ -22,6 +22,8 @@ struct ProjectAction {
 struct ProjectSceneChoice {
     std::string_view id;
     std::string_view label;
+    std::string_view hint;
+    bool featured = false;
 };
 
 // 宿主构造当前帧的文档状态，Editor 仅写入用户动作。
@@ -38,6 +40,8 @@ struct ProjectInteraction {
     // 只读失败信息，重试仍走带当前场景世代的打开请求。
     std::string missingUri;
     std::string retryPath;
+    // 当前场景的可选展示对象。按场景内 ID 查询，不跨项目保留节点。
+    std::uint64_t subject = 0;
 };
 
 }

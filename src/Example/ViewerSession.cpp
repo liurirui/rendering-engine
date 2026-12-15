@@ -25,7 +25,14 @@ ViewerSession::ViewerSession(AssetManager& assets, ViewerSceneKind kind, ViewerL
           restoreProject ? std::nullopt : loadSceneModel(assets, viewerScene(kind))),
       modelImport_(assets, scene_, importOptions), textures_(assets, modelImport_.queue()) {
     if (kind_ == ViewerSceneKind::Character && !restoreProject) prepareCharacter(importOptions.play, true);
-    if (!restoreProject) document_.cameras().bind(camera_);
+    if (!restoreProject) {
+        if (kind_ == ViewerSceneKind::Orrery) {
+            Camera detail({1.28f, 2.15f, 3.47f});
+            detail.setOrientation(-110.2f, -6.35f);
+            detail.setVerticalFov(31.f);
+            document_.cameras().bind(camera_, &detail);
+        } else document_.cameras().bind(camera_);
+    }
     if (kind_ == ViewerSceneKind::Default && legacyScene == ViewerLegacyScene::VulkanSmoke) {
         // 七帧烟测的模型在首帧前同步挂接，文档仍按导入模型登记。
         const auto model = assets.loadModelAsset("tests/fixtures/packed.gltf");
@@ -127,6 +134,15 @@ Scene& ViewerSession::initializeScene(AssetManager& assets, ViewerLegacyScene le
         if (kind_ == ViewerSceneKind::PbrGrid) initialSelection_ = grid.spheres.front().front()->getId();
         break;
     }
+    case ViewerSceneKind::Orrery: {
+        auto* core = addViewerOrrery(scene_, assets);
+        if (!core) throw std::runtime_error("Celestial gallery unavailable.");
+        showcaseSubject_ = core->getId();
+        camera_.setPosition({.40f, 2.63f, 6.42f});
+        camera_.setOrientation(-93.56f, -9.52f);
+        camera_.setVerticalFov(37.f);
+        break;
+    }
     case ViewerSceneKind::LightShaft:
         if (!addViewerLightShaft(scene_, assets)) throw std::runtime_error("Light shaft scene unavailable.");
         camera_.setPosition({0.f, 2.35f, 7.5f});
@@ -203,7 +219,7 @@ std::string ViewerSession::sceneLabel() const {
 glm::vec4 ViewerSession::clearColor() const {
     if (kind_ == ViewerSceneKind::PbrGrid || kind_ == ViewerSceneKind::LocalFog)
         return {.023f, .026f, .031f, 1.f};
-    if (kind_ == ViewerSceneKind::LightShaft) return {.007f, .011f, .021f, 1.f};
+    if (kind_ == ViewerSceneKind::LightShaft || kind_ == ViewerSceneKind::Orrery) return {.007f, .011f, .021f, 1.f};
     return {.45f, .55f, .60f, 1.f};
 }
 

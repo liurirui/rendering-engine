@@ -35,6 +35,7 @@ public:
     MaterialTextures& textures() { return textures_; }
     const std::optional<MaterialTarget>& floorTarget() const { return floorTarget_; }
     SceneNode::Id initialSelection() const { return initialSelection_; }
+    SceneNode::Id showcaseSubject() const { return showcaseSubject_; }
     const ViewerSceneEntry& sceneEntry() const { return viewerScene(kind_); }
     SceneNode* directionalShadowCaster() const { return directionalShadowCaster_; }
     bool isTemporalDemo() const { return kind_ == ViewerSceneKind::Temporal; }
@@ -66,6 +67,7 @@ private:
     std::optional<MaterialTarget> floorTarget_;
     SceneNode* directionalShadowCaster_ = nullptr;
     SceneNode::Id initialSelection_ = 0;
+    SceneNode::Id showcaseSubject_ = 0;
     SceneNode::Id character_ = 0;
     std::optional<double> previousFrameTime_;
     double sceneSeconds_ = 0.;

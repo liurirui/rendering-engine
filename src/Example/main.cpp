@@ -554,10 +554,24 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     ViewerClockSmoke clockTest(clockSmoke);
     std::optional<ProjectAction> projectAction;
     std::string shownDemoLabel;
+    std::optional<SsaaOptions> galleryPreference;
     const auto prepareProject = [&](ViewerSceneKind previous) {
         auto& session = projects.current().session;
         prepareViewerProjectFrame(session, previous, frameOptions, replay.tick);
         session.document().effects().bind(frameOptions);
+        // 只在没有其他抗锯齿或缩放请求时给展厅选用超采样。离开时恢复原偏好。
+        if (session.sceneEntry().kind == ViewerSceneKind::Orrery) {
+            if (!galleryPreference) {
+                galleryPreference = frameOptions.ssaa;
+                if (frameOptions.ssaa.scale == SsaaScale::Off && frameOptions.renderScale == 1.f &&
+                    !frameOptions.dynamicResolution.enabled && !frameOptions.requestsTemporalReconstruction() &&
+                    frameOptions.sceneSamples == 1 && frameOptions.display.antiAliasing == DisplayAntiAliasing::None)
+                    frameOptions.ssaa.scale = SsaaScale::Double;
+            }
+        } else if (galleryPreference) {
+            frameOptions.ssaa = *galleryPreference;
+            galleryPreference.reset();
+        }
         windowInput.bind(session);
         editorUI.selectNode(session.scene(), session.initialSelection(), session.sceneEntry().kind == ViewerSceneKind::PbrGrid);
         shownDemoLabel = session.sceneLabel();

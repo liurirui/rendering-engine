@@ -187,7 +187,7 @@ set_tests_properties(luminance_meter_gl luminance_meter_raster_gl42 PROPERTIES
 
 if(BUILD_VULKAN)
     add_executable(backend_render_parity backend_render_parity.cpp
-        ../src/Example/ViewerScene.cpp ../src/Example/ViewerSession.cpp ../src/Example/ViewerProjects.cpp
+        ../src/Example/ViewerScene.cpp ../src/Example/ViewerSession.cpp ../src/Example/ViewerOrrery.cpp ../src/Example/ViewerProjects.cpp
         ../src/Example/FlyCameraController.cpp)
     set_property(TARGET backend_render_parity PROPERTY FOLDER "Tests")
     target_compile_definitions(backend_render_parity PRIVATE AA_BUILD_CONFIG="$<CONFIG>")

@@ -65,11 +65,12 @@ struct ProjectCameras::Command final : EditCommand {
     }
 };
 
-void ProjectCameras::bind(Camera& camera) {
+void ProjectCameras::bind(Camera& camera, const Camera* secondView) {
     if (camera_) throw std::logic_error("Camera already bound");
     initial_.live = camera;
     initial_.active = newPersistentId();
     initial_.views.push_back({initial_.active, camera});
+    if (secondView && valid(*secondView)) initial_.views.push_back({newPersistentId(), *secondView});
     camera_ = &camera;
     if (state_.views.empty()) state_ = initial_;
     else camera = state_.live;

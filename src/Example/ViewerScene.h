@@ -16,13 +16,14 @@ struct Bounds;
 class Camera;
 class DirectionLight;
 class Mesh;
+struct MeshAsset;
 class PointLight;
 class Scene;
 class SceneNode;
 struct RenderFrameOptions;
 
 enum class ViewerSceneKind {
-    Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog, Character, LightShaft
+    Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog, Character, LightShaft, Orrery
 };
 
 struct ViewerSceneEntry {
@@ -34,10 +35,15 @@ struct ViewerSceneEntry {
     const char* presetModelId = nullptr;
 };
 
-const std::array<ViewerSceneEntry, 11>& viewerScenes();
+const std::array<ViewerSceneEntry, 12>& viewerScenes();
 const ViewerSceneEntry& viewerScene(ViewerSceneKind kind);
 const ViewerSceneEntry* findViewerScene(std::string_view id);
 void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options);
+
+// 自制几何与其他预设共用资产缓存。返回的节点由场景持有。
+SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset& mesh,
+    const char* key, bool castShadows);
+SceneNode* addViewerOrrery(Scene& scene, AssetManager& assets);
 
 // 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);

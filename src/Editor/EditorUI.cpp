@@ -1350,11 +1350,13 @@ void EditorUI::drawFiles(PanelContext& ui) {
                     const bool selected = sceneChoice.id == project->sceneId;
                     if (ImGui::Selectable(uiMessage(sceneChoice.label).c_str(), selected) && !selected)
                         ui.submit(ProjectActionKind::SelectScene, std::string(sceneChoice.id));
+                    if (ImGui::IsItemHovered() && chineseUi() && !sceneChoice.hint.empty())
+                        ImGui::SetTooltip("%s", sceneChoice.hint.data());
                     if (selected) ImGui::SetItemDefaultFocus();
                 }
                 ImGui::EndCombo();
             } else if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", uiMessage(active->label).c_str());
+                ImGui::SetTooltip("%s", chineseUi() && !active->hint.empty() ? active->hint.data() : uiMessage(active->label).c_str());
             }
         }
         ImGui::SameLine();
@@ -1363,6 +1365,36 @@ void EditorUI::drawFiles(PanelContext& ui) {
         if (ui.workspace) {
             drawLayoutMenu(*ui.workspace, ui.presentation.layout.needsTemporaryPanels());
             ImGui::SameLine();
+        }
+        const auto featured = std::find_if(project->scenes.begin(), project->scenes.end(),
+            [](const auto& choice) { return choice.featured; });
+        const auto fits = [](const char* label) {
+            return ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize(label).x +
+                2 * ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().ItemSpacing.x + 2 * ImGui::GetFontSize();
+        };
+        if (featured != project->scenes.end() && featured != active) {
+            const auto title = uiMessage(featured->label);
+            if (fits(title.c_str())) {
+                if (ImGui::Button(title.c_str())) ui.submit(ProjectActionKind::SelectScene, std::string(featured->id));
+                ImGui::SameLine();
+            }
+        } else if (active != project->scenes.end()) {
+            auto& cameras = document.cameras();
+            ImGui::BeginDisabled(document.previewing() || ui.presentation.content != EditorDisplayContent::Scene);
+            for (std::size_t i = 0; i < 2 && i < cameras.views().size(); ++i) {
+                const auto* title = uiText(i ? "Detail view" : "Main view");
+                if (!fits(title)) break;
+                if (ImGui::Button(title) && cameras.select(cameras.views()[i].id)) frameOptions.resetMotionHistory = true;
+                ImGui::SameLine();
+            }
+            if (project->subject && scene.findNode(project->subject) && fits(uiText("Inspect subject"))) {
+                if (ImGui::Button(uiText("Inspect subject"))) {
+                    selectNode(scene, project->subject, true);
+                    if (ui.workspace) showPanel(*ui.workspace, WorkspacePanel::Inspector, ui.presentation.layout.needsTemporaryPanels());
+                }
+                ImGui::SameLine();
+            }
+            ImGui::EndDisabled();
         }
     }
     if (project && !project->missingUri.empty()) {

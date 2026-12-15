@@ -7,6 +7,24 @@
 namespace realtimerenderingengine {
 namespace {
 namespace fs = std::filesystem;
+
+const char* sceneHint(ViewerSceneKind kind) {
+    switch (kind) {
+    case ViewerSceneKind::Orrery: return "查看星核材质、室内微尘与斜窗暖光，切换主机位和近景";
+    case ViewerSceneKind::PbrGrid: return "比较两排材质球的金属度与粗糙度";
+    case ViewerSceneKind::Temporal: return "在渲染页切换时域视图，观察移动遮挡与细线";
+    case ViewerSceneKind::LocalFog: return "选择盒雾或球雾，调节消光系数";
+    case ViewerSceneKind::LightShaft: return "移动球体，观察聚光束中被遮挡的部分";
+    case ViewerSceneKind::Character: return "在检查器中查看角色骨骼与动画播放";
+    case ViewerSceneKind::Shadow: return "观察方向光阴影和接触边缘";
+    case ViewerSceneKind::SpotShadow: return "改变聚光灯锥角，观察局部阴影";
+    case ViewerSceneKind::PointShadow: return "从不同角度查看点光阴影";
+    case ViewerSceneKind::Glass: return "对照条纹观察玻璃折射和吸收";
+    case ViewerSceneKind::WeightedTransparency: return "查看相交半透明表面";
+    case ViewerSceneKind::Default: return "原始场景与模型导入";
+    }
+    return "";
+}
 }
 
 ViewerProject::ViewerProject(RenderContext& context, const std::string& rootPath, ViewerSceneKind kind,
@@ -17,7 +35,7 @@ void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous,
     std::optional<unsigned> tick) {
     const auto next = session.sceneEntry().kind;
     if (previous != next) {
-        if (previous == ViewerSceneKind::LightShaft) {
+        if (previous == ViewerSceneKind::LightShaft || previous == ViewerSceneKind::Orrery) {
             options.froxelFog.localLighting.depthSamples = FroxelLocalLightingOptions{}.depthSamples;
             if (options.froxelFog.budgetTileLimit) {
                 options.froxelFog.tileSize = FroxelFogOptions{}.tileSize;
@@ -25,7 +43,7 @@ void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous,
             }
         }
         if (previous == ViewerSceneKind::Temporal) options.nativeTaa = false;
-        if (previous == ViewerSceneKind::LocalFog || previous == ViewerSceneKind::LightShaft) {
+        if (previous == ViewerSceneKind::LocalFog || previous == ViewerSceneKind::LightShaft || previous == ViewerSceneKind::Orrery) {
             options.froxelFog.enabled = false;
             options.analyticFog.extinction = RenderFrameOptions{}.analyticFog.extinction;
         }
@@ -42,7 +60,8 @@ void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous,
 ViewerProjects::ViewerProjects(RenderContext& context, std::string rootPath, ViewerLegacyScene legacy,
     const ViewerShadowOptions& shadow, ViewerSceneKind kind, const ViewerImportOptions& imports, const fs::path& projectPath)
     : context_(context), rootPath_(std::move(rootPath)), legacy_(legacy), shadow_(shadow) {
-    for (const auto& scene : viewerScenes()) choices_.push_back({scene.id, scene.label});
+    for (const auto& scene : viewerScenes())
+        choices_.push_back({scene.id, scene.label, sceneHint(scene.kind), scene.kind == ViewerSceneKind::Orrery});
     if (projectPath.empty()) active_ = create(kind, legacy_, imports, false);
     else {
         active_ = open(projectPath);
@@ -105,7 +124,7 @@ ProjectInteraction ViewerProjects::interaction() {
     auto& session = active_->session;
     return {session.scene().getInstanceId(), choices_, session.sceneEntry().id,
         path_.empty() ? session.sceneEntry().label : path_.filename().u8string(),
-        status_, leaving_.has_value() && !chooseSavePath_, chooseSavePath_, canSave(), {}, missingUri_, retryPath_};
+        status_, leaving_.has_value() && !chooseSavePath_, chooseSavePath_, canSave(), {}, missingUri_, retryPath_, session.showcaseSubject()};
 }
 
 bool ViewerProjects::save(const fs::path& path) {

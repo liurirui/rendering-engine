@@ -16,7 +16,8 @@ public:
     };
     ProjectCameras(const ProjectCameras&) = delete;
     // 宿主在准备完预设并打开文件后绑定一次，相机须与文档同时存活。
-    void bind(Camera& camera);
+    // 可选的第二机位只初始化新文档，不产生撤销记录。已有文件中的机位与活动姿态优先。
+    void bind(Camera& camera, const Camera* secondView = nullptr);
     const std::vector<View>& views() const { return state_.views; }
     const std::string& active() const { return state_.active; }
     bool add();

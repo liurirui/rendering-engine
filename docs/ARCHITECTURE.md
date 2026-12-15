@@ -327,6 +327,8 @@ RenderFrameInput
 
 ## 4. 模型、场景与资源流程
 
+星仪展厅使用独立项目键 `viewer-orrery`。Example 的 `ViewerOrrery.cpp` 确定程序几何和节点顺序，经与其他展示相同的网格挂接、材质、灯光和雾路径渲染。新建时 `ProjectCameras::bind` 可额外接收近景初始姿态，重开以项目内的相机列表和活动 ID 为准。`ViewerProjects` 通过 `ProjectInteraction` 提供推荐预设、悬停提示和当前场景的主体标识。Editor 只发起切换、切相机或选中主体。OpenGL 宿主在进入和离开展厅时管理临时 SSAA 偏好，该偏好不进入项目文件。
+
 ```text
 Scene::createModel(path, assets)
   -> AssetManager::loadModelAsset(path)

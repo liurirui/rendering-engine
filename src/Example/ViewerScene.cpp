@@ -13,8 +13,6 @@
 #include <stdexcept>
 
 namespace realtimerenderingengine {
-namespace {
-
 SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset& asset,
     const char* key, bool castShadows) {
     const auto geometry = assets.loadProceduralMesh(key, asset);
@@ -36,11 +34,10 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
     return scene.attach(std::move(node)) ? result : nullptr;
 }
 
-} // 匿名命名空间结束
-
-const std::array<ViewerSceneEntry, 11>& viewerScenes() {
+const std::array<ViewerSceneEntry, 12>& viewerScenes() {
     // CLI 使用稳定名称，旧项目中的预设键按原值读取与写入。
-    static constexpr std::array<ViewerSceneEntry, 11> entries{{
+    static constexpr std::array<ViewerSceneEntry, 12> entries{{
+        {ViewerSceneKind::Orrery, "orrery", "Celestial gallery", "viewer-orrery"},
         {ViewerSceneKind::PbrGrid, "pbr", "PBR material spheres", "viewer-5"},
         {ViewerSceneKind::LocalFog, "local-fog", "Local fog", "viewer-8"},
         {ViewerSceneKind::LightShaft, "light-shaft", "Spotlight shaft", "viewer-shaft"},
@@ -71,15 +68,16 @@ const ViewerSceneEntry* findViewerScene(std::string_view id) {
 }
 
 void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options) {
-    if (kind == ViewerSceneKind::LightShaft) {
+    if (kind == ViewerSceneKind::LightShaft || kind == ViewerSceneKind::Orrery) {
         options.froxelFog.localLighting.depthSamples = 6;
         if (options.froxelFog.tileSize == FroxelFogOptions{}.tileSize) {
             options.froxelFog.tileSize = 4;
             options.froxelFog.budgetTileLimit = 8;
         }
     }
+    if (kind == ViewerSceneKind::Orrery) options.display.exposure = .92f;
     if (kind == ViewerSceneKind::Temporal) options.nativeTaa = true;
-    if (kind == ViewerSceneKind::LocalFog || kind == ViewerSceneKind::LightShaft) {
+    if (kind == ViewerSceneKind::LocalFog || kind == ViewerSceneKind::LightShaft || kind == ViewerSceneKind::Orrery) {
         options.froxelFog.enabled = true;
         options.analyticFog.extinction = 0.f;
     }
