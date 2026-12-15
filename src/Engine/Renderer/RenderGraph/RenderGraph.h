@@ -11,6 +11,7 @@
 
 namespace realtimerenderingengine {
 class FrameGpuTimer;
+class GraphProfiler;
 class RenderTargetPool;
 }
 
@@ -44,7 +45,7 @@ public:
     // 仅运行可能影响导出或显式副作用的阶段；所有候选和可选输入都参与依赖。
     // 可选计时器借用至本次执行结束，仅保留指定阶段成功录制的计时。
     bool executeForOutputs(realtimerenderingengine::RenderContext* context,
-        const std::vector<PassGpuTiming>& timings = {});
+        const std::vector<PassGpuTiming>& timings = {}, realtimerenderingengine::GraphProfiler* profiler = nullptr);
     struct MissingInput {
         std::string pass;
         std::string resource;
@@ -120,7 +121,7 @@ private:
     bool compileOrder(std::vector<std::size_t>& order) const;
     bool validateBufferReadbackOrder(const std::vector<std::size_t>& order) const;
     bool executePasses(realtimerenderingengine::RenderContext* context, bool outputsOnly,
-        const std::vector<PassGpuTiming>& timings = {});
+        const std::vector<PassGpuTiming>& timings = {}, realtimerenderingengine::GraphProfiler* profiler = nullptr);
     void cullUnusedPasses(std::vector<std::size_t>& order) const;
     struct LeaseChanges {
         std::vector<std::size_t> acquire;
@@ -129,7 +130,7 @@ private:
     std::vector<LeaseChanges> framebufferLifetimes(const std::vector<std::size_t>& order) const;
     void executePass(std::size_t passIndex, realtimerenderingengine::RenderContext* context,
         std::vector<const RenderGraphResourceAccess*>& ready, RenderGraphPassInputs& inputs,
-        const std::vector<PassGpuTiming>& timings);
+        const std::vector<PassGpuTiming>& timings, realtimerenderingengine::GraphProfiler* profiler);
     bool declaresProducer(const RenderGraphResourceAccess& read, std::size_t consumer) const;
     struct AttachmentActions {
         realtimerenderingengine::AttachmentAction load;

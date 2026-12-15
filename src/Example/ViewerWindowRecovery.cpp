@@ -1,4 +1,5 @@
 #include "ViewerWindowRecovery.h"
+#include <Editor/WorkbenchText.h>
 
 #include <Engine/Base/Logger.h>
 #include <glfw3.h>
@@ -45,8 +46,8 @@ void ViewerWindowRecovery::observeMinimizedWindow() {
 void ViewerWindowRecovery::afterEditorDraw() {
     auto* panel = ImGui::FindWindowByName("Rendering");
     if (!panel) throw std::runtime_error("Viewer recovery did not draw the workbench.");
-    if (frame_ == 0) ImGui::ActivateItemByID(panel->GetID("Window presentation"));
-    if (frame_ == 1) ImGui::ActivateItemByID(panel->GetID("VSync"));
+    if (frame_ == 0) ImGui::ActivateItemByID(panel->GetID(uiText("Window presentation")));
+    if (frame_ == 1) ImGui::ActivateItemByID(panel->GetID(uiText("VSync")));
 
     const auto size = ImGui::GetIO().DisplaySize;
     const ImVec2 centre(size.x - 36.f, 24.f);
@@ -64,7 +65,10 @@ bool ViewerWindowRecovery::afterPresent(const ViewerWindowStatus& status, float 
         ", scene seconds=" + std::to_string(sceneSeconds) +
         ", logical=" + std::to_string(status.logicalSize.x) + "x" + std::to_string(status.logicalSize.y) +
         ", framebuffer=" + std::to_string(width) + "x" + std::to_string(height) +
+        ", fps=" + std::to_string(status.presentationFps) +
         ", images=" + std::to_string(swapchain.actual) + ", VSync requested=" + std::to_string(vsync));
+    if (!vulkan_ && (frame_ == 0 || frame_ >= 3) && status.presentationFps != 0.)
+        throw std::runtime_error("Viewer recovery included a suspended interval.");
     if (sceneSeconds != sceneTimes.at(frame_) || vsync != (frame_ < 2))
         throw std::runtime_error("Viewer recovery did not retain clock and workbench control state.");
     if (status.presentMode != expectedMode)

@@ -1,4 +1,5 @@
 #include <Application/WorkbenchInput.h>
+#include <Application/ViewerProfiler.h>
 #include <Application/WorkbenchSelection.h>
 #include <Assets/AssetIdentity.h>
 #include <fstream>
@@ -330,7 +331,41 @@ void checkHistory() {
 }
 }
 
+void verifyViewerProfiler() {
+    ViewerProfiler profiler;
+    profiler.presented(0., {});
+    // 100 个间隔共两秒，最近秩第 50 个仍是 10 ms，第 95 和第 99 个为 30 ms。
+    int ms = 0;
+    for (int i = 0; i < 100; ++i) {
+        ms += i % 2 ? 30 : 10;
+        profiler.presented(ms / 1000., {});
+    }
+    check(profiler.live().fps() == 50. && profiler.live().percentiles() == std::array<float, 3>{10, 30, 30},
+        "presentation interval statistics incorrect");
+    profiler.toggleFreeze();
+    for (int i = 1; i <= 121; ++i) profiler.presented(2. + .025 * i, {});
+    check(profiler.display().fps() == 50. && profiler.live().count == 120 && profiler.live().fps() == 40.,
+        "freeze or ring wrap changed samples");
+    profiler.toggleFreeze();
+    check(profiler.display().fps() == 40., "resume lost live samples");
+    profiler.reset();
+    profiler.presented(500., {});
+    check(!profiler.live().count && !profiler.live().fps(), "minimized time counted");
+    profiler.presented(500.02, {});
+    check(profiler.live().fps() == 50., "recovery interval lost");
+
+    DrawCounter counter;
+    counter.record(3, 2, true, 9, true);
+    counter.record(3, 1, false, 6, false);
+    counter.record(4, 1, false, 0, true, true);
+    const auto& stats = counter.stats();
+    check(stats.calls == 3 && stats.indirect == 1 && stats.instances == 2 && stats.indices == 9 &&
+        stats.vertices == 6 && stats.triangles == 3 && stats.programChanges == 1 && stats.targetChanges == 1,
+        "indirect or line draw inflated direct statistics");
+}
+
 int main() try {
+    verifyViewerProfiler();
     checkRouting();
     checkSelection();
     checkPanels();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../RenderContext.h"
+#include <RHI/DrawStatistics.h>
 #include <RHI/FrameUniformAllocator.h>
 
 NAMESPACE_START
@@ -10,6 +11,13 @@ class OpenGLShader;
 class OpenGLRenderContext : public RenderContext
 {
 public:
+    // 仅在需要统计时启用，区间可覆盖多个渲染阶段和宿主最后的屏幕绘制。
+    void beginDrawStatistics() { counter_.emplace(); }
+    DrawStatistics endDrawStatistics() {
+        auto result = counter_ ? counter_->stats() : DrawStatistics{};
+        counter_.reset();
+        return result;
+    }
     ~OpenGLRenderContext() override;
     void beginViewParameters() override;
     RenderBackend backend() const override { return RenderBackend::OpenGL; }
@@ -72,6 +80,8 @@ public:
 
 private:
     friend class OpenGLShader;
+    std::optional<DrawCounter> counter_;
+    void recordDraw(PrimitiveTopology topology, bool indexed, unsigned count, bool indirect = false);
     bool bindDrawParameters(const VertexLayout& layout);
     void restoreDrawParameters();
     class Texture;

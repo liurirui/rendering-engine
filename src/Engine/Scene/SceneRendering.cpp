@@ -3,6 +3,7 @@
 #include <Assets/AssetTypes.h>
 #include <Assets/MeshResource.h>
 #include <Renderer/Renderer.h>
+#include <chrono>
 #include <map>
 #include <utility>
 
@@ -120,7 +121,9 @@ const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFram
     return renderFrame(scene, camera, options).color;
 }
 
-RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options) {
+RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options,
+    GraphProfiler* profiler) {
+    const auto start = std::chrono::steady_clock::now();
     auto input = extractRenderFrameInput(scene);
     const auto previous = viewHistories_.find(options.viewId.slot);
     if ((options.needsSceneVelocity() || options.usesShutterBlur()) && previous != viewHistories_.end() && previous->second.viewId == options.viewId &&
@@ -137,7 +140,10 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
         }
     }
 
-    return renderFrame(input, camera, options, true);
+    const auto duration = std::chrono::steady_clock::now() - start;
+    auto frame = renderFrame(input, camera, options, true, profiler);
+    frame.extractionMs = std::chrono::duration<double, std::milli>(duration).count();
+    return frame;
 }
 
 NAMESPACE_END

@@ -17,6 +17,8 @@
 #include <stdexcept>
 #include "volume_profile_cpu_fixture.h"
 
+#include <Renderer/RenderGraph/GraphProfiler.h>
+
 namespace {
 using namespace realtimerenderingengine;
 using Result = RenderGraphPassResult;
@@ -307,8 +309,33 @@ private:
     }
 };
 
+// 测试手动推进查询完成边界，延迟和阶段耗时不依赖真实机器负载。
+class DelayedTimer final : public FrameGpuTimer {
+public:
+    DelayedTimer(std::uint64_t& ready, double ms) : ready_(ready), ms_(ms) {}
+    bool begin(std::uint64_t tag) override { tag_ = tag; return true; }
+    void end(bool keep) override {
+        if (keep) results_.push_back({tag_, ms_});
+    }
+    std::optional<FrameGpuTime> poll() override {
+        if (results_.empty() || results_.front().tag > ready_) return {};
+        const auto result = results_.front();
+        results_.erase(results_.begin());
+        return result;
+    }
+private:
+    std::uint64_t& ready_;
+    double ms_;
+    std::uint64_t tag_ = 0;
+    std::vector<FrameGpuTime> results_;
+};
+
 class TestContext final : public RenderContext {
 public:
+    std::uint64_t ready = 0;
+    int passNumber = 0;
+    std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override { return std::make_unique<DelayedTimer>(ready, 9.); }
+    std::unique_ptr<FrameGpuTimer> createPassGpuTimer() override { return std::make_unique<DelayedTimer>(ready, ++passNumber); }
     struct BufferTransition {
         BufferRange range;
         BufferAccess previous;
@@ -343,6 +370,43 @@ public:
     const Texture2D* rejectNextSample = nullptr;
     std::vector<BufferTransition> bufferTransitions;
 };
+
+void verifyProfiler() {
+    TestContext context;
+    GraphProfiler profiler(context);
+    RenderGraph graph;
+    for (auto result : {Result::Success, Result::Success, Result::Failed}) {
+        graph.addPass("same name", {}, [result](RenderContext*) { return result; }, RenderGraphPassPurpose::SideEffect);
+    }
+    auto record = [&](std::uint64_t id, RenderViewId view) {
+        profiler.prepare(id, view);
+        FrameTimingScope scope(profiler.graphTimer(), id);
+        require(graph.executeForOutputs(&context, {}, &profiler), "profiling changed graph execution");
+        scope.finish(true);
+    };
+    record(1, {4, 1});
+    record(2, {4, 1});
+    require(!profiler.latest().milliseconds, "read an unfinished query");
+    context.ready = 1;
+    record(3, {4, 1});
+    const auto& first = profiler.latest();
+    require(first.hostFrame == 1 && first.milliseconds == 9. && first.passes.size() == 3 &&
+        first.passes[0].index == 0 && first.passes[0].milliseconds == 1. &&
+        first.passes[1].index == 1 && first.passes[1].milliseconds == 2. &&
+        !first.passes[2].milliseconds, "same-name or failed passes mixed");
+    context.ready = 3;
+    record(4, {4, 2});
+    require(!profiler.latest().milliseconds, "reused slot leaked the old generation");
+    for (unsigned i = 5; i <= 12; ++i) record(i, {4, 2});
+    require(profiler.discarded() == 1, "expired sample not counted");
+    context.ready = 4;
+    record(13, {4, 2});
+    require(!profiler.latest().milliseconds, "expired query matched a newer frame");
+    context.ready = 12;
+    record(14, {4, 2});
+    require(profiler.latest().hostFrame == 12 && profiler.latest().passes[1].milliseconds == 2.,
+        "failed to recover after expiration");
+}
 
 class TestBuffer final : public Buffer {
 public:
@@ -1038,6 +1102,7 @@ void verifyOptionalSampleTransition() {
 int main() {
     try {
         volume_test::verifyProfiles();
+        verifyProfiler();
         verifyBoundsAndFrustum();
         verifyWorldTransformUpdates();
         verifyDynamicResolutionPolicy();

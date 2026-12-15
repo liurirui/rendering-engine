@@ -5,6 +5,7 @@
 #include "EditorUI.h"
 #include "WorkbenchInput.h"
 #include <Application/ProjectAnimation.h>
+#include <Application/ViewerProfiler.h>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -871,7 +872,72 @@ void beginPanel(const char* name, WorkspaceRect rect, bool scroll = false) {
     }
 }
 
-void drawProfiler(Renderer& renderer, AssetManager& assetManager) {
+void drawFrameProfile(EditorWindowControls& controls) {
+    controls.sampleProfiler = true;
+    auto& profiler = *controls.profiler;
+    const bool zh = chineseUi();
+    const char* action = profiler.frozen() ? (zh ? "恢复" : "Resume") : (zh ? "冻结" : "Freeze");
+    if (ImGui::SmallButton(action)) profiler.toggleFreeze();
+    ImGui::SameLine();
+    if (ImGui::SmallButton(zh ? "重置" : "Reset")) controls.resetProfiler = true;
+    const auto& p = profiler.display();
+    const auto& cpu = p.cpu;
+    if (!cpu.frame) {
+        ImGui::TextDisabled(uiText("Sampling FPS"));
+        return;
+    }
+    const auto number = [](std::uint64_t n) { return static_cast<unsigned long long>(n); };
+    ImGui::TextWrapped(zh ? "宿主 #%llu  %s  %ux" : "Host #%llu  %s  %ux",
+        number(cpu.frame), upscalerModeText(cpu.upscaler), cpu.samples);
+    ImGui::TextWrapped(uiText("Scene %d x %d  |  Display %d x %d"), cpu.scene.x, cpu.scene.y, cpu.display.x, cpu.display.y);
+    if (p.count) {
+        const auto ms = p.percentiles();
+        ImGui::TextWrapped(zh ? "%.1f FPS · 最近 %d 个呈现间隔" : "%.1f FPS · last %d presents", p.fps(), p.count);
+        ImGui::PlotLines("##present", p.intervals.data(), p.count, p.next % p.count, nullptr, 0.f, FLT_MAX, {-1, 50});
+        ImGui::TextWrapped("P50 %.2f  P95 %.2f  P99 %.2f ms", ms[0], ms[1], ms[2]);
+    }
+    ImGui::Separator();
+    ImGui::TextWrapped(zh ? "CPU 墙钟 (ms)  更新 %.2f  编辑器 %.2f" : "CPU wall (ms)  Update %.2f  Editor %.2f",
+        cpu.update, cpu.editor);
+    ImGui::TextWrapped(zh ? "渲染 %.2f (含提取 %.2f)  屏幕 %.2f" : "Render %.2f (incl. extract %.2f)  Screen %.2f",
+        cpu.render, cpu.extraction, cpu.screen);
+    ImGui::TextWrapped(zh ? "交换含等待 %.2f  上帧限帧 %.2f" : "Swap incl. wait %.2f  Prior limiter %.2f", cpu.swap, cpu.limit);
+    if (!cpu.detailed) {
+        ImGui::TextDisabled(zh ? "等待详细采样" : "Waiting for detail");
+        return;
+    }
+    const auto& d = cpu.draws;
+    ImGui::TextWrapped(zh ? "绘制 %llu (含间接 %llu)" : "Draws %llu (incl. indirect %llu)", number(d.calls), number(d.indirect));
+    ImGui::TextWrapped(zh ? "直接绘制 · 实例 %llu  顶点 %llu  索引 %llu  三角形 %llu" :
+        "Direct · Instances %llu  Vertices %llu  Indices %llu  Triangles %llu",
+        number(d.instances), number(d.vertices), number(d.indices), number(d.triangles));
+    ImGui::TextWrapped(zh ? "程序切换 %llu  目标切换 %llu" : "Program changes %llu  Target changes %llu",
+        number(d.programChanges), number(d.targetChanges));
+    ImGui::Separator();
+    const auto& gpu = p.gpu;
+    if (!p.gpuAvailable) ImGui::TextDisabled(zh ? "GPU 计时不可用" : "GPU timing unavailable");
+    else {
+        ImGui::TextWrapped(zh ? "GPU 整图丢弃 %llu" : "Dropped graphs %llu", number(p.discarded));
+        if (!gpu.milliseconds) ImGui::TextDisabled(zh ? "等待 GPU 样本" : "GPU pending");
+        else {
+            ImGui::TextWrapped(zh ? "GPU #%llu  %.2f ms  延迟 %llu 帧" : "GPU #%llu  %.2f ms  age %llu",
+                number(gpu.hostFrame), *gpu.milliseconds, number(cpu.frame - gpu.hostFrame));
+            if (ImGui::CollapsingHeader(zh ? "阶段耗时 (ms)" : "Pass times (ms)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                for (const auto& pass : gpu.passes) {
+                    if (pass.milliseconds) ImGui::TextWrapped("[%zu] %.3f  %s", pass.index, *pass.milliseconds, pass.name.c_str());
+                    else ImGui::TextWrapped("[%zu] --  %s", pass.index, pass.name.c_str());
+                }
+            }
+        }
+    }
+    ImGui::Separator();
+}
+
+void drawProfiler(Renderer& renderer, AssetManager& assetManager, EditorWindowControls* controls) {
+    if (controls && controls->profiler) {
+        drawFrameProfile(*controls);
+        if (controls->profiler->frozen()) return;
+    }
     if (ImGui::CollapsingHeader(uiText("Render Statistics"), ImGuiTreeNodeFlags_DefaultOpen)) {
         const RenderStats& stats = renderer.getRenderStats();
         ImGui::Text(uiText("Submitted: %u"), stats.submittedItems);
@@ -1709,7 +1775,7 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
         break;
     case Panel::Assets: drawAssets(ui); break;
     case Panel::Console: drawConsole(); break;
-    case Panel::Profiler: drawProfiler(ui.renderer, ui.assets); break;
+    case Panel::Profiler: drawProfiler(ui.renderer, ui.assets, ui.windowControls); break;
     case Panel::Graph: drawGraph(ui.renderer); break;
     }
 }
@@ -1769,7 +1835,7 @@ void EditorUI::drawStatus(PanelContext& ui) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", transformRejected_ ? uiText("Transform rejected") : inspector_.status().c_str());
         ImGui::SameLine();
     }
-    const bool shortBar = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 42.f;
+    const bool shortBar = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 60.f;
     if (shortBar && ImGui::SmallButton(uiText("Scene"))) ImGui::OpenPopup("Scene status");
     if (!shortBar || ImGui::BeginPopup("Scene status")) {
         ImGui::Text("%.*s  |  %s", int(status.backend.size()), status.backend.data(),
@@ -1777,6 +1843,8 @@ void EditorUI::drawStatus(PanelContext& ui) {
         if (!shortBar) ImGui::SameLine();
         ImGui::Text(uiText("Scene %d x %d  |  Display %d x %d"),
             frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
+        if (!shortBar) ImGui::SameLine();
+        ImGui::Text("%s %ux", upscalerModeText(frame.appliedUpscaler), frame.sceneSamples);
         if (shortBar) ImGui::EndPopup();
     }
     ImGui::SameLine();

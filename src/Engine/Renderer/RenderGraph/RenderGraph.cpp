@@ -1,4 +1,5 @@
 #include "RenderGraph.h"
+#include "GraphProfiler.h"
 
 #include <Base/Logger.h>
 #include <Renderer/RenderTargetPool.h>
@@ -556,8 +557,8 @@ bool RenderGraph::execute(RenderContext* context) {
     return executePasses(context, false);
 }
 
-bool RenderGraph::executeForOutputs(RenderContext* context, const std::vector<PassGpuTiming>& timings) {
-    return executePasses(context, true, timings);
+bool RenderGraph::executeForOutputs(RenderContext* context, const std::vector<PassGpuTiming>& timings, GraphProfiler* profiler) {
+    return executePasses(context, true, timings, profiler);
 }
 
 void RenderGraph::cullUnusedPasses(std::vector<std::size_t>& order) const {
@@ -625,7 +626,7 @@ std::vector<RenderGraph::LeaseChanges> RenderGraph::framebufferLifetimes(const s
     return changes;
 }
 
-bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly, const std::vector<PassGpuTiming>& timings) {
+bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly, const std::vector<PassGpuTiming>& timings, GraphProfiler* profiler) {
     for (auto& output : exports_) output.published = {};
     if (outputsOnly) releaseTransientResources();
     stats_ = {};
@@ -667,7 +668,7 @@ bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly, const 
     RenderGraphPassInputs inputs;
     for (std::size_t i = 0; i < order.size(); ++i) {
         if (outputsOnly) for (const auto group : changes[i].acquire) acquireFramebuffer(group);
-        executePass(order[i], context, ready, inputs, timings);
+        executePass(order[i], context, ready, inputs, timings, profiler);
         if (outputsOnly) for (const auto group : changes[i].release) releaseFramebuffer(group);
     }
     for (auto& output : exports_) {
@@ -683,7 +684,7 @@ bool RenderGraph::executePasses(RenderContext* context, bool outputsOnly, const 
 
 void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
     std::vector<const RenderGraphResourceAccess*>& ready, RenderGraphPassInputs& inputs,
-    const std::vector<PassGpuTiming>& timings) {
+    const std::vector<PassGpuTiming>& timings, GraphProfiler* profiler) {
     const auto& pass = passes_[passIndex];
     // 记录本阶段的任何资源状态转换之前，先确认所需资源已就绪。
     ready.clear();
@@ -771,8 +772,10 @@ void RenderGraph::executePass(std::size_t passIndex, RenderContext* context,
     }
     const auto timing = std::find_if(timings.begin(), timings.end(), [&](const auto& entry) { return entry.pass == pass->name(); });
     const bool measured = timing != timings.end();
+    FrameTimingScope section(profiler ? profiler->passTimer(passIndex, pass->name()) : nullptr, profiler ? profiler->frame() : 0);
     FrameTimingScope timer(measured ? timing->timer : nullptr, measured ? timing->tag : 0);
     const auto result = pass->execute(context, inputs);
+    section.finish(result == RenderGraphPassResult::Success);
     timer.finish(measured && result == RenderGraphPassResult::Success && (!timing->keepSample || timing->keepSample()));
     if (result == RenderGraphPassResult::Skipped) {
         ++stats_.skippedPassCount;

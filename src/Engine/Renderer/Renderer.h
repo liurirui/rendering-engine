@@ -19,6 +19,7 @@ NAMESPACE_START
 class AssetManager;
 class DisplayRenderer;
 class FrameGpuTimer;
+class GraphProfiler;
 class FroxelTemporalHistory;
 class MeshRenderer;
 class PostProcessRenderer;
@@ -62,6 +63,8 @@ struct ViewSamplingHistory {
 };
 
 struct RenderedFrame {
+    // Scene 入口的 CPU 提取与前姿态匹配墙钟耗时，单位毫秒，包含在 renderFrame 总时长内。
+    double extractionMs = 0.;
     // 借用的线性 HDR 颜色纹理。TAAU 可发布显示尺寸，有效期到下次渲染、调整尺寸或销毁为止。
     const Texture2D* color = nullptr;
     // 渲染颜色纹理时的相机快照，仅在有颜色输出时有效。
@@ -171,7 +174,9 @@ public:
 
     // 返回 RenderedFrame::color，尺寸和借用期限与该字段一致。
     const Texture2D* render(Scene& scene, Camera& camera, const RenderFrameOptions& options = {});
-    RenderedFrame renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options = {});
+    // 可选分析器由宿主在本帧 prepare 后借出，仅本次调用内使用。
+    RenderedFrame renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options = {},
+        GraphProfiler* profiler = nullptr);
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options = {});
     // 接收显示帧缓冲的物理像素尺寸。场景目标沿用上一次成功采用的倍率。
     // 相同尺寸时也允许显式重试此前未成功分配的目标。
@@ -194,7 +199,7 @@ public:
 
 private:
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera,
-        RenderFrameOptions options, bool sceneInput);
+        RenderFrameOptions options, bool sceneInput, GraphProfiler* profiler = nullptr);
     bool synchronizeTargets(float scale);
     bool updateResolution(const RenderFrameOptions& options);
     RenderContext& renderContext_;

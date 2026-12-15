@@ -47,6 +47,8 @@
 #pragma comment(lib, "legacy_stdio_definitions")
 #endif
 
+#include <Application/ViewerProfiler.h>
+
 using namespace realtimerenderingengine;
 using std::to_string;
 
@@ -563,7 +565,17 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     bool snapshotWritten = false;
     std::optional<ViewerWindowRecovery> recovery;
     if (windowRecovery) recovery.emplace(window, std::filesystem::u8path(rootPath) / "logs/viewer-recovery/gl", false);
-    ViewerCadence cadence;
+    ViewerProfiler profiler;
+    std::optional<GraphProfiler> graphProfiler;
+    bool sampleProfiler = false;
+    std::uint64_t hostFrame = 0;
+    double limitMs = 0.;
+    RenderViewId lastView = frameOptions.viewId;
+    const auto resetProfiler = [&] {
+        profiler.reset();
+        if (graphProfiler) graphProfiler->reset();
+        limitMs = 0.;
+    };
     bool recoveryPassed = false;
     std::optional<ViewerProjectReplay> projectReplay;
     if (!replay.projectTrace.empty()) projectReplay.emplace(window, replay.projectTrace / "gl", replay.dpiReplay);
@@ -609,6 +621,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 ProjectEffects::copySettings(frameOptions, defaults);
                 const auto oldKind = update.previous->session.sceneEntry().kind;
                 if (oldKind == projects.current().session.sceneEntry().kind) applyViewerSceneOptions(oldKind, frameOptions);
+                resetProfiler();
                 prepareProject(oldKind);
                 screenShader.reset();
                 update.previous->session.close();
@@ -624,25 +637,33 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         glfwGetFramebufferSize(window, &display_w, &display_h);
         if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) || display_w <= 0 || display_h <= 0) {
             windowInput.suspend();
-            cadence = {};
+            resetProfiler();
             session.suspendFrame();
             if (recovery) recovery->observeMinimizedWindow();
             glfwWaitEventsTimeout(0.01);
             continue;
         }
+        if (!(lastView == frameOptions.viewId)) {
+            resetProfiler();
+            lastView = frameOptions.viewId;
+        }
+        ViewerFrameCosts costs;
+        costs.frame = ++hostFrame;
+        costs.limit = limitMs;
         if (projectReplay) projectReplay->beforeImports(session);
         session.pollImports(frameOptions);
         if (requestedSwapInterval != static_cast<int>(windowOptions.vsync))
             requestedSwapInterval = requestOpenGLSwapInterval(windowOptions.vsync);
         const float uiScale = projectReplay ? projectReplay->uiScale() :
             (recovery || noUi || lightingReplay ? 1.f : viewerWindowScale(window));
+        const double editorStart = glfwGetTime();
         if (!noUi) {
             windowInput.beforeUiFrame();
             workbenchUi.beginFrame(style.prepare(uiScale));
         }
         auto windowStatus = viewerWindowStatus(window, "OpenGL",
             requestedSwapInterval ? "Requested interval 1" : "Requested interval 0", display_w, display_h);
-        windowStatus.presentationFps = cadence.fps;
+        windowStatus.presentationFps = profiler.live().fps();
         windowStatus.uiScale = uiScale;
         auto layout = workspace.layout(windowStatus, !noUi);
         const auto* previous = windowInput.previous(layout, session, frameOptions.viewId);
@@ -664,8 +685,10 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             previous = windowInput.previous(layout, session, frameOptions.viewId);
             editorUI.interact(scene, session.document(), previous, actions);
         }
+        const double editorEnd = glfwGetTime();
         const auto input = windowInput.sample(session.isTemporalDemo(), previous, noUi ? nullptr : &actions);
         const auto& area = layout.pixels;
+        const double resizeStart = glfwGetTime();
         renderer.resize(area.size.x, area.size.y);
         glViewport(0, 0, display_w, display_h);
         const auto& clearColor = frameOptions.clearColor;
@@ -673,6 +696,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         glClear(GL_COLOR_BUFFER_BIT);
 
 
+        const double resizeEnd = glfwGetTime();
         if (!replay.tick) {
             double time;
             if (lightingReplay) time = lightingReplay->frameTime();
@@ -689,7 +713,24 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             }
         }
         const auto meshRevision = scene.meshEditRevision();
-        const auto frame = renderer.renderFrame(scene, session.camera(), frameOptions);
+        const double renderStart = glfwGetTime();
+        // 宿主下一帧才响应面板可见性。非工作台或面板关闭时不发逐阶段查询，也不读取绘制状态。
+        costs.detailed = sampleProfiler;
+        if (costs.detailed) {
+            if (!graphProfiler) graphProfiler.emplace(openGLRenderContext);
+            graphProfiler->prepare(hostFrame, frameOptions.viewId);
+            openGLRenderContext.beginDrawStatistics();
+        } else graphProfiler.reset();
+        const auto frame = renderer.renderFrame(scene, session.camera(), frameOptions,
+            graphProfiler ? &*graphProfiler : nullptr);
+        const double renderEnd = glfwGetTime();
+        costs.update = 1000. * (editorStart - frameStart + resizeStart - editorEnd + renderStart - resizeEnd);
+        costs.render = 1000. * (resizeEnd - resizeStart + renderEnd - renderStart);
+        costs.extraction = frame.extractionMs;
+        costs.scene = frame.sceneExtent;
+        costs.display = frame.displayExtent;
+        costs.samples = frame.sceneSamples;
+        costs.upscaler = frame.appliedUpscaler;
         frameOptions.resetMotionHistory = false;
         // 只有 OpenGL 窗口视口在这里从左上原点换到左下原点。
         glViewport(area.origin.x, display_h - area.origin.y - area.size.y, area.size.x, area.size.y);
@@ -715,6 +756,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             openGLRenderContext.draw(*screenQuad, 0, 6);
         }
         glViewport(0, 0, display_w, display_h);
+        if (costs.detailed) costs.draws = openGLRenderContext.endDrawStatistics();
+        const double screenEnd = glfwGetTime();
+        costs.screen = 1000. * (screenEnd - renderEnd);
         EditorPresentation presentation;
         presentation.layout = layout;
         if (displayedFrame) {
@@ -727,10 +771,13 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         if (!noUi) {
             ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
             EditorWindowControls windowControls{windowOptions, windowStatus};
+            windowControls.profiler = &profiler;
             auto controls = projects.interaction();
             const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
             editorUI.draw(renderer, scene, assetManager, frame, presentation,
                 frameOptions, action, session.document(), session.textures(), textureAction, &windowControls, &controls, &workspace);
+            sampleProfiler = windowControls.sampleProfiler;
+            if (windowControls.resetProfiler) resetProfiler();
             if (windowControls.resetCamera) windowInput.resetCamera(session, frameOptions);
             if (editorUI.applyFocus(scene, session.camera(), layout)) {
                 // 临时面板在图像上方，窄屏时会挡住聚焦后的中心。常驻停靠布局保持原样。
@@ -749,11 +796,16 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             workbenchUi.render();
         }
 
+        costs.editor = 1000. * (editorEnd - editorStart + glfwGetTime() - screenEnd);
         const bool capture = recovery || snapshot || (lightingReplay && lightingReplay->wantsPixels()) ||
             (projectReplay && projectReplay->wantsPixels());
         auto windowPixels = capture ? readOpenGLWindowRgb(display_w, display_h) : std::vector<std::uint8_t>{};
+        const double swapStart = glfwGetTime();
         glfwSwapBuffers(window);
-        cadence.presented(glfwGetTime());
+        const double presentedAt = glfwGetTime();
+        costs.swap = 1000. * (presentedAt - swapStart);
+        profiler.presented(presentedAt, costs);
+        if (graphProfiler) profiler.updateGpu(*graphProfiler);
         windowInput.presented({layout, scene.getInstanceId(), frameOptions.viewId, frame.view,
             presentation.content, frame.displayLensRemapsCoordinates, meshRevision});
         if (lightingReplay) {
@@ -783,7 +835,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         }
         if (clockTest.presented(session, frameOptions.time, displayedFrame, frameStart)) break;
         if (loader.presented(renderer.getRenderStats(), displayedFrame)) break;
+        const double limitStart = glfwGetTime();
         limitViewerFrameRate(frameStart, windowOptions.frameLimit);
+        limitMs = windowOptions.frameLimit ? 1000. * (glfwGetTime() - limitStart) : 0.;
     }
 #ifdef __EMSCRIPTEN__
     EMSCRIPTEN_MAINLOOP_END;

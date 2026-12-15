@@ -808,6 +808,7 @@ void OpenGLRenderContext::draw(const Geometry& resource, std::uint32_t first, st
     }
     glBindVertexArray(geometry->vao);
     glDrawArrays(glTopology(topology), first, count);
+    recordDraw(topology, false, count);
     glBindVertexArray(0);
     restoreDrawParameters();
 }
@@ -825,6 +826,7 @@ void OpenGLRenderContext::drawIndexed(const Geometry& resource, std::uint32_t fi
         return;
     }
     glBindVertexArray(geometry->vao);
+    recordDraw(topology, true, count);
     glDrawElements(glTopology(topology), count, geometry->desc.indexType == IndexType::UInt16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
         reinterpret_cast<const void*>(first * indexSize(geometry->desc.indexType)));
     glBindVertexArray(0);
@@ -848,6 +850,7 @@ bool OpenGLRenderContext::drawIndirect(const Geometry& resource, const Buffer& c
     glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &previousCommands);
     glBindVertexArray(geometry->vao);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, name);
+    recordDraw(topology, false, 0, true);
     glDrawArraysIndirect(glTopology(topology), reinterpret_cast<const void*>(offset));
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, static_cast<GLuint>(previousCommands));
     glBindVertexArray(static_cast<GLuint>(previousArray));

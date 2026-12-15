@@ -9,6 +9,7 @@
 #include "Surface/SceneVelocityPass.h"
 #include "Surface/ScreenSpaceReflection.h"
 #include "RenderGraph/RenderGraph.h"
+#include "RenderGraph/GraphProfiler.h"
 #include "Volume/FroxelTemporalHistory.h"
 #include <Assets/AssetManager.h>
 #include <Base/Logger.h>
@@ -222,7 +223,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
 }
 
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
-    RenderFrameOptions options, bool sceneInput) {
+    RenderFrameOptions options, bool sceneInput, GraphProfiler* profiler) {
     applyVolumeProfiles(options, camera.position());
     lastClusterLights_.reset();
     lastReflectionMeasurement_.reset();
@@ -542,11 +543,14 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         slot != fogProfiles_.end() && slot->second->viewId() == options.viewId) {
         fogProfiles_.erase(slot);
     }
-    const bool graphValid = fogProfile ? frameGraph_.executeForOutputs(&renderContext_, fogProfile->beginFrame(*meshRenderer_)) :
-        frameGraph_.executeForOutputs(&renderContext_);
+    FrameTimingScope graphTiming(profiler ? profiler->graphTimer() : nullptr, profiler ? profiler->frame() : 0);
+    const std::vector<RenderGraph::PassGpuTiming> noTimings;
+    const bool graphValid = frameGraph_.executeForOutputs(&renderContext_,
+        fogProfile ? fogProfile->beginFrame(*meshRenderer_) : noTimings, profiler);
     const bool sceneWritten = graphValid && frameGraph_.wasWritten(sceneOutput.hdr);
     frame.color = sceneWritten ? frameGraph_.exportedTexture(hdrExport) : nullptr;
     if (frame.color) frame.hdrResourceName = frameGraph_.exportedTextureName(hdrExport);
+    graphTiming.finish(frame.color != nullptr);
     timing.finish(frame.color != nullptr);
     lastRenderGraphStats_ = frameGraph_.stats();
     if (viewExposure) viewExposure->finish(frameGraph_, sceneWritten ? exposure : ExposureFrameOutput{}, options.time);

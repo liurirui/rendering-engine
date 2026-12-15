@@ -47,10 +47,16 @@ struct EditorPresentation {
     WorkspaceLayout layout;
 };
 
+class ViewerProfiler;
+
 struct EditorWindowControls {
     ViewerPresentationSettings& requested;
     ViewerWindowStatus applied;
     bool resetCamera = false;
+    // 只借用当前界面帧；重置由宿主同步清除异步查询的历史。
+    ViewerProfiler* profiler = nullptr;
+    bool resetProfiler = false;
+    bool sampleProfiler = false; // 面板实际可见时请求下一帧的设备统计。
 };
 
 // 编辑器 UI 负责开发期控制和操作，但不拥有 Engine 资源或渲染对象的生命周期；
