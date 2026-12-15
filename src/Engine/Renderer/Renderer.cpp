@@ -431,6 +431,19 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         if (options.needsTemporalResolve() && capture.isValid() && feedbackMotion.isValid()) {
             if (useTemporal) {
                 reactive = TemporalReactiveInputs{reprojection.rawInput, upscaleInput.reactiveCoverage, history->transparentBounds};
+                // 自定义着色器未承诺写入覆盖率，不能把其未定义的附件值当作可见性。
+                const auto& queue = sceneOutput.surfaceQueue;
+                const auto builtin = [](const RenderItem& item) { return item.shader.name == ShaderLibrary::DefaultLitShaderName(); };
+                if (queue && !queue->transparentItems.empty() &&
+                    std::all_of(queue->transparentItems.begin(), queue->transparentItems.end(), builtin) &&
+                    std::all_of(queue->opaqueItems.begin(), queue->opaqueItems.end(), builtin)) {
+                    reactive->currentMask = historyCapture_.addVisibleTransparency(frameGraph_, renderContext_,
+                        assetManager_.getShaderLibrary(), history->feedback, sceneOutput.emissiveMask, historyExtent, upscaleInput.jitterUV);
+                }
+                if (previousFeedback && history->feedback.hasPreviousCoverage) {
+                    const auto& mask = history->feedback.coverage[1 - history->feedback.writeIndex];
+                    reactive->previousMask = frameGraph_.importInitializedTexture("previous visible transparency", *mask->colorTexture());
+                }
             }
             resolved = historyCapture_.addResolve(frameGraph_, renderContext_, assetManager_.getShaderLibrary(), history->feedback,
                 capture, reprojection.clippedInput, feedbackMotion, previousFeedback, historyExtent, upscaleInput, reactive);
@@ -691,7 +704,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             frame.temporalResolvedHistory = frameGraph_.exportedTexture(resolved.colorDepth);
             frame.temporalFeedback = frameGraph_.exportedTexture(resolved.feedback);
             if (frame.temporalResolvedHistory && frame.temporalFeedback) {
-                history->feedback.commit();
+                history->feedback.commit(reactive && reactive->currentMask.isValid() && frameGraph_.wasWritten(reactive->currentMask));
                 if (reactive) history->transparentBounds = reactive->current;
             }
         }

@@ -12,6 +12,7 @@
 #include "mesh_editing_fixture.h"
 #include "mesh_project_fixture.h"
 #include "rigid_instancing_fixture.h"
+#include "temporal_coverage_fixture.h"
 #include <Application/ProjectDocument.h>
 #include <Application/ProjectAnimation.h>
 #include <sstream>
@@ -5035,6 +5036,7 @@ static void run() {
     verifySceneErrorBoundary(context);
     verifyUniformBindingBoundary(context);
     rigid_instancing_test::verify();
+    verifyTemporalCoverage(context, readColor);
     verifyCascadeAtlasFallback(context);
     if (glDebugMessageCallback) {
         glEnable(GL_DEBUG_OUTPUT); glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);

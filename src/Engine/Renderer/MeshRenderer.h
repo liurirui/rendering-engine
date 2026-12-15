@@ -30,7 +30,8 @@ class FroxelTemporalHistory;
 struct ScenePassOutput {
     RenderGraphResourceHandle hdr;
     RenderGraphResourceHandle multisampledHdr;
-    RenderGraphResourceHandle emissiveMask; // 与 hdr 一样是单采样纹理，多重采样解析后也遵守此约定。
+    // 与 hdr 一样是单采样纹理。内建路径 RGB 为自发光，A 为深度测试后透明片元的合成覆盖率。
+    RenderGraphResourceHandle emissiveMask;
     RenderGraphResourceHandle singleSampleDepth;
     std::shared_ptr<const RenderQueue> surfaceQueue;
     std::shared_ptr<const ClusterLightGrid> clusterLights;

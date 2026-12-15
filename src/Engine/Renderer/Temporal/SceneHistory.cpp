@@ -107,6 +107,39 @@ static RenderGraphFramebufferViews createHistoryOutput(RenderGraph& graph, const
     return graph.createTransientFramebuffer(name, desc);
 }
 
+RenderGraphResourceHandle SceneHistoryCapture::addVisibleTransparency(RenderGraph& graph, RenderContext& context,
+    ShaderLibrary& shaders, SceneHistoryTargets& feedback, RenderGraphResourceHandle emissiveMask,
+    glm::ivec2 extent, glm::vec2 jitterUV) {
+    if (!quad_ || !emissiveMask.isValid()) return {};
+    const auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::ExternalReactiveMaskShaderName()),
+        ShaderPassType::Forward, {"ENGINE_VISIBLE_TRANSPARENCY"});
+    if (!shader) return {};
+    auto& target = feedback.coverage[feedback.writeIndex];
+    if (!target || target->width() != extent.x || target->height() != extent.y) {
+        RenderTargetDesc desc;
+        desc.debugName = "temporal/visible-transparency";
+        desc.width = extent.x;
+        desc.height = extent.y;
+        auto& color = desc.colors.emplace_back();
+        color.format = TextureFormat::R8_UNorm;
+        color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+        auto candidate = std::make_unique<RenderTarget>(context, desc);
+        if (!candidate->isValid()) return {};
+        target = std::move(candidate);
+    }
+    const auto mask = graph.importTexture("visible transparency", *target->colorTexture());
+    graph.addPass("visible transparency", {{emissiveMask, TextureAccess::ShaderSample}, {mask, TextureAccess::ColorAttachment}},
+        [shader, emissiveMask, jitterUV, output = target.get(), quad = quad_.get()]
+        (RenderContext* ctx, const RenderGraphPassInputs& inputs) {
+            return drawHistoryPass(*ctx, *output, *shader, *quad, "visible transparency", [&] {
+                shader->setVec2("jitterUV", jitterUV);
+                shader->setInt("emissiveCoverage", 0);
+                ctx->bindTexture2D(0, inputs.sampledTexture(emissiveMask));
+            });
+        });
+    return mask;
+}
+
 RenderGraphResourceHandle SceneHistoryCapture::addExternalReactiveMask(RenderGraph& graph, RenderContext& context,
     ShaderLibrary& shaders, const UpscaleFrameInput& frame, ReactiveMaskGrid grid) {
     if (grid == ReactiveMaskGrid::None) return {};
@@ -256,7 +289,12 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
     std::vector<RenderGraphResourceAccess> accesses{{current, TextureAccess::ShaderSample},
         {color, TextureAccess::ColorAttachment}, {state, TextureAccess::ColorAttachment}};
     RenderGraphResourceHandle priorState;
+    // 首帧也需要生成当前遮罩，供下一次成功反馈使用。
+    if (reactive && reactive->currentMask.isValid())
+        accesses.push_back(RenderGraphResourceAccess::sampleIfWritten(reactive->currentMask));
     if (previous) {
+        if (reactive && reactive->previousMask.isValid())
+            accesses.push_back(RenderGraphResourceAccess::sampleIfAvailable(reactive->previousMask));
         priorState = graph.importInitializedTexture("previous feedback state", *previous->colorTexture(1));
         for (auto input : {clipped, velocity, priorState}) accesses.emplace_back(input, TextureAccess::ShaderSample);
         if (reactive) accesses.emplace_back(reactive->unfiltered, TextureAccess::ShaderSample);
@@ -277,6 +315,15 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
                 if (reactive) {
                     shader->setInt("unfilteredHistory", 4);
                     ctx->bindTexture2D(4, inputs.sampledTexture(reactive->unfiltered));
+                    // 遮罩缺失或切换采样状态失败时退回原边界。未启用的采样器指向已绑定的二维纹理。
+                    const auto bindMask = [&](RenderGraphResourceHandle mask, int slot, const char* sampler, const char* enabled) {
+                        const auto* texture = inputs.sampledTexture(mask);
+                        const bool bound = texture && ctx->bindPassTexture2D(slot, *texture);
+                        shader->setInt(sampler, bound ? slot : 0);
+                        shader->setBool(enabled, bound);
+                    };
+                    bindMask(reactive->currentMask, 5, "currentCoverage", "useCurrentCoverage");
+                    bindMask(reactive->previousMask, 6, "previousCoverage", "usePreviousCoverage");
                     shader->setVec2("reactiveMin", reactive->current.minUV);
                     shader->setVec2("reactiveMax", reactive->current.maxUV);
                     shader->setVec2("previousReactiveMin", reactive->previous.minUV);

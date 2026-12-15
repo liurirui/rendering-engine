@@ -18,15 +18,25 @@ struct TemporalReactiveInputs {
     RenderGraphResourceHandle unfiltered;
     TemporalUvBounds current;
     TemporalUvBounds previous;
+    // 稳定历史网格的可见透明响应。当前和前帧独立降级到各自的保守边界。
+    RenderGraphResourceHandle currentMask;
+    RenderGraphResourceHandle previousMask;
 };
 
 // 每个视口独占一对目标。只有本次捕获和场景 HDR 均已成功发布，才交换读写位置。
 struct SceneHistoryTargets {
     std::array<std::unique_ptr<RenderTarget>, 2> targets;
+    // 仅有透明物的时域反馈才申请 R8，写侧和反馈共用下标，避免失败帧错配。
+    std::array<std::unique_ptr<RenderTarget>, 2> coverage;
+    bool hasPreviousCoverage = false;
     unsigned writeIndex = 0;
     bool hasPrevious = false;
     const RenderTarget* previousTarget() const { return hasPrevious ? targets[1 - writeIndex].get() : nullptr; }
-    void commit() { writeIndex = 1 - writeIndex; hasPrevious = true; }
+    void commit(bool withCoverage = false) {
+        writeIndex = 1 - writeIndex;
+        hasPrevious = true;
+        hasPreviousCoverage = withCoverage;
+    }
     RenderTarget* acquireWriteTarget(RenderContext& context, glm::ivec2 extent, bool withFeedback);
 };
 
@@ -59,6 +69,8 @@ public:
         bool clipColors, bool useForegroundMotion);
     UpscaleOutput addSceneColor(RenderGraph& graph, ShaderLibrary& shaders, RenderGraphResourceHandle resolved,
         const UpscaleFrameInput& frame, glm::ivec2 extent, bool sharpen);
+    RenderGraphResourceHandle addVisibleTransparency(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
+        SceneHistoryTargets& feedback, RenderGraphResourceHandle emissiveMask, glm::ivec2 extent, glm::vec2 jitterUV);
     RenderGraphResourceHandle addExternalReactiveMask(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
         const UpscaleFrameInput& frame, ReactiveMaskGrid grid);
     TemporalResolveExports addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, SceneHistoryTargets& targets,
