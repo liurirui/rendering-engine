@@ -24,6 +24,8 @@ const char* label(std::string_view id) {
     if (id == "ior") return uiText("Index of Refraction");
     if (id == "thickness") return uiText("Glass Thickness (world units)");
     if (id == "absorption") return uiText("Absorption (per world unit)");
+    if (id == "terrainDetail") return uiText("Stylized Terrain");
+    if (id == "foliageLighting") return uiText("Stylized Foliage");
     if (id == "weightedTransparency") return uiText("Weighted Transparency");
     if (id == "shadingModel") return uiText("Shading Model");
     if (id == "toon.light") return uiText("Light Color");

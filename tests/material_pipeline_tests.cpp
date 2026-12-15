@@ -5495,6 +5495,18 @@ void main() {
             require(glm::length(sample(SceneStyle::Cel, 0.f) - original) < 1e-5f &&
                 glm::length(sample(SceneStyle::Material) - original) < 1e-5f &&
                 mesh.resolvedMaterial().shadingModel != ShadingModel::Toon, "style leaked to the next view or material");
+            // 同一片元在两种视图之间切换，户外效果不得污染材质原貌或显式 Toon。
+            require(mesh.setMaterialOverride("baseColor", glm::vec3(.12f, .7f, .18f)), "leaf pigment failed");
+            const auto green = sample(SceneStyle::Material);
+            const auto litGreen = sample(SceneStyle::Illustrated);
+            require(mesh.setMaterialOverride("foliageLighting", true), "foliage override failed");
+            require(sample(SceneStyle::Illustrated).g > litGreen.g + .004f &&
+                glm::length(sample(SceneStyle::Material) - green) < 1e-5f, "foliage response or bypass failed");
+            require(mesh.setMaterialOverride("foliageLighting", false) &&
+                mesh.setMaterialOverride("terrainDetail", true), "terrain override failed");
+            require(glm::length(sample(SceneStyle::Illustrated) - litGreen) > .001f &&
+                glm::length(sample(SceneStyle::Material) - green) < 1e-5f, "terrain response or bypass failed");
+            require(mesh.setMaterialOverride("baseColor", glm::vec3(.75f)), "restore neutral diffuse failed");
             require(mesh.setMaterialOverride("shadingModel", ShadingModel::Toon), "toon style override failed");
             const auto authored = sample(SceneStyle::Material);
             require(glm::length(sample(SceneStyle::Cel) - authored) < 1e-5f && glm::length(authored - original) > .01f,

@@ -36,6 +36,14 @@ ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAs
         return define == "MATERIAL_NORMAL_MAP" || define == "MATERIAL_TOON";
     }), defines.end());
     if (toon) defines.emplace_back("MATERIAL_TOON");
+    if (handle.name == ShaderLibrary::DefaultLitShaderName()) {
+        // 户外变体由有效材质决定，允许实例覆盖关闭基材质上的效果。
+        defines.erase(std::remove_if(defines.begin(), defines.end(), [](const auto& define) {
+            return define == "MATERIAL_TERRAIN_DETAIL" || define == "MATERIAL_FOLIAGE_LIGHTING";
+        }), defines.end());
+        if (!toon && material.terrainDetail) defines.emplace_back("MATERIAL_TERRAIN_DETAIL");
+        if (!toon && material.foliageLighting) defines.emplace_back("MATERIAL_FOLIAGE_LIGHTING");
+    }
     if (supportsNormalMapping && material.hasNormalMap())
         defines.emplace_back("MATERIAL_NORMAL_MAP");
     return handle;

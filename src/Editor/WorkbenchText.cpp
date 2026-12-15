@@ -313,6 +313,8 @@ const char* translation(std::string_view key) {
         {"Glass Thickness (world units)", "玻璃厚度（世界单位）"},
         {"Absorption (per world unit)", "吸收系数（每世界单位）"},
         {"Weighted Transparency", "加权透明"},
+        {"Stylized Terrain", "风格化地表"},
+        {"Stylized Foliage", "风格化树冠光照"},
         {"Shading Model", "着色模型"},
         {"Light Color", "亮部颜色"},
         {"Shadow Color", "暗部颜色"},

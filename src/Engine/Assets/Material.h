@@ -72,6 +72,9 @@ public:
     float normalScale = 1.0f;
     float occlusionStrength = 1.0f;
     bool doubleSided = false;
+    // 仅影响风格化视图中的内置 Lit。地表纹理锚定世界空间，适用于静态地形。
+    bool terrainDetail = false;
+    bool foliageLighting = false; // 绿色树冠的包裹光与逆光，仍受方向光阴影约束。
     float transmission = 0.0f; // 透过实体材质的光照比例，与覆盖率 opacity 独立。
     float transmissionThickness = 0.0f; // 沿表面法线的厚度，使用世界单位。
     glm::vec3 transmissionAbsorption{0.0f}; // 线性 RGB 吸收系数，单位为世界距离的倒数。
