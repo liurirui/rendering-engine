@@ -164,6 +164,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         const auto prepareProject = [&](ViewerSceneKind previous) {
             auto& session = projects.current().session;
             prepareViewerProjectFrame(session, previous, options, replay.tick);
+            session.document().effects().bind(options);
             windowInput.bind(session);
             editor.selectNode(session.scene(), session.initialSelection(), session.sceneEntry().kind == ViewerSceneKind::PbrGrid);
         };

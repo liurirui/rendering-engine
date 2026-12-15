@@ -20,7 +20,7 @@ auto fields(T& o) {
     auto& r = o.pixelRipple;
     auto& s = o.screenSpaceReflection;
     auto& dof = o.depthOfField;
-    return std::tie(o.clearColor, d.exposure, d.autoExposure, d.grade, d.lens, d.toneCurve, d.filmicWhitePoint, d.dither,
+    return std::tie(o.clearColor, o.sceneStyle, d.exposure, d.autoExposure, d.grade, d.lens, d.toneCurve, d.filmicWhitePoint, d.dither,
         dof.enabled, dof.focusMeters, dof.fNumber, dof.sensorHeightMm, dof.maxRadiusPixels,
         o.analyticFog, f.enabled, f.directionalLighting, f.localLighting, f.temporal,
         f.tileSize, f.depthSlices, f.budgetTileLimit, o.screenSpaceAo,
@@ -71,9 +71,11 @@ auto groups(T& o) {
     auto& filter = radial.pixelFilter;
     auto& r = o.pixelRipple;
     auto& shutter = o.shutterBlur;
+    auto& style = o.sceneStyle;
     const auto group = [](std::string_view key, auto&... values) { return std::make_pair(key, std::tie(values...)); };
     return std::make_tuple(
         group("background", o.clearColor.r, o.clearColor.g, o.clearColor.b, o.clearColor.a),
+        group("style", style.mode, style.strength, style.softness, style.shadowTint.r, style.shadowTint.g, style.shadowTint.b),
         group("grid", f.tileSize, f.depthSlices, f.budgetTileLimit, local.depthSamples,
             local.maxLightsPerVoxel, local.maxShadowedLightsPerVoxel, f.temporal.enabled, f.temporal.jitter, f.temporal.feedback),
         group("occlusion", ao.enabled, ao.radius, ao.strength, ao.algorithm),
@@ -87,8 +89,9 @@ auto groups(T& o) {
 
 // 同一份字段表用于读、写与变更检测。辅助参数保留命名分组，以便定位损坏的项目。
 template<class T, class Visit>
-void extraFields(T& options, Visit visit) {
+void extraFields(T& options, bool withStyle, Visit visit) {
     const auto apply = [&](const auto& group) {
+        if (!withStyle && group.first == "style") return;
         std::apply([&](auto&... values) { visit(group.first, values...); }, group.second);
     };
     std::apply([&](const auto&... entries) { (apply(entries), ...); }, groups(options));
@@ -120,6 +123,12 @@ void decode(std::istream& in, T& value) {
 }
 
 bool valid(const Options& o) {
+    const auto& style = o.sceneStyle;
+    if (style.mode != SceneStyle::Material && style.mode != SceneStyle::Illustrated && style.mode != SceneStyle::Cel)
+        return false;
+    const auto unit = [](float v) { return v >= 0.f && v <= 1.f; };
+    if (!unit(style.strength) || !unit(style.softness) || style.softness > .5f ||
+        !unit(style.shadowTint.r) || !unit(style.shadowTint.g) || !unit(style.shadowTint.b)) return false;
     const auto& f = o.froxelFog;
     const auto samples = o.radialBlur.pixelFilter.samples;
     const auto ao = o.screenSpaceAo.algorithm;
@@ -134,10 +143,10 @@ bool valid(const Options& o) {
 }
 
 constexpr std::size_t maxVolumeBytes = 4 * 1024 * 1024;
-void writeSettings(std::ostream& out, const Options& o) {
+void writeSettings(std::ostream& out, const Options& o, bool withStyle = true) {
     check(valid(o));
     out << std::setprecision(std::numeric_limits<float>::max_digits10);
-    extraFields(o, [&](std::string_view group, auto... values) {
+    extraFields(o, withStyle, [&](std::string_view group, auto... values) {
         out << group;
         ((out << ' ' << encoded(values)), ...);
         out << '\n';
@@ -152,9 +161,9 @@ void writeSettings(std::ostream& out, const Options& o) {
     out << "profiles " << text.size() << '\n' << text;
 }
 
-Options readSettings(std::istream& in) {
+Options readSettings(std::istream& in, bool withStyle = true) {
     Options next;
-    extraFields(next, [&](std::string_view group, auto&... values) {
+    extraFields(next, withStyle, [&](std::string_view group, auto&... values) {
         expect(in, group);
         (decode(in, values), ...);
     });
@@ -290,18 +299,24 @@ void ProjectEffects::publish(State next) {
 
 void ProjectEffects::write(std::ostream& out) const {
     const auto* source = options_ ? options_ : loaded_ ? &*loaded_ : nullptr;
-    out << "effects 1 " << int(source != nullptr) << '\n';
-    if (source) writeSettings(out, *source);
+    // 未使用风格参数的工程继续写旧格式。关闭风格后也保留用户调过的参数。
+    const SceneStyleSettings defaults;
+    const bool styled = source && (source->sceneStyle.mode != defaults.mode ||
+        source->sceneStyle.strength != defaults.strength || source->sceneStyle.softness != defaults.softness ||
+        source->sceneStyle.shadowTint != defaults.shadowTint);
+    out << "effects " << (styled ? 2 : 1) << ' ' << int(source != nullptr) << '\n';
+    if (source) writeSettings(out, *source, styled);
 }
 
 ProjectEffects::State ProjectEffects::read(std::istream& in, bool present) const {
     if (!present) return initial_;
     expect(in, "effects");
-    check(number(in) == 1);
+    const auto version = number(in);
+    check(version == 1 || version == 2);
     const auto enabled = number(in);
     check(enabled <= 1);
     if (!enabled) return initial_;
-    return readSettings(in);
+    return readSettings(in, version == 2);
 }
 
 NAMESPACE_END

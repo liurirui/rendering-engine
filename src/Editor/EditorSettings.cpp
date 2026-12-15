@@ -287,6 +287,18 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
     const auto sampleFallback = frame.sceneSampleFallback;
     ImGui::Checkbox(uiText("Light Markers"), &frameOptions.debugLightMarkers);
     drawWindowControls(windowControls);
+    auto& style = frameOptions.sceneStyle;
+    int mode = static_cast<int>(style.mode);
+    const char* styles[] = {"材质原貌", "动画插画", "卡通分阶"};
+    if (ImGui::Combo(fieldLabel("场景风格").c_str(), &mode, styles, IM_ARRAYSIZE(styles)))
+        style.mode = static_cast<SceneStyle>(mode);
+    if (style.mode != SceneStyle::Material && ImGui::TreeNode("场景着色")) {
+        ImGui::SliderFloat(fieldLabel("风格强度").c_str(), &style.strength, 0.f, 1.f, "%.2f");
+        ImGui::SliderFloat(fieldLabel("明暗过渡").c_str(), &style.softness, 0.f, .5f, "%.2f");
+        ImGui::ColorEdit3(fieldLabel("暗部色调").c_str(), &style.shadowTint.x);
+        ImGui::TextWrapped("作用于内置光照材质。专用 Toon 材质沿用独立色阶，天空与水面单独着色。");
+        ImGui::TreePop();
+    }
     ImGui::TextUnformatted("SSAA 每轴倍率");
     auto& ssaa = frameOptions.ssaa;
     if (ImGui::RadioButton("1x", ssaa.scale == SsaaScale::Off)) ssaa.scale = SsaaScale::Off;

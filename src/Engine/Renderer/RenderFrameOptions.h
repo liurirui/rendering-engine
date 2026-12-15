@@ -539,6 +539,16 @@ inline glm::ivec2 ssaaExtent(glm::ivec2 display, SsaaScale scale, std::uint32_t 
     return {axis(display.x), axis(display.y)};
 }
 
+// 视图级光照风格不改写材质资产。专用 Toon 材质保留自己的色阶和面部遮罩。
+enum class SceneStyle { Material, Illustrated, Cel };
+
+struct SceneStyleSettings {
+    SceneStyle mode = SceneStyle::Material;
+    float strength = 1.f;
+    float softness = .12f; // 受光余弦域内的半过渡宽度。
+    glm::vec3 shadowTint{.52f, .74f, 1.f}; // 线性 RGB，调制环境漫反射。
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -599,6 +609,7 @@ struct RenderFrameOptions {
     float lodErrorPixels = 3.f;
     // 允许相邻且绑定状态一致的不透明刚体合批，关闭时保留逐物绘制。
     bool enableInstancing = true;
+    SceneStyleSettings sceneStyle;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

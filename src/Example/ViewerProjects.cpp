@@ -36,6 +36,7 @@ ViewerProject::ViewerProject(RenderContext& context, const std::string& rootPath
 void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous, RenderFrameOptions& options,
     std::optional<unsigned> tick) {
     const auto next = session.sceneEntry().kind;
+    options.sceneStyle = {};
     if (previous != next) {
         if (previous == ViewerSceneKind::Windtide) {
             options.analyticFog = {};

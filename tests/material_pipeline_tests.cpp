@@ -2330,6 +2330,24 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
                 live.renderScale == .67f && live.froxelFog.measureGpu && live.depthOfField.exportCircleOfConfusion &&
                 live.time == 73.f && live.pixelRipple.startTimeSeconds == 29.f && reopened.save(file) && read(file) == bytes,
                 "effects or host settings did not survive project load");
+            // v1 项目保持原样。v2 的场景风格独立于材质，可撤销，坏文件不能污染当前视图。
+            require(live.sceneStyle.mode == SceneStyle::Material, "legacy project inherited a lighting style");
+            auto styled = options;
+            styled.sceneStyle = {SceneStyle::Cel, .8f, .04f, {.45f, .6f, .92f}};
+            const auto styleFile = folder / "styled.renderproj";
+            require(effects.edit(styled) && options.sceneStyle.mode == SceneStyle::Cel &&
+                history.undo(scene) && options.sceneStyle.mode == SceneStyle::Material &&
+                history.redo(scene) && doc.save(styleFile), "style edit lost undo or redo");
+            auto styleText = read(styleFile);
+            const auto startStyle = styleText.find("style 2 ");
+            require(startStyle != std::string::npos && reopened.open(styleFile) &&
+                live.sceneStyle.mode == SceneStyle::Cel && live.sceneStyle.strength == .8f &&
+                live.sceneStyle.softness == .04f && live.sceneStyle.shadowTint == styled.sceneStyle.shadowTint &&
+                reopened.save(styleFile) && read(styleFile) == styleText, "lighting style did not round trip");
+            styleText.replace(startStyle, 8, "style 9 ");
+            std::ofstream(folder / "bad-style.renderproj", std::ios::binary) << styleText;
+            require(!reopened.open(folder / "bad-style.renderproj") && live.sceneStyle.mode == SceneStyle::Cel &&
+                reopened.open(file) && live.sceneStyle.mode == SceneStyle::Material, "invalid or legacy style leaked");
             std::cout << "Effects: 2 ordered volumes, fog off, host diagnostics retained, exact round trip\n";
         }
         {
@@ -5353,6 +5371,39 @@ void main() {
             require(glm::length(centerPixel(renderer.render(scene, camera, options)) - expected) < 1e-4f,
                 "unexpected HDR center pixel");
         };
+
+        {
+            Scene styledScene("scene lighting styles");
+            styledScene.createModel("tests/fixtures/red.gltf", assets);
+            auto* key = static_cast<DirectionLight*>(styledScene.AddLight(
+                LightType::Direction, glm::vec3(-.92f, 0.f, -.39f), glm::vec3(1.f), 3.f));
+            key->shadowSettings.width = 0;
+            auto& mesh = *styledScene.getMeshNodes().front()->getMeshes().front();
+            require(mesh.setMaterialOverride("baseColor", glm::vec3(.75f)) &&
+                mesh.setMaterialOverride("metallic", 0.f) &&
+                mesh.setMaterialOverride("map.baseColor", MaterialTexture{}), "neutral diffuse setup failed");
+            RenderFrameOptions view;
+            const auto sample = [&](SceneStyle mode, float strength = 1.f) {
+                view.sceneStyle.mode = mode;
+                view.sceneStyle.strength = strength;
+                return centerPixel(renderer.render(styledScene, camera, view));
+            };
+            // 入射余弦约 0.39，落在第一个亮阶内。三种风格在 HDR 阶段就应分开。
+            const auto original = sample(SceneStyle::Material);
+            const auto illustrated = sample(SceneStyle::Illustrated);
+            const auto cel = sample(SceneStyle::Cel);
+            std::cout << "Scene style HDR red (original, illustrated, cel): " << original.r << ' '
+                      << illustrated.r << ' ' << cel.r << '\n';
+            require(illustrated.r > original.r + .01f && cel.r > illustrated.r + .01f,
+                "scene lighting styles did not alter direct diffuse response");
+            require(glm::length(sample(SceneStyle::Cel, 0.f) - original) < 1e-5f &&
+                glm::length(sample(SceneStyle::Material) - original) < 1e-5f &&
+                mesh.resolvedMaterial().shadingModel != ShadingModel::Toon, "style leaked to the next view or material");
+            require(mesh.setMaterialOverride("shadingModel", ShadingModel::Toon), "toon style override failed");
+            const auto authored = sample(SceneStyle::Material);
+            require(glm::length(sample(SceneStyle::Cel) - authored) < 1e-5f && glm::length(authored - original) > .01f,
+                "scene override replaced an authored toon response");
+        }
 
         {
             require(!renderer.renderFrame(scene, camera, options).displayColor, "legacy frame unexpectedly allocated display output");

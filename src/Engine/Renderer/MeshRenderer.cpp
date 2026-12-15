@@ -211,6 +211,7 @@ struct ForwardDrawEffects {
     std::uint32_t* fogDraws = nullptr;
     bool captureToonOutline = false;
     float timeSeconds = 0.f;
+    SceneStyleSettings style;
 };
 
 static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, AssetManager& assetManager,
@@ -278,6 +279,15 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             basePipeline.shader = shader;
             renderContext->bindPipeline(basePipeline);
             setupLitShaderCommon(*renderContext, *shader, view, mainLight, lightSpaceMatrix, iblSystem);
+            if (shader == fallbackShader.get() || item.shader().name == ShaderLibrary::DefaultLitShaderName()) {
+                const auto& style = effects.style;
+                const bool enabled = style.mode == SceneStyle::Illustrated || style.mode == SceneStyle::Cel;
+                const float strength = enabled && std::isfinite(style.strength) ? std::clamp(style.strength, 0.f, 1.f) : 0.f;
+                const float softness = std::isfinite(style.softness) ? std::clamp(style.softness, 0.f, .5f) : .12f;
+                shader->setVec3("engineSceneStyle", strength, softness, style.mode == SceneStyle::Cel ? 1.f : 0.f);
+                const auto tint = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.f, 1.f) : 1.f; };
+                shader->setVec3("engineShadowTint", tint(style.shadowTint.r), tint(style.shadowTint.g), tint(style.shadowTint.b));
+            }
             if (std::find(item.shader().defines.begin(), item.shader().defines.end(), "MATERIAL_LAKE") != item.shader().defines.end())
                 shader->setFloat("lakeTime", effects.timeSeconds);
             if (foggedShader) effects.fog->setParameters(*shader);
@@ -1038,7 +1048,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
 
     enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
     auto drawForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
-        timeSeconds = std::isfinite(options.time) ? options.time : 0.f,
+        timeSeconds = std::isfinite(options.time) ? options.time : 0.f, style = options.sceneStyle,
         localLights = std::move(localLights), localShadows = localShadowPlan, grid,
         clusteredShaders = std::move(clusteredShaders), materialMipBias, ao, weighted](RenderContext* renderContext,
             const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission,
@@ -1073,7 +1083,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
                     graphicsPipeline, defaultLitShader, iblSystem_.get(), weighted->weightedItems, shadowDepth, cascadeAtlas,
                     cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, false,
-                    {nullptr, &fogBindings, addresses, &weighted->fogDraws}, activeClusters, weighted->recordedLights, &weighted->fixed);
+                    {nullptr, &fogBindings, addresses, &weighted->fogDraws, false, timeSeconds, style},
+                    activeClusters, weighted->recordedLights, &weighted->fixed);
             });
             const bool ended = runRenderCommand(name, [&] { renderContext->endRendering(); });
             return renderContext->checkErrors(name) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
@@ -1084,7 +1095,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 graphicsPipeline, defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
                 cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, useAo,
                 {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_,
-                    writeDepth && target.colorAttachments.size() == 4, timeSeconds}, activeClusters, localLightStats_, nullptr,
+                    writeDepth && target.colorAttachments.size() == 4, timeSeconds, style}, activeClusters, localLightStats_, nullptr,
                 writeDepth ? renderQueue.get() : nullptr);
         };
         if (queue != ForwardQueue::Transparent) {
