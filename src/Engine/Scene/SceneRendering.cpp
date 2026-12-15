@@ -49,7 +49,7 @@ void appendLight(RenderFrameInput& input, const Light& light) {
 }
 }
 
-RenderFrameInput extractRenderFrameInput(Scene& scene) {
+static RenderFrameInput extractSceneAt(Scene& scene, float time) {
     scene.updateWorldTransforms();
     RenderFrameInput input;
     input.historyKey = scene.getInstanceId();
@@ -80,6 +80,16 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
             instance.materialAsset = mesh->materialAsset;
             instance.materialInstance = mesh->materialInstance;
             instance.worldMatrix = world;
+            if (mesh->windBend > 0.f && std::isfinite(mesh->windBend)) {
+                // 世界空间的两个低频行波经过同一株树的根。仅剪切快照的局部高度轴，
+                // 阴影、速度、法线与颜色因而共享姿态，编辑命令与项目仍读取静止变换。
+                const glm::vec3 root(world[3]);
+                const float t = std::isfinite(time) ? time : 0.f;
+                const float sway = .65f * std::sin(1.8f * t - .24f * root.x - .17f * root.z) +
+                    .35f * std::sin(2.9f * t + .33f * root.z);
+                instance.worldMatrix[1] += glm::vec4(.8f, 0, .6f, 0) *
+                    (sway * mesh->windBend * glm::length(glm::vec3(world[1])));
+            }
             instance.localBounds = mesh->localBounds;
             instance.supportsNormalMapping = mesh->hasTexCoords && mesh->hasTangents;
             instance.castShadows = mesh->castShadows;
@@ -98,6 +108,10 @@ RenderFrameInput extractRenderFrameInput(Scene& scene) {
     }
     input.nodeLightLifetime = std::move(snapshots);
     return input;
+}
+
+RenderFrameInput extractRenderFrameInput(Scene& scene) {
+    return extractSceneAt(scene, 0.f);
 }
 
 RenderFrameInput extractRenderFrameInput(Scene& scene, const RenderFrameInput& previous) {
@@ -129,7 +143,7 @@ const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFram
 RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options,
     GraphProfiler* profiler) {
     const auto start = std::chrono::steady_clock::now();
-    auto input = extractRenderFrameInput(scene);
+    auto input = extractSceneAt(scene, options.time);
     const auto previous = viewHistories_.find(options.viewId.slot);
     const auto view = camera.getView(requestedDisplayExtent_.y > 0 ?
         float(requestedDisplayExtent_.x) / requestedDisplayExtent_.y : 1.f);

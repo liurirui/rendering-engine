@@ -4710,6 +4710,53 @@ static void verifySharedRequests(FaultInjectingContext& context) {
         closing.reason() == ModelReason::ProjectClosed, "close lost ticket reason");
 }
 
+static void verifyLakeSurface(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    MeshAsset plane;
+    plane.hasNormals = true;
+    for (glm::vec3 p : {glm::vec3(-80,0,80), glm::vec3(80,0,80), glm::vec3(80,0,-80), glm::vec3(-80,0,-80)}) {
+        auto& vertex = plane.vertices.emplace_back();
+        vertex.position = p;
+        vertex.normal = {0,1,0};
+        plane.localBounds.encapsulate(p);
+    }
+    plane.indices = {0,1,2,0,2,3};
+    auto surface = std::make_shared<MaterialAsset>();
+    surface->shader.defines = {"MATERIAL_LAKE"};
+    surface->material.diffuseColor = {.04f,.37f,.51f};
+    surface->material.transmission = .6f;
+    surface->material.transmissionThickness = .25f;
+    surface->material.alphaMode = MaterialAlphaMode::Blend;
+    auto back = std::make_shared<MaterialAsset>();
+    back->shader.defines = {"MATERIAL_OUTDOOR_SKY"};
+    RenderFrameInput input;
+    RenderInstance layer;
+    layer.meshResource = assets.loadMeshResource("test:lake", plane);
+    layer.materialAsset = back;
+    layer.localBounds = plane.localBounds;
+    layer.worldMatrix[3].y = -6.f;
+    input.instances.push_back(layer);
+    layer.materialAsset = surface;
+    layer.worldMatrix[3].y = 0.f;
+    input.instances.push_back(layer);
+    Camera camera({0,2,3}, {0,1,0}, -90.f, -35.f);
+    RenderFrameOptions options;
+    auto sample = [&](float time) {
+        options.time = time;
+        const auto image = readColor(context, renderer.renderFrame(input, camera, options).color);
+        return glm::vec3(image.at(context.windowsWidth * (context.windowsHeight / 2) + context.windowsWidth / 2));
+    };
+    const auto deep = sample(0);
+    const auto wave = sample(1.7f);
+    input.instances.front().worldMatrix[3].y = -.025f;
+    const auto shore = sample(0);
+    require(deep.b > deep.r && glm::length(deep - wave) > .0001f && shore.r > deep.r + .25f,
+        "water lost its wave phase or shoreline depth");
+    std::cout << "OpenGL lake deep / shore red " << deep.r << " / " << shore.r <<
+        ", wave delta " << glm::length(deep - wave) << std::endl;
+}
+
 static void verifyModelQueue(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     const ModelSource red{"tests/fixtures/red.gltf"};
@@ -4968,6 +5015,7 @@ static void run() {
     verifyModelPublication(context);
     verifyTexturePriority(context);
     verifyModelQueue(context);
+    verifyLakeSurface(context);
     verifySharedRequests(context);
     verifyProjectRequests(context);
     verifyViewerDelivery(context);

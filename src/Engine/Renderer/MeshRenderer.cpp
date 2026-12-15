@@ -134,6 +134,9 @@ static ClusteredMaterialShaders prepareClusteredMaterialShaders(ShaderLibrary& s
     const auto prepare = [&](const std::vector<RenderItem>& items) {
         for (const auto& item : items) {
             if (item.shader.name != ShaderLibrary::DefaultLitShaderName()) continue;
+            // 天空只用太阳方向。编译器会移除所有局部灯表，不能按分簇光照的缓冲接口反射。
+            if (std::find(item.shader.defines.begin(), item.shader.defines.end(), "MATERIAL_OUTDOOR_SKY") !=
+                item.shader.defines.end()) continue;
             const auto [position, inserted] = variants.try_emplace(item.shader.defines);
             if (inserted) position->second = shaders.getClusteredLightingVariant(item.shader, clusterAddressContract);
         }
@@ -191,6 +194,7 @@ struct ForwardDrawEffects {
     const std::string* clusterAddress = nullptr;
     std::uint32_t* fogDraws = nullptr;
     bool captureToonOutline = false;
+    float timeSeconds = 0.f;
 };
 
 static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, AssetManager& assetManager,
@@ -258,6 +262,8 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             basePipeline.shader = shader;
             renderContext->bindPipeline(basePipeline);
             setupLitShaderCommon(*renderContext, *shader, view, mainLight, lightSpaceMatrix, iblSystem);
+            if (std::find(item.shader.defines.begin(), item.shader.defines.end(), "MATERIAL_LAKE") != item.shader.defines.end())
+                shader->setFloat("lakeTime", effects.timeSeconds);
             if (foggedShader) effects.fog->setParameters(*shader);
             const auto* layout = shader->programLayout();
             screenInputUniform = screenSpaceInput(layout);
@@ -1002,6 +1008,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
 
     enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
     auto drawForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
+        timeSeconds = std::isfinite(options.time) ? options.time : 0.f,
         localLights = std::move(localLights), localShadows = localShadowPlan, grid,
         clusteredShaders = std::move(clusteredShaders), materialMipBias, ao, weighted](RenderContext* renderContext,
             const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission,
@@ -1047,7 +1054,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 graphicsPipeline, defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
                 cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, useAo,
                 {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_,
-                    writeDepth && target.colorAttachments.size() == 4}, activeClusters, localLightStats_, nullptr,
+                    writeDepth && target.colorAttachments.size() == 4, timeSeconds}, activeClusters, localLightStats_, nullptr,
                 writeDepth ? renderQueue.get() : nullptr);
         };
         if (queue != ForwardQueue::Transparent) {

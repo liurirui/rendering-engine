@@ -33,6 +33,8 @@ set(Main_SOURCES
         "${CURRENT_DIR}/FlyCameraController.cpp"
         "${CURRENT_DIR}/FlyCameraController.h"
         "${CURRENT_DIR}/ViewerScene.cpp"
+        "${CURRENT_DIR}/OutdoorFoliage.cpp"
+        "${CURRENT_DIR}/OutdoorFoliage.h"
         "${CURRENT_DIR}/ViewerOrrery.cpp"
         "${CURRENT_DIR}/ViewerScene.h"
         "${CURRENT_DIR}/ViewerSession.cpp"
