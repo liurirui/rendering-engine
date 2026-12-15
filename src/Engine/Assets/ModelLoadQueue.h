@@ -12,6 +12,7 @@
 NAMESPACE_START
 
 class AssetManager;
+class AssetMemorySurvey;
 struct ModelAsset;
 struct ModelCompletion;
 
@@ -111,6 +112,7 @@ public:
     std::optional<ModelCompletion> poll(UploadBudget budget = {});
     // 设备线程已接收的成功解码产物数量，每个作业只计一次，不按订阅重复累计。
     std::size_t decodedModels() const { return decodedModels_; }
+    void collectMemory(AssetMemorySurvey& survey) const;
     const UploadFrame& lastFrame() const { return lastFrame_; }
     // 停止接收、撤销未交付请求并等待后台退出。仍可轮询取走取消事件。
     void close();
@@ -118,6 +120,7 @@ public:
     std::size_t pending() const;
 
 private:
+    void collectImageMemory(AssetMemorySurvey& survey) const;
     struct ImageJob;
     std::shared_ptr<ImageJob> image_;
     bool submitJobs(JobGroup group);

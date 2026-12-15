@@ -27,6 +27,9 @@ public:
     // 只保留局部包围盒、树结构和面序号。输入非法时保持原树，空网格和全退化网格得到空树。
     bool build(const MeshAsset& mesh);
     const Bounds& bounds() const;
+    std::size_t storageBytes() const {
+        return nodes_.size() * sizeof(Node) + faces_.size() * sizeof(std::uint32_t);
+    }
     // 借用非退化面序号，顺序由建树决定，重建后失效。
     const std::vector<std::uint32_t>& activeFaces() const { return faces_; }
 

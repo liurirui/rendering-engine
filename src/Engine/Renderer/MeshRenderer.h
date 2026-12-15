@@ -62,6 +62,7 @@ public:
     std::uint32_t sceneSamples() const;
     SceneSampleFallback sceneSampleFallback() const { return sampleFallback_; }
     std::size_t sceneAttachmentBytes() const;
+    std::size_t shadowAttachmentBytes() const;
     const RenderStats& getRenderStats() const { return lastRenderStats_; }
     const LocalShadowStats& localShadowStats() const { return localShadowStats_; }
     const LocalLightStats& localLightStats() const { return localLightStats_; }

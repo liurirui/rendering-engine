@@ -1,4 +1,5 @@
 #include "AssetManager.h"
+#include "AssetMemory.h"
 #include "ModelImporter.h"
 #include <RHI/RenderContext.h>
 #include <stdexcept>
@@ -56,6 +57,16 @@ struct ModelLoadQueue::ImageJob {
     std::unique_ptr<TextureUpload> transfer;
     std::exception_ptr failure;
 };
+
+void ModelLoadQueue::collectImageMemory(AssetMemorySurvey& survey) const {
+    if (!image_) return;
+    const auto& work = *image_->work;
+    if (work.complete.load(std::memory_order_acquire)) {
+        survey.addEncoded(&work.bytes);
+        survey.addPixels(work.pixels.pixels.get(), work.pixels.width, work.pixels.height);
+    } else survey.skipWorker();
+    if (image_->transfer) survey.addStaging(image_->transfer->stagingBytes());
+}
 
 std::optional<std::uint64_t> ModelLoadQueue::requestTexture(TextureVariant variant) {
     if (closed_ || submitting_ || image_ || !variant.valid()) return {};

@@ -3,6 +3,7 @@
 #include <glfw3.h>
 #include <Engine/Assets/AssetManager.h>
 #include <Application/MaterialTextures.h>
+#include <Application/ViewerMemory.h>
 #include <Application/WorkbenchSelection.h>
 #ifdef _WIN32
 #include <share.h>
@@ -4176,7 +4177,13 @@ static void verifyTransferRetirement(FaultInjectingContext& context) {
         }
         context.nextProbe = &probe;
         const UploadBudget whole{1024, 10000.0};
+        AssetMemorySurvey waiting;
+        queue.collectMemory(waiting);
+        require(waiting.stats().decoded && waiting.stats().models == 1, "decoded upload missing from snapshot");
         require(!queue.poll(whole) && queue.lastFrame().inFlightBytes == 4, "test upload not pending");
+        AssetMemorySurvey pending;
+        queue.collectMemory(pending);
+        require(pending.stats().staging == 4, "pending staging missing from snapshot");
         auto expected = ModelStatus::Failed;
         if (mode == Case::QueryFailure) {
             probe.failQuery = true;
@@ -4199,6 +4206,9 @@ static void verifyTransferRetirement(FaultInjectingContext& context) {
             probe.destroyed == 1 && probe.claimed == (expected == ModelStatus::Ready) &&
             queue.lastFrame().retiredBytes == (expected == ModelStatus::Ready ? 0 : 4) &&
             !queue.lastFrame().inFlightBytes && !queue.poll(), "invalid texture retirement or duplicate event");
+        AssetMemorySurvey retired;
+        queue.collectMemory(retired);
+        require(!retired.stats().staging, "retired staging still counted");
     }
 }
 
@@ -4580,7 +4590,93 @@ static void verifyModelQueue(FaultInjectingContext& context) {
     require(worker.poll().value().status == ModelStatus::Cancelled && !worker.poll(), "worker shutdown terminal event");
 }
 
+static void verifyMemoryAccounting() {
+    OpenGLRenderContext context;
+    {
+        // 每级尺寸向下取整且至少为 1。立方体保留六面，三维纹理的深度随级数减半。
+        TextureDesc desc;
+        desc.kind = TextureKind::Cube;
+        desc.width = desc.height = 5;
+        desc.mipLevels = 3;
+        desc.format = TextureFormat::RGBA16_Float;
+        auto cube = context.createTexture(desc);
+        require(cube && context.memoryStats().current == (25 + 4 + 1) * 6 * 8, "cube mip bytes");
+        desc.kind = TextureKind::ThreeD;
+        desc.height = 3;
+        desc.depth = 7;
+        desc.format = TextureFormat::R8_UNorm;
+        auto volume = context.createTexture(desc);
+        require(volume && context.memoryStats().get(StorageClass::Volume) == 105 + 6 + 1, "3D mip bytes");
+        auto indirect = context.createBuffer({64, BufferUsage::Indirect});
+        require(indirect && context.memoryStats().get(StorageClass::Buffer) == 64, "indirect buffer bytes");
+        RenderTargetDesc target;
+        target.width = 8;
+        target.height = 4;
+        target.samples = 4;
+        target.colors.emplace_back().format = TextureFormat::RGBA8_UNorm;
+        require(EstimateRenderTargetBytes(target) == 8 * 4 * 4 * 4, "sample count omitted");
+        if (SupportsRenderTargetSamples(context, target)) {
+            RenderTarget msaa(context, target);
+            require(msaa.isValid() && context.memoryStats().get(StorageClass::Multisample) == 512, "MSAA storage");
+        }
+        target.samples = 1;
+        target.colors[0].sampler.mipmapMode = MipmapMode::Linear;
+        RenderTargetPool pool(context);
+        auto* acquired = pool.acquire(target);
+        require(acquired && pool.stats().estimatedInUseBytes == (32 + 8 + 2 + 1) * 4, "pool mip estimate");
+        pool.release(acquired);
+        require(pool.stats().estimatedBytes == 172 && !pool.stats().estimatedInUseBytes &&
+            context.memoryStats().get(StorageClass::Texture2D) == 172, "pool release dropped retained storage");
+        pool.clear();
+        require(context.memoryStats().get(StorageClass::Texture2D) == 0, "pool clear retained storage");
+    }
+    require(!context.memoryStats().current && context.memoryStats().peak >= 1440, "texture or buffer lifetime");
+    {
+        AssetManager assets(context, ".");
+        {
+            Scene scene("Memory");
+            ProjectDocument project(scene, assets, "ordinary");
+            const auto model = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
+            require(model && project.attachModel(*model), "first memory fixture");
+            const auto one = projectAssetMemory(assets, scene);
+            const auto gpu = context.memoryStats().current;
+            require(one.models == 1 && one.geometry && one.bvh && one.animation && one.deformation && gpu,
+                "incomplete CPU model payload");
+            require(project.attachModel(*model) && projectAssetMemory(assets, scene).total() == one.total() &&
+                context.memoryStats().current == gpu, "second instance duplicated storage");
+            std::cout << "Memory shared pair CPU=" << one.total() << " GL=" << gpu << '\n';
+        }
+        assets.releaseUnusedModels();
+        AssetMemorySurvey empty;
+        assets.collectMemory(empty);
+        require(!empty.stats().total() && !context.memoryStats().current, "released model still counted");
+        MeshAsset mesh;
+        mesh.vertices.resize(3);
+        mesh.vertices[1].position.x = 1;
+        mesh.vertices[2].position.y = 1;
+        mesh.indices = {0, 1, 2};
+        mesh.indexType = IndexType::UInt16;
+        auto source = assets.loadProceduralMesh("memory-triangle", mesh);
+        const auto before = context.memoryStats();
+        require(source && before.get(StorageClass::Index) == 6, "16-bit index bytes");
+        auto edited = assets.editMesh(*source, {{{0, 3}, std::nullopt, MeshBasisMode::Normals}});
+        const auto after = context.memoryStats();
+        require(edited && after.current == before.current + 3 * sizeof(MeshVertex) &&
+            after.get(StorageClass::Index) == 6, "edit duplicated shared index buffer");
+        AssetMemorySurvey survey;
+        assets.collectMemory(survey);
+        survey.add(edited.get());
+        require(survey.stats().geometry == 6 * (sizeof(MeshVertex) + sizeof(unsigned int)), "CPU copy missing");
+        edited.reset();
+        require(context.memoryStats().current == before.current, "edited VBO survived release");
+        std::cout << "Memory edited GL=" << before.current << "->" << after.current <<
+            "->" << context.memoryStats().current << " sharedIndex=6\n";
+    }
+    require(!context.memoryStats().current, "geometry outlived cache");
+}
+
 static void run() {
+    verifyMemoryAccounting();
     verifyFlyCamera();
     Logger::Initialize("logs/material-regression", false);
     FaultInjectingContext context;

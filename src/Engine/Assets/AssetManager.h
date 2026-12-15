@@ -18,6 +18,7 @@ NAMESPACE_START
 
 struct ModelAsset;
 struct ModelImport;
+class AssetMemorySurvey;
 struct MeshAsset;
 class RenderContext;
 class Texture2D;
@@ -89,6 +90,8 @@ public:
     std::shared_ptr<const MeshAsset> editMesh(const MeshAsset& source, const std::vector<MeshBasisEdit>& edits);
     // 主线程主动清除仅由缓存持有的模型和图片。实例仍然持有其引用的网格与材质。
     void releaseUnusedModels();
+    // 在设备线程合并缓存和已移交的导入数据，不等待工作线程或上传围栏。
+    void collectMemory(AssetMemorySurvey& survey) const;
     MeshResourceStats getMeshResourceStats() const;
     void logMeshResourceStats() const;
     ShaderLibrary& getShaderLibrary() { return shaderLibrary_; }

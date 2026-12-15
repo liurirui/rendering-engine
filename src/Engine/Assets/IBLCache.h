@@ -63,6 +63,11 @@ struct IBLCacheStats {
 // AssetManager 为同一上下文持有此缓存。输出只有在本录制批次内或提交后才能复用。
 class IBLCache {
 public:
+    // 回调仅在遍历期间借用源字节，可能与近期环境源缓存重复。
+    template<class Visit>
+    void visitSources(Visit visit) const {
+        for (const auto& entry : environments_) visit(entry.key.hdr.get());
+    }
     IBLEnvironmentMaps findEnvironment(const IBLEnvironmentKey& key, const std::shared_ptr<const FrameSubmission>& recording);
     std::shared_ptr<const Texture2D> findBrdf(const IBLBrdfKey& key, const std::shared_ptr<const FrameSubmission>& recording);
     void storeEnvironment(IBLEnvironmentKey key, IBLEnvironmentMaps maps, std::shared_ptr<const FrameSubmission> recording);

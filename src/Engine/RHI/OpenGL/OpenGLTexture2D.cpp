@@ -20,6 +20,7 @@ private:
     bool initialize(const TextureUpload2D* initialData);
 
     const OpenGLRenderContext& owner_;
+    StorageCharge storage_;
     unsigned int name_ = 0;
 };
 
@@ -283,6 +284,10 @@ std::unique_ptr<Texture2D> OpenGLRenderContext::createTexture(const TextureDesc&
         (!validStorageImageDesc(desc) || !supportsStorageImageFormat(desc.format, desc.kind))) return {};
     std::unique_ptr<Texture> texture(new Texture(*this, desc));
     if (!texture->initialize(initialData)) return nullptr;
+    const auto kind = desc.samples > 1 ? StorageClass::Multisample :
+        desc.kind == TextureKind::Cube ? StorageClass::Cube :
+        desc.kind == TextureKind::ThreeD ? StorageClass::Volume : StorageClass::Texture2D;
+    texture->storage_.assign(memory_, kind, textureStorageBytes(desc));
     return texture;
 }
 

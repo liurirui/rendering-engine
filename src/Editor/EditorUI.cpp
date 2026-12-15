@@ -6,6 +6,7 @@
 #include "WorkbenchInput.h"
 #include <Application/ProjectAnimation.h>
 #include <Application/ViewerProfiler.h>
+#include <Application/ViewerMemory.h>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -933,7 +934,101 @@ void drawFrameProfile(EditorWindowControls& controls) {
     ImGui::Separator();
 }
 
-void drawProfiler(Renderer& renderer, AssetManager& assetManager, EditorWindowControls* controls) {
+void drawMemory(EditorWindowControls& controls) {
+    controls.sampleMemory = true;
+    const auto& memory = *controls.memory;
+    const auto& s = memory.sample;
+    const bool zh = chineseUi();
+    if (!s.frame) {
+        ImGui::TextDisabled(zh ? "等待采样" : "Waiting for sample");
+        return;
+    }
+
+    if (ImGui::SmallButton(zh ? "设为基准" : "Set baseline")) controls.setMemoryBaseline = true;
+    ImGui::SameLine();
+    ImGui::Text("#%llu", static_cast<unsigned long long>(s.frame));
+    const auto& base = memory.baseline ? *memory.baseline : s;
+    if (memory.baseline) {
+        ImGui::SameLine();
+        ImGui::Text(zh ? "基准 #%llu" : "Base #%llu", static_cast<unsigned long long>(base.frame));
+    }
+    if (ImGui::BeginTable("##memory", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn(zh ? "统计范围" : "Scope", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        ImGui::TableSetupColumn(zh ? "当前" : "Now", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        ImGui::TableSetupColumn(zh ? "差值" : "Delta", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        ImGui::TableHeadersRow();
+        const auto printBytes = [](double bytes, bool sign) {
+            const bool mib = std::abs(bytes) >= 1048576.;
+            const bool kib = !mib && std::abs(bytes) >= 1024.;
+            ImGui::Text(sign ? "%+.2f %s" : "%.2f %s", bytes / (mib ? 1048576. : kib ? 1024. : 1.),
+                mib ? "MiB" : kib ? "KiB" : "B");
+        };
+        const auto row = [&](const char* label, std::size_t value, std::size_t prior, bool compare = true) {
+            ImGui::TableNextColumn();
+            ImGui::TextWrapped("%s", label);
+            ImGui::TableNextColumn();
+            printBytes(double(value), false);
+            ImGui::TableNextColumn();
+            if (memory.baseline && compare) printBytes(double(value) - double(prior), true);
+            else ImGui::TextDisabled("--");
+        };
+        if (s.process) {
+            row(zh ? "进程工作集" : "Working set", s.process->workingSet,
+                base.process ? base.process->workingSet : 0, bool(base.process));
+            row(zh ? "私有提交" : "Private commit", s.process->privateCommit,
+                base.process ? base.process->privateCommit : 0, bool(base.process));
+        }
+        const auto& a = s.assets;
+        const auto& b = base.assets;
+        row(zh ? "项目 CPU 估算" : "Project CPU", a.total(), b.total());
+        row(zh ? "几何" : "Geometry", a.geometry, b.geometry);
+        row("BVH", a.bvh, b.bvh);
+        row(zh ? "关节与形变" : "Skin / morph", a.deformation, b.deformation);
+        row(zh ? "动画轨" : "Tracks", a.animation, b.animation);
+        row(zh ? "编码图像" : "Encoded", a.encoded, b.encoded);
+        row(zh ? "解码图像" : "Decoded", a.decoded, b.decoded);
+        row(zh ? "另列上传暂存" : "Staging (extra)", a.staging, b.staging);
+        row(zh ? "GL 逻辑估算" : "GL logical", s.device.current, base.device.current);
+        const auto device = [&](const char* label, StorageClass kind) {
+            row(label, s.device.get(kind), base.device.get(kind));
+        };
+        device(zh ? "二维纹理" : "2D", StorageClass::Texture2D);
+        device(zh ? "立方图" : "Cube", StorageClass::Cube);
+        device(zh ? "三维纹理" : "3D", StorageClass::Volume);
+        device(zh ? "多采样" : "MSAA", StorageClass::Multisample);
+        device(zh ? "顶点缓冲" : "Vertex", StorageClass::Vertex);
+        device(zh ? "索引缓冲" : "Index", StorageClass::Index);
+        device(zh ? "通用缓冲" : "Buffers", StorageClass::Buffer);
+        device(zh ? "参数缓冲" : "Uniform", StorageClass::Uniform);
+        const auto& r = s.renderer;
+        const auto& old = base.renderer;
+        row(zh ? "其中场景附件" : "Incl. scene", r.scene, old.scene);
+        row(zh ? "其中阴影" : "Incl. shadows", r.shadows, old.shadows);
+        row(zh ? "其中场景历史" : "Incl. history", r.sceneHistory, old.sceneHistory);
+        row(zh ? "其中体积雾" : "Incl. fog", s.fogImages, base.fogImages);
+        row(zh ? "其中图池借出" : "Incl. pool active", r.poolInUse, old.poolInUse);
+        row(zh ? "其中图池空闲" : "Incl. pool idle", r.poolIdle, old.poolIdle);
+        ImGui::EndTable();
+    }
+    if (!s.process) ImGui::TextDisabled(zh ? "进程读数不可用" : "Process counters unavailable");
+    ImGui::TextWrapped(zh ? "GL 逻辑峰值 %.2f MiB，实际显存未知。各口径不能相加。" :
+        "GL logical peak %.2f MiB. Driver residency unknown. Do not sum scopes.", s.device.peak / 1048576.);
+    ImGui::TextWrapped(zh ? "模型 %zu，网格 %zu。仅计缓存、场景和已移交的有效数组。未计后台作业 %zu 个。" :
+        "%zu models, %zu meshes. Payloads from cache, scene and published work. %zu unfinished jobs excluded.",
+        s.assets.models, s.assets.meshes, s.assets.pendingWorkers);
+}
+
+void drawProfiler(Renderer& renderer, AssetManager& assetManager, EditorWindowControls* controls, bool& memoryPage) {
+    if (controls && controls->memory) {
+        const bool zh = chineseUi();
+        if (ImGui::RadioButton(zh ? "性能" : "Performance", !memoryPage)) memoryPage = false;
+        ImGui::SameLine();
+        if (ImGui::RadioButton(zh ? "内存" : "Memory", memoryPage)) memoryPage = true;
+        if (memoryPage) {
+            drawMemory(*controls);
+            return;
+        }
+    }
     if (controls && controls->profiler) {
         drawFrameProfile(*controls);
         if (controls->profiler->frozen()) return;
@@ -1775,7 +1870,7 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
         break;
     case Panel::Assets: drawAssets(ui); break;
     case Panel::Console: drawConsole(); break;
-    case Panel::Profiler: drawProfiler(ui.renderer, ui.assets, ui.windowControls); break;
+    case Panel::Profiler: drawProfiler(ui.renderer, ui.assets, ui.windowControls, memoryPage_); break;
     case Panel::Graph: drawGraph(ui.renderer); break;
     }
 }

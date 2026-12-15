@@ -40,6 +40,7 @@
 #include<Engine/Base/Constants.h>
 
 #include <windows.h>
+#include <psapi.h>
 #include <shellapi.h>
 #include <sstream>
 
@@ -48,6 +49,7 @@
 #endif
 
 #include <Application/ViewerProfiler.h>
+#include <Application/ViewerMemory.h>
 
 using namespace realtimerenderingengine;
 using std::to_string;
@@ -74,6 +76,14 @@ static bool directoryExists(const std::string& path)
 {
     DWORD attributes = GetFileAttributesA(path.c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static std::optional<ProcessMemory> processMemory() {
+    PROCESS_MEMORY_COUNTERS_EX info{};
+    info.cb = sizeof(info);
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&info), sizeof(info)))
+        return {};
+    return ProcessMemory{info.WorkingSetSize, info.PrivateUsage};
 }
 
 static std::string findProjectRoot()
@@ -566,6 +576,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     std::optional<ViewerWindowRecovery> recovery;
     if (windowRecovery) recovery.emplace(window, std::filesystem::u8path(rootPath) / "logs/viewer-recovery/gl", false);
     ViewerProfiler profiler;
+    ViewerMemory memory;
+    bool sampleMemory = false;
     std::optional<GraphProfiler> graphProfiler;
     bool sampleProfiler = false;
     std::uint64_t hostFrame = 0;
@@ -622,6 +634,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 const auto oldKind = update.previous->session.sceneEntry().kind;
                 if (oldKind == projects.current().session.sceneEntry().kind) applyViewerSceneOptions(oldKind, frameOptions);
                 resetProfiler();
+                memory = {};
                 prepareProject(oldKind);
                 screenShader.reset();
                 update.previous->session.close();
@@ -772,11 +785,21 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             ModelImportAction action{loader.status(), loader.busy(), loader.retryable()};
             EditorWindowControls windowControls{windowOptions, windowStatus};
             windowControls.profiler = &profiler;
+            // 仅在分析器的内存页可见时按墙钟采样。快照前后不要求 GPU 空闲。
+            if (sampleMemory && screenEnd >= memory.nextSample) {
+                memory.sample = {hostFrame, processMemory(), projectAssetMemory(assetManager, scene),
+                    openGLRenderContext.memoryStats(), renderer.memoryStats(), frame.froxelFog.imageBytes};
+                memory.nextSample = screenEnd + .5;
+            }
+            windowControls.memory = &memory;
             auto controls = projects.interaction();
             const MaterialTextureAction textureAction{"Change Floor Texture", session.floorTarget()};
             editorUI.draw(renderer, scene, assetManager, frame, presentation,
                 frameOptions, action, session.document(), session.textures(), textureAction, &windowControls, &controls, &workspace);
             sampleProfiler = windowControls.sampleProfiler;
+            sampleMemory = windowControls.sampleMemory;
+            if (!sampleMemory) memory.nextSample = 0.;
+            if (windowControls.setMemoryBaseline) memory.baseline = memory.sample;
             if (windowControls.resetProfiler) resetProfiler();
             if (windowControls.resetCamera) windowInput.resetCamera(session, frameOptions);
             if (editorUI.applyFocus(scene, session.camera(), layout)) {

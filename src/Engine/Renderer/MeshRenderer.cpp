@@ -471,6 +471,13 @@ std::uint32_t MeshRenderer::sceneSamples() const {
     return multisampleTarget_ ? multisampleTarget_->desc().samples : 1;
 }
 
+std::size_t MeshRenderer::shadowAttachmentBytes() const {
+    std::size_t bytes = 0;
+    for (const auto* target : {shadowTarget_.get(), shadowCascadeAtlas_.get(), localShadowAtlas_.get()})
+        if (target && target->isValid()) bytes += EstimateRenderTargetBytes(target->desc());
+    return bytes;
+}
+
 std::size_t MeshRenderer::sceneAttachmentBytes() const {
     if (!hasValidTarget()) return 0;
     const auto resolvedBytes = EstimateRenderTargetBytes(sceneTarget_->desc());

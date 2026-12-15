@@ -103,6 +103,22 @@ Renderer::Renderer(RenderContext& renderContext, AssetManager& assetManager)
 
 Renderer::~Renderer() = default;
 
+RendererMemory Renderer::memoryStats() const {
+    RendererMemory result;
+    result.scene = meshRenderer_->sceneAttachmentBytes();
+    result.shadows = meshRenderer_->shadowAttachmentBytes();
+    const auto& pool = renderTargetPool_.stats();
+    result.poolInUse = pool.estimatedInUseBytes;
+    result.poolIdle = pool.estimatedBytes - result.poolInUse;
+    for (const auto& slot : viewHistories_) {
+        for (const auto* pair : {&slot.second.gpu, &slot.second.feedback}) {
+            for (const auto& target : pair->targets)
+                if (target && target->isValid()) result.sceneHistory += EstimateRenderTargetBytes(target->desc());
+        }
+    }
+    return result;
+}
+
 bool Renderer::registerDisplayEffect(DisplayEffect effect) {
     return displayRenderer_->registerEffect(std::move(effect));
 }

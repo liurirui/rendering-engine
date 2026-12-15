@@ -167,8 +167,15 @@ struct RenderedFrame {
     std::string hdrResourceName;
 };
 
+// 按用途列出部分已分配附件的逻辑字节，均已包含在设备统计内。
+struct RendererMemory {
+    std::size_t scene = 0, shadows = 0, sceneHistory = 0;
+    std::size_t poolInUse = 0, poolIdle = 0;
+};
+
 class Renderer {
 public:
+    RendererMemory memoryStats() const;
     Renderer(RenderContext& renderContext, AssetManager& assetManager);
     ~Renderer();
 

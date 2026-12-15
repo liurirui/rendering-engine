@@ -1,4 +1,5 @@
 ﻿#include "AssetManager.h"
+#include "AssetMemory.h"
 
 #include "ModelUpload.h"
 #include <Base/Logger.h>
@@ -654,6 +655,14 @@ void AssetManager::recordMeshUpload(const MeshAsset& meshAsset) {
     meshResourceStats_.vertexCount += meshAsset.vertices.size();
     meshResourceStats_.indexCount += meshAsset.indices.size();
     meshResourceStats_.gpuBufferBytes += meshAsset.uploadBytes();
+}
+
+void AssetManager::collectMemory(AssetMemorySurvey& survey) const {
+    for (const auto& pair : modelCache_) survey.add(pair.second.get());
+    for (const auto& pair : proceduralMeshes_) survey.add(pair.second.get());
+    for (const auto& source : environmentSources_) survey.addEncoded(source.source.bytes.get());
+    iblCache_.visitSources([&](const auto* hdr) { survey.addEncoded(hdr); });
+    if (requests_) requests_->collectMemory(survey);
 }
 
 MeshResourceStats AssetManager::getMeshResourceStats() const {

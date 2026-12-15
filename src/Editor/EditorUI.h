@@ -48,6 +48,7 @@ struct EditorPresentation {
 };
 
 class ViewerProfiler;
+struct ViewerMemory;
 
 struct EditorWindowControls {
     ViewerPresentationSettings& requested;
@@ -55,6 +56,9 @@ struct EditorWindowControls {
     bool resetCamera = false;
     // 只借用当前界面帧；重置由宿主同步清除异步查询的历史。
     ViewerProfiler* profiler = nullptr;
+    const ViewerMemory* memory = nullptr;
+    bool sampleMemory = false;
+    bool setMemoryBaseline = false;
     bool resetProfiler = false;
     bool sampleProfiler = false; // 面板实际可见时请求下一帧的设备统计。
 };
@@ -103,6 +107,7 @@ private:
     bool applyGizmoDelta(ProjectTransforms& transforms, const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);
 
+    bool memoryPage_ = false;
     struct PanelContext;
     void drawFiles(PanelContext& ui);
     void drawObjectMenu(PanelContext& ui);

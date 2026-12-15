@@ -615,6 +615,7 @@ void OpenGLRenderContext::bindPipeline(GraphicsPipeline& pipeline) {
 
 namespace {
 struct OpenGLIndexBuffer {
+    StorageCharge storage;
     GLuint name = 0;
     ~OpenGLIndexBuffer() { if (name) glDeleteBuffers(1, &name); }
 };
@@ -631,6 +632,7 @@ public:
     const OpenGLRenderContext& context;
     GeometryDesc desc;
     GLuint vao = 0;
+    StorageCharge vertexStorage;
     GLuint vertices = 0;
     // 顶点补丁不改变拓扑。各版本持有同一份只读索引，独立拥有 VAO 和顶点缓冲。
     std::shared_ptr<OpenGLIndexBuffer> indices;
@@ -765,11 +767,13 @@ std::unique_ptr<Geometry> OpenGLRenderContext::createGeometry(const GeometryDesc
     geometry->vertices = uploadBuffer(GL_ARRAY_BUFFER, GL_ARRAY_BUFFER_BINDING, vertices,
         static_cast<GLsizeiptr>(desc.vertexCount * stride));
     if (!geometry->vertices) return nullptr;
+    geometry->vertexStorage.assign(memory_, StorageClass::Vertex, desc.vertexCount * stride);
     if (desc.indexCount) {
         geometry->indices = std::make_shared<OpenGLIndexBuffer>();
         geometry->indices->name = uploadBuffer(GL_COPY_WRITE_BUFFER, GL_COPY_WRITE_BUFFER_BINDING, indices,
             static_cast<GLsizeiptr>(desc.indexCount * indexSize(desc.indexType)));
         if (!geometry->indices->name) return nullptr;
+        geometry->indices->storage.assign(memory_, StorageClass::Index, desc.indexCount * indexSize(desc.indexType));
     }
     if (!prepareVertexArray(*geometry)) return nullptr;
     return geometry;
@@ -789,7 +793,9 @@ std::unique_ptr<Geometry> OpenGLRenderContext::cloneGeometry(const Geometry& sou
     next->indices = original->indices;
     next->vertices = uploadBuffer(GL_COPY_WRITE_BUFFER, GL_COPY_WRITE_BUFFER_BINDING, nullptr,
         static_cast<GLsizeiptr>(desc.vertexCount * layout.strideBytes));
-    if (!next->vertices || !patchVertices(*original, *next, patches) || !prepareVertexArray(*next)) return nullptr;
+    if (!next->vertices) return nullptr;
+    next->vertexStorage.assign(memory_, StorageClass::Vertex, desc.vertexCount * layout.strideBytes);
+    if (!patchVertices(*original, *next, patches) || !prepareVertexArray(*next)) return nullptr;
     return next;
 }
 

@@ -1,4 +1,5 @@
 #include "RenderTarget.h"
+#include <RHI/MemoryStats.h>
 
 #include <Base/Logger.h>
 #include <algorithm>
@@ -6,22 +7,6 @@
 NAMESPACE_START
 
 namespace {
-size_t bytesPerPixel(TextureFormat format) {
-    switch (format) {
-    case TextureFormat::R8_UNorm: return 1;
-    case TextureFormat::RGBA32_Float: return 16;
-    case TextureFormat::RGBA16_Float: return 8;
-    case TextureFormat::RG16_Float:
-    case TextureFormat::RGBA8_UNorm:
-    case TextureFormat::RGBA8_SRGB:
-    case TextureFormat::BGRA8_UNorm:
-    case TextureFormat::BGRA8_SRGB:
-    case TextureFormat::D24_UNorm:
-    case TextureFormat::D24_UNorm_S8_UInt: return 4;
-    default: return 0;
-    }
-}
-
 TextureUsage colorUsage(const RenderTargetColorDesc& color, std::uint32_t samples) {
     if (samples > 1) return TextureUsage::ColorAttachment | TextureUsage::ResolveSource;
     const auto usage = TextureUsage::ColorAttachment | TextureUsage::Sampled;
@@ -50,11 +35,12 @@ bool IsRenderTargetAllocationCompatible(const RenderTargetDesc& lhs, const Rende
 }
 
 size_t EstimateRenderTargetBytes(const RenderTargetDesc& desc) {
-    const size_t pixelCount = static_cast<size_t>((std::max)(1, desc.width)) * static_cast<size_t>((std::max)(1, desc.height));
     size_t bytes = 0;
-    for (const RenderTargetColorDesc& color : desc.colors) bytes += pixelCount * bytesPerPixel(color.format);
-    if (desc.depth.enabled) bytes += pixelCount * bytesPerPixel(desc.depth.format);
-    return bytes * desc.samples;
+    for (const auto& color : desc.colors)
+        bytes += textureStorageBytes(describeRenderTargetColor(color, desc.width, desc.height, desc.samples));
+    if (desc.depth.enabled)
+        bytes += textureStorageBytes(describeRenderTargetDepth(desc.depth, desc.width, desc.height, desc.samples));
+    return bytes;
 }
 
 bool SupportsRenderTargetSamples(const RenderContext& context, const RenderTargetDesc& desc) {

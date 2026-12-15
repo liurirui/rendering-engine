@@ -1,4 +1,5 @@
 #include "ModelLoadQueue.h"
+#include "AssetMemory.h"
 #include "AssetManager.h"
 #include "ModelUpload.h"
 #include <algorithm>
@@ -72,6 +73,28 @@ struct ModelLoadQueue::Job {
     std::optional<ModelCompletion> outcome;
     ModelReason failure = ModelReason::None;
 };
+
+void ModelLoadQueue::collectMemory(AssetMemorySurvey& survey) const {
+    for (const auto& job : jobs_) {
+        if (job.outcome) survey.add(job.outcome->model.get());
+        // 订阅合并后每个作业只访问一次。取消并不代表后台已经停止写入。
+        if (!job.result->complete.load(std::memory_order_acquire)) {
+            survey.skipWorker();
+            continue;
+        }
+        const auto* candidate = job.upload ? &job.upload->imported : job.result->imported.get();
+        if (candidate) {
+            survey.add(candidate->model.get());
+            for (const auto& pair : candidate->images) {
+                const auto& image = pair.second;
+                survey.addEncoded(&image.embedded);
+                survey.addPixels(image.decoded.pixels.get(), image.decoded.width, image.decoded.height);
+            }
+        }
+        if (job.upload && job.upload->transfer) survey.addStaging(job.upload->transfer->stagingBytes());
+    }
+    collectImageMemory(survey);
+}
 
 ModelRequest ModelLoadQueue::subscribe(Job& job, std::uint64_t consumerId) {
     ModelRequest id;

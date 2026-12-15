@@ -2,6 +2,7 @@
 
 #include "../RenderContext.h"
 #include <RHI/DrawStatistics.h>
+#include <RHI/MemoryStats.h>
 #include <RHI/FrameUniformAllocator.h>
 
 NAMESPACE_START
@@ -18,6 +19,7 @@ public:
         counter_.reset();
         return result;
     }
+    DeviceMemoryStats memoryStats() const { return memory_; }
     ~OpenGLRenderContext() override;
     void beginViewParameters() override;
     RenderBackend backend() const override { return RenderBackend::OpenGL; }
@@ -80,6 +82,8 @@ public:
 
 private:
     friend class OpenGLShader;
+    DeviceMemoryStats memory_;
+    StorageCharge uniformStorage_;
     std::optional<DrawCounter> counter_;
     void recordDraw(PrimitiveTopology topology, bool indexed, unsigned count, bool indirect = false);
     bool bindDrawParameters(const VertexLayout& layout);

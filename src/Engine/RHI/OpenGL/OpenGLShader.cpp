@@ -491,6 +491,7 @@ bool OpenGLShader::bindParameters() const {
         if (refreshStorage) owner_.uniformStorageNeedsRefresh_ = true;
         return false;
     }
+    if (refreshStorage) owner_.uniformStorage_.assign(owner_.memory_, StorageClass::Uniform, capacity);
     for (std::size_t index = 0; index < parameters_.blocks.size(); ++index) {
         const auto& block = parameters_.blocks[index];
         auto& binding = bindings[index];
@@ -575,6 +576,7 @@ namespace {
 class OpenGLBuffer final : public Buffer {
 public:
     OpenGLBuffer(const OpenGLRenderContext& owner, const BufferDesc& desc) : Buffer(desc), owner(owner) {}
+    StorageCharge storage;
     ~OpenGLBuffer() override { if (name) glDeleteBuffers(1, &name); }
 
     const OpenGLRenderContext& owner;
@@ -708,6 +710,7 @@ std::unique_ptr<Buffer> OpenGLRenderContext::createBuffer(const BufferDesc& desc
         desc.hostAccess == BufferHostAccess::Readback ? GL_DYNAMIC_READ : GL_DYNAMIC_COPY);
     glBindBuffer(GL_COPY_WRITE_BUFFER, static_cast<GLuint>(previousBuffer));
     if (!checkErrors("OpenGL buffer creation")) return {};
+    buffer->storage.assign(memory_, StorageClass::Buffer, desc.byteSize);
     return buffer;
 }
 
