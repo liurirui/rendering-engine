@@ -41,6 +41,9 @@ public:
     virtual void setVec3(const char* name, const glm::vec3& value) const = 0;
     virtual void setMat4(const char* name, const glm::mat4& value) const = 0;
 
+    // 写入当前绑定程序的独立矩阵数组，从首元素开始。布局不匹配时返回 false。
+    virtual bool setMat4Array(const char*, const glm::mat4*, std::uint32_t) const { return false; }
+
     void setBool(const char* name, bool value) const { setInt(name, value ? 1 : 0); }
     void setVec2(const char* name, float x, float y) const { setVec2(name, glm::vec2(x, y)); }
     void setVec3(const char* name, float x, float y, float z) const { setVec3(name, glm::vec3(x, y, z)); }

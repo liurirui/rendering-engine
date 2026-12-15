@@ -595,6 +595,8 @@ struct RenderFrameOptions {
     FroxelFogOptions froxelFog;
     DepthOfFieldOptions depthOfField;
     std::vector<VolumeProfile> volumeProfiles;
+    // 允许相邻且绑定状态一致的不透明刚体合批，关闭时保留逐物绘制。
+    bool enableInstancing = true;
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }

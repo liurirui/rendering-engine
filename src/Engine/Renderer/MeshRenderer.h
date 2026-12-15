@@ -63,7 +63,7 @@ public:
     SceneSampleFallback sceneSampleFallback() const { return sampleFallback_; }
     std::size_t sceneAttachmentBytes() const;
     std::size_t shadowAttachmentBytes() const;
-    const RenderStats& getRenderStats() const { return lastRenderStats_; }
+    const RenderStats& getRenderStats() const { return *lastRenderStats_; }
     const LocalShadowStats& localShadowStats() const { return localShadowStats_; }
     const LocalLightStats& localLightStats() const { return localLightStats_; }
     bool ambientOcclusionApplied() const { return ambientOcclusionApplied_; }
@@ -140,7 +140,7 @@ private:
     void updateEnvironment(const std::string& hdrPath);
     std::string lastEnvironmentFailure_;
     std::unique_ptr<IBLSystem> iblSystem_;
-    RenderStats lastRenderStats_;
+    std::shared_ptr<RenderStats> lastRenderStats_ = std::make_shared<RenderStats>();
     bool hasLoggedRenderStats_ = false;
 
   

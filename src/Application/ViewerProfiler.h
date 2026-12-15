@@ -17,6 +17,9 @@ struct ViewerFrameCosts {
     bool detailed = false;
     // 墙钟毫秒。提取包含在渲染中；交换可能阻塞，限帧归入下一次呈现间隔。
     double update = 0., extraction = 0., render = 0., editor = 0., screen = 0., swap = 0., limit = 0.;
+    // 统计实际执行的实例批次。相同对象进入多个渲染阶段时分别计数。
+    bool instancingRequested = false;
+    std::uint64_t instancedDraws = 0, batchedItems = 0;
 };
 
 struct ViewerProfile {
@@ -68,11 +71,16 @@ public:
     bool frozen() const { return frozen_.has_value(); }
     const ViewerProfile& display() const { return frozen_ ? *frozen_ : live_; }
     const ViewerProfile& live() const { return live_; }
+    void markReference() {
+        if (display().cpu.detailed) reference_ = display().cpu;
+    }
+    const std::optional<ViewerFrameCosts>& reference() const { return reference_; }
 
 private:
     std::optional<double> previous_;
     ViewerProfile live_;
     std::optional<ViewerProfile> frozen_;
+    std::optional<ViewerFrameCosts> reference_;
 };
 
 }

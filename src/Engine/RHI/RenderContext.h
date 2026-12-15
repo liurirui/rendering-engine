@@ -377,6 +377,9 @@ public:
         PrimitiveTopology topology = PrimitiveTopology::Triangles) = 0;
     virtual void drawIndexed(const Geometry& geometry, std::uint32_t firstIndex, std::uint32_t indexCount,
         PrimitiveTopology topology = PrimitiveTopology::Triangles) = 0;
+    // 索引范围按元素计。返回 false 表示未提交，调用方可改用逐物绘制。
+    virtual bool drawIndexedInstanced(const Geometry&, std::uint32_t firstIndex, std::uint32_t indexCount,
+        std::uint32_t instances, PrimitiveTopology = PrimitiveTopology::Triangles) { return false; }
     // 在图形阶段读取一条非索引命令。offset 按字节计，调用方负责先转换为 IndirectRead 并产生有效的顶点范围。
     virtual bool drawIndirect(const Geometry&, const Buffer&, std::size_t,
         PrimitiveTopology = PrimitiveTopology::Triangles) { return false; }

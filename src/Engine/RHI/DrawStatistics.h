@@ -13,7 +13,7 @@ struct DrawStatistics {
 
 class DrawCounter {
 public:
-    void record(unsigned program, unsigned target, bool indexed, unsigned count, bool triangles, bool indirect = false) {
+    void record(unsigned program, unsigned target, bool indexed, unsigned count, bool triangles, bool indirect = false, std::uint64_t instances = 1) {
         // 比较相邻绘制实际使用的程序和绘制帧缓冲，首次绑定及中间未参与绘制的绑定不计。
         if (stats_.calls) {
             stats_.programChanges += program != lastProgram_;
@@ -26,9 +26,9 @@ public:
             ++stats_.indirect;
             return;
         }
-        ++stats_.instances;
-        (indexed ? stats_.indices : stats_.vertices) += count;
-        if (triangles) stats_.triangles += count / 3;
+        stats_.instances += instances;
+        (indexed ? stats_.indices : stats_.vertices) += count * instances;
+        if (triangles) stats_.triangles += (count / 3) * instances;
     }
     const DrawStatistics& stats() const { return stats_; }
 private:

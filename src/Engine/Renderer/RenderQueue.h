@@ -8,7 +8,15 @@
 
 NAMESPACE_START
 
+// 按阶段累计。多个阴影视图或表面阶段会重复计入同一物体。
+struct InstancingStats {
+    std::uint32_t draws = 0;     // 实例化绘制调用数。
+    std::uint32_t instances = 0; // 上述调用覆盖的队列项数。
+    std::uint32_t singles = 0;   // 逐项提交的队列项数，变形项内部可能拆批。
+};
+
 struct RenderStats {
+    InstancingStats opaqueInstancing, shadowInstancing, surfaceInstancing;
     uint32_t submittedItems = 0;
     uint32_t visibleItems = 0;
     uint32_t culledItems = 0;
@@ -30,6 +38,9 @@ public:
     std::vector<RenderItem> opaqueItems;
     std::vector<RenderItem> transparentItems;
     RenderStats stats;
+    bool enableInstancing = false;
+    // 图执行期间独立累计绘制统计，宿主读取统计不必延长队列资源的生命周期。
+    std::shared_ptr<RenderStats> executionStats;
 };
 
 NAMESPACE_END

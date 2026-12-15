@@ -879,7 +879,7 @@ void beginPanel(const char* name, WorkspaceRect rect, bool scroll = false) {
     }
 }
 
-void drawFrameProfile(EditorWindowControls& controls) {
+void drawFrameProfile(EditorWindowControls& controls, RenderFrameOptions& options) {
     controls.sampleProfiler = true;
     auto& profiler = *controls.profiler;
     const bool zh = chineseUi();
@@ -914,6 +914,21 @@ void drawFrameProfile(EditorWindowControls& controls) {
         return;
     }
     const auto& d = cpu.draws;
+    ImGui::BeginDisabled(profiler.frozen());
+    ImGui::Checkbox(zh ? "GPU 实例化" : "GPU instancing", &options.enableInstancing);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::SmallButton(zh ? "记录对照帧" : "Mark frame")) profiler.markReference();
+    ImGui::TextWrapped(zh ? "采样帧请求%s · 实例批次 %llu · 覆盖 %llu 项" :
+        "Request %s · %llu batches · %llu items",
+        cpu.instancingRequested ? (zh ? "开启" : "on") : (zh ? "关闭" : "off"),
+        number(cpu.instancedDraws), number(cpu.batchedItems));
+    if (const auto& ref = profiler.reference()) {
+        ImGui::TextWrapped(zh ? "对照 #%llu · %d×%d · 绘制 %llu · 渲染 %.2f ms" :
+            "Ref #%llu · %dx%d · %llu draws · render %.2f ms",
+            number(ref->frame), ref->scene.x, ref->scene.y, number(ref->draws.calls), ref->render);
+        ImGui::TextDisabled(zh ? "固定机位、画质与尺寸后比较" : "Match camera, quality and size");
+    }
     ImGui::TextWrapped(zh ? "绘制 %llu (含间接 %llu)" : "Draws %llu (incl. indirect %llu)", number(d.calls), number(d.indirect));
     ImGui::TextWrapped(zh ? "直接绘制 · 实例 %llu  顶点 %llu  索引 %llu  三角形 %llu" :
         "Direct · Instances %llu  Vertices %llu  Indices %llu  Triangles %llu",
@@ -1024,7 +1039,8 @@ void drawMemory(EditorWindowControls& controls) {
         s.assets.models, s.assets.meshes, s.assets.pendingWorkers);
 }
 
-void drawProfiler(Renderer& renderer, AssetManager& assetManager, EditorWindowControls* controls, bool& memoryPage) {
+void drawProfiler(Renderer& renderer, AssetManager& assetManager, EditorWindowControls* controls,
+    bool& memoryPage, RenderFrameOptions& options) {
     if (controls && controls->memory) {
         const bool zh = chineseUi();
         if (ImGui::RadioButton(zh ? "性能" : "Performance", !memoryPage)) memoryPage = false;
@@ -1036,7 +1052,7 @@ void drawProfiler(Renderer& renderer, AssetManager& assetManager, EditorWindowCo
         }
     }
     if (controls && controls->profiler) {
-        drawFrameProfile(*controls);
+        drawFrameProfile(*controls, options);
         if (controls->profiler->frozen()) return;
     }
     if (ImGui::CollapsingHeader(uiText("Render Statistics"), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -2007,7 +2023,7 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
         break;
     case Panel::Assets: drawAssets(ui); break;
     case Panel::Console: drawConsole(); break;
-    case Panel::Profiler: drawProfiler(ui.renderer, ui.assets, ui.windowControls, memoryPage_); break;
+    case Panel::Profiler: drawProfiler(ui.renderer, ui.assets, ui.windowControls, memoryPage_, ui.options); break;
     case Panel::Graph: drawGraph(ui.renderer, ui.windowControls); break;
     }
 }

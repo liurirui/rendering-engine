@@ -75,6 +75,8 @@ public:
         PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
     void drawIndexed(const Geometry& geometry, std::uint32_t firstIndex, std::uint32_t indexCount,
         PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
+    bool drawIndexedInstanced(const Geometry& geometry, std::uint32_t firstIndex, std::uint32_t indexCount,
+        std::uint32_t instances, PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
     bool drawIndirect(const Geometry& geometry, const Buffer& commands, std::size_t offset,
         PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
 
@@ -87,7 +89,7 @@ private:
     DeviceMemoryStats memory_;
     StorageCharge uniformStorage_;
     std::optional<DrawCounter> counter_;
-    void recordDraw(PrimitiveTopology topology, bool indexed, unsigned count, bool indirect = false);
+    void recordDraw(PrimitiveTopology topology, bool indexed, unsigned count, bool indirect = false, unsigned instances = 1);
     bool bindDrawParameters(const VertexLayout& layout);
     void restoreDrawParameters();
     class Texture;

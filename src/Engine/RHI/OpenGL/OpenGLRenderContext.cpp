@@ -821,22 +821,31 @@ void OpenGLRenderContext::draw(const Geometry& resource, std::uint32_t first, st
 
 void OpenGLRenderContext::drawIndexed(const Geometry& resource, std::uint32_t first, std::uint32_t count,
     PrimitiveTopology topology) {
+    OpenGLRenderContext::drawIndexedInstanced(resource, first, count, 1, topology);
+}
+
+bool OpenGLRenderContext::drawIndexedInstanced(const Geometry& resource, std::uint32_t first, std::uint32_t count,
+    std::uint32_t instances, PrimitiveTopology topology) {
+    if (!instances || instances > 0x7fffffffU || count > 0x7fffffffU) return false;
     const auto* geometry = dynamic_cast<const OpenGLGeometry*>(&resource);
     if (!geometry || &geometry->context != this || !geometry->indices || first > geometry->desc.indexCount ||
         count > geometry->desc.indexCount - first) {
         Logger::Error("OpenGL indexed draw rejected an invalid geometry range or context.");
-        return;
+        return false;
     }
     if (!bindDrawParameters(geometry->desc.layout)) {
         drawParameterUploadFailed_ = true;
-        return;
+        return false;
     }
     glBindVertexArray(geometry->vao);
-    recordDraw(topology, true, count);
-    glDrawElements(glTopology(topology), count, geometry->desc.indexType == IndexType::UInt16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
-        reinterpret_cast<const void*>(first * indexSize(geometry->desc.indexType)));
+    recordDraw(topology, true, count, false, instances);
+    const auto type = geometry->desc.indexType == IndexType::UInt16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+    const auto* offset = reinterpret_cast<const void*>(first * indexSize(geometry->desc.indexType));
+    if (instances == 1) glDrawElements(glTopology(topology), count, type, offset);
+    else glDrawElementsInstanced(glTopology(topology), count, type, offset, instances);
     glBindVertexArray(0);
     restoreDrawParameters();
+    return true;
 }
 
 bool OpenGLRenderContext::drawIndirect(const Geometry& resource, const Buffer& commands, std::size_t offset,

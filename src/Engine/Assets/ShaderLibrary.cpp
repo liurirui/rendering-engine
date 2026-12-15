@@ -780,7 +780,12 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     // 比较同源变体时使用展开后、插入变体宏前的版本。成功发布程序时才更新其摘要。
     const std::hash<std::string> hash;
     const std::array sources{hash(vertex.text), hash(fragment.text), hash(geometry.text)};
-    const auto vertexSource = injectDefines(vertex.text, record.defines);
+    auto vertexDefines = record.defines;
+    // 仅刚体使用实例数组。速度阶段两组矩阵共 768 个分量，低于 GL 4.2 最低顶点 uniform 限额 1024。
+    if (renderContext_.backend() == RenderBackend::OpenGL &&
+        (record.techniqueName == DefaultLitShaderName() || record.techniqueName == DepthOnlyShaderName()))
+        vertexDefines.emplace_back("ENGINE_RIGID_INSTANCES " + std::to_string(rigidInstanceCapacity));
+    const auto vertexSource = injectDefines(vertex.text, vertexDefines);
     const auto fragmentSource = injectDefines(fragment.text, record.defines);
     if (!geometry.text.empty()) geometry.text = injectDefines(geometry.text, record.defines);
 

@@ -1,5 +1,6 @@
 #include "MeshRenderer.h"
 #include "DeformationDraw.h"
+#include "RigidInstancing.h"
 #include "Shadow/DirectionalShadow.h"
 #include <RHI/Shader.h>
 #include <RHI/ShaderLayout.h>
@@ -199,7 +200,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
     const DirectionalShadowCascades* cascades, const LocalLights& localLights, const LocalShadowPlan& localShadows,
     const Texture2D* localAtlas, float materialMipBias, bool screenSpaceAo, const ForwardDrawEffects& effects,
     const ClusteredMaterialShaders* clusteredShaders, LocalLightStats& lightStats,
-    const ClusteredMaterialShaders* weightedShaders = nullptr) {
+    const ClusteredMaterialShaders* weightedShaders = nullptr, const RenderQueue* opaqueQueue = nullptr) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
     Shader* boundShader = nullptr;
     const char* screenInputUniform = nullptr;
@@ -209,7 +210,8 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
     std::map<std::tuple<std::vector<std::string>, bool, bool>, std::shared_ptr<Shader>> foggedPrograms;
     const std::string emptyAddress;
     const auto& clusterAddress = effects.clusterAddress ? *effects.clusterAddress : emptyAddress;
-    for (const RenderItem& item : items) {
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items[i];
         if (!item.meshResource || !item.material) {
             continue;
         }
@@ -356,7 +358,8 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             shader->setBool("hasEngineTransmissionInput", transmission.bound());
             shader->setInt(screenInputUniform, screenSpaceAo || transmission.bound() ? screenSpaceInputSlot : 2);
         }
-        drawRenderItem(*renderContext, *shader, item);
+        i += drawRenderRun(*renderContext, *shader, items, i, opaqueQueue && opaqueQueue->enableInstancing,
+            opaqueQueue ? &opaqueQueue->executionStats->opaqueInstancing : nullptr) - 1;
         if (transmission.bound()) ++transmissionDraws;
     }
     return transmissionDraws;
@@ -570,7 +573,8 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
         depthMapShader->setMat4("lightSpaceMatrix", clipFromWorld);
         const Frustum frustum(clipFromWorld);
         MaterialSystem::PassBindings materialBindings;
-        for (const RenderItem& item : queue.shadowCasters) {
+        for (std::size_t i = 0; i < queue.shadowCasters.size(); ++i) {
+            const auto& item = queue.shadowCasters[i];
             if (!item.meshResource || !item.material || !frustum.intersects(item.worldBounds)) continue;
             auto* shader = depthMapShader.get();
             if (item.deformation) {
@@ -586,7 +590,8 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
             shader->setMat4("lightSpaceMatrix", clipFromWorld);
             materialBindings.bind(context, item.material, *shader);
             shader->setMat4("model", item.worldMatrix);
-            drawRenderItem(context, *shader, item);
+            i += drawRenderRun(context, *shader, queue.shadowCasters, i, queue.enableInstancing,
+                &queue.executionStats->shadowInstancing, nullptr, &frustum) - 1;
         }
     });
     const bool ended = runRenderCommand("shadow end", [&] { context.endRendering(); });
@@ -832,10 +837,10 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             caster.deformationShadowRevision = shaders.standardShadowRevision(*caster.deformationShadowShader, handle);
     }
     if (!hasLoggedRenderStats_ ||
-        lastRenderStats_.submittedItems != renderQueue->stats.submittedItems ||
-        lastRenderStats_.visibleItems != renderQueue->stats.visibleItems ||
-        lastRenderStats_.culledItems != renderQueue->stats.culledItems ||
-        lastRenderStats_.transparentItems != renderQueue->stats.transparentItems) {
+        lastRenderStats_->submittedItems != renderQueue->stats.submittedItems ||
+        lastRenderStats_->visibleItems != renderQueue->stats.visibleItems ||
+        lastRenderStats_->culledItems != renderQueue->stats.culledItems ||
+        lastRenderStats_->transparentItems != renderQueue->stats.transparentItems) {
         Logger::Info("Render queue stats. submitted=" + std::to_string(renderQueue->stats.submittedItems) +
             ", visible=" + std::to_string(renderQueue->stats.visibleItems) +
             ", culled=" + std::to_string(renderQueue->stats.culledItems) +
@@ -845,14 +850,17 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             ", triangles=" + std::to_string(renderQueue->stats.visibleTriangles));
         hasLoggedRenderStats_ = true;
     }
-    if (lastRenderStats_.missingUVs != renderQueue->stats.missingUVs) {
+    if (lastRenderStats_->missingUVs != renderQueue->stats.missingUVs) {
         for (const auto& issue : renderQueue->stats.missingUVs) {
-            const auto& previous = lastRenderStats_.missingUVs;
+            const auto& previous = lastRenderStats_->missingUVs;
             if (std::find(previous.begin(), previous.end(), issue) == previous.end())
                 Logger::Warn("Missing material UV. " + issue);
         }
     }
-    lastRenderStats_ = renderQueue->stats;
+    renderQueue->enableInstancing = options.enableInstancing && renderContext_.backend() == RenderBackend::OpenGL;
+    // 保持 getRenderStats() 返回的引用地址稳定。各阶段在当前帧图执行时追加调用数。
+    *lastRenderStats_ = renderQueue->stats;
+    renderQueue->executionStats = lastRenderStats_;
     const auto* mainLight = input.directionalLight && input.directionalLight->isActive() ? input.directionalLight : nullptr;
     glm::mat4 lightSpaceMatrix(1.0f);
     const auto& shadowView = stableView ? *stableView : view;
@@ -1039,7 +1047,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 graphicsPipeline, defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
                 cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, useAo,
                 {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_,
-                    writeDepth && target.colorAttachments.size() == 4}, activeClusters, localLightStats_);
+                    writeDepth && target.colorAttachments.size() == 4}, activeClusters, localLightStats_, nullptr,
+                writeDepth ? renderQueue.get() : nullptr);
         };
         if (queue != ForwardQueue::Transparent) {
             const auto* occlusion = inputs.sampledTexture(ao.full);

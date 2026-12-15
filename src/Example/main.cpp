@@ -776,6 +776,14 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         costs.display = frame.displayExtent;
         costs.samples = frame.sceneSamples;
         costs.upscaler = frame.appliedUpscaler;
+        if (costs.detailed) {
+            costs.instancingRequested = frameOptions.enableInstancing;
+            const auto& stats = renderer.getRenderStats();
+            for (const auto& pass : {stats.opaqueInstancing, stats.shadowInstancing, stats.surfaceInstancing}) {
+                costs.instancedDraws += pass.draws;
+                costs.batchedItems += pass.instances;
+            }
+        }
         frameOptions.resetMotionHistory = false;
         // 只有 OpenGL 窗口视口在这里从左上原点换到左下原点。
         glViewport(area.origin.x, display_h - area.origin.y - area.size.y, area.size.x, area.size.y);

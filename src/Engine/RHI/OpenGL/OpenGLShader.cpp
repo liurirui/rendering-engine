@@ -310,6 +310,19 @@ public:
         else writeParameter(name, &value[0][0], 16 * sizeof(float), &value);
     }
 
+    bool setMat4Array(const char* name, const glm::mat4* values, std::uint32_t count) const override {
+        if (!name || !values || !count || owner_.activeShader_ != this) return false;
+        for (const auto& uniform : layout_.standaloneUniforms) {
+            if (uniform.name != name || uniform.arrayCount < count || uniform.type.scalar != ShaderScalarType::Float ||
+                uniform.type.components != 4 || uniform.type.columns != 4) continue;
+            const auto location = glGetUniformLocation(program_, name);
+            if (location < 0) return false;
+            glUniformMatrix4fv(location, count, GL_FALSE, &values[0][0][0]);
+            return true;
+        }
+        return false;
+    }
+
 private:
     void writeParameter(const char* name, const void* value, std::size_t bytes, const glm::mat4* matrix = nullptr) const {
         const auto locations = parameters_.members.equal_range(name);
@@ -523,13 +536,13 @@ void OpenGLRenderContext::beginViewParameters() {
     uniformStorageNeedsRefresh_ = true;
 }
 
-void OpenGLRenderContext::recordDraw(PrimitiveTopology topology, bool indexed, unsigned count, bool indirect) {
+void OpenGLRenderContext::recordDraw(PrimitiveTopology topology, bool indexed, unsigned count, bool indirect, unsigned instances) {
     if (!counter_) return;
     GLint framebuffer = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
     // bindDrawParameters 已确认该程序就是当前绑定的程序。
     counter_->record(activeShader_->program(), static_cast<unsigned>(framebuffer), indexed, count,
-        topology == PrimitiveTopology::Triangles, indirect);
+        topology == PrimitiveTopology::Triangles, indirect, instances);
 }
 
 bool OpenGLRenderContext::bindDrawParameters(const VertexLayout& layout) {

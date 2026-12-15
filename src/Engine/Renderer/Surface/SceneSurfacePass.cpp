@@ -6,7 +6,7 @@
 #include <Assets/MeshResource.h>
 #include <Renderer/IBLSystem.h>
 #include <Renderer/RenderCommand.h>
-#include <Renderer/DeformationDraw.h>
+#include <Renderer/RigidInstancing.h>
 #include <RHI/Shader.h>
 #include <Renderer/MaterialSystem.h>
 #include <Renderer/RenderGraph/RenderGraph.h>
@@ -52,7 +52,9 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
             shader.setBool("hasPreviousPose", hasPreviousPose);
             if (hasPreviousPose) shader.setMat4("previousClipFromLocal", *motion->previous * *item.previousWorldMatrix);
         }
-        drawRenderItem(context, shader, item, motion && item.previousWorldMatrix);
+        i += drawRenderRun(context, shader, queue.opaqueItems, i, queue.enableInstancing,
+            queue.executionStats ? &queue.executionStats->surfaceInstancing : nullptr,
+            motion && motion->previous ? &*motion->previous : nullptr) - 1;
     }
 }
 

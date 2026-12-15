@@ -106,6 +106,7 @@ struct DepthOfFieldPrograms {
 class ShaderLibrary {
 public:
     explicit ShaderLibrary(RenderContext& context) : renderContext_(context) {}
+    static constexpr std::uint32_t rigidInstanceCapacity = 24;
     static const char* DefaultLitShaderName();
     static const char* ToonOutlineEdgeShaderName();
     static const char* ToonOutlineCompositeShaderName();
