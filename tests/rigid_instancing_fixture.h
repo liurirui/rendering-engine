@@ -9,6 +9,8 @@
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
 #include <Engine/Scene/Scene.h>
+#include <Engine/Scene/Mesh.h>
+#include <Engine/Scene/SceneNode.h>
 #include "../src/Example/ViewerScene.h"
 #include <algorithm>
 #include <array>
@@ -135,6 +137,15 @@ inline void verify() {
         }
     }
     if (!context.rejected || glGetError() != GL_NO_ERROR) throw std::runtime_error("instance fallback failed");
+    // 每个节点独立写入相同的发光值。三阶段仍须发生合批，且输出与无覆盖的单绘基准一致。
+    for (auto* node : nodes) {
+        if (!node->getMeshes().at(0)->setMaterialOverride("emissive", mesh.material->material.emissiveColor))
+            throw std::runtime_error("instance override setup failed");
+    }
+    const auto equivalent = capture(true, false);
+    for (std::size_t i = 0; i < reference.size(); ++i)
+        if (!(glm::length(reference[i] - equivalent[i]) < .0001f))
+            throw std::runtime_error("equivalent instance color or motion mismatch");
 }
 
 } // 命名空间 rigid_instancing_test

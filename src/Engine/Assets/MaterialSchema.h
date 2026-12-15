@@ -57,6 +57,8 @@ public:
     bool reset(std::string_view id) { return values_.erase(id) != 0; }
     const MaterialValue* find(std::string_view id) const;
     bool empty() const { return values_.empty(); }
+    // 比较完整稀疏覆盖。显式空贴图和显式同值均区别于缺项，顺序仅用于进程内查找。
+    bool operator<(const MaterialOverrides& other) const;
     Material resolve(const Material& base) const;
     // 只复制已有数据，用于撤销时保留旧值和缺项。新输入必须走 set 校验。
     void capture(std::string_view id, const Material& source);

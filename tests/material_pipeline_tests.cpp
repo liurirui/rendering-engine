@@ -564,6 +564,86 @@ static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometr
     std::cout << "Material snapshots: two shared draws, distinct override, edits visible on the next view\n";
 }
 
+static void verifyEquivalentInstances(const std::shared_ptr<MeshResource>& geometry,
+    const MaterialTexture& texture, const MaterialTexture& otherTexture) {
+    auto asset = std::make_shared<MaterialAsset>();
+    RenderFrameInput input;
+    const auto add = [&](MaterialTexture image, float rotation, float red) {
+        auto instance = std::make_shared<MaterialInstance>(asset);
+        MaterialUV uv;
+        uv.rotation = rotation;
+        require(instance->overrides.set("map.baseColor", image) &&
+            instance->overrides.set("uv.baseColor", uv) &&
+            instance->overrides.set("emissive", glm::vec3(red, .1f, .2f)), "instance setup failed");
+        auto& draw = input.instances.emplace_back();
+        draw.meshResource = geometry;
+        draw.materialInstance = instance;
+        return instance;
+    };
+    // 共面提交 A1、B、A2。共享快照不能把 A2 提前到 B 前面，改变等深片元归属。
+    const auto a = add(texture, .0f, .3f);
+    const auto b = add(otherTexture, .0f, .3f);
+    const auto twin = add(texture, -.0f, .3f);
+    const auto rotated = add(texture, .1f, .3f);
+    const auto brighter = add(texture, .0f, .4f);
+    RenderQueueBuilder builder;
+    RenderQueue first;
+    builder.build(input, CameraView{}, first);
+    for (const auto* queue : {&first.opaqueItems, &first.shadowCasters}) {
+        const auto& items = *queue;
+        require(items.size() == 5 && items[0].materialInstance == a && items[1].materialInstance == b &&
+            items[2].materialInstance == twin && items[3].materialInstance == rotated &&
+            items[4].materialInstance == brighter, "equivalent instances lost identity or order");
+        require(items[0].material == items[2].material && items[0].shaderSelection == items[2].shaderSelection &&
+            items[0].material != items[1].material && items[0].material != items[3].material &&
+            items[0].material != items[4].material, "snapshot reused across a texture, UV or color change");
+    }
+    RenderQueue next;
+    // A1、A2 原本相邻时，它们可以共享绑定并合批，紧随的 B 仍须另绘。
+    std::swap(input.instances[1], input.instances[2]);
+    builder.build(input, CameraView{}, next);
+    for (const auto* queue : {&next.opaqueItems, &next.shadowCasters}) {
+        const auto& items = *queue;
+        require(items.size() == 5 && items[0].materialInstance == a && items[1].materialInstance == twin &&
+            items[2].materialInstance == b && items[0].material == items[1].material &&
+            items[0].material != items[2].material, "adjacent equivalent draws lost their batch boundary");
+    }
+    std::swap(input.instances[1], input.instances[2]);
+    asset->material.opacity = .5f;
+    builder.build(input, CameraView{}, next);
+    const auto& glass = next.transparentItems;
+    require(glass.size() == 5 && glass[0].materialInstance == a && glass[1].materialInstance == b &&
+        glass[2].materialInstance == twin && glass[0].material == glass[2].material,
+        "shared snapshots reordered equal-depth transparency");
+    require(twin->overrides.reset("map.baseColor"), "texture reset failed");
+    builder.build(input, CameraView{}, next);
+    require(glass.at(0).material != glass.at(2).material && glass[0].material->diffuseMap == texture &&
+        !glass[2].material->diffuseMap && first.opaqueItems[2].material->diffuseMap == texture,
+        "independent edit changed a sibling or a published snapshot");
+
+    // 创建空实例不应拆散共享绑定，但显式写入空贴图仍是独立覆盖。
+    input.instances.resize(3);
+    input.instances[0].materialInstance.reset();
+    input.instances[0].materialAsset = asset;
+    input.instances[1].materialInstance = std::make_shared<MaterialInstance>(asset);
+    auto cleared = std::make_shared<MaterialInstance>(asset);
+    require(cleared->overrides.set("map.baseColor", MaterialTexture{}), "texture clear failed");
+    input.instances[2].materialInstance = cleared;
+    builder.build(input, CameraView{}, next);
+    require(glass.size() == 3 && glass[0].material == glass[1].material && glass[1].material != glass[2].material,
+        "empty instance or explicit null override lost its semantics");
+
+    // 迁移可以保留旧 NaN。首分量相同的 NaN 不能吞掉后续分量的不同值。
+    Material legacy;
+    legacy.emissiveColor = glm::vec3(std::numeric_limits<float>::quiet_NaN(), .1f, .2f);
+    MaterialOverrides x, y, z;
+    x.capture("emissive", legacy);
+    y.capture("emissive", legacy);
+    legacy.emissiveColor.b = .3f;
+    z.capture("emissive", legacy);
+    require(!(x < y) && !(y < x) && x < z && !(z < x), "unstable legacy snapshot ordering");
+}
+
 static void verifyMeshRanges(FaultInjectingContext& context) {
     MeshAsset asset;
     asset.vertices = {{{0, 0, 0}}, {{1, 0, 0}}, {{0, 1, 0}}, {{1, 1, 0}}};
@@ -5252,6 +5332,7 @@ static void run() {
     auto linear = assets.loadTexture2D("resources/textures/wood.png", false);
     auto srgbTexture = assets.loadTexture2D("resources/textures/wood.png", true);
     require(linear && srgbTexture && linear != srgbTexture, "color-space texture cache collision");
+    verifyEquivalentInstances(red->meshes.front()->resource, linear, srgbTexture);
     require(linear->desc().format == TextureFormat::RGBA8_UNorm &&
         srgbTexture->desc().format == TextureFormat::RGBA8_SRGB, "texture color space is not part of its RHI format");
     context.bindTexture2D(0, linear.get());

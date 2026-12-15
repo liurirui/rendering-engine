@@ -2,10 +2,51 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <type_traits>
 
 NAMESPACE_START
+
+namespace {
+
+// 与 sameMaterialValue 一致，历史 NaN 彼此等价且排在普通数之后。
+bool valueLess(const MaterialValue& a, const MaterialValue& b) {
+    if (a.index() != b.index()) return a.index() < b.index();
+    const auto less = [](float x, float y) { return x < y || (!std::isnan(x) && std::isnan(y)); };
+    return std::visit([&](const auto& x) {
+        using T = std::decay_t<decltype(x)>;
+        const auto& y = std::get<T>(b);
+        if constexpr (std::is_same_v<T, glm::vec3>) {
+            const float u[]{x.r, x.g, x.b}, v[]{y.r, y.g, y.b};
+            return std::lexicographical_compare(u, u + 3, v, v + 3, less);
+        } else if constexpr (std::is_same_v<T, MaterialUV>) {
+            if (x.set != y.set) return x.set < y.set;
+            const float u[]{x.scale.x, x.scale.y, x.offset.x, x.offset.y, x.rotation};
+            const float v[]{y.scale.x, y.scale.y, y.offset.x, y.offset.y, y.rotation};
+            return std::lexicographical_compare(u, u + 5, v, v + 5, less);
+        } else if constexpr (std::is_same_v<T, MaterialTexture>) {
+            return std::less<const Texture2D*>{}(x.get(), y.get());
+        } else if constexpr (std::is_same_v<T, float>) {
+            return less(x, y);
+        } else {
+            return x < y;
+        }
+    }, a);
+}
+
+} // 匿名命名空间结束
+
+bool MaterialOverrides::operator<(const MaterialOverrides& other) const {
+    if (values_.size() != other.values_.size()) return values_.size() < other.values_.size();
+    auto right = other.values_.begin();
+    for (const auto& [id, value] : values_) {
+        if (id != right->first) return id < right->first;
+        if (!sameMaterialValue(value, right->second)) return valueLess(value, right->second);
+        ++right;
+    }
+    return false;
+}
 
 bool sameMaterialValue(const MaterialValue& a, const MaterialValue& b) {
     if (a.index() != b.index()) return false;

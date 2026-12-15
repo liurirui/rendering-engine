@@ -26,14 +26,16 @@ glm::vec4 normalizePlane(const glm::vec4& plane) {
 // 键仅在本次构建中借用输入持有的资产。直接提交时，同一实例可能搭配不同的基础资产。
 struct MaterialKey {
     const MaterialAsset* asset;
-    const MaterialInstance* instance;
+    const MaterialOverrides* overrides;
     bool uv0, uv1;
 
     bool operator<(const MaterialKey& other) const {
         if (asset != other.asset) return std::less<const MaterialAsset*>{}(asset, other.asset);
-        if (instance != other.instance) return std::less<const MaterialInstance*>{}(instance, other.instance);
         if (uv0 != other.uv0) return uv0 < other.uv0;
-        return uv1 < other.uv1;
+        if (uv1 != other.uv1) return uv1 < other.uv1;
+        if (overrides == other.overrides) return false;
+        if (!overrides || !other.overrides) return !overrides;
+        return *overrides < *other.overrides;
     }
 };
 
@@ -125,7 +127,9 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         item.castShadows = instance.castShadows;
         item.receiveShadows = instance.receiveShadows;
         if (!item.materialAsset && item.materialInstance) item.materialAsset = item.materialInstance->baseMaterial;
-        auto& entry = materials[{item.materialAsset.get(), item.materialInstance.get(),
+        // 空覆盖和未创建实例的绑定一致。只合并视图快照，编辑仍通过各项原有的实例进行。
+        const auto* overrides = item.materialInstance ? &item.materialInstance->overrides : nullptr;
+        auto& entry = materials[{item.materialAsset.get(), overrides && !overrides->empty() ? overrides : nullptr,
             item.meshResource->hasUV(0), item.meshResource->hasUV(1)}];
         if (!entry.value) entry = snapshotFor(item);
         for (const auto& missing : entry.missing) {
