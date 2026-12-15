@@ -159,6 +159,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         VulkanWorkbenchUi workbench;
         Workspace workspace;
         EditorUI editor;
+        if (replay.dpiReplay) editor.setFacePicking(true);
         RenderFrameOptions options = initialOptions;
         const auto prepareProject = [&](ViewerSceneKind previous) {
             auto& session = projects.current().session;

@@ -83,6 +83,8 @@ public:
     std::uint64_t selectedNodeId() const { return selection_.primary().node; }
     bool applyFocus(Scene& scene, Camera& camera, const WorkspaceLayout& layout);
     std::optional<std::uint32_t> selectedFace() const { return face_.index; }
+    // 只影响视口点选。关闭时退出当前面选择，检查器仍可显式指定要编辑的面。
+    void setFacePicking(bool enabled);
     // 材质展台可将选中槽的现有检查器放到工作台首屏。
     void selectNode(const Scene& scene, std::uint64_t id, bool materialFirst = false);
 
@@ -154,6 +156,7 @@ private:
     std::string volumeFileStatus_;
     bool openModelDialog_ = false;
     bool materialFirst_ = false;
+    SelectionItem locatedSlot_;
     MaterialInspector inspector_;
     MeshInspector meshInspector_;
     std::optional<ClusterLightMetrics> clusterLightSample_;
@@ -164,6 +167,7 @@ private:
     std::optional<ReflectionSample> reflectionSample_;
     WorkbenchSelection selection_;
     bool focusRequested_ = false;
+    bool facePicking_ = false;
     // 面号属于原始拓扑和当前级别。仅重算法线或切线不会改变选择。
     struct FaceSelection {
         std::optional<std::uint32_t> index;

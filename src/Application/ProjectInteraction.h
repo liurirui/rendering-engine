@@ -23,7 +23,6 @@ struct ProjectSceneChoice {
     std::string_view id;
     std::string_view label;
     std::string_view hint;
-    bool featured = false;
 };
 
 // 宿主构造当前帧的文档状态，Editor 仅写入用户动作。

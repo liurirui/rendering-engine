@@ -323,10 +323,19 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     draw();
     ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
 
+    draw();
+    require(editor.selection().primary().mesh(scene) == &mesh && !editor.selectedFace() && outline.empty(),
+        "default viewport click missed the mesh or highlighted a triangle");
+    editor.setFacePicking(true);
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    draw();
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+
     // 网格控件按槽地址分组，撤销属于面板。导航激活请求由下一帧消费。
     const auto seed = panel->GetID(&mesh);
     ImGui::SetScrollY(panel, 0.f);
     draw();
+    require(editor.selectedFace() == 1 && !outline.empty(), "explicit face picking missed the second triangle");
     const auto control = [&](const char* label) { return ImHashStr(label, 0, seed); };
     if (reopen) {
         draw(0, "reopened");
@@ -962,6 +971,28 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     require(presentationSettings.frameLimit == 1000, "typed frame limit exceeded the upper bound");
     editScalar(limitId, "120");
     require(presentationSettings.frameLimit == 120, "in-range frame limit input did not survive");
+
+    // 父节点和三个同源网格分属不同层级。锁定时不能跳转，解锁后只定位指定槽，保留原实例。
+    windowControls = nullptr;
+    const auto priorInstance = mesh.materialInstance;
+    const auto priorBase = mesh.effectiveMaterialAsset();
+    editor.selectNode(scene, root);
+    ImGui::SetScrollY(panel, 0.f);
+    draw(0., nullptr, true);
+    require(!editor.selection().primary().slot && drawnText.find("Material slots") != std::string::npos &&
+        drawnText.find("Base material") != std::string::npos && drawnText.find("two_joints_morph.gltf") != std::string::npos,
+        "model parent did not display the source and material of its mesh slots");
+    const auto editSlot = ImHashStr("Edit slot", 0, panel->GetID(&mesh));
+    activate(panel->GetID("Lock"));
+    activate(editSlot);
+    require(editor.selection().locked().node == root && editor.selectedNodeId() == root,
+        "slot navigation replaced a pinned inspector");
+    activate(panel->GetID("Unlock"));
+    activate(editSlot);
+    draw();
+    require(editor.selectedNodeId() == actor->getId() && editor.selection().primary().mesh(scene) == &mesh &&
+        !editor.selectedFace() && mesh.materialInstance == priorInstance && mesh.effectiveMaterialAsset() == priorBase,
+        "subtree slot navigation missed the requested mesh or changed its binding");
 
     mesh.visible = false;
     require(!scene.visibleWorldBounds(*actor, &mesh).isValid() && !scene.visibleWorldBounds(*modelRoot).isValid(),

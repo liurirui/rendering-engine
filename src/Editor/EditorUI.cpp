@@ -647,6 +647,16 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
     face_.index.reset();
     activeGizmoAxis_ = -1;
     materialFirst_ = materialFirst;
+    locatedSlot_ = {};
+}
+
+void EditorUI::setFacePicking(bool enabled) {
+    facePicking_ = enabled;
+    if (!enabled) {
+        face_ = {};
+        lockedFace_ = {};
+        box_.reset();
+    }
 }
 
 void EditorUI::FaceSelection::validate(Scene& scene, Mesh* mesh) {
@@ -816,7 +826,7 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
         return;
     }
     choose(scene, {hit->node, hit->slot});
-    if (selectedNodeId() != hit->node) return;
+    if (!facePicking_ || selectedNodeId() != hit->node || selection_.primary().slot != hit->slot) return;
     auto* target = object ? object->findMesh(hit->slot) : nullptr;
     if (target && hit->hasFace) {
         face_.index = hit->face;
@@ -1403,23 +1413,16 @@ void EditorUI::drawFiles(PanelContext& ui) {
             drawLayoutMenu(*ui.workspace, ui.presentation.layout.needsTemporaryPanels());
             ImGui::SameLine();
         }
-        const auto featured = std::find_if(project->scenes.begin(), project->scenes.end(),
-            [](const auto& choice) { return choice.featured; });
         const auto fits = [](const char* label) {
             return ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize(label).x +
                 2 * ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().ItemSpacing.x + 2 * ImGui::GetFontSize();
         };
-        if (featured != project->scenes.end() && featured != active) {
-            const auto title = uiMessage(featured->label);
-            if (fits(title.c_str())) {
-                if (ImGui::Button(title.c_str())) ui.submit(ProjectActionKind::SelectScene, std::string(featured->id));
-                ImGui::SameLine();
-            }
-        } else if (active != project->scenes.end()) {
+        if (active != project->scenes.end()) {
             auto& cameras = document.cameras();
             ImGui::BeginDisabled(document.previewing() || ui.presentation.content != EditorDisplayContent::Scene);
-            for (std::size_t i = 0; i < 2 && i < cameras.views().size(); ++i) {
-                const auto* title = uiText(i ? "Detail view" : "Main view");
+            for (std::size_t i = 0; i < cameras.views().size() && i < 4; ++i) {
+                char title[64];
+                std::snprintf(title, sizeof(title), uiText("Camera %zu"), i + 1);
                 if (!fits(title)) break;
                 if (ImGui::Button(title) && cameras.select(cameras.views()[i].id)) frameOptions.resetMotionHistory = true;
                 ImGui::SameLine();
@@ -1581,7 +1584,7 @@ void EditorUI::drawToolbar(PanelContext& ui) {
         if (ImGui::Button(uiText("Panels"))) ui.workspace->temporaryOpen = !ui.workspace->temporaryOpen;
         ImGui::SameLine();
     }
-    const bool shortBar = ui.workspace && ImGui::GetContentRegionAvail().x < 40.f * ImGui::GetFontSize();
+    const bool shortBar = ui.workspace && ImGui::GetContentRegionAvail().x < 46.f * ImGui::GetFontSize();
     if (shortBar) {
         if (ImGui::Button(uiText("Tools"))) ImGui::OpenPopup("Workspace actions");
         if (!ImGui::BeginPopup("Workspace actions")) return;
@@ -1602,6 +1605,10 @@ void EditorUI::drawToolbar(PanelContext& ui) {
         if (!shortBar) ImGui::SameLine();
         ImGui::BeginDisabled(!viewportToolsEnabled || ui.document.previewing());
         if (toolButton(uiText("Select (Q)"), gizmoOperation_ == GizmoOperation::Select)) gizmoOperation_ = GizmoOperation::Select;
+        if (!shortBar) ImGui::SameLine();
+        bool pickFaces = facePicking_;
+        if (ImGui::Checkbox(uiText("Pick faces"), &pickFaces)) setFacePicking(pickFaces);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", uiText("Pick faces hint"));
         if (!shortBar) ImGui::SameLine();
         if (toolButton(uiText("Move (W)"), gizmoOperation_ == GizmoOperation::Translate)) gizmoOperation_ = GizmoOperation::Translate;
         if (!shortBar) ImGui::SameLine();
@@ -1793,6 +1800,21 @@ void EditorUI::drawInspector(PanelContext& ui) {
         }
         return;
     }
+    if (!selectedMesh) {
+        const bool canSelect = !blockInspector && !pinned.node && !selection_.locked().node && !dragging(document);
+        if (const auto slot = meshInspector_.drawSlots(scene, *selectedObject, canSelect)) {
+            // 定位始终是单选，不沿用视口的 Ctrl/Shift。下一帧由现有材质检查器决定编辑作用域。
+            selection_.choose(scene, *slot);
+            ui.selectedObject = scene.findNode(slot->node);
+            ui.selectedMesh = slot->mesh(scene);
+            face_ = {};
+            locatedSlot_ = *slot;
+            for (auto* p = ui.selectedObject; p; p = p->getParent()) revealParents_.insert(p->getId());
+            search_[0] = 0;
+            ImGui::SetScrollY(0.f);
+            return;
+        }
+    }
     bool visible = selectedObject->isVisibleSelf();
     if (ImGui::Checkbox(uiText("Visible"), &visible)) {
         if (managed) {
@@ -1810,7 +1832,9 @@ void EditorUI::drawInspector(PanelContext& ui) {
     drawModelAnimation(scene, selectedObject->getId(), document, playbackEditable);
     if (selectedMesh) drawModelMorph(scene, selectedObject->getId(), *selectedMesh, document, playbackEditable);
     ImGui::EndDisabled();
-    if (materialFirst_) drawMaterial();
+    const bool materialFirst = materialFirst_ || (locatedSlot_.slot &&
+        locatedSlot_ == (pinned.node ? pinned : selection_.primary()));
+    if (materialFirst) drawMaterial();
     // 载入、撤销和重做都可能切换当前级别，面板提交前须再次核对面号。
     checkFace();
     if (selectedMesh && ImGui::CollapsingHeader(uiText("Mesh"), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -1821,7 +1845,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
         // 锁定期间检查器独立保存范围，主选与锁定项相同才同步视口。
         if (pinned.node && pinned == selection_.primary()) face_ = inspectedFace;
     }
-    if (!materialFirst_) drawMaterial();
+    if (!materialFirst) drawMaterial();
     if (ImGui::CollapsingHeader(uiText("Transform"), ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::BeginDisabled(blockInspector || activeGizmoAxis_ >= 0);
         NodeTransform value(*selectedObject);

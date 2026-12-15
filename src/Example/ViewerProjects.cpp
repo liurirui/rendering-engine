@@ -73,7 +73,7 @@ ViewerProjects::ViewerProjects(RenderContext& context, std::string rootPath, Vie
     const ViewerShadowOptions& shadow, ViewerSceneKind kind, const ViewerImportOptions& imports, const fs::path& projectPath)
     : context_(context), rootPath_(std::move(rootPath)), legacy_(legacy), shadow_(shadow) {
     for (const auto& scene : viewerScenes())
-        choices_.push_back({scene.id, scene.label, sceneHint(scene.kind), scene.kind == ViewerSceneKind::Orrery});
+        choices_.push_back({scene.id, scene.label, sceneHint(scene.kind)});
     if (projectPath.empty()) active_ = create(kind, legacy_, imports, false);
     else {
         active_ = open(projectPath);

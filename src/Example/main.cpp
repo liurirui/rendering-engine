@@ -571,6 +571,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     OpenGLWorkbenchUi workbenchUi;
     Workspace workspace;
     EditorUI editorUI;
+    if (replay.dpiReplay) editorUI.setFacePicking(true);
     ViewerClockSmoke clockTest(clockSmoke);
     std::optional<ProjectAction> projectAction;
     std::string shownDemoLabel;

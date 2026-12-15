@@ -4,8 +4,11 @@
 
 #include <Assets/AssetTypes.h>
 #include <imgui.h>
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
+#include <string_view>
 #include <unordered_set>
 
 namespace realtimerenderingengine {
@@ -123,6 +126,78 @@ void drawFaceSelection(const MeshAsset& asset, MeshRange range, std::optional<st
 }
 
 } // 匿名命名空间结束
+
+std::optional<SelectionItem> MeshInspector::drawSlots(const Scene& scene, const SceneNode& root, bool canSelect) {
+    if (root.getMeshes().empty() && root.getChildren().empty()) return {};
+    if (!ImGui::CollapsingHeader(uiText("Material slots"), ImGuiTreeNodeFlags_DefaultOpen)) return {};
+    if (slotScene_ != scene.getInstanceId() || slotRoot_ != root.getId()) {
+        slotScene_ = scene.getInstanceId();
+        slotRoot_ = root.getId();
+        slotFilter_[0] = 0;
+        slotPage_ = 0;
+    }
+    ImGui::SetNextItemWidth(-1.f);
+    if (ImGui::InputTextWithHint("##SlotFilter", uiText("Filter by node, mesh or material"), slotFilter_, sizeof(slotFilter_)))
+        slotPage_ = 0;
+
+    // 只借用当前页的节点与网格。其余槽只计数，不展开材质参数，也不把行号当成编辑目标。
+    struct Row { const SceneNode* node; const Mesh* mesh; };
+    std::array<Row, 4> rows{};
+    const auto start = slotPage_ * rows.size();
+    std::size_t count = 0;
+    const auto matches = [&](std::string_view name) { return name.find(slotFilter_) != std::string_view::npos; };
+    const auto visit = [&](auto&& self, const SceneNode& node) -> void {
+        for (const auto& slot : node.getMeshes()) {
+            if (*slotFilter_ && !matches(nodeCaption(node)) && !matches(meshCaption(*slot)) &&
+                !matches(slot->materialSlot) && !matches(materialName(slot->effectiveMaterialAsset()))) continue;
+            if (count >= start && count - start < rows.size()) rows[count - start] = {&node, slot.get()};
+            ++count;
+        }
+        for (const auto& child : node.getChildren()) self(self, *child);
+    };
+    visit(visit, root);
+    if (!count) {
+        ImGui::TextDisabled("%s", uiText("No matching material slots"));
+        slotPage_ = 0;
+        return {};
+    }
+    if (start >= count) {
+        slotPage_ = 0;
+        return {};
+    }
+    if (count > rows.size()) {
+        ImGui::Text(uiText("Slots %zu–%zu of %zu"), start + 1, (std::min)(start + rows.size(), count), count);
+        ImGui::BeginDisabled(!slotPage_);
+        if (ImGui::SmallButton(uiText("Previous page"))) --slotPage_;
+        ImGui::EndDisabled();
+        sameLineIfFits(uiText("Next page"));
+        ImGui::BeginDisabled(start + rows.size() >= count);
+        if (ImGui::SmallButton(uiText("Next page"))) ++slotPage_;
+        ImGui::EndDisabled();
+    }
+    for (auto [node, mesh] : rows) {
+        if (!mesh) break;
+        ImGui::Separator();
+        ImGui::PushID(mesh);
+        ImGui::BeginDisabled(!canSelect);
+        const bool select = ImGui::SmallButton(uiText("Edit slot"));
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        ImGui::SameLine();
+        ImGui::TextWrapped(uiText("%s  [slot %llu]%s"), nodeCaption(*node),
+            static_cast<unsigned long long>(mesh->slotId()),
+            mesh->visible && scene.isVisibleInHierarchy(node) ? "" : uiText(" (hidden)"));
+        ImGui::TextWrapped(uiText("Mesh  %s"), mesh->name.empty() ? uiText("Unnamed") : meshCaption(*mesh));
+        if (!mesh->materialSlot.empty()) ImGui::TextWrapped(uiText("Material slot  %s"), mesh->materialSlot.c_str());
+        ImGui::TextWrapped(uiText("Base material  %s%s"), materialName(mesh->effectiveMaterialAsset()),
+            mesh->hasMaterialOverrides() ? uiText(" (instance overrides)") : "");
+        if (mesh->hasMaterialBindingOverride())
+            ImGui::TextWrapped(uiText("Original  %s"), materialName(mesh->originalMaterialAsset()));
+        if (mesh->sourceModel) ImGui::TextWrapped(uiText("Source  %s"), mesh->sourceModel->sourcePath.c_str());
+        if (select && canSelect) return SelectionItem{node->getId(), mesh->slotId()};
+    }
+    return {};
+}
 
 bool MeshInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, AssetManager& assets,
     std::optional<std::uint32_t>& face) {
