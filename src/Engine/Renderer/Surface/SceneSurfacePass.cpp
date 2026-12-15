@@ -9,6 +9,7 @@
 #include <Renderer/RigidInstancing.h>
 #include <RHI/Shader.h>
 #include <Renderer/MaterialSystem.h>
+#include <Renderer/MeshPassPipeline.h>
 #include <Renderer/RenderGraph/RenderGraph.h>
 #include <Renderer/RenderQueue.h>
 
@@ -27,27 +28,24 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
     const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias,
     const std::optional<ReflectionEnvironment>& reflections) {
     context.setDepthStencilState(DepthStencilState{});
-    GraphicsPipeline pipeline;
+    MeshPassPipeline pipeline(MeshPassPipeline::Output::Surface);
     MaterialSystem::PassBindings materialBindings(materialMipBias);
     for (std::size_t i = 0; i < queue.opaqueItems.size(); ++i) {
         const auto& item = queue.opaqueItems[i];
         auto& shader = *programs[i];
-        pipeline.shader = &shader;
-        pipeline.rasterizationState.cullMode = item.material->doubleSided ? CullMode::None : CullMode::Back;
-        pipeline.rasterizationState.frontFaceDir = glm::determinant(glm::mat3(item.worldMatrix)) < 0.f
-            ? FrontFaceDir::CW : FrontFaceDir::CCW;
-        context.bindPipeline(pipeline);
-        shader.setMat4("view", rasterView.view);
-        shader.setMat4("projection", rasterView.projection);
-        if (reflections) {
-            shader.setVec3("viewPos", rasterView.position);
-            IBLSystem::bindToShader(context, shader, reflections->ibl);
+        if (pipeline.bind(context, shader, item)) {
+            shader.setMat4("view", rasterView.view);
+            shader.setMat4("projection", rasterView.projection);
+            if (motion) shader.setMat4("stableClipFromWorld", motion->current);
+            if (reflections) {
+                shader.setVec3("viewPos", rasterView.position);
+                IBLSystem::bindToShader(context, shader, reflections->ibl);
+            }
         }
         materialBindings.bind(context, item.material, shader);
         shader.setBool("hasNormalMap", item.material->hasNormalMap() && item.supportsNormalMapping);
         shader.setMat4("model", item.worldMatrix);
         if (motion) {
-            shader.setMat4("stableClipFromWorld", motion->current);
             const bool hasPreviousPose = motion->previous && item.previousWorldMatrix;
             shader.setBool("hasPreviousPose", hasPreviousPose);
             if (hasPreviousPose) shader.setMat4("previousClipFromLocal", *motion->previous * *item.previousWorldMatrix);

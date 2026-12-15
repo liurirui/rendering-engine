@@ -1,4 +1,5 @@
 #include "MeshRenderer.h"
+#include "MeshPassPipeline.h"
 #include "DeformationDraw.h"
 #include "RigidInstancing.h"
 #include "Shadow/DirectionalShadow.h"
@@ -216,14 +217,16 @@ struct ForwardDrawEffects {
 
 static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, AssetManager& assetManager,
     const CameraView& view, const DirectionLight* mainLight, const glm::mat4& lightSpaceMatrix,
-    GraphicsPipeline basePipeline, const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
+    const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
     const std::vector<RenderItem>& items, const Texture2D* shadowDepth, const Texture2D* cascadeAtlas,
     const DirectionalShadowCascades* cascades, const LocalLights& localLights, const LocalShadowPlan& localShadows,
     const Texture2D* localAtlas, float materialMipBias, bool screenSpaceAo, const ForwardDrawEffects& effects,
     const ClusteredMaterialShaders* clusteredShaders, LocalLightStats& lightStats,
     const ClusteredMaterialShaders* weightedShaders = nullptr, const RenderQueue* opaqueQueue = nullptr) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
-    Shader* boundShader = nullptr;
+    using Output = MeshPassPipeline::Output;
+    MeshPassPipeline pipeline(weightedShaders ? Output::Weighted :
+        effects.captureToonOutline ? Output::ForwardWithOutline : Output::Forward);
     const char* screenInputUniform = nullptr;
     bool shadowReady = false;
     std::uint32_t transmissionDraws = 0;
@@ -275,9 +278,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         }
         if (clustered) ++lightStats.clusteredDraws;
         else ++lightStats.fixedDraws;
-        if (boundShader != shader) {
-            basePipeline.shader = shader;
-            renderContext->bindPipeline(basePipeline);
+        if (pipeline.bind(*renderContext, *shader, item, bool(outlineProgram))) {
             setupLitShaderCommon(*renderContext, *shader, view, mainLight, lightSpaceMatrix, iblSystem);
             if (shader == fallbackShader.get() || item.shader().name == ShaderLibrary::DefaultLitShaderName()) {
                 const auto& style = effects.style;
@@ -346,31 +347,9 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
                 }
             }
             shadowReady = shadowDepth || usesCascades;
-            boundShader = shader;
         }
 
         const Material& material = *item.material;
-        basePipeline.shader = shader;
-        basePipeline.rasterizationState.cullMode = material.doubleSided ? CullMode::None : CullMode::Back;
-        basePipeline.rasterizationState.frontFaceDir = glm::determinant(glm::mat3(item.worldMatrix)) < 0.0f ? FrontFaceDir::CW : FrontFaceDir::CCW;
-        basePipeline.rasterizationState.blendState.attachmentsBlendState.clear();
-        for (unsigned int index = 0; index < 2; ++index) {
-            PipelineColorBlendAttachment blend;
-            blend.attachment = index;
-            if (weightedShaders) {
-                blend.blendState = {BlendFactor::One, BlendFactor::One, BlendFactor::One, BlendFactor::One};
-            } else {
-                blend.blendState.enabled = material.isTransparent();
-                blend.blendState.srcColor = BlendFactor::SrcAlpha;
-            }
-            basePipeline.rasterizationState.blendState.attachmentsBlendState.push_back(blend);
-        }
-        if (effects.captureToonOutline) {
-            auto& blend = basePipeline.rasterizationState.blendState.attachmentsBlendState;
-            blend.push_back({2, {}, bool(outlineProgram)});
-            blend.push_back({3, {}, bool(outlineProgram)});
-        }
-        renderContext->bindPipeline(basePipeline);
         materialBindings.bind(*renderContext, item.material, *shader);
         if (outlineProgram) {
             shader->setVec3("toonOutlineColor", material.toonOutlineColor);
@@ -441,20 +420,6 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
     defaultLitShader = assetManager_.getShaderLibrary().getPass(
         ShaderHandle(ShaderLibrary::DefaultLitShaderName()), ShaderPassType::Forward);
     Logger::Info("Scene HDR target configured. colorAttachment=0, bloomMaskAttachment=1");
-    graphicsPipeline.shader = defaultLitShader.get();
-    PipelineColorBlendAttachment pipelineColorBlendAttachment;
-    pipelineColorBlendAttachment.blendState.enabled = false;
-    graphicsPipeline.rasterizationState.blendState.attachmentsBlendState.push_back(pipelineColorBlendAttachment);
-
-
-    graphicsPipeline_DepthMap.shader = depthMapShader.get();
-    PipelineColorBlendAttachment pipelineColorBlendAttachment_DepthMap;
-    pipelineColorBlendAttachment_DepthMap.blendState.enabled = false;
-    graphicsPipeline_DepthMap.rasterizationState.blendState.attachmentsBlendState.push_back(pipelineColorBlendAttachment);
-    graphicsPipeline_DepthMap.rasterizationState.cullMode = CullMode::Back;
-
-    
-
 }
 
 RenderTarget& MeshRenderer::selectSceneTarget(std::uint32_t rawRequest) {
@@ -553,7 +518,6 @@ RenderGraphResourceHandle MeshRenderer::addShadowPass(const DirectionLight* ligh
     if (!depthMapShader) {
         depthMapShader = assetManager_.getShaderLibrary().getPassStrict(
             ShaderHandle(ShaderLibrary::DepthOnlyShaderName()), ShaderPassType::Shadow);
-        graphicsPipeline_DepthMap.shader = depthMapShader.get();
     }
     if (!depthMapShader) return {};
 
@@ -595,14 +559,7 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
     if (!context.beginRendering(framebuffer)) return RenderGraphPassResult::Skipped;
     const bool drawn = runRenderCommand("shadow draw", [&] {
         context.setDepthStencilState({true, true});
-        // 斜率偏置由接收端按世界纹素计算。深度图只保留处理量化误差的常量偏移。
-        graphicsPipeline_DepthMap.rasterizationState.depthBiasSlope = 0.0f;
-        graphicsPipeline_DepthMap.rasterizationState.depthBiasConstant = 4.0f;
-        graphicsPipeline_DepthMap.rasterizationState.cullMode = CullMode::Back;
-        graphicsPipeline_DepthMap.rasterizationState.frontFaceDir = FrontFaceDir::CCW;
-        graphicsPipeline_DepthMap.shader = depthMapShader.get();
-        context.bindPipeline(graphicsPipeline_DepthMap);
-        depthMapShader->setMat4("lightSpaceMatrix", clipFromWorld);
+        MeshPassPipeline pipeline(MeshPassPipeline::Output::Shadow);
         const Frustum frustum(clipFromWorld);
         MaterialSystem::PassBindings materialBindings;
         const bool standardDepth = context.backend() == RenderBackend::OpenGL &&
@@ -616,13 +573,8 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
                 if (!item.deformationShadowShader) throw std::runtime_error("Cannot load deformation depth shader.");
                 shader = item.deformationShadowShader.get();
             }
-            graphicsPipeline_DepthMap.shader = shader;
             const Material& material = *item.material;
-            graphicsPipeline_DepthMap.rasterizationState.cullMode = material.doubleSided ? CullMode::None : CullMode::Back;
-            graphicsPipeline_DepthMap.rasterizationState.frontFaceDir =
-                glm::determinant(glm::mat3(item.worldMatrix)) < 0.0f ? FrontFaceDir::CW : FrontFaceDir::CCW;
-            context.bindPipeline(graphicsPipeline_DepthMap);
-            shader->setMat4("lightSpaceMatrix", clipFromWorld);
+            if (pipeline.bind(context, *shader, item)) shader->setMat4("lightSpaceMatrix", clipFromWorld);
             // 标准刚体深度着色器只在遮罩裁剪时读材质。切换后重新绑定，避免沿用上一个遮罩。
             if (standardDepth && !item.deformation && material.alphaMode != MaterialAlphaMode::Mask) {
                 if (!opaqueDepthBound) {
@@ -689,7 +641,6 @@ MeshRenderer::LocalShadowAtlasInput MeshRenderer::addLocalShadowPass(const Local
     if (!depthMapShader) {
         depthMapShader = assetManager_.getShaderLibrary().getPassStrict(
             ShaderHandle(ShaderLibrary::DepthOnlyShaderName()), ShaderPassType::Shadow);
-        graphicsPipeline_DepthMap.shader = depthMapShader.get();
     }
     if (!depthMapShader || !prepareShadowAtlas(localShadowAtlas_, "shadow/local-atlas", plan.stats.atlasExtent.x,
         plan.stats.atlasExtent.y)) {
@@ -1081,7 +1032,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             const bool drawn = runRenderCommand(name, [&] {
                 renderContext->setDepthStencilState({true, false});
                 renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
-                    graphicsPipeline, defaultLitShader, iblSystem_.get(), weighted->weightedItems, shadowDepth, cascadeAtlas,
+                    defaultLitShader, iblSystem_.get(), weighted->weightedItems, shadowDepth, cascadeAtlas,
                     cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, false,
                     {nullptr, &fogBindings, addresses, &weighted->fogDraws, false, timeSeconds, style},
                     activeClusters, weighted->recordedLights, &weighted->fixed);
@@ -1092,7 +1043,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         const auto drawItems = [&](const std::vector<RenderItem>& items, bool writeDepth, bool useAo, const Texture2D* background) {
             renderContext->setDepthStencilState({true, writeDepth});
             transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
-                graphicsPipeline, defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
+                defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
                 cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, useAo,
                 {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_,
                     writeDepth && target.colorAttachments.size() == 4, timeSeconds, style}, activeClusters, localLightStats_, nullptr,

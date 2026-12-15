@@ -146,9 +146,6 @@ private:
 
   
 
-    // 渲染管线状态
-    GraphicsPipeline graphicsPipeline, graphicsPipeline_DepthMap;
-
     // 立方体
     float cubeVertices[288] = {
         // 背面

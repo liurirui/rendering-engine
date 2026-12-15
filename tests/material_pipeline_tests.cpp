@@ -26,6 +26,7 @@
 #include <RHI/ShaderLayout.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Renderer/MaterialSystem.h>
+#include <Engine/Renderer/MeshPassPipeline.h>
 #include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/IBLSystem.h>
 #include <Engine/Renderer/Renderer.h>
@@ -1887,6 +1888,44 @@ static std::unique_ptr<Shader> compileTestShader(RenderContext& context, const c
     auto shader = context.createShader(label);
     require(shader && shader->compileAndReplace(vertex, fragment), "test program failed to compile");
     return shader;
+}
+
+static void verifyMeshPipelineBindings() {
+    struct Recorder final : OpenGLRenderContext {
+        std::vector<GraphicsPipeline> commands;
+        void bindPipeline(GraphicsPipeline& pipeline) override { commands.push_back(pipeline); }
+    } recorder;
+    auto first = recorder.createShader("first");
+    auto second = recorder.createShader("second");
+    auto material = std::make_shared<Material>();
+    RenderItem item;
+    item.material = material;
+    using Output = MeshPassPipeline::Output;
+    MeshPassPipeline forward(Output::ForwardWithOutline);
+    require(forward.bind(recorder, *first, item), "first mesh must bind the view");
+    item.worldMatrix[3].x = 7.f;
+    require(!forward.bind(recorder, *first, item) && recorder.commands.size() == 1,
+        "translation alone caused redundant mesh state changes");
+    // 即使关闭背面剔除，镜像仍会改变片元的正反面。混合、描边写入也不能从前一项继承。
+    material->doubleSided = true;
+    forward.bind(recorder, *first, item);
+    item.worldMatrix[0].x = -1.f;
+    forward.bind(recorder, *first, item);
+    material->alphaMode = MaterialAlphaMode::Blend;
+    forward.bind(recorder, *first, item);
+    forward.bind(recorder, *first, item, true);
+    require(recorder.commands.size() == 5 &&
+        recorder.commands[1].rasterizationState.cullMode == CullMode::None &&
+        recorder.commands[2].rasterizationState.frontFaceDir == FrontFaceDir::CW &&
+        recorder.commands[3].rasterizationState.blendState.attachmentsBlendState.at(1).blendState.enabled &&
+        !recorder.commands[3].rasterizationState.blendState.attachmentsBlendState.at(2).writeColor &&
+        recorder.commands[4].rasterizationState.blendState.attachmentsBlendState.at(3).writeColor,
+        "mesh pass reused incompatible raster state");
+    require(forward.bind(recorder, *second, item, true) && recorder.commands.back().shader == second.get(),
+        "program change must refresh view parameters");
+    MeshPassPipeline next(Output::ForwardWithOutline);
+    require(next.bind(recorder, *second, item, true) && recorder.commands.size() == 7,
+        "mesh state was reused across passes");
 }
 
 class CountUniformQueries {
@@ -5142,6 +5181,7 @@ static void run() {
     // 先测试刻意构造的无效 GL 输入，再开始统计意料之外的调试错误。
     checkOpenGLFailureBoundaries(context);
     verifySceneErrorBoundary(context);
+    verifyMeshPipelineBindings();
     verifyUniformBindingBoundary(context);
     rigid_instancing_test::verify();
     verifyTemporalCoverage(context, readColor);
