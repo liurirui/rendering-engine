@@ -45,7 +45,7 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
         return node;
     };
     auto* backdrop = plane("coverage/backdrop", 20.f, -1.f, false);
-    plane("coverage/occluder", .19f, .4f, false);
+    auto* occluder = plane("coverage/occluder", .19f, .4f, false);
     auto* glass = plane("coverage/triangle", 20.f, 0.f, true);
     auto& material = glass->getMeshes().front()->materialAsset->material;
     material.alphaMode = MaterialAlphaMode::Blend;
@@ -125,6 +125,39 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
     context.failSampleTransition.clear();
     check(context.rejectedSampleTransitions > blocked && weight(missing, 80, 42) == .125f,
         "coverage transition failure lost conservative response");
+
+    // 让亮竖条离场，同时背景右移 3/8 个显示像素。旧边界右侧第一个背景点的
+    // 回查足迹横跨两层，但最近深度仍在背景。按实际捕获找边界，兼容不同网格的抖动。
+    glass->setVisible(false);
+    occluder->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(8.f);
+    for (bool upscale : {false, true}) {
+        renderer.releaseViewHistory(options.viewId);
+        options.upscaler = upscale ? UpscalerMode::Taau : UpscalerMode::NativeTaa;
+        options.renderScale = upscale ? .67f : 1.f;
+        backdrop->getTransform().setLocalPosition({0, 0, 0});
+        occluder->setVisible(true);
+        const auto seed = renderer.renderFrame(scene, camera, options);
+        const auto previous = read(context, seed.temporalResolvedHistory);
+        const int row = 30 * 97;
+        int x = 48;
+        while (x < 96 && previous[row + x].a < 3.f) ++x;
+        check(x > 48 && x < 96 && previous[row + x - 1].r > previous[row + x].r + 1.f,
+            "missing foreground discontinuity in temporal history");
+        occluder->setVisible(false);
+        const float shift = .375f * 8.f * std::tan(.5f * glm::radians(camera.verticalFov())) / 61.f;
+        backdrop->getTransform().setLocalPosition({shift, 0, 0});
+        const auto moved = renderer.renderFrame(scene, camera, options);
+        const auto validated = read(context, moved.depthValidatedSceneHistory);
+        const int at = row + x;
+        std::cout << "Temporal footprint scale=" << options.renderScale << " foreground/background/validated="
+            << previous[at - 1].r << "/" << previous[at].r << "/" << validated[at].r << std::endl;
+        check(moved.appliedUpscaler == options.upscaler && validated[at].a > 3.f &&
+            std::abs(validated[at].r - previous[at].r) < .002f,
+            "fractional history lookup admitted foreground into the exposed background");
+        check(validated[at - 1].a == 0.f && validated[row].a > 3.f &&
+            std::abs(validated[row].r - previous[row].r) < .002f,
+            "nearest-depth rejection or left edge clamp changed during temporal filtering");
+    }
     renderer.resize(width, height);
 }
 
