@@ -19,7 +19,8 @@ struct Inputs {
 struct LensProjection {
     glm::vec2 depth;
     glm::vec2 jitterUV;
-    glm::ivec2 displayExtent;
+    glm::ivec2 lensExtent;
+    glm::vec2 pixelsPerDisplay;
     float focusMeters;
     float scale;
     float limit;
@@ -77,8 +78,10 @@ void dofPass(RenderGraph& graph, const Geometry& quad, const char* name, const s
                     shader->setVec2("depthOffset", offset);
                     shader->setFloat("focusMeters", projection.focusMeters);
                     shader->setFloat("lensScale", projection.scale);
-                    shader->setVec2("fullExtent", glm::vec2(projection.displayExtent));
+                    shader->setVec2("fullExtent", glm::vec2(projection.lensExtent));
                 }
+                // CoC 和深度遮挡阈值保留显示像素单位，半分辨率采样位置按实际两轴单独换算。
+                if (!scene.texture) shader->setVec2("pixelsPerDisplay", projection.pixelsPerDisplay);
                 shader->setFloat("maxRadius", projection.limit);
                 context->draw(quad, 0, 6);
             });
@@ -95,7 +98,7 @@ void dofPass(RenderGraph& graph, const Geometry& quad, const char* name, const s
 
 DepthOfFieldOutput scheduleDepthOfField(RenderGraph& graph, ShaderLibrary& shaders, const Geometry& quad,
     const FrameColorCandidates& hdr, RenderGraphResourceHandle sceneDepth, const FrameColorCoordinates& coordinates,
-    glm::ivec2 displayExtent, glm::vec2 jitterUV, const CameraView& camera, const DepthOfFieldOptions& options) {
+    glm::ivec2 lensExtent, glm::ivec2 displayExtent, glm::vec2 jitterUV, const CameraView& camera, const DepthOfFieldOptions& options) {
     if (!options.enabled || !sceneDepth.isValid() || hdr.empty() || displayExtent.x <= 0 || displayExtent.y <= 0) return {};
     const float focalLength = .0005f * options.sensorHeightMm * std::abs(camera.projection[1][1]);
     if (!(std::isfinite(focalLength) && focalLength > 0.f && options.sensorHeightMm >= 4.f && options.sensorHeightMm <= 80.f &&
@@ -103,13 +106,13 @@ DepthOfFieldOutput scheduleDepthOfField(RenderGraph& graph, ShaderLibrary& shade
           options.fNumber >= .5f && options.fNumber <= 128.f && options.maxRadiusPixels > .5f)) return {};
     const float scale = (.5f * focalLength * focalLength / (options.fNumber * (options.focusMeters - focalLength))) *
         (static_cast<float>(displayExtent.y) / (.001f * options.sensorHeightMm));
-    const LensProjection projection{{camera.projection[2][2], camera.projection[3][2]}, jitterUV, displayExtent,
-        options.focusMeters, scale, (std::min)(options.maxRadiusPixels, 28.f)};
+    const LensProjection projection{{camera.projection[2][2], camera.projection[3][2]}, jitterUV, lensExtent,
+        glm::vec2(lensExtent) / glm::vec2(displayExtent), options.focusMeters, scale, (std::min)(options.maxRadiusPixels, 28.f)};
 
     const auto programs = shaders.getDepthOfFieldPrograms(options.exportCircleOfConfusion);
     if (!programs.composite) return {};
 
-    const glm::ivec2 halfExtent = (displayExtent + 1) / 2;
+    const glm::ivec2 halfExtent = (lensExtent + 1) / 2;
     constexpr auto layersName = "post.dof.layers";
     constexpr auto expandName = "post.dof.expand-near";
     constexpr auto gatherName = "post.dof.gather";
@@ -117,7 +120,7 @@ DepthOfFieldOutput scheduleDepthOfField(RenderGraph& graph, ShaderLibrary& shade
     const auto layers = dofTarget(graph, layersName, halfExtent, 3);
     const auto expandedNear = dofTarget(graph, expandName, halfExtent, 2);
     const auto gather = dofTarget(graph, gatherName, halfExtent, 3);
-    const auto output = dofTarget(graph, compositeName, displayExtent, programs.exportsCoc ? 2 : 1);
+    const auto output = dofTarget(graph, compositeName, lensExtent, programs.exportsCoc ? 2 : 1);
     dofPass(graph, quad, layersName, programs.layers, layers, {{"sceneDepth", sceneDepth}},
         hdr, coordinates, projection);
     dofPass(graph, quad, expandName, programs.expandNear, expandedNear,

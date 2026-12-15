@@ -258,8 +258,11 @@ public:
         }
     }
 
+    std::function<void(const Texture2D&)> onBloomFirstSample;
     bool transitionTexture(const Texture2D& texture, TextureAccess access,
         const TextureSubresourceRange& range) override {
+        if (onBloomFirstSample && access == TextureAccess::ShaderSample && texture.desc().debugName == "post/bloom-down-0:color0")
+            onBloomFirstSample(texture);
         if (access == TextureAccess::ShaderSample && !failSampleTransition.empty() &&
             texture.desc().debugName == failSampleTransition) {
             ++rejectedSampleTransitions;
@@ -1232,6 +1235,251 @@ static void verifyScaledTargetRecovery(FaultInjectingContext& context) {
         !noTimer.dynamicResolution.meanGpuMs && noTimer.dynamicResolution.targetScale == .67f,
         "unavailable GPU timing did not preserve the fixed scale");
     renderer.resize(width, height);
+}
+
+// CPU 参考直接在源纹素空间逐个求交。Tent 按中心两侧线性段的梯形面积积分。
+static double ssaaWeight(int p, int dst, int internal, int display, SsaaFilter filter) {
+    const double span = double(internal) / display;
+    const double center = (dst + .5) * span;
+    if (filter == SsaaFilter::Box)
+        return std::max(0., std::min(p + 1., (dst + 1) * span) - std::max(double(p), dst * span));
+    const auto at = [&](double x) { return 1. - std::abs(x - center) / span; };
+    const auto area = [&](double l, double r) { return r > l ? (at(l) + at(r)) * .5 * (r - l) : 0.; };
+    return area(std::max(double(p), center - span), std::min(p + 1., center)) +
+        area(std::max(double(p), center), std::min(p + 1., center + span));
+}
+
+static void verifySsaaBloom(FaultInjectingContext& context) {
+    const auto width = context.windowsWidth, height = context.windowsHeight;
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    const Camera camera(glm::vec3(0, 0, 3));
+    const auto projection = camera.getView(1.f).projection;
+    RenderFrameOptions options;
+    options.bloom.enabled = true;
+    // 亮线占首层足迹的 1/3 或 1/4。若先平均后提取，3 的辐亮度会低于阈值 2。
+    options.bloom.highlights = {2.f, 0.f};
+    auto material = std::make_shared<MaterialAsset>();
+    material->material.diffuseColor = glm::vec3(0.f);
+    material->material.emissiveColor = glm::vec3(3.f);
+    bool ok = true;
+    for (int display : {32, 33}) {
+        renderer.resize(display, display);
+        const int half = display / 2;
+        for (auto scale : {SsaaScale::Off, SsaaScale::OneAndHalf, SsaaScale::Double}) {
+            options.ssaa.scale = scale;
+            const int side = ssaaExtent({display, display}, scale, 4096).x;
+            for (bool vertical : {false, true}) for (int phase = 0; phase < 4; ++phase) {
+                const int line = side / 2 + phase;
+                MeshAsset mesh;
+                mesh.hasNormals = true;
+                const auto vertex = [&](int x, int y) {
+                    MeshVertex v{};
+                    v.position = {3.f * (2.f * x / side - 1.f) / projection[0][0],
+                        3.f * (2.f * y / side - 1.f) / projection[1][1], 0.f};
+                    v.normal = {0, 0, 1};
+                    mesh.vertices.push_back(v);
+                    mesh.localBounds.encapsulate(v.position);
+                };
+                const int left = vertical ? line : 0, right = vertical ? line + 1 : side;
+                const int bottom = vertical ? 0 : line, top = vertical ? side : line + 1;
+                vertex(left, bottom);
+                vertex(right, bottom);
+                vertex(right, top);
+                vertex(left, top);
+                mesh.indices = {0, 1, 2, 0, 2, 3};
+                RenderFrameInput input;
+                RenderInstance instance;
+                instance.materialAsset = material;
+                instance.localBounds = mesh.localBounds;
+                instance.meshResource = assets.loadMeshResource("tests:ssaa-line/" + std::to_string(side) +
+                    (vertical ? "/v" : "/h") + std::to_string(phase), mesh);
+                input.instances.push_back(instance);
+                for (auto source : {BloomSource::EmissiveMask, BloomSource::SceneHighlights}) {
+                    options.bloom.source = source;
+                    std::vector<glm::vec4> layer;
+                    context.onBloomFirstSample = [&](const Texture2D& t) { layer = readColor(context, &t); };
+                    const auto frame = renderer.renderFrame(input, camera, options);
+                    context.onBloomFirstSample = {};
+                    require(frame.color && frame.appliedSsaa == scale && layer.size() == half * half,
+                        "SSAA first Bloom layer missing or not on the display pyramid");
+                    const auto image = readColor(context, frame.color);
+                    double halo = 0., energy = 0., error = 0.;
+                    for (int i = 0; i < display; ++i) {
+                        // 排除亮线本身，只量中心截面上距离足迹超过两个显示像素的光晕。
+                        if (std::abs(i + .5 - (line + .5) * display / side) > 2.)
+                            halo += image[vertical ? display / 2 * display + i : i * display + display / 2].r;
+                    }
+                    for (int i = 0; i < half; ++i) {
+                        const double value = layer[vertical ? half / 2 * half + i : i * half + half / 2].r;
+                        energy += value;
+                        const double brightness = source == BloomSource::EmissiveMask ? 3. : 1.;
+                        const auto average = brightness * ssaaWeight(line, i, side, half, SsaaFilter::Box) * half / side;
+                        error = std::max(error, std::abs(average - value));
+                    }
+                    std::cout << "SSAA Bloom " << display << " " << side << " " << vertical << " " << phase << " "
+                        << int(source) << " energy=" << energy << " halo=" << halo << " boxError=" << error << std::endl;
+                    // 1 倍保留旧十字核或四点提取，不能套用面积核参考。
+                    if (scale != SsaaScale::Off) ok &= halo > .001 && error < .0001;
+                    else if (display == 32) ok &= halo > .001 && std::abs(energy -
+                        (source == BloomSource::EmissiveMask ? 1.5 : .5)) < .0001;
+                }
+            }
+        }
+    }
+    renderer.resize(width, height);
+    require(ok, "Bloom lost a narrow source or applied threshold after footprint filtering");
+}
+
+static void verifySsaa(FaultInjectingContext& context) {
+    const int oldWidth = context.windowsWidth, oldHeight = context.windowsHeight;
+    require(ssaaExtent({1920, 1080}, SsaaScale::Double, 4096) == glm::ivec2(3840, 2160) &&
+        ssaaExtent({1920, 1080}, SsaaScale::Double, 2048).x == 0 &&
+        ssaaExtent({0x7fffffff, 1}, SsaaScale::Double, 0xffffffff).x == 0, "SSAA device or integer limit");
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    renderer.resize(97, 61);
+    auto input = display_tests::createEdgeScene(assets);
+    input.historyKey = 1;
+    const Camera camera(glm::vec3(0, 0, 3));
+    RenderFrameOptions options;
+    options.display.enabled = true;
+    options.sceneSamples = 4;
+    options.upscaler = UpscalerMode::Taau;
+    options.renderScale = .67f;
+    options.dynamicResolution.enabled = true;
+    options.useHaltonJitter = true;
+    options.jitterPixels = {.2f, -.3f};
+    options.exportSceneDepth = options.exportSceneVelocity = true;
+    options.exportOpaqueColor = true;
+    options.clearColor = {.2f, .4f, .7f, 1.f};
+    const auto original = renderer.renderFrame(input, camera, options);
+    require(original.appliedUpscaler == UpscalerMode::Taau, "SSAA restoration fixture");
+
+    // 在画面右侧加一块直达最末列的单显示像素棋盘，再加宽度不足一个显示像素的三角形。
+    MeshAsset pattern;
+    pattern.hasNormals = true;
+    const auto vertex = [&](float x, float y) {
+        MeshVertex v{};
+        v.position = {(2.f * x / 97 - 1.f) * 3 / original.view.projection[0][0],
+            (2.f * y / 61 - 1.f) * 3 / original.view.projection[1][1], 0.f};
+        v.normal = {0.f, 0.f, 1.f};
+        pattern.vertices.push_back(v);
+        pattern.localBounds.encapsulate(v.position);
+    };
+    vertex(75, 15);
+    vertex(75.9f, 15);
+    vertex(80, 46);
+    pattern.indices = {0, 1, 2};
+    for (int y = 20; y < 40; ++y) for (int x = 85; x < 97; ++x) {
+        if ((x + y) % 2) continue;
+        const auto base = static_cast<std::uint32_t>(pattern.vertices.size());
+        vertex(float(x), float(y));
+        vertex(float(x + 1), float(y));
+        vertex(float(x + 1), float(y + 1));
+        vertex(float(x), float(y + 1));
+        pattern.indices.insert(pattern.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    }
+    auto instance = input.instances.front();
+    instance.meshResource = assets.loadMeshResource("tests:ssaa-checker", pattern);
+    instance.localBounds = pattern.localBounds;
+    input.instances.push_back(instance);
+    for (auto scale : {SsaaScale::OneAndHalf, SsaaScale::Double}) {
+        const auto expected = scale == SsaaScale::Double ? glm::ivec2(194, 122) : glm::ivec2(146, 92);
+        options.ssaa.scale = scale;
+        for (auto filter : {SsaaFilter::Box, SsaaFilter::Tent}) {
+            options.ssaa.filter = filter;
+            const auto f = renderer.renderFrame(input, camera, options);
+            require(f.color && f.displayColor && f.opaqueColor && f.sceneDepth && f.sceneVelocity &&
+                f.sceneExtent == expected && f.displayExtent == glm::ivec2(97, 61) &&
+                f.opaqueColor->width() == expected.x && f.sceneDepth->height() == expected.y && f.sceneVelocity->width() == expected.x &&
+                f.color->width() == 97 && f.color->height() == 61 && f.hdrResourceName == "post.ssaa" &&
+                f.appliedSsaa == scale && f.ssaaFallback == SsaaFallback::None && f.sceneSamples == 1 &&
+                !f.dynamicResolution.enabled && f.appliedUpscaler == UpscalerMode::Spatial && !f.nativeTaaApplied &&
+                f.jitterPixels == glm::vec2(0) && f.view.projection == original.view.projection,
+                "SSAA grid, conflicting option or display projection");
+            const auto source = readColor(context, f.opaqueColor);
+            const auto dest = readColor(context, f.color);
+            const auto display = readColor(context, f.displayColor);
+            double error = 0., toneError = 0.;
+            int mixed = 0;
+            for (int y = 0; y < 61; ++y) for (int x = 0; x < 97; ++x) {
+                double value = 0., total = 0.;
+                for (int v = 0; v < expected.y; ++v) {
+                    const auto wy = ssaaWeight(v, y, expected.y, 61, filter);
+                    if (wy <= 0) continue;
+                    for (int u = 0; u < expected.x; ++u) {
+                        const auto w = wy * ssaaWeight(u, x, expected.x, 97, filter);
+                        value += w * source[v * expected.x + u].r;
+                        total += w;
+                    }
+                }
+                const auto red = dest[y * 97 + x].r;
+                if (red > .21f && red < 2.99f) ++mixed;
+                error = std::max(error, std::abs(value / total - red));
+                // 非线性色调映射应当消费低通后的 HDR。直接在映射后平均会显著改变棋盘亮度。
+                const auto mapped = 1. - std::exp(-options.display.exposure * value / total);
+                toneError = std::max(toneError, std::abs(mapped - display[y * 97 + x].r));
+            }
+            std::cout << "SSAA " << expected.x << "x" << expected.y << " filter=" << int(filter)
+                << " mixed=" << mixed << " maxError=" << error << " toneError=" << toneError << std::endl;
+            require(toneError < .002 && std::abs(dest[20 * 97 + 96].r - dest[21 * 97 + 96].r) > .05,
+                "SSAA lost checker border contrast or applied tone mapping before filtering");
+            require(error < .0001 && mixed > 30 && std::abs(dest.back().r - .2f) < .00001,
+                "SSAA low-pass disagrees with HDR coverage integral or lost the last pixel");
+        }
+    }
+
+    // 97×61 下两档的规划峰值分别约 2.65 和 4.51 MiB。
+    options.ssaa.budgetBytes = 3u << 20;
+    auto fallback = renderer.renderFrame(input, camera, options);
+    require(fallback.appliedSsaa == SsaaScale::OneAndHalf && fallback.ssaaFallback == SsaaFallback::Budget &&
+        fallback.viewHistoryStatus == ViewHistoryStatus::TargetChanged, "SSAA lower budget rung");
+    options.ssaa.budgetBytes = 1;
+    fallback = renderer.renderFrame(input, camera, options);
+    require(fallback.appliedSsaa == SsaaScale::Off && fallback.ssaaFallback == SsaaFallback::Budget &&
+        fallback.sceneExtent == glm::ivec2(97, 61) && fallback.color && fallback.sceneSamples == 1, "SSAA native budget fallback");
+    options.ssaa.budgetBytes = SsaaOptions{}.budgetBytes;
+    context.failTexture = "post/ssaa:color0";
+    fallback = renderer.renderFrame(input, camera, options);
+    context.failTexture.clear();
+    require(fallback.color && fallback.ssaaFallback == SsaaFallback::Allocation &&
+        fallback.appliedSsaa == SsaaScale::Off && fallback.sceneExtent == glm::ivec2(97, 61), "SSAA output rollback");
+    context.failTexture = "scene/hdr:color1";
+    context.failTextureWidth = 194;
+    fallback = renderer.renderFrame(input, camera, options);
+    context.failTexture.clear();
+    context.failTextureWidth = 0;
+    require(fallback.color && fallback.appliedSsaa == SsaaScale::OneAndHalf &&
+        fallback.ssaaFallback == SsaaFallback::Allocation && fallback.sceneExtent == glm::ivec2(146, 92),
+        "SSAA scene transaction rollback");
+    require(renderer.renderFrame(input, camera, options).appliedSsaa == SsaaScale::Double, "SSAA allocation recovery");
+    options.ssaa.scale = SsaaScale::Off;
+    const auto restored = renderer.renderFrame(input, camera, options);
+    require(restored.appliedUpscaler == UpscalerMode::Taau && restored.dynamicResolution.enabled &&
+        restored.sceneExtent == original.sceneExtent && restored.viewHistoryStatus == ViewHistoryStatus::TargetChanged &&
+        !restored.previousStableView && restored.jitterPixels == original.jitterPixels && options.sceneSamples == 4,
+        "SSAA did not restore the original preferences or reset history");
+
+    options = {};
+    options.depthOfField.enabled = options.depthOfField.exportCircleOfConfusion = true;
+    options.depthOfField.focusMeters = .4f;
+    options.depthOfField.fNumber = .7f;
+    auto radius = [&](SsaaScale scale) {
+        options.ssaa.scale = scale;
+        const auto f = renderer.renderFrame(input, camera, options);
+        require(f.color && f.circleOfConfusion && f.circleOfConfusion->width() == f.sceneExtent.x,
+            "SSAA CoC attachment must use the lens grid");
+        for (auto pixel : readColor(context, f.circleOfConfusion))
+            if (std::abs(pixel.g - 3.f) < .01f) return pixel.r;
+        return 0.f;
+    };
+    const float native = radius(SsaaScale::Off), doubled = radius(SsaaScale::Double);
+    std::cout << "SSAA CoC display px " << native << " at 1x, " << doubled << " at 2x" << std::endl;
+    require(native > .5f && std::abs(native - doubled) < .01f, "SSAA changed the display blur radius");
+    renderer.resize(oldWidth, oldHeight);
+    options.ssaa.scale = SsaaScale::Off;
+    require(renderer.renderFrame(input, camera, options).color, "SSAA resize and exit");
 }
 
 static void verifyUpscaleHistoryRecovery(FaultInjectingContext& context) {
@@ -5000,6 +5248,8 @@ void main() {
         verifyScaledTargetRecovery(context);
         verifyCancelledDynamicResize(context);
         verifyUpscaleHistoryRecovery(context);
+        verifySsaa(context);
+        verifySsaaBloom(context);
         verifyUpscaleFeedbackRecovery(context);
         verifyInitialSceneTargetRetry(context);
 

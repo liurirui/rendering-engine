@@ -17,6 +17,6 @@ struct DepthOfFieldOutput {
 
 DepthOfFieldOutput scheduleDepthOfField(RenderGraph& graph, ShaderLibrary& shaders, const Geometry& quad,
     const FrameColorCandidates& hdr, RenderGraphResourceHandle sceneDepth, const FrameColorCoordinates& coordinates,
-    glm::ivec2 displayExtent, glm::vec2 jitterUV, const CameraView& camera, const DepthOfFieldOptions& options);
+    glm::ivec2 lensExtent, glm::ivec2 displayExtent, glm::vec2 jitterUV, const CameraView& camera, const DepthOfFieldOptions& options);
 
 NAMESPACE_END

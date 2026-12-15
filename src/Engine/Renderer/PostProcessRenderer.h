@@ -23,6 +23,7 @@ struct ShutterBlurInputs {
     // UV 原点在左下角。空范围以最小值大于最大值表示。
     glm::vec4 transparentBounds;
     float shutterOverFrameTime;
+    glm::vec2 pixelsPerDisplay{1.f};
 };
 class PostProcessRenderer {
 public:
@@ -30,10 +31,13 @@ public:
     ~PostProcessRenderer();
     FrameColorCandidates render(RenderGraph& graph, const ScenePassOutput& scene, const RenderFrameOptions& options,
         const UpscaleOutput& reconstruction, glm::vec2 jitterUV,
-        const std::optional<ShutterBlurInputs>& shutter, FrameColorCoordinates* coordinates = nullptr);
+        const std::optional<ShutterBlurInputs>& shutter, FrameColorCoordinates* coordinates, glm::ivec2 ssaaDisplay);
     DepthOfFieldOutput addDepthOfField(RenderGraph& graph, const FrameColorCandidates& hdr,
         RenderGraphResourceHandle depth, const FrameColorCoordinates& coordinates,
-        glm::ivec2 displayExtent, glm::vec2 jitterUV, const CameraView& camera, const DepthOfFieldOptions& settings);
+        glm::ivec2 lensExtent, glm::ivec2 displayExtent, glm::vec2 jitterUV, const CameraView& camera, const DepthOfFieldOptions& settings);
+    bool prepareSsaa();
+    RenderGraphResourceHandle resolveSsaa(RenderGraph& graph, const FrameColorCandidates& inputs,
+        RenderTarget& target, SsaaFilter filter);
     void releaseMotionTargets();
     void invalidateMotionHistory() { motionHistoryValid_ = false; }
 
@@ -43,7 +47,7 @@ private:
         Shader* shader = nullptr;
     };
     EffectPass effectPass(PostProcessEffect effect);
-    RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, const ScenePassOutput& scene, int width, int height,
+    RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, const ScenePassOutput& scene, int width, int height, glm::ivec2 pyramid,
         const SamplerInfo& sampler, const ResolvedPostProcess& settings, const FrameColorCandidates& reconstructions, glm::vec2 jitterUV,
         FrameColorCoordinates* coordinates);
     void addShutterBlur(RenderGraph& graph, FrameColorCandidates& outputs, const ScenePassOutput& scene,
@@ -58,6 +62,8 @@ private:
     RenderContext& renderContext_;
     ShaderLibrary& shaders_;
     // 着色器
+    std::shared_ptr<Shader> ssaaShader_;
+    std::shared_ptr<Shader> ssaaBloomShader_;
     std::shared_ptr<Shader> DownSampleShader;
     std::shared_ptr<Shader> sceneHighlightsShader_;
     std::shared_ptr<Shader> UpSampleShader;

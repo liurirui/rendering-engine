@@ -515,6 +515,30 @@ struct VolumeProfile {
     VolumeSetting<DisplayLensOptions> lens;
 };
 
+enum class SsaaScale { Off, OneAndHalf, Double };
+enum class SsaaFilter { Box, Tent };
+enum class SsaaFallback { None, Backend, Dimension, Budget, Shader, Allocation, Resolve };
+
+struct SsaaOptions {
+    SsaaScale scale = SsaaScale::Off;
+    SsaaFilter filter = SsaaFilter::Box;
+    // 内部场景、后处理与显示目标的规划预算，单位字节。与驱动实际驻留量无关。
+    std::uint64_t budgetBytes = 2048ull << 20;
+};
+
+inline float ssaaFactor(SsaaScale scale) {
+    return scale == SsaaScale::Double ? 2.f : scale == SsaaScale::OneAndHalf ? 1.5f : 1.f;
+}
+
+// 显示像素覆盖整个内部网格。奇数边在 1.5 倍时独立向上取整，先用宽整数检查上限。
+inline glm::ivec2 ssaaExtent(glm::ivec2 display, SsaaScale scale, std::uint32_t maxDimension) {
+    const auto axis = [=](int pixels) {
+        const auto value = (std::int64_t(pixels) * int(ssaaFactor(scale) * 2) + 1) / 2;
+        return value > 0 && value <= maxDimension && value <= 0x7fffffff ? int(value) : 0;
+    };
+    return {axis(display.x), axis(display.y)};
+}
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -554,6 +578,7 @@ struct RenderFrameOptions {
     ShutterBlurOptions shutterBlur;
     // 场景尺寸相对显示尺寸的每轴倍率，范围 (0, 1]。默认与显示同尺寸。
     float renderScale = 1.f;
+    SsaaOptions ssaa;
     // NativeTaa 保持场景网格历史；Taau 在低分场景下使用显示网格历史。
     UpscalerMode upscaler = UpscalerMode::Spatial;
     // 动态模式以 renderScale 为上限。默认采用固定倍率。

@@ -2044,7 +2044,8 @@ void EditorUI::drawStatus(PanelContext& ui) {
         ImGui::Text(uiText("Scene %d x %d  |  Display %d x %d"),
             frame.sceneExtent.x, frame.sceneExtent.y, frame.displayExtent.x, frame.displayExtent.y);
         if (!shortBar) ImGui::SameLine();
-        ImGui::Text("%s %ux", upscalerModeText(frame.appliedUpscaler), frame.sceneSamples);
+        if (frame.appliedSsaa != SsaaScale::Off) ImGui::Text("SSAA %.1fx", ssaaFactor(frame.appliedSsaa));
+        else ImGui::Text("%s %ux", upscalerModeText(frame.appliedUpscaler), frame.sceneSamples);
         if (shortBar) ImGui::EndPopup();
     }
     ImGui::SameLine();

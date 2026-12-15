@@ -119,6 +119,12 @@ struct RenderedFrame {
     // 记录最终实际方式的原因。时域输出失败时优先报告该失败。
     UpscalerFallback upscalerFallback = UpscalerFallback::None;
     DynamicResolutionStatus dynamicResolution;
+    SsaaScale requestedSsaa = SsaaScale::Off;
+    SsaaScale appliedSsaa = SsaaScale::Off;
+    SsaaFilter ssaaFilter = SsaaFilter::Box;
+    SsaaFallback ssaaFallback = SsaaFallback::None;
+    // 请求档位的规划峰值，未检查预算时为零。
+    std::uint64_t ssaaPeakBytes = 0;
     // 本帧局部光图集的瓦片请求、预算和实际写出状态。
     LocalShadowStats localShadows;
     LocalLightStats localLights;
@@ -185,7 +191,7 @@ public:
     RenderedFrame renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options = {},
         GraphProfiler* profiler = nullptr);
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera, const RenderFrameOptions& options = {});
-    // 接收显示帧缓冲的物理像素尺寸。场景目标沿用上一次成功采用的倍率。
+    // 接收显示帧缓冲的物理像素尺寸。SSAA 激活时推迟到提交帧、完成预算检查后再调整场景。
     // 相同尺寸时也允许显式重试此前未成功分配的目标。
     void resize(int width, int height);
     // 视口关闭时释放对应的相机、实例、自动曝光历史和诊断计时。过期世代的通知不会清除新视口。
@@ -208,7 +214,11 @@ private:
     RenderedFrame renderFrame(const RenderFrameInput& input, const Camera& camera,
         RenderFrameOptions options, bool sceneInput, GraphProfiler* profiler = nullptr);
     bool synchronizeTargets(float scale);
-    bool updateResolution(const RenderFrameOptions& options);
+    bool updateResolution(RenderFrameOptions& options, RenderedFrame& frame);
+    SsaaFallback prepareSsaa(SsaaScale scale, std::uint64_t budget, RenderedFrame& frame);
+    std::unique_ptr<RenderTarget> ssaaTarget_;
+    std::uint32_t maxSsaaDimension_ = 0;
+    SsaaScale appliedSsaa_ = SsaaScale::Off;
     RenderContext& renderContext_;
     AssetManager& assetManager_;
     std::unique_ptr<MeshRenderer> meshRenderer_;

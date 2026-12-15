@@ -287,6 +287,35 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
     const auto sampleFallback = frame.sceneSampleFallback;
     ImGui::Checkbox(uiText("Light Markers"), &frameOptions.debugLightMarkers);
     drawWindowControls(windowControls);
+    ImGui::TextUnformatted("SSAA 每轴倍率");
+    auto& ssaa = frameOptions.ssaa;
+    if (ImGui::RadioButton("1x", ssaa.scale == SsaaScale::Off)) ssaa.scale = SsaaScale::Off;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("1.5x", ssaa.scale == SsaaScale::OneAndHalf)) ssaa.scale = SsaaScale::OneAndHalf;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("2x", ssaa.scale == SsaaScale::Double)) ssaa.scale = SsaaScale::Double;
+    if (ssaa.scale != SsaaScale::Off) {
+        if (ImGui::RadioButton("面积 Box", ssaa.filter == SsaaFilter::Box)) ssaa.filter = SsaaFilter::Box;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("三角 Tent", ssaa.filter == SsaaFilter::Tent)) ssaa.filter = SsaaFilter::Tent;
+        ImGui::TextWrapped("暂停抖动、动态分辨率、重建和 MSAA，回到 1x 恢复原偏好。");
+    }
+    if (frame.requestedSsaa != SsaaScale::Off || frame.ssaaFallback != SsaaFallback::None) {
+        ImGui::TextWrapped("本帧 SSAA 请求 %.1fx · 实际 %.1fx · %s", ssaaFactor(frame.requestedSsaa),
+            ssaaFactor(frame.appliedSsaa), frame.appliedSsaa == SsaaScale::Off ? "--" :
+            frame.ssaaFilter == SsaaFilter::Tent ? "Tent" : "Box");
+        switch (frame.ssaaFallback) {
+        case SsaaFallback::Backend: ImGui::TextWrapped("当前后端不支持 SSAA"); break;
+        case SsaaFallback::Dimension: ImGui::TextWrapped("纹理尺寸超限或设备未报告上限"); break;
+        case SsaaFallback::Budget: ImGui::TextWrapped("预计峰值 %.1f MiB 超过预算", frame.ssaaPeakBytes / 1048576.); break;
+        case SsaaFallback::Allocation: ImGui::TextWrapped("附件格式或分配失败，保留可用档位"); break;
+        case SsaaFallback::Shader: ImGui::TextWrapped("低通程序或屏幕几何不可用"); break;
+        case SsaaFallback::Resolve: ImGui::TextWrapped("低通失败，回退到当前帧 HDR"); break;
+        default: break;
+        }
+    }
+    if (frame.viewHistoryStatus == ViewHistoryStatus::TargetChanged) ImGui::TextWrapped("网格变化，已重置视图历史");
+    ImGui::BeginDisabled(ssaa.scale != SsaaScale::Off);
     ImGui::SliderFloat(fieldLabel(uiText("Render scale")).c_str(), &frameOptions.renderScale, .25f, 1.f, "%.2f");
     if (frame.color) {
         ImGui::Text(uiText("Scene %d x %d | Display %d x %d"),
@@ -304,6 +333,7 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
         else if (status.gpuTimingAvailable) ImGui::Text(uiText("Waiting for GPU time | target %.4f"), status.targetScale);
         else ImGui::TextDisabled(uiText("GPU timer unavailable | fixed scale %.2f"), status.targetScale);
     }
+    ImGui::EndDisabled();
     int antiAliasing = 0;
     if (frameOptions.display.antiAliasing == DisplayAntiAliasing::FXAA)
         antiAliasing = frameOptions.display.fxaaQuality == FxaaQuality::Low ? 1 : 2;
@@ -321,6 +351,7 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
             frameOptions.display.smaaView = static_cast<SmaaView>(view);
     }
     // 下拉框修改下一帧的请求，本帧仍显示与本帧请求对应的结果。
+    ImGui::BeginDisabled(ssaa.scale != SsaaScale::Off);
     int upscaler = static_cast<int>(frameOptions.requestedUpscaler());
     if (settingCombo("Upscaler", upscaler,
         {"Spatial", "Native TAA", "TAAU", "FSR", "DLSS", "XeSS"})) {
@@ -355,6 +386,7 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
         if (sampleFallback != SceneSampleFallback::None)
             ImGui::Text(uiText("MSAA fallback: %s"), uiText(sceneSampleFallbackText(sampleFallback)));
     }
+    ImGui::EndDisabled();
     drawLighting(frameOptions, frame, renderer);
     if (ImGui::CollapsingHeader(uiText("Post-processing"))) drawPostProcessing(frameOptions, frame);
 }

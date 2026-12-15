@@ -49,6 +49,7 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
             { "resources/shaders/fullscreen.vert", fragment, "" });
     };
     // 保留旧版变体，供着色器库的调用方选择。
+    registerPass("ssaa", "resources/shaders/post_ssaa.frag");
     registerPass("highlight", "resources/shaders/post_highlight.frag");
     registerPass("downsample", "resources/shaders/post_downsample.frag");
     registerPass("scene-highlights", "resources/shaders/post_scene_highlights.frag");
@@ -66,6 +67,39 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
     PostProcessRenderer_graphicsPipeline.rasterizationState.blendState.attachmentsBlendState.push_back(pipelineColorBlendAttachment);
 
     quad_ = createFullscreenQuad(renderContext_);
+}
+
+bool PostProcessRenderer::prepareSsaa() {
+    return quad_ && getShader(ssaaShader_, "ssaa");
+}
+
+RenderGraphResourceHandle PostProcessRenderer::resolveSsaa(RenderGraph& graph, const FrameColorCandidates& inputs,
+    RenderTarget& target, SsaaFilter filter) {
+    const auto output = graph.importTexture("post.ssaa", *target.colorTexture());
+    std::vector<RenderGraphResourceAccess> uses{{output, TextureAccess::ColorAttachment}};
+    for (auto input : inputs) uses.push_back(RenderGraphResourceAccess::sampleIfWritten(input));
+    graph.addPass("post.ssaa", std::move(uses),
+        [this, &target, inputs, filter](RenderContext* context, const RenderGraphPassInputs& ready) {
+            const auto* input = resolveSampledFrameColor(ready, inputs);
+            if (!input || !context->beginRendering(target.framebuffer())) return RenderGraphPassResult::Skipped;
+            bool bound = false;
+            const bool drawn = runRenderCommand("post.ssaa", [&] {
+                PostProcessRenderer_graphicsPipeline.shader = ssaaShader_.get();
+                context->setDepthStencilState(PostProcessRenderer_depthStencilState);
+                context->bindPipeline(PostProcessRenderer_graphicsPipeline);
+                ssaaShader_->use();
+                ssaaShader_->setInt("sceneTexture", 0);
+                ssaaShader_->setInt("tent", filter == SsaaFilter::Tent ? 1 : 0);
+                ssaaShader_->setVec2("displayExtent", float(target.width()), float(target.height()));
+                bound = context->bindPassTexture2D(0, *input);
+                if (bound) context->draw(*quad_, 0, 6);
+            });
+            if (bound) context->restorePassTexture2D(0);
+            const bool ended = runRenderCommand("post.ssaa", [&] { context->endRendering(); });
+            return context->checkErrors("post.ssaa") && drawn && bound && ended
+                ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+        });
+    return output;
 }
 
 void PostProcessRenderer::releaseMotionTargets() {
@@ -95,7 +129,7 @@ bool PostProcessRenderer::allocateMotionTargets(int width, int height) {
 }
 
 RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, const ScenePassOutput& scene,
-    int width, int height, const SamplerInfo& bloomSampler, const ResolvedPostProcess& settings,
+    int width, int height, glm::ivec2 pyramid, const SamplerInfo& bloomSampler, const ResolvedPostProcess& settings,
     const FrameColorCandidates& reconstructions, glm::vec2 jitterUV, FrameColorCoordinates* coordinates) {
     const auto highlights = settings.sceneHighlights;
     if (!highlights && !rg.getTexture(scene.emissiveMask)) {
@@ -105,11 +139,18 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
     constexpr int maxLevels = 5;
     int levels = 1;
     // 始终保留第一层下采样，两个维度都缩到一个纹素时停止。
-    for (int edge = (std::max)(width, height) / 2; edge > 1 && levels < maxLevels; edge /= 2) {
+    for (int edge = (std::max)(pyramid.x, pyramid.y) / 2; edge > 1 && levels < maxLevels; edge /= 2) {
         ++levels;
     }
-    auto* downsample = levels > 1 || !highlights ? getShader(DownSampleShader, "downsample") : nullptr;
-    auto* prefilter = highlights ? getShader(sceneHighlightsShader_, "scene-highlights") : downsample;
+    // 只有 SSAA 的合成网格大于金字塔基准。首层须覆盖完整源足迹，后续层仍用原来的核。
+    const bool integrate = pyramid != glm::ivec2(width, height);
+    if (integrate && !ssaaBloomShader_) {
+        ShaderHandle handle(std::string(ShaderLibrary::PostProcessShaderName()) + "/scene-highlights");
+        ssaaBloomShader_ = shaders_.getPassStrict(handle, ShaderPassType::Forward, {"ENGINE_SSAA_BLOOM"});
+    }
+    auto* downsample = levels > 1 || (!integrate && !highlights) ? getShader(DownSampleShader, "downsample") : nullptr;
+    auto* prefilter = integrate ? ssaaBloomShader_.get() :
+        highlights ? getShader(sceneHighlightsShader_, "scene-highlights") : downsample;
     auto* upsample = levels > 1 ? getShader(UpSampleShader, "upsample") : nullptr;
     auto* bloom = getShader(BloomShader, "bloom");
     if (!prefilter || (levels > 1 && (!downsample || !upsample)) || !bloom) return {};
@@ -118,8 +159,8 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
     std::array<TransientColorOutput, maxLevels> downSampleHandles;
     std::array<TransientColorOutput, maxLevels - 1> upSampleHandles;
     for (int i = 0; i < levels; ++i) {
-        const int mipWidth = (std::max)(1, width / (1 << (i + 1)));
-        const int mipHeight = (std::max)(1, height / (1 << (i + 1)));
+        const int mipWidth = (std::max)(1, pyramid.x / (1 << (i + 1)));
+        const int mipHeight = (std::max)(1, pyramid.y / (1 << (i + 1)));
         downSampleHandles[i] = createTransientColor(rg, "post.bloom-down-" + std::to_string(i),
             colorTargetDesc("post/bloom-down-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
         if (i < levels - 1) {
@@ -165,6 +206,10 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
                 if (bloomIntensity > 0.0f) {
                     shader.setFloat("bloomIntensity", bloomIntensity);
                 }
+                if (&shader == ssaaBloomShader_.get()) {
+                    shader.setVec2("firstLevelExtent", float(target->width()), float(target->height()));
+                    shader.setInt("extractHighlights", extraction ? 1 : 0);
+                }
                 if (extraction) shader.setVec2("thresholdKnee", extraction->threshold, extraction->knee);
                 for (std::uint32_t slot = 0; slot < inputs.size(); ++slot) {
                     shader.setInt(inputs[slot].sampler, slot);
@@ -181,7 +226,7 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
     };
 
     scheduleBloom(highlights ? "bloom.scene-highlights" : "bloom.downsample", *prefilter, downSampleHandles[0],
-        {{firstInput, "u_texture"}}, !highlights, 0.0f, highlights);
+        {{firstInput, "u_texture"}}, !highlights && !integrate, 0.0f, highlights);
     for (int i = 1; i < levels; ++i) {
         scheduleBloom("bloom.downsample", *downsample, downSampleHandles[i], {{downSampleHandles[i - 1].color, "u_texture"}}, true);
     }
@@ -198,7 +243,7 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
 
 FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePassOutput& scene,
     const RenderFrameOptions& options, const UpscaleOutput& reconstruction, glm::vec2 jitterUV,
-    const std::optional<ShutterBlurInputs>& shutter, FrameColorCoordinates* coordinates) {
+    const std::optional<ShutterBlurInputs>& shutter, FrameColorCoordinates* coordinates, glm::ivec2 ssaaDisplay) {
     FrameColorCandidates outputs{scene.hdr};
     FrameColorCandidates reconstructions;
     if (reconstruction.fallback.isValid()) reconstructions.push_back(reconstruction.fallback);
@@ -212,9 +257,11 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
     const auto* sceneColor = rg.getTexture(scene.hdr);
     if (!sceneColor || !quad_) return outputs;
 
-    const glm::ivec2 sceneExtent(sceneColor->width(), sceneColor->height());
+    const glm::ivec2 internal(sceneColor->width(), sceneColor->height());
+    // SSAA 的镜头参数以显示像素计，合成仍保留全分辨率 HDR。金字塔层宽决定泛光的显示半径。
+    const auto sceneExtent = ssaaDisplay.x > 0 ? ssaaDisplay : internal;
     // 泛光和无深度镜头效果保留已重建的 HDR 网格。用场景像素配置的参数仍以场景尺寸换算。
-    const auto outputExtent = reconstruction.hdr.isValid() ? reconstruction.extent : sceneExtent;
+    const auto outputExtent = reconstruction.hdr.isValid() ? reconstruction.extent : internal;
     const int width = outputExtent.x;
     const int height = outputExtent.y;
     SamplerInfo sampler;
@@ -222,13 +269,14 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
     const auto settings = resolvePostProcess(options);
     RenderGraphResourceHandle bloomOutput;
     if (settings.bloomIntensity > 0.0f) {
-        bloomOutput = addBloomPasses(rg, scene, width, height, sampler, settings, reconstructions, jitterUV, coordinates);
+        bloomOutput = addBloomPasses(rg, scene, width, height, ssaaDisplay.x > 0 ? ssaaDisplay : outputExtent,
+            sampler, settings, reconstructions, jitterUV, coordinates);
         if (bloomOutput.isValid()) outputs.push_back(bloomOutput);
     }
 
     if (settings.lensEffect == PostProcessEffect::ShutterBlur) {
         if (shutter) addShutterBlur(rg, outputs, scene, *shutter, options.shutterBlur,
-            sceneExtent.x, sceneExtent.y, sampler, coordinates);
+            internal.x, internal.y, sampler, coordinates);
         return outputs;
     }
     // 时域重建优先提供帧历史，避免同时对 HDR 做全强度残影累加。
@@ -296,8 +344,8 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
 
 DepthOfFieldOutput PostProcessRenderer::addDepthOfField(RenderGraph& graph, const FrameColorCandidates& hdr,
     RenderGraphResourceHandle depth, const FrameColorCoordinates& coordinates,
-    glm::ivec2 displayExtent, glm::vec2 jitterUV, const CameraView& camera, const DepthOfFieldOptions& settings) {
-    return quad_ ? scheduleDepthOfField(graph, shaders_, *quad_, hdr, depth, coordinates, displayExtent, jitterUV, camera, settings)
+    glm::ivec2 lensExtent, glm::ivec2 displayExtent, glm::vec2 jitterUV, const CameraView& camera, const DepthOfFieldOptions& settings) {
+    return quad_ ? scheduleDepthOfField(graph, shaders_, *quad_, hdr, depth, coordinates, lensExtent, displayExtent, jitterUV, camera, settings)
         : DepthOfFieldOutput{};
 }
 
@@ -337,6 +385,7 @@ void PostProcessRenderer::addShutterBlur(RenderGraph& graph, FrameColorCandidate
                 context->bindTexture2D(i, textures[i]);
             }
             shader->setFloat("shutterOverFrameTime", inputs.shutterOverFrameTime);
+            shader->setVec2("pixelsPerDisplay", inputs.pixelsPerDisplay);
             shader->setFloat("maxRadiusPx", glm::min(options.maxRadiusPx, 128.f));
             shader->setInt("samplePairs", (std::clamp(options.samples, 3, 33) - 1) / 2);
             shader->setVec2("projectionZ", inputs.projectionZ);

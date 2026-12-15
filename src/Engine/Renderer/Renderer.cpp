@@ -106,6 +106,7 @@ Renderer::~Renderer() = default;
 RendererMemory Renderer::memoryStats() const {
     RendererMemory result;
     result.scene = meshRenderer_->sceneAttachmentBytes();
+    if (ssaaTarget_) result.scene += EstimateRenderTargetBytes(ssaaTarget_->desc());
     result.shadows = meshRenderer_->shadowAttachmentBytes();
     const auto& pool = renderTargetPool_.stats();
     result.poolInUse = pool.estimatedInUseBytes;
@@ -243,7 +244,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     applyVolumeProfiles(options, camera.position());
     lastClusterLights_.reset();
     lastReflectionMeasurement_.reset();
-    const bool targetsReady = updateResolution(options);
+    RenderedFrame frame;
+    const bool targetsReady = updateResolution(options, frame);
     const bool useTemporal = options.requestsTemporalReconstruction();
     const bool singleSampleForTaa = useTemporal && (options.sceneSamples == 2 || options.sceneSamples == 4);
     if (singleSampleForTaa) options.sceneSamples = 1;
@@ -253,7 +255,6 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frameGraph_.clear();
     const bool continuesMotionView = lastMotionView_ && *lastMotionView_ == options.viewId;
     lastMotionView_.reset();
-    RenderedFrame frame;
     const auto extent = meshRenderer_->targetExtent();
     if (!meshRenderer_->hasValidTarget()) return frame;
     renderContext_.beginViewParameters();
@@ -462,7 +463,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         shutter = ShutterBlurInputs{upscaleInput.motion, upscaleInput.motionValidity,
             {frame.view.projection[2][2], frame.view.projection[3][2]},
             {transparent.minUV, transparent.maxUV},
-            float((std::min)(double(options.shutterBlur.shutterSeconds) / (std::max)(upscaleInput.deltaSeconds, 1e-6), 1e6))};
+            float((std::min)(double(options.shutterBlur.shutterSeconds) / (std::max)(upscaleInput.deltaSeconds, 1e-6), 1e6)),
+            frame.appliedSsaa == SsaaScale::Off ? glm::vec2(1.f) : extentRatio};
     }
     ViewExposure* viewExposure = nullptr;
     ExposureFrameOutput exposure;
@@ -485,17 +487,24 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         viewExposures_.erase(slot);
     }
     FrameColorCoordinates colorCoordinates;
+    const bool ssaa = frame.appliedSsaa != SsaaScale::Off;
+    const auto lensExtent = ssaa ? extent : displayExtent_;
     auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, upscalerOutput, upscaleInput.jitterUV,
-        shutter, options.depthOfField.enabled ? &colorCoordinates : nullptr);
+        shutter, options.depthOfField.enabled ? &colorCoordinates : nullptr, ssaa ? displayExtent_ : glm::ivec2(0));
     const auto dof = postProcessRenderer_->addDepthOfField(frameGraph_, hdrOutputs, sceneOutput.singleSampleDepth,
-        colorCoordinates, displayExtent_, upscaleInput.jitterUV,
+        colorCoordinates, lensExtent, displayExtent_, upscaleInput.jitterUV,
         frame.view, options.depthOfField);
     if (dof.color.isValid()) hdrOutputs.push_back(dof.color);
     RenderGraphExportHandle cocExport;
     if (dof.circleOfConfusion.isValid())
         cocExport = frameGraph_.exportTexture("signed circle of confusion", {dof.circleOfConfusion});
-    displayRenderer_->addRegisteredEffects(frameGraph_, hdrOutputs, displayExtent_,
+    displayRenderer_->addRegisteredEffects(frameGraph_, hdrOutputs, lensExtent,
         DisplayEffectStage::HdrLens, sceneOutput.singleSampleDepth, exposure.state);
+    RenderGraphResourceHandle filtered;
+    if (ssaa) {
+        filtered = postProcessRenderer_->resolveSsaa(frameGraph_, hdrOutputs, *ssaaTarget_, options.ssaa.filter);
+        hdrOutputs.push_back(filtered);
+    }
     auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
         displayExtent_.x, displayExtent_.y, options.display, exposure.state, options.time);
     displayRenderer_->addRegisteredEffects(frameGraph_, displayOutputs, displayExtent_,
@@ -566,6 +575,11 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     const bool sceneWritten = graphValid && frameGraph_.wasWritten(sceneOutput.hdr);
     frame.color = sceneWritten ? frameGraph_.exportedTexture(hdrExport) : nullptr;
     if (frame.color) frame.hdrResourceName = frameGraph_.exportedTextureName(hdrExport);
+    if (ssaa && !frameGraph_.wasWritten(filtered)) {
+        // 解析回调异常时，显示阶段仍可从本帧较早的 HDR 候选采样，不沿用旧的低通结果。
+        frame.ssaaFallback = SsaaFallback::Resolve;
+        frame.appliedSsaa = SsaaScale::Off;
+    }
     graphTiming.finish(frame.color != nullptr);
     timing.finish(frame.color != nullptr);
     lastRenderGraphStats_ = frameGraph_.stats();
@@ -712,6 +726,7 @@ void Renderer::resize(int width, int height) {
     if (width <= 0 || height <= 0) return;
     const auto previousDisplayRequest = requestedDisplayExtent_;
     requestedDisplayExtent_ = {width, height};
+    if (appliedSsaa_ != SsaaScale::Off) return;
     if (!synchronizeTargets(appliedRenderScale_)) {
         // 显示目标申请失败后由宿主重试 resize，后续场景提交仍沿用当前显示尺寸。
         requestedDisplayExtent_ = previousDisplayRequest;
@@ -721,12 +736,81 @@ void Renderer::resize(int width, int height) {
     renderContext_.windowsHeight = displayExtent_.y;
 }
 
-bool Renderer::updateResolution(const RenderFrameOptions& options) {
+SsaaFallback Renderer::prepareSsaa(SsaaScale scale, std::uint64_t budget, RenderedFrame& frame) {
+    if (renderContext_.backend() != RenderBackend::OpenGL) return SsaaFallback::Backend;
+    if (!maxSsaaDimension_) {
+        if (const auto device = renderContext_.deviceInfo()) maxSsaaDimension_ = device->maxTexture2DDimension;
+    }
+    const auto internal = ssaaExtent(requestedDisplayExtent_, scale, maxSsaaDimension_);
+    if (internal.x <= 0 || internal.y <= 0) return SsaaFallback::Dimension;
+    // 为每个场景像素预留 12 个 RGBA32F 等价附件，显示侧另留解析和映射两张。
+    // 这是本视口目标的规划峰值，资产、其他视口和驱动的临时工作区由设备另行管理。
+    const auto peak = std::uint64_t(internal.x) * internal.y * 192 +
+        std::uint64_t(requestedDisplayExtent_.x) * requestedDisplayExtent_.y * 32;
+    if (scale == frame.requestedSsaa) frame.ssaaPeakBytes = peak;
+    if (peak > budget) return SsaaFallback::Budget;
+    if (!postProcessRenderer_->prepareSsaa()) return SsaaFallback::Shader;
+
+    // 先申请显示网格的解析附件，最后才尝试原子替换整组场景颜色、发光与深度。
+    std::unique_ptr<RenderTarget> candidate;
+    if (!ssaaTarget_ || displayExtent_ != requestedDisplayExtent_) {
+        RenderTargetDesc desc;
+        desc.debugName = "post/ssaa";
+        desc.width = requestedDisplayExtent_.x;
+        desc.height = requestedDisplayExtent_.y;
+        desc.colors.emplace_back();
+        desc.colors.front().sampler.addressMode = SamplerAddressMode::ClampToEdge;
+        candidate = std::make_unique<RenderTarget>(renderContext_, desc);
+        if (!candidate->isValid()) return SsaaFallback::Allocation;
+    }
+    if (!synchronizeTargets(ssaaFactor(scale))) return SsaaFallback::Allocation;
+    if (candidate) ssaaTarget_ = std::move(candidate);
+    appliedSsaa_ = scale;
+    return SsaaFallback::None;
+}
+
+bool Renderer::updateResolution(RenderFrameOptions& options, RenderedFrame& frame) {
+    frame.requestedSsaa = options.ssaa.scale;
+    frame.ssaaFilter = options.ssaa.filter;
+    // 仅改动本帧渲染副本。即使退至 1 倍，超采样请求存续期间也不叠加其他重建。
+    const auto spatialOnly = [&] {
+        options.renderScale = 1.f;
+        options.dynamicResolution.enabled = false;
+        options.upscaler = UpscalerMode::Spatial;
+        options.nativeTaa = options.useHaltonJitter = options.exportTemporalResolve = false;
+        options.temporalDebug = TemporalDebugView::Off;
+        options.jitterPixels = {};
+        options.sceneSamples = 1;
+    };
+    if (frame.requestedSsaa != SsaaScale::Off) spatialOnly();
     dynamicResolution_.configure(options, requestedDisplayExtent_);
+    for (auto scale = frame.requestedSsaa; scale != SsaaScale::Off;
+         scale = scale == SsaaScale::Double ? SsaaScale::OneAndHalf : SsaaScale::Off) {
+        const auto result = prepareSsaa(scale, options.ssaa.budgetBytes, frame);
+        if (result == SsaaFallback::None) {
+            frame.appliedSsaa = scale;
+            return true;
+        }
+        frame.ssaaFallback = result;
+        if (result == SsaaFallback::Backend || result == SsaaFallback::Shader) break;
+    }
     if (options.dynamicResolution.enabled && gpuTimer_) {
         while (const auto sample = gpuTimer_->poll()) dynamicResolution_.observe(sample->tag, sample->milliseconds);
     }
-    const bool targetsReady = synchronizeTargets(dynamicResolution_.targetScale());
+    bool targetsReady = synchronizeTargets(dynamicResolution_.targetScale());
+    if (!targetsReady && appliedSsaa_ != SsaaScale::Off) {
+        // 退出 SSAA 时较低的原偏好也可能分配失败，先试原生尺寸，最后保留整组旧目标。
+        frame.ssaaFallback = SsaaFallback::Allocation;
+        spatialOnly();
+        dynamicResolution_.configure(options, requestedDisplayExtent_);
+        if (frame.requestedSsaa == SsaaScale::Off) targetsReady = synchronizeTargets(1.f);
+        if (!targetsReady) {
+            frame.appliedSsaa = appliedSsaa_;
+            return false;
+        }
+    }
+    ssaaTarget_.reset();
+    appliedSsaa_ = SsaaScale::Off;
     if (targetsReady && options.dynamicResolution.enabled && !gpuTimerProbed_) {
         gpuTimer_ = renderContext_.createFrameGpuTimer();
         gpuTimerProbed_ = true;
@@ -738,6 +822,7 @@ bool Renderer::updateResolution(const RenderFrameOptions& options) {
 bool Renderer::synchronizeTargets(float scale) {
     if (requestedDisplayExtent_.x <= 0 || requestedDisplayExtent_.y <= 0) return false;
     const auto scaledAxis = [scale](int pixels) {
+        if (scale > 1.f) return int(std::ceil(pixels * double(scale)));
         return (std::max)(1, int(std::round(pixels * double(scale))));
     };
     const glm::ivec2 sceneExtent{scaledAxis(requestedDisplayExtent_.x), scaledAxis(requestedDisplayExtent_.y)};
