@@ -7,10 +7,13 @@
 #include <glad.h>
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_map>
 
 NAMESPACE_START
 
@@ -227,10 +230,20 @@ struct OpenGLMatrixArray {
     GLint location;
 };
 
+// 一个名字可对应独立 uniform、跨块同名成员的连续区间，或被当前变体裁掉的参数。
+struct OpenGLParameterAddress {
+    GLint location = -1;
+    std::size_t first = 0;
+    std::size_t count = 0;
+};
+
 struct OpenGLParameters {
     std::vector<OpenGLUniformBlock> blocks;
     std::vector<OpenGLUniformMember> members;
     std::vector<OpenGLMatrixArray> matrices;
+    // 调用方可传临时数组元素名。deque 追加字符串时已有字符地址不变，查找时无需分配。
+    std::deque<std::string> names;
+    std::unordered_map<std::string_view, OpenGLParameterAddress> addresses;
 };
 
 OpenGLParameters prepareGlParameters(GLuint program, ShaderProgramLayout& layout) {
@@ -302,29 +315,29 @@ public:
     bool bindParameters() const;
 
     void setInt(const char* name, int value) const override {
-        const auto location = glGetUniformLocation(program_, name);
-        if (location >= 0) glUniform1i(location, value);
-        else writeParameter(name, &value, sizeof(value));
+        const auto address = parameterAddress(name);
+        if (address.location >= 0) glUniform1i(address.location, value);
+        else writeParameter(address, &value, sizeof(value));
     }
     void setFloat(const char* name, float value) const override {
-        const auto location = glGetUniformLocation(program_, name);
-        if (location >= 0) glUniform1f(location, value);
-        else writeParameter(name, &value, sizeof(value));
+        const auto address = parameterAddress(name);
+        if (address.location >= 0) glUniform1f(address.location, value);
+        else writeParameter(address, &value, sizeof(value));
     }
     void setVec2(const char* name, const glm::vec2& value) const override {
-        const auto location = glGetUniformLocation(program_, name);
-        if (location >= 0) glUniform2fv(location, 1, &value[0]);
-        else writeParameter(name, &value[0], 2 * sizeof(float));
+        const auto address = parameterAddress(name);
+        if (address.location >= 0) glUniform2fv(address.location, 1, &value[0]);
+        else writeParameter(address, &value[0], 2 * sizeof(float));
     }
     void setVec3(const char* name, const glm::vec3& value) const override {
-        const auto location = glGetUniformLocation(program_, name);
-        if (location >= 0) glUniform3fv(location, 1, &value[0]);
-        else writeParameter(name, &value[0], 3 * sizeof(float));
+        const auto address = parameterAddress(name);
+        if (address.location >= 0) glUniform3fv(address.location, 1, &value[0]);
+        else writeParameter(address, &value[0], 3 * sizeof(float));
     }
     void setMat4(const char* name, const glm::mat4& value) const override {
-        const auto location = glGetUniformLocation(program_, name);
-        if (location >= 0) glUniformMatrix4fv(location, 1, GL_FALSE, &value[0][0]);
-        else writeParameter(name, &value[0][0], 16 * sizeof(float), &value);
+        const auto address = parameterAddress(name);
+        if (address.location >= 0) glUniformMatrix4fv(address.location, 1, GL_FALSE, &value[0][0]);
+        else writeParameter(address, &value[0][0], 16 * sizeof(float), &value);
     }
 
     bool setMat4Array(const char* name, const glm::mat4* values, std::uint32_t count) const override {
@@ -338,14 +351,33 @@ public:
     }
 
 private:
-    void writeParameter(const char* name, const void* value, std::size_t bytes, const glm::mat4* matrix = nullptr) const {
-        const auto& members = parameters_.members;
-        if (members.empty()) return;
-        const auto* end = members.data() + members.size();
-        const auto* first = std::lower_bound(members.data(), end, name,
-            [](const auto& member, const char* key) { return std::strcmp(member.name.c_str(), key) < 0; });
-        for (auto current = first; current != end && current->name == name; ++current) {
-            const auto& member = *current;
+    OpenGLParameterAddress parameterAddress(const char* name) const {
+        if (!name || !program_) return {};
+        const std::string_view key(name);
+        const auto found = parameters_.addresses.find(key);
+        if (found != parameters_.addresses.end()) return found->second;
+
+        OpenGLParameterAddress address;
+        address.location = glGetUniformLocation(program_, name);
+        if (address.location < 0) {
+            const auto& members = parameters_.members;
+            auto it = std::lower_bound(members.begin(), members.end(), key,
+                [](const auto& member, std::string_view k) { return member.name < k; });
+            address.first = static_cast<std::size_t>(it - members.begin());
+            for (; it != members.end() && it->name == key; ++it) ++address.count;
+        }
+        // 外部代码可以不断拼接新名字，超出预算仍按原路径解析。成功重链时随参数布局整体替换。
+        if (parameters_.addresses.size() < 1024 && key.size() <= 256) {
+            parameters_.names.emplace_back(key);
+            parameters_.addresses.emplace(parameters_.names.back(), address);
+        }
+        return address;
+    }
+
+    void writeParameter(OpenGLParameterAddress address, const void* value, std::size_t bytes,
+        const glm::mat4* matrix = nullptr) const {
+        for (std::size_t i = 0; i < address.count; ++i) {
+            const auto& member = parameters_.members[address.first + i];
             if (member.bytes != bytes) continue;
             auto* destination = parameters_.blocks[member.block].bytes.data() + member.offset;
             if (member.rowMajor && matrix) {

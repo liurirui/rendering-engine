@@ -1889,6 +1889,24 @@ static std::unique_ptr<Shader> compileTestShader(RenderContext& context, const c
     return shader;
 }
 
+class CountUniformQueries {
+public:
+    CountUniformQueries() {
+        queries = 0;
+        native_ = glad_glGetUniformLocation;
+        glad_glGetUniformLocation = lookup;
+    }
+    ~CountUniformQueries() { glad_glGetUniformLocation = native_; }
+    static inline unsigned queries = 0;
+
+private:
+    static inline PFNGLGETUNIFORMLOCATIONPROC native_ = nullptr;
+    static GLint APIENTRY lookup(GLuint program, const char* name) {
+        ++queries;
+        return native_(program, name);
+    }
+};
+
 static void verifyUniformBindingBoundary(RenderContext& context) {
     const char* vertex = R"glsl(#version 420 core
 layout(location = 0) in vec2 position;
@@ -1908,6 +1926,19 @@ void main() { color = vec4(ranged, whole, 0, 1); }
 )glsl";
     auto engine = compileTestShader(context, "test grouped uniform boundary", vertex, grouped);
     auto host = compileTestShader(context, "test legacy uniform boundary", vertex, legacy);
+    {
+        // 同一个临时缓冲交替存放块成员和缺失参数名。缓存必须按内容命中，重链后 factor 会变成有效成员。
+        CountUniformQueries counter;
+        engine->use();
+        std::string key;
+        for (int i = 0; i < 4; ++i) {
+            key = "amount";
+            engine->setFloat(key.c_str(), .125f * i);
+            key = "factor";
+            engine->setFloat(key.c_str(), .25f);
+        }
+        require(counter.queries == 2, "repeated uniform block and absent names reached the driver");
+    }
     GeometryDesc layout;
     layout.vertexCount = 3;
     layout.layout.strideBytes = 2 * sizeof(float);
@@ -2014,6 +2045,31 @@ void main() {
     require(engine->compileAndReplace(vertex, grouped), "could not restore the original shader");
     engine->use();
     require(!engine->setMat4Array("transforms[0]", matrices, 2), "stale matrix location after shader replacement");
+    const char* standalone = R"glsl(#version 420 core
+uniform float amount[2];
+layout(location = 0) out vec4 color;
+void main() { color = vec4(amount[0], amount[1], 0, 1); }
+)glsl";
+    engine->setFloat("amount", .125f);
+    engine->setFloat("amount[1]", .25f);
+    require(engine->compileAndReplace(vertex, standalone) && context.beginRendering(target.framebuffer()),
+        "could not publish standalone parameters");
+    context.bindPipeline(pipeline);
+    {
+        CountUniformQueries counter;
+        engine->setFloat("amount", .75f);
+        engine->setFloat("amount[1]", .375f);
+        require(!engine->compileAndReplace(vertex, "#version 420 core\n#error rejected reload\n"),
+            "intentionally invalid fragment unexpectedly linked");
+        engine->setFloat("amount", .25f);
+        engine->setFloat("amount[0]", .5f);
+        require(counter.queries == 3, "failed reload invalidated cached standalone uniforms");
+    }
+    context.draw(*triangle, 0, 3);
+    context.endRendering();
+    const auto direct = readColor(context, target.colorTexture()).front();
+    require(std::abs(direct.r - .5f) < .001f && std::abs(direct.g - .375f) < .001f,
+        "relink retained the old parameter block or negative lookup");
     std::cout << "OpenGL restored host UBOs on success and rejection, legacy red/green 0.75 / 0.25\n";
 }
 
