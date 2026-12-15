@@ -142,8 +142,9 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
     for (int edge = (std::max)(pyramid.x, pyramid.y) / 2; edge > 1 && levels < maxLevels; edge /= 2) {
         ++levels;
     }
-    // 只有 SSAA 的合成网格大于金字塔基准。首层须覆盖完整源足迹，后续层仍用原来的核。
-    const bool integrate = pyramid != glm::ivec2(width, height);
+    // SSAA 和原生奇数尺寸的首层都需要覆盖完整源足迹。重建路径的遮罩仍须跟随底图抖动偏移。
+    const bool integrate = pyramid != glm::ivec2(width, height) ||
+        (reconstructions.empty() && (width % 2 != 0 || height % 2 != 0));
     if (integrate && !ssaaBloomShader_) {
         ShaderHandle handle(std::string(ShaderLibrary::PostProcessShaderName()) + "/scene-highlights");
         ssaaBloomShader_ = shaders_.getPassStrict(handle, ShaderPassType::Forward, {"ENGINE_SSAA_BLOOM"});

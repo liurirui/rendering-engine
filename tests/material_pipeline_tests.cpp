@@ -1254,35 +1254,41 @@ static void verifySsaaBloom(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     Renderer renderer(context, assets);
     const Camera camera(glm::vec3(0, 0, 3));
-    const auto projection = camera.getView(1.f).projection;
     RenderFrameOptions options;
     options.bloom.enabled = true;
-    // 亮线占首层足迹的 1/3 或 1/4。若先平均后提取，3 的辐亮度会低于阈值 2。
+    // 亮线占首层足迹的约 1/2、1/3 或 1/4。若先平均后提取，3 的辐亮度会低于阈值 2。
     options.bloom.highlights = {2.f, 0.f};
     auto material = std::make_shared<MaterialAsset>();
     material->material.diffuseColor = glm::vec3(0.f);
     material->material.emissiveColor = glm::vec3(3.f);
     bool ok = true;
-    for (int display : {32, 33}) {
-        renderer.resize(display, display);
-        const int half = display / 2;
+    for (glm::ivec2 viewport : {glm::ivec2(32), glm::ivec2(33), glm::ivec2(33, 32), glm::ivec2(32, 33)}) {
+        renderer.resize(viewport.x, viewport.y);
+        const auto projection = camera.getView(float(viewport.x) / viewport.y).projection;
+        const auto layerSize = viewport / 2;
         for (auto scale : {SsaaScale::Off, SsaaScale::OneAndHalf, SsaaScale::Double}) {
+            if (viewport.x != viewport.y && scale != SsaaScale::Off) continue;
             options.ssaa.scale = scale;
-            const int side = ssaaExtent({display, display}, scale, 4096).x;
-            for (bool vertical : {false, true}) for (int phase = 0; phase < 4; ++phase) {
-                const int line = side / 2 + phase;
+            const auto raster = ssaaExtent(viewport, scale, 4096);
+            const bool nativeOdd = scale == SsaaScale::Off && (viewport.x % 2 || viewport.y % 2);
+            // 奇数视口额外覆盖末列和末行，检查半尺寸向下取整后的边界权重。
+            for (bool vertical : {false, true}) for (int phase = 0; phase < (nativeOdd ? 5 : 4); ++phase) {
+                const int display = vertical ? viewport.x : viewport.y;
+                const int half = display / 2;
+                const int side = vertical ? raster.x : raster.y;
+                const int line = phase == 4 ? side - 1 : side / 2 + phase;
                 MeshAsset mesh;
                 mesh.hasNormals = true;
                 const auto vertex = [&](int x, int y) {
                     MeshVertex v{};
-                    v.position = {3.f * (2.f * x / side - 1.f) / projection[0][0],
-                        3.f * (2.f * y / side - 1.f) / projection[1][1], 0.f};
+                    v.position = {3.f * (2.f * x / raster.x - 1.f) / projection[0][0],
+                        3.f * (2.f * y / raster.y - 1.f) / projection[1][1], 0.f};
                     v.normal = {0, 0, 1};
                     mesh.vertices.push_back(v);
                     mesh.localBounds.encapsulate(v.position);
                 };
-                const int left = vertical ? line : 0, right = vertical ? line + 1 : side;
-                const int bottom = vertical ? 0 : line, top = vertical ? side : line + 1;
+                const int left = vertical ? line : 0, right = vertical ? line + 1 : raster.x;
+                const int bottom = vertical ? 0 : line, top = vertical ? raster.y : line + 1;
                 vertex(left, bottom);
                 vertex(right, bottom);
                 vertex(right, top);
@@ -1292,7 +1298,7 @@ static void verifySsaaBloom(FaultInjectingContext& context) {
                 RenderInstance instance;
                 instance.materialAsset = material;
                 instance.localBounds = mesh.localBounds;
-                instance.meshResource = assets.loadMeshResource("tests:ssaa-line/" + std::to_string(side) +
+                instance.meshResource = assets.loadMeshResource("tests:ssaa-line/" + std::to_string(raster.x) + "x" + std::to_string(raster.y) +
                     (vertical ? "/v" : "/h") + std::to_string(phase), mesh);
                 input.instances.push_back(instance);
                 for (auto source : {BloomSource::EmissiveMask, BloomSource::SceneHighlights}) {
@@ -1301,26 +1307,26 @@ static void verifySsaaBloom(FaultInjectingContext& context) {
                     context.onBloomFirstSample = [&](const Texture2D& t) { layer = readColor(context, &t); };
                     const auto frame = renderer.renderFrame(input, camera, options);
                     context.onBloomFirstSample = {};
-                    require(frame.color && frame.appliedSsaa == scale && layer.size() == half * half,
+                    require(frame.color && frame.appliedSsaa == scale && layer.size() == layerSize.x * layerSize.y,
                         "SSAA first Bloom layer missing or not on the display pyramid");
                     const auto image = readColor(context, frame.color);
                     double halo = 0., energy = 0., error = 0.;
                     for (int i = 0; i < display; ++i) {
                         // 排除亮线本身，只量中心截面上距离足迹超过两个显示像素的光晕。
                         if (std::abs(i + .5 - (line + .5) * display / side) > 2.)
-                            halo += image[vertical ? display / 2 * display + i : i * display + display / 2].r;
+                            halo += image[vertical ? viewport.y / 2 * viewport.x + i : i * viewport.x + viewport.x / 2].r;
                     }
                     for (int i = 0; i < half; ++i) {
-                        const double value = layer[vertical ? half / 2 * half + i : i * half + half / 2].r;
+                        const double value = layer[vertical ? layerSize.y / 2 * layerSize.x + i : i * layerSize.x + layerSize.x / 2].r;
                         energy += value;
                         const double brightness = source == BloomSource::EmissiveMask ? 3. : 1.;
                         const auto average = brightness * ssaaWeight(line, i, side, half, SsaaFilter::Box) * half / side;
                         error = std::max(error, std::abs(average - value));
                     }
-                    std::cout << "SSAA Bloom " << display << " " << side << " " << vertical << " " << phase << " "
+                    std::cout << "SSAA Bloom " << viewport.x << "x" << viewport.y << " " << side << " " << vertical << " " << phase << " "
                         << int(source) << " energy=" << energy << " halo=" << halo << " boxError=" << error << std::endl;
-                    // 1 倍保留旧十字核或四点提取，不能套用面积核参考。
-                    if (scale != SsaaScale::Off) ok &= halo > .001 && error < .0001;
+                    // 原生双轴偶数尺寸保留旧十字核或四点提取，不能套用面积核参考。
+                    if (scale != SsaaScale::Off || nativeOdd) ok &= halo > .001 && error < .0001;
                     else if (display == 32) ok &= halo > .001 && std::abs(energy -
                         (source == BloomSource::EmissiveMask ? 1.5 : .5)) < .0001;
                 }
