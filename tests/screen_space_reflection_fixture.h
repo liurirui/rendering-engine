@@ -367,6 +367,7 @@ in VS_OUT {
     vec3 FragPos;
     vec3 Normal;
     vec2 TexCoords;
+    vec2 TexCoords1;
     vec4 FragPosLightSpace;
     mat3 TBN;
 } fs_in;
