@@ -642,7 +642,9 @@ std::shared_ptr<Shader> ShaderLibrary::getRigidVelocityVariant(const ShaderHandl
     return getSurfaceVariant(forward, SurfaceShaderVariant::RigidVelocity);
 }
 
-std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested, bool* carriesPreviousDepth) {
+std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested,
+    bool* carriesPreviousDepth, std::uint64_t* standardVelocityRevision) {
+    if (standardVelocityRevision) *standardVelocityRevision = 0;
     if (carriesPreviousDepth) *carriesPreviousDepth = false;
     const bool motion = requested == SurfaceShaderVariant::RigidVelocity;
     const bool reflection = requested == SurfaceShaderVariant::ReflectionTerms;
@@ -670,6 +672,8 @@ std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& for
     const auto& variant = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
     if (!supports(variant.source) || base.compiledSources != variant.compiledSources) return nullptr;
     if (carriesPreviousDepth) *carriesPreviousDepth = motion && base.source.supportsPreviousViewDepth && variant.source.supportsPreviousViewDepth;
+    if (motion && standardVelocityRevision && variant.standardVelocityRevision == shader->programRevision())
+        *standardVelocityRevision = variant.standardVelocityRevision;
     return shader;
 }
 
@@ -817,6 +821,12 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         ((record.techniqueName == DepthOnlyShaderName() && record.defines.empty()) || deformedShadow) &&
         matchesStandardShadowSource(vertex.text, fragment.text, deformedShadow);
     record.standardShadowRevision = standardShadow ? record.shader->programRevision() : 0;
+    // 校验展开后、注入宏前的源码。更新指纹前须核对速度输出、实例矩阵和不透明片元的材质读取。
+    const bool standardVelocity = renderContext_.backend() == RenderBackend::OpenGL &&
+        record.pass == ShaderPassType::Forward && record.techniqueName == DefaultLitShaderName() &&
+        geometryPath.empty() && record.defines.size() == 1 && record.defines.front() == "ENGINE_RIGID_VELOCITY" &&
+        sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0xb8cc8e54f1296004ull;
+    record.standardVelocityRevision = standardVelocity ? record.shader->programRevision() : 0;
     if (!hadProgram) {
         ++stats_.programCount;
         if (!record.defines.empty()) ++stats_.variantCount;

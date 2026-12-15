@@ -24,16 +24,24 @@ struct ReflectionEnvironment {
     const IBLSystem* ibl;
 };
 
-static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const std::vector<std::shared_ptr<Shader>>& programs,
+struct SurfaceProgram {
+    std::shared_ptr<Shader> shader;
+    std::uint64_t standardVelocityRevision = 0;
+};
+
+static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const std::vector<SurfaceProgram>& programs,
     const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias,
     const std::optional<ReflectionEnvironment>& reflections) {
     context.setDepthStencilState(DepthStencilState{});
     MeshPassPipeline pipeline(MeshPassPipeline::Output::Surface);
     MaterialSystem::PassBindings materialBindings(materialMipBias);
+    bool samplingDisabled = false;
     for (std::size_t i = 0; i < queue.opaqueItems.size(); ++i) {
         const auto& item = queue.opaqueItems[i];
-        auto& shader = *programs[i];
-        if (pipeline.bind(context, shader, item)) {
+        const auto& program = programs[i];
+        auto& shader = *program.shader;
+        const bool programChanged = pipeline.bind(context, shader, item);
+        if (programChanged) {
             shader.setMat4("view", rasterView.view);
             shader.setMat4("projection", rasterView.projection);
             if (motion) shader.setMat4("stableClipFromWorld", motion->current);
@@ -42,8 +50,24 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
                 IBLSystem::bindToShader(context, shader, reflections->ibl);
             }
         }
-        materialBindings.bind(context, item.material, shader);
-        shader.setBool("hasNormalMap", item.material->hasNormalMap() && item.supportsNormalMapping);
+        const bool opaqueVelocity = program.standardVelocityRevision &&
+            shader.programRevision() == program.standardVelocityRevision && !item.deformation &&
+            item.material->alphaMode != MaterialAlphaMode::Mask;
+        if (opaqueVelocity) {
+            // 速度着色器只在遮罩丢弃时需要材质。显式关闭采样，避免沿用上一项的遮罩和贴图。
+            if (!samplingDisabled || programChanged) {
+                shader.setInt("alphaMode", 0);
+                shader.setBool("hasDiffuseMap", false);
+                shader.setInt("diffuseMap", 2);
+                context.bindTexture2D(2, nullptr);
+            }
+        } else {
+            // 恢复完整路径时，哪怕再次遇到同一遮罩快照也要重写被覆盖的状态。
+            if (samplingDisabled) materialBindings = MaterialSystem::PassBindings(materialMipBias);
+            materialBindings.bind(context, item.material, shader);
+            shader.setBool("hasNormalMap", item.material->hasNormalMap() && item.supportsNormalMapping);
+        }
+        samplingDisabled = opaqueVelocity;
         shader.setMat4("model", item.worldMatrix);
         if (motion) {
             const bool hasPreviousPose = motion->previous && item.previousWorldMatrix;
@@ -52,7 +76,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
         }
         i += drawRenderRun(context, shader, queue.opaqueItems, i, queue.enableInstancing,
             queue.executionStats ? &queue.executionStats->surfaceInstancing : nullptr,
-            motion && motion->previous ? &*motion->previous : nullptr) - 1;
+            motion && motion->previous ? &*motion->previous : nullptr, nullptr, opaqueVelocity) - 1;
     }
 }
 
@@ -61,7 +85,7 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     bool retainDepth, const std::optional<ReflectionEnvironment>& reflections, bool* allStorePreviousDepth = nullptr) {
     const auto variant = motion ? SurfaceShaderVariant::RigidVelocity :
         reflections ? SurfaceShaderVariant::ReflectionTerms : SurfaceShaderVariant::NormalRoughness;
-    std::vector<std::shared_ptr<Shader>> programs;
+    std::vector<SurfaceProgram> programs;
     programs.reserve(queue->opaqueItems.size());
     // 队列按着色器和宏分组。只在本次建图中复用相邻项的解析结果，热重载后下一帧重新验证。
     const RenderItem* previous = nullptr;
@@ -71,10 +95,11 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
             continue;
         }
         bool storesPreviousDepth = false;
-        auto program = shaders.getSurfaceVariant(item.shader(), variant, &storesPreviousDepth);
+        std::uint64_t revision = 0;
+        auto program = shaders.getSurfaceVariant(item.shader(), variant, &storesPreviousDepth, &revision);
         if (!program) return {};
         if (allStorePreviousDepth && !storesPreviousDepth) *allStorePreviousDepth = false;
-        programs.push_back(std::move(program));
+        programs.push_back({std::move(program), revision});
         previous = &item;
     }
 

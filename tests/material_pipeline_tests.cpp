@@ -12,6 +12,7 @@
 #include "mesh_editing_fixture.h"
 #include "mesh_project_fixture.h"
 #include "rigid_instancing_fixture.h"
+#include "velocity_binding_fixture.h"
 #include "temporal_coverage_fixture.h"
 #include <Application/ProjectDocument.h>
 #include <Application/ProjectAnimation.h>
@@ -5264,6 +5265,7 @@ static void run() {
     verifyMeshPipelineBindings();
     verifyUniformBindingBoundary(context);
     rigid_instancing_test::verify();
+    velocity_binding_test::verify();
     verifyTemporalCoverage(context, readColor);
     verifyCascadeAtlasFallback(context);
     if (glDebugMessageCallback) {

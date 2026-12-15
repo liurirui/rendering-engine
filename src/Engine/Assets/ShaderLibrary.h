@@ -191,7 +191,9 @@ public:
     // 计数变体必须与当前追踪程序使用同一版展开源码。
     std::shared_ptr<Shader> getScreenSpaceReflectionCountVariant(std::uint32_t tileSize);
     std::shared_ptr<Shader> getRigidVelocityVariant(const ShaderHandle& forward);
-    std::shared_ptr<Shader> getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested, bool* carriesPreviousDepth = nullptr);
+    // 仅已核验的 OpenGL 刚体速度程序返回非零版次。执行前须再次核对程序版次。
+    std::shared_ptr<Shader> getSurfaceVariant(const ShaderHandle& forward, SurfaceShaderVariant requested,
+        bool* carriesPreviousDepth = nullptr, std::uint64_t* standardVelocityRevision = nullptr);
 
     // 保留内存源码注册接口，供 IBL 或未来运行时生成 Shader 使用。
     std::shared_ptr<Shader> registerShader(const std::string& name, const char* vertexCode,
@@ -217,6 +219,7 @@ private:
         std::string sharedFragmentSource;
         std::uint64_t sharedFragmentRevision = 0;
         std::uint64_t standardShadowRevision = 0;
+        std::uint64_t standardVelocityRevision = 0;
     };
 
     struct ComputeProgramRecord {
