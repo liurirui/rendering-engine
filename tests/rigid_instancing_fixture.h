@@ -63,6 +63,14 @@ inline void verify() {
     context.windowsWidth = context.windowsHeight = 64;
     AssetManager assets(context, ".");
     Renderer renderer(context, assets);
+    // 实例数组由引擎宏启用，标准深度来源仍应允许复用。自定义宏不能借用这个保证。
+    auto& shaders = assets.getShaderLibrary();
+    const ShaderHandle depth(ShaderLibrary::DepthOnlyShaderName());
+    const auto standard = shaders.getPassStrict(depth, ShaderPassType::Shadow);
+    const auto custom = shaders.getPassStrict(depth, ShaderPassType::Shadow, {"CUSTOM_DEPTH"});
+    if (!standard || !custom || !shaders.standardShadowRevision(*standard) ||
+        shaders.standardShadowRevision(*custom, ShaderHandle(depth.name, {"CUSTOM_DEPTH"})))
+        throw std::runtime_error("unexpected depth shader provenance");
     Scene scene("Rigid instance comparison");
     Camera camera(glm::vec3(0, 0, 3));
     MeshAsset mesh;

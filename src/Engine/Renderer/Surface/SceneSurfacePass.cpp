@@ -65,12 +65,19 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
         reflections ? SurfaceShaderVariant::ReflectionTerms : SurfaceShaderVariant::NormalRoughness;
     std::vector<std::shared_ptr<Shader>> programs;
     programs.reserve(queue->opaqueItems.size());
+    // 队列按着色器和宏分组。只在本次建图中复用相邻项的解析结果，热重载后下一帧重新验证。
+    const ShaderHandle* previous = nullptr;
     for (const auto& item : queue->opaqueItems) {
+        if (previous && previous->name == item.shader.name && previous->defines == item.shader.defines) {
+            programs.push_back(programs.back());
+            continue;
+        }
         bool storesPreviousDepth = false;
         auto program = shaders.getSurfaceVariant(item.shader, variant, &storesPreviousDepth);
         if (!program) return {};
         if (allStorePreviousDepth && !storesPreviousDepth) *allStorePreviousDepth = false;
         programs.push_back(std::move(program));
+        previous = &item.shader;
     }
 
     RenderTargetDesc desc;

@@ -75,7 +75,7 @@ std::uint64_t sourceHash(std::string_view source) {
 
 bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragment, bool deformed) {
     // 修改已核验的深度源码后，先核对投影、几何、形变、双面和遮罩输入，再更新对应源码指纹。
-    constexpr std::uint64_t staticVertexHash = 0x38eb19c68e022879ull;
+    constexpr std::uint64_t staticVertexHash = 0xf79b887b0bbb26f7ull;
     constexpr std::uint64_t deformedVertexHash = 0x11723ac0c17989d0ull;
     constexpr std::uint64_t fragmentHash = 0x9e2ed745f3d4de7eull;
     return sourceHash(vertex) == (deformed ? deformedVertexHash : staticVertexHash) && sourceHash(fragment) == fragmentHash;
@@ -811,9 +811,10 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         record.sharedFragmentRevision = record.shader->programRevision();
     }
     const bool deformedShadow = record.techniqueName == DeformedDepthShaderName();
+    // 刚体顶点数组的容量宏由引擎插入。只认可没有额外用户宏的刚体程序，按展开后的原文校验。
     const bool standardShadow = record.pass == ShaderPassType::Shadow && geometryPath.empty() &&
-        (record.techniqueName == DepthOnlyShaderName() || deformedShadow) &&
-        matchesStandardShadowSource(deformedShadow ? vertex.text : vertexSource, deformedShadow ? fragment.text : fragmentSource, deformedShadow);
+        ((record.techniqueName == DepthOnlyShaderName() && record.defines.empty()) || deformedShadow) &&
+        matchesStandardShadowSource(vertex.text, fragment.text, deformedShadow);
     record.standardShadowRevision = standardShadow ? record.shader->programRevision() : 0;
     if (!hadProgram) {
         ++stats_.programCount;

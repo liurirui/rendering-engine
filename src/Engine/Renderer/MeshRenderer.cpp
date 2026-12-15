@@ -579,6 +579,9 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
         depthMapShader->setMat4("lightSpaceMatrix", clipFromWorld);
         const Frustum frustum(clipFromWorld);
         MaterialSystem::PassBindings materialBindings;
+        const bool standardDepth = context.backend() == RenderBackend::OpenGL &&
+            assetManager_.getShaderLibrary().standardShadowRevision(*depthMapShader) != 0;
+        bool opaqueDepthBound = false;
         for (std::size_t i = 0; i < queue.shadowCasters.size(); ++i) {
             const auto& item = queue.shadowCasters[i];
             if (!item.meshResource || !item.material || !frustum.intersects(item.worldBounds)) continue;
@@ -594,7 +597,18 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
                 glm::determinant(glm::mat3(item.worldMatrix)) < 0.0f ? FrontFaceDir::CW : FrontFaceDir::CCW;
             context.bindPipeline(graphicsPipeline_DepthMap);
             shader->setMat4("lightSpaceMatrix", clipFromWorld);
-            materialBindings.bind(context, item.material, *shader);
+            // 标准刚体深度着色器只在遮罩裁剪时读材质。切换后重新绑定，避免沿用上一个遮罩。
+            if (standardDepth && !item.deformation && material.alphaMode != MaterialAlphaMode::Mask) {
+                if (!opaqueDepthBound) {
+                    shader->setInt("alphaMode", 0);
+                    shader->setBool("hasDiffuseMap", false);
+                    materialBindings = MaterialSystem::PassBindings{};
+                    opaqueDepthBound = true;
+                }
+            } else {
+                materialBindings.bind(context, item.material, *shader);
+                opaqueDepthBound = false;
+            }
             shader->setMat4("model", item.worldMatrix);
             i += drawRenderRun(context, *shader, queue.shadowCasters, i, queue.enableInstancing,
                 &queue.executionStats->shadowInstancing, nullptr, &frustum) - 1;
