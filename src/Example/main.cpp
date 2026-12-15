@@ -469,6 +469,26 @@ static std::vector<std::uint8_t> readOpenGLWindowRgb(int width, int height, int 
 static int requestOpenGLSwapInterval(bool vsync) {
     const int interval = vsync ? 1 : 0;
     glfwSwapInterval(interval);
+#if defined(_WIN32) && !defined(IMGUI_IMPL_OPENGL_ES2)
+    // 随项目提供的 GLFW 3.2 在桌面合成下可能自行等待，同时把 WGL 间隔设成零。
+    // 只在当前窗口确实出现该组合时改用驱动同步，保留其他平台和驱动的原有请求。
+    if (glfwExtensionSupported("WGL_EXT_swap_control")) {
+        using GetInterval = int (WINAPI*)();
+        using SetInterval = BOOL (WINAPI*)(int);
+        const auto get = reinterpret_cast<GetInterval>(glfwGetProcAddress("wglGetSwapIntervalEXT"));
+        const auto set = reinterpret_cast<SetInterval>(glfwGetProcAddress("wglSwapIntervalEXT"));
+        if (get && set && vsync && get() == 0) {
+            // 先取消窗口库的等待，再启用驱动间隔。无法验证时恢复窗口库的同步策略。
+            glfwSwapInterval(0);
+            if (!set(interval) || get() != interval) {
+                glfwSwapInterval(interval);
+                Logger::Warn("WGL swap interval unavailable. Restored GLFW synchronization.");
+            }
+        }
+        if (get) Logger::Info("OpenGL swap interval requested=" + std::to_string(interval) +
+            ", WGL reported=" + std::to_string(get()));
+    }
+#endif
     return interval;
 }
 
