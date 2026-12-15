@@ -133,7 +133,7 @@ glTF 导入保留各贴图的 UV0 或 UV1、放大缩小过滤、mip 过滤及 U
 
 v2 记录预设、导入模型实例、共享材质与实例覆盖，还保存每个网格槽的可见性、手动 LOD、材质绑定、法线和切线重算及副本共享关系。旧 v1 只恢复原有内容和原始材质绑定，保留当前几何、LOD 与网格槽可见性，再次保存会升级。v3 增加灯和局部雾的参数、变换和可见性。v1 和 v2 使用预设初始灯雾，v3 中已删除的灯雾不会重新出现。当前写入 v4，另外保存节点父子关系、同级顺序以及普通节点的来源矩阵、编辑位置、角度、缩放和可见性。旧项目未记录的节点编辑使用初始值。v4 的对象表还记录用户组。动画实例会恢复两个片段的采样时间、混合、播放配置和手动形变权重。已删除的模型或组不会在重开时从预设补回。可从工具栏新增、更新和切换机位，项目分别保存当前取景与各个机位。项目还记录背景、雾、曝光、调色、景深、镜头、遮蔽、反射、后处理和有序效果区域。槽显示顺序、工作台布局、设备采样和调试视图不写入项目。模型与图片仍使用原文件，项目内路径相对资产根目录，外部路径为绝对路径。移动项目时一并保留资产目录结构。仅打开可信项目。打开和保存同步校验引用，较大模型可能需要等待。若模型来源或目标不再匹配，原场景保持不变。缺模型或项目贴图时，文件菜单可查看来源，恢复原文件后可以重试。
 
-**Undo** 和 **Redo** 操作宿主持有的最近 256 条命令。可在 `--pbr-grid-demo` 选取一个球，改变粗糙度观察高光，撤销后检查高光恢复。Shading Model 选择 Toon 可预览其公共参数，当前仍按 Lit 渲染。成功重导并调用 `Scene::refreshModel` 后，匹配实例的未编辑参数继承新基础值。C++ 调用方可用 `mesh.setMaterialOverride("roughness", .3f)` 写入，或用 `mesh.ensureMaterialInstance().overrides.reset("roughness")` 恢复单项继承。
+**Undo** 和 **Redo** 操作宿主持有的最近 256 条命令。可在 `--pbr-grid-demo` 选取一个球，改变粗糙度观察高光，撤销后检查高光恢复。Shading Model 选择 Toon 后，内置前向着色器启用 MATERIAL_TOON 变体，可观察色阶和明暗分界变化。成功重导并调用 `Scene::refreshModel` 后，匹配实例的未编辑参数继承新基础值。C++ 调用方可用 `mesh.setMaterialOverride("roughness", .3f)` 写入，或用 `mesh.ensureMaterialInstance().overrides.reset("roughness")` 恢复单项继承。
 
 用 `--glass-demo` 查看透过互穿玻璃的双色条纹。OpenGL 工作台可在 Scene Hierarchy 选择玻璃的网格，在 Material 面板调节 Transmission、Index of Refraction、Glass Thickness 与 Absorption。IOR 设为 1 时折射位移消失，增加厚度同时加深吸收并扩大非单位 IOR 的位移。实际多采样使用普通有序混合。Vulkan smoke 日志显示实际透射绘制数，`scene_transmission_gl` 与 `scene_transmission_vulkan` 检验颜色、深度及排序。
 

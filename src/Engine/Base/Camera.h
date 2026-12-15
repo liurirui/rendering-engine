@@ -17,7 +17,8 @@ struct CameraView {
     glm::mat4 viewProjection() const { return projection * view; }
     // 三轴均使用引擎的 [-1,1] 裁剪后坐标，Y 向上。
     std::optional<glm::vec3> worldPointFromNdc(const glm::vec3& ndc) const;
-    // 屏幕坐标以显示图像的左上角为原点。
+    // point 与 viewportSize 使用显示图像的连续像素坐标，左上为原点，Y 向下，不裁剪越界点。
+    // 成功时返回世界空间近平面起点和指向远平面的单位方向。宽高非正或反投影失败时返回 false。
     bool screenRay(const glm::vec2& point, const glm::vec2& viewportSize,
         glm::vec3& origin, glm::vec3& direction) const;
 };

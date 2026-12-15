@@ -588,7 +588,7 @@ ShaderHandle：Technique 名称 + Variant Defines
 
 图形 `Shader` 在链接成功后发布 `ShaderProgramLayout`。`View`、`Material` 和 `Draw` 是显式 uniform 块名，分别标记视图、材质和逐物参数。布局公布成员在块中的字节偏移、数组与矩阵步长、采样器和顶点输入。后端提供实际分配大小和绑定位置。OpenGL 4.2 的采样器不提供单独阶段信息，Vulkan 反射提供其 SPIR-V 阶段。签名用于同一后端的布局比较，代码替换成功且反射相同时签名保持。布局视图借用自当前程序，成功热重载后重新获取，失败保留上一版。旧命名 setter 仍是现有 technique 的正常绑定路径。[OpenGL 程序反射](https://wikis.khronos.org/opengl/Program_Introspection) · [SPIRV-Cross 反射接口](https://github.com/KhronosGroup/SPIRV-Cross/wiki/Reflection-API-user-guide)
 
-VertexAttribute 默认采用 Float32，保留原有一至四分量布局。MeshVertex 的位置 6 和 7 由 hasSkin 成对启用，分别按四个无符号 16 位关节索引和四个除以 255 的 8 位权重读取，原有 0–5 偏移不变。当前为顶点输入通路，尚未导入骨骼或求解蒙皮。MeshResource::layout 返回随资源存活的实际属性列表。两端检查步长、偏移、分量数、格式、自然对齐及位置唯一性，绘制时核对反射。浮点可使用缺省属性，整数必须提供，直接绘制失配抛出 invalid_argument，间接绘制返回 false。Vulkan 管线键包含实际步长、属性位置、绑定、格式和偏移。
+VertexAttribute 默认采用 Float32，保留原有一至四分量布局。MeshVertex 的位置 6 和 7 由 hasSkin 成对启用，分别按四个无符号 16 位关节索引和四个除以 255 的 8 位权重读取，原有 0–5 偏移不变。骨骼和动画数据由 ModelImporter 导入，顶点布局只描述关节索引与权重的读取方式。MeshResource::layout 返回随资源存活的实际属性列表。两端检查步长、偏移、分量数、格式、自然对齐及位置唯一性，绘制时核对反射。浮点可使用缺省属性，整数必须提供，直接绘制失配抛出 invalid_argument，间接绘制返回 false。Vulkan 管线键包含实际步长、属性位置、绑定、格式和偏移。
 
 布局记录采样器数组每个元素的初始绑定和顶点属性的实际位置占用。程序替换阶段两端仅接受浮点和 uvec4 输入。Vulkan 为数组元素和矩阵列分别生成顶点属性绑定，拒绝非零组件偏移。[Vulkan 顶点输入规范](https://docs.vulkan.org/spec/latest/chapters/fxvertex.html)
 
@@ -708,12 +708,12 @@ GPU 烘焙结果可在同一录制批次使用，后续批次须确认命令提�
 1. 提取前仍会访问整棵树以寻找脏节点，干净节点复用其世界矩阵。
 2. Vulkan 当前使用单图形队列和单在飞帧。工作台使用同一 ImGui 界面，由各自的 Viewer 宿主提交。
 3. Technique 当前由 C++ 注册文件路径，JSON/YAML 资产描述仍在规划中。
-4. RenderGraph 目前跟踪纹理 mip 与层。跨资源内存别名、buffer 子资源和多队列调度仍在规划中。
+4. RenderGraph 跟踪纹理 mip、层和导入缓冲区的字节区间。跨资源内存别名和多队列调度仍在规划中。
 5. 方向光阴影已使用相机单区拟合或三至四级 CSM，支持颜色诊断、世界纹素偏置和三档滤波。聚光灯透视阴影和点光六面阴影共用局部图集，并按瓦片复用已提交的深度内容。
-6. glTF alpha mode 和 double-sided 已接入。网格可导入两套 UV，内置材质支持逐槽坐标变换。glTF 已支持贴图坐标集选择与 KHR_texture_transform。transmission 和 skin animation 导入待接入。
-7. 后处理参数多为硬编码，缺少统一设置对象与可组合效果栈。
-8. 尚无 draw call、显存、GPU timestamp 等完整渲染统计。
-9. CMake 仍使用全局 include 和 GLOB，已接入材质链路 CTest GPU 回归，通用 CPU 测试与 CI 仍待建立。
+6. glTF alpha mode 和 double-sided 已接入。网格可导入两套 UV，内置材质支持逐槽坐标变换。glTF 已支持贴图坐标集选择与 KHR_texture_transform。ModelImporter 已读取骨骼和动画通道，transmission 导入待接入。
+7. RenderFrameOptions 与 VolumeProfile 已提供后处理设置和分组覆盖，效果顺序由渲染路径决定。
+8. 已支持帧和指定阶段的 GPU 时间戳，资源池估算不代表进程总显存占用。
+9. CMake 仍使用全局 include 和 GLOB，CTest 已覆盖材质链路 GPU 回归以及拾取、帧图、材质编辑等 CPU 测试。
 
 ## 11. 后续规划与阶段状态
 

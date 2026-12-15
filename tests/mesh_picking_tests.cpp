@@ -2,6 +2,7 @@
 #include <Assets/AssetTypes.h>
 #include <Scene/Scene.h>
 #include <Base/Camera.h>
+#include <glm/ext/matrix_clip_space.hpp>
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -205,6 +206,21 @@ void verifySlopedFaces() {
     require(!scene.pickRay({0, 0, 1.e-10}, {0, 0, 1}), "accepted triangle behind origin");
 }
 
+void verifyPerspectiveRay() {
+    CameraView camera;
+    camera.projection = glm::perspectiveRH_NO(glm::radians(90.f), 2.f, 1.f, 10.f);
+    glm::vec3 origin, direction;
+    require(camera.screenRay({400, 200}, {800, 400}, origin, direction) &&
+        glm::distance(origin, glm::vec3(0, 0, -1)) < 1.e-5f &&
+        glm::distance(direction, glm::vec3(0, 0, -1)) < 1.e-5f, "center ray must start on near plane");
+    // 近平面半宽 2、半高 1。向右 200、向上 50 像素对应 (1, 1/4)，两轴偏移不同可检出轴互换。
+    require(camera.screenRay({600, 150}, {800, 400}, origin, direction) &&
+        glm::distance(origin, glm::vec3(1, .25f, -1)) < 1.e-5f &&
+        glm::distance(direction, glm::vec3(4, 1, -4) / std::sqrt(33.f)) < 1.e-5f, "incorrect off-center ray");
+    require(!camera.screenRay({0, 0}, {0, 400}, origin, direction) &&
+        !camera.screenRay({0, 0}, {800, 0}, origin, direction), "accepted empty viewport");
+}
+
 void verifyScreenLimits() {
     Scene scene("clip limits");
     auto asset = std::make_shared<MeshAsset>();
@@ -267,6 +283,7 @@ int main() try {
     verifyWorldDistance();
     verifyTieAndRange();
     verifySlopedFaces();
+    verifyPerspectiveRay();
     verifyScreenLimits();
     verifyTree();
     std::cout << "World triangle reference matched all 256 mirrored faces, ranges, ties and edits\n";
