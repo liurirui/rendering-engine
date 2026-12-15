@@ -1987,6 +1987,33 @@ void main() { color = vec4(ranged, whole, 0, 1); }
     require(std::abs(pixel.r - .75f) < .001f && std::abs(pixel.g - .25f) < .001f &&
         context.checkErrors("legacy shader after grouped draws"),
         "legacy shader did not read the restored range and whole-buffer bindings");
+    // 同名参数应写到两个独立块。矩阵数组的位置、名称和容量都必须来自本次成功链接。
+    const char* updated = R"glsl(#version 420 core
+layout(std140, binding = 0) uniform Draw { float factor; } drawData;
+layout(std140, binding = 1) uniform View { float factor; } viewData;
+uniform mat4 transforms[2];
+layout(location = 0) out vec4 color;
+void main() {
+    color = vec4(drawData.factor, viewData.factor, transforms[1][0][0], 1);
+}
+)glsl";
+    require(engine->compileAndReplace(vertex, updated) && context.beginRendering(target.framebuffer()),
+        "could not replace the grouped shader");
+    pipeline.shader = engine.get();
+    context.bindPipeline(pipeline);
+    engine->setFloat("factor", .375f);
+    const glm::mat4 matrices[]{glm::mat4(1.f), glm::mat4(.625f), glm::mat4(0.f)};
+    require(!engine->setMat4Array("transforms[0]", matrices, 3) &&
+        engine->setMat4Array("transforms[0]", matrices, 2), "wrong matrix array capacity after reload");
+    context.draw(*triangle, 0, 3);
+    context.endRendering();
+    const auto replaced = readColor(context, target.colorTexture()).front();
+    require(std::abs(replaced.r - .375f) < .001f && std::abs(replaced.g - .375f) < .001f &&
+        std::abs(replaced.b - .625f) < .001f && hostStatePreserved() && context.checkErrors("reloaded parameter layout"),
+        "reloaded uniform lookup lost a block member or matrix");
+    require(engine->compileAndReplace(vertex, grouped), "could not restore the original shader");
+    engine->use();
+    require(!engine->setMat4Array("transforms[0]", matrices, 2), "stale matrix location after shader replacement");
     std::cout << "OpenGL restored host UBOs on success and rejection, legacy red/green 0.75 / 0.25\n";
 }
 

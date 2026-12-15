@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
-#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -215,19 +214,34 @@ struct OpenGLUniformBlock {
 };
 
 struct OpenGLUniformMember {
+    std::string name;
     std::size_t block;
     std::size_t offset;
     std::size_t bytes;
     bool rowMajor;
 };
 
+struct OpenGLMatrixArray {
+    std::string name;
+    std::uint32_t count;
+    GLint location;
+};
+
 struct OpenGLParameters {
     std::vector<OpenGLUniformBlock> blocks;
-    std::multimap<std::string, OpenGLUniformMember, std::less<>> members;
+    std::vector<OpenGLUniformMember> members;
+    std::vector<OpenGLMatrixArray> matrices;
 };
 
 OpenGLParameters prepareGlParameters(GLuint program, ShaderProgramLayout& layout) {
     OpenGLParameters parameters;
+    // 位置仅属于本次链接的程序。与块布局一起发布，热重载失败时继续使用旧表。
+    for (const auto& uniform : layout.standaloneUniforms) {
+        if (uniform.type.scalar != ShaderScalarType::Float || uniform.type.components != 4 ||
+            uniform.type.columns != 4) continue;
+        const auto location = glGetUniformLocation(program, uniform.name.c_str());
+        if (location >= 0) parameters.matrices.push_back({uniform.name, uniform.arrayCount, location});
+    }
     std::set<std::uint32_t> occupied;
     for (const auto& block : layout.blocks)
         if (block.scope == ShaderParameterScope::Legacy) occupied.insert(block.binding);
@@ -256,11 +270,14 @@ OpenGLParameters prepareGlParameters(GLuint program, ShaderProgramLayout& layout
                 const auto offset = member.offset + element * member.arrayStride;
                 if (offset > block.byteSize || bytes > block.byteSize - offset)
                     throw std::runtime_error("OpenGL uniform position exceeds its block.");
-                parameters.members.emplace(uniformElementName(member.name, member.arrayCount, element),
-                    OpenGLUniformMember{blockIndex, offset, bytes, member.rowMajor});
+                parameters.members.push_back({uniformElementName(member.name, member.arrayCount, element),
+                    blockIndex, offset, bytes, member.rowMajor});
             }
         }
     }
+    // 参数名在链接后固定。把同名成员连续存放，保留跨块写入及同一块内的原有顺序。
+    std::stable_sort(parameters.members.begin(), parameters.members.end(),
+        [](const auto& a, const auto& b) { return a.name < b.name; });
     return parameters;
 }
 
@@ -312,12 +329,9 @@ public:
 
     bool setMat4Array(const char* name, const glm::mat4* values, std::uint32_t count) const override {
         if (!name || !values || !count || owner_.activeShader_ != this) return false;
-        for (const auto& uniform : layout_.standaloneUniforms) {
-            if (uniform.name != name || uniform.arrayCount < count || uniform.type.scalar != ShaderScalarType::Float ||
-                uniform.type.components != 4 || uniform.type.columns != 4) continue;
-            const auto location = glGetUniformLocation(program_, name);
-            if (location < 0) return false;
-            glUniformMatrix4fv(location, count, GL_FALSE, &values[0][0][0]);
+        for (const auto& uniform : parameters_.matrices) {
+            if (uniform.count < count || uniform.name != name) continue;
+            glUniformMatrix4fv(uniform.location, count, GL_FALSE, &values[0][0][0]);
             return true;
         }
         return false;
@@ -325,9 +339,13 @@ public:
 
 private:
     void writeParameter(const char* name, const void* value, std::size_t bytes, const glm::mat4* matrix = nullptr) const {
-        const auto locations = parameters_.members.equal_range(name);
-        for (auto current = locations.first; current != locations.second; ++current) {
-            const auto& member = current->second;
+        const auto& members = parameters_.members;
+        if (members.empty()) return;
+        const auto* end = members.data() + members.size();
+        const auto* first = std::lower_bound(members.data(), end, name,
+            [](const auto& member, const char* key) { return std::strcmp(member.name.c_str(), key) < 0; });
+        for (auto current = first; current != end && current->name == name; ++current) {
+            const auto& member = *current;
             if (member.bytes != bytes) continue;
             auto* destination = parameters_.blocks[member.block].bytes.data() + member.offset;
             if (member.rowMajor && matrix) {
