@@ -4710,6 +4710,53 @@ static void verifySharedRequests(FaultInjectingContext& context) {
         closing.reason() == ModelReason::ProjectClosed, "close lost ticket reason");
 }
 
+static void verifyModelBudgets(FaultInjectingContext& context) {
+    const ModelSource first{"tests/fixtures/packed.gltf", "first"};
+    const ModelSource second{first.path, "second"};
+    const UploadBudget full{1 << 20, 10000.};
+    {
+        AssetManager assets(context, ".");
+        auto execution = std::make_unique<ManualModelExecutor>();
+        auto& tasks = *execution;
+        ModelMemoryLimits limits;
+        limits.decoded = 1;
+        ModelLoadQueue queue(assets, 1, 1, std::move(execution), limits);
+        auto ticket = queue.request(first, 1).value();
+        tasks.finish(0);
+        require(queue.poll(full).value().status == ModelStatus::Failed &&
+            ticket.reason() == ModelReason::PayloadLimit && ticket.retryable() &&
+            queue.lastFrame().payloadRejections == 1 && !queue.lastFrame().payloadBytes &&
+            !assets.getMeshResourceStats().uploadCount, "oversized decoded payload reached the device");
+    }
+    AssetManager assets(context, ".");
+    auto execution = std::make_unique<ManualModelExecutor>();
+    auto& tasks = *execution;
+    ModelMemoryLimits limits;
+    limits.staging = 4;
+    limits.cache = 1;
+    UploadProbe probe;
+    ModelLoadQueue queue(assets, 1, 2, std::move(execution), limits);
+    auto a = queue.request(first, 1).value();
+    require(queue.request(second, 2).has_value(), "second staging test request rejected");
+    tasks.finish(0);
+    tasks.finish(1);
+    context.nextProbe = &probe;
+    require(!queue.poll(full) && queue.lastFrame().inFlightBytes == 4 &&
+        queue.lastFrame().stagingDeferrals == 1 && queue.lastFrame().payloadBytes > 0,
+        "an unfinished transfer did not defer its competitor");
+    probe.complete = true;
+    auto keep = queue.poll(full).value().model;
+    require(keep && a.phase() == ModelPhase::Ready && queue.poll(full).value().model &&
+        !queue.lastFrame().payloadBytes && !queue.lastFrame().inFlightBytes &&
+        queue.lastFrame().peakStagingBytes >= 4 && queue.lastFrame().peakFrameBytes > 0,
+        "budget not reclaimed after delivery");
+    // 先前的模型不再有外部用户时才允许从软缓存淘汰，当前项目的引用仍应有效。
+    require(queue.request({"tests/fixtures/red.gltf"}, 3).has_value(), "cache pressure test request rejected");
+    tasks.finish(2);
+    require(queue.poll(full).value().model && queue.lastFrame().reclaimedBytes &&
+        !keep->meshes.empty() && keep->meshes[0]->resource->isValid(), "pressure evicted active geometry or kept unused cache");
+}
+
 static void verifyLakeSurface(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     Renderer renderer(context, assets);
@@ -5015,6 +5062,7 @@ static void run() {
     verifyModelPublication(context);
     verifyTexturePriority(context);
     verifyModelQueue(context);
+    verifyModelBudgets(context);
     verifyLakeSurface(context);
     verifySharedRequests(context);
     verifyProjectRequests(context);

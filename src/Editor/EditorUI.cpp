@@ -960,7 +960,7 @@ void drawFrameProfile(EditorWindowControls& controls, RenderFrameOptions& option
     ImGui::Separator();
 }
 
-void drawMemory(EditorWindowControls& controls) {
+void drawMemory(EditorWindowControls& controls, const AssetManager& assets) {
     controls.sampleMemory = true;
     const auto& memory = *controls.memory;
     const auto& s = memory.sample;
@@ -974,6 +974,22 @@ void drawMemory(EditorWindowControls& controls) {
     ImGui::SameLine();
     ImGui::Text("#%llu", static_cast<unsigned long long>(s.frame));
     const auto& base = memory.baseline ? *memory.baseline : s;
+    if (const auto* queue = assets.modelRequests()) {
+        const auto& frame = queue->lastFrame();
+        const auto& limit = queue->limits();
+        constexpr double mib = 1024. * 1024.;
+        ImGui::TextWrapped(zh ? "模型队列 %zu · 已解码 %.1f / %.0f MiB · 峰值 %.1f" :
+            "Queue %zu · decoded %.1f / %.0f MiB · peak %.1f",
+            frame.queueDepth, frame.payloadBytes / mib, limit.decoded / mib, frame.peakPayloadBytes / mib);
+        ImGui::TextWrapped(zh ? "暂存 %.1f / %.0f MiB · 单帧上传峰值 %.1f MiB" :
+            "Staging %.1f / %.0f MiB · peak upload/frame %.1f MiB",
+            frame.inFlightBytes / mib, limit.staging / mib, frame.peakFrameBytes / mib);
+        ImGui::TextWrapped(zh ? "上次交付后缓存 %.1f / %.0f MiB · 已回收 %.1f MiB" :
+            "Cache at delivery %.1f / %.0f MiB · reclaimed %.1f MiB",
+            frame.cacheBytes / mib, limit.cache / mib, frame.reclaimedBytes / mib);
+        ImGui::TextWrapped(zh ? "解码拒绝 %zu · 单笔超帧预算 %zu" :
+            "Decode rejections %zu · oversized uploads %zu", frame.payloadRejections, frame.oversizedTotal);
+    }
     if (memory.baseline) {
         ImGui::SameLine();
         ImGui::Text(zh ? "基准 #%llu" : "Base #%llu", static_cast<unsigned long long>(base.frame));
@@ -1052,7 +1068,7 @@ void drawProfiler(Renderer& renderer, AssetManager& assetManager, EditorWindowCo
         ImGui::SameLine();
         if (ImGui::RadioButton(zh ? "内存" : "Memory", memoryPage)) memoryPage = true;
         if (memoryPage) {
-            drawMemory(*controls);
+            drawMemory(*controls, assetManager);
             return;
         }
     }

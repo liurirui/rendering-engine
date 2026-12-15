@@ -5,6 +5,7 @@
 #include "ModelLoadQueue.h"
 #include <RHI/RenderContext.h>
 #include <chrono>
+#include <limits>
 
 NAMESPACE_START
 
@@ -22,7 +23,8 @@ struct AssetManager::Upload {
     bool retire(AssetManager& assets, UploadFrame& stats, bool closing);
     // 返回真表示已结束。只有 published 非空时才完成缓存切换。
     bool advance(AssetManager& assets, UploadFrame* stats = nullptr, UploadBudget budget = {},
-        std::chrono::steady_clock::time_point start = {});
+        std::chrono::steady_clock::time_point start = {},
+        std::size_t stagingLimit = (std::numeric_limits<std::size_t>::max)());
 };
 
 NAMESPACE_END

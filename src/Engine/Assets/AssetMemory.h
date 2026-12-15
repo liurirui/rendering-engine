@@ -14,7 +14,8 @@ struct AssetMemoryStats {
     std::size_t total() const { return geometry + bvh + deformation + animation + encoded + decoded; }
 };
 
-// 只在设备线程的一次同步快照内使用。按实际对象地址去重，不延长资产寿命。
+// 每次同步快照独占一个统计器。已发布资产只在设备线程读取，后台只能统计尚未移交的私有数据。
+// 按实际对象地址去重，不延长资产寿命。
 // 统计数组有效元素字节，忽略预留容量、容器开销、名称与材质等元数据。
 class AssetMemorySurvey {
 public:

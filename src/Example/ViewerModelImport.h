@@ -151,7 +151,8 @@ public:
                     Logger::Error("Unknown model import exception.");
                 }
             }
-            status_ = "Import failed";
+            status_ = event->request.reason() == ModelReason::PayloadLimit ?
+                "解码数据超出项目预算，请减少并发或缩小资源后重试" : "Import failed";
             Logger::Error("Viewer model import failed. path=" + path_);
         }
     }

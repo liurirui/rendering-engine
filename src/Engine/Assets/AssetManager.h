@@ -56,7 +56,8 @@ public:
 
     // 设备线程为本项目初始化一次。返回的队列由管理器持有，宿主通过它轮询、取消并排空。
     ModelLoadQueue& initializeModelRequests(std::uint64_t generation, std::size_t capacity,
-        std::unique_ptr<ModelExecutor> executor);
+        std::unique_ptr<ModelExecutor> executor, ModelMemoryLimits limits = {});
+    const ModelLoadQueue* modelRequests() const { return requests_.get(); }
     // 未初始化、已关闭、输入无效或容量耗尽时不受理。显式重导请传 Reimport。
     std::optional<ModelRequest> request(ModelSource source, std::uint64_t consumerId,
         ModelLoadMode mode = ModelLoadMode::ReuseMatching, JobPriority priority = JobPriority::Interactive);
@@ -90,6 +91,8 @@ public:
     std::shared_ptr<const MeshAsset> editMesh(const MeshAsset& source, const std::vector<MeshBasisEdit>& edits);
     // 主线程主动清除仅由缓存持有的模型和图片。实例仍然持有其引用的网格与材质。
     void releaseUnusedModels();
+    // 导入缓存的逻辑成本估计，包含 CPU 有效数组、网格上传字节和去重的贴图。只在交付边界计算。
+    std::size_t importCacheBytes() const;
     // 在设备线程合并缓存和已移交的导入数据，不等待工作线程或上传围栏。
     void collectMemory(AssetMemorySurvey& survey) const;
     MeshResourceStats getMeshResourceStats() const;

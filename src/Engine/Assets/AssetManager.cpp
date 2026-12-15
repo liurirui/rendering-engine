@@ -5,6 +5,7 @@
 #include <Base/Logger.h>
 #include "AssetTypes.h"
 #include <RHI/RenderContext.h>
+#include <RHI/MemoryStats.h>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -87,9 +88,9 @@ AssetManager::AssetManager(RenderContext& renderContext, std::string rootPath)
 }
 
 ModelLoadQueue& AssetManager::initializeModelRequests(std::uint64_t generation, std::size_t capacity,
-    std::unique_ptr<ModelExecutor> executor) {
+    std::unique_ptr<ModelExecutor> executor, ModelMemoryLimits limits) {
     if (requests_) throw std::logic_error("Model requests already initialized for this project");
-    requests_ = std::make_unique<ModelLoadQueue>(*this, generation, capacity, std::move(executor));
+    requests_ = std::make_unique<ModelLoadQueue>(*this, generation, capacity, std::move(executor), limits);
     return *requests_;
 }
 
@@ -366,12 +367,13 @@ bool AssetManager::Upload::retire(AssetManager& assets, UploadFrame& stats, bool
         ++binding;
     }
     transfer.reset();
+    stats.inFlightBytes -= (std::min)(stats.inFlightBytes, bytes);
     stats.retiredBytes += bytes;
     return true;
 }
 
 bool AssetManager::Upload::advance(AssetManager& assets, UploadFrame* stats, UploadBudget budget,
-    std::chrono::steady_clock::time_point start) {
+    std::chrono::steady_clock::time_point start, std::size_t stagingLimit) {
     using Clock = std::chrono::steady_clock;
     using Milliseconds = std::chrono::duration<double, std::milli>;
     const auto& model = *imported.model;
@@ -423,12 +425,20 @@ bool AssetManager::Upload::advance(AssetManager& assets, UploadFrame* stats, Upl
         }
         const auto [desc, data] = describeUpload(image.decoded, slot.srgb, key, slot.sampler);
         if (!allowed(data.sizeBytes)) return false;
+        // 以实际在途数和本笔像素字节准入。超过上限的单笔只能独占，避免永远等不到额度。
+        if (stats && stats->inFlightBytes && (stats->inFlightBytes >= stagingLimit ||
+            data.sizeBytes > stagingLimit - stats->inFlightBytes)) {
+            ++stats->stagingDeferrals;
+            return false;
+        }
         auto& pending = variants[key];
         if (stats) {
             if (!submit(data.sizeBytes, [&] {
                 transfer = assets.renderContext_.submitTexture(desc, data);
                 return bool(transfer);
             })) return true;
+            stats->inFlightBytes += transfer->stagingBytes();
+            stats->peakStagingBytes = (std::max)(stats->peakStagingBytes, stats->inFlightBytes);
             if (!retire(assets, *stats, false)) return false;
         } else {
             pending = assets.renderContext_.createTexture(desc, &data);
@@ -670,6 +680,24 @@ MeshResourceStats AssetManager::getMeshResourceStats() const {
     stats.liveResources = residency_->live;
     stats.retiredResources = residency_->retired;
     return stats;
+}
+
+std::size_t AssetManager::importCacheBytes() const {
+    AssetMemorySurvey survey;
+    std::unordered_set<const MeshResource*> meshes;
+    std::unordered_set<const Texture2D*> textures;
+    std::size_t gpu = 0;
+    for (const auto& entry : modelCache_) {
+        if (!entry.second) continue;
+        survey.add(entry.second.get());
+        for (const auto& mesh : entry.second->meshes)
+            if (mesh && mesh->resource && meshes.insert(mesh->resource.get()).second) gpu += mesh->uploadBytes();
+    }
+    for (const auto& source : textureCache_)
+        for (const auto& entry : source.second.variants)
+            if (entry.second && textures.insert(entry.second.get()).second)
+                gpu += textureStorageBytes(entry.second->desc());
+    return gpu + survey.stats().total();
 }
 
 void AssetManager::releaseUnusedModels() {

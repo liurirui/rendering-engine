@@ -27,7 +27,7 @@ public:
 // 生产执行器必须具备两种线程，手动调度通过测试执行器注入。
 std::unique_ptr<ModelExecutor> makeModelExecutor(JobSystemOptions options);
 
-enum class ModelReason { None, UserCancelled, Superseded, ProjectClosed, ImportFailed, UploadFailed, DeviceLost };
+enum class ModelReason { None, UserCancelled, Superseded, ProjectClosed, ImportFailed, UploadFailed, DeviceLost, PayloadLimit };
 
 // 每张票据单独订阅一次。仅由设备线程查询，终态不持有资源或场景。
 struct ModelRequest {
@@ -69,6 +69,14 @@ struct TextureCompletion {
     std::exception_ptr error;
 };
 
+// 每个项目一份。限制待交付的 CPU 有效载荷、模型纹理在途暂存和已发布模型缓存。
+// 解析器临时内存与场景仍在使用的资源不受硬性限制。
+struct ModelMemoryLimits {
+    std::size_t decoded = 512ull << 20;
+    std::size_t staging = 64ull << 20;
+    std::size_t cache = 768ull << 20;
+};
+
 struct UploadBudget {
     std::size_t bytes = 8 * 1024 * 1024;
     double milliseconds = 2.0;
@@ -84,6 +92,15 @@ struct UploadFrame {
     std::size_t queueDepth = 0;
     std::size_t inFlightBytes = 0;
     std::size_t retiredBytes = 0;
+    std::size_t payloadBytes = 0;
+    std::size_t peakPayloadBytes = 0;
+    std::size_t peakStagingBytes = 0;
+    std::size_t peakFrameBytes = 0;
+    std::size_t payloadRejections = 0;
+    std::size_t stagingDeferrals = 0;
+    std::size_t oversizedTotal = 0;
+    std::size_t cacheBytes = 0;
+    std::size_t reclaimedBytes = 0;
 };
 
 // 设备线程独占。每个项目使用独立的 AssetManager，队列须先于它关闭并析构。
@@ -91,7 +108,7 @@ struct UploadFrame {
 class ModelLoadQueue {
 public:
     explicit ModelLoadQueue(AssetManager& assets, std::uint64_t generation,
-        std::size_t capacity = 8, std::unique_ptr<ModelExecutor> executor = {});
+        std::size_t capacity = 8, std::unique_ptr<ModelExecutor> executor = {}, ModelMemoryLimits limits = {});
     ~ModelLoadQueue();
     ModelLoadQueue(const ModelLoadQueue&) = delete;
     ModelLoadQueue& operator=(const ModelLoadQueue&) = delete;
@@ -114,6 +131,7 @@ public:
     std::size_t decodedModels() const { return decodedModels_; }
     void collectMemory(AssetMemorySurvey& survey) const;
     const UploadFrame& lastFrame() const { return lastFrame_; }
+    const ModelMemoryLimits& limits() const { return limits_; }
     // 停止接收、撤销未交付请求并等待后台退出。仍可轮询取走取消事件。
     void close();
     // 尚未领取终态的订阅数。
@@ -134,6 +152,9 @@ private:
     AssetManager& assets_;
     std::uint64_t generation_;
     const std::size_t capacity_;
+    ModelMemoryLimits limits_;
+    struct PayloadPool;
+    std::shared_ptr<PayloadPool> payloads_;
     std::unique_ptr<ModelExecutor> executor_;
     std::list<Job> jobs_;
     UploadFrame lastFrame_;
