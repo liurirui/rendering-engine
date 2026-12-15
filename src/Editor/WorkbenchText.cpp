@@ -162,6 +162,7 @@ const char* translation(std::string_view key) {
         {"Move to end", "移到最后"},
         {"Switch, move or hide tabs", "切换、移动或隐藏页签"},
         {"Celestial gallery", "星仪展厅"},
+        {"Windtide Island", "风汐岛 · 湖心城"},
         {"Main view", "主机位"},
         {"Detail view", "近景"},
         {"Inspect subject", "主体材质"},

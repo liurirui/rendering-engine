@@ -23,7 +23,8 @@ class SceneNode;
 struct RenderFrameOptions;
 
 enum class ViewerSceneKind {
-    Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog, Character, LightShaft, Orrery
+    Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog, Character, LightShaft,
+    Orrery, Windtide
 };
 
 struct ViewerSceneEntry {
@@ -35,7 +36,7 @@ struct ViewerSceneEntry {
     const char* presetModelId = nullptr;
 };
 
-const std::array<ViewerSceneEntry, 12>& viewerScenes();
+const std::array<ViewerSceneEntry, 13>& viewerScenes();
 const ViewerSceneEntry& viewerScene(ViewerSceneKind kind);
 const ViewerSceneEntry* findViewerScene(std::string_view id);
 void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options);
@@ -44,6 +45,7 @@ void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options);
 SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset& mesh,
     const char* key, bool castShadows);
 SceneNode* addViewerOrrery(Scene& scene, AssetManager& assets);
+void addViewerIsland(Scene& scene, AssetManager& assets);
 
 // 返回的网格由场景持有。
 Mesh* createViewerFloor(Scene& scene, AssetManager& assets);

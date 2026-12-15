@@ -34,10 +34,11 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
     return scene.attach(std::move(node)) ? result : nullptr;
 }
 
-const std::array<ViewerSceneEntry, 12>& viewerScenes() {
+const std::array<ViewerSceneEntry, 13>& viewerScenes() {
     // CLI 使用稳定名称，旧项目中的预设键按原值读取与写入。
-    static constexpr std::array<ViewerSceneEntry, 12> entries{{
+    static constexpr std::array<ViewerSceneEntry, 13> entries{{
         {ViewerSceneKind::Orrery, "orrery", "Celestial gallery", "viewer-orrery"},
+        {ViewerSceneKind::Windtide, "windtide", "Windtide Island", "viewer-windtide"},
         {ViewerSceneKind::PbrGrid, "pbr", "PBR material spheres", "viewer-5"},
         {ViewerSceneKind::LocalFog, "local-fog", "Local fog", "viewer-8"},
         {ViewerSceneKind::LightShaft, "light-shaft", "Spotlight shaft", "viewer-shaft"},
@@ -68,6 +69,11 @@ const ViewerSceneEntry* findViewerScene(std::string_view id) {
 }
 
 void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options) {
+    if (kind == ViewerSceneKind::Windtide) {
+        options.localLighting.mode = LocalLightingMode::Clustered;
+        options.display.exposure = .98f;
+        options.nativeTaa = true;
+    }
     if (kind == ViewerSceneKind::LightShaft || kind == ViewerSceneKind::Orrery) {
         options.froxelFog.localLighting.depthSamples = 6;
         if (options.froxelFog.tileSize == FroxelFogOptions{}.tileSize) {

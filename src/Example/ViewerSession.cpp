@@ -26,7 +26,12 @@ ViewerSession::ViewerSession(AssetManager& assets, ViewerSceneKind kind, ViewerL
       modelImport_(assets, scene_, importOptions), textures_(assets, modelImport_.queue()) {
     if (kind_ == ViewerSceneKind::Character && !restoreProject) prepareCharacter(importOptions.play, true);
     if (!restoreProject) {
-        if (kind_ == ViewerSceneKind::Orrery) {
+        if (kind_ == ViewerSceneKind::Windtide) {
+            Camera street({-1.8f, 5.52f, 39.f});
+            street.setOrientation(-87.9f, 13.f);
+            street.setVerticalFov(59.f);
+            document_.cameras().bind(camera_, &street);
+        } else if (kind_ == ViewerSceneKind::Orrery) {
             Camera detail({1.28f, 2.15f, 3.47f});
             detail.setOrientation(-110.2f, -6.35f);
             detail.setVerticalFov(31.f);
@@ -102,6 +107,12 @@ ViewerSession::~ViewerSession() {
 Scene& ViewerSession::initializeScene(AssetManager& assets, ViewerLegacyScene legacyScene,
     const ViewerShadowOptions& shadowOptions) {
     switch (kind_) {
+    case ViewerSceneKind::Windtide:
+        addViewerIsland(scene_, assets);
+        camera_.setPosition({46.f, 61.f, 142.f});
+        camera_.setOrientation(-108.f, -18.7f);
+        camera_.setVerticalFov(45.f);
+        break;
     case ViewerSceneKind::Temporal:
         if (!temporalDemo_.initialize(scene_, assets)) throw std::runtime_error("Temporal demo geometry unavailable.");
         break;
