@@ -13,6 +13,7 @@
 #include "mesh_project_fixture.h"
 #include "rigid_instancing_fixture.h"
 #include "velocity_binding_fixture.h"
+#include "directional_cache_fixture.h"
 #include "temporal_coverage_fixture.h"
 #include <Application/ProjectDocument.h>
 #include <Application/ProjectAnimation.h>
@@ -4634,10 +4635,13 @@ static void verifyCascadeAtlasFallback(FaultInjectingContext& context) {
     demo.light->shadowSettings.visualizeCascades = true;
     const auto cascaded = center();
     require(cascaded.g > .8f && renderer.getLastRenderGraphStats().failedPassCount == 0, "the directional atlas was not active");
+    // 变更分割触发级联重画，保留已验证的单区深度作为同帧回退。
+    demo.light->shadowSettings.cascadeCount = 4;
     context.rejectDirectionalCascadeTile = true;
     require(glm::length(center() - single) < .01f && renderer.getLastRenderGraphStats().failedPassCount == 1,
         "a partly written atlas was sampled instead of the same-frame single shadow map");
     context.rejectDirectionalCascadeTile = false;
+    demo.light->shadowSettings.cascadeCount = 3;
     require(glm::length(center() - cascaded) < .01f && renderer.getLastRenderGraphStats().failedPassCount == 0,
         "the directional atlas did not recover on the next frame");
     std::cout << "OpenGL rejected a partial directional atlas, used the single shadow and recovered\n";
@@ -5266,6 +5270,7 @@ static void run() {
     verifyUniformBindingBoundary(context);
     rigid_instancing_test::verify();
     velocity_binding_test::verify();
+    directional_cache_test::verify();
     verifyTemporalCoverage(context, readColor);
     verifyCascadeAtlasFallback(context);
     if (glDebugMessageCallback) {
@@ -6003,6 +6008,12 @@ void main() {
         options.radialBlur.pixelFilter.enabled = false;
         radialSource.restore("resources/shaders/post_radial_blur.frag");
         shaders.requestReload();
+        // 全量热更新同时换掉深度程序。首帧应重建阴影，下一帧恢复到只增加径向模糊。
+        const auto restoredRadial = readFrame(renderer.render(scene, camera, options));
+        const auto& rebuilt = renderer.getRenderStats().shadowInstancing;
+        require(restoredRadial != bloomPixels && rebuilt.draws + rebuilt.singles > 0 &&
+            renderer.getLastRenderGraphStats().passCount == bloomPasses + 2,
+            "shader reload did not refresh both the radial effect and directional depth");
         require(readFrame(renderer.render(scene, camera, options)) != bloomPixels &&
             renderer.getLastRenderGraphStats().passCount == bloomPasses + 1, "radial pass did not recover after reload");
 

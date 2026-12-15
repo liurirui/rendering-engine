@@ -76,18 +76,21 @@ public:
     std::uint32_t transparentFogDraws() const { return transparentFogDraws_; }
 
 private:
-    struct LocalShadowAtlasInput {
+    struct ShadowInput {
         RenderGraphResourceHandle handle;
         std::uint32_t tilesToRender = 0;
     };
 
-    RenderGraphResourceHandle addShadowPass(const DirectionLight* light, const CameraView& stableView,
+    ShadowInput addShadowPass(const DirectionLight* light, const CameraView& stableView,
         const std::shared_ptr<RenderQueue>& queue,
         RenderGraph& graph, glm::mat4& lightSpaceMatrix);
-    RenderGraphResourceHandle addCascadeShadowPass(const DirectionalShadowCascades& cascades,
+    ShadowInput addCascadeShadowPass(const DirectionalShadowCascades& cascades,
         int tileWidth, int tileHeight, const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph);
-    LocalShadowAtlasInput addLocalShadowPass(const LocalShadowPlan& plan, const std::shared_ptr<RenderQueue>& queue,
+    ShadowInput addLocalShadowPass(const LocalShadowPlan& plan, const std::shared_ptr<RenderQueue>& queue,
         RenderGraph& graph);
+    ShadowInput addShadowTiles(const char* resourceName, const char* passName, RenderTarget& target,
+        ShadowTileCache& cache, const std::vector<ShadowAtlasTile>& tiles, int columns, glm::ivec2 tileExtent,
+        const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph);
     bool prepareShadowAtlas(std::unique_ptr<RenderTarget>& atlas, const char* name, int width, int height);
     RenderGraphPassResult renderShadowAtlas(RenderContext& context, FrameBufferInfo& framebuffer, const RenderQueue& queue,
         const std::vector<ShadowAtlasTile>& tiles, int columns, glm::ivec2 tileExtent, bool preserveOtherTiles = false);
@@ -114,7 +117,9 @@ private:
     std::unique_ptr<RenderTarget> shadowTarget_;
     std::unique_ptr<RenderTarget> shadowCascadeAtlas_;
     std::unique_ptr<RenderTarget> localShadowAtlas_;
-    LocalShadowCache localShadowCache_;
+    ShadowTileCache directionalShadowCache_;
+    ShadowTileCache cascadeShadowCache_;
+    ShadowTileCache localShadowCache_;
     LocalShadowStats localShadowStats_;
     LocalLightStats localLightStats_;
     FrameBufferInfo lightDebugFramebuffer_;

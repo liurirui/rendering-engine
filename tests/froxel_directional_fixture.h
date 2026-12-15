@@ -228,9 +228,15 @@ void verifyFroxelDirectionalLighting(realtimerenderingengine::RenderContext& con
     }
 
     if (skipAtlas) {
+        // 上帧四级图集已缓存，切换分割后强制进入图集写入路径，单区仍可供表面与雾复用。
+        sun->shadowSettings.cascadeCount = 3;
         skipAtlas(true);
         const auto fallback = render(true, FroxelDirectionalLightingStatus::Shadowed, 1);
         skipAtlas(false);
+        const auto restored = render(true, FroxelDirectionalLightingStatus::Shadowed, 3);
+        const auto reused = render(true, FroxelDirectionalLightingStatus::Shadowed, 3);
+        require(glm::length(restored - reused) < .001f, "cached volume and surface shadows diverged after recovery");
+        sun->shadowSettings.cascadeCount = 4;
         const float error = glm::length(fallback - singleBlockedFog);
         std::cout << backend << " fog shadow dropped to single projection: RGB error=" << error << '\n';
         require(error < .001f, "volume and surface did not use the same surviving single shadow");

@@ -202,7 +202,8 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
             if (shadowPrograms) {
                 shadowed = shadowPrograms->inject;
                 singleShadow = directional->singleDepth;
-                if (singleShadow.isValid()) injectionAccesses.push_back(RenderGraphResourceAccess::sampleIfWritten(singleShadow));
+                if (singleShadow.isValid()) injectionAccesses.push_back(directionalInput.reuseDepth ?
+                    RenderGraphResourceAccess::sampleIfAvailable(singleShadow) : RenderGraphResourceAccess::sampleIfWritten(singleShadow));
                 if (directional->cascadeParameters) {
                     directionalCascadeParameters_ = context.createBuffer({directionalRange.byteSize, BufferUsage::Storage,
                         BufferHostAccess::None, "fog/directional-cascade-parameters"}, &*directional->cascadeParameters);
@@ -212,7 +213,8 @@ FroxelFogGrid FroxelFog::schedule(RenderGraph& graph, RenderContext& context, Sh
                         cascadeBuffer = graph.importBuffer("froxel cascade parameters", *directionalCascadeParameters_,
                             directionalRange, BufferAccess::Undefined);
                         injectionAccesses.emplace_back(cascadeBuffer, BufferAccess::StorageRead, directionalRange);
-                        injectionAccesses.push_back(RenderGraphResourceAccess::sampleIfWritten(cascadeAtlas));
+                        injectionAccesses.push_back(directionalInput.reuseAtlas ?
+                            RenderGraphResourceAccess::sampleIfAvailable(cascadeAtlas) : RenderGraphResourceAccess::sampleIfWritten(cascadeAtlas));
                     }
                 }
             }

@@ -1,11 +1,6 @@
 #include "LocalShadow.h"
-#include <Scene/MeshPose.h>
 
-#include <Assets/Material.h>
 #include <Renderer/Lighting/LocalLights.h>
-#include <Renderer/RenderQueue.h>
-#include <Renderer/RenderQueueBuilder.h>
-#include <RHI/RenderContext.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <array>
@@ -98,90 +93,6 @@ LocalShadowPlan planLocalShadows(LocalLights& lights, const LocalShadowOptions& 
     }
     if (!plan.tiles.empty()) plan.stats.atlasExtent = glm::ivec2(plan.tilesPerRow * plan.tileResolution);
     return plan;
-}
-
-namespace {
-
-template<class Resource>
-bool sameResource(const std::weak_ptr<const Resource>& left, const std::weak_ptr<const Resource>& right) {
-    return !left.owner_before(right) && !right.owner_before(left) && left.lock() == right.lock();
-}
-
-bool sameDeformation(const std::shared_ptr<const MeshDeformationFrame>& left,
-    const std::shared_ptr<const MeshDeformationFrame>& right) {
-    if (left == right) return true;
-    return left && right && left->geometry == right->geometry && left->pose && right->pose &&
-        left->pose->joints == right->pose->joints && left->pose->morphWeights == right->pose->morphWeights;
-}
-
-} // 匿名命名空间结束
-
-bool LocalShadowCasterContent::operator==(const LocalShadowCasterContent& other) const {
-    return worldMatrix == other.worldMatrix && doubleSided == other.doubleSided && masked == other.masked &&
-        opacity == other.opacity && alphaCutoff == other.alphaCutoff && sameResource(mesh, other.mesh) &&
-        range == other.range && geometryRevision == other.geometryRevision &&
-        maskUV == other.maskUV && sameResource(mask, other.mask) && sameDeformation(deformation, other.deformation) &&
-        sameResource(deformationShader, other.deformationShader) && deformationShaderRevision == other.deformationShaderRevision;
-}
-
-LocalShadowTileContent describeLocalShadowTile(const ShadowAtlasTile& view, const RenderQueue& queue) {
-    LocalShadowTileContent content;
-    content.view = view;
-    const Frustum frustum(view.clipFromWorld);
-    for (const auto& item : queue.shadowCasters) {
-        if (!item.meshResource || !item.material || !frustum.intersects(item.worldBounds)) continue;
-        const Material& material = *item.material;
-        LocalShadowCasterContent caster;
-        caster.mesh = item.meshResource;
-        caster.range = item.range;
-        caster.geometryRevision = item.geometryRevision;
-        caster.worldMatrix = item.worldMatrix;
-        caster.doubleSided = material.doubleSided;
-        caster.deformation = item.deformationFrame;
-        caster.deformationShader = item.deformationShadowShader;
-        caster.deformationShaderRevision = item.deformationShadowRevision;
-        if (item.deformation && !caster.deformationShaderRevision) content.reusable = false;
-        caster.masked = material.alphaMode == MaterialAlphaMode::Mask;
-        if (caster.masked) {
-            caster.opacity = material.opacity;
-            caster.alphaCutoff = material.alphaCutoff;
-            if (material.hasDiffuseMap()) {
-                caster.mask = material.diffuseMap;
-                caster.maskUV = material.baseColorUV;
-                const auto writable = TextureUsage::ColorAttachment | TextureUsage::DepthStencilAttachment |
-                    TextureUsage::Storage | TextureUsage::ResolveDestination | TextureUsage::TransferDestination;
-                if (hasUsage(material.diffuseMap->desc().usage, writable)) content.reusable = false;
-            }
-        }
-        content.casters.push_back(std::move(caster));
-    }
-    return content;
-}
-
-bool LocalShadowCache::canPreserve(int tileResolution, int columns, std::uint64_t programRevision) const {
-    // Vulkan 的深度命令录制成功后仍可能尚未提交，即时后端没有提交凭据。
-    return programRevision != 0 && programRevision_ == programRevision && tileResolution_ == tileResolution && columns_ == columns &&
-        (!submission_ || submission_->submitted);
-}
-
-bool LocalShadowCache::matches(const LocalShadowTileContent& candidate) const {
-    const auto& cached = tiles_[candidate.view.index];
-    return cached && candidate.reusable && cached->reusable &&
-        candidate.view.clipFromWorld == cached->view.clipFromWorld &&
-        candidate.view.perspectiveDepthScale == cached->view.perspectiveDepthScale && candidate.casters == cached->casters;
-}
-
-void LocalShadowCache::publish(std::vector<LocalShadowTileContent> refreshed, int tileResolution, int columns,
-    std::uint64_t programRevision, std::shared_ptr<const FrameSubmission> submission) {
-    for (auto& tile : refreshed) tiles_[tile.view.index] = std::move(tile);
-    tileResolution_ = tileResolution;
-    columns_ = columns;
-    programRevision_ = programRevision;
-    submission_ = std::move(submission);
-}
-
-void LocalShadowCache::clear() {
-    *this = LocalShadowCache{};
 }
 
 NAMESPACE_END

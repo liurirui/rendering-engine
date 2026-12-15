@@ -17,6 +17,9 @@ struct FroxelDirectionalInput {
     RenderGraphResourceHandle atlas;
     glm::mat4 clipFromWorld{1.f};
     const DirectionalShadowCascades* cascades = nullptr; // 仅在建立本帧参数时借用。
+    // 仅整张图直接复用时允许读取导入内容。局部更新失败也要回退。
+    bool reuseDepth = false;
+    bool reuseAtlas = false;
 };
 
 struct alignas(16) FroxelDirectionalParameters {
