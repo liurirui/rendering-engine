@@ -21,6 +21,8 @@ struct TemporalReactiveInputs {
     // 稳定历史网格的可见透明响应。当前和前帧独立降级到各自的保守边界。
     RenderGraphResourceHandle currentMask;
     RenderGraphResourceHandle previousMask;
+    // 仅当稳定相机矩阵未变时，允许在同一输出像素上检查跨深度层的覆盖率。
+    RenderGraphResourceHandle stationaryHistory;
 };
 
 // 每个视口独占一对目标。只有本次捕获和场景 HDR 均已成功发布，才交换读写位置。
@@ -47,6 +49,7 @@ struct ReprojectionExports {
     RenderGraphResourceHandle clippedInput;
     RenderGraphResourceHandle rawInput;
     RenderGraphResourceHandle validatedInput;
+    RenderGraphResourceHandle previousInput;
 };
 
 struct TemporalResolveExports {

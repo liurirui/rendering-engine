@@ -231,6 +231,7 @@ ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, Sha
     const auto raw = output.colors.front();
     ReprojectionExports exports{graph.exportTexture("reprojected scene history", {raw})};
     exports.rawInput = raw;
+    exports.previousInput = past;
     if (!hasPreviousDepth) return exports;
     const auto validated = addFilter(graph, shaders, Filter::DepthTest, raw, useForegroundMotion ? velocity : validity,
         extent, jitterUV, useForegroundMotion);
@@ -280,6 +281,8 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
     ShaderHandle handle(ShaderLibrary::TemporalResolveShaderName());
     if (previous) handle.defines.emplace_back("ENGINE_USE_HISTORY");
     if (previous && reactive) handle.defines.emplace_back("ENGINE_REACTIVE_HISTORY");
+    const bool stationary = previous && reactive && reactive->stationaryHistory.isValid();
+    if (stationary) handle.defines.emplace_back("ENGINE_STATIC_COVERAGE");
     auto shader = shaders.getPassStrict(handle, ShaderPassType::Forward);
     if (!shader) return {};
     auto* target = targets.acquireWriteTarget(context, extent, true);
@@ -298,9 +301,15 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
         priorState = graph.importInitializedTexture("previous feedback state", *previous->colorTexture(1));
         for (auto input : {clipped, velocity, priorState}) accesses.emplace_back(input, TextureAccess::ShaderSample);
         if (reactive) accesses.emplace_back(reactive->unfiltered, TextureAccess::ShaderSample);
+        if (stationary) {
+            // 前景扩张会覆盖中心的速度，静止判定必须查原始速度和有效性。
+            for (auto input : {reactive->stationaryHistory, frame.motion, frame.motionValidity})
+                accesses.emplace_back(input, TextureAccess::ShaderSample);
+        }
     }
     graph.addPass("temporal feedback", std::move(accesses), [this, target, shader, current, clipped, velocity, priorState, reactive,
-        jitterUV = frame.jitterUV](RenderContext* ctx, const RenderGraphPassInputs& inputs) {
+        stationary, motion = frame.motion, validity = frame.motionValidity, jitterUV = frame.jitterUV]
+        (RenderContext* ctx, const RenderGraphPassInputs& inputs) {
         return drawHistoryPass(*ctx, *target, *shader, *quad_, "temporal feedback", [&] {
             shader->setInt("currentHistory", 0);
             ctx->bindTexture2D(0, inputs.sampledTexture(current));
@@ -324,6 +333,14 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
                     };
                     bindMask(reactive->currentMask, 5, "currentCoverage", "useCurrentCoverage");
                     bindMask(reactive->previousMask, 6, "previousCoverage", "usePreviousCoverage");
+                    if (stationary) {
+                        shader->setInt("stationaryHistory", 7);
+                        shader->setInt("surfaceMotion", 8);
+                        shader->setInt("surfaceValidity", 9);
+                        ctx->bindTexture2D(7, inputs.sampledTexture(reactive->stationaryHistory));
+                        ctx->bindTexture2D(8, inputs.sampledTexture(motion));
+                        ctx->bindTexture2D(9, inputs.sampledTexture(validity));
+                    }
                     shader->setVec2("reactiveMin", reactive->current.minUV);
                     shader->setVec2("reactiveMax", reactive->current.maxUV);
                     shader->setVec2("previousReactiveMin", reactive->previous.minUV);

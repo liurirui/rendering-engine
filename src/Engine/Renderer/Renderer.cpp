@@ -431,6 +431,11 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         if (options.needsTemporalResolve() && capture.isValid() && feedbackMotion.isValid()) {
             if (useTemporal) {
                 reactive = TemporalReactiveInputs{reprojection.rawInput, upscaleInput.reactiveCoverage, history->transparentBounds};
+                // 只有去掉抖动后的相机完全相同，才能用固定像素累积轮廓的覆盖率。
+                if (previousFeedback && frame.previousStableView &&
+                    frame.previousStableView->view == frame.view.view &&
+                    frame.previousStableView->projection == frame.view.projection)
+                    reactive->stationaryHistory = reprojection.previousInput;
                 // 自定义着色器未承诺写入覆盖率，不能把其未定义的附件值当作可见性。
                 const auto& queue = sceneOutput.surfaceQueue;
                 const auto builtin = [](const RenderItem& item) { return item.shader().name == ShaderLibrary::DefaultLitShaderName(); };

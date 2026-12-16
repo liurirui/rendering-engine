@@ -11,6 +11,140 @@
 
 namespace realtimerenderingengine {
 
+template<class AddPlane, class Read>
+void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, SceneNode& occluder, AddPlane plane, Read read) {
+    const auto check = [](bool ok, const char* reason) {
+        if (!ok) throw std::runtime_error(reason);
+    };
+    RenderFrameOptions options;
+    options.bloom.enabled = false;
+    const auto draw = [&] {
+        auto frame = renderer.renderFrame(scene, camera, options);
+        check(frame.appliedUpscaler == options.upscaler && frame.currentSceneHistory &&
+            frame.temporalResolvedHistory && frame.temporalFeedback, "missing temporal edge frame");
+        return frame;
+    };
+
+    // 把亮板右边界放在奇数尺寸的中心。相机不动，抖动仍会在板和背景间切换。
+    // 以当前帧重建的八相位均值为参考，既检查稳定性，也避免靠抹去边缘来通过。
+    auto& light = occluder.getMeshes().front()->materialAsset->material.emissiveColor;
+    light = glm::vec3(2.5f);
+    constexpr int center = 30 * 97 + 48;
+    options.display.enabled = true;
+    options.temporalDebug = TemporalDebugView::Rejection;
+    for (bool upscale : {false, true}) {
+        options.upscaler = upscale ? UpscalerMode::Taau : UpscalerMode::NativeTaa;
+        options.renderScale = upscale ? .67f : 1.f;
+        occluder.getTransform().setLocalPosition({-.19f, 0, 0});
+        renderer.releaseViewHistory(options.viewId);
+        float minCurrent = 10.f, maxCurrent = 0.f, minResolved = 10.f, maxResolved = 0.f;
+        float meanCurrent = 0.f, meanResolved = 0.f;
+        int nearCount = 0, accepted = 0;
+        for (int i = 0; i < 24; ++i) {
+            const auto frame = draw();
+            if (i < 16) continue;
+            const auto raw = read(frame.currentSceneHistory)[center];
+            const auto result = read(frame.temporalResolvedHistory)[center];
+            const auto state = read(frame.temporalFeedback)[center];
+            nearCount += raw.a < 3.f;
+            accepted += state.r > .75f;
+            if (state.r > 0.f && raw.a > 3.f) {
+                check(frame.displayColor && glm::vec3(read(frame.displayColor)[center]) == glm::vec3(0, 1, 0),
+                    "accepted coverage shown as rejected");
+            }
+            check(result.a == raw.a, "temporal edge averaged geometric depth");
+            minCurrent = (std::min)(minCurrent, raw.r);
+            maxCurrent = (std::max)(maxCurrent, raw.r);
+            minResolved = (std::min)(minResolved, result.r);
+            maxResolved = (std::max)(maxResolved, result.r);
+            meanCurrent += raw.r / 8.f;
+            meanResolved += result.r / 8.f;
+        }
+        std::cout << "Static edge scale=" << options.renderScale << " near=" << nearCount << " accepted=" << accepted
+            << " swing=" << maxCurrent - minCurrent << " -> " << maxResolved - minResolved
+            << " mean=" << meanCurrent << " -> " << meanResolved << std::endl;
+        check(nearCount > 0 && nearCount < 8 && maxCurrent - minCurrent > 1.f,
+            "temporal edge did not alternate between surfaces");
+        check(accepted == 8 && maxResolved - minResolved < .25f * (maxCurrent - minCurrent) &&
+            std::abs(meanCurrent - meanResolved) < .1f, "static temporal edge lost coverage history");
+
+        // 亮板移走后原位置必须立即恢复背景，不能把真实的解除遮挡当作采样变化。
+        occluder.getTransform().setLocalPosition({-1.f, 0, 0});
+        const auto revealed = draw();
+        check(std::abs(read(revealed.temporalResolvedHistory)[center].r - .5f) < .002f,
+            "moving occluder left a temporal edge ghost");
+    }
+
+    options.temporalDebug = TemporalDebugView::Off;
+    options.display.enabled = false;
+
+    // 右邻仍有同深度亮板，仅靠邻域中存在同一层无法判定原来那块板是否移走。
+    options.upscaler = UpscalerMode::NativeTaa;
+    options.renderScale = 1.f;
+    const float pixelWidth = 2.f * 2.6f * std::tan(.5f * glm::radians(camera.verticalFov())) / 61.f;
+    auto* neighbor = plane("coverage/neighbor", .49f * pixelWidth, .4f, false);
+    neighbor->getTransform().setLocalPosition({pixelWidth, 0, 0});
+    neighbor->getMeshes().front()->materialAsset->material.emissiveColor = light;
+    occluder.getTransform().setLocalScale({.49f * pixelWidth / .19f, 1, 1});
+    occluder.getTransform().setLocalPosition({0, 0, 0});
+    renderer.releaseViewHistory(options.viewId);
+    for (int i = 0; i < 7; ++i) draw();
+    const auto before = read(draw().temporalResolvedHistory);
+    check(before[center - 1].a > 3.f && before[center].r > 2.f && before[center + 1].a < 3.f,
+        "missing adjacent foreground and background samples");
+    occluder.setVisible(false);
+    const auto gap = draw();
+    const auto gapInput = read(gap.currentSceneHistory);
+    const auto gapOutput = read(gap.temporalResolvedHistory);
+    std::cout << "Adjacent depth=" << gapInput[center].a << "/" << gapInput[center + 1].a
+        << " raw/out=" << gapInput[center].r << "/" << gapOutput[center].r << std::endl;
+    check(gapInput[center].a > 3.f && gapInput[center + 1].a < 3.f &&
+        gapOutput[center] == gapInput[center],
+        "adjacent surface retained a departed occluder");
+    neighbor->setVisible(false);
+    occluder.getTransform().setLocalScale({1, 1, 1});
+    occluder.getTransform().setLocalPosition({-.19f + .5f * pixelWidth, 0, 0});
+
+    // 轮廓位置不变，只有材质变暗。旁边的背景仍亮，颜色盒本身不能消除旧高亮。
+    light = glm::vec3(.5f);
+    occluder.setVisible(true);
+    renderer.releaseViewHistory(options.viewId);
+    for (int i = 0; i < 8; ++i) draw();
+    light = glm::vec3(0.f);
+    const auto dark = draw();
+    check(read(dark.currentSceneHistory)[center].r < .1f &&
+        read(dark.temporalFeedback)[center].r < .6f &&
+        read(dark.temporalResolvedHistory)[center].r < .3f,
+        "sudden lighting change was mistaken for stationary coverage");
+    occluder.markMotionDiscontinuity();
+    check(read(draw().temporalFeedback)[center].r == 0.f, "invalid foreground motion reused stationary coverage");
+
+    // TAAU 中，65 列光栅的第 33 列会参与最近前景扩张，但某些抖动相位下，
+    // 第 47–49 列输出的深度都只看到了背景。此时也必须尊重前景自身的无效标记。
+    options.upscaler = UpscalerMode::Taau;
+    options.renderScale = .67f;
+    occluder.getTransform().setLocalPosition({.19f + pixelWidth * 61.f / 41.f, 0, 0});
+    light = glm::vec3(.5f);
+    renderer.releaseViewHistory(options.viewId);
+    int omitted = 0;
+    for (int i = 0; i < 16; ++i) {
+        if (i >= 8) occluder.markMotionDiscontinuity();
+        const auto frame = draw();
+        // 选光栅中心右侧第一列落在板内、右侧第一个输出仍采样中心列的相位。
+        if (i < 8 || 65.f / 97.f + frame.jitterPixels.x >= .5f) continue;
+        const auto raw = read(frame.currentSceneHistory);
+        check(frame.foregroundMotion && frame.sceneExtent == glm::ivec2(65, 41), "missing TAAU foreground data");
+        const auto nearest = read(frame.foregroundMotion)[20 * 65 + 32];
+        std::cout << "TAAU edge jitter=" << frame.jitterPixels.x << " center/right=" << raw[center].a << "/"
+            << raw[center + 1].a << " nearest/expected=" << nearest.a << "/" << nearest.b << std::endl;
+        check(raw[center].a > 3.f && raw[center + 1].a > 3.f && nearest.a > 2.f && nearest.a < 3.f && nearest.b == 0.f &&
+            read(frame.temporalFeedback)[center].r == 0.f,
+            "TAAU reused coverage behind an invalid foreground sample");
+        ++omitted;
+    }
+    check(omitted > 0, "TAAU did not exercise an omitted foreground sample");
+}
+
 // 大三角形的包围框覆盖全屏，实际只覆盖左下半幅。中间竖条写入更近的深度。
 // 三层使用相同辐亮度，使反馈变化只来自透明响应和明确设置的背景运动。
 template<class Context, class ReadColor>
@@ -158,6 +292,10 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
             std::abs(validated[row].r - previous[row].r) < .002f,
             "nearest-depth rejection or left edge clamp changed during temporal filtering");
     }
+    backdrop->getTransform().setLocalPosition({0, 0, 0});
+    occluder->setVisible(true);
+    verifyTemporalEdges(renderer, scene, camera, *occluder, plane,
+        [&](const Texture2D* texture) { return read(context, texture); });
     renderer.resize(width, height);
 }
 

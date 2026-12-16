@@ -361,7 +361,7 @@ RenderGraphResourceHandle DisplayRenderer::addTemporalDebug(RenderGraph& graph, 
     case TemporalDebugView::Jitter: sources[0] = inputs.scene; break;
     case TemporalDebugView::Velocity: sources[0] = inputs.motion; break;
     case TemporalDebugView::Reprojection: sources[0] = inputs.reprojected; break;
-    case TemporalDebugView::Rejection: sources = {inputs.current, inputs.motion, inputs.reprojected, inputs.validated}; break;
+    case TemporalDebugView::Rejection: sources = {inputs.current, inputs.motion, inputs.feedback, inputs.validated}; break;
     case TemporalDebugView::ClipDifference: sources = {inputs.validated, inputs.clipped}; break;
     case TemporalDebugView::Weight: sources[0] = inputs.feedback; break;
     default: return {};
