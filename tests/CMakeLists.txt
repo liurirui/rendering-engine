@@ -188,7 +188,6 @@ set_tests_properties(luminance_meter_gl luminance_meter_raster_gl42 PROPERTIES
 if(BUILD_VULKAN)
     add_executable(backend_render_parity backend_render_parity.cpp
         ../src/Example/ViewerScene.cpp ../src/Example/ViewerSession.cpp ../src/Example/ViewerOrrery.cpp ../src/Example/ViewerProjects.cpp
-        ../src/Example/IslandModel.cpp ../src/Example/IslandBasilica.cpp ../src/Example/IslandArchitecture.cpp
         ../src/Example/ViewerIsland.cpp ../src/Example/OutdoorFoliage.cpp
         ../src/Example/FlyCameraController.cpp)
     set_property(TARGET backend_render_parity PROPERTY FOLDER "Tests")
@@ -405,7 +404,10 @@ if(BUILD_VIEWER)
     add_test(NAME model_close_gl COMMAND example --model-close-smoke)
     add_test(NAME viewer_clock_gl COMMAND example --session-clock-smoke)
     add_test(NAME viewer_window_recovery_gl COMMAND example --window-recovery-smoke)
-    set_tests_properties(model_viewer_gl model_close_gl viewer_clock_gl viewer_window_recovery_gl PROPERTIES
+    # 从正式模板渲染一帧，捕获子模块资源缺失或工程来源指纹失配。
+    add_test(NAME windtide_template_gl COMMAND example --scene=windtide --no-ui --tick=120
+        "--scene-snapshot=${CMAKE_CURRENT_BINARY_DIR}/windtide.ppm")
+    set_tests_properties(model_viewer_gl model_close_gl viewer_clock_gl viewer_window_recovery_gl windtide_template_gl PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 RUN_SERIAL TRUE)
     if(BUILD_VULKAN)
         set(viewer_workbench_project "${CMAKE_CURRENT_BINARY_DIR}/viewer-workbench.renderproj")

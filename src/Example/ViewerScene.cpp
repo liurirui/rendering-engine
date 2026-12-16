@@ -34,13 +34,12 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
     return scene.attach(std::move(node)) ? result : nullptr;
 }
 
-const std::array<ViewerSceneEntry, 14>& viewerScenes() {
+const std::array<ViewerSceneEntry, 13>& viewerScenes() {
     // CLI 使用稳定名称，旧项目中的预设键按原值读取与写入。
-    static constexpr std::array<ViewerSceneEntry, 14> entries{{
+    static constexpr std::array<ViewerSceneEntry, 13> entries{{
         {ViewerSceneKind::Orrery, "orrery", "Celestial gallery", "viewer-orrery"},
         {ViewerSceneKind::Windtide, "windtide", "Windtide Island", "viewer-harbor",
             nullptr, nullptr, "resources/levels/Windtide.renderproj"},
-        {ViewerSceneKind::WindtideLegacy, "windtide-v1", "Windtide prototype", "viewer-windtide"},
         {ViewerSceneKind::PbrGrid, "pbr", "PBR material spheres", "viewer-5"},
         {ViewerSceneKind::LocalFog, "local-fog", "Local fog", "viewer-8"},
         {ViewerSceneKind::LightShaft, "light-shaft", "Spotlight shaft", "viewer-shaft"},
@@ -71,12 +70,10 @@ const ViewerSceneEntry* findViewerScene(std::string_view id) {
 }
 
 void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options) {
-    if (kind == ViewerSceneKind::Windtide || kind == ViewerSceneKind::WindtideLegacy) {
+    if (kind == ViewerSceneKind::Windtide) {
         options.localLighting.mode = LocalLightingMode::Clustered;
         options.display.exposure = .98f;
         options.nativeTaa = true;
-    }
-    if (kind == ViewerSceneKind::Windtide) {
         options.analyticFog.enabled = true;
         options.analyticFog.color = {.26f, .54f, .83f};
         options.analyticFog.extinction = .00028f;

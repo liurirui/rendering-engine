@@ -12,7 +12,6 @@ const char* sceneHint(ViewerSceneKind kind) {
     switch (kind) {
     case ViewerSceneKind::Orrery: return "查看星核材质、室内微尘与斜窗暖光，切换主机位和近景";
     case ViewerSceneKind::Windtide: return "查看外部 glTF 城区的三级高差、湖港与材质，切到街景沿主路上山";
-    case ViewerSceneKind::WindtideLegacy: return "旧工程使用的程序几何版本，可与新版对照";
     case ViewerSceneKind::PbrGrid: return "比较两排材质球的金属度与粗糙度";
     case ViewerSceneKind::Temporal: return "在渲染页切换时域视图，观察移动遮挡与细线";
     case ViewerSceneKind::LocalFog: return "选择盒雾或球雾，调节消光系数";
@@ -42,8 +41,6 @@ void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous,
             options.analyticFog = {};
             options.screenSpaceAo = {};
             options.display.grade = {};
-        }
-        if (previous == ViewerSceneKind::Windtide || previous == ViewerSceneKind::WindtideLegacy) {
             options.localLighting.mode = LocalLightingOptions{}.mode;
             options.nativeTaa = false;
             options.display.exposure = DisplayOptions{}.exposure;

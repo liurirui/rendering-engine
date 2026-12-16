@@ -35,10 +35,6 @@ set(Main_SOURCES
         "${CURRENT_DIR}/ViewerScene.cpp"
         "${CURRENT_DIR}/OutdoorFoliage.cpp"
         "${CURRENT_DIR}/OutdoorFoliage.h"
-        "${CURRENT_DIR}/IslandModel.cpp"
-        "${CURRENT_DIR}/IslandModel.h"
-        "${CURRENT_DIR}/IslandArchitecture.cpp"
-        "${CURRENT_DIR}/IslandBasilica.cpp"
         "${CURRENT_DIR}/ViewerIsland.cpp"
         "${CURRENT_DIR}/ViewerOrrery.cpp"
         "${CURRENT_DIR}/ViewerScene.h"
@@ -63,9 +59,6 @@ set(Main_SOURCES
 FilterFolder("${Main_SOURCES}")
 list(APPEND SOURCES ${Main_SOURCES})
 
-# 生成链接库
-#add_library(engine ${SOURCES})
-#add_executable(example ${SOURCES})
 add_executable(example WIN32 ${SOURCES})
 
 # Example 同样包含中文注释和字符串，统一要求 MSVC 使用 UTF-8 解析源码。

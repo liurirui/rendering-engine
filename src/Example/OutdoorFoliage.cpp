@@ -15,7 +15,7 @@ namespace {
 
 using glm::vec3;
 
-// 水平截面从根向顶排列。偏心截面让树冠、枝干和草叶有不同的倾向。
+// 水平截面从根向顶排列。偏心截面让树冠和枝干有不同的倾向。
 struct Ring {
     vec3 center;
     float radius;
@@ -133,21 +133,6 @@ void pine(PlantBuilder& b) {
     });
 }
 
-void grass(PlantBuilder& b) {
-    const auto blade = [&](int n, vec3 root, vec3 lean, float r) {
-        b.shape(n, .2f, {{root, 0.f}, {root + vec3(0, .04f, 0), r}, {root + lean, 0.f}});
-    };
-    b.layer("Meadow", {.169f, .346f, .065f}, 3, [&](int n) {
-        blade(n, {-.17f, 0, -.05f}, {-.22f, .29f, .04f}, .081f);
-        blade(n, {.16f, 0, .04f}, {.19f, .33f, -.08f}, .082f);
-        blade(n, {.02f, 0, -.11f}, {.04f, .39f, -.17f}, .095f);
-    });
-    b.layer("Tips", {.379f, .544f, .109f}, 3, [&](int n) {
-        blade(n, {-.05f, 0, .02f}, {-.04f, .45f, .05f}, .093f);
-        blade(n, {.08f, 0, .13f}, {.06f, .25f, .17f}, .078f);
-    });
-}
-
 } // 匿名命名空间结束
 
 SceneNode* OutdoorFoliage::add(Scene& scene, AssetManager& assets, OutdoorPlant plant, const glm::vec3& position,
@@ -157,12 +142,11 @@ SceneNode* OutdoorFoliage::add(Scene& scene, AssetManager& assets, OutdoorPlant 
         glm::any(glm::isnan(position)) || glm::any(glm::isinf(position))) return nullptr;
     auto geometry = meshes_[index].lock();
     if (!geometry) {
-        constexpr const char* names[] = {"Broadleaf", "Pine", "Grass"};
+        constexpr const char* names[] = {"Broadleaf", "Pine"};
         PlantBuilder builder(names[index]);
         switch (plant) {
         case OutdoorPlant::Deciduous: broadleaf(builder); break;
         case OutdoorPlant::Pine: pine(builder); break;
-        case OutdoorPlant::Grass: grass(builder); break;
         }
         geometry = assets.loadProceduralMesh("viewer:outdoor/" + builder.mesh.name, builder.mesh);
         if (!geometry) return nullptr;
@@ -183,7 +167,7 @@ SceneNode* OutdoorFoliage::add(Scene& scene, AssetManager& assets, OutdoorPlant 
         mesh->publishGeometry(geometry);
         if (!mesh->matchesGeometryRange()) return nullptr;
         // 同根各段使用相同剪切幅度，避免树冠与树干在风中分离。
-        mesh->windBend = plant == OutdoorPlant::Grass ? .13f : .022f;
+        mesh->windBend = .022f;
         node->addMesh(std::move(mesh));
     }
     auto* result = node.get();
