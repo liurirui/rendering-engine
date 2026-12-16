@@ -107,6 +107,11 @@ public:
     std::string failTexture;
     std::uint32_t failTextureWidth = 0; // 为零时匹配任意宽度。
     std::string failPass;
+    std::string failPassTexture;
+    bool bindPassTexture2D(std::uint32_t slot, const Texture2D& texture) override {
+        if (!failPassTexture.empty() && texture.desc().debugName == failPassTexture) return false;
+        return OpenGLRenderContext::bindPassTexture2D(slot, texture);
+    }
     std::string failSampleTransition;
     unsigned int rejectedSampleTransitions = 0;
     int geometryUploadsBeforeFailure = -1;

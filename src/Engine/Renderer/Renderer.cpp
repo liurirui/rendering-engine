@@ -74,10 +74,10 @@ private:
 };
 
 // Halton(2,3) 前八项从索引 1 起。减去这个有限窗口的实际均值，完整循环没有固定方向的偏移。
-static const std::array<glm::vec2, 8> haltonJitterPixels = [] {
+static const std::array<glm::vec2, TemporalPhaseWindow::period> haltonJitterPixels = [] {
     const std::array<float, 8> xNumerators{8, 4, 12, 2, 10, 6, 14, 1};
     const std::array<float, 8> yNumerators{3, 6, 1, 4, 7, 2, 5, 8};
-    std::array<glm::vec2, 8> offsets;
+    std::array<glm::vec2, TemporalPhaseWindow::period> offsets;
     for (size_t i = 0; i < offsets.size(); ++i) {
         offsets[i] = {xNumerators[i] / 16.f - 57.f / 128.f, yNumerators[i] / 9.f - .5f};
     }
@@ -113,6 +113,8 @@ RendererMemory Renderer::memoryStats() const {
     result.poolInUse = pool.estimatedInUseBytes;
     result.poolIdle = pool.estimatedBytes - result.poolInUse;
     for (const auto& slot : viewHistories_) {
+        for (const auto& sample : slot.second.phases.samples)
+            if (sample) result.sceneHistory += EstimateRenderTargetBytes(sample->desc());
         for (const auto* pair : {&slot.second.gpu, &slot.second.feedback}) {
             for (const auto& target : pair->targets)
                 if (target && target->isValid()) result.sceneHistory += EstimateRenderTargetBytes(target->desc());
@@ -298,6 +300,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
             history->externalOutput.reset();
             history->externalResult = ExternalUpscaleResult::InputsUnavailable;
         }
+        if (history->reconstruction != reconstruction || !options.requestsTemporalReconstruction())
+            history->phases = {};
         history->reconstruction = reconstruction;
         if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous) {
             frame.previousStableView = history->view;
@@ -434,8 +438,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
                 // 只有去掉抖动后的相机完全相同，才能用固定像素累积轮廓的覆盖率。
                 if (previousFeedback && frame.previousStableView &&
                     frame.previousStableView->view == frame.view.view &&
-                    frame.previousStableView->projection == frame.view.projection)
+                    frame.previousStableView->projection == frame.view.projection) {
                     reactive->stationaryHistory = reprojection.previousInput;
+                }
                 // 自定义着色器未承诺写入覆盖率，不能把其未定义的附件值当作可见性。
                 const auto& queue = sceneOutput.surfaceQueue;
                 const auto builtin = [](const RenderItem& item) { return item.shader().name == ShaderLibrary::DefaultLitShaderName(); };
@@ -448,6 +453,11 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
                 if (previousFeedback && history->feedback.hasPreviousCoverage) {
                     const auto& mask = history->feedback.coverage[1 - history->feedback.writeIndex];
                     reactive->previousMask = frameGraph_.importInitializedTexture("previous visible transparency", *mask->colorTexture());
+                }
+                if (!useExternalUpscale && queue && reactive->stationaryHistory.isValid()) {
+                    const bool stable = history->phases.updateTransparency(*queue);
+                    reactive->phases = historyCapture_.addPhase(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
+                        history->phases, capture, feedbackMotion, upscaleInput, historyExtent, *reactive, stable);
                 }
             }
             resolved = historyCapture_.addResolve(frameGraph_, renderContext_, assetManager_.getShaderLibrary(), history->feedback,
@@ -713,6 +723,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
                 if (reactive) history->transparentBounds = reactive->current;
             }
         }
+        // 相机移动、跳帧或任一必要输出失败都打断周期，旧槽不可作为新窗口的样本。
+        history->phases.commit(frame.temporalFeedback && reactive && reactive->phases.current.isValid() &&
+            frameGraph_.wasWritten(reactive->phases.current));
         history->view = frame.view;
         history->timeSeconds = options.time;
         history->submission = renderContext_.recordingSubmission();
@@ -865,6 +878,7 @@ bool Renderer::synchronizeTargets(float scale) {
     for (auto& slot : viewHistories_) {
         slot.second.scenePoses.reset();
         slot.second.gpu = {};
+        slot.second.phases = {};
         slot.second.feedback = {};
         slot.second.status = ViewHistoryStatus::TargetChanged;
     }

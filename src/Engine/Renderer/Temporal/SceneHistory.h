@@ -6,13 +6,34 @@
 #include <array>
 #include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
+#include <vector>
 #include <optional>
 
 NAMESPACE_START
 class ShaderLibrary;
+class Material;
 class RenderQueue;
 
 TemporalUvBounds transparentHistoryBounds(const RenderQueue& queue, const glm::mat4& stableViewProjection, glm::ivec2 extent);
+
+// 只对连续静止的内置八相位采样开放。多留一槽，保证写当前帧时仍能读取八帧前的同相位。
+struct TemporalPhaseWindow {
+    static constexpr unsigned period = 8;
+    static constexpr unsigned capacity = period + 1;
+    std::array<std::unique_ptr<RenderTarget>, capacity> samples;
+    // 透明物体没有独立的运动附件。上一帧的只读材质快照用于排除周期性的透明变化。
+    std::vector<std::shared_ptr<const Material>> transparentMaterials;
+    bool updateTransparency(const RenderQueue& queue);
+    unsigned next = 0;
+    unsigned count = 0;
+    void commit(bool written);
+};
+
+struct TemporalPhaseInputs {
+    RenderGraphResourceHandle current;
+    std::array<RenderGraphResourceHandle, TemporalPhaseWindow::period - 1> past;
+    bool ready() const { return past.back().isValid(); }
+};
 
 struct TemporalReactiveInputs {
     RenderGraphResourceHandle unfiltered;
@@ -23,6 +44,7 @@ struct TemporalReactiveInputs {
     RenderGraphResourceHandle previousMask;
     // 仅当稳定相机矩阵未变时，允许在同一输出像素上检查跨深度层的覆盖率。
     RenderGraphResourceHandle stationaryHistory;
+    TemporalPhaseInputs phases;
 };
 
 // 每个视口独占一对目标。只有本次捕获和场景 HDR 均已成功发布，才交换读写位置。
@@ -76,6 +98,9 @@ public:
         SceneHistoryTargets& feedback, RenderGraphResourceHandle emissiveMask, glm::ivec2 extent, glm::vec2 jitterUV);
     RenderGraphResourceHandle addExternalReactiveMask(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
         const UpscaleFrameInput& frame, ReactiveMaskGrid grid);
+    TemporalPhaseInputs addPhase(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders,
+        TemporalPhaseWindow& window, RenderGraphResourceHandle current, RenderGraphResourceHandle foreground,
+        const UpscaleFrameInput& frame, glm::ivec2 extent, const TemporalReactiveInputs& reactive, bool stableTransparency);
     TemporalResolveExports addResolve(RenderGraph& graph, RenderContext& context, ShaderLibrary& shaders, SceneHistoryTargets& targets,
         RenderGraphResourceHandle current, RenderGraphResourceHandle clipped, RenderGraphResourceHandle velocity,
         const RenderTarget* previous, glm::ivec2 extent, const UpscaleFrameInput& frame, std::optional<TemporalReactiveInputs> reactive);

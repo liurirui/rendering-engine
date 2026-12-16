@@ -39,12 +39,23 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
         renderer.releaseViewHistory(options.viewId);
         float minCurrent = 10.f, maxCurrent = 0.f, minResolved = 10.f, maxResolved = 0.f;
         float meanCurrent = 0.f, meanResolved = 0.f;
+        std::vector<glm::vec4> firstResolved;
+        float fullSwing = 0.f;
         int nearCount = 0, accepted = 0;
         for (int i = 0; i < 24; ++i) {
             const auto frame = draw();
             if (i < 16) continue;
             const auto raw = read(frame.currentSceneHistory)[center];
-            const auto result = read(frame.temporalResolvedHistory)[center];
+            const auto image = read(frame.temporalResolvedHistory);
+            const auto result = image[center];
+            if (firstResolved.empty()) firstResolved = image;
+            check(image.size() == firstResolved.size(), "temporal window size changed");
+            // 逐像素检查所有相位。仅降低峰值仍可能留下整幅周期抖动，深度则允许逐相位变化。
+            for (size_t p = 0; p < image.size(); ++p) {
+                const float delta = glm::length(glm::vec3(image[p] - firstResolved[p]));
+                check(std::isfinite(delta), "nonfinite temporal output");
+                fullSwing = (std::max)(delta, fullSwing);
+            }
             const auto state = read(frame.temporalFeedback)[center];
             nearCount += raw.a < 3.f;
             accepted += state.r > .75f;
@@ -62,7 +73,8 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
         }
         std::cout << "Static edge scale=" << options.renderScale << " near=" << nearCount << " accepted=" << accepted
             << " swing=" << maxCurrent - minCurrent << " -> " << maxResolved - minResolved
-            << " mean=" << meanCurrent << " -> " << meanResolved << std::endl;
+            << " mean=" << meanCurrent << " -> " << meanResolved << " fullSwing=" << fullSwing << std::endl;
+        check(fullSwing < .001f && std::abs(meanResolved - 1.5f) < .002f, "stationary jitter cycle did not converge");
         check(nearCount > 0 && nearCount < 8 && maxCurrent - minCurrent > 1.f,
             "temporal edge did not alternate between surfaces");
         check(accepted == 8 && maxResolved - minResolved < .25f * (maxCurrent - minCurrent) &&
@@ -88,7 +100,7 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
     occluder.getTransform().setLocalScale({.49f * pixelWidth / .19f, 1, 1});
     occluder.getTransform().setLocalPosition({0, 0, 0});
     renderer.releaseViewHistory(options.viewId);
-    for (int i = 0; i < 7; ++i) draw();
+    for (int i = 0; i < 23; ++i) draw();
     const auto before = read(draw().temporalResolvedHistory);
     check(before[center - 1].a > 3.f && before[center].r > 2.f && before[center + 1].a < 3.f,
         "missing adjacent foreground and background samples");
@@ -109,7 +121,7 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
     light = glm::vec3(.5f);
     occluder.setVisible(true);
     renderer.releaseViewHistory(options.viewId);
-    for (int i = 0; i < 8; ++i) draw();
+    for (int i = 0; i < 24; ++i) draw();
     light = glm::vec3(0.f);
     const auto dark = draw();
     check(read(dark.currentSceneHistory)[center].r < .1f &&
@@ -127,11 +139,11 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
     light = glm::vec3(.5f);
     renderer.releaseViewHistory(options.viewId);
     int omitted = 0;
-    for (int i = 0; i < 16; ++i) {
-        if (i >= 8) occluder.markMotionDiscontinuity();
+    for (int i = 0; i < 32; ++i) {
+        if (i >= 24) occluder.markMotionDiscontinuity();
         const auto frame = draw();
         // 选光栅中心右侧第一列落在板内、右侧第一个输出仍采样中心列的相位。
-        if (i < 8 || 65.f / 97.f + frame.jitterPixels.x >= .5f) continue;
+        if (i < 24 || 65.f / 97.f + frame.jitterPixels.x >= .5f) continue;
         const auto raw = read(frame.currentSceneHistory);
         check(frame.foregroundMotion && frame.sceneExtent == glm::ivec2(65, 41), "missing TAAU foreground data");
         const auto nearest = read(frame.foregroundMotion)[20 * 65 + 32];
@@ -259,6 +271,54 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
     context.failSampleTransition.clear();
     check(context.rejectedSampleTransitions > blocked && weight(missing, 80, 42) == .125f,
         "coverage transition failure lost conservative response");
+
+    // 透明物每八帧重复一次，即使同一相位颜色相同，也不能混入四帧前已离场的亮色。
+    material.emissiveColor = glm::vec3(3.f);
+    renderer.releaseViewHistory(options.viewId);
+    for (int i = 0; i < 32; ++i) {
+        const bool visible = i % 8 < 4;
+        glass->setVisible(visible);
+        const auto frame = renderer.renderFrame(scene, camera, options);
+        if (i < 16) continue;
+        constexpr int probe = 20 * 97 + 18;
+        const float current = read(context, frame.currentSceneHistory)[probe].r;
+        const float resolved = read(context, frame.temporalResolvedHistory)[probe].r;
+        check(std::abs(current - (visible ? 3.f : .5f)) < .002f && std::abs(current - resolved) < .002f,
+            "periodic transparent motion was treated as stationary coverage");
+    }
+
+    // 已收敛时写入失败，不得拿旧槽冒充新帧。恢复后需要重新观测完整周期。
+    glass->setVisible(true);
+    for (int i = 0; i < 24; ++i) draw();
+    check(weight(draw(), 18, 20) == .875f, "static transparency did not converge");
+    // 仅反馈着色器绑定遮罩失败，即使之前的相位采样成功也要保守回退。
+    context.failPassTexture = mask;
+    check(weight(draw(), 18, 20) == .125f, "mask binding failure bypassed transparent response");
+    context.failPassTexture.clear();
+    check(weight(draw(), 18, 20) == .875f, "mask binding did not recover");
+    context.failPass = "temporal/phase:color0";
+    const auto interrupted = draw();
+    context.failPass.clear();
+    check(weight(interrupted, 18, 20) == .125f && weight(draw(), 18, 20) == .125f,
+        "failed phase capture leaked stale samples");
+    for (int i = 0; i < 16; ++i) draw();
+    check(weight(draw(), 18, 20) == .875f, "phase window did not recover");
+    context.failPass = mask;
+    const auto missingMask = draw();
+    context.failPass.clear();
+    check(weight(missingMask, 18, 20) == .125f, "missing transparent mask reused a phase window");
+
+    // 即使指针不变，带写入用途的发光贴图也不能作为稳定透明材质的证据。
+    TextureDesc mutableDesc;
+    mutableDesc.width = mutableDesc.height = 1;
+    mutableDesc.usage = TextureUsage::Sampled | TextureUsage::ColorAttachment;
+    const unsigned char white[] = {255, 255, 255, 255};
+    TextureUpload2D whitePixel{white, sizeof(white)};
+    material.emissiveMap = context.createTexture2D(mutableDesc, &whitePixel);
+    check(bool(material.emissiveMap), "missing writable emission texture");
+    for (int i = 0; i < 24; ++i) draw();
+    check(weight(draw(), 18, 20) == .125f, "writable emission map was treated as static");
+    material.emissiveMap.reset();
 
     // 让亮竖条离场，同时背景右移 3/8 个显示像素。旧边界右侧第一个背景点的
     // 回查足迹横跨两层，但最近深度仍在背景。按实际捕获找边界，兼容不同网格的抖动。
