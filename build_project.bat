@@ -10,7 +10,7 @@ if not "%~1"=="" (
 ) else if exist "%build_dir%\CMakeCache.txt" (
     cmake -S . -B "%build_dir%"
 ) else (
-    cmake -S . -B "%build_dir%" -G "Visual Studio 17 2022" -A x64
+    cmake -S . -B "%build_dir%" -A x64
 )
 
 set "configure_result=%errorlevel%"
