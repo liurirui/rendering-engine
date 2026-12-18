@@ -16,7 +16,9 @@
 #include <limits>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <set>
+#include <string_view>
 
 NAMESPACE_START
 
@@ -386,7 +388,8 @@ static SamplerInfo importSampler(const aiMaterial& material, aiTextureType type,
 }
 
 static void collectTexture(ModelImport& result, aiMaterial* mat, const aiScene* scene,
-    TextureSlot slot, aiTextureType type, unsigned int index, const std::string& semanticName) {
+    TextureSlot slot, aiTextureType type, unsigned int index, const std::string& semanticName,
+    std::string_view requestedImage) {
     const auto& sourcePath = result.model->sourcePath;
     const auto materialIndex = result.model->materials.size();
     MaterialUV uv;
@@ -430,7 +433,7 @@ static void collectTexture(ModelImport& result, aiMaterial* mat, const aiScene* 
             }
             auto [entry, added] = result.images.try_emplace(key);
             entry->second.embeddedName = rawPath;
-            if (added && data && embeddedTexture->mWidth)
+            if (added && data && embeddedTexture->mWidth && (requestedImage.empty() || requestedImage == rawPath))
                 entry->second.embedded.assign(data, data + embeddedTexture->mWidth);
             bind(key, useSrgb);
             return;
@@ -448,7 +451,8 @@ static void collectTexture(ModelImport& result, aiMaterial* mat, const aiScene* 
     bind(filename, useSrgb);
 }
 
-static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScene* scene, ModelImport& result, bool sourceIsGltf) {
+static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScene* scene, ModelImport& result,
+    bool sourceIsGltf, std::string_view requestedImage) {
     std::shared_ptr<MaterialAsset> materialAsset(new MaterialAsset());
     materialAsset->name = mat->GetName().C_Str();
     Material& material = materialAsset->material;
@@ -475,7 +479,7 @@ static std::shared_ptr<MaterialAsset> loadMaterial(aiMaterial* mat, const aiScen
         mat->Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_AMBIENT_OCCLUSION, 0), material.occlusionStrength);
     }
     const auto collect = [&](TextureSlot slot, aiTextureType type, unsigned int index, const char* semantic) {
-        collectTexture(result, mat, scene, slot, type, index, semantic);
+        collectTexture(result, mat, scene, slot, type, index, semantic, requestedImage);
     };
     // 仅对 glTF 来源识别旧版属性别名，解码失败时可继续尝试下一来源。
     if (sourceIsGltf)
@@ -580,20 +584,31 @@ EncodedImage readModelSnapshot(const std::string& path) {
 namespace {
 // 单次导入内同一文件只读一次。Assimp 可重开主文件、MTL 和外部缓冲，流借用的字节到导入结束仍有效。
 struct ModelFiles {
-    std::map<std::string, EncodedImage> files;
+    struct Snapshot {
+        EncodedImage bytes;
+        std::optional<std::uint64_t> cachedDigest;
 
-    const EncodedImage& read(const std::string& name) {
+        // 摘要只在 CPU 阶段按需计算。外部图片与依赖表共享同一份不可变快照。
+        std::uint64_t digest() {
+            if (!cachedDigest) cachedDigest = contentDigest(bytes);
+            return *cachedDigest;
+        }
+    };
+    std::map<std::string, Snapshot> files;
+
+    Snapshot& snapshot(const std::string& name) {
         const auto path = std::filesystem::absolute(name).lexically_normal().generic_string();
         auto [entry, added] = files.try_emplace(path);
-        if (added) entry->second = readModelSnapshot(path);
+        if (added) entry->second.bytes = readModelSnapshot(path);
         return entry->second;
     }
+
+    const EncodedImage& read(const std::string& name) { return snapshot(name).bytes; }
 };
 
 class ModelIO final : public Assimp::DefaultIOSystem {
 public:
-    explicit ModelIO(ModelFiles& files) : files_(files) {}
-    GltfInput gltf;
+    ModelIO(ModelFiles& files, const GltfInput& gltf) : files_(files), gltf_(gltf) {}
     std::string parserPath;
     bool Exists(const char* path) const override {
         return path && ((!parserPath.empty() && parserPath == path) || Assimp::DefaultIOSystem::Exists(path));
@@ -601,14 +616,45 @@ public:
     Assimp::IOStream* Open(const char* path, const char* mode) override {
         if (!path || !mode || mode[0] != 'r') return nullptr;
         if (!parserPath.empty() && parserPath == path)
-            return new Assimp::MemoryIOStream(reinterpret_cast<const unsigned char*>(gltf.parserBytes.data()),
-                gltf.parserBytes.size());
+            return new Assimp::MemoryIOStream(reinterpret_cast<const unsigned char*>(gltf_.parserBytes.data()),
+                gltf_.parserBytes.size());
         const auto& bytes = files_.read(path);
         return bytes.empty() ? nullptr : new Assimp::MemoryIOStream(bytes.data(), bytes.size());
     }
     void Close(Assimp::IOStream* stream) override { delete stream; }
 private:
     ModelFiles& files_;
+    const GltfInput& gltf_;
+};
+
+// Assimp 持有 ModelIO 和场景。文件快照和 glTF 解析副本须在 importer 析构后才能释放。
+struct ModelReader {
+    bool sourceIsGltf = false;
+    GltfInput gltf;
+    Assimp::Importer importer;
+
+    const aiScene* open(ModelFiles& files, const std::string& path) {
+        auto* io = new ModelIO(files, gltf);
+        importer.SetIOHandler(io);
+        sourceIsGltf = isGltfPath(path);
+        if (sourceIsGltf) {
+            if (!gltf.prepare(files.read(path))) {
+                Logger::Error("Invalid glTF container or material. path=" + path);
+                return nullptr;
+            }
+            // 无 BIN 的 GLB 走同目录文本入口，避免随库 Assimp 假定存在 BIN。
+            if (!gltf.parserBytes.empty()) io->parserPath = gltf.useTextEntry ? path + ".gltf" : path;
+        }
+        const auto* scene = importer.ReadFile(io->parserPath.empty() ? path : io->parserPath, 0);
+        if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
+            Logger::Error("Assimp model import failed. path=" + path + ", error=" + importer.GetErrorString());
+            return nullptr;
+        }
+        return scene;
+    }
+
+    bool readMaterials(const aiScene& scene, const ModelSource& source,
+        ModelImport& result, std::string_view requestedImage = {}) const;
 };
 
 // 随库 Assimp 会给匿名 glTF 对象及拆分的 primitive 生成序号。即使唯一也不能跨版本匹配。
@@ -623,18 +669,18 @@ std::string stableGltfName(const std::string& name, const std::string& generated
     return name;
 }
 
-void describeVersion(ModelImport& result, const ModelSource& source, const ModelFiles& files) {
+void describeVersion(ModelImport& result, const ModelSource& source, ModelFiles& files) {
     auto& model = *result.model;
     auto& version = model.version;
     version.key = source.key();
     version.assetId = source.id;
     version.options = source.options;
     const auto path = std::filesystem::absolute(source.path).lexically_normal();
-    for (const auto& [filename, bytes] : files.files) {
+    for (auto& [filename, snapshot] : files.files) {
         const std::filesystem::path file(filename);
         const auto relative = file.lexically_relative(path.parent_path());
         const auto uri = file == path ? "source" : "file:" + (relative.empty() ? filename : relative.generic_string());
-        version.dependencies.push_back({uri, contentDigest(bytes), !bytes.empty()});
+        version.dependencies.push_back({uri, snapshot.digest(), !snapshot.bytes.empty()});
     }
     for (const auto& [name, image] : result.images) {
         if (!image.embeddedName.empty()) {
@@ -667,41 +713,55 @@ void describeVersion(ModelImport& result, const ModelSource& source, const Model
         if (mesh.material) mesh.materialKey = keys.at(mesh.material.get());
     }
 }
+
+// 单图请求仍核对材质声明和 glTF 变换，只复制指定引用的压缩数据。
+bool ModelReader::readMaterials(const aiScene& scene, const ModelSource& source,
+    ModelImport& result, std::string_view requestedImage) const {
+    auto& materials = result.model->materials;
+    materials.reserve(scene.mNumMaterials);
+    for (unsigned int i = 0; i < scene.mNumMaterials; ++i) {
+        if (!gltf.materials.empty()) {
+            // 前缀占用 aiString 的固定容量。若可能被截断，不能把短名当成稳定身份发布。
+            const auto name = scene.mMaterials[i]->GetName();
+            if (name.length >= sizeof(name.data) - 1) {
+                Logger::Error("Tagged glTF material name too long. path=" + source.path);
+                return false;
+            }
+        }
+        materials.push_back(loadMaterial(scene.mMaterials[i], &scene, result, sourceIsGltf, requestedImage));
+    }
+    if (sourceIsGltf && !gltf.applyTransforms(result, source.options.flipUVs)) return false;
+    // 扩展可覆盖原始坐标集，所以最后才判定是否可用。
+    auto& bindings = result.bindings;
+    bindings.erase(std::remove_if(bindings.begin(), bindings.end(), [&](const auto& binding) {
+        if (binding.uv.set <= 1) return false;
+        Logger::Warn("Skipping unsupported texture UV" + std::to_string(binding.uv.set) +
+            ". model=" + source.path + ", material=" + std::to_string(binding.materialIndex) + ", image=" + binding.source);
+        return true;
+    }), bindings.end());
+    return true;
 }
 
-static bool parseModel(const ModelSource& source, ModelImport& result, ModelFiles& files) {
+bool parseModel(const ModelSource& source, ModelImport& result, ModelFiles& files) {
     const auto& path = source.path;
-    Assimp::Importer importer;
-    auto* io = new ModelIO(files);
-    importer.SetIOHandler(io);
-    const bool sourceIsGltf = isGltfPath(path);
-    if (sourceIsGltf) {
-        if (!io->gltf.prepare(files.read(path))) {
-            Logger::Error("Invalid glTF container or material. path=" + path);
-            return false;
-        }
-        // 无 BIN 的 GLB 走同目录文本入口，避免随库 Assimp 假定存在 BIN。
-        if (!io->gltf.parserBytes.empty()) io->parserPath = io->gltf.useTextEntry ? path + ".gltf" : path;
-    }
+    ModelReader reader;
+    const auto* scene = reader.open(files, path);
+    if (!scene) return false;
+    const auto& gltf = reader.gltf;
     const unsigned int baseFlags = aiProcess_Triangulate |
         aiProcess_GenSmoothNormals |
         (source.options.flipUVs ? aiProcess_FlipUVs : 0u) |
         aiProcess_CalcTangentSpace;
     const unsigned int staticFlags = aiProcess_JoinIdenticalVertices | aiProcess_ImproveCacheLocality | aiProcess_OptimizeMeshes;
 
-    const aiScene* scene = importer.ReadFile(io->parserPath.empty() ? path : io->parserPath, 0);
-    if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
-        Logger::Error("Assimp model import failed. path=" + path + ", error=" + importer.GetErrorString());
-        return false;
-    }
-    bool deformed = scene->HasAnimations() || !io->gltf.sourceNodes.empty();
+    bool deformed = scene->HasAnimations() || !gltf.sourceNodes.empty();
     for (unsigned i = 0; i < scene->mNumMeshes && !deformed; ++i)
         deformed = scene->mMeshes[i]->HasBones() || scene->mMeshes[i]->mNumAnimMeshes != 0;
 
     // 形变网格保留源顶点和面对应关系。静态资产仍一次启用原有的完整后处理集合。
-    scene = importer.ApplyPostProcessing(baseFlags | (deformed ? 0u : staticFlags));
+    scene = reader.importer.ApplyPostProcessing(baseFlags | (deformed ? 0u : staticFlags));
     if (!scene) {
-        Logger::Error("Assimp model postprocessing failed. path=" + path + ", error=" + importer.GetErrorString());
+        Logger::Error("Assimp model postprocessing failed. path=" + path + ", error=" + reader.importer.GetErrorString());
         return false;
     }
 
@@ -711,50 +771,32 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
     ImportedNodeNames names;
     const auto* originalRoot = scene->mRootNode;
     modelAsset->root = processNode(originalRoot,
-        io->gltf.nodeName(std::string_view(originalRoot->mName.C_Str(), originalRoot->mName.length)),
-        nullptr, 0, *modelAsset, io->gltf, names);
+        gltf.nodeName(std::string_view(originalRoot->mName.C_Str(), originalRoot->mName.length)),
+        nullptr, 0, *modelAsset, gltf, names);
     std::vector<GltfMeshSkin> gltfSkins;
     std::vector<std::vector<MeshMorphTarget>> gltfTargets;
     const auto directory = std::filesystem::path(path).parent_path();
     const auto readBuffer = [&](const std::string& uri) -> const EncodedImage& {
         return files.read((directory / std::filesystem::u8path(uri)).generic_string());
     };
-    if (sourceIsGltf) {
+    if (reader.sourceIsGltf) {
         std::vector<std::size_t> vertexCounts;
+        vertexCounts.reserve(scene->mNumMeshes);
         for (unsigned i = 0; i < scene->mNumMeshes; ++i) vertexCounts.push_back(scene->mMeshes[i]->mNumVertices);
-        if (!io->gltf.readSkins(*modelAsset, files.read(path), vertexCounts, readBuffer, gltfSkins)) return false;
-        if (!io->gltf.readMorphTargets(*modelAsset, files.read(path), vertexCounts, readBuffer, gltfTargets)) return false;
+        const auto& bytes = files.read(path);
+        if (!gltf.readSkins(*modelAsset, bytes, vertexCounts, readBuffer, gltfSkins)) return false;
+        if (!gltf.readMorphTargets(*modelAsset, bytes, vertexCounts, readBuffer, gltfTargets)) return false;
     }
-    modelAsset->materials.reserve(scene->mNumMaterials);
-    for (unsigned int materialIndex = 0; materialIndex < scene->mNumMaterials; ++materialIndex) {
-        if (!io->gltf.materials.empty()) {
-            // 前缀占用 aiString 的固定容量。若可能被截断，不能把短名当成稳定身份发布。
-            const auto name = scene->mMaterials[materialIndex]->GetName();
-            if (name.length >= sizeof(name.data) - 1) {
-                Logger::Error("Tagged glTF material name too long. path=" + path);
-                return false;
-            }
-        }
-        modelAsset->materials.push_back(loadMaterial(scene->mMaterials[materialIndex], scene, result, sourceIsGltf));
-    }
-    if (sourceIsGltf && !io->gltf.applyTransforms(result, source.options.flipUVs))
-        return false;
-    // 扩展可覆盖原始坐标集，所以最后才判定是否可用。
-    auto& bindings = result.bindings;
-    bindings.erase(std::remove_if(bindings.begin(), bindings.end(), [&](const auto& binding) {
-        if (binding.uv.set <= 1) return false;
-        Logger::Warn("Skipping unsupported texture UV" + std::to_string(binding.uv.set) +
-            ". model=" + path + ", material=" + std::to_string(binding.materialIndex) + ", image=" + binding.source);
-        return true;
-    }), bindings.end());
+    if (!reader.readMaterials(*scene, source, result)) return false;
+    modelAsset->meshes.reserve(scene->mNumMeshes);
     for (unsigned int i = 0; i < scene->mNumMeshes; ++i) {
-        auto mesh = processMesh(scene->mMeshes[i], *modelAsset, names, sourceIsGltf ? &gltfSkins[i] : nullptr,
-            sourceIsGltf ? &gltfTargets[i] : nullptr);
+        auto mesh = processMesh(scene->mMeshes[i], *modelAsset, names, reader.sourceIsGltf ? &gltfSkins[i] : nullptr,
+            reader.sourceIsGltf ? &gltfTargets[i] : nullptr);
         if (!mesh) return false;
         modelAsset->meshes.push_back(std::move(mesh));
     }
-    if (sourceIsGltf) {
-        if (!io->gltf.readAnimations(*modelAsset, files.read(path), readBuffer)) return false;
+    if (reader.sourceIsGltf) {
+        if (!gltf.readAnimations(*modelAsset, files.read(path), readBuffer)) return false;
     } else importAssimpAnimations(*scene, *modelAsset, names);
     Logger::Info("Model imported. path=" + modelAsset->sourcePath +
         ", meshes=" + std::to_string(modelAsset->meshes.size()) +
@@ -764,7 +806,6 @@ static bool parseModel(const ModelSource& source, ModelImport& result, ModelFile
     return true;
 }
 
-namespace {
 struct ImportSteps {
     explicit ImportSteps(ModelSource input) : source(std::move(input)) {}
     ModelSource source;
@@ -788,34 +829,55 @@ struct ImportSteps {
     std::unique_ptr<ModelImport> decode();
 };
 
+// 缺图或内容错误允许尝试同槽的下一来源。分配失败须中止本批，以便重试。
+bool decodeModelImage(const std::string& name, const EncodedImage& bytes, ModelImage& image) {
+    if (bytes.size() > (std::numeric_limits<int>::max)())
+        image.decoded.error = "encoded image exceeds decoder input limit";
+    else image.decoded = decodeImage(bytes.data(), static_cast<int>(bytes.size()));
+    if (image.decoded.pixels) return true;
+    if (image.decoded.allocationFailed) {
+        Logger::Error("Model texture allocation failed. source=" + name);
+        return false;
+    }
+    Logger::Warn("Model texture unavailable. source=" + name + ", reason=" + image.decoded.error);
+    return true;
+}
+
+// 绑定按材质连续排列，只需在最近一个材质的已选槽中查找。
+bool slotAlreadyBound(const std::vector<ModelTextureBinding>& selected, const ModelTextureBinding& binding) {
+    for (auto it = selected.rbegin(); it != selected.rend() && it->materialIndex == binding.materialIndex; ++it)
+        if (it->slot == binding.slot) return true;
+    return false;
+}
+
 std::unique_ptr<ModelImport> ImportSteps::decode() {
     if (!result) return {};
-    // 此处 importer 已析构。外部和内嵌图都从私有字节解码，缺图沿用无贴图材质。
+    // 所有图源都参与版本计算，包括 UV 无效或优先级较低、最终不用解码的图。
+    std::unordered_map<const ModelImage*, const EncodedImage*> pending;
     for (auto& [name, image] : result->images) {
-        const auto& bytes = image.embeddedName.empty() ? files.read(name) : image.embedded;
-        image.digest = contentDigest(bytes);
-        if (bytes.size() > (std::numeric_limits<int>::max)())
-            image.decoded.error = "encoded image exceeds decoder input limit";
-        else image.decoded = decodeImage(bytes.data(), static_cast<int>(bytes.size()));
-        if (image.decoded.allocationFailed && !image.decoded.pixels) {
-            Logger::Error("Model texture allocation failed. source=" + name);
-            return {};
+        if (image.embeddedName.empty()) {
+            auto& snapshot = files.snapshot(name);
+            image.digest = snapshot.digest();
+            pending.emplace(&image, &snapshot.bytes);
+        } else {
+            image.digest = contentDigest(image.embedded);
+            pending.emplace(&image, &image.embedded);
         }
-        if (!image.decoded.pixels)
-            Logger::Warn("Model texture unavailable. source=" + name + ", reason=" + image.decoded.error);
     }
-    // 每个槽只提交优先级最高的可解码来源，未选中的备选图仍参与依赖版本计算。
+
+    // pending 只在本轮借用快照。多个槽可引用同一来源，解码失败也只尝试一次。
     std::vector<ModelTextureBinding> selected;
     for (const auto& binding : result->bindings) {
-        if (!result->images.at(binding.source).decoded.pixels) continue;
-        bool taken = false;
-        for (auto it = selected.rbegin(); it != selected.rend() && it->materialIndex == binding.materialIndex; ++it)
-            if (it->slot == binding.slot) taken = true;
-        if (!taken) {
-            if (auto uv = materialUVSlot(binding.slot))
-                result->model->materials.at(binding.materialIndex)->material.*uv = binding.uv;
-            selected.push_back(binding);
+        if (slotAlreadyBound(selected, binding)) continue;
+        auto& image = result->images.at(binding.source);
+        if (auto it = pending.find(&image); it != pending.end()) {
+            if (!decodeModelImage(binding.source, *it->second, image)) return {};
+            pending.erase(it);
         }
+        if (!image.decoded.pixels) continue;
+        if (auto uv = materialUVSlot(binding.slot))
+            result->model->materials.at(binding.materialIndex)->material.*uv = binding.uv;
+        selected.push_back(binding);
     }
     result->bindings = std::move(selected);
     describeVersion(*result, source, files);
@@ -825,13 +887,18 @@ std::unique_ptr<ModelImport> ImportSteps::decode() {
 
 EncodedImage extractEmbeddedImage(const std::string& path, const std::string& reference, EncodedImage bytes) {
     if (bytes.empty() || reference.empty()) return {};
-    ImportSteps steps(ModelSource{path});
-    steps.files.files.emplace(std::filesystem::absolute(path).lexically_normal().generic_string(), std::move(bytes));
-    steps.parse();
-    if (steps.result) {
-        for (auto& [key, image] : steps.result->images)
-            if (image.embeddedName == reference) return std::move(image.embedded);
-    }
+    ModelFiles files;
+    files.files.emplace(std::filesystem::absolute(path).lexically_normal().generic_string(),
+        ModelFiles::Snapshot{std::move(bytes)});
+    ModelReader reader;
+    const auto* scene = reader.open(files, path);
+    if (!scene) return {};
+    // 必须匹配材质中实际出现的完整引用，不能让 Assimp 按文件名或编号前缀匹配到别的图。
+    ModelImport result;
+    result.model->sourcePath = normalizePath(path);
+    if (!reader.readMaterials(*scene, ModelSource{path}, result, reference)) return {};
+    for (auto& [key, image] : result.images)
+        if (image.embeddedName == reference) return std::move(image.embedded);
     return {};
 }
 

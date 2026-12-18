@@ -395,6 +395,8 @@ Scene::createModel(path, assets)
   -> Mesh::source 保留共享 MeshAsset，AssetManager 缓存模型版本
 ```
 
+导入器在同一文件快照上复用摘要，按槽的候选顺序选择首个可解码且 UV 可用的来源。未采用的候选仍影响版本。提取单张嵌入图会检查容器、材质和完整引用，跳过无关的几何、BVH 与动画构建。完整模型的有效性由完整导入验证。
+
 同步入口命中同一模型身份时不会重复 Assimp 导入，同一路径、字节内容、采样设置及色彩空间的贴图共享 `Texture2D`。模型首次加载时，`AssetManager` 为每个 `MeshAsset` 创建并缓存 `MeshResource`。实例共享 `Geometry`，持有独立的 Transform 与材质覆盖。CPU 顶点和索引由 `MeshAsset` 持有，场景 `Mesh` 保存局部 `Bounds`、材质与几何资源引用。
 
 导入器按父先子后登记 `ModelAsset::nodes`，保存本地矩阵、父节点、源路径以及可取得的 glTF 节点索引。glTF 含蒙皮或动画时，解析副本用临时名称把源节点索引带进 Assimp，发布时恢复显示名。同名关节通过源节点身份连接，只有名称且匹配多个节点时诊断并拒绝发布。原有节点矩阵保留导入器给出的单位和轴向转换，例如 Collada 的根节点缩放。

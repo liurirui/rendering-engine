@@ -768,6 +768,70 @@ void verifyTextureMapping(const fs::path& fixtures) {
         fallback->bindings[0].sampler.magFilter == TexelFilter::Linear, "same-source backup binding lost");
 }
 
+void verifyTextureSelection(const fs::path& fixtures) {
+    const fs::path dir = "model-import-test/texture-selection";
+    fs::create_directories(dir);
+    const auto path = (dir / "priority.gltf").generic_string();
+    const auto primary = (dir / "primary.ppm").generic_string();
+    const auto backup = (dir / "backup.ppm").generic_string();
+    const auto bytes = readModelSnapshot((fixtures / "red.gltf").generic_string());
+    std::string json(bytes.begin(), bytes.end());
+    const auto first = json.find(R"("images":)");
+    const auto last = json.find(R"("meshes":)");
+    require(first < last && last != std::string::npos, "missing texture selection fixture");
+    // 随库 Assimp 将两个工作流的颜色图映射到同一槽的两个候选，主图优先。
+    json.replace(first, last - first, R"(
+        "extensionsUsed":["KHR_materials_pbrSpecularGlossiness"],
+        "images":[{"uri":"primary.ppm"},{"uri":"backup.ppm"}],
+        "textures":[{"source":0},{"source":1}],
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":0}},
+          "extensions":{"KHR_materials_pbrSpecularGlossiness":{"diffuseTexture":{"index":1}}}}],
+    )");
+    std::ofstream(path) << json;
+    const auto writeImage = [](const std::string& file, char red) {
+        std::ofstream(file, std::ios::binary) << "P6\n1 1\n255\n" << red << "ab";
+    };
+    writeImage(primary, 'p');
+    writeImage(backup, 'a');
+    const auto initial = importModelAsset(path);
+    require(initial && initial->bindings.size() == 1 && initial->bindings.front().source == primary &&
+        initial->images.at(primary).decoded.pixels && !initial->images.at(backup).decoded.pixels,
+        "unused fallback consumed decoded pixel budget");
+    const auto digest = contentDigest(readImageBytes(backup));
+    const auto& dependencies = initial->model->version.dependencies;
+    require(initial->images.at(backup).digest == digest &&
+        std::any_of(dependencies.begin(), dependencies.end(), [&](const auto& dependency) {
+            return dependency.uri == "file:backup.ppm" && dependency.available && dependency.digest == digest;
+        }), "unused fallback lost its dependency digest");
+
+    // 文件等长替换必须改变版本。I/O 阶段结束后的再次改写不能影响已取得的快照。
+    writeImage(backup, 'b');
+    const auto changed = contentDigest(readImageBytes(backup));
+    JobSystem jobs({1, 0, 0});
+    auto result = std::make_shared<ModelImportResult>();
+    require(jobs.submit(modelImportJobs(ModelSource{path}, 1, JobPriority::Interactive, result)) &&
+        jobs.runOne(JobLane::IO) && jobs.runOne(JobLane::CPU) && jobs.runOne(JobLane::IO), "failed to read images");
+    writeImage(backup, 'c');
+    require(jobs.runOne(JobLane::CPU) && result->complete && result->imported &&
+        result->imported->images.at(backup).digest == changed && !result->imported->images.at(backup).decoded.pixels &&
+        result->imported->model->version.content != initial->model->version.content,
+        "asynchronous fallback version did not use the I/O snapshot");
+
+    std::ofstream(primary, std::ios::binary).close();
+    const auto failed = importModelAsset(path);
+    require(failed && failed->bindings.size() == 1 && failed->bindings.front().source == backup &&
+        !failed->images.at(primary).decoded.error.empty() && failed->images.at(backup).decoded.pixels,
+        "failed primary did not retain its diagnostic or select the fallback");
+
+    writeImage(primary, 'p');
+    json.replace(json.find(R"("texCoord":0)"), 12, R"("texCoord":2)");
+    std::ofstream(path) << json;
+    const auto rejected = importModelAsset(path);
+    require(rejected && rejected->bindings.size() == 1 && rejected->bindings.front().source == backup &&
+        !rejected->images.at(primary).decoded.pixels && rejected->images.at(backup).decoded.pixels,
+        "unsupported UV set consumed decoded pixel budget");
+}
+
 void verifySamplers(const fs::path& fixtures) {
     const auto file = (fixtures / "uv_sampler.gltf").generic_string();
     const auto data = importModelAsset(file);
@@ -812,6 +876,10 @@ void verifyEmbedded(const fs::path& fixtures) {
     const auto& [source, image] = *data->images.begin();
     require(!image.embeddedName.empty() && !image.embedded.empty() && image.decoded.pixels &&
         image.decoded.width == 1 && image.decoded.height == 1, "embedded image missing after importer destruction");
+    const auto snapshot = readModelSnapshot(data->model->sourcePath);
+    require(extractEmbeddedImage(data->model->sourcePath, image.embeddedName, snapshot) == image.embedded &&
+        extractEmbeddedImage(data->model->sourcePath, image.embeddedName + "-suffix", snapshot).empty(),
+        "embedded extraction ignored the exact material reference");
     const auto again = decodeImage(image.embedded.data(), static_cast<int>(image.embedded.size()));
     require(again.pixels && again.pixels.get()[1] == 128 && image.decoded.pixels.get()[1] == 128,
         "embedded bytes did not survive importer");
@@ -918,6 +986,7 @@ int main(int argc, char** argv) try {
     verifySamplers(argv[1]);
     verifyTextureTransforms(argv[1]);
     verifyTextureMapping(argv[1]);
+    verifyTextureSelection(argv[1]);
     verifyEmbedded(argv[1]);
     verifyCompanions(argv[1]);
     verifyScheduledImport(argv[1]);
