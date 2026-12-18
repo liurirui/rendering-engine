@@ -229,13 +229,14 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
             [this, &rg, name, output, pass = std::move(pass), coordinates]
             (RenderContext* context, const RenderGraphPassInputs& inputs) {
                 auto* target = rg.framebufferTarget(output.framebuffer);
-                if (!target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
-                bindPipeline(*context, pass.shader);
                 const auto reconstructed = selectSampledFrameColor(inputs, pass.reconstructions);
-                pass.bind(*context, *target, inputs, reconstructed.texture);
-                context->draw(*quad_, 0, 6);
-                context->endRendering();
-                if (!context->checkErrors(name)) return RenderGraphPassResult::Failed;
+                if (!target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
+                const bool success = recordAndEndRendering(*context, name, [&] {
+                    bindPipeline(*context, pass.shader);
+                    pass.bind(*context, *target, inputs, reconstructed.texture);
+                    context->draw(*quad_, 0, 6);
+                });
+                if (!success) return RenderGraphPassResult::Failed;
                 if (coordinates && pass.filter == BloomFilter::Composite && reconstructed.texture)
                     coordinates->inherit(output.color, reconstructed.handle);
                 return RenderGraphPassResult::Success;
@@ -398,7 +399,7 @@ void PostProcessRenderer::addShutterBlur(RenderGraph& graph, FrameColorCandidate
         if (!color.texture || !depthTexture || !velocity || !validity || !target ||
             !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
 
-        const bool drawn = runRenderCommand(name, [&] {
+        const bool success = recordAndEndRendering(*context, name, [&] {
             bindPipeline(*context, *shader);
             const std::array textures{color.texture, depthTexture, velocity, validity};
             const std::array uniforms{"sceneTexture", "sceneDepth", "velocityTexture", "validityTexture"};
@@ -415,8 +416,7 @@ void PostProcessRenderer::addShutterBlur(RenderGraph& graph, FrameColorCandidate
             shader->setVec2("transparentMaxUV", inputs.transparentBounds.z, inputs.transparentBounds.w);
             context->draw(*quad_, 0, 6);
         });
-        const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
-        if (!context->checkErrors(name) || !drawn || !ended) return RenderGraphPassResult::Failed;
+        if (!success) return RenderGraphPassResult::Failed;
         if (coordinates) coordinates->inherit(output.color, color.handle);
         return RenderGraphPassResult::Success;
     });
@@ -499,24 +499,25 @@ static void bindRippleSettings(Shader& shader, const PixelRippleOptions& ripple,
 RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
     const ResolvedPostProcess& settings, const Texture2D& input, glm::ivec2 sceneExtent, const Texture2D* previous) {
     if (!context.beginRendering(target.framebuffer())) return RenderGraphPassResult::Skipped;
-    bindPipeline(context, shader);
-    shader.setInt("sceneTexture", 0);
-    context.bindTexture2D(0, &input);
-    if (previous) {
-        shader.setInt("lastTexture", 1);
-        context.bindTexture2D(1, previous);
-    }
-    if (settings.lensEffect == PostProcessEffect::RadialBlur) {
-        shader.setVec2("sceneExtent", glm::vec2(sceneExtent));
-        bindRadialSettings(shader, settings.radialBlur);
-    }
-    if (settings.lensEffect == PostProcessEffect::Ripple) {
-        shader.setVec2("sceneExtent", glm::vec2(sceneExtent));
-        bindRippleSettings(shader, settings.pixelRipple, settings.time);
-    }
-    context.draw(*quad_, 0, 6);
-    context.endRendering();
-    return context.checkErrors("post effect") ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+    const bool success = recordAndEndRendering(context, "post effect", [&] {
+        bindPipeline(context, shader);
+        shader.setInt("sceneTexture", 0);
+        context.bindTexture2D(0, &input);
+        if (previous) {
+            shader.setInt("lastTexture", 1);
+            context.bindTexture2D(1, previous);
+        }
+        if (settings.lensEffect == PostProcessEffect::RadialBlur) {
+            shader.setVec2("sceneExtent", glm::vec2(sceneExtent));
+            bindRadialSettings(shader, settings.radialBlur);
+        }
+        if (settings.lensEffect == PostProcessEffect::Ripple) {
+            shader.setVec2("sceneExtent", glm::vec2(sceneExtent));
+            bindRippleSettings(shader, settings.pixelRipple, settings.time);
+        }
+        context.draw(*quad_, 0, 6);
+    });
+    return success ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
 }
 
 PostProcessRenderer::~PostProcessRenderer() = default;

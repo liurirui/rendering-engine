@@ -1138,9 +1138,10 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission, const TransparentFogInputs& fogInputs) {
         if (!context->beginRendering(target)) return RenderGraphPassResult::Skipped;
         const char* name = queue == ForwardQueue::Weighted ? "scene weighted material draws" : "scene pass";
-        const bool drawn = runRenderCommand(name, [&] { record(context, inputs, target, queue, transmission, fogInputs); });
-        const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
-        return context->checkErrors(name) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+        const bool success = recordAndEndRendering(*context, name, [&] {
+            record(context, inputs, target, queue, transmission, fogInputs);
+        });
+        return success ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
     };
     const auto forward = std::make_shared<decltype(drawForward)>(std::move(drawForward));
     const auto addForwardPass = [&](const char* name, FrameBufferInfo& target, ForwardQueue queue,
@@ -1343,34 +1344,35 @@ void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const Camera
                 DepthAttachmentUse::TestOnly)},
         [this, direction, pointLights, view](RenderContext* context) {
             if (!context->beginRendering(lightDebugFramebuffer_)) return RenderGraphPassResult::Skipped;
-            DepthStencilState depth;
-            depth.depthTest = true;
-            depth.depthWrite = false;
-            context->setDepthStencilState(depth);
+            const bool success = recordAndEndRendering(*context, "light debug pass", [&] {
+                DepthStencilState depth;
+                depth.depthTest = true;
+                depth.depthWrite = false;
+                context->setDepthStencilState(depth);
 
-            GraphicsPipeline pipeline;
-            pipeline.shader = lightDebugShader.get();
-            context->bindPipeline(pipeline);
-            auto& shader = *lightDebugShader;
-            shader.setMat4("projection", view.projection);
-            shader.setMat4("view", view.view);
-            shader.setFloat("lightVisualIntensity", 4.0f);
+                GraphicsPipeline pipeline;
+                pipeline.shader = lightDebugShader.get();
+                context->bindPipeline(pipeline);
+                auto& shader = *lightDebugShader;
+                shader.setMat4("projection", view.projection);
+                shader.setMat4("view", view.view);
+                shader.setFloat("lightVisualIntensity", 4.0f);
 
-            const auto drawMarker = [&](const Light& light, const glm::vec3& position, float size) {
-                auto model = glm::translate(glm::mat4(1.0f), position);
-                model = glm::scale(model, glm::vec3(size));
-                shader.setMat4("model", model);
-                shader.setVec3("lightColor", light.getColor());
-                context->draw(*lightDebugGeometry_, 0, 36);
-            };
-            if (direction) {
-                drawMarker(*direction, direction->getDirection() * -80.0f, 3.0f);
-            }
-            for (const PointLight* point : pointLights) {
-                if (point) drawMarker(*point, point->getPosition(), 0.1f);
-            }
-            context->endRendering();
-            return context->checkErrors("light debug pass") ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+                const auto drawMarker = [&](const Light& light, const glm::vec3& position, float size) {
+                    auto model = glm::translate(glm::mat4(1.0f), position);
+                    model = glm::scale(model, glm::vec3(size));
+                    shader.setMat4("model", model);
+                    shader.setVec3("lightColor", light.getColor());
+                    context->draw(*lightDebugGeometry_, 0, 36);
+                };
+                if (direction) {
+                    drawMarker(*direction, direction->getDirection() * -80.0f, 3.0f);
+                }
+                for (const PointLight* point : pointLights) {
+                    if (point) drawMarker(*point, point->getPosition(), 0.1f);
+                }
+            });
+            return success ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
         });
 }
 

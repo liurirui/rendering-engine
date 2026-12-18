@@ -2,6 +2,7 @@
 
 #include <Assets/ShaderLibrary.h>
 #include <Renderer/FullscreenQuad.h>
+#include <Renderer/RenderCommand.h>
 #include <RHI/Shader.h>
 #include <algorithm>
 #include <cmath>
@@ -214,17 +215,18 @@ LuminanceMeterResult LuminanceMeter::scheduleRaster(RenderGraph& graph, RenderGr
                 auto* intermediate = final ? nullptr : graph.framebufferTarget(framebuffer);
                 auto* output = final ? &outputFramebuffer_ : (intermediate ? &intermediate->framebuffer() : nullptr);
                 if (!texture || !output || !rhi->beginRendering(*output)) return RenderGraphPassResult::Failed;
-                GraphicsPipeline pipeline;
-                pipeline.shader = shader.get();
-                pipeline.rasterizationState.cullMode = CullMode::None;
-                rhi->setDepthStencilState({false, false});
-                rhi->bindPipeline(pipeline);
-                shader->setInt("sourceImage", 0);
-                shader->setInt("finalLevel", final ? 1 : 0);
-                rhi->bindTexture2D(0, texture);
-                rhi->draw(*quad_, 0, 6);
-                rhi->endRendering();
-                return passResult(rhi->checkErrors("Raster luminance reduction"));
+                const bool success = recordAndEndRendering(*rhi, "Raster luminance reduction", [&] {
+                    GraphicsPipeline pipeline;
+                    pipeline.shader = shader.get();
+                    pipeline.rasterizationState.cullMode = CullMode::None;
+                    rhi->setDepthStencilState({false, false});
+                    rhi->bindPipeline(pipeline);
+                    shader->setInt("sourceImage", 0);
+                    shader->setInt("finalLevel", final ? 1 : 0);
+                    rhi->bindTexture2D(0, texture);
+                    rhi->draw(*quad_, 0, 6);
+                });
+                return passResult(success);
             });
         if (final) return {LuminanceMeterPath::Raster, color, {}, nullptr};
         initial = false;

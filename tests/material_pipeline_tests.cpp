@@ -147,11 +147,11 @@ public:
     bool insideVelocityPass = false;
     unsigned int velocityPassEnds = 0;
     std::string unavailableProgram;
-    enum class DebugFailure { None, Draw, End };
-    DebugFailure debugFailure = DebugFailure::None;
-    const Shader* debugShader = nullptr;
-    bool insideDebugPass = false;
-    unsigned debugEnds = 0;
+    enum class PassFailure { None, Draw, End };
+    PassFailure passFailure = PassFailure::None;
+    std::shared_ptr<Shader> watchedShader;
+    bool insideWatchedPass = false;
+    unsigned watchedEnds = 0;
 
     std::unique_ptr<FrameGpuTimer> createFrameGpuTimer() override {
         if (disableGpuTimer) return {};
@@ -161,20 +161,18 @@ public:
 
     std::unique_ptr<Shader> createShader(const std::string& name) override {
         if (!unavailableProgram.empty() && name == unavailableProgram) return nullptr;
-        auto shader = OpenGLRenderContext::createShader(name);
-        if (name == std::string(ShaderLibrary::TemporalDebugShaderName()) + "#forward") debugShader = shader.get();
-        return shader;
+        return OpenGLRenderContext::createShader(name);
     }
 
     void bindPipeline(GraphicsPipeline& pipeline) override {
-        insideDebugPass = debugShader && pipeline.shader == debugShader;
+        insideWatchedPass = watchedShader && pipeline.shader == watchedShader.get();
         OpenGLRenderContext::bindPipeline(pipeline);
     }
 
     void draw(const Geometry& geometry, std::uint32_t first, std::uint32_t count, PrimitiveTopology topology) override {
-        if (insideDebugPass && debugFailure == DebugFailure::Draw) {
-            debugFailure = DebugFailure::None;
-            throw std::runtime_error("injected temporal debug draw failure");
+        if (insideWatchedPass && passFailure == PassFailure::Draw) {
+            passFailure = PassFailure::None;
+            throw std::runtime_error("injected draw failure");
         }
         OpenGLRenderContext::draw(geometry, first, count, topology);
     }
@@ -258,16 +256,16 @@ public:
 
     void endRendering() override {
         insideScenePass = false;
-        const bool failDebugEnd = insideDebugPass && debugFailure == DebugFailure::End;
-        if (insideDebugPass) ++debugEnds;
-        insideDebugPass = false;
+        const bool failWatchedEnd = insideWatchedPass && passFailure == PassFailure::End;
+        if (insideWatchedPass) ++watchedEnds;
+        insideWatchedPass = false;
         const bool failTransition = insideVelocityPass && velocityFailure == VelocityFailure::EndTransition;
         if (insideVelocityPass) ++velocityPassEnds;
         insideVelocityPass = false;
         OpenGLRenderContext::endRendering();
-        if (failDebugEnd) {
-            debugFailure = DebugFailure::None;
-            throw std::runtime_error("injected temporal debug end failure");
+        if (failWatchedEnd) {
+            passFailure = PassFailure::None;
+            throw std::runtime_error("injected end failure");
         }
         if (failTransition) {
             velocityFailure = VelocityFailure::None;
@@ -398,6 +396,22 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     options.bloom.enabled = true;
     const auto composite = readColor(context, renderer.renderFrame(input, camera, options).color);
     require(composite != sceneHdr, "emissive edge did not produce a Bloom contribution");
+    // 合成写入失败必须放弃当前目标，归还宿主帧缓冲，并在下一帧重新完成合成。
+    context.watchedShader = assets.getShaderLibrary().getPassStrict(
+        ShaderHandle(std::string(ShaderLibrary::PostProcessShaderName()) + "/bloom"), ShaderPassType::Forward);
+    for (const auto fault : {FaultInjectingContext::PassFailure::Draw, FaultInjectingContext::PassFailure::End}) {
+        GLint before = 0, after = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &before);
+        const auto ends = context.watchedEnds;
+        context.passFailure = fault;
+        const auto fallback = renderer.renderFrame(input, camera, options);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &after);
+        require(context.passFailure == FaultInjectingContext::PassFailure::None && context.watchedEnds == ends + 1 &&
+            before == after && readColor(context, fallback.color) == sceneHdr, "Bloom failure escaped its render scope");
+        require(readColor(context, renderer.renderFrame(input, camera, options).color) == composite,
+            "Bloom did not recover after an exception");
+    }
+    context.watchedShader.reset();
     // 依次拒绝读取场景自发光遮罩、最小降采样结果和最终升采样结果，验证三处故障都能回退到场景 HDR。
     for (const char* inputName : {"scene/hdr:color1", "post/bloom-down-4:color0", "post/bloom-up-0:color0"}) {
         const auto before = context.rejectedSampleTransitions;
@@ -1068,13 +1082,15 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
         context.failTexture.clear();
         const auto recovered = debugRenderer.renderFrame(input, camera, debug);
         require(readColor(context, recovered.displayColor).front().r == 0.f, "temporal weight view did not recover");
+        context.watchedShader = assets.getShaderLibrary().getPassStrict(
+            ShaderHandle(ShaderLibrary::TemporalDebugShaderName()), ShaderPassType::Forward);
         float expectedSamples = 2.f;
-        for (const auto fault : {FaultInjectingContext::DebugFailure::Draw, FaultInjectingContext::DebugFailure::End}) {
-            const auto ends = context.debugEnds;
-            context.debugFailure = fault;
+        for (const auto fault : {FaultInjectingContext::PassFailure::Draw, FaultInjectingContext::PassFailure::End}) {
+            const auto ends = context.watchedEnds;
+            context.passFailure = fault;
             const auto failed = debugRenderer.renderFrame(input, camera, debug);
             ++expectedSamples;
-            require(context.debugEnds == ends + 1 && context.debugFailure == FaultInjectingContext::DebugFailure::None &&
+            require(context.watchedEnds == ends + 1 && context.passFailure == FaultInjectingContext::PassFailure::None &&
                 failed.color && failed.nativeTaaApplied && failed.temporalFeedback &&
                 readColor(context, failed.temporalFeedback)[24 * failed.color->width() + 14].g == expectedSamples &&
                 std::abs(readColor(context, failed.displayColor).front().r - (1.f - std::exp(-.5f * debug.display.exposure))) < .002f,
@@ -1085,6 +1101,7 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
                 readColor(context, resumed.temporalFeedback)[24 * resumed.color->width() + 14].g == expectedSamples,
                 "temporal debug display or feedback did not continue after exception");
         }
+        context.watchedShader.reset();
     }
     options.captureSceneHistory = false;
     using Failure = FaultInjectingContext::VelocityFailure;
