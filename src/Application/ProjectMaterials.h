@@ -4,6 +4,7 @@
 #include <Assets/AssetManager.h>
 #include <iosfwd>
 #include <map>
+#include <set>
 
 NAMESPACE_START
 
@@ -20,6 +21,7 @@ public:
 
 private:
     friend class ProjectDocument;
+    bool bind(MeshTarget target, const Mesh& mesh, std::string slotId, std::string assetId, const Material& base);
     // 限文档在同一次设备线程调用中使用。准备阶段验证到文件末尾，发布阶段不再读文件或申请资源。
     struct Prepared {
         struct Shared {
@@ -50,6 +52,9 @@ private:
     };
     std::map<std::string, Binding> slots_;
     std::map<std::string, Base> bases_;
+    // 登记时快速排除未见过的槽和材质。命中后仍核对来源版本或弱引用，地址本身不表示所有权。
+    std::set<std::pair<SceneNode::Id, Mesh::SlotId>> registeredSlots_;
+    std::set<const MaterialAsset*> registeredAssets_;
 };
 
 NAMESPACE_END

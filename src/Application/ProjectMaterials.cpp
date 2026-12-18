@@ -131,18 +131,34 @@ MaterialOverrides readValues(std::istream& in, AssetManager& assets) {
 
 bool ProjectMaterials::bind(Scene& scene, Mesh& mesh, std::string slotId, std::string assetId, const Material& base) {
     auto target = MeshTarget::capture(scene, mesh);
-    if (!target || !validId(slotId) || !validId(assetId) || slots_.count(slotId)) return false;
+    return target && bind(std::move(*target), mesh, std::move(slotId), std::move(assetId), base);
+}
+
+bool ProjectMaterials::bind(MeshTarget target, const Mesh& mesh, std::string slotId, std::string assetId,
+    const Material& base) {
+    if (!target.nodeId() || !validId(slotId) || !validId(assetId) || slots_.count(slotId)) return false;
     const auto asset = mesh.originalMaterialAsset();
     if (!asset) return false;
-    for (const auto& [key, binding] : slots_)
-        if (binding.target.sameTarget(*target)) return false;
-    for (const auto& [key, entry] : bases_)
-        if ((entry.asset.lock() == asset) != (key == assetId)) return false;
+    const auto slot = std::make_pair(target.nodeId(), mesh.slotId());
+    if (registeredSlots_.count(slot)) {
+        for (const auto& [key, binding] : slots_)
+            if (binding.target.sameTarget(target)) return false;
+    }
     if (const auto found = bases_.find(assetId); found != bases_.end()) {
+        if (found->second.asset.lock() != asset) return false;
         for (const auto& field : materialSchema())
             if (!sameMaterialValue(field.read(found->second.value), field.read(base))) return false;
-    } else bases_.emplace(assetId, Base{asset, base});
-    slots_.emplace(std::move(slotId), Binding{std::move(*target), std::move(assetId)});
+    } else {
+        // 旧资产释放后地址可能被复用。只有仍在使用的同一资产才不能登记第二个文档键。
+        if (registeredAssets_.count(asset.get())) {
+            for (const auto& [key, entry] : bases_)
+                if (entry.asset.lock() == asset) return false;
+        }
+        registeredAssets_.insert(asset.get());
+        bases_.emplace(assetId, Base{asset, base});
+    }
+    registeredSlots_.insert(slot);
+    slots_.emplace(std::move(slotId), Binding{std::move(target), std::move(assetId)});
     return true;
 }
 

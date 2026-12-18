@@ -42,12 +42,19 @@ bool validInstance(const AssetManager& assets, const std::string& id, const std:
     return modelUri(assets, assets.resolvePath(uri)) == uri;
 }
 
+// 调用方以 ate 打开。即使只探测预设，也先按整个文件的长度拒绝空文件和超限输入。
+std::streamoff checkedProjectSize(std::ifstream& in) {
+    const std::streamoff length = in.tellg();
+    if (length <= 0 || length > static_cast<std::streamoff>(maxBytes) || !in.seekg(0)) return 0;
+    return length;
+}
+
 std::string readFile(const fs::path& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
-    const std::streamoff length = in.tellg();
-    if (length <= 0 || length > static_cast<std::streamoff>(maxBytes)) return {};
+    const auto length = checkedProjectSize(in);
+    if (!length) return {};
     std::string bytes(static_cast<size_t>(length), '\0');
-    if (!in.seekg(0).read(bytes.data(), length)) return {};
+    if (!in.read(bytes.data(), length)) return {};
     return bytes;
 }
 
@@ -107,18 +114,24 @@ ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string
       presetNodes_(ProjectNodes::preset(scene)), lighting_(scene, history_, effects_) {
     for (const auto& root : scene.getRootChildren()) presetRoots_.push_back(root->getId());
     // 预设按唯一节点名和原始槽号配对。共享同一材质时用最小的持久槽键标识，避免依赖显示顺序。
-    std::map<std::string, Mesh*> slots;
+    struct PresetSlot {
+        const SceneNode* node;
+        const Mesh* mesh;
+    };
+    std::map<std::string, PresetSlot> slots;
     for (auto* node : scene.getMeshNodes()) {
         for (const auto& entry : node->getMeshes()) {
             const auto id = "preset/" + field(node->GetName()) + "/" + std::to_string(entry->slotId());
-            if (entry->sourceModel || node->GetName().empty() || !slots.emplace(id, entry.get()).second) valid_ = false;
+            if (entry->sourceModel || node->GetName().empty() ||
+                !slots.emplace(id, PresetSlot{node, entry.get()}).second) valid_ = false;
         }
     }
     std::map<const MaterialAsset*, std::string> originals;
-    for (const auto& [id, mesh] : slots) {
-        const auto asset = mesh->originalMaterialAsset();
+    for (const auto& [id, slot] : slots) {
+        const auto asset = slot.mesh->originalMaterialAsset();
         const auto& key = originals.emplace(asset.get(), id).first->second;
-        if (!asset || !builtins_.bind(scene, *mesh, id, key, asset->material)) valid_ = false;
+        if (!asset || !builtins_.bind(MeshTarget::capture(scene, *slot.node, *slot.mesh),
+            *slot.mesh, id, key, asset->material)) valid_ = false;
     }
     if (initialModel) {
         if (!initialModel->asset || !attachModel(*initialModel->asset, std::move(initialModel->persistentId)))
@@ -253,6 +266,18 @@ bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& insta
     const auto modelKey = identity + (sourceInfo.options.flipUVs ? "/flip/" : "/native/");
     bool found = false;
     const auto revision = published->version.projectSourceVersion + std::to_string(published->version.content);
+    // 具名子资源去掉模型前缀。遇到歧义项才为该类资源建立索引，多个条目共享对象时沿用首个位置。
+    std::map<const MeshAsset*, std::size_t> meshIndices;
+    std::map<const MaterialAsset*, std::size_t> materialIndices;
+    const auto subresource = [&](const auto& items, auto& indices, const auto& item, const std::string& key) {
+        if (!key.empty() && key.compare(0, expected.size(), expected) == 0) return key.substr(expected.size());
+        if (indices.empty()) {
+            for (std::size_t i = 0; i < items.size(); ++i) indices.emplace(items[i].get(), i);
+        }
+        const auto pos = indices.find(item.get());
+        if (pos == indices.end()) throw std::invalid_argument("Missing model subresource");
+        return "revision/" + revision + "/" + std::to_string(pos->second);
+    };
     // 按登记时的来源前序找回节点。工作台改父、挂入其他实例都不能重编号来源槽。
     std::size_t cursor = 0;
     const auto visit = [&](auto&& self, const SceneNode& node, const ModelNodeAsset& original,
@@ -273,19 +298,13 @@ bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& insta
                 model != published || model->version.key != expected || !source || !asset ||
                 source->material != asset || !asset->imported) return false;
 
-            // 具名子资源去掉含绝对路径的模型前缀。歧义项只能在完全相同的源版本内按索引恢复。
-            const auto subresource = [&](const auto& items, const auto& item, const std::string& key) {
-                if (!key.empty() && key.compare(0, expected.size(), expected) == 0) return key.substr(expected.size());
-                const auto pos = std::find(items.begin(), items.end(), item);
-                if (pos == items.end()) throw std::invalid_argument("Missing model subresource");
-                return "revision/" + revision + "/" + std::to_string(pos - items.begin());
-            };
-            const auto geometry = subresource(model->meshes, source, source->meshKey);
-            const auto material = subresource(model->materials, asset, source->materialKey);
+            const auto geometry = subresource(model->meshes, meshIndices, source, source->meshKey);
+            const auto material = subresource(model->materials, materialIndices, asset, source->materialKey);
             const auto guard = ambiguous ? "/revision/" + revision : "";
             const auto slot = object + guard + "/" + std::to_string(i) + "/" + field(geometry);
             const auto shared = "source/" + modelKey + field(material);
-            if (!section.bind(scene_, mesh, slot, shared, *asset->imported)) return false;
+            if (!section.bind(MeshTarget::capture(scene_, node, mesh), mesh, slot, shared, *asset->imported))
+                return false;
             found = true;
         }
         std::map<std::string, size_t> occurrences;
@@ -322,6 +341,14 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     Attachments rollback{scene_};
     rollback.added.reserve(count);
     auto candidate = instances_;
+    // 只有空场景重建时才会追加实例，此时直接使用刚挂接的项。已有实例按持久 ID 匹配，允许文件重排。
+    std::map<std::string_view, const Instance*> existing;
+    for (const auto& item : candidate) existing.emplace(item.id, &item);
+    const auto registered = [&](const std::string& id) -> const Instance* {
+        if (rebuild) return &candidate.back();
+        const auto it = existing.find(id);
+        return it == existing.end() ? nullptr : it->second;
+    };
     ProjectMaterials section = builtins_;
     std::set<std::string> ids;
     std::map<std::string, std::string> verified;
@@ -340,8 +367,8 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
                 candidate.emplace_back(id, ModelSource{}, *scene_.findNode(runtime));
                 candidate.back().group = name;
             }
-            const auto it = std::find_if(candidate.begin(), candidate.end(), [&](const auto& item) { return item.id == id; });
-            if (it == candidate.end() || it->group != name) return false;
+            const auto* item = registered(id);
+            if (!item || item->group != name) return false;
             continue;
         }
         source.path = project_text::quotedId(in);
@@ -391,9 +418,9 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
             rollback.added.push_back(runtimeId);
             candidate.emplace_back(id, source, *scene_.findNode(runtimeId));
         }
-        const auto it = std::find_if(candidate.begin(), candidate.end(), [&](const auto& item) { return item.id == id; });
-        if (it == candidate.end() || it->source.path != source.path || it->source.id != source.id ||
-            it->source.options.flipUVs != source.options.flipUVs || !bindModel(section, *it)) return false;
+        const auto* item = registered(id);
+        if (!item || item->source.path != source.path || item->source.id != source.id ||
+            item->source.options.flipUVs != source.options.flipUVs || !bindModel(section, *item)) return false;
     }
     status_ = failure + "Check light and fog nodes.";
     auto lighting = lighting_.read(in, header->withLighting);
@@ -528,12 +555,17 @@ bool ProjectDocument::open(const fs::path& path) try {
     return false;
 }
 
-std::optional<std::string> ProjectDocument::filePreset(const fs::path& path) {
+std::optional<std::string> ProjectDocument::filePreset(const fs::path& path) try {
     if (path.extension() != ".renderproj") return {};
-    std::istringstream input(readFile(path));
+    // 预设只用于选择候选场景。正文留给 open 一次读完，届时仍须复核文件头及全部绑定。
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!checkedProjectSize(input)) return {};
+    input.imbue(std::locale::classic());
     const auto header = readHeader(input);
-    if (!header) return {};
+    if (!header || input.bad()) return {};
     return header->preset;
+} catch (const std::exception&) {
+    return {};
 }
 
 NAMESPACE_END

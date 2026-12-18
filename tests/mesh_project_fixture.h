@@ -25,6 +25,28 @@ void verifyMeshProject(Context& context) {
     };
     const auto folder = fs::path("logs/material-regression") / newPersistentId();
     fs::create_directories(folder);
+    {
+        // 宿主只靠文件头选择预设。旧版也允许带转义的引号和跨行空白，正文留给 open 校验。
+        const auto probe = folder / "preset.renderproj";
+        for (int version = 1; version <= 4; ++version) {
+            write(probe, "render-project-v" + std::to_string(version) + "\r\n \"a\\\"b\" invalid-body");
+            check(ProjectDocument::filePreset(probe) == "a\"b", "legacy or escaped preset probe failed");
+        }
+        for (const auto* bad : {"", "render-project-v5 \"panel\"", "render-project-v4 panel",
+            "render-project-v4 \"panel", "render-project-v4 \"\""}) {
+            write(probe, bad);
+            check(!ProjectDocument::filePreset(probe), "invalid project header accepted");
+        }
+        // 即使前几个字节足够读取预设，限制仍按整个文件计算，恰好 32 MiB 可探测。
+        write(probe, "render-project-v4 \"panel\" 0\n");
+        constexpr auto limit = 32u * 1024u * 1024u;
+        fs::resize_file(probe, limit);
+        check(ProjectDocument::filePreset(probe) == "panel", "project size limit was not inclusive");
+        fs::resize_file(probe, limit + 1);
+        check(!ProjectDocument::filePreset(probe), "oversized project passed preset probe");
+        fs::remove(probe);
+        check(!ProjectDocument::filePreset(probe), "missing project passed preset probe");
+    }
     const auto path = folder / "mesh.renderproj";
     const auto source = folder / "image.gltf";
     // 给节点明确名称，排除匿名节点键中的版本保护，单独检验网格源版本。
@@ -76,6 +98,20 @@ void verifyMeshProject(Context& context) {
         check(imported && project.attachModel(*imported), "mesh project model attachment failed");
         auto& a = *node.findMesh(0);
         auto& b = *node.findMesh(1);
+        {
+            // 文档从预设复制登记表再追加模型。复制后仍须拒绝一个槽对应多键、一个材质对应多键及反向冲突。
+            ProjectMaterials presetBindings;
+            const auto& paint = a.originalMaterialAsset()->material;
+            check(presetBindings.bind(scene, a, "a", "paint", paint), "could not register preset slot");
+            auto section = presetBindings;
+            auto& c = *node.findMesh(2);
+            check(!section.bind(scene, a, "another", "paint", paint) &&
+                !section.bind(scene, b, "b", "other", paint) &&
+                !section.bind(scene, c, "c", "paint", paint) &&
+                section.bind(scene, b, "b", "paint", paint) &&
+                section.bind(scene, c, "c", "stone", c.originalMaterialAsset()->material),
+                "copied material bindings lost slot or asset identity");
+        }
         const auto replacement = imported->meshes.front()->material;
         const auto shared = MaterialTarget::capture(scene, a, MaterialScope::Shared).value();
         const auto local = MaterialTarget::capture(scene, a, MaterialScope::Instance).value();
