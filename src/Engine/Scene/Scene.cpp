@@ -425,9 +425,13 @@ std::size_t Scene::advanceModelPlaybacks(double elapsedSeconds, SceneNode::Id fr
 }
 
 std::optional<MeshPose> Scene::modelMeshPose(const SceneNode& node, const Mesh& mesh) const {
+    if (!owns(&node) || node.findMesh(mesh.slotId()) != &mesh) return {};
+    return meshPoseForMember(node, mesh);
+}
+
+std::optional<MeshPose> Scene::meshPoseForMember(const SceneNode& node, const Mesh& mesh) const {
     const auto& geometry = mesh.geometryAsset();
-    if (!owns(&node) || node.findMesh(mesh.slotId()) != &mesh || !geometry || !geometry->deformation ||
-        !mesh.modelAttachment_) return {};
+    if (!geometry || !geometry->deformation || !mesh.modelAttachment_) return {};
     const auto* root = modelPlaybackRoot(node);
     if (!root) return {};
     const auto& playback = *root->modelPlayback_;
@@ -779,7 +783,7 @@ Bounds Scene::visibleMeshWorldBounds(const SceneNode& node, const Mesh& mesh) co
 
     const auto determinant = glm::determinant(glm::dmat4(world));
     if (!std::isfinite(determinant) || determinant == 0.) return {};
-    auto pose = modelMeshPose(node, mesh);
+    auto pose = meshPoseForMember(node, mesh);
     if (!pose) return {};
     const auto range = mesh.range.value_or(MeshRange{0, static_cast<std::uint32_t>(mesh.resource->indexCount())});
     // 局部编辑也能移动关节。以实际调色板和权重比较，覆盖未换动画采样的编辑。
@@ -797,7 +801,7 @@ Bounds Scene::visibleMeshWorldBounds(const SceneNode& node, const Mesh& mesh) co
     return bounds;
 }
 
-Bounds Scene::visibleSubtreeWorldBounds(const SceneNode& node) const {
+Bounds Scene::collectMeshBounds(const SceneNode& node, bool includeChildren) const {
     Bounds result;
     if (!node.isVisibleSelf()) return result;
     const auto include = [&](const Bounds& bounds) {
@@ -806,13 +810,19 @@ Bounds Scene::visibleSubtreeWorldBounds(const SceneNode& node) const {
         result.encapsulate(bounds.max);
     };
     for (const auto& mesh : node.getMeshes()) include(visibleMeshWorldBounds(node, *mesh));
-    for (const auto& child : node.getChildren()) include(visibleSubtreeWorldBounds(*child));
+    if (includeChildren) {
+        for (const auto& child : node.getChildren()) include(collectMeshBounds(*child, true));
+    }
     return result;
+}
+
+Bounds Scene::visibleNodeMeshBounds(const SceneNode& node) const {
+    return isVisibleInHierarchy(&node) ? collectMeshBounds(node, false) : Bounds{};
 }
 
 Bounds Scene::visibleWorldBounds(const SceneNode& node, const Mesh* mesh) const {
     if (!isVisibleInHierarchy(&node)) return {};
-    if (!mesh) return visibleSubtreeWorldBounds(node);
+    if (!mesh) return collectMeshBounds(node, true);
     return node.findMesh(mesh->slotId()) == mesh ? visibleMeshWorldBounds(node, *mesh) : Bounds{};
 }
 
@@ -869,8 +879,8 @@ std::optional<MeshHit> Scene::pickRay(const glm::dvec3& origin, const glm::dvec3
     if (scale == 0) return std::nullopt;
 
     std::optional<MeshHit> best;
-    updateWorldTransforms();
-    for (const auto* node : getVisibleMeshNodes()) {
+    for (const auto* node : updateAndCollectVisibleRenderNodes()) {
+        if (node->getMeshes().empty()) continue;
         const auto& worldTransform = node->getTransform().worldMatrix();
         const glm::dmat4 world(worldTransform);
         const auto determinant = glm::determinant(world);

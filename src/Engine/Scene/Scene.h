@@ -135,6 +135,8 @@ public:
 	bool isVisibleInHierarchy(const SceneNode* node) const;
 	// 使用已同步的世界矩阵。指定槽时只查询该槽，省略时合并可见子树。
 	Bounds visibleWorldBounds(const SceneNode& node, const Mesh* mesh = nullptr) const;
+	// 使用已同步的世界矩阵，只合并当前节点自己的可见网格。灯雾和子节点由调用方单独处理。
+	Bounds visibleNodeMeshBounds(const SceneNode& node) const;
 	DirectionLight* GetMainDirectionalLight() const;
 
 private:
@@ -156,7 +158,9 @@ private:
 	void syncSampledLocal(SceneNode& node);
 	void applyModelPose(SceneNode& root);
 	Bounds visibleMeshWorldBounds(const SceneNode& node, const Mesh& mesh) const;
-	Bounds visibleSubtreeWorldBounds(const SceneNode& node) const;
+	Bounds collectMeshBounds(const SceneNode& node, bool includeChildren) const;
+	// 仅供已经验证归属或直接遍历节点自身槽的路径调用。
+	std::optional<MeshPose> meshPoseForMember(const SceneNode& node, const Mesh& mesh) const;
 	std::optional<MeshHit> pickInView(const CameraView& view, const glm::vec2& point, const glm::vec2& viewportSize,
 		bool allowDeformedBounds);
 	std::optional<MeshHit> pickRay(const glm::dvec3& origin, const glm::dvec3& direction, bool allowDeformedBounds);

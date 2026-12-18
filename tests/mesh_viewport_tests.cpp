@@ -927,7 +927,10 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
 
     const auto* modelRoot = scene.findNode(root);
     const auto slotBounds = scene.visibleWorldBounds(*actor, &mesh);
+    const auto ownBounds = scene.visibleNodeMeshBounds(*actor);
     const auto subtreeBounds = scene.visibleWorldBounds(*modelRoot);
+    require(ownBounds.min == slotBounds.min && ownBounds.max == slotBounds.max &&
+        !scene.visibleNodeMeshBounds(*modelRoot).isValid(), "box selection included a child or missed its own skin");
     require(slotBounds.min.x > 6.f && slotBounds.min == subtreeBounds.min && slotBounds.max == subtreeBounds.max,
         "the moved slot overlapped its bind bounds or the subtree included hidden meshes");
     const glm::vec2 viewport(io.DisplaySize.x, io.DisplaySize.y);
@@ -1057,7 +1060,8 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         drawnText.find("Posed bounds only") != std::string::npos, "subject inspector lagged a frame");
     projectUi = nullptr;
     mesh.visible = false;
-    require(!scene.visibleWorldBounds(*actor, &mesh).isValid() && !scene.visibleWorldBounds(*modelRoot).isValid(),
+    require(!scene.visibleNodeMeshBounds(*actor).isValid() && !scene.visibleWorldBounds(*actor, &mesh).isValid() &&
+        !scene.visibleWorldBounds(*modelRoot).isValid(),
         "hidden slot remained in its own or its parent's outline");
 }
 } // 匿名命名空间结束

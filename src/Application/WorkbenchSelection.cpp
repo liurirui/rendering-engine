@@ -23,8 +23,7 @@ void expand(Bounds& bounds, const Bounds& part) {
 
 // 框选只测试节点自身，不以子树包围盒重复选中容器。聚焦节点时则包含整棵可见子树。
 Bounds objectBounds(const Scene& scene, const SceneNode& node, bool subtree) {
-    Bounds result;
-    for (const auto& mesh : node.getMeshes()) expand(result, scene.visibleWorldBounds(node, mesh.get()));
+    Bounds result = scene.visibleNodeMeshBounds(node);
     const auto& world = node.getTransform().worldMatrix();
     if (node.getLight()) result.encapsulate(glm::vec3(world[3]));
     if (node.getFogMedium()) expand(result, Bounds{glm::vec3(-1), glm::vec3(1)}.transformed(world));
