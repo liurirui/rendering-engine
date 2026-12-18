@@ -594,7 +594,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         prepareViewerProjectFrame(session, sceneKind, frameOptions, replay.tick, replaced);
         session.document().effects().bind(frameOptions);
         // 只在没有其他抗锯齿或缩放请求时给展厅选用超采样。离开时恢复原偏好。
-        if (session.sceneEntry().kind == ViewerSceneKind::Orrery) {
+        if (session.sceneEntry().kind == ViewerSceneKind::Orrery || session.sceneEntry().kind == ViewerSceneKind::Showroom) {
             if (!galleryPreference) {
                 galleryPreference = frameOptions.ssaa;
                 if (frameOptions.ssaa.scale == SsaaScale::Off && frameOptions.renderScale == 1.f &&

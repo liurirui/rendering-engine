@@ -407,7 +407,10 @@ if(BUILD_VIEWER)
     # 从正式模板渲染一帧，捕获子模块资源缺失或工程来源指纹失配。
     add_test(NAME windtide_template_gl COMMAND example --scene=windtide --no-ui --tick=120
         "--scene-snapshot=${CMAKE_CURRENT_BINARY_DIR}/windtide.ppm")
-    set_tests_properties(model_viewer_gl model_close_gl viewer_clock_gl viewer_window_recovery_gl windtide_template_gl PROPERTIES
+    add_test(NAME showroom_template_gl COMMAND example --scene=showroom --no-ui --tick=12
+        "--scene-snapshot=${CMAKE_CURRENT_BINARY_DIR}/showroom.ppm")
+    set_tests_properties(model_viewer_gl model_close_gl viewer_clock_gl viewer_window_recovery_gl
+        windtide_template_gl showroom_template_gl PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 RUN_SERIAL TRUE)
     if(BUILD_VULKAN)
         set(viewer_workbench_project "${CMAKE_CURRENT_BINARY_DIR}/viewer-workbench.renderproj")

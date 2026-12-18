@@ -102,6 +102,9 @@ ViewerSession::~ViewerSession() {
 Scene& ViewerSession::initializeScene(AssetManager& assets, ViewerLegacyScene legacyScene,
     const ViewerShadowOptions& shadowOptions) {
     switch (kind_) {
+    case ViewerSceneKind::Showroom:
+        scene_.setEnvironmentHdrPath("resources/objects/showroom/Studio.hdr");
+        break;
     case ViewerSceneKind::Windtide:
         addHarborEnvironment(scene_, assets);
         break;

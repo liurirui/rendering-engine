@@ -24,7 +24,7 @@ struct RenderFrameOptions;
 
 enum class ViewerSceneKind {
     Default, Temporal, Shadow, SpotShadow, PointShadow, PbrGrid, Glass, WeightedTransparency, LocalFog, Character, LightShaft,
-    Orrery, Windtide
+    Orrery, Windtide, Showroom
 };
 
 struct ViewerSceneEntry {
@@ -38,7 +38,7 @@ struct ViewerSceneEntry {
     const char* projectTemplate = nullptr;
 };
 
-const std::array<ViewerSceneEntry, 13>& viewerScenes();
+const std::array<ViewerSceneEntry, 14>& viewerScenes();
 const ViewerSceneEntry& viewerScene(ViewerSceneKind kind);
 const ViewerSceneEntry* findViewerScene(std::string_view id);
 void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options);

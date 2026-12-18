@@ -63,6 +63,8 @@ cmake --build build/vulkan --config Release
 
 OpenGL 工作台顶栏可直接进入「星仪展厅」，也可从仓库根目录运行 `build/src/Example/Release/example.exe --scene=orrery`。切换「近景」观察铜环与星核，点「主体材质」调整粗糙度，按 Ctrl+Z 撤销。「主机位」返回全景。纯画面可加 `--no-ui`。操作见[工作台指南](docs/WORKBENCH_GUIDE.md)。
 
+在场景菜单选择「汽车展厅 · PBR」，或运行 `build/src/Example/Release/example.exe --scene=showroom`。机位 1 至 4 分别展示闭门跑车、全景、轿车与 SUV，机位列表还有前轮近景。展开车辆并选择「金属车漆」，在材质检查器中保持底层粗糙度不变，切换清漆强度 0 和 1，再调清漆粗糙度，观察软箱倒影的宽度。OpenGL 在没有其他抗锯齿或缩放请求时默认使用 2× SSAA。对比性能时可切到 1× 并单独开关屏幕空间反射。
+
 未指定演示或模型时，Viewer 直接打开材质展台并选中首颗材质球。两个后端接受同一组展示 ID，`--scene=pbr` 是材质展台，`--scene=local-fog` 是光雾，`--scene=motion` 是运动测试，`--scene=character` 是可播放的 Vampire。已有演示参数仍可使用。`--tick=30` 将场景时间固定为 0.5 秒。`--scene-snapshot=build/character.ppm` 将已呈现的首帧写入现有目录后退出，可加 `--no-ui` 获取纯画面。Vulkan 窗口截图需要交换链传输读回能力。
 
 工作台默认以 1280×720 启动。中间的场景画面用于左键选取、滚轮变焦和按住右键漫游。工具栏提供选择、移动、旋转与缩放。窄窗下用 **Panels** 临时打开面板。调整窗口大小后，等新画面显示再操作。体积切片、时域诊断和改变画面坐标的镜头效果下暂停视口交互。`--no-ui` 沿用全窗呈现。
