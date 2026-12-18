@@ -71,7 +71,7 @@ inline void verify() {
 
     const ShaderHandle standard(ShaderLibrary::DefaultLitShaderName());
     const ShaderHandle custom(standard.name, {"TEST_VELOCITY_CUSTOM"});
-    const auto capture = [&](const ShaderHandle& handle, bool fast) {
+    const auto capture = [&](const ShaderHandle& handle, bool fast, bool withPrevious = true) {
         std::uint64_t revision = 0;
         auto program = shaders.getSurfaceVariant(handle, SurfaceShaderVariant::RigidVelocity, nullptr, &revision);
         if (!program || bool(revision) != fast) throw std::runtime_error("velocity source provenance mismatch");
@@ -79,15 +79,24 @@ inline void verify() {
         queue->executionStats = std::make_shared<RenderStats>();
         RenderGraph graph(&pool);
         const CameraView view{};
-        auto out = addSceneVelocityPass(graph, shaders, queue, {64, 64}, view, view, view, true, 0.f);
+        auto out = addSceneVelocityPass(graph, shaders, queue, {64, 64}, view, view,
+            withPrevious ? std::optional<CameraView>(view) : std::nullopt, true, 0.f);
         if (!out.hasPreviousDepth) throw std::runtime_error("velocity lost previous depth");
         const auto speed = graph.exportTexture("speed", {out.velocity});
         const auto valid = graph.exportTexture("valid", {out.validity});
         context.fullBindings = 0;
+        context.beginDrawStatistics();
         if (!graph.executeForOutputs(&context) || graph.stats().failedPassCount || graph.stats().skippedPassCount)
             throw std::runtime_error("velocity graph failed");
+        const bool clearOnly = fast && !withPrevious;
+        const auto calls = context.endDrawStatistics().calls;
+        if (calls != (clearOnly ? 0u : fast ? 7u : 8u))
+            throw std::runtime_error("unexpected velocity draw count");
         const auto& stats = queue->executionStats->surfaceInstancing;
-        if (stats.instances != (fast ? 2u : 0u) || stats.singles != (fast ? 6u : 8u) ||
+        if (clearOnly) {
+            if (context.fullBindings || stats.instances || stats.singles)
+                throw std::runtime_error("clear-only velocity processed materials");
+        } else if (stats.instances != (fast ? 2u : 0u) || stats.singles != (fast ? 6u : 8u) ||
             context.fullBindings != (fast ? 2u : 8u)) throw std::runtime_error("velocity binding count mismatch");
 
         std::vector<glm::vec4> pixels(2 * 64 * 64);
@@ -102,7 +111,7 @@ inline void verify() {
         // 单位投影下，屏幕位移是模型位移的一半。遮罩和无前姿态项必须没有有效位。
         for (int i = 0; i < 8; ++i) {
             const auto sample = 30 * 64 + 3 + 8 * i;
-            const bool visible = i != 0 && i != 3 && i != 4;
+            const bool visible = withPrevious && i != 0 && i != 3 && i != 4;
             const float expected = visible ? (i % 2 ? .0625f : -.0625f) : 0.f;
             const auto& validity = pixels[sample + 64 * 64];
             const auto& velocity = pixels[sample];
@@ -117,6 +126,11 @@ inline void verify() {
     const auto reference = capture(custom, false);
     if (capture(standard, true) != reference || glGetError() != GL_NO_ERROR)
         throw std::runtime_error("velocity attachments changed");
+
+    // 复用写有运动的池内目标，检查清屏路径的全部像素与逐件绘制一致。
+    const auto cleared = capture(standard, true, false);
+    if (cleared != capture(custom, false, false) || capture(standard, true) != reference)
+        throw std::runtime_error("velocity reset or recovery changed attachments");
 
     // 直接替换程序会绕过文件热重载，原有版次凭据必须失效。
     auto replaced = shaders.getRigidVelocityVariant(standard);

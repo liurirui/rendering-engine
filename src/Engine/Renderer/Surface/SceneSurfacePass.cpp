@@ -2,6 +2,7 @@
 #include "SceneNormalRoughnessPass.h"
 #include "ScreenSpaceReflection.h"
 
+#include <algorithm>
 #include <Assets/Material.h>
 #include <Assets/MeshResource.h>
 #include <Renderer/IBLSystem.h>
@@ -27,11 +28,20 @@ struct ReflectionEnvironment {
 struct SurfaceProgram {
     std::shared_ptr<Shader> shader;
     std::uint64_t standardVelocityRevision = 0;
+
+    bool isStandardVelocity() const {
+        return standardVelocityRevision && shader->programRevision() == standardVelocityRevision;
+    }
 };
 
 static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const std::vector<SurfaceProgram>& programs,
     const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias,
     const std::optional<ReflectionEnvironment>& reflections) {
+    // 首帧和切镜没有前视图。已核验的内置程序只会写零，附件的清屏值已满足契约。
+    // 只能整轮省略。单件无历史的前景仍可能遮挡后方有速度的物体，自定义程序也必须照常执行。
+    if (motion && !motion->previous && std::all_of(programs.begin(), programs.end(),
+        [](const SurfaceProgram& program) { return program.isStandardVelocity(); })) return;
+
     context.setDepthStencilState(DepthStencilState{});
     MeshPassPipeline pipeline(MeshPassPipeline::Output::Surface);
     MaterialSystem::PassBindings materialBindings(materialMipBias);
@@ -50,8 +60,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
                 IBLSystem::bindToShader(context, shader, reflections->ibl);
             }
         }
-        const bool opaqueVelocity = program.standardVelocityRevision &&
-            shader.programRevision() == program.standardVelocityRevision && !item.deformation &&
+        const bool opaqueVelocity = program.isStandardVelocity() && !item.deformation &&
             item.material->alphaMode != MaterialAlphaMode::Mask;
         if (opaqueVelocity) {
             // 速度着色器只在遮罩丢弃时需要材质。显式关闭采样，避免沿用上一项的遮罩和贴图。
