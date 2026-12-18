@@ -15,15 +15,20 @@ bool mirrored(const RenderItem& item) {
     return glm::determinant(glm::mat3(item.worldMatrix)) < 0.f;
 }
 
-bool compatible(const RenderItem& a, const RenderItem& b, bool velocity, bool opaqueVelocity) {
-    if (b.deformation || b.transparent || a.meshResource != b.meshResource || !(a.range == b.range)) return false;
-    // 标准速度仅依赖几何、剔除和运动状态。遮罩不能跟随不透明首项。
-    if (opaqueVelocity) {
-        if (b.material->alphaMode == MaterialAlphaMode::Mask || a.material->doubleSided != b.material->doubleSided)
-            return false;
-    } else if (a.material != b.material || a.supportsNormalMapping != b.supportsNormalMapping ||
-        a.receiveShadows != b.receiveShadows) return false;
-    return a.sameShader(b) && (!velocity || bool(a.previousWorldMatrix) == bool(b.previousWorldMatrix)) &&
+bool compatible(const RenderItem& a, const RenderItem& b, bool velocity, RigidBatchPolicy policy) {
+    if (b.deformation || b.transparent || !b.material || a.meshResource != b.meshResource || !(a.range == b.range))
+        return false;
+    if (policy == RigidBatchPolicy::Material) {
+        if (a.material != b.material || a.supportsNormalMapping != b.supportsNormalMapping ||
+            a.receiveShadows != b.receiveShadows) return false;
+    } else if (b.material->alphaMode == MaterialAlphaMode::Mask || a.material->doubleSided != b.material->doubleSided) {
+        return false;
+    }
+
+    // 阴影使用统一深度程序，前向变体不参与绘制。速度仍要核对各自的程序选择。
+    const bool sameProgram = policy == RigidBatchPolicy::OpaqueShadow ?
+        b.shader().name == ShaderLibrary::DefaultLitShaderName() : a.sameShader(b);
+    return sameProgram && (!velocity || bool(a.previousWorldMatrix) == bool(b.previousWorldMatrix)) &&
         mirrored(a) == mirrored(b);
 }
 
@@ -31,7 +36,7 @@ bool compatible(const RenderItem& a, const RenderItem& b, bool velocity, bool op
 
 std::size_t drawRenderRun(RenderContext& context, const Shader& shader, const std::vector<RenderItem>& items,
     std::size_t first, bool enabled, InstancingStats* stats, const glm::mat4* previousClipFromWorld,
-    const Frustum* lightFrustum, bool opaqueVelocity) {
+    const Frustum* lightFrustum, RigidBatchPolicy policy) {
     const auto& item = items[first];
     const bool previous = previousClipFromWorld && item.previousWorldMatrix;
     if (enabled && !item.transparent && !item.deformation && item.shader().name == ShaderLibrary::DefaultLitShaderName()) {
@@ -39,7 +44,7 @@ std::size_t drawRenderRun(RenderContext& context, const Shader& shader, const st
         std::uint32_t count = 1;
         while (count < capacity && first + count < items.size()) {
             const auto& next = items[first + count];
-            if (!compatible(item, next, previousClipFromWorld != nullptr, opaqueVelocity) ||
+            if (!compatible(item, next, previousClipFromWorld != nullptr, policy) ||
                 (lightFrustum && !lightFrustum->intersects(next.worldBounds))) break;
             ++count;
         }

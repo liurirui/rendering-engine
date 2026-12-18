@@ -605,7 +605,8 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
             }
             shader->setMat4("model", item.worldMatrix);
             i += drawRenderRun(context, *shader, queue.shadowCasters, i, queue.enableInstancing,
-                &queue.executionStats->shadowInstancing, nullptr, &frustum) - 1;
+                &queue.executionStats->shadowInstancing, nullptr, &frustum,
+                opaqueDepthBound ? RigidBatchPolicy::OpaqueShadow : RigidBatchPolicy::Material) - 1;
         }
     });
     const bool ended = runRenderCommand("shadow end", [&] { context.endRendering(); });

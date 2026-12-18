@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iostream>
 #include <stdexcept>
 #include <vector>
 
@@ -25,6 +26,24 @@ class Context final : public OpenGLRenderContext {
 public:
     bool reject = false;
     unsigned rejected = 0;
+    std::vector<float> directionalDepth;
+    glm::ivec2 depthSize{};
+    bool beginRendering(FrameBufferInfo& info) override {
+        const bool began = OpenGLRenderContext::beginRendering(info);
+        const auto* depth = info.depthStencilAttachment.texture;
+        if (began && depth && depth->desc().debugName == "shadow/directional:depth") {
+            depthSize = {depth->width(), depth->height()};
+            directionalDepth.resize(depthSize.x * depthSize.y);
+        }
+        return began;
+    }
+    void endRendering() override {
+        if (depthSize.x) {
+            glReadPixels(0, 0, depthSize.x, depthSize.y, GL_DEPTH_COMPONENT, GL_FLOAT, directionalDepth.data());
+            depthSize = {};
+        }
+        OpenGLRenderContext::endRendering();
+    }
     bool drawIndexedInstanced(const Geometry& geometry, std::uint32_t first, std::uint32_t count,
         std::uint32_t instances, PrimitiveTopology topology) override {
         if (reject) {
@@ -57,6 +76,53 @@ inline void verifyStateOrder() {
         distances(queue.shadowCasters) != std::array<float, 3>{3, 1, 2} ||
         distances(queue.transparentItems) != std::array<float, 3>{3, 2, 1})
         throw std::runtime_error("render state order depends on allocation or camera");
+}
+
+inline void verifyShadowRuns(Context& context, Scene& scene, Renderer& renderer, const Camera& camera,
+    const std::vector<SceneNode*>& nodes) {
+    // 五个可见副本各用不同颜色。前四个绕序一致，最后一个为镜像，颜色阶段仍须分开。
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        if (!nodes[i]->getMeshes().front()->setMaterialOverride("emissive", glm::vec3(.1f * i)))
+            throw std::runtime_error("shadow material setup failed");
+    }
+    const auto capture = [&](bool enable, bool reject) {
+        context.reject = reject;
+        context.directionalDepth.clear();
+        RenderFrameOptions options;
+        options.enableInstancing = enable;
+        renderer.renderFrame(scene, camera, options);
+        const auto& stats = renderer.getRenderStats();
+        const auto& shadow = stats.shadowInstancing;
+        if (context.directionalDepth.empty() || *std::min_element(context.directionalDepth.begin(),
+            context.directionalDepth.end()) >= 1.f || stats.opaqueInstancing.singles != 5)
+            throw std::runtime_error("shadow comparison lost visible geometry");
+        std::cout << "Mixed shadow draws=" << shadow.draws + shadow.singles << ", instances=" << shadow.instances << '\n';
+        return context.directionalDepth;
+    };
+    // 每次轻移副本后再回到基准位置，确保比较的都是实际重绘，避免把缓存命中计作合批。
+    const auto redraw = [&](bool enabled, bool reject) {
+        nodes[1]->getTransform().setLocalPosition({-.45f, 0, 0});
+        renderer.renderFrame(scene, camera);
+        nodes[1]->getTransform().setLocalPosition({-.35f, 0, 0});
+        return capture(enabled, reject);
+    };
+    const auto reference = redraw(false, false);
+    const auto batched = redraw(true, false);
+    const auto stats = renderer.getRenderStats().shadowInstancing;
+    if (stats.instances != 4 || stats.singles != 1 || stats.draws != 1 || batched != reference)
+        throw std::runtime_error("opaque depth did not batch across colors or changed depth");
+    const auto rejectedBefore = context.rejected;
+    if (redraw(true, true) != reference || context.rejected == rejectedBefore ||
+        renderer.getRenderStats().shadowInstancing.singles != 5)
+        throw std::runtime_error("depth instance rejection lost a caster");
+
+    // 遮罩应单独裁剪，不能沿用前一项已关闭采样的状态。
+    auto& cutout = *nodes[2]->getMeshes().front();
+    if (!cutout.setMaterialOverride("alphaMode", MaterialAlphaMode::Mask) ||
+        !cutout.setMaterialOverride("opacity", 0.f)) throw std::runtime_error("shadow mask setup failed");
+    const auto masked = redraw(false, false);
+    if (masked == reference || redraw(true, false) != masked || renderer.getRenderStats().shadowInstancing.singles < 2)
+        throw std::runtime_error("opaque shadow batch consumed a masked or mirrored caster");
 }
 
 inline void verify() {
@@ -146,6 +212,7 @@ inline void verify() {
     for (std::size_t i = 0; i < reference.size(); ++i)
         if (!(glm::length(reference[i] - equivalent[i]) < .0001f))
             throw std::runtime_error("equivalent instance color or motion mismatch");
+    verifyShadowRuns(context, scene, renderer, camera, nodes);
 }
 
 } // 命名空间 rigid_instancing_test

@@ -85,7 +85,8 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
         }
         i += drawRenderRun(context, shader, queue.opaqueItems, i, queue.enableInstancing,
             queue.executionStats ? &queue.executionStats->surfaceInstancing : nullptr,
-            motion && motion->previous ? &*motion->previous : nullptr, nullptr, opaqueVelocity) - 1;
+            motion && motion->previous ? &*motion->previous : nullptr, nullptr,
+            opaqueVelocity ? RigidBatchPolicy::OpaqueVelocity : RigidBatchPolicy::Material) - 1;
     }
 }
 
