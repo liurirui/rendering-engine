@@ -46,6 +46,7 @@ private:
         const char* name = nullptr;
         Shader* shader = nullptr;
     };
+    void bindPipeline(RenderContext& context, Shader& shader);
     EffectPass effectPass(PostProcessEffect effect);
     RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, const ScenePassOutput& scene, int width, int height, glm::ivec2 pyramid,
         const SamplerInfo& sampler, const ResolvedPostProcess& settings, const FrameColorCandidates& reconstructions, glm::vec2 jitterUV,
@@ -61,27 +62,25 @@ private:
 
     RenderContext& renderContext_;
     ShaderLibrary& shaders_;
-    // 着色器
     std::shared_ptr<Shader> ssaaShader_;
     std::shared_ptr<Shader> ssaaBloomShader_;
-    std::shared_ptr<Shader> DownSampleShader;
+    std::shared_ptr<Shader> downsampleShader_;
     std::shared_ptr<Shader> sceneHighlightsShader_;
-    std::shared_ptr<Shader> UpSampleShader;
-    std::shared_ptr<Shader> RadialBlurShader;
+    std::shared_ptr<Shader> upsampleShader_;
+    std::shared_ptr<Shader> radialBlurShader_;
     std::shared_ptr<Shader> afterimageShader_;
     std::shared_ptr<Shader> shutterBlurShader_;
-    std::shared_ptr<Shader> BloomShader;
-    std::shared_ptr<Shader> CartoonShader;
-    std::shared_ptr<Shader> RippleShader;
+    std::shared_ptr<Shader> bloomShader_;
+    std::shared_ptr<Shader> cartoonShader_;
+    std::shared_ptr<Shader> rippleShader_;
 
-    // Afterimage 的 A/B 目标保存跨帧历史，必须保持持久所有权；其余后处理目标均为
-    // 当前 Graph 的 transient 资源。
+    // 残影的 A/B 目标跨帧保存历史，只在写入成功后交换读写角色。
     std::unique_ptr<RenderTarget> motionTargetA_;
     std::unique_ptr<RenderTarget> motionTargetB_;
     std::chrono::steady_clock::time_point retryMotionTargetsAt_ = (std::chrono::steady_clock::time_point::min)();
 
-    GraphicsPipeline PostProcessRenderer_graphicsPipeline;
-    DepthStencilState PostProcessRenderer_depthStencilState;
+    GraphicsPipeline pipeline_;
+    DepthStencilState depthStencil_;
 
     bool motionHistoryValid_ = false;
     bool motionWriteA_ = true;

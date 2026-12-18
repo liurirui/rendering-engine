@@ -10,9 +10,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 NAMESPACE_START
 
-
+namespace {
 static RenderTargetDesc colorTargetDesc(const std::string& name, int width, int height, const SamplerInfo& sampler) {
     // 所有屏幕后处理目标都通过同一个工厂构造，避免格式、采样器和清屏参数不一致。
     RenderTargetDesc desc;
@@ -26,7 +27,6 @@ static RenderTargetDesc colorTargetDesc(const std::string& name, int width, int 
     return desc;
 }
 
-namespace {
 struct TransientColorOutput {
     RenderGraphFramebufferHandle framebuffer;
     RenderGraphResourceHandle color;
@@ -36,13 +36,59 @@ TransientColorOutput createTransientColor(RenderGraph& graph, const std::string&
     const auto output = graph.createTransientFramebuffer(name.c_str(), desc);
     return {output.framebuffer, output.colors.front()};
 }
+
+enum class BloomFilter { Downsample, Highlights, Integrate, Upsample, Composite };
+
+// 图回调按值持有本层参数。只有首层和合成层依赖重建结果，金字塔中间层只读取相邻层。
+struct BloomPass {
+    BloomFilter filter;
+    Shader& shader;
+    RenderGraphResourceHandle source;
+    RenderGraphResourceHandle secondary{};
+    FrameColorCandidates reconstructions{};
+    std::optional<BloomHighlights> highlights{};
+    glm::vec2 jitterUV{0.f};
+    float intensity = 0.f;
+
+    void bind(RenderContext& context, const RenderTarget& target, const RenderGraphPassInputs& inputs,
+        const Texture2D* reconstructed) const {
+        const auto bindTexture = [&](int slot, const char* name, const Texture2D* texture) {
+            shader.setInt(name, slot);
+            context.bindTexture2D(slot, texture);
+        };
+        const auto* first = inputs.sampledTexture(source);
+        if (filter == BloomFilter::Downsample || filter == BloomFilter::Upsample)
+            shader.setVec2("textureSize", 1.f / target.width(), 1.f / target.height());
+        if (filter == BloomFilter::Upsample) {
+            bindTexture(0, "curMipDownSampletexture", first);
+            bindTexture(1, "lastMipUpSampletexture", inputs.sampledTexture(secondary));
+            return;
+        }
+        if (filter == BloomFilter::Composite) {
+            shader.setFloat("bloomIntensity", intensity);
+            bindTexture(0, "scene", reconstructed ? reconstructed : first);
+            bindTexture(1, "bloomBlur", inputs.sampledTexture(secondary));
+            return;
+        }
+        if (filter == BloomFilter::Downsample) {
+            // 首层遮罩在光栅网格上。底图重建成功时才补偿抖动，后续层始终使用零偏移。
+            const auto offset = reconstructed ? jitterUV : glm::vec2(0.f);
+            shader.setVec2("sourceOffsetUV", offset.x, offset.y);
+        }
+        if (filter == BloomFilter::Integrate) {
+            shader.setVec2("firstLevelExtent", float(target.width()), float(target.height()));
+            shader.setInt("extractHighlights", highlights ? 1 : 0);
+        }
+        if (highlights) shader.setVec2("thresholdKnee", highlights->threshold, highlights->knee);
+        bindTexture(0, "u_texture", highlights && reconstructed ? reconstructed : first);
+    }
+};
 }
 
 PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager)
     : renderContext_(renderContext), shaders_(assetManager.getShaderLibrary()) {
-	// 后处理目标保存线性 HDR，供显示阶段消费。
-	PostProcessRenderer_depthStencilState.depthTest = false;
-    PostProcessRenderer_depthStencilState.depthWrite = false;
+    depthStencil_.depthTest = false;
+    depthStencil_.depthWrite = false;
     const std::string technique = ShaderLibrary::PostProcessShaderName();
     const auto registerPass = [&](const char* variant, const char* fragment) {
         shaders_.registerPass(technique + "/" + variant, ShaderPassType::Forward,
@@ -63,10 +109,16 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
 
     PipelineColorBlendAttachment pipelineColorBlendAttachment;
     pipelineColorBlendAttachment.blendState.enabled = false;
-    PostProcessRenderer_graphicsPipeline.rasterizationState.cullMode = CullMode::None;
-    PostProcessRenderer_graphicsPipeline.rasterizationState.blendState.attachmentsBlendState.push_back(pipelineColorBlendAttachment);
+    pipeline_.rasterizationState.cullMode = CullMode::None;
+    pipeline_.rasterizationState.blendState.attachmentsBlendState.push_back(pipelineColorBlendAttachment);
 
     quad_ = createFullscreenQuad(renderContext_);
+}
+
+void PostProcessRenderer::bindPipeline(RenderContext& context, Shader& shader) {
+    pipeline_.shader = &shader;
+    context.setDepthStencilState(depthStencil_);
+    context.bindPipeline(pipeline_);
 }
 
 bool PostProcessRenderer::prepareSsaa() {
@@ -84,10 +136,7 @@ RenderGraphResourceHandle PostProcessRenderer::resolveSsaa(RenderGraph& graph, c
             if (!input || !context->beginRendering(target.framebuffer())) return RenderGraphPassResult::Skipped;
             bool bound = false;
             const bool drawn = runRenderCommand("post.ssaa", [&] {
-                PostProcessRenderer_graphicsPipeline.shader = ssaaShader_.get();
-                context->setDepthStencilState(PostProcessRenderer_depthStencilState);
-                context->bindPipeline(PostProcessRenderer_graphicsPipeline);
-                ssaaShader_->use();
+                bindPipeline(*context, *ssaaShader_);
                 ssaaShader_->setInt("sceneTexture", 0);
                 ssaaShader_->setInt("tent", filter == SsaaFilter::Tent ? 1 : 0);
                 ssaaShader_->setVec2("displayExtent", float(target.width()), float(target.height()));
@@ -149,11 +198,11 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
         ShaderHandle handle(std::string(ShaderLibrary::PostProcessShaderName()) + "/scene-highlights");
         ssaaBloomShader_ = shaders_.getPassStrict(handle, ShaderPassType::Forward, {"ENGINE_SSAA_BLOOM"});
     }
-    auto* downsample = levels > 1 || (!integrate && !highlights) ? getShader(DownSampleShader, "downsample") : nullptr;
+    auto* downsample = levels > 1 || (!integrate && !highlights) ? getShader(downsampleShader_, "downsample") : nullptr;
     auto* prefilter = integrate ? ssaaBloomShader_.get() :
         highlights ? getShader(sceneHighlightsShader_, "scene-highlights") : downsample;
-    auto* upsample = levels > 1 ? getShader(UpSampleShader, "upsample") : nullptr;
-    auto* bloom = getShader(BloomShader, "bloom");
+    auto* upsample = levels > 1 ? getShader(upsampleShader_, "upsample") : nullptr;
+    auto* bloom = getShader(bloomShader_, "bloom");
     if (!prefilter || (levels > 1 && (!downsample || !upsample)) || !bloom) return {};
 
     const auto bloomOutput = createTransientColor(rg, "post.bloom", colorTargetDesc("post/bloom", width, height, bloomSampler));
@@ -169,76 +218,51 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
                 colorTargetDesc("post/bloom-up-" + std::to_string(i), mipWidth, mipHeight, bloomSampler));
         }
     }
-    const auto firstInput = highlights ? scene.hdr : scene.emissiveMask;
-    struct Input {
-        RenderGraphResourceHandle texture;
-        const char* sampler;
-    };
-    const auto scheduleBloom = [&, this](const char* name, Shader& shader, TransientColorOutput output,
-        std::vector<Input> inputs, bool useTexelSize, float bloomIntensity = 0.0f,
-        std::optional<BloomHighlights> extraction = std::nullopt) {
-        const bool firstMask = !highlights && inputs.front().texture == scene.emissiveMask;
-        const bool downsampling = &shader == downsample;
-        std::vector<RenderGraphResourceAccess> resources{{output.color, TextureAccess::ColorAttachment}};
-        for (const auto& input : inputs) {
-            resources.emplace_back(input.texture, TextureAccess::ShaderSample);
-        }
-        const bool readsScene = inputs.front().texture == scene.hdr;
-        if (firstMask || readsScene) {
-            for (auto candidate : reconstructions) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(candidate));
-        }
+    const auto schedule = [&](const char* name, TransientColorOutput output, BloomPass pass) {
+        std::vector<RenderGraphResourceAccess> resources{
+            {output.color, TextureAccess::ColorAttachment}, {pass.source, TextureAccess::ShaderSample}};
+        if (pass.secondary.isValid()) resources.emplace_back(pass.secondary, TextureAccess::ShaderSample);
+        for (auto candidate : pass.reconstructions)
+            resources.push_back(RenderGraphResourceAccess::sampleIfWritten(candidate));
+
         rg.addPass(name, std::move(resources),
-            [this, &rg, name, &shader, output, inputs, useTexelSize, bloomIntensity, extraction,
-                firstMask, downsampling, readsScene, reconstructions, jitterUV, coordinates, finalColor = bloomOutput.color]
-            (RenderContext* context, const RenderGraphPassInputs& passInputs) {
+            [this, &rg, name, output, pass = std::move(pass), coordinates]
+            (RenderContext* context, const RenderGraphPassInputs& inputs) {
                 auto* target = rg.framebufferTarget(output.framebuffer);
                 if (!target || !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
-                PostProcessRenderer_graphicsPipeline.shader = &shader;
-                context->setDepthStencilState(PostProcessRenderer_depthStencilState);
-                context->bindPipeline(PostProcessRenderer_graphicsPipeline);
-                if (useTexelSize) {
-                    shader.setVec2("textureSize", 1.0f / target->width(), 1.0f / target->height());
-                }
-                const auto reconstructed = selectSampledFrameColor(passInputs, reconstructions);
-                if (downsampling) {
-                    const auto offset = firstMask && reconstructed.texture ? jitterUV : glm::vec2(0.f);
-                    shader.setVec2("sourceOffsetUV", offset.x, offset.y);
-                }
-                if (bloomIntensity > 0.0f) {
-                    shader.setFloat("bloomIntensity", bloomIntensity);
-                }
-                if (&shader == ssaaBloomShader_.get()) {
-                    shader.setVec2("firstLevelExtent", float(target->width()), float(target->height()));
-                    shader.setInt("extractHighlights", extraction ? 1 : 0);
-                }
-                if (extraction) shader.setVec2("thresholdKnee", extraction->threshold, extraction->knee);
-                for (std::uint32_t slot = 0; slot < inputs.size(); ++slot) {
-                    shader.setInt(inputs[slot].sampler, slot);
-                    const auto* preferred = slot == 0 && readsScene ? reconstructed.texture : nullptr;
-                    context->bindTexture2D(slot, preferred ? preferred : passInputs.sampledTexture(inputs[slot].texture));
-                }
+                bindPipeline(*context, pass.shader);
+                const auto reconstructed = selectSampledFrameColor(inputs, pass.reconstructions);
+                pass.bind(*context, *target, inputs, reconstructed.texture);
                 context->draw(*quad_, 0, 6);
                 context->endRendering();
                 if (!context->checkErrors(name)) return RenderGraphPassResult::Failed;
-                if (coordinates && output.color == finalColor && reconstructed.texture)
+                if (coordinates && pass.filter == BloomFilter::Composite && reconstructed.texture)
                     coordinates->inherit(output.color, reconstructed.handle);
                 return RenderGraphPassResult::Success;
             });
     };
 
-    scheduleBloom(highlights ? "bloom.scene-highlights" : "bloom.downsample", *prefilter, downSampleHandles[0],
-        {{firstInput, "u_texture"}}, !highlights && !integrate, 0.0f, highlights);
+    const auto firstFilter = integrate ? BloomFilter::Integrate :
+        highlights ? BloomFilter::Highlights : BloomFilter::Downsample;
+    BloomPass first{firstFilter, *prefilter, highlights ? scene.hdr : scene.emissiveMask};
+    first.reconstructions = reconstructions;
+    first.highlights = highlights;
+    first.jitterUV = jitterUV;
+    schedule(highlights ? "bloom.scene-highlights" : "bloom.downsample", downSampleHandles[0], std::move(first));
+
     for (int i = 1; i < levels; ++i) {
-        scheduleBloom("bloom.downsample", *downsample, downSampleHandles[i], {{downSampleHandles[i - 1].color, "u_texture"}}, true);
+        schedule("bloom.downsample", downSampleHandles[i], {BloomFilter::Downsample, *downsample, downSampleHandles[i - 1].color});
     }
-    auto reconstructed = downSampleHandles[levels - 1].color;
+    auto blurred = downSampleHandles[levels - 1].color;
     for (int i = levels - 2; i >= 0; --i) {
-        scheduleBloom("bloom.upsample", *upsample, upSampleHandles[i],
-            {{downSampleHandles[i].color, "curMipDownSampletexture"}, {reconstructed, "lastMipUpSampletexture"}}, true);
-        reconstructed = upSampleHandles[i].color;
+        schedule("bloom.upsample", upSampleHandles[i], {BloomFilter::Upsample, *upsample, downSampleHandles[i].color, blurred});
+        blurred = upSampleHandles[i].color;
     }
-    scheduleBloom("bloom.composite", *bloom, bloomOutput,
-        {{scene.hdr, "scene"}, {reconstructed, "bloomBlur"}}, false, settings.bloomIntensity);
+
+    BloomPass composite{BloomFilter::Composite, *bloom, scene.hdr, blurred};
+    composite.reconstructions = reconstructions;
+    composite.intensity = settings.bloomIntensity;
+    schedule("bloom.composite", bloomOutput, std::move(composite));
     return bloomOutput.color;
 }
 
@@ -375,10 +399,7 @@ void PostProcessRenderer::addShutterBlur(RenderGraph& graph, FrameColorCandidate
             !context->beginRendering(target->framebuffer())) return RenderGraphPassResult::Skipped;
 
         const bool drawn = runRenderCommand(name, [&] {
-            PostProcessRenderer_graphicsPipeline.shader = shader;
-            context->setDepthStencilState(PostProcessRenderer_depthStencilState);
-            context->bindPipeline(PostProcessRenderer_graphicsPipeline);
-            shader->use();
+            bindPipeline(*context, *shader);
             const std::array textures{color.texture, depthTexture, velocity, validity};
             const std::array uniforms{"sceneTexture", "sceneDepth", "velocityTexture", "validityTexture"};
             for (int i = 0; i < int(textures.size()); ++i) {
@@ -410,15 +431,13 @@ Shader* PostProcessRenderer::getShader(std::shared_ptr<Shader>& cached, const ch
 }
 
 PostProcessRenderer::EffectPass PostProcessRenderer::effectPass(PostProcessEffect effect) {
-    EffectPass pass;
     switch (effect) {
-    case PostProcessEffect::RadialBlur: pass.name = "post.radial"; pass.shader = getShader(RadialBlurShader, "radial-blur"); break;
-    case PostProcessEffect::Afterimage: pass.name = "post.motion"; pass.shader = getShader(afterimageShader_, "motion-blur"); break;
-    case PostProcessEffect::Cartoon: pass.name = "post.cartoon"; pass.shader = getShader(CartoonShader, "cartoon"); break;
-    case PostProcessEffect::Ripple: pass.name = "post.ripple"; pass.shader = getShader(RippleShader, "ripple"); break;
-    default: break;
+    case PostProcessEffect::RadialBlur: return {"post.radial", getShader(radialBlurShader_, "radial-blur")};
+    case PostProcessEffect::Afterimage: return {"post.motion", getShader(afterimageShader_, "motion-blur")};
+    case PostProcessEffect::Cartoon: return {"post.cartoon", getShader(cartoonShader_, "cartoon")};
+    case PostProcessEffect::Ripple: return {"post.ripple", getShader(rippleShader_, "ripple")};
+    default: return {};
     }
-    return pass;
 }
 
 static float unitValue(float value, float fallback) {
@@ -479,11 +498,8 @@ static void bindRippleSettings(Shader& shader, const PixelRippleOptions& ripple,
 
 RenderGraphPassResult PostProcessRenderer::drawEffect(RenderContext& context, RenderTarget& target, Shader& shader,
     const ResolvedPostProcess& settings, const Texture2D& input, glm::ivec2 sceneExtent, const Texture2D* previous) {
-    PostProcessRenderer_graphicsPipeline.shader = &shader;
     if (!context.beginRendering(target.framebuffer())) return RenderGraphPassResult::Skipped;
-    context.setDepthStencilState(PostProcessRenderer_depthStencilState);
-    context.bindPipeline(PostProcessRenderer_graphicsPipeline);
-    shader.use();
+    bindPipeline(context, shader);
     shader.setInt("sceneTexture", 0);
     context.bindTexture2D(0, &input);
     if (previous) {
