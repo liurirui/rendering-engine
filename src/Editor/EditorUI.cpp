@@ -670,9 +670,9 @@ void EditorUI::FaceSelection::validate(Scene& scene, Mesh* mesh) {
     if (index && (!mesh || target.resolve(scene) != mesh || lod != mesh->lod || range != mesh->range)) index.reset();
 }
 
-void EditorUI::choose(Scene& scene, SelectionItem item) {
+void EditorUI::choose(Scene& scene, SelectionItem item, SelectionScope scope) {
     transformRejected_ = false;
-    selection_.choose(scene, item, pointerInput_.ctrl, pointerInput_.shift);
+    selection_.choose(scene, item, pointerInput_.ctrl, pointerInput_.shift, scope);
     face_ = selection_.locked().node && selection_.locked() == selection_.primary() ? lockedFace_ : FaceSelection{};
 }
 
@@ -790,13 +790,15 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     default: break;
     }
     const auto mouse = pointerInput_.pointer;
+    // 以按下时的修饰键决定目标粒度，框选途中松开 Alt 也不切换模式。
+    const auto& press = box_ ? box_->press : pointerInput_;
+    const auto scope = facePicking_ || press.alt ? SelectionScope::Exact : SelectionScope::Object;
     if (box_) {
-        const auto& press = box_->press;
         box_->moved |= glm::distance(mouse, press.pointer) >= 4.f * previous->layout.uiScale;
         if (!pointerInput_.leftDown) {
             if (box_->moved) {
                 selection_ = std::move(box_->before);
-                selection_.box(scene, box_->view, press.pointer, mouse, press.ctrl, press.shift);
+                selection_.box(scene, box_->view, press.pointer, mouse, press.ctrl, press.shift, scope);
                 // 起点命中的面仅用于即时反馈。框选以拖动前的锁定范围为准。
                 lockedFace_ = box_->lockedFace;
                 face_ = selection_.locked().node && selection_.locked() == selection_.primary()
@@ -819,7 +821,7 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     if (gizmoOperation_ == GizmoOperation::Select && pointerInput_.leftDown)
         box_ = BoxDrag{selection_, face_, lockedFace_, *previous, pointerInput_};
     if (const auto id = lightIcons(scene, previous->camera, image, previous->layout.uiScale, false, mouse)) {
-        choose(scene, {id});
+        choose(scene, {id}, scope);
         return;
     }
     // screenRay 接受连续坐标，不先量化到像素中心，也不使用 TAAU 内部目标尺寸。
@@ -831,10 +833,10 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     auto* object = scene.findNode(hit->node);
     // 外观只负责显示。点击灯体优先选灯，编辑外观可在层级中显式展开网格槽。
     if (object && object->getLight()) {
-        choose(scene, {hit->node});
+        choose(scene, {hit->node}, scope);
         return;
     }
-    choose(scene, {hit->node, hit->slot});
+    choose(scene, {hit->node, hit->slot}, scope);
     if (!facePicking_ || selectedNodeId() != hit->node || selection_.primary().slot != hit->slot) return;
     auto* target = object ? object->findMesh(hit->slot) : nullptr;
     if (target && hit->hasFace) {

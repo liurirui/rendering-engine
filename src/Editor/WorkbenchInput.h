@@ -19,6 +19,7 @@ inline WorkbenchInput readWorkbenchInput() {
     input.panelKeyboard = io.WantCaptureKeyboard;
     input.ctrl = io.KeyCtrl;
     input.shift = io.KeyShift;
+    input.alt = io.KeyAlt;
     input.leftPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     input.leftDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
     input.rightDown = ImGui::IsMouseDown(ImGuiMouseButton_Right);

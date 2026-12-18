@@ -12,7 +12,7 @@ const char* sceneHint(ViewerSceneKind kind) {
     switch (kind) {
     case ViewerSceneKind::Orrery: return "查看星核材质、室内微尘与斜窗暖光，切换主机位和近景";
     case ViewerSceneKind::Windtide: return "查看外部 glTF 城区的三级高差、湖港与材质，切到街景沿主路上山";
-    case ViewerSceneKind::Showroom: return "切换机位观察车漆、灯组和轮毂，选中车身调整清漆强度和粗糙度";
+    case ViewerSceneKind::Showroom: return "点击选整车，Alt + 左键选车身调整清漆强度和粗糙度";
     case ViewerSceneKind::PbrGrid: return "比较两排材质球的金属度与粗糙度";
     case ViewerSceneKind::Temporal: return "在渲染页切换时域视图，观察移动遮挡与细线";
     case ViewerSceneKind::LocalFog: return "选择盒雾或球雾，调节消光系数";

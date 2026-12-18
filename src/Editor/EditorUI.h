@@ -184,7 +184,7 @@ private:
         bool moved = false;
     };
     std::optional<BoxDrag> box_;
-    void choose(Scene& scene, SelectionItem item);
+    void choose(Scene& scene, SelectionItem item, SelectionScope scope = SelectionScope::Exact);
     GizmoOperation gizmoOperation_ = GizmoOperation::Select;
     bool cancelInspectorDrag_ = false;
     bool cancelEffectDrag_ = false;

@@ -141,6 +141,7 @@ std::unique_ptr<SceneNode> Scene::copySubtree(const SceneNode& source) const {
         auto result = std::make_unique<SceneNode>(node.name_);
         copies.emplace(node.id_, result.get());
         result->visible_ = node.visible_;
+        result->modelInstanceRoot_ = node.modelInstanceRoot_;
         result->light_ = node.light_;
         result->fogMedium_ = node.fogMedium_;
         // 采样局部矩阵由 attach 从新播放器同步，不复制旧姿态的借用指针。
@@ -629,6 +630,7 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
     std::vector<SceneNode*>* playbackNodes) {
     // 实例化只创建场景树和实例状态。不同实例通过 shared_ptr 共享 MeshAsset 的 GPU 资源。
     auto go = std::make_unique<SceneNode>(node.name);
+    go->modelInstanceRoot_ = &node == asset.root.get();
     go->getTransform().SetSourceLocalMatrix(node.localTransform);
     if (playbackNodes && node.index < playbackNodes->size()) (*playbackNodes)[node.index] = go.get();
 

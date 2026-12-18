@@ -645,6 +645,67 @@ void verifyLightingViewport(GLFWwindow* window) {
     std::cout << "Lighting editor icon/cone vertices=" << icon << '/' << cone << ", preview and presentation clean\n";
 }
 
+void verifyModelPicking() {
+    OpenGLRenderContext context;
+    AssetManager assets(context, ".");
+    Scene scene("Model selection");
+    ProjectDocument document(scene, assets, "model-selection");
+    const auto model = assets.loadModelAsset("resources/objects/showroom/Scissor.gltf");
+    require(bool(model), "could not import the sports car");
+    const auto group = document.createGroup("Garage");
+    const auto car = document.addModel(*model);
+    require(group && car && document.reparent({car}, group, ProjectDocument::Keep::Local),
+        "could not place a car under a group");
+    scene.updateWorldTransforms();
+
+    // 相机从车前朝 -Z 看，中心射线穿过车头，目标节点由几何命中确定。
+    Camera camera({0.f, .61f, 6.f});
+    PresentedViewport view;
+    view.scene = scene.getInstanceId();
+    view.meshRevision = scene.meshEditRevision();
+    view.layout.image = view.layout.visible = {{0, 0}, {800, 600}};
+    view.camera = camera.getView(4.f / 3.f);
+    view.content = EditorDisplayContent::Scene;
+    const glm::vec2 point(400, 300);
+    const auto hit = scene.pickViewport(view.camera, point, {800, 600});
+    require(hit && hit->hasFace && hit->node != car, "car ray missed the imported child");
+
+    EditorUI editor;
+    const auto click = [&](bool alt) {
+        WorkbenchInput input;
+        input.pointer = point;
+        input.alt = alt;
+        input.leftPressed = input.leftDown = true;
+        editor.interact(scene, document, &view, routeWorkbench(input, &view, false, false));
+        input.leftPressed = input.leftDown = false;
+        editor.interact(scene, document, &view, routeWorkbench(input, &view, false, true));
+    };
+    click(false);
+    const auto& selection = editor.selection();
+    require(selection.primary() == SelectionItem{car} && !editor.selectedFace(), "car click selected a child or the garage");
+    click(true);
+    require(selection.primary() == SelectionItem{hit->node, hit->slot} && !editor.selectedFace(),
+        "Alt click did not preserve the hit slot");
+    editor.setFacePicking(true);
+    click(false);
+    require(selection.primary() == SelectionItem{hit->node, hit->slot} && editor.selectedFace() == hit->face,
+        "face picking lost the underlying car triangle");
+
+    WorkbenchSelection box;
+    box.box(scene, view, {1, 1}, {799, 599}, false, false, SelectionScope::Object);
+    require(box.items().size() == 1 && box.contains(car), "box counted individual car parts");
+    box.box(scene, view, {1, 1}, {799, 599}, true, false, SelectionScope::Object);
+    require(box.items().empty(), "Ctrl box toggled the car multiple times");
+    const auto copy = document.duplicateObject(car);
+    const auto* duplicate = scene.findNode(copy);
+    require(duplicate && !duplicate->getChildren().empty(), "car copy did not retain its hierarchy");
+    // 从精确选中的子槽切回普通 Shift 选取，范围起点也应提升到原车。
+    box.choose(scene, {hit->node, hit->slot});
+    box.choose(scene, {duplicate->getChildren().front()->getId()}, false, true, SelectionScope::Object);
+    require(box.items().size() == 2 && box.contains(car) && box.primary().node == copy,
+        "object range crossed into imported children or lost the copy");
+}
+
 void verifyAnimationViewport(GLFWwindow* window, bool present) {
     OpenGLRenderContext context;
     int width, height;
@@ -779,6 +840,19 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
     draw();
     ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    draw();
+    require(editor.selection().primary() == SelectionItem{root} && !editor.selectedFace(),
+        "default click did not select the animated model root");
+    // 按住 Alt 直接选中蒙皮载体，后续继续验证原有的子槽编辑与姿态选框。
+    // GLFW 按键回调会向系统重新读取修饰键，隐藏窗口直接重放合并后的按键与鼠标事件。
+    io.AddKeyEvent(ImGuiMod_Alt, true);
+    draw();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    draw();
+    require(editor.selection().primary().mesh(scene) == &mesh && !editor.selectedFace(),
+        "Alt click did not select the animated model slot");
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    io.AddKeyEvent(ImGuiMod_Alt, false);
     // 检查器已移到首屏，旧固定滚动量会把片段下拉框移出可见区。
     ImGui::SetScrollY(panel, 0.f);
     draw(0., "animation-selected");
@@ -1088,6 +1162,7 @@ int main(int argc, char** argv) {
         const auto path = std::filesystem::path("logs/mesh-viewport") / (newPersistentId() + ".renderproj");
         verifyViewport(window, path, false, present);
         verifyViewport(window, path, true, present);
+        verifyModelPicking();
         verifyAnimationViewport(window, present);
         verifyLightingViewport(window);
         if (!present) std::filesystem::remove(path);

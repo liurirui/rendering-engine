@@ -22,6 +22,7 @@ struct WorkbenchInput {
     bool escapeOwned = false;
     bool ctrl = false;
     bool shift = false;
+    bool alt = false;
     bool leftPressed = false;
     bool leftDown = false;
     bool rightDown = false;

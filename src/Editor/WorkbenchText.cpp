@@ -91,7 +91,7 @@ const char* translation(std::string_view key) {
         {"Snap", "吸附"},
         {"Snap steps", "移动 0.25 米，旋转 15 度，缩放 0.1 倍"},
         {"Pick faces", "拾取面"},
-        {"Pick faces hint", "开启后点击网格可选中三角面，关闭后只选网格。"},
+        {"Pick faces hint", "默认点击选中整个模型，Alt + 左键选中网格槽。开启后点击静态网格可选中三角面。"},
         {"Transform rejected", "已取消变换。请检查目标、隐藏状态、父级缩放及剪切。"},
         {"Batch color unavailable", "批量改色需要每个对象都有一个可见材质槽。多槽对象请在层级中指定槽。"},
         {"Mixed colors", "混合值，显示主选颜色。修改后统一为该颜色。"},

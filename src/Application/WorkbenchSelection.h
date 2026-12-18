@@ -15,6 +15,9 @@ struct SelectionItem {
     SceneNode* transformNode(const Scene& scene) const;
 };
 
+// 层级、材质和选面保留精确目标。视口对象模式将导入模型作为整体。
+enum class SelectionScope { Exact, Object };
+
 class WorkbenchSelection {
 public:
     using Id = SceneNode::Id;
@@ -23,9 +26,11 @@ public:
     const std::vector<SelectionItem>& items() const { return items_; }
     bool contains(Id id) const;
     void sync(const Scene& scene);
-    void choose(const Scene& scene, SelectionItem item, bool toggle = false, bool range = false);
+    void choose(const Scene& scene, SelectionItem item, bool toggle = false, bool range = false,
+        SelectionScope scope = SelectionScope::Exact);
     // 起止点均为逻辑窗口坐标，用上一成功呈现的稳定投影。只取框内的可见节点中心。
-    void box(const Scene& scene, const PresentedViewport& view, glm::vec2 a, glm::vec2 b, bool toggle, bool add);
+    void box(const Scene& scene, const PresentedViewport& view, glm::vec2 a, glm::vec2 b, bool toggle, bool add,
+        SelectionScope scope = SelectionScope::Exact);
     void toggleLock() { locked_ = locked_.node ? SelectionItem{} : primary(); }
     SelectionItem locked() const { return locked_; }
     // 调用方先同步世界矩阵。聚焦保留相机朝向，并同时满足水平和垂直视场角。
