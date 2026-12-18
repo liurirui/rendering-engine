@@ -589,9 +589,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     std::optional<ProjectAction> projectAction;
     std::string shownDemoLabel;
     std::optional<SsaaOptions> galleryPreference;
-    const auto prepareProject = [&](ViewerSceneKind previous) {
+    const auto prepareProject = [&](const ViewerProject* replaced) {
         auto& session = projects.current().session;
-        prepareViewerProjectFrame(session, previous, frameOptions, replay.tick);
+        prepareViewerProjectFrame(session, sceneKind, frameOptions, replay.tick, replaced);
         session.document().effects().bind(frameOptions);
         // 只在没有其他抗锯齿或缩放请求时给展厅选用超采样。离开时恢复原偏好。
         if (session.sceneEntry().kind == ViewerSceneKind::Orrery) {
@@ -612,7 +612,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         const auto title = shownDemoLabel.empty() ? "Render Engine | OpenGL" : "Render Engine | OpenGL | " + shownDemoLabel;
         glfwSetWindowTitle(window, title.c_str());
     };
-    prepareProject(sceneKind);
+    prepareProject(nullptr);
     if (!noUi && !workbenchUi.initialize(window, glsl_version)) {
         Logger::Error("Failed to initialize the OpenGL workbench UI.");
         return 1;
@@ -678,16 +678,10 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             projectAction.reset();
             if (update.closeWindow) break;
             if (update.previous) {
-                // 新项目不继承上一项目的区域、后处理或雾。设备参数和工作台诊断继续沿用。
-                RenderFrameOptions defaults;
-                defaults.bloom.enabled = false;
-                ProjectEffects::copySettings(frameOptions, defaults);
-                const auto oldKind = update.previous->session.sceneEntry().kind;
-                if (oldKind == projects.current().session.sceneEntry().kind) applyViewerSceneOptions(oldKind, frameOptions);
                 resetProfiler();
                 memory = {};
                 graphViewer.close();
-                prepareProject(oldKind);
+                prepareProject(update.previous.get());
                 lastView = frameOptions.viewId;
                 screenShader.reset();
                 update.previous->session.close();

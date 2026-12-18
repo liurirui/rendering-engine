@@ -32,9 +32,16 @@ ViewerProject::ViewerProject(RenderContext& context, const std::string& rootPath
     ViewerLegacyScene legacy, const ViewerShadowOptions& shadow, const ViewerImportOptions& imports, bool restored)
     : assets(context, rootPath), renderer(context, assets), session(assets, kind, legacy, shadow, imports, restored) {}
 
-void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous, RenderFrameOptions& options,
-    std::optional<unsigned> tick) {
+void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind launchKind, RenderFrameOptions& options,
+    std::optional<unsigned> tick, const ViewerProject* replaced) {
     const auto next = session.sceneEntry().kind;
+    const auto previous = replaced ? replaced->session.sceneEntry().kind : launchKind;
+    if (replaced) {
+        // 即使打开相同预设，旧项目的后处理和局部区域也不能成为新文档的默认值。
+        RenderFrameOptions defaults;
+        defaults.bloom.enabled = false;
+        ProjectEffects::copySettings(options, defaults);
+    }
     options.sceneStyle = {};
     if (previous != next) {
         if (previous == ViewerSceneKind::Windtide) {
@@ -57,8 +64,8 @@ void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous,
             options.froxelFog.enabled = false;
             options.analyticFog.extinction = RenderFrameOptions{}.analyticFog.extinction;
         }
-        applyViewerSceneOptions(next, options);
     }
+    if (replaced || previous != next) applyViewerSceneOptions(next, options);
     const auto& roots = session.scene().getRootChildren();
     if (std::any_of(roots.begin(), roots.end(), [](const auto& node) { return node->getFogMedium().has_value(); }))
         enableLocalFog(options);

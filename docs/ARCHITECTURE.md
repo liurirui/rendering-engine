@@ -353,6 +353,8 @@ RenderFrameInput
 
 ### 重复几何、户外材质与风汐岛
 
+Viewer 首次启动保留命令行参数。项目替换成功后，两个窗口宿主都通过 `prepareViewerProjectFrame` 重置文档效果，保留设备和诊断选项，应用新场景预设。相同预设重新打开也执行该步骤。随后绑定新项目保存的效果设置，未提供效果段时沿用预设。未成功替换的项目不经过此路径。
+
 风汐岛使用项目键 `viewer-harbor`。新建时，`ViewerProjects::create` 从场景条目的 `projectTemplate` 读取 `resources/levels/Windtide.renderproj`。模板使用正式项目加载器，恢复模型、层级、材质覆盖、灯光参数和机位。初次保存要选择自己的文件。显式打开已有项目或回到已另存的场景时直接读取用户文件，避免先导入一次模板或恢复已删除的模型。
 
 地形、城区、桥梁、码头、林地与远山保存在 `resources/objects/windtide/Windtide.gltf`。该模型只引用同目录下的 `Windtide.bin` 和 `textures/`，重复房屋与树丛复用网格。模型保留基础 PBR 材质，项目另存 Toon、地表和树冠的覆盖。编辑源模型时要保留节点层级、名称和网格标识，重新导入并通过项目保存接口更新来源指纹，验证材质和网格仍然对应。

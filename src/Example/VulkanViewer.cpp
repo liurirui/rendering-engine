@@ -161,14 +161,14 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         EditorUI editor;
         if (replay.dpiReplay) editor.setFacePicking(true);
         RenderFrameOptions options = initialOptions;
-        const auto prepareProject = [&](ViewerSceneKind previous) {
+        const auto prepareProject = [&](const ViewerProject* replaced) {
             auto& session = projects.current().session;
-            prepareViewerProjectFrame(session, previous, options, replay.tick);
+            prepareViewerProjectFrame(session, sceneKind, options, replay.tick, replaced);
             session.document().effects().bind(options);
             windowInput.bind(session);
             editor.selectNode(session.scene(), session.initialSelection(), session.sceneEntry().kind == ViewerSceneKind::PbrGrid);
         };
-        prepareProject(sceneKind);
+        prepareProject(nullptr);
         const bool showUi = !noUi && !smoke && (!imports.smoke || imports.keepWorkbenchInSmoke);
         if (showUi) glfwSetWindowSize(window.get(), 1280, 720);
         if (showUi && !workbench.initialize(window.get())) throw std::runtime_error("Could not initialize Vulkan workbench input.");
@@ -234,7 +234,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 projectAction.reset();
                 if (update.closeWindow) break;
                 if (update.previous) {
-                    prepareProject(update.previous->session.sceneEntry().kind);
+                    prepareProject(update.previous.get());
                     update.previous->session.close();
                     context.waitIdle();
                 }

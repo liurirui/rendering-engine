@@ -22,8 +22,9 @@ struct ViewerProjectUpdate {
     std::unique_ptr<ViewerProject> previous;
 };
 
-void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind previous, RenderFrameOptions& options,
-    std::optional<unsigned> tick);
+// 首次启动沿用命令行设置。替换成功后传入尚未销毁的旧项目，重建新文档的效果初值。
+void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind launchKind, RenderFrameOptions& options,
+    std::optional<unsigned> tick, const ViewerProject* replaced = nullptr);
 
 class ViewerProjects {
 public:
