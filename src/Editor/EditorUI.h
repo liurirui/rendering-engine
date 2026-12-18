@@ -108,7 +108,7 @@ private:
         ProjectDocument& document, bool filtered = false);
     char search_[128]{};
     std::unordered_set<std::uint64_t> matchingNodes_;
-    bool transformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
+    bool transformGizmo(const Scene& scene, const Bounds& selectionBounds, const CameraView& view,
         const WorkspaceRect& image, float uiScale, ProjectDocument* input);
     bool applyGizmoDelta(ProjectTransforms& transforms, const CameraView& view, const glm::vec2& viewportSize,
         const glm::vec2& mousePosition);

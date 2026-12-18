@@ -582,16 +582,18 @@ bool EditorUI::applyGizmoDelta(ProjectTransforms& transforms, const CameraView& 
     return transforms.preview(delta);
 }
 
-bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
+bool EditorUI::transformGizmo(const Scene& scene, const Bounds& selectionBounds, const CameraView& view,
     const WorkspaceRect& image, float uiScale, ProjectDocument* input) {
     const glm::mat4 viewProjection = view.viewProjection();
     auto* drawList = input ? nullptr : ImGui::GetForegroundDrawList();
     if (drawList) drawSelectionOutline(drawList, viewProjection, image, selectionBounds);
     if (gizmoOperation_ == GizmoOperation::Select) return false;
 
-    const auto axes = transformAxes(object, space_);
+    const auto* object = selection_.primary().transformNode(scene);
+    if (!object) return false;
+    const auto axes = transformAxes(*object, space_);
     if (!axes) return false;
-    gizmoPivot_ = glm::vec3(object.getTransform().worldMatrix()[3]);
+    gizmoPivot_ = glm::vec3(object->getTransform().worldMatrix()[3]);
     ImVec2 pivot;
     if (!projectWorldPoint(gizmoPivot_, viewProjection, image, pivot)) return false;
     const float axisLength = glm::max(glm::length(view.position - gizmoPivot_), .25f) * .16f;
@@ -629,7 +631,7 @@ bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, 
         gizmoDragAxisScreen_ = length > 1.e-4f ? direction / length : glm::vec2(1.f, 0.f);
         gizmoWorldPerPixel_ = !uniform && length > 1.e-4f ? axisLength / length : 0.f;
     }
-    transformRejected_ = !input->transforms().begin(selection_.items());
+    transformRejected_ = !input->transforms().beginPlacement(selection_.items());
     if (!transformRejected_) activeGizmoAxis_ = hoveredAxis;
     return true;
 }
@@ -815,7 +817,7 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
         auto* selected = scene.findNode(selectedNodeId());
         // 命中只需要主选坐标轴。选框包围盒由实际绘制时计算。
         if (scene.isVisibleInHierarchy(selected) &&
-            transformGizmo(*selected, {}, previous->camera, image, previous->layout.uiScale, &document)) return;
+            transformGizmo(scene, {}, previous->camera, image, previous->layout.uiScale, &document)) return;
     }
 
     // 按下即反馈点选。超过阈值改为框选，取消或叠加选择时使用按下前的集合。
@@ -1862,8 +1864,13 @@ void EditorUI::drawInspector(PanelContext& ui) {
     }
     if (!materialFirst) drawMaterial();
     if (ImGui::CollapsingHeader(uiText("Transform"), ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto target = pinned.node ? pinned : selection_.primary();
+        const auto* placement = target.transformNode(scene);
+        if (!placement) return;
+        if (placement != selectedObject)
+            ImGui::TextWrapped(uiText("Transform model root  %s"), nodeCaption(*placement));
         ImGui::BeginDisabled(blockInspector || activeGizmoAxis_ >= 0);
-        NodeTransform value(*selectedObject);
+        NodeTransform value(*placement);
         bool changed = ImGui::DragFloat3(fieldLabel(uiText("Position")).c_str(), &value.position.x, .05f);
         changed |= ImGui::DragFloat3(fieldLabel(uiText("Rotation")).c_str(), &value.rotation.x, .5f);
         changed |= ImGui::DragFloat3(fieldLabel(uiText("Scale")).c_str(), &value.scale.x, .05f, .01f, 100.f);
@@ -1878,8 +1885,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
                 transformRejected_ = !(pointerInput_.leftDown ? lights.preview(id, next) : lights.edit(id, original, next));
             } else {
                 auto& transforms = document.transforms();
-                const auto target = pinned.node ? pinned : selection_.primary();
-                transformRejected_ = !transforms.previewLocal(target, value) ||
+                transformRejected_ = !transforms.previewPlacementLocal(target, value) ||
                     (!pointerInput_.leftDown && !transforms.finish(true));
             }
             if (transformRejected_) cancelInspectorDrag_ = pointerInput_.leftDown;
@@ -2261,7 +2267,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
             return;
         }
         if (!selectedMesh) drawLightingExtent(*selectedObject, frame.view, image);
-        transformGizmo(*selectedObject, scene.visibleWorldBounds(*selectedObject, selectedMesh), frame.view, image, presentation.layout.uiScale, nullptr);
+        transformGizmo(scene, scene.visibleWorldBounds(*selectedObject, selectedMesh), frame.view, image, presentation.layout.uiScale, nullptr);
         foreground->PopClipRect();
         if (face_.index && selectedMesh->visible) {
             auto* background = ImGui::GetBackgroundDrawList();

@@ -189,12 +189,30 @@ bool ProjectTransforms::begin(const std::vector<SelectionItem>& targets) {
     if (!document_.history().beginPreview()) return false;
     worldGesture_ = false;
     entries_ = std::move(pending);
+    selectionCount_ = targets.size();
+    return true;
+}
+
+bool ProjectTransforms::beginPlacement(const std::vector<SelectionItem>& selection) {
+    // 原选择置于前段，补入未显式选中的实例根。begin 按祖先去重，
+    // 同一实例的多个载体或根与子节点混选都只会写一次根变换。
+    auto targets = selection;
+    std::unordered_set<SceneNode::Id> ids;
+    for (const auto& source : selection) ids.insert(source.node);
+    for (const auto& source : selection) {
+        const auto* target = source.transformNode(scene_);
+        if (!target) return false;
+        if (ids.insert(target->getId()).second) targets.push_back({target->getId()});
+    }
+    if (!begin(targets)) return false;
+    selectionCount_ = selection.size();
     return true;
 }
 
 bool ProjectTransforms::matches(const std::vector<SelectionItem>& targets) const {
-    return targets.size() == entries_.size() && std::equal(entries_.begin(), entries_.end(), targets.begin(),
-        [](const auto& item, auto target) { return item.target == target; });
+    return targets.size() == selectionCount_ && targets.size() <= entries_.size() &&
+        std::equal(targets.begin(), targets.end(), entries_.begin(),
+            [](const auto& source, const auto& entry) { return source == entry.target; });
 }
 
 bool ProjectTransforms::valid() const {
@@ -271,6 +289,16 @@ bool ProjectTransforms::previewLocal(SelectionItem target, const NodeTransform& 
     if (!active() && !begin({target})) return false;
     if (worldGesture_ || entries_.size() != 1 || !(entries_.front().target == target)) return cancel();
     return show({value});
+}
+
+bool ProjectTransforms::previewPlacementLocal(SelectionItem source, const NodeTransform& value) {
+    if (!active() && !beginPlacement({source})) return false;
+    if (worldGesture_ || !matches({source})) return cancel();
+    const auto* target = source.transformNode(scene_);
+    if (!target || entries_.back().target.node != target->getId()) return cancel();
+    // 单选提升到实例根时，第一项只校验原始命中，不将根数值写回网格。
+    if (entries_.size() == 1) return show({value});
+    return show({entries_.front().before, value});
 }
 
 bool ProjectTransforms::setVisible(SceneNode& node, bool visible) {

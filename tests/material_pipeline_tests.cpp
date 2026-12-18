@@ -3623,6 +3623,125 @@ static void verifyAuthoredRootPalette(FaultInjectingContext& context) {
     require(rest == 0.f && posed == 1.f, "rounding the authored root lost relative joint motion");
 }
 
+// 以像素为单位读回发光轮廓的水平质心，验证最终蒙皮绘制也继承放置矩阵。
+static double silhouetteCenterX(RenderContext& context, const Texture2D* color, int width, int height) {
+    const auto pixels = readColor(context, color);
+    require(pixels.size() == width * height, "unexpected vampire framebuffer extent");
+    double sum = 0.;
+    int count = 0;
+    for (int i = 0; i < width * height; ++i) {
+        if (pixels[i].r < 2.f) continue;
+        sum += i % width;
+        ++count;
+    }
+    require(count > 100, "vampire silhouette not visible");
+    return sum / count;
+}
+
+static void verifySkinnedPlacement() {
+    // 使用独立上下文尺寸，避免改变其余渲染回归的 64×64 视口。
+    constexpr int width = 256, height = 192;
+    OpenGLRenderContext context;
+    context.windowsWidth = width;
+    context.windowsHeight = height;
+    AssetManager assets(context, ".");
+    Scene scene("Skinned placement");
+    ProjectDocument document(scene, assets, "vampire");
+    const auto asset = assets.loadModelAsset("resources/objects/vampire/dancing_vampire.dae");
+    require(asset && document.attachModel(*asset), "vampire import failed");
+    auto& root = *scene.getRootChildren().front();
+    auto& carrier = *scene.getMeshNodes().front();
+    auto& mesh = *carrier.getMeshes().front();
+    ModelPlaybackState state;
+    state.sample.first = ModelClipSample{0, .5};
+    require(mesh.geometryAsset()->hasSkin && &carrier != &root &&
+        scene.setModelPlayback(root.getId(), state), "expected a separately attached skinned mesh");
+
+    const auto bounds = [&] {
+        scene.updateWorldTransforms();
+        const auto result = scene.visibleWorldBounds(carrier, &mesh);
+        require(result.isValid(), "missing deformed vampire bounds");
+        return result;
+    };
+    const auto before = bounds();
+    const NodeTransform initial(root), local(carrier);
+    const auto extent = glm::length(before.max - before.min);
+    // 只用发光红色隔离实际蒙皮轮廓，避免灯光和背景影响质心。预期位移由未抖动投影计算。
+    require(mesh.setMaterialOverride("alphaMode", MaterialAlphaMode::Opaque) &&
+        mesh.setMaterialOverride("opacity", 1.f) && mesh.setMaterialOverride("map.emissive", MaterialTexture{}) &&
+        mesh.setMaterialOverride("emissive", glm::vec3(3, 0, 0)) &&
+        mesh.setMaterialOverride("doubleSided", true), "cannot highlight vampire silhouette");
+    Renderer renderer(context, assets);
+    const auto center = before.center();
+    Camera camera(center + glm::vec3(0, 0, 2.f * extent));
+    const glm::vec2 viewport(width, height);
+    const auto picked = scene.pickViewport(camera.getView(float(width) / height), .5f * viewport, viewport);
+    require(picked && picked->node == carrier.getId() && picked->slot == mesh.slotId(), "viewport missed the skin");
+    const SelectionItem hit{picked->node, picked->slot};
+    const SelectionItem tree{carrier.getId()};
+    const SelectionItem instance{root.getId()};
+    require(hit.transformNode(scene) == &root && tree.transformNode(scene) == &root &&
+        instance.transformNode(scene) == &root && hit.mesh(scene) == &mesh, "placement lost the selected slot");
+    const auto centroid = [&] {
+        return silhouetteCenterX(context, renderer.renderFrame(scene, camera).color, width, height);
+    };
+    const auto baseline = centroid();
+    const auto offset = extent * .25f;
+    const TransformDelta move{TransformTool::Translate, {}, {1, 0, 0}, offset, false};
+    auto& edits = document.transforms();
+    require(edits.beginPlacement({hit}) && edits.preview(move) && edits.finish(true), "placement was rejected");
+    const auto after = bounds();
+    std::cout << "Vampire X expected displacement=" << offset << ", deformed=" << after.min.x - before.min.x << '\n';
+    const auto projected = camera.getView(float(width) / height).viewProjection();
+    const auto screenX = [&](float x) {
+        const auto clip = projected * glm::vec4(center + glm::vec3(x, 0, 0), 1);
+        return .5f * width * clip.x / clip.w;
+    };
+    const auto actual = centroid() - baseline;
+    const auto expected = screenX(offset) - screenX(0);
+    std::cout << "Vampire projected displacement=" << expected << ", rendered=" << actual << '\n';
+    const auto close = [extent](float a, float b) { return std::abs(a - b) < extent * .0001f; };
+    auto& history = document.history();
+    require(close(after.min.x - before.min.x, offset) && std::abs(actual - expected) < 2. &&
+        NodeTransform(carrier) == local && hit.mesh(scene) == &mesh && history.undo(scene) &&
+        NodeTransform(root) == initial && std::abs(centroid() - baseline) < .1 &&
+        history.redo(scene) && close(bounds().max.x, after.max.x) && history.undo(scene),
+        "moving or undoing the picked mesh did not move the rendered skin");
+
+    // Z 轴正转四分之一圈，原最高点变成最左点。根和槽混选也只能旋转一次。
+    require(edits.beginPlacement({instance, hit}) && edits.matches({instance, hit}) &&
+        edits.preview({TransformTool::Rotate, {}, {0, 0, 1}, 90.f, false}) && edits.finish(true) &&
+        close(bounds().min.x, -before.max.y) && history.undo(scene), "mixed selection rotated the skin incorrectly");
+    require(edits.beginPlacement({tree}) && edits.preview({TransformTool::Scale, {}, {}, 1.5f, false}) &&
+        edits.finish(true) && close(bounds().max.y, before.max.y * 1.5f) && history.undo(scene),
+        "tree selection did not scale the character");
+    require(edits.beginPlacement({hit}) && edits.preview(move), "cannot preview placement");
+    mesh.visible = false;
+    require(!edits.finish(true) && NodeTransform(root) == initial, "hidden slot failed to cancel placement");
+    mesh.visible = true;
+    require(edits.setVisible(carrier, false) && root.isVisibleSelf() && !carrier.isVisibleSelf() &&
+        history.undo(scene), "slot node visibility was promoted to the whole instance");
+
+    state.playing = true;
+    auto placed = initial;
+    placed.position.x += offset;
+    require(scene.setModelPlayback(root.getId(), state) && edits.previewPlacementLocal(hit, placed) &&
+        edits.finish(true) && scene.advanceModelPlaybacks(.1) == 1 && NodeTransform(root) == placed &&
+        NodeTransform(carrier) == local, "playback overwrote the inspector placement");
+    const auto playing = bounds();
+    require(history.undo(scene) && close(playing.min.x - bounds().min.x, offset) && history.redo(scene),
+        "undo used a stale pose while playing");
+    const auto file = std::filesystem::path("logs") / (newPersistentId() + ".renderproj");
+    Scene restored("Restored actor");
+    ProjectDocument reopened(restored, assets, "vampire");
+    require(document.save(file), "could not save character placement");
+    const bool opened = reopened.open(file);
+    std::filesystem::remove(file);
+    require(opened && !reopened.missingAsset() && restored.getRootChildren().size() == 1 &&
+        restored.getMeshNodes().size() == 1 && NodeTransform(*restored.getRootChildren().front()) == placed &&
+        NodeTransform(*restored.getMeshNodes().front()) == local, "character placement did not survive reopening");
+}
+
 static void verifyModelPlayback(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     const auto model = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
@@ -5420,6 +5539,7 @@ static void run() {
     verifyMeshProject(context);
     verifyLegacyMaterialSection(context);
     verifyProjectMaterials(context);
+    verifySkinnedPlacement();
     verifyModelPlayback(context);
     verifyInstanceMorphOverride(context);
     verifyAuthoredRootPalette(context);
@@ -5668,9 +5788,8 @@ void main() {
         const auto* frameColor = renderer.render(scene, camera, options);
         require(frameColor != nullptr, "empty scene has no frame output");
         require(renderer.getRenderStats().submittedItems == 0, "empty scene submitted geometry");
-        std::vector<glm::vec4> pixels(64 * 64);
-        context.bindTexture2D(0, frameColor);
-        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
+        require(frameColor->width() == 64 && frameColor->height() == 64, "empty scene viewport changed");
+        const auto pixels = readColor(context, frameColor);
         for (const auto& pixel : pixels)
             require(glm::length(pixel - clearColor) < 1e-5f, "empty scene changed the clear color");
 

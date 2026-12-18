@@ -11,6 +11,8 @@ struct SelectionItem {
     std::optional<Mesh::SlotId> slot;
     bool operator==(const SelectionItem& other) const { return node == other.node && slot == other.slot; }
     Mesh* mesh(const Scene& scene) const;
+    // 仅用于整体平移、旋转和缩放。材质、选面与显隐始终使用原节点和槽。
+    SceneNode* transformNode(const Scene& scene) const;
 };
 
 class WorkbenchSelection {

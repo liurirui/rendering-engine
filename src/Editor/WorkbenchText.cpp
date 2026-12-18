@@ -119,6 +119,7 @@ const char* translation(std::string_view key) {
         {"Mesh  %s", "网格  %s"},
         {"Visible", "节点可见"},
         {"Transform", "变换"},
+        {"Transform model root  %s", "变换作用于模型根节点  %s"},
         {"Position", "位置"},
         {"Rotation", "旋转"},
         {"Scale", "缩放"},

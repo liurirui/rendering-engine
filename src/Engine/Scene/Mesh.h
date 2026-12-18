@@ -111,6 +111,8 @@ struct ModelAsset;
         const std::shared_ptr<const MeshAsset>& geometryAsset() const {
             return editedGeometry_ ? editedGeometry_ : source;
         }
+        // 仅判断当前槽是否携带导入的骨骼绑定，不求姿。所属实例由场景层级确定。
+        bool hasSkinBinding() const;
         // 仅用于已验证的同拓扑版本切换。传原始来源恢复继承，不改变材质或手工范围。
         void publishGeometry(const std::shared_ptr<const MeshAsset>& version);
         // 持有已发布的完整版本，使缓存清理后新实例仍能复用场景中正在编辑的共享材质。

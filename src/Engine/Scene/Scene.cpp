@@ -454,6 +454,12 @@ std::optional<MeshPose> Scene::modelMeshPose(const SceneNode& node, const Mesh& 
     return makeMeshPose(deformation, modelFromNode(node), joints, weights);
 }
 
+bool Mesh::hasSkinBinding() const {
+    const auto& geometry = geometryAsset();
+    return modelAttachment_ && geometry && geometry->hasSkin && geometry->deformation &&
+        !geometry->deformation->joints.empty();
+}
+
 const MeshPrimitive* Mesh::matchedPrimitive() const {
     const auto& geometry = geometryAsset();
     if (!geometry || primitiveId.empty() || (range && !range->valid(geometry->indices.size()))) return nullptr;

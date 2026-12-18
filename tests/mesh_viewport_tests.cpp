@@ -671,7 +671,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     MaterialTextures textures(assets, queue);
     Renderer renderer(context, assets);
     renderer.resize(width, height);
-    const Camera camera({7.5f, .33f, -6.f}, {0.f, 1.f, 0.f}, 90.f);
+    Camera camera({7.5f, .33f, -6.f}, {0.f, 1.f, 0.f}, 90.f);
     RenderFrameOptions options;
     options.display.enabled = true;
     ModelImportAction modelAction;
@@ -994,6 +994,52 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         !editor.selectedFace() && mesh.materialInstance == priorInstance && mesh.effectiveMaterialAsset() == priorBase,
         "subtree slot navigation missed the requested mesh or changed its binding");
 
+    // 载体在 X=3，实例根在原点。让两处投影都落在面板外，鼠标只命中根的 X 轴。
+    camera.setPosition({3.f, .33f, -14.f});
+    draw(0., nullptr, true);
+    require(drawnText.find("Transform model root") != std::string::npos, "skin placement target was not identified");
+    const auto project = [&](float x) {
+        const auto p = previous.camera.viewProjection() * glm::vec4(x, 0, 0, 1);
+        return glm::vec2((.5f + .5f * p.x / p.w) * viewport.x, (.5f - .5f * p.y / p.w) * viewport.y);
+    };
+    const auto start = project(1.f);
+    const auto end = project(1.5f);
+    ImGui_ImplGlfw_CursorPosCallback(window, start.x, start.y);
+    draw();
+    ImGui_ImplGlfw_KeyCallback(window, GLFW_KEY_W, 0, GLFW_PRESS, 0);
+    draw();
+    ImGui_ImplGlfw_KeyCallback(window, GLFW_KEY_W, 0, GLFW_RELEASE, 0);
+    const NodeTransform carrierBefore(*actor);
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    draw();
+    require(document.transforms().active(), "could not grab the model root gizmo through a skinned slot");
+    ImGui_ImplGlfw_CursorPosCallback(window, end.x, end.y);
+    draw();
+    ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    draw();
+    const auto dx = modelRoot->getTransform().localPosition().x;
+    std::cout << "Skinned gizmo root dx=" << dx << '\n';
+    require(std::abs(dx - .5f) < .03f && !document.transforms().active() && NodeTransform(*actor) == carrierBefore &&
+        editor.selection().primary().mesh(scene) == &mesh && document.history().undo(scene),
+        "gizmo did not move only the root or lost the selected material slot");
+
+    // 不同载体共享同一个实例根，关节自身仍保留局部操作。
+    require(SelectionItem{joint->getId()}.transformNode(scene) == joint, "bare joint lost independent editing");
+    bool testedSibling = false;
+    for (auto* sibling : scene.getMeshNodes()) {
+        if (sibling == actor) continue;
+        sibling->setVisible(true);
+        const SelectionItem other{sibling->getId()};
+        auto& edits = document.transforms();
+        require(other.transformNode(scene) == modelRoot && edits.beginPlacement({editor.selection().primary(), other}) &&
+            edits.preview({TransformTool::Translate, {}, {1, 0, 0}, 1.f, false}) &&
+            modelRoot->getTransform().localPosition().x == 1.f && edits.finish(false),
+            "shared skeleton moved more than once");
+        sibling->setVisible(false);
+        testedSibling = true;
+        break;
+    }
+    require(testedSibling, "missing second skinned carrier");
     mesh.visible = false;
     require(!scene.visibleWorldBounds(*actor, &mesh).isValid() && !scene.visibleWorldBounds(*modelRoot).isValid(),
         "hidden slot remained in its own or its parent's outline");

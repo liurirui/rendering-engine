@@ -41,6 +41,22 @@ Mesh* SelectionItem::mesh(const Scene& scene) const {
     return object ? object->findMesh(*slot) : nullptr;
 }
 
+SceneNode* SelectionItem::transformNode(const Scene& scene) const {
+    auto* object = scene.findNode(node);
+    if (!object) return nullptr;
+    const auto* picked = slot ? object->findMesh(*slot) : nullptr;
+    if (slot && !picked) return nullptr;
+    const auto root = scene.modelPlaybackRootId(node);
+    if (!root || root == node || object->getLight() || object->getFogMedium()) return object;
+
+    // 载体与骨架分属不同分支时，蒙皮会抵消载体的局部变换。选中蒙皮槽时整体放置。
+    // 无槽的树选、框选只提升纯蒙皮载体，保留无网格骨骼、混合节点和刚性附件的独立编辑。
+    const auto& meshes = object->getMeshes();
+    const bool skinned = picked ? picked->hasSkinBinding() : !meshes.empty() &&
+        std::all_of(meshes.begin(), meshes.end(), [](const auto& mesh) { return mesh->hasSkinBinding(); });
+    return skinned ? scene.findNode(root) : object;
+}
+
 bool WorkbenchSelection::contains(Id id) const {
     return std::any_of(items_.begin(), items_.end(), [id](auto item) { return item.node == id; });
 }

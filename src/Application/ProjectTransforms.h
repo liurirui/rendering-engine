@@ -37,6 +37,9 @@ public:
     ProjectTransforms(const ProjectTransforms&) = delete;
     bool active() const { return !entries_.empty(); }
     bool begin(const std::vector<SelectionItem>& targets);
+    // 视口与检查器共用放置目标。原始选择保留槽和层级校验，视口手势还要求可见。
+    bool beginPlacement(const std::vector<SelectionItem>& selection);
+    bool previewPlacementLocal(SelectionItem source, const NodeTransform& value);
     bool matches(const std::vector<SelectionItem>& targets) const;
     // 每次都从按下时的状态计算，失败自动取消整组预览。
     bool preview(const TransformDelta& delta);
@@ -59,6 +62,7 @@ private:
     struct Command;
     bool valid() const;
     bool validWorldTargets() const;
+    std::size_t selectionCount_ = 0;
     bool worldGesture_ = false;
     bool cancel();
     bool show(const std::vector<NodeTransform>& next);
