@@ -353,7 +353,7 @@ RenderFrameInput
 
 ### 重复几何、户外材质与风汐岛
 
-汽车展厅使用项目键 `viewer-showroom`，与风汐岛共用模板加载与另存流程。`resources/levels/Showroom.renderproj` 持有四个模型引用、摆放、四盏灯和五个机位。网格、材质与贴图位于 `resources/objects/showroom/`，由 glTF 导入。Example 设置棚拍环境 `Studio.hdr` 与曝光、GTAO、SSR 等预设。车窗为有色的不透明反射表面，车辆作为静态外观模型展示。
+汽车展厅使用项目键 `viewer-showroom`，与风汐岛共用模板加载与另存流程。`resources/levels/Showroom.renderproj` 持有四个模型引用、摆放、四盏棚灯、九个机位与后处理设置。Example 设置棚拍环境 `Studio.hdr` 和初始效果，项目载入时恢复已保存的曝光、GTAO、SSR 与自发光遮罩泛光。三辆车均为 `resources/objects/showroom/` 下的静态 glTF 外观高模，车窗为有色的不透明反射表面。车灯通过独立灯芯、反射杯、透镜、光导、信号灯和透明罩等几何呈现，发光强度来自材质，不依赖应用逐帧更新。
 
 Viewer 首次启动保留命令行参数。项目替换成功后，两个窗口宿主都通过 `prepareViewerProjectFrame` 重置文档效果，保留设备和诊断选项，应用新场景预设。相同预设重新打开也执行该步骤。随后绑定新项目保存的效果设置，未提供效果段时沿用预设。未成功替换的项目不经过此路径。
 
