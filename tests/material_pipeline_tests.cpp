@@ -2446,268 +2446,299 @@ static void checkHierarchy(AssetManager& assets, const std::filesystem::path& fo
     std::cout << "Hierarchy: world=15 edit=16 local=1, mirror, sibling order, undo, cycle/shear/singular rejected\n";
 }
 
-static void verifyProjectDocument(FaultInjectingContext& context) {
-    namespace fs = std::filesystem;
-    const auto folder = fs::path("logs/material-regression") / newPersistentId();
-    const auto moved = folder / "moved";
-    fs::create_directories(moved);
-    const auto read = [](const fs::path& file) {
+namespace project_document_tests {
+namespace fs = std::filesystem;
+
+// 每套用例使用独立的工作目录。同一文档中的保存、迁移和重开共享文件，重新构建场景及资产管理器。
+class ProjectCases {
+public:
+    explicit ProjectCases(FaultInjectingContext& device) : context(device) {}
+
+    void run() {
+        fs::create_directories(moved);
+        verifySceneSections();
+        verifyLightingHistory();
+        verifyEmitterAppearance();
+        verifySchemaMigration();
+        verifyPresetSlotCompatibility();
+        verifyRelocation();
+    }
+
+private:
+    FaultInjectingContext& context;
+    const fs::path folder = fs::path("logs/material-regression") / newPersistentId();
+    const fs::path moved = folder / "moved";
+
+    static std::string read(const fs::path& file) {
         std::ifstream in(file, std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(in), {});
-    };
-    {
-        // 导入矩阵在编辑层右侧。直接保存采样后的局部矩阵会重复平移或丢掉镜像。
+    }
+
+    void verifySceneSections() {
         AssetManager assets(context, ".");
         checkHierarchy(assets, folder);
-        {
-            Scene scene("Effects");
-            RenderFrameOptions options;
-            ProjectDocument doc(scene, assets, "effects");
-            auto& effects = doc.effects();
-            auto& history = doc.history();
-            effects.bind(options);
-            LightingState fog;
-            fog.fog.emplace();
-            const auto id = doc.lighting().add(fog);
-            require(id && options.froxelFog.enabled && options.froxelFog.localLighting.enabled &&
-                options.analyticFog.extinction == 0 && history.undo(scene) && !scene.findNode(id) &&
-                !options.froxelFog.enabled && options.analyticFog.extinction == AnalyticFogOptions{}.extinction &&
-                !doc.hasUnsavedChanges(), "fog switch was not part of add command");
-            auto draft = options;
-            draft.display.exposure = 2.f;
-            require(effects.edit(draft, true) && options.display.exposure == 2.f && history.canRedo() &&
-                !doc.save(folder / "effects.renderproj") && effects.finish(false) && !doc.hasUnsavedChanges() &&
-                options.display.exposure == DisplayOptions{}.exposure && history.redo(scene) &&
-                scene.findNode(id) && options.froxelFog.enabled, "effect preview ate redo or lost the fog");
-            draft = options;
-            draft.clearColor = {.25f, .5f, .1f, 1.f};
-            draft.froxelFog.enabled = false;
-            draft.froxelFog.tileSize = 12;
-            draft.froxelFog.localLighting.depthSamples = 6;
-            draft.display.exposure = 1.75f;
-            draft.display.grade.enabled = true;
-            draft.display.grade.highlights = {.1f, .2f, .3f};
-            draft.display.autoExposure.enabled = true;
-            draft.display.toneCurve = ToneCurve::Filmic;
-            draft.display.lens.enabled = true;
-            draft.display.lens.zoom = 1.25f;
-            draft.depthOfField.enabled = true;
-            draft.screenSpaceAo.algorithm = ScreenSpaceAoAlgorithm::Gtao;
-            draft.screenSpaceReflection.enabled = true;
-            draft.effect = PostProcessEffect::RadialBlur;
-            draft.radialBlur.pixelFilter.samples = RadialSampleCount::Sixteen;
-            draft.bloom.enabled = false;
-            draft.pixelRipple.radiusPx = 127.f;
-            draft.shutterBlur.samples = 11;
-            VolumeProfile zone;
-            zone.name = "同名区域";
-            zone.global = false;
-            zone.center = {3, 2, 1};
-            zone.tone.mode = VolumeOverride::Bypass;
-            draft.volumeProfiles.push_back(zone);
-            zone.tone.mode = VolumeOverride::Blend;
-            zone.weight = .4f;
-            draft.volumeProfiles.push_back(zone);
-            require(effects.edit(draft, true), "effects draft was not displayed");
-            draft.display.exposure = 2.25f;
-            const auto file = folder / "effects.renderproj";
-            require(effects.edit(draft, true) && effects.finish(true) && doc.save(file) && history.undo(scene) &&
-                options.volumeProfiles.empty() && options.froxelFog.enabled && history.redo(scene) &&
-                !doc.hasUnsavedChanges() && options.display.exposure == 2.25f, "effect drag was not atomic");
-            const auto bytes = read(file);
-            draft.volumeProfiles.front().weight = 1.1f;
-            require(!effects.edit(draft) && !doc.hasUnsavedChanges(), "bad volume accepted");
-            const auto reject = [&](std::string field, std::string value) {
-                auto bad = bytes;
-                const auto start = bad.find(field, bad.find("effects 1 "));
-                require(start != std::string::npos, "missing effect field");
-                bad.replace(start, field.size(), value);
-                std::ofstream(folder / "bad-effect.renderproj", std::ios::binary) << bad;
-                require(!doc.open(folder / "bad-effect.renderproj") && history.canUndo() && history.atSavePoint() &&
-                    options.volumeProfiles.size() == 2 && read(file) == bytes, "bad effect overwrote the live project");
-            };
-            reject("grid 12", "grid 0");
-            reject("post 2", "post 77");
-            reject("profiles ", "profiles 99999999");
-            reject("tone 0", "tone 42");
-            reject("exposure 0 2.25", "exposure 0 nan");
-            Scene fresh("Effects");
-            RenderFrameOptions live;
-            live.renderScale = .67f;
-            live.froxelFog.enabled = true;
-            live.froxelFog.measureGpu = true;
-            live.depthOfField.exportCircleOfConfusion = true;
-            live.time = 73.f;
-            live.pixelRipple.startTimeSeconds = 29.f;
-            ProjectDocument reopened(fresh, assets, "effects");
-            require(reopened.open(file), "effect project did not reopen");
-            reopened.effects().bind(live);
-            require(live.clearColor == draft.clearColor && !live.froxelFog.enabled && live.froxelFog.tileSize == 12 &&
-                live.froxelFog.localLighting.depthSamples == 6 && live.display.exposure == 2.25f &&
-                live.display.lens.zoom == 1.25f && live.display.grade.highlights == draft.display.grade.highlights &&
-                live.effect == draft.effect && live.shutterBlur.samples == 11 && live.bloom.enabled == false &&
-                live.volumeProfiles.size() == 2 && live.volumeProfiles[0].name == zone.name &&
-                live.volumeProfiles[0].tone.mode == VolumeOverride::Bypass && live.volumeProfiles[1].weight == .4f &&
-                live.renderScale == .67f && live.froxelFog.measureGpu && live.depthOfField.exportCircleOfConfusion &&
-                live.time == 73.f && live.pixelRipple.startTimeSeconds == 29.f && reopened.save(file) && read(file) == bytes,
-                "effects or host settings did not survive project load");
-            // v1 项目保持原样。v2 的场景风格独立于材质，可撤销，坏文件不能污染当前视图。
-            require(live.sceneStyle.mode == SceneStyle::Material, "legacy project inherited a lighting style");
-            auto styled = options;
-            styled.sceneStyle = {SceneStyle::Cel, .8f, .04f, {.45f, .6f, .92f}};
-            const auto styleFile = folder / "styled.renderproj";
-            require(effects.edit(styled) && options.sceneStyle.mode == SceneStyle::Cel &&
-                history.undo(scene) && options.sceneStyle.mode == SceneStyle::Material &&
-                history.redo(scene) && doc.save(styleFile), "style edit lost undo or redo");
-            auto styleText = read(styleFile);
-            const auto startStyle = styleText.find("style 2 ");
-            require(startStyle != std::string::npos && reopened.open(styleFile) &&
-                live.sceneStyle.mode == SceneStyle::Cel && live.sceneStyle.strength == .8f &&
-                live.sceneStyle.softness == .04f && live.sceneStyle.shadowTint == styled.sceneStyle.shadowTint &&
-                reopened.save(styleFile) && read(styleFile) == styleText, "lighting style did not round trip");
-            styleText.replace(startStyle, 8, "style 9 ");
-            std::ofstream(folder / "bad-style.renderproj", std::ios::binary) << styleText;
-            require(!reopened.open(folder / "bad-style.renderproj") && live.sceneStyle.mode == SceneStyle::Cel &&
-                reopened.open(file) && live.sceneStyle.mode == SceneStyle::Material, "invalid or legacy style leaked");
-            std::cout << "Effects: 2 ordered volumes, fog off, host diagnostics retained, exact round trip\n";
-        }
-        {
-            Scene scene("Viewpoints");
-            Camera camera({1, 2, 3});
-            ProjectDocument doc(scene, assets, "views");
-            auto& views = doc.cameras();
-            views.bind(camera);
-            const auto initial = views.active();
-            const auto identity = camera.getView(1.f).cameraId;
-            const auto path = folder / "views.renderproj";
-            auto& history = doc.history();
-            camera.setPosition({4, 5, 6});
-            camera.setOrientation(27, -22);
-            camera.setVerticalFov(62);
-            require(!doc.hasUnsavedChanges() && views.add() && views.active() != initial && doc.hasUnsavedChanges(),
-                "camera capture did not edit the document");
-            const auto other = views.active();
-            camera.setPosition({7, 8, 9});
-            require(views.update() && views.select(initial) && camera.position() == glm::vec3(1, 2, 3) &&
-                history.undo(scene) && views.active() == other && camera.position() == glm::vec3(7, 8, 9) &&
-                camera.getView(1.f).cameraId == identity && history.redo(scene) && doc.save(path),
-                "camera switching or history lost the pose or runtime identity");
-            require(views.select(other) && history.undo(scene) && !views.select("stale") && history.canRedo() &&
-                !doc.hasUnsavedChanges(), "stale camera edit consumed redo");
-            // 当前自由取景可不同于保存的机位，手动保存项目时两者都要保留。
-            camera.setPosition({11, 12, 13});
-            require(doc.save(path) && history.canRedo(), "free view did not save");
-            const auto bytes = read(path);
-            const auto corrupt = [&](std::string key, std::string value) {
-                auto bad = bytes;
-                const auto start = bad.find(key, bad.find("cameras 1 "));
-                require(start != std::string::npos, "missing camera field");
-                bad.replace(start, key.size(), value);
-                std::ofstream(folder / "bad-camera.renderproj", std::ios::binary) << bad;
-                require(!doc.open(folder / "bad-camera.renderproj") && history.canRedo() && history.atSavePoint() &&
-                    camera.position() == glm::vec3(11, 12, 13) && views.active() == initial && read(path) == bytes,
-                    "damaged camera replaced live data");
-            };
-            corrupt(initial, newPersistentId());
-            corrupt(other, initial);
-            corrupt(" 11 12 13 ", " nan 12 13 ");
-            corrupt(" 27 -22 62", " 27 -22 180");
-            Scene fresh("Views");
-            Camera second;
-            ProjectDocument restored(fresh, assets, "views");
-            require(restored.open(path), "camera project did not open");
-            restored.cameras().bind(second);
-            require(restored.cameras().active() == initial && second.position() == camera.position() &&
-                !restored.hasUnsavedChanges() && restored.cameras().select(other) &&
-                second.position() == glm::vec3(7, 8, 9) && second.yaw() == 27 && second.pitch() == -22 &&
-                second.verticalFov() == 62 && restored.history().undo(fresh) && !restored.hasUnsavedChanges() &&
-                restored.save(path) && read(path) == bytes, "active, live or named view lost on reopen");
-            std::cout << "Cameras: active and live distinct, switch, undo, redo, FOV and duplicate ID guards passed\n";
-        }
-        {
-            Scene ordered("Interleaved imports");
-            auto a = std::make_unique<SceneNode>("A"), b = std::make_unique<SceneNode>("B");
-            auto lamp = std::make_unique<SceneNode>("L");
-            lamp->setLight(SceneLight{});
-            const auto parent = a->getId(), child = b->getId(), light = lamp->getId();
-            require(ordered.attach(std::move(a)) && ordered.attach(std::move(b)) && ordered.attach(std::move(lamp)),
-                "cannot create interleaved roots");
-            ProjectDocument doc(ordered, assets, "ordering");
-            auto& history = doc.history();
-            const auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
-            const auto file = folder / "order.renderproj";
-            require(model && doc.reparent({child}, parent, ProjectDocument::Keep::Local) &&
-                doc.lighting().remove(light) && doc.attachModel(*model) && history.undo(ordered) && doc.save(file),
-                "cannot prepare late import");
-            const auto saved = ordered.hierarchy();
-            const auto bytes = read(file);
-            require(history.undo(ordered) && history.redo(ordered) && history.atSavePoint() &&
-                ordered.hierarchy() == saved && doc.save(file) && read(file) == bytes &&
-                history.redo(ordered) && !ordered.findNode(light), "late import moved past the saved light");
-            require(history.undo(ordered) && ordered.getRootChildren().at(1)->getId() == light,
-                "restored tail crossed the new root");
-            // 末尾模型撤销期间又收到一个异步根。重做必须回到原位置，并允许下一条结构命令继续重做。
-            auto drag = AssetDrag::capture(ordered, *ordered.getMeshNodes().front()->getMeshes().front(), AssetKind::Model, nullptr);
-            require(bool(drag), "cannot capture model for replay");
-            const auto dropped = doc.dropAsset(*drag, nullptr).root;
-            require(dropped && doc.reparent({child}, dropped, ProjectDocument::Keep::Local) &&
-                history.undo(ordered) && history.undo(ordered) && doc.attachModel(*model) && history.redo(ordered) &&
-                ordered.getRootChildren().at(3)->getId() == dropped && history.redo(ordered) &&
-                ordered.findNode(child)->getParent() == ordered.findNode(dropped), "late import reordered redone model");
-            std::cout << "Late roots: lamp and model retain insertion position, save is byte-identical, redo chain valid\n";
-        }
-        {
-            Scene objects("Groups");
-            ProjectDocument doc(objects, assets, "groups");
-            auto& history = doc.history();
-            const auto file = folder / "groups.renderproj";
-            const auto group = doc.createGroup("Pair A");
-            auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
-            require(group && model && !doc.createGroup("") && !doc.createGroup("bad\nname"),
-                "group creation or validation failed");
-            const auto first = doc.addModel(*model);
-            require(first && history.undo(objects) && !objects.findNode(first) &&
-                history.redo(objects) && objects.findNode(first) &&
-                doc.reparent({first}, group, ProjectDocument::Keep::Local), "model creation missing from history");
-            auto& original = *objects.getMeshNodes().front()->getMeshes().front();
-            const auto target = MaterialTarget::capture(objects, original, MaterialScope::Instance).value();
-            require(editMaterial(history, objects, target, {{"roughness", .25f}}), "copy material setup failed");
-            const auto copy = doc.duplicateObject(group);
-            require(copy && copy != group && objects.getMeshNodes().size() == 2, "copy of group failed");
-            auto* root = objects.findNode(copy);
-            const auto second = root->getChildren().front()->getId();
-            auto& local = *objects.getMeshNodes().back()->getMeshes().front();
-            require(second != first && original.geometryAsset() == local.geometryAsset() &&
-                original.effectiveMaterialAsset() == local.effectiveMaterialAsset() &&
-                original.materialInstance != local.materialInstance && local.resolvedMaterial().roughness == .25f &&
-                editMaterial(history, objects, MaterialTarget::capture(objects, local, MaterialScope::Instance).value(),
-                    {{"roughness", .75f}}) && original.resolvedMaterial().roughness == .25f && doc.save(file),
-                "group copy shared an instance override or failed to save");
-            const auto saved = read(file);
-            const auto order = objects.hierarchy();
-            const auto drag = AssetDrag::capture(objects, local, AssetKind::Model, nullptr).value();
-            require(doc.removeObject(copy) && !objects.findNode(second) && !doc.removeObject(copy) &&
-                history.undo(objects) && objects.findNode(copy) == root && objects.hierarchy() == order &&
-                doc.dropAsset(drag, nullptr).result == AssetDropResult::Expired && !doc.hasUnsavedChanges() &&
-                doc.save(file) && read(file) == saved && history.canRedo(), "deletion lost identity, ordering or save point");
-            AssetManager fresh(context, ".");
-            Scene reopened("Groups");
-            ProjectDocument other(reopened, fresh, "groups");
-            require(other.open(file) && reopened.getRootChildren().size() == 2 && reopened.getMeshNodes().size() == 2 &&
-                reopened.getMeshNodes().front()->getMeshes().front()->resolvedMaterial().roughness == .25f &&
-                reopened.getMeshNodes().back()->getMeshes().front()->resolvedMaterial().roughness == .75f &&
-                other.save(file) && read(file) == saved, "cold group reload changed identity or edits");
-            require(history.redo(objects) && !objects.findNode(second) && doc.save(file) && !doc.hasUnsavedChanges(),
-                "group removal not saved");
-            Scene trimmed("Groups");
-            ProjectDocument deleted(trimmed, fresh, "groups");
-            require(deleted.open(file) && trimmed.getRootChildren().size() == 1 &&
-                trimmed.getMeshNodes().size() == 1 && !deleted.history().canUndo(), "deleted group came back");
-            require(history.undo(objects) && doc.removeObject(first) && history.undo(objects) &&
-                objects.hierarchy() == order && !doc.duplicateObject(0) && !doc.removeObject(0),
-                "nested deletion or stale command changed order");
-            std::cout << "Groups: stable IDs after undo, shared source, independent overrides, cold deletion persisted\n";
-        }
+        verifyEffects(assets);
+        verifyViewpoints(assets);
+        verifyInterleavedImports(assets);
+        verifyGroups(assets);
+        verifyLocalTransforms(assets);
+    }
+
+    void verifyEffects(AssetManager& assets) {
+        Scene scene("Effects");
+        RenderFrameOptions options;
+        ProjectDocument doc(scene, assets, "effects");
+        auto& effects = doc.effects();
+        auto& history = doc.history();
+        effects.bind(options);
+        LightingState fog;
+        fog.fog.emplace();
+        const auto id = doc.lighting().add(fog);
+        require(id && options.froxelFog.enabled && options.froxelFog.localLighting.enabled &&
+            options.analyticFog.extinction == 0 && history.undo(scene) && !scene.findNode(id) &&
+            !options.froxelFog.enabled && options.analyticFog.extinction == AnalyticFogOptions{}.extinction &&
+            !doc.hasUnsavedChanges(), "fog switch was not part of add command");
+        auto draft = options;
+        draft.display.exposure = 2.f;
+        require(effects.edit(draft, true) && options.display.exposure == 2.f && history.canRedo() &&
+            !doc.save(folder / "effects.renderproj") && effects.finish(false) && !doc.hasUnsavedChanges() &&
+            options.display.exposure == DisplayOptions{}.exposure && history.redo(scene) &&
+            scene.findNode(id) && options.froxelFog.enabled, "effect preview ate redo or lost the fog");
+        draft = options;
+        draft.clearColor = {.25f, .5f, .1f, 1.f};
+        draft.froxelFog.enabled = false;
+        draft.froxelFog.tileSize = 12;
+        draft.froxelFog.localLighting.depthSamples = 6;
+        draft.display.exposure = 1.75f;
+        draft.display.grade.enabled = true;
+        draft.display.grade.highlights = {.1f, .2f, .3f};
+        draft.display.autoExposure.enabled = true;
+        draft.display.toneCurve = ToneCurve::Filmic;
+        draft.display.lens.enabled = true;
+        draft.display.lens.zoom = 1.25f;
+        draft.depthOfField.enabled = true;
+        draft.screenSpaceAo.algorithm = ScreenSpaceAoAlgorithm::Gtao;
+        draft.screenSpaceReflection.enabled = true;
+        draft.effect = PostProcessEffect::RadialBlur;
+        draft.radialBlur.pixelFilter.samples = RadialSampleCount::Sixteen;
+        draft.bloom.enabled = false;
+        draft.pixelRipple.radiusPx = 127.f;
+        draft.shutterBlur.samples = 11;
+        VolumeProfile zone;
+        zone.name = "同名区域";
+        zone.global = false;
+        zone.center = {3, 2, 1};
+        zone.tone.mode = VolumeOverride::Bypass;
+        draft.volumeProfiles.push_back(zone);
+        zone.tone.mode = VolumeOverride::Blend;
+        zone.weight = .4f;
+        draft.volumeProfiles.push_back(zone);
+        require(effects.edit(draft, true), "effects draft was not displayed");
+        draft.display.exposure = 2.25f;
+        const auto file = folder / "effects.renderproj";
+        require(effects.edit(draft, true) && effects.finish(true) && doc.save(file) && history.undo(scene) &&
+            options.volumeProfiles.empty() && options.froxelFog.enabled && history.redo(scene) &&
+            !doc.hasUnsavedChanges() && options.display.exposure == 2.25f, "effect drag was not atomic");
+        const auto bytes = read(file);
+        draft.volumeProfiles.front().weight = 1.1f;
+        require(!effects.edit(draft) && !doc.hasUnsavedChanges(), "bad volume accepted");
+        const auto reject = [&](std::string field, std::string value) {
+            auto bad = bytes;
+            const auto start = bad.find(field, bad.find("effects 1 "));
+            require(start != std::string::npos, "missing effect field");
+            bad.replace(start, field.size(), value);
+            std::ofstream(folder / "bad-effect.renderproj", std::ios::binary) << bad;
+            require(!doc.open(folder / "bad-effect.renderproj") && history.canUndo() && history.atSavePoint() &&
+                options.volumeProfiles.size() == 2 && read(file) == bytes, "bad effect overwrote the live project");
+        };
+        reject("grid 12", "grid 0");
+        reject("post 2", "post 77");
+        reject("profiles ", "profiles 99999999");
+        reject("tone 0", "tone 42");
+        reject("exposure 0 2.25", "exposure 0 nan");
+        Scene fresh("Effects");
+        RenderFrameOptions live;
+        live.renderScale = .67f;
+        live.froxelFog.enabled = true;
+        live.froxelFog.measureGpu = true;
+        live.depthOfField.exportCircleOfConfusion = true;
+        live.time = 73.f;
+        live.pixelRipple.startTimeSeconds = 29.f;
+        ProjectDocument reopened(fresh, assets, "effects");
+        require(reopened.open(file), "effect project did not reopen");
+        reopened.effects().bind(live);
+        require(live.clearColor == draft.clearColor && !live.froxelFog.enabled && live.froxelFog.tileSize == 12 &&
+            live.froxelFog.localLighting.depthSamples == 6 && live.display.exposure == 2.25f &&
+            live.display.lens.zoom == 1.25f && live.display.grade.highlights == draft.display.grade.highlights &&
+            live.effect == draft.effect && live.shutterBlur.samples == 11 && live.bloom.enabled == false &&
+            live.volumeProfiles.size() == 2 && live.volumeProfiles[0].name == zone.name &&
+            live.volumeProfiles[0].tone.mode == VolumeOverride::Bypass && live.volumeProfiles[1].weight == .4f &&
+            live.renderScale == .67f && live.froxelFog.measureGpu && live.depthOfField.exportCircleOfConfusion &&
+            live.time == 73.f && live.pixelRipple.startTimeSeconds == 29.f && reopened.save(file) && read(file) == bytes,
+            "effects or host settings did not survive project load");
+        // v1 项目保持原样。v2 的场景风格独立于材质，可撤销，坏文件不能污染当前视图。
+        require(live.sceneStyle.mode == SceneStyle::Material, "legacy project inherited a lighting style");
+        auto styled = options;
+        styled.sceneStyle = {SceneStyle::Cel, .8f, .04f, {.45f, .6f, .92f}};
+        const auto styleFile = folder / "styled.renderproj";
+        require(effects.edit(styled) && options.sceneStyle.mode == SceneStyle::Cel &&
+            history.undo(scene) && options.sceneStyle.mode == SceneStyle::Material &&
+            history.redo(scene) && doc.save(styleFile), "style edit lost undo or redo");
+        auto styleText = read(styleFile);
+        const auto startStyle = styleText.find("style 2 ");
+        require(startStyle != std::string::npos && reopened.open(styleFile) &&
+            live.sceneStyle.mode == SceneStyle::Cel && live.sceneStyle.strength == .8f &&
+            live.sceneStyle.softness == .04f && live.sceneStyle.shadowTint == styled.sceneStyle.shadowTint &&
+            reopened.save(styleFile) && read(styleFile) == styleText, "lighting style did not round trip");
+        styleText.replace(startStyle, 8, "style 9 ");
+        std::ofstream(folder / "bad-style.renderproj", std::ios::binary) << styleText;
+        require(!reopened.open(folder / "bad-style.renderproj") && live.sceneStyle.mode == SceneStyle::Cel &&
+            reopened.open(file) && live.sceneStyle.mode == SceneStyle::Material, "invalid or legacy style leaked");
+        std::cout << "Effects: 2 ordered volumes, fog off, host diagnostics retained, exact round trip\n";
+    }
+
+    void verifyViewpoints(AssetManager& assets) {
+        Scene scene("Viewpoints");
+        Camera camera({1, 2, 3});
+        ProjectDocument doc(scene, assets, "views");
+        auto& views = doc.cameras();
+        views.bind(camera);
+        const auto initial = views.active();
+        const auto identity = camera.getView(1.f).cameraId;
+        const auto path = folder / "views.renderproj";
+        auto& history = doc.history();
+        camera.setPosition({4, 5, 6});
+        camera.setOrientation(27, -22);
+        camera.setVerticalFov(62);
+        require(!doc.hasUnsavedChanges() && views.add() && views.active() != initial && doc.hasUnsavedChanges(),
+            "camera capture did not edit the document");
+        const auto other = views.active();
+        camera.setPosition({7, 8, 9});
+        require(views.update() && views.select(initial) && camera.position() == glm::vec3(1, 2, 3) &&
+            history.undo(scene) && views.active() == other && camera.position() == glm::vec3(7, 8, 9) &&
+            camera.getView(1.f).cameraId == identity && history.redo(scene) && doc.save(path),
+            "camera switching or history lost the pose or runtime identity");
+        require(views.select(other) && history.undo(scene) && !views.select("stale") && history.canRedo() &&
+            !doc.hasUnsavedChanges(), "stale camera edit consumed redo");
+        // 当前自由取景可不同于保存的机位，手动保存项目时两者都要保留。
+        camera.setPosition({11, 12, 13});
+        require(doc.save(path) && history.canRedo(), "free view did not save");
+        const auto bytes = read(path);
+        const auto corrupt = [&](std::string key, std::string value) {
+            auto bad = bytes;
+            const auto start = bad.find(key, bad.find("cameras 1 "));
+            require(start != std::string::npos, "missing camera field");
+            bad.replace(start, key.size(), value);
+            std::ofstream(folder / "bad-camera.renderproj", std::ios::binary) << bad;
+            require(!doc.open(folder / "bad-camera.renderproj") && history.canRedo() && history.atSavePoint() &&
+                camera.position() == glm::vec3(11, 12, 13) && views.active() == initial && read(path) == bytes,
+                "damaged camera replaced live data");
+        };
+        corrupt(initial, newPersistentId());
+        corrupt(other, initial);
+        corrupt(" 11 12 13 ", " nan 12 13 ");
+        corrupt(" 27 -22 62", " 27 -22 180");
+        Scene fresh("Views");
+        Camera second;
+        ProjectDocument restored(fresh, assets, "views");
+        require(restored.open(path), "camera project did not open");
+        restored.cameras().bind(second);
+        require(restored.cameras().active() == initial && second.position() == camera.position() &&
+            !restored.hasUnsavedChanges() && restored.cameras().select(other) &&
+            second.position() == glm::vec3(7, 8, 9) && second.yaw() == 27 && second.pitch() == -22 &&
+            second.verticalFov() == 62 && restored.history().undo(fresh) && !restored.hasUnsavedChanges() &&
+            restored.save(path) && read(path) == bytes, "active, live or named view lost on reopen");
+        std::cout << "Cameras: active and live distinct, switch, undo, redo, FOV and duplicate ID guards passed\n";
+    }
+
+    void verifyInterleavedImports(AssetManager& assets) {
+        Scene ordered("Interleaved imports");
+        auto a = std::make_unique<SceneNode>("A"), b = std::make_unique<SceneNode>("B");
+        auto lamp = std::make_unique<SceneNode>("L");
+        lamp->setLight(SceneLight{});
+        const auto parent = a->getId(), child = b->getId(), light = lamp->getId();
+        require(ordered.attach(std::move(a)) && ordered.attach(std::move(b)) && ordered.attach(std::move(lamp)),
+            "cannot create interleaved roots");
+        ProjectDocument doc(ordered, assets, "ordering");
+        auto& history = doc.history();
+        const auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
+        const auto file = folder / "order.renderproj";
+        require(model && doc.reparent({child}, parent, ProjectDocument::Keep::Local) &&
+            doc.lighting().remove(light) && doc.attachModel(*model) && history.undo(ordered) && doc.save(file),
+            "cannot prepare late import");
+        const auto saved = ordered.hierarchy();
+        const auto bytes = read(file);
+        require(history.undo(ordered) && history.redo(ordered) && history.atSavePoint() &&
+            ordered.hierarchy() == saved && doc.save(file) && read(file) == bytes &&
+            history.redo(ordered) && !ordered.findNode(light), "late import moved past the saved light");
+        require(history.undo(ordered) && ordered.getRootChildren().at(1)->getId() == light,
+            "restored tail crossed the new root");
+        // 末尾模型撤销期间又收到一个异步根。重做必须回到原位置，并允许下一条结构命令继续重做。
+        auto drag = AssetDrag::capture(ordered, *ordered.getMeshNodes().front()->getMeshes().front(), AssetKind::Model, nullptr);
+        require(bool(drag), "cannot capture model for replay");
+        const auto dropped = doc.dropAsset(*drag, nullptr).root;
+        require(dropped && doc.reparent({child}, dropped, ProjectDocument::Keep::Local) &&
+            history.undo(ordered) && history.undo(ordered) && doc.attachModel(*model) && history.redo(ordered) &&
+            ordered.getRootChildren().at(3)->getId() == dropped && history.redo(ordered) &&
+            ordered.findNode(child)->getParent() == ordered.findNode(dropped), "late import reordered redone model");
+        std::cout << "Late roots: lamp and model retain insertion position, save is byte-identical, redo chain valid\n";
+    }
+
+    void verifyGroups(AssetManager& assets) {
+        Scene objects("Groups");
+        ProjectDocument doc(objects, assets, "groups");
+        auto& history = doc.history();
+        const auto file = folder / "groups.renderproj";
+        const auto group = doc.createGroup("Pair A");
+        auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
+        require(group && model && !doc.createGroup("") && !doc.createGroup("bad\nname"),
+            "group creation or validation failed");
+        const auto first = doc.addModel(*model);
+        require(first && history.undo(objects) && !objects.findNode(first) &&
+            history.redo(objects) && objects.findNode(first) &&
+            doc.reparent({first}, group, ProjectDocument::Keep::Local), "model creation missing from history");
+        auto& original = *objects.getMeshNodes().front()->getMeshes().front();
+        const auto target = MaterialTarget::capture(objects, original, MaterialScope::Instance).value();
+        require(editMaterial(history, objects, target, {{"roughness", .25f}}), "copy material setup failed");
+        const auto copy = doc.duplicateObject(group);
+        require(copy && copy != group && objects.getMeshNodes().size() == 2, "copy of group failed");
+        auto* root = objects.findNode(copy);
+        const auto second = root->getChildren().front()->getId();
+        auto& local = *objects.getMeshNodes().back()->getMeshes().front();
+        require(second != first && original.geometryAsset() == local.geometryAsset() &&
+            original.effectiveMaterialAsset() == local.effectiveMaterialAsset() &&
+            original.materialInstance != local.materialInstance && local.resolvedMaterial().roughness == .25f &&
+            editMaterial(history, objects, MaterialTarget::capture(objects, local, MaterialScope::Instance).value(),
+                {{"roughness", .75f}}) && original.resolvedMaterial().roughness == .25f && doc.save(file),
+            "group copy shared an instance override or failed to save");
+        const auto saved = read(file);
+        const auto order = objects.hierarchy();
+        const auto drag = AssetDrag::capture(objects, local, AssetKind::Model, nullptr).value();
+        require(doc.removeObject(copy) && !objects.findNode(second) && !doc.removeObject(copy) &&
+            history.undo(objects) && objects.findNode(copy) == root && objects.hierarchy() == order &&
+            doc.dropAsset(drag, nullptr).result == AssetDropResult::Expired && !doc.hasUnsavedChanges() &&
+            doc.save(file) && read(file) == saved && history.canRedo(), "deletion lost identity, ordering or save point");
+        AssetManager fresh(context, ".");
+        Scene reopened("Groups");
+        ProjectDocument other(reopened, fresh, "groups");
+        require(other.open(file) && reopened.getRootChildren().size() == 2 && reopened.getMeshNodes().size() == 2 &&
+            reopened.getMeshNodes().front()->getMeshes().front()->resolvedMaterial().roughness == .25f &&
+            reopened.getMeshNodes().back()->getMeshes().front()->resolvedMaterial().roughness == .75f &&
+            other.save(file) && read(file) == saved, "cold group reload changed identity or edits");
+        require(history.redo(objects) && !objects.findNode(second) && doc.save(file) && !doc.hasUnsavedChanges(),
+            "group removal not saved");
+        Scene trimmed("Groups");
+        ProjectDocument deleted(trimmed, fresh, "groups");
+        require(deleted.open(file) && trimmed.getRootChildren().size() == 1 &&
+            trimmed.getMeshNodes().size() == 1 && !deleted.history().canUndo(), "deleted group came back");
+        require(history.undo(objects) && doc.removeObject(first) && history.undo(objects) &&
+            objects.hierarchy() == order && !doc.duplicateObject(0) && !doc.removeObject(0),
+            "nested deletion or stale command changed order");
+        std::cout << "Groups: stable IDs after undo, shared source, independent overrides, cold deletion persisted\n";
+    }
+
+    void verifyLocalTransforms(AssetManager& assets) {
+        // 导入矩阵在编辑层右侧。直接保存采样后的局部矩阵会重复平移或丢掉镜像。
         Scene scene("Local transforms");
         ProjectDocument project(scene, assets, "ordinary");
         const auto model = assets.loadModelAsset("tests/fixtures/uv_sampler.gltf");
@@ -2801,7 +2832,8 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
         std::cout << "Ordinary scene: mirrored TRS, hidden sibling, shared source, cold open, corrupt rollback "
             "and malformed model names rejected before attach\n";
     }
-    {
+
+    void verifyLightingHistory() {
         AssetManager assets(context, ".");
         const auto preset = [](Scene& scene) {
             auto* original = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, {1, 2, 3}, glm::vec3(1.f), 7.f));
@@ -2917,7 +2949,8 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
             !scene.findNode(fog) && !scene.findNode(copy) && !history.canUndo() && !document.hasUnsavedChanges(),
             "legacy project did not reset lighting to the preset");
     }
-    {
+
+    void verifyEmitterAppearance() {
         // 保留外观槽及其材质编辑，移除照明组件并从独立的预设重新打开。
         AssetManager assets(context, ".");
         const auto addLamp = [&](Scene& scene) {
@@ -2942,7 +2975,8 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
             copy->getMeshes().front()->resolvedMaterial().emissiveColor.b == 9.f,
             "project restored a removed light or lost its mesh material");
     }
-    {
+
+    void verifySchemaMigration() {
         const auto legacyFolder = folder / "schema2";
         fs::create_directories(legacyFolder);
         const auto legacy = legacyFolder / "saved.renderproj";
@@ -3019,8 +3053,9 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
                 "schema2 source mismatch published candidate instances");
         }
     }
+
     // 固定的旧文件不经过当前写出器。运行时重排两个预设槽后仍须按原槽恢复实例覆盖。
-    {
+    void verifyPresetSlotCompatibility() {
         AssetManager assets(context, ".");
         Scene scene("compatibility");
         auto node = std::make_unique<SceneNode>("Legacy");
@@ -3071,13 +3106,25 @@ end
                 !first.hasMaterialBindingOverride(), "invalid binding changed the scene");
         }
     }
-    const auto path = folder / "saved.renderproj";
-    const auto source = folder / "two copies.gltf";
-    const auto copy = moved / source.filename();
-    const ModelSource identified{source.filename().string(), newPersistentId(), {false}};
-    fs::copy_file("tests/fixtures/uv_sampler.gltf", source);
-    fs::copy_file(source, copy);
-    {
+
+    // 原目录和迁移目录使用同一相对模型名与持久身份。后续用例故意改写各自目录中的文件。
+    void verifyRelocation() {
+        const auto path = folder / "saved.renderproj";
+        const auto source = folder / "two copies.gltf";
+        const auto copy = moved / source.filename();
+        const ModelSource identified{source.filename().string(), newPersistentId(), {false}};
+        fs::copy_file("tests/fixtures/uv_sampler.gltf", source);
+        fs::copy_file(source, copy);
+        verifyModelDrop(identified);
+        const auto saved = verifyAtomicSave(path, source, copy, identified);
+        verifyMovedModel(path, source, copy, identified, saved);
+        verifyPresetAndPlayback(path);
+        verifyAnonymousNodes(source);
+    }
+
+    const glm::vec3 red{1.f, 0.f, 0.f};
+
+    void verifyModelDrop(const ModelSource& identified) {
         AssetManager assets(context, folder.generic_string());
         Scene scene("Model drop");
         const auto model = assets.loadModelAsset(identified);
@@ -3110,9 +3157,10 @@ end
             "dropped model did not reopen");
         std::cout << "Asset drop: same runtime root " << drop.root << ", identical project bytes, two instances reopened\n";
     }
-    const glm::vec3 red(1, 0, 0);
-    std::string saved;
-    {
+
+    std::string verifyAtomicSave(const fs::path& path, const fs::path& source, const fs::path& copy,
+        const ModelSource& identified) {
+        std::string saved;
         AssetManager assets(context, folder.generic_string());
         Scene scene("save");
         ProjectDocument project(scene, assets, "empty");
@@ -3212,8 +3260,11 @@ end
         const auto removed = scene.detach(nodes[0]);
         fs::copy_file(copy, source);
         require(removed && !project.open(path) && !b.hasMaterialOverrides(), "missing object rebound by order");
+        return saved;
     }
-    {
+
+    void verifyMovedModel(const fs::path& path, const fs::path& source, const fs::path& copy,
+        const ModelSource& identified, const std::string& saved) {
         AssetManager assets(context, moved.generic_string());
         Scene scene("reopen");
         ProjectDocument reopened(scene, assets, "empty");
@@ -3242,7 +3293,8 @@ end
             a.resolvedMaterial().roughness == .25f && reopened.history().undo(scene) &&
             a.resolvedMaterial().roughness == .625f, "reopened project did not inherit or undo");
     }
-    {
+
+    void verifyPresetAndPlayback(const fs::path& path) {
         AssetManager assets(context, ".");
         Scene scene("floor");
         auto* mesh = createViewerFloor(scene, assets);
@@ -3397,7 +3449,8 @@ end
             "preview cancellation lost the fixed display pose");
         std::cout << "Playback: two clips, independent times, sample and morph exact, invalid keys rejected, end redo passed\n";
     }
-    {
+
+    void verifyAnonymousNodes(const fs::path& source) {
         AssetManager assets(context, folder.generic_string());
         const auto file = folder / "anonymous.renderproj";
         const auto original = read("tests/fixtures/uv_sampler.gltf");
@@ -3442,6 +3495,11 @@ end
             }
         }
     }
+};
+}
+
+static void verifyProjectDocument(FaultInjectingContext& context) {
+    project_document_tests::ProjectCases(context).run();
     std::cout << "Project saved, replaced, rolled back and reopened under moved root with two instances\n";
 }
 
