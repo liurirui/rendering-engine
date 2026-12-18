@@ -38,6 +38,26 @@ bool advanceSample(const ModelAsset& asset, std::optional<ModelClipSample>& samp
     running |= looping || (elapsed > 0. ? sample->seconds < duration : sample->seconds > 0.);
     return true;
 }
+
+std::optional<double> scaledElapsed(double seconds, double rate) {
+    if (!std::isfinite(seconds) || seconds < 0.) return {};
+    const auto elapsed = seconds * rate;
+    if (!std::isfinite(elapsed)) return {};
+    return elapsed;
+}
+
+// 只推进时间。检查器提交单步时由播放命令统一求姿，预览配置不复制节点表或生成关节矩阵。
+bool advanceTime(const ModelAsset& asset, ModelPlaybackState& next, double elapsed, bool& wrapped) {
+    bool running = false;
+    // 保留零贡献片段的时间，待其参与混合再推进。它不影响停止条件和运动历史。
+    if (next.sample.blend < 1.f &&
+        !advanceSample(asset, next.sample.first, elapsed, next.looping, running, wrapped)) return false;
+    if (next.sample.blend > 0.f &&
+        !advanceSample(asset, next.sample.second, elapsed, next.looping, running, wrapped)) return false;
+    // 暂停状态下也可单步。参与混合的时间轴全部到达边界时自动停止。
+    next.playing &= running;
+    return true;
+}
 }
 
 ModelPlayback::ModelPlayback(std::shared_ptr<const ModelAsset> asset, std::shared_ptr<const ModelPose> pose,
@@ -69,28 +89,25 @@ bool ModelPlayback::publish(ModelPlaybackState next) {
 }
 
 std::optional<ModelPlaybackState> ModelPlayback::stepped(double elapsedSeconds) const {
-    auto candidate = *this;
     bool wrapped = false;
-    if (!candidate.step(elapsedSeconds, wrapped)) return {};
-    return std::move(candidate.state_);
+    const auto elapsed = scaledElapsed(elapsedSeconds, state_.rate);
+    if (!elapsed) return {};
+    auto next = state_;
+    if (*elapsed != 0. && !advanceTime(*asset_, next, *elapsed, wrapped)) return {};
+    return next;
 }
 
 bool ModelPlayback::step(double elapsedSeconds, bool& wrapped) {
     wrapped = false;
-    if (!std::isfinite(elapsedSeconds) || elapsedSeconds < 0.) return false;
-    const auto elapsed = elapsedSeconds * state_.rate;
-    if (!std::isfinite(elapsed)) return false;
-    if (elapsed == 0.) return true;
+    const auto elapsed = scaledElapsed(elapsedSeconds, state_.rate);
+    if (!elapsed) return false;
+    // 零步长保留固定时刻采集的姿态，不能以时间轴上的旧配置覆盖它。
+    if (*elapsed == 0.) return true;
     auto next = state_;
-    bool running = false;
-    // 保留零贡献片段的时间，待其参与混合再推进。它不影响停止条件和运动历史。
-    if (next.sample.blend < 1.f &&
-        !advanceSample(*asset_, next.sample.first, elapsed, next.looping, running, wrapped)) return false;
-    if (next.sample.blend > 0.f &&
-        !advanceSample(*asset_, next.sample.second, elapsed, next.looping, running, wrapped)) return false;
-    // 暂停状态下也可单步。参与混合的时间轴全部到达边界时自动停止。
-    next.playing &= running;
-    return publish(std::move(next));
+    bool crossedBoundary = false;
+    if (!advanceTime(*asset_, next, *elapsed, crossedBoundary) || !publish(std::move(next))) return false;
+    wrapped = crossedBoundary;
+    return true;
 }
 
 NAMESPACE_END

@@ -3444,6 +3444,13 @@ end
             "capture time overwrote project playback configuration");
         require(restored.samplePlaybackAt(played, 0.), "cannot sample fixed display pose");
         const auto previewPose = player->pose();
+        const auto generation = restored.findNode(played)->motionGeneration();
+        // 固定采集姿态与存档中的时间轴不同，零步长和乘速溢出都不能发布后者。
+        const auto overflow = std::numeric_limits<double>::max();
+        require(restored.stepModelPlayback(played, 0.) && player->pose() == previewPose &&
+            !player->stepped(overflow) && !restored.stepModelPlayback(played, overflow) &&
+            player->pose() == previewPose && restored.findNode(played)->motionGeneration() == generation,
+            "zero or overflowing step replaced the captured pose");
         require(opened.playbackPreview().update(played, edit) && opened.playbackPreview().finish(false) &&
             restored.modelPlayback(played)->pose() == previewPose && !opened.hasUnsavedChanges(),
             "preview cancellation lost the fixed display pose");
@@ -3833,9 +3840,26 @@ static void verifyModelPlayback(FaultInjectingContext& context) {
     require(scene.setModelPlayback(left, first) && jointA->motionGeneration() != beforeSeek,
         "seeking did not invalidate old motion");
     const auto beforeWrap = jointA->motionGeneration();
+    const auto beforeStep = playbackA->pose();
+    const auto preview = playbackA->stepped(.25);
+    require(preview && preview->sample.first->seconds == .125 && playbackA->state().sample.first->seconds == .875 &&
+        playbackA->pose() == beforeStep && !playbackA->stepped(-1.) &&
+        !playbackA->stepped(std::numeric_limits<double>::infinity()), "time preview changed the live playback");
     require(scene.advanceModelPlaybacks(.25) == 1 && scene.modelPlayback(left)->state().sample.first->seconds == .125 &&
         jointA->motionGeneration() != beforeWrap, "looping did not preserve elapsed time and mark the jump");
 
+    // 第二片段独占混合权重，倒放越过零时只回绕第二条时间轴。
+    first.rate = -1.;
+    first.sample = {ModelClipSample{0, .5}, ModelClipSample{1, .125}, 1.f};
+    require(scene.setModelPlayback(left, first), "could not prepare reverse playback");
+    const auto reverse = playbackA->stepped(.25);
+    const auto beforeReverse = jointA->motionGeneration();
+    require(reverse && reverse->sample.first->seconds == .5 && reverse->sample.second->seconds == .875 &&
+        scene.stepModelPlayback(left, .25) && playbackA->state().sample.first->seconds == .5 &&
+        playbackA->state().sample.second->seconds == .875 && jointA->motionGeneration() != beforeReverse,
+        "reverse step disagreed with the time preview");
+
+    first.rate = 1.;
     first.sample = {ModelClipSample{0, .5}, ModelClipSample{1, .5}, .5f};
     first.playing = false;
     require(scene.setModelPlayback(left, first), "could not blend local clips on the instance");

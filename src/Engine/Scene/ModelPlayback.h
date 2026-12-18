@@ -26,7 +26,7 @@ class ModelPlayback {
 public:
     const ModelAsset& asset() const { return *asset_; }
     const ModelPlaybackState& state() const { return state_; }
-    // 计算下一次单步的配置，不改变当前播放器。elapsedSeconds 为非负实秒。
+    // 只验证并推进时间配置，elapsedSeconds 为非负实秒。提交配置时才求姿并校验采样结果。
     std::optional<ModelPlaybackState> stepped(double elapsedSeconds) const;
     const std::shared_ptr<const ModelPose>& pose() const { return pose_; }
 
