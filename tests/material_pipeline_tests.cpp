@@ -1062,7 +1062,8 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     {
         Renderer nativeRenderer(context, assets);
         RenderFrameOptions native;
-        native.nativeTaa = native.display.enabled = true;
+        native.upscaler = UpscalerMode::NativeTaa;
+        native.display.enabled = true;
         native.bloom.enabled = true;
         native.clearColor = {.25f, .5f, .75f, .375f};
         context.failTexture = "temporal/scene-color:color0";
@@ -1075,7 +1076,7 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
         const auto fallbackBloom = readColor(context, fallback.color);
         Renderer rawRenderer(context, assets);
         RenderFrameOptions raw = native;
-        raw.nativeTaa = false;
+        raw.upscaler = UpscalerMode::Spatial;
         raw.jitterPixels = fallback.jitterPixels;
         require(fallbackBloom == readColor(context, rawRenderer.renderFrame(input, camera, raw).color),
             "TAA fallback shifted the emissive mask relative to the raw HDR base");
@@ -1084,7 +1085,8 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     {
         Renderer debugRenderer(context, assets);
         RenderFrameOptions debug;
-        debug.nativeTaa = debug.display.enabled = true;
+        debug.upscaler = UpscalerMode::NativeTaa;
+        debug.display.enabled = true;
         debug.temporalDebug = TemporalDebugView::Weight;
         debug.clearColor = {.5f, .25f, 0.f, 1.f};
         const auto before = context.failedTextureCount;
@@ -1300,7 +1302,7 @@ static void verifyUnsubmittedHistory(FaultInjectingContext& context) {
     input.instances.front().previousWorldMatrix = input.instances.front().worldMatrix;
     Camera camera(glm::vec3(0,0,3));
     RenderFrameOptions options;
-    options.nativeTaa = true;
+    options.upscaler = UpscalerMode::NativeTaa;
     options.viewId = {49,1};
     context.batch = std::make_shared<FrameSubmission>();
     const auto first = renderer.renderFrame(input, camera, options);
@@ -1896,7 +1898,7 @@ static void verifyFxaa(FaultInjectingContext& context) {
     }
     require(smoothedTriangle > 5 && smoothedRod > 5, "FXAA did not affect both the diagonal edge and thin rod");
 
-    options.effect = PostProcessEffect::Bloom;
+    options.bloom.enabled = true;
     // 仅处理 HDR 的泛光链无法复用缓存的两个 RGBA16F 显示目标。
     options.display.enabled = false;
     require(renderer.renderFrame(input, camera, options).color, "HDR-only Bloom frame missing");
@@ -2584,7 +2586,8 @@ private:
         };
         reject("effects 2 ", "effects 1 ");
         reject("grid 12", "grid 0");
-        reject("post 2", "post 77");
+        reject("post 1", "post 77");
+        reject("post 1 0", "post 1 -1");
         reject("profiles ", "profiles 99999999");
         reject("tone 0", "tone 42");
         reject("exposure 0 2.25", "exposure 0 nan");
@@ -5920,6 +5923,7 @@ void main() {
                 "tone mapping changed the borrowed HDR texture");
             checkDisplay(mapped);
             displayOptions.display.exposure = .75f;
+            displayOptions.bloom.enabled = true;
             displayOptions.effect = PostProcessEffect::Cartoon;
             context.failTexture = "post.cartoon:color0";
             const auto bloomFallback = renderer.renderFrame(scene, camera, displayOptions);
@@ -5998,7 +6002,7 @@ void main() {
         }
         renderer.resize(64, 64);
 
-        options.effect = PostProcessEffect::Bloom;
+        options.bloom.enabled = true;
         context.failPass = "scene/hdr:color0";
         const auto beginBefore = context.beginCount;
         require(!renderer.render(scene, camera, options) && context.beginCount == beginBefore + 1,
@@ -6019,7 +6023,7 @@ void main() {
         context.failTexture = "post/motion-b:color0";
         const auto failuresBefore = context.failedTextureCount;
         renderer.resize(67, 65);
-        options.effect = PostProcessEffect::Bloom;
+        options.effect = PostProcessEffect::None;
         expectCenter(clearColor);
         require(context.failedTextureCount == failuresBefore, "allocated Afterimage history while the effect was off");
         options.effect = PostProcessEffect::Afterimage;
@@ -6061,6 +6065,7 @@ void main() {
         expectCenter(clearColor);
         options.resetMotionHistory = false;
         options.effect = PostProcessEffect::None;
+        options.bloom.enabled = false;
 
         {
             auto firstParent = std::make_unique<SceneNode>("first parent");
@@ -6179,7 +6184,7 @@ void main() {
             "shader reload discarded the previous working program");
         debugSource.restore("resources/shaders/light_debug.frag");
 
-        options.effect = PostProcessEffect::Bloom;
+        options.bloom.enabled = true;
         const auto bloomWithMarker = readFrame(renderer.render(scene, camera, options));
         options.debugLightMarkers = false;
         const auto bloomWithoutMarker = readFrame(renderer.render(scene, camera, options));
@@ -6189,7 +6194,7 @@ void main() {
             require(glm::length(bloomDelta) < 1e-4f, "light debug pass wrote to the bloom mask");
         }
 
-        options.effect = PostProcessEffect::None;
+        options.bloom.enabled = false;
         scene.createModel("tests/fixtures/red.gltf", assets);
         auto* occluder = scene.getMeshNodes().front();
         auto* importedRoot = scene.getRootChildren().front().get();
@@ -6285,7 +6290,7 @@ void main() {
         require(sceneOnly != nullptr, "could not establish the scene pass count");
         const auto scenePixels = readFrame(sceneOnly);
         const auto scenePasses = renderer.getLastRenderGraphStats().passCount;
-        options.effect = PostProcessEffect::Bloom;
+        options.bloom.enabled = true;
         const auto bloomPixels = readFrame(renderer.render(scene, camera, options));
         const auto bloomPasses = renderer.getLastRenderGraphStats().passCount;
         require(bloomPasses == scenePasses + 5 + 4 + 1, "Bloom did not schedule five reductions, four reconstructions and a composite");
@@ -6312,21 +6317,29 @@ void main() {
         require(readFrame(renderer.render(scene, camera, options)) != bloomPixels &&
             renderer.getLastRenderGraphStats().passCount == bloomPasses + 1, "radial pass did not recover after reload");
 
-        for (const auto effect : {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
-            PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple}) {
-            options.effect = effect;
-            frameColor = renderer.render(scene, camera, options);
-            require(frameColor && frameColor->width() == 64 && frameColor->height() == 64, "invalid HDR frame output");
-            const auto expectedPasses = effect == PostProcessEffect::None ? scenePasses :
-                (effect == PostProcessEffect::Bloom ? bloomPasses : bloomPasses + 1);
-            require(renderer.getLastRenderGraphStats().passCount == expectedPasses,
-                "post effect was not scheduled");
-            const auto active = renderer.getRenderTargetPoolStats().inUseTargets;
-            require((active != 0) == (effect != PostProcessEffect::None), "frame lost its transient targets");
-            require(glGetError() == GL_NO_ERROR, "GL error in material rendering scene");
+        for (const bool bloom : {false, true}) {
+            options.bloom.enabled = bloom;
+            for (const auto effect : {PostProcessEffect::None, PostProcessEffect::RadialBlur,
+                PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple}) {
+                options.effect = effect;
+                frameColor = renderer.render(scene, camera, options);
+                require(frameColor && frameColor->width() == 64 && frameColor->height() == 64, "invalid HDR frame output");
+                const bool lens = effect != PostProcessEffect::None;
+                const auto expectedPasses = (bloom ? bloomPasses : scenePasses) + (lens ? 1 : 0);
+                require(renderer.getLastRenderGraphStats().passCount == expectedPasses, "incorrect Bloom or lens passes");
+                const auto active = renderer.getRenderTargetPoolStats().inUseTargets;
+                // 残影写入跨帧持有的双缓冲，单独启用时不借用临时目标。
+                const bool afterimage = effect == PostProcessEffect::Afterimage;
+                const bool needsTransient = bloom || (lens && !afterimage);
+                require((active != 0) == needsTransient, "unexpected transient target lifetime");
+                if (afterimage)
+                    require(frameColor->desc().debugName.rfind("post/motion-", 0) == 0, "missing persistent Afterimage target");
+                require(glGetError() == GL_NO_ERROR, "GL error in material rendering scene");
+            }
         }
         renderer.resize(97,61);
-        options.effect = PostProcessEffect::Bloom;
+        options.effect = PostProcessEffect::None;
+        options.bloom.enabled = true;
         frameColor = renderer.render(scene, camera, options);
         require(frameColor && frameColor->width() == 97 && frameColor->height() == 61, "invalid resized HDR output");
         require(glGetError() == GL_NO_ERROR, "GL error after resize");

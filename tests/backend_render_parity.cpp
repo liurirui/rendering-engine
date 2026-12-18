@@ -3189,7 +3189,7 @@ void verifyMsaa(const char* backend, RenderContext& context, const FrameCallback
     PointLight hidden(glm::vec3(-.7f, -.35f, -.4f), glm::vec3(1.0f, 0.0f, 0.0f), 0.0f);
     PointLight visible(glm::vec3(.32f, .32f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), 0.0f);
     input.pointLights = {&hidden, &visible};
-    options.effect = PostProcessEffect::Bloom;
+    options.bloom.enabled = true;
     frame = draw();
     const auto bloomSolid = readPixel(*frame.color, 14, 24);
     const auto bloomBackground = readPixel(*frame.color, 40, 40);
@@ -3209,7 +3209,7 @@ void verifyMsaa(const char* backend, RenderContext& context, const FrameCallback
         frame.displayColor->desc().debugName == "display/fxaa:color0", "MSAA, Bloom and FXAA did not compose");
 
     options.debugLightMarkers = false;
-    options.effect = PostProcessEffect::None;
+    options.bloom.enabled = false;
     renderer.resize(48, 40);
     frame = draw();
     require(frame.sceneSamples == best && frame.color->width() == 48 && frame.color->height() == 40,
@@ -3449,10 +3449,8 @@ void verifyCameraHistory(RenderContext& context, const FrameCallback& beginFrame
         return readPixel(*frame.color, 0, 0).r;
     };
     require(std::abs(captureRed(0.f, Status::FirstFrame)) < .001f, "unexpected initial camera history");
-    // 新旧名称指向同一个历史，黑到红的首个混合帧保留 10% 当前色。
-    options.effect = PostProcessEffect::MotionBlur;
+    // 同一相机从黑变红，首次混合保留 10% 当前色。
     const float accumulated = captureRed(1.f, Status::Continuous);
-    options.effect = PostProcessEffect::Afterimage;
     require(std::abs(accumulated - .1f) < .001f, "same camera did not reuse history");
     camera.emplace(glm::vec3(3, 2, 1)); // 在相同的存储位置，以完全相同的姿态重新构造。
     const float rebuilt = captureRed(2.f, Status::CameraChanged);
@@ -4123,7 +4121,7 @@ void verifyNativeMaskAlignment(RenderContext& context, AssetManager& assets, Cam
         return frame;
     };
     RenderFrameOptions options;
-    options.nativeTaa = true;
+    options.upscaler = UpscalerMode::NativeTaa;
     options.bloom.enabled = true;
     options.bloom.intensity = 1.f;
     for (int phase = 0; phase < 2; ++phase) {
@@ -4169,7 +4167,7 @@ void verifyNativeEdgeMotion(RenderContext& context, AssetManager& assets, Render
     place(*donor, 2.51f, 38, 59, 35, 50);
     place(*front, 2.5f, 48, 54, 37, 47);
     RenderFrameOptions options;
-    options.nativeTaa = true;
+    options.upscaler = UpscalerMode::NativeTaa;
     const auto draw = [&] {
         beginFrame();
         auto f = renderer.renderFrame(scene, camera, options);
@@ -4785,7 +4783,7 @@ void verifyRenderScale(RenderContext& context, const FrameCallback& beginFrame, 
         "restoring native size retained incompatible scene history");
 
     options.renderScale = .67f;
-    options.nativeTaa = true;
+    options.upscaler = UpscalerMode::NativeTaa;
     options.temporalDebug = TemporalDebugView::Velocity;
     const auto debug = render();
     verifyExtents(debug, {65, 41}, {97, 61});
@@ -5680,7 +5678,7 @@ void verifyAaCombinations(RenderContext& context, const FrameCallback& beginFram
 
     RenderFrameOptions taa;
     taa.display.enabled = true;
-    taa.nativeTaa = true;
+    taa.upscaler = UpscalerMode::NativeTaa;
     taa.sceneSamples = 4;
     taa.display.antiAliasing = DisplayAntiAliasing::FXAA;
     Renderer taaFxaa(context, assets);
@@ -5950,7 +5948,7 @@ void verifyTemporalQuality(RenderContext& context, const FrameCallback& beginFra
     ViewerTemporalDemo demo;
     require(demo.initialize(scene, assets), "could not initialize temporal quality fixture");
     RenderFrameOptions options;
-    options.nativeTaa = true;
+    options.upscaler = UpscalerMode::NativeTaa;
     options.viewId = {47, 1};
     const float focalPixels = 30.5f / std::tan(glm::radians(22.5f));
     // 独立在静态线条的平面上对每个像素积分。投影、线宽与自发光亮度均按夹具定义计算。
@@ -6058,7 +6056,7 @@ void verifyTemporalPlayback(AssetManager& assets, Renderer& renderer, Camera& ca
     ViewerTemporalDemo demo;
     require(demo.initialize(scene, assets), "could not initialize playback fixture");
     RenderFrameOptions options;
-    options.nativeTaa = true;
+    options.upscaler = UpscalerMode::NativeTaa;
     options.viewId = {46, 1};
     ViewerTemporalInput input;
     const auto submit = [&](bool pause, bool step, bool rewind, unsigned tick, ViewHistoryStatus status, bool accept = true) {
@@ -6094,7 +6092,8 @@ void verifyTemporalDebugViews(AssetManager& assets, Renderer& renderer, Camera& 
     Scene scene("Temporal debug views");
     require(addViewerBloomSample(scene, assets), "missing diagnostics geometry");
     RenderFrameOptions options;
-    options.nativeTaa = options.display.enabled = true;
+    options.upscaler = UpscalerMode::NativeTaa;
+    options.display.enabled = true;
     options.display.exposure = 1.f;
     const auto draw = [&](TemporalDebugView view, float gray) {
         options.temporalDebug = view;
@@ -6142,7 +6141,7 @@ void verifyNativeTaa(AssetManager& assets, Renderer& renderer, Camera& camera,
     };
     const auto spatial = draw();
     require(!spatial.nativeTaaApplied, "TAA ran before selection");
-    options.nativeTaa = true;
+    options.upscaler = UpscalerMode::NativeTaa;
     const auto first = draw();
     require(first.nativeTaaApplied && first.sceneSamples == 1 && first.sceneSampleFallback == SceneSampleFallback::NativeTaa &&
         first.viewHistoryStatus == ViewHistoryStatus::ReconstructionChanged && !first.previousStableView &&
@@ -6174,7 +6173,8 @@ void verifyNativeTaa(AssetManager& assets, Renderer& renderer, Camera& camera,
     const auto cut = draw();
     require(cut.nativeTaaApplied && !cut.previousStableView && !cut.previousSampling && cut.jitterPixels == first.jitterPixels &&
         readPixel(*cut.currentSceneHistory, 64, 42) == readPixel(*cut.temporalResolvedHistory, 64, 42), "native cut reused stale samples");
-    options.nativeTaa = options.resetMotionHistory = false;
+    options.upscaler = UpscalerMode::Spatial;
+    options.resetMotionHistory = false;
     const auto restored = draw();
     require(!restored.nativeTaaApplied && restored.sceneSamples == spatial.sceneSamples && restored.jitterPixels == glm::vec2(0),
         "disabling native TAA did not restore the requested scene sampling");
@@ -6811,7 +6811,7 @@ std::optional<BenchmarkSuite> selectBenchmark(const std::string& option) {
     if (option == "--measure-taa") {
         options.bloom.enabled = false;
         BenchmarkSuite suite{"TAA", {{"off", options}}, false, true};
-        options.nativeTaa = true;
+        options.upscaler = UpscalerMode::NativeTaa;
         suite.cases.push_back({"native", options});
         return suite;
     }
@@ -6885,8 +6885,8 @@ void measureFrames(const char* backend, const BenchmarkSuite& suite, SampleWindo
             if (timing) endTiming();
             endFrame();
             require(frame.color && frame.displayColor, "benchmark frame is missing");
-            if (scene) require(frame.nativeTaaApplied == mode.options.nativeTaa &&
-                (!mode.options.nativeTaa || (frame.temporalFeedback && (!i || frame.colorClippedSceneHistory))),
+            if (scene) require(frame.nativeTaaApplied == (mode.options.upscaler == UpscalerMode::NativeTaa) &&
+                (mode.options.upscaler != UpscalerMode::NativeTaa || (frame.temporalFeedback && (!i || frame.colorClippedSceneHistory))),
                 "temporal benchmark fell back or lost recursive history");
             if (mode.expectedHdr) {
                 // 每个用例都使用新资源池和固定的渲染阶段，因此首次分配的资源名称稳定。
@@ -7243,7 +7243,7 @@ void verifyVulkanSubmissionHistory(VulkanRenderContext& context, const FrameCall
     require(addViewerBloomSample(scene, assets), "missing submission geometry");
     Camera camera(glm::vec3(0,0,3));
     RenderFrameOptions options;
-    options.nativeTaa = true;
+    options.upscaler = UpscalerMode::NativeTaa;
     beginFrame();
     const auto batch = context.recordingSubmission();
     require(batch && !batch->submitted, "Vulkan prematurely reported a submission");

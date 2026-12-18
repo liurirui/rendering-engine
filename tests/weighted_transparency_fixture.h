@@ -102,7 +102,7 @@ void verifyWeightedTransparency(realtimerenderingengine::RenderContext& context,
         require(fallback.weightedTransparencyDraws == 0 && close(glm::vec3(readCenter(fallback.color)), sortedColor),
             "unsupported weighted transparency did not retain the sorted scene");
         if (expectHalfScene) {
-            options.effect = PostProcessEffect::Bloom;
+            options.bloom.enabled = true;
             const auto bloomFallback = capture();
             const auto bloomColor = glm::vec3(readCenter(bloomFallback.color));
             require(bloomFallback.hdrResourceName == "post.bloom" && bloomFallback.weightedTransparencyDraws == 0 &&
@@ -110,7 +110,7 @@ void verifyWeightedTransparency(realtimerenderingengine::RenderContext& context,
             redLayer.second->material.weightedTransparency = blueLayer.second->material.weightedTransparency = false;
             const auto bloomReference = capture();
             require(close(glm::vec3(readCenter(bloomReference.color)), bloomColor), "half-float Bloom changed during ordered fallback");
-            options.effect = PostProcessEffect::None;
+            options.bloom.enabled = false;
             options.sceneSamples = 4;
             const auto msaaFallback = capture();
             require(msaaFallback.color->desc().format == TextureFormat::RGBA16_Float &&
@@ -173,7 +173,7 @@ void verifyWeightedTransparency(realtimerenderingengine::RenderContext& context,
 
     // 令两层具有相同覆盖范围。普通混合的等效单层可同时对照 HDR 与泛光遮罩。
     options.sceneSamples = 1;
-    options.effect = PostProcessEffect::Bloom;
+    options.bloom.enabled = true;
     redLayer.first->getTransform().setLocalPosition({0.f, 0.f, .2f});
     const auto weightedBloom = capture();
     const auto weightedBloomImage = readPixels(*weightedBloom.color);

@@ -243,54 +243,27 @@ void verifyWorldTransformUpdates() {
 
 void verifyPostProcessPresets() {
     using Effect = PostProcessEffect;
-    struct PresetCase {
-        Effect effect;
-        std::optional<bool> overrideBloom;
-        bool expectedBloom;
-        Effect expectedLens;
-    };
-    // 旧宿主传入的整数预设仍对应原来的镜头效果。
-    static_assert(static_cast<int>(Effect::MotionBlur) == 3);
-    static_assert(static_cast<int>(Effect::Cartoon) == 4);
-    static_assert(static_cast<int>(Effect::Ripple) == 5);
-    const PresetCase cases[] = {
-        {Effect::None,      std::nullopt, false, Effect::None},
-        {Effect::None,      false,        false, Effect::None},
-        {Effect::None,      true,         true,  Effect::None},
-        {Effect::Bloom,     std::nullopt, true,  Effect::None},
-        {Effect::Bloom,     false,        false, Effect::None},
-        {Effect::Bloom,     true,         true,  Effect::None},
-        {Effect::RadialBlur, std::nullopt, true,  Effect::RadialBlur},
-        {Effect::RadialBlur, false,        false, Effect::RadialBlur},
-        {Effect::RadialBlur, true,         true,  Effect::RadialBlur},
-        {Effect::MotionBlur, std::nullopt, true,  Effect::Afterimage},
-        {Effect::Afterimage, std::nullopt, true,  Effect::Afterimage},
-        {Effect::Afterimage, false,        false, Effect::Afterimage}
-    };
     RenderFrameOptions options;
-    for (const auto& row : cases) {
-        options.effect = row.effect;
-        options.bloom.enabled = row.overrideBloom;
-        for (float intensity : {0.0f, 2.0f}) {
-            options.bloom.intensity = intensity;
-            const auto stages = resolvePostProcess(options);
-            require(stages.bloomEnabled == row.expectedBloom && stages.lensEffect == row.expectedLens &&
-                stages.bloomIntensity == (row.expectedBloom ? intensity : 0.0f), "incorrect legacy post-process preset");
+    require(!options.bloom.enabled, "Bloom should default to off");
+    for (Effect lens : {Effect::None, Effect::RadialBlur, Effect::Afterimage, Effect::Cartoon, Effect::Ripple, Effect::ShutterBlur}) {
+        options.effect = lens;
+        for (bool bloom : {false, true}) {
+            options.bloom.enabled = bloom;
+            for (float intensity : {0.f, 2.f}) {
+                options.bloom.intensity = intensity;
+                const auto stages = resolvePostProcess(options);
+                require(stages.lensEffect == lens && stages.bloomIntensity == (bloom ? intensity : 0.f),
+                    "lens selection and Bloom must be independent");
+            }
         }
     }
-    options.bloom.enabled.reset();
-    options.bloom.intensity = 2.0f;
-    for (Effect lens : {Effect::Afterimage, Effect::Cartoon, Effect::Ripple}) {
-        options.effect = lens;
-        const auto stages = resolvePostProcess(options);
-        require(stages.lensEffect == lens && stages.bloomIntensity == 2.0f, "legacy lens lost implicit Bloom");
-    }
+    options.bloom.enabled = true;
     for (float intensity : {-1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
         options.bloom.intensity = intensity;
         const auto stages = resolvePostProcess(options);
-        require(stages.bloomEnabled && stages.bloomIntensity == 0.0f, "invalid Bloom intensity scheduled a stage");
+        require(stages.bloomIntensity == 0.0f, "invalid Bloom intensity scheduled a stage");
     }
-    require(!resolvePostProcess(options).sceneHighlights, "legacy Bloom unexpectedly selected luminance extraction");
+    require(!resolvePostProcess(options).sceneHighlights, "emissive Bloom unexpectedly selected luminance extraction");
     options.bloom.source = BloomSource::SceneHighlights;
     options.bloom.highlights = {-1.0f, 2.0f};
     require(resolvePostProcess(options).sceneHighlights == BloomHighlights{0, 0}, "invalid Bloom knee exceeds threshold");

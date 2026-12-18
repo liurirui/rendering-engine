@@ -23,7 +23,6 @@ struct DepthStencilState {
 
 enum class AttachmentAction {
     Load,
-    None = Load, // 保留旧拼写，兼容原先要求保留附件内容的调用方。
     Clear
 };
 

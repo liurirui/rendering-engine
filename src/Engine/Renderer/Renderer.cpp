@@ -244,7 +244,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
 
 Renderer::PreparedView Renderer::prepareView(const RenderFrameInput& input, const RenderFrameOptions& options,
     bool sceneInput, RenderedFrame& frame) {
-    frame.requestedUpscaler = options.requestedUpscaler();
+    frame.requestedUpscaler = options.upscaler;
     frame.requestedUpscalerAvailability = upscalerAvailability(frame.requestedUpscaler);
     auto reconstruction = frame.requestedUpscalerAvailability == UpscalerAvailability::Available
         ? frame.requestedUpscaler : UpscalerMode::NativeTaa;
@@ -836,7 +836,7 @@ bool Renderer::updateResolution(RenderFrameOptions& options, RenderedFrame& fram
         options.renderScale = 1.f;
         options.dynamicResolution.enabled = false;
         options.upscaler = UpscalerMode::Spatial;
-        options.nativeTaa = options.useHaltonJitter = options.exportTemporalResolve = false;
+        options.useHaltonJitter = options.exportTemporalResolve = false;
         options.temporalDebug = TemporalDebugView::Off;
         options.jitterPixels = {};
         options.sceneSamples = 1;

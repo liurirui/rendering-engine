@@ -54,7 +54,7 @@ void verifyMeshEditing(Context& context, AssetManager& assets) {
     Renderer renderer(context, assets);
     Camera camera(glm::vec3(0, 0, 3));
     RenderFrameOptions options;
-    options.nativeTaa = true;
+    options.upscaler = UpscalerMode::NativeTaa;
     options.viewId = {77, 1};
     const auto frame = [&](ViewHistoryStatus expected) {
         const auto output = renderer.renderFrame(scene, camera, options);

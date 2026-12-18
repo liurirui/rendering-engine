@@ -94,9 +94,7 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
         shaders_.registerPass(technique + "/" + variant, ShaderPassType::Forward,
             { "resources/shaders/fullscreen.vert", fragment, "" });
     };
-    // 保留旧版变体，供着色器库的调用方选择。
     registerPass("ssaa", "resources/shaders/post_ssaa.frag");
-    registerPass("highlight", "resources/shaders/post_highlight.frag");
     registerPass("downsample", "resources/shaders/post_downsample.frag");
     registerPass("scene-highlights", "resources/shaders/post_scene_highlights.frag");
     registerPass("upsample", "resources/shaders/post_upsample.frag");

@@ -98,18 +98,13 @@ void extraFields(T& options, Visit visit) {
 
 template<class T>
 auto encoded(T value) {
-    if constexpr (std::is_same_v<T, std::optional<bool>>) return value ? int(*value) : -1;
-    else if constexpr (std::is_enum_v<T>) return static_cast<int>(value);
+    if constexpr (std::is_enum_v<T>) return static_cast<int>(value);
     else return value;
 }
 
 template<class T>
 void decode(std::istream& in, T& value) {
-    if constexpr (std::is_same_v<T, std::optional<bool>>) {
-        const auto raw = number<int>(in);
-        check(raw >= -1 && raw <= 1);
-        if (raw != -1) value = bool(raw);
-    } else if constexpr (std::is_same_v<T, bool>) {
+    if constexpr (std::is_same_v<T, bool>) {
         const auto raw = number(in);
         check(raw <= 1);
         value = raw != 0;

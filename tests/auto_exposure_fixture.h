@@ -241,7 +241,7 @@ void main() { color = texelFetch(hostColor, ivec2(0), 0); }
     require(context.rejectedExposureSamples() == 2, "exposure fallback test did not exercise both sampling faults");
 
     // 诊断画面覆盖常规色调映射。诊断绘制失败时，常规候选和状态仍可读。
-    options.nativeTaa = true;
+    options.upscaler = UpscalerMode::NativeTaa;
     options.temporalDebug = TemporalDebugView::Jitter;
     beginFrame();
     const auto diagnostic = renderer.renderFrame(scene, camera, options);
@@ -276,7 +276,7 @@ void main() { color = texelFetch(hostColor, ivec2(0), 0); }
     AssetManager invalidAssets(context, sources.root.generic_string());
     Renderer invalidRenderer(context, invalidAssets);
     invalidRenderer.resize(17, 13);
-    options.nativeTaa = false;
+    options.upscaler = UpscalerMode::Spatial;
     options.temporalDebug = TemporalDebugView::Off;
     options.clearColor = {outdoor, outdoor, outdoor, 1.f};
     options.display.exposure = .4f;

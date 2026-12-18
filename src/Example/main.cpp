@@ -148,7 +148,7 @@ static void applyRenderValue(const std::string& argument, RenderFrameOptions& fr
         const auto match = std::find(std::begin(names), std::end(names), value);
         if (match == std::end(names)) Logger::Warn("Unknown TAA debug view: " + value);
         else {
-            frameOptions.nativeTaa = true;
+            frameOptions.upscaler = UpscalerMode::NativeTaa;
             frameOptions.temporalDebug = static_cast<TemporalDebugView>(match - std::begin(names));
         }
     }
@@ -270,7 +270,6 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     std::filesystem::path projectPath;
     std::optional<UpscalerMode> explicitUpscaler;
     frameOptions.display.enabled = true;
-    frameOptions.bloom.enabled = false;
     std::string backend = "opengl";
     int argumentCount = 0;
     const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(
@@ -378,10 +377,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--shadow-filter=5x5") shadowOptions.filter = DirectionalShadowFilter::PCF5x5;
         else applyRenderArgument(argument, frameOptions, explicitUpscaler);
     }
-    if (explicitUpscaler) {
-        frameOptions.upscaler = *explicitUpscaler;
-        frameOptions.nativeTaa = false;
-    }
+    if (explicitUpscaler) frameOptions.upscaler = *explicitUpscaler;
     int result = 1;
     const bool smokeMode = smoke || imports.smoke || clockSmoke || windowRecovery || vulkanUiSmoke != ViewerWorkbenchSmoke::None;
     if (!sceneSpecified && sceneKind == ViewerSceneKind::Default && !smokeMode && imports.path.empty() && projectPath.empty())

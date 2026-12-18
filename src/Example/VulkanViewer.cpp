@@ -197,7 +197,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         ViewerClockSmoke clockTest(clockSmoke);
         std::optional<ProjectAction> projectAction;
         std::string shownDemoLabel;
-        const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::Bloom, PostProcessEffect::RadialBlur,
+        const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::None, PostProcessEffect::RadialBlur,
             PostProcessEffect::Afterimage, PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
         const unsigned int smokeFrames = sizeof(effects) / sizeof(effects[0]);
         unsigned int frames = 0;
@@ -506,8 +506,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if (smoke) {
                 const bool expectClear = frames == 1 || frames == 4;
                 const bool temporal = options.requestsTemporalReconstruction();
-                const bool backgroundOnly = options.effect == PostProcessEffect::None ||
-                    (temporal && options.effect == PostProcessEffect::Afterimage);
+                const bool backgroundOnly = !options.bloom.enabled && (options.effect == PostProcessEffect::None ||
+                    (temporal && options.effect == PostProcessEffect::Afterimage));
                 const bool hasExpectedHdr = frame.color && (backgroundOnly || frame.hdrResourceName.rfind("post.", 0) == 0);
                 const bool hasExpectedDisplay = frames == 1 ? !frame.displayColor :
                     frame.displayColor && frame.displayColor->width() == backbuffer.width() &&
@@ -516,7 +516,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 const glm::ivec2 expectedScene{
                     (std::max)(1, int(std::round(displayWidth * double(options.renderScale)))),
                     (std::max)(1, int(std::round(displayHeight * double(options.renderScale))))};
-                const auto requestedUpscaler = options.requestedUpscaler();
+                const auto requestedUpscaler = options.upscaler;
                 const auto expectedAvailability = renderer.upscalerAvailability(requestedUpscaler);
                 const bool usesNativeFallback = expectedAvailability != UpscalerAvailability::Available ||
                     ((requestedUpscaler == UpscalerMode::Taau || isExternalUpscaler(requestedUpscaler)) && expectedScene == expectedDisplay);

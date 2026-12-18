@@ -40,14 +40,12 @@ void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind launchKin
     if (replaced) {
         // 即使打开相同预设，旧项目的后处理和局部区域也不能成为新文档的默认值。
         RenderFrameOptions defaults;
-        defaults.bloom.enabled = false;
         ProjectEffects::copySettings(options, defaults);
     }
     options.sceneStyle = {};
     if (previous != next) {
         if (previous == ViewerSceneKind::Windtide) {
             options.analyticFog = {};
-            options.nativeTaa = false;
             options.localLighting.mode = LocalLightingOptions{}.mode;
         }
         if (previous == ViewerSceneKind::Windtide || previous == ViewerSceneKind::Showroom) {
@@ -63,7 +61,9 @@ void prepareViewerProjectFrame(ViewerSession& session, ViewerSceneKind launchKin
                 options.froxelFog.budgetTileLimit = 0;
             }
         }
-        if (previous == ViewerSceneKind::Temporal) options.nativeTaa = false;
+        if ((previous == ViewerSceneKind::Temporal || previous == ViewerSceneKind::Windtide) &&
+            options.upscaler == UpscalerMode::NativeTaa)
+            options.upscaler = UpscalerMode::Spatial;
         if (previous == ViewerSceneKind::LocalFog || previous == ViewerSceneKind::LightShaft || previous == ViewerSceneKind::Orrery) {
             options.froxelFog.enabled = false;
             options.analyticFog.extinction = RenderFrameOptions{}.analyticFog.extinction;

@@ -364,10 +364,9 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
     }
     // 下拉框修改下一帧的请求，本帧仍显示与本帧请求对应的结果。
     ImGui::BeginDisabled(ssaa.scale != SsaaScale::Off);
-    int upscaler = static_cast<int>(frameOptions.requestedUpscaler());
+    int upscaler = static_cast<int>(frameOptions.upscaler);
     if (settingCombo("Upscaler", upscaler,
         {"Spatial", "Native TAA", "TAAU", "FSR", "DLSS", "XeSS"})) {
-        frameOptions.nativeTaa = false;
         frameOptions.upscaler = static_cast<UpscalerMode>(upscaler);
     }
     if (presented) {
@@ -486,14 +485,11 @@ void EditorUI::drawLighting(RenderFrameOptions& frameOptions, const RenderedFram
 
 void EditorUI::drawPostProcessing(RenderFrameOptions& frameOptions, const RenderedFrame& frame) {
     const auto sceneSamples = frame.color ? frame.sceneSamples : 0;
-    auto selectedLens = resolvePostProcess(frameOptions).lensEffect;
+    auto& selectedLens = frameOptions.effect;
     const char* lensLabel = "";
     const auto selectEffect = [&](const char* label, PostProcessEffect effect) {
         const bool selected = selectedLens == effect;
-        if (ImGui::RadioButton(label, selected) && !selected) {
-            frameOptions.effect = effect;
-            selectedLens = effect;
-        }
+        if (ImGui::RadioButton(label, selected)) selectedLens = effect;
         if (selectedLens == effect) lensLabel = label;
     };
     selectEffect(uiText("Origin"), PostProcessEffect::None);
@@ -520,10 +516,9 @@ void EditorUI::drawPostProcessing(RenderFrameOptions& frameOptions, const Render
         if (!requestedGrid) ImGui::TextDisabled(uiText("Request an unjittered 1x scene for Shutter Blur."));
         else if (!shutter.enabled()) ImGui::TextDisabled(uiText("Set positive exposure and radius for Shutter Blur."));
     }
-    bool bloomEnabled = resolvePostProcess(frameOptions).bloomEnabled;
-    if (ImGui::Checkbox("Bloom", &bloomEnabled)) frameOptions.bloom.enabled = bloomEnabled;
-    if (bloomEnabled) {
-        auto& bloom = frameOptions.bloom;
+    auto& bloom = frameOptions.bloom;
+    ImGui::Checkbox("Bloom", &bloom.enabled);
+    if (bloom.enabled) {
         ImGui::SliderFloat(fieldLabel(uiText("Bloom intensity")).c_str(), &bloom.intensity, 0.0f, 4.0f, "%.2f");
         int source = bloom.source == BloomSource::SceneHighlights ? 1 : 0;
         if (settingCombo("Bloom source", source, {"Emissive mask", "Scene highlights"})) {

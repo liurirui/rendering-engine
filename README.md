@@ -230,7 +230,7 @@ OpenGL 和 Vulkan 工作台均可通过 **Load Model** 选择文件。读取与�
 - metallic-roughness PBR、旧式 specular-gloss 材质近似转换。
 - HDR 环境贴图、irradiance map、prefiltered environment map、BRDF LUT。
 - 方向光阴影、分簇局部照明和固定数组回退。点光和聚光灯可共享局部阴影图集。
-- HDR、Bloom、Radial Blur、Afterimage 残影、Cartoon、Ripple。旧 C++ 预设 `PostProcessEffect::MotionBlur` 仍可用于选择残影。
+- HDR、Bloom、Radial Blur、Afterimage 残影、Cartoon、Ripple。Bloom 独立开关。使用 `Afterimage` 选择屏幕残影，使用 `ShutterBlur` 选择按速度与快门时间计算的运动模糊。
 - 工作台的 Shutter Blur 用曝光秒数与单侧最大像素半径控制运动轨迹。使用单采样并关闭抖动和原生 TAA 后，移动相机或场景对象即可观察效果。开启原生 TAA 时，Afterimage 和快门均旁路；FXAA 与 SMAA 可作为原生 TAA 的后续显示滤波选项。
 - 动态窗口 resize、实时投影宽高比和 RenderTarget 统一资源管理。
 - ImGui 模型/贴图选择、光源参数和后处理选择。

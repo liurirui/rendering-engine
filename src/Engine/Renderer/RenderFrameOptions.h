@@ -17,10 +17,8 @@ NAMESPACE_START
 
 enum class PostProcessEffect {
     None,
-    Bloom,
     RadialBlur,
     Afterimage,
-    MotionBlur = Afterimage, // 兼容旧调用及已有预设数值。
     Cartoon,
     Ripple,
     ShutterBlur
@@ -151,8 +149,7 @@ struct BloomHighlights {
 };
 
 struct BloomOptions {
-    // 未指定时沿用旧版效果预设。
-    std::optional<bool> enabled;
+    bool enabled = false;
     float intensity = 1.0f;
     BloomSource source = BloomSource::EmissiveMask;
     BloomHighlights highlights;
@@ -582,8 +579,6 @@ struct RenderFrameOptions {
     bool exportTemporalResolve = false;
     // 导出光栅网格中每个 3×3 邻域最近表面的速度、预期前深度和当前深度。
     bool exportForegroundMotion = false;
-    // TAA 在单采样场景网格上运行，使用视口自己的八帧抖动和递归历史。
-    bool nativeTaa = false;
     TemporalDebugView temporalDebug = TemporalDebugView::Off;
     ShutterBlurOptions shutterBlur;
     // 场景尺寸相对显示尺寸的每轴倍率，范围 (0, 1]。默认与显示同尺寸。
@@ -613,10 +608,7 @@ struct RenderFrameOptions {
     float effectiveRenderScale() const {
         return std::isfinite(renderScale) && renderScale > 0.f ? (std::min)(renderScale, 1.f) : 1.f;
     }
-    UpscalerMode requestedUpscaler() const {
-        return upscaler == UpscalerMode::Spatial && nativeTaa ? UpscalerMode::NativeTaa : upscaler;
-    }
-    bool requestsTemporalReconstruction() const { return requestedUpscaler() != UpscalerMode::Spatial; }
+    bool requestsTemporalReconstruction() const { return upscaler != UpscalerMode::Spatial; }
     bool usesShutterBlur() const { return effect == PostProcessEffect::ShutterBlur; }
     bool needsTemporalResolve() const { return exportTemporalResolve || requestsTemporalReconstruction(); }
     bool needsForegroundMotion() const { return exportForegroundMotion || requestsTemporalReconstruction(); }
@@ -628,7 +620,6 @@ struct RenderFrameOptions {
 };
 
 struct ResolvedPostProcess {
-    bool bloomEnabled;    // 即使强度为零，解析后的开关仍可编辑。
     float bloomIntensity; // 仅在需要调度泛光阶段时为正。
     PostProcessEffect lensEffect;
     RadialBlurOptions radialBlur;
@@ -638,7 +629,6 @@ struct ResolvedPostProcess {
 };
 
 inline ResolvedPostProcess resolvePostProcess(const RenderFrameOptions& options) {
-    const bool enabled = options.bloom.enabled.value_or(options.effect != PostProcessEffect::None);
     const float intensity = options.bloom.intensity;
     std::optional<BloomHighlights> highlights;
     if (options.bloom.source == BloomSource::SceneHighlights) {
@@ -648,9 +638,8 @@ inline ResolvedPostProcess resolvePostProcess(const RenderFrameOptions& options)
         const float knee = std::isfinite(highlights->knee) ? highlights->knee : defaults.knee;
         highlights->knee = std::clamp(knee, 0.0f, highlights->threshold);
     }
-    return {enabled, enabled && std::isfinite(intensity) && intensity > 0.0f ? intensity : 0.0f,
-        options.effect == PostProcessEffect::Bloom ? PostProcessEffect::None : options.effect,
-        options.radialBlur, options.time, highlights, options.pixelRipple};
+    return {options.bloom.enabled && std::isfinite(intensity) && intensity > 0.0f ? intensity : 0.0f,
+        options.effect, options.radialBlur, options.time, highlights, options.pixelRipple};
 }
 
 NAMESPACE_END

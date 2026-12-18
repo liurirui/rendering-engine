@@ -82,7 +82,6 @@ void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options) 
     if (kind == ViewerSceneKind::Windtide) {
         options.localLighting.mode = LocalLightingMode::Clustered;
         options.display.exposure = .98f;
-        options.nativeTaa = true;
         options.analyticFog.enabled = true;
         options.analyticFog.color = {.26f, .54f, .83f};
         options.analyticFog.extinction = .00028f;
@@ -105,7 +104,9 @@ void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options) 
         }
     }
     if (kind == ViewerSceneKind::Orrery) options.display.exposure = .92f;
-    if (kind == ViewerSceneKind::Temporal) options.nativeTaa = true;
+    if ((kind == ViewerSceneKind::Temporal || kind == ViewerSceneKind::Windtide) &&
+        options.upscaler == UpscalerMode::Spatial)
+        options.upscaler = UpscalerMode::NativeTaa;
     if (kind == ViewerSceneKind::LocalFog || kind == ViewerSceneKind::LightShaft || kind == ViewerSceneKind::Orrery) {
         options.froxelFog.enabled = true;
         options.analyticFog.extinction = 0.f;
