@@ -76,6 +76,10 @@ public:
     std::uint32_t transparentFogDraws() const { return transparentFogDraws_; }
 
 private:
+    void resetFrameStats(const RenderFrameOptions& options);
+    std::shared_ptr<RenderQueue> buildRenderQueue(const RenderFrameInput& input, const CameraView& view,
+        bool enableInstancing);
+
     struct ShadowInput {
         RenderGraphResourceHandle handle;
         std::uint32_t tilesToRender = 0;
@@ -98,6 +102,10 @@ private:
         const glm::mat4& clipFromWorld);
     RenderGraphResourceHandle addOpaqueColorSnapshot(RenderGraph& graph, RenderGraphResourceHandle source,
         RenderGraphPassHandle opaquePass, const RenderTarget& sourceTarget);
+    // 只在不透明阶段结束、主颜色还未被后续阶段改写时调度。
+    void addReflectionPasses(RenderGraph& graph, ScenePassOutput& output, const CameraView& view,
+        const std::shared_ptr<const RenderQueue>& queue, const ScreenSpaceReflectionOptions& options,
+        float materialMipBias, bool composite);
     bool addOpaqueReflectionCopy(RenderGraph& graph, RenderGraphResourceHandle source, RenderGraphResourceHandle destination,
         const ColorAttachment& sceneColor);
 

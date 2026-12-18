@@ -736,13 +736,15 @@ int main(int argc, char** argv) {
         } else if (reflectionRaster || testMode == "--verify-ssr-trace") {
             if (reflectionRaster || context.supportsStorageImageFormat(TextureFormat::RGBA32_Float)) {
                 NearestStorageTextureContext reflectionContext;
-                const auto noop = [] {};
-                surface_test::verifyScreenSpaceReflection(reflectionContext, "OpenGL", !reflectionRaster, noop, noop,
+                std::uint64_t draws = 0;
+                surface_test::verifyScreenSpaceReflection(reflectionContext, "OpenGL", !reflectionRaster,
+                    [&] { reflectionContext.beginDrawStatistics(); },
+                    [&] { draws = reflectionContext.endDrawStatistics().calls; },
                     [&](const Texture2D& texture) { return readTexturePixels(reflectionContext, texture); },
                     [&] { reflectionContext.failNextDraw("scene/ssr-composite:color0"); },
                     [&] { reflectionContext.rejectNextTarget("scene/ssr-terms:color0"); },
                     [&] { reflectionContext.failNextDraw("scene/hdr:color0", 1); },
-                    [&] { reflectionContext.failNextDraw("scene/ssr-count-tiles"); });
+                    [&] { reflectionContext.failNextDraw("scene/ssr-count-tiles"); }, &draws);
                 if (!reflectionRaster) {
                     require(reflectionContext.nearestTextures() >= 2, "SSR did not allocate both nearest-only hierarchies");
                     std::cout << "OpenGL SSR used both RGBA32F hierarchies with nearest-only filtering\n";

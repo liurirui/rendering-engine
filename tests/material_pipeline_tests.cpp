@@ -136,6 +136,8 @@ public:
     bool rejectFloatVelocityValidity = false;
     bool failResolveTransition = false;
     bool injectSceneError = false;
+    bool throwNextSceneDraw = false;
+    bool insideScenePass = false;
     bool rejectDirectionalCascadeTile = false;
     bool disableGpuTimer = false;
     std::optional<double> gpuTimeFixture;
@@ -231,6 +233,8 @@ public:
             return false;
         }
         const bool started = OpenGLRenderContext::beginRendering(fbo);
+        insideScenePass = started && !fbo.colorAttachments.empty() &&
+            fbo.colorAttachments.front().texture->desc().debugName == "scene/hdr:color0";
         insideVelocityPass = started && !fbo.colorAttachments.empty() &&
             fbo.colorAttachments.front().texture->desc().debugName == "scene/velocity:color0";
         if (started && !fbo.colorAttachments.empty()) {
@@ -242,6 +246,8 @@ public:
     }
 
     void drawIndexed(const Geometry& geometry, std::uint32_t first, std::uint32_t count, PrimitiveTopology topology) override {
+        if (insideScenePass && std::exchange(throwNextSceneDraw, false))
+            throw std::runtime_error("injected forward draw failure");
         if (insideVelocityPass && (velocityFailure == VelocityFailure::Pipeline || velocityFailure == VelocityFailure::TextureLayout)) {
             const auto failure = std::exchange(velocityFailure, VelocityFailure::None);
             if (failure == VelocityFailure::TextureLayout) throw std::logic_error("injected velocity sample layout failure");
@@ -251,6 +257,7 @@ public:
     }
 
     void endRendering() override {
+        insideScenePass = false;
         const bool failDebugEnd = insideDebugPass && debugFailure == DebugFailure::End;
         if (insideDebugPass) ++debugEnds;
         insideDebugPass = false;
@@ -838,6 +845,15 @@ static void verifySceneErrorBoundary(FaultInjectingContext& context) {
         "a rejected uniform upload skipped scene pass cleanup");
     require(renderer.render(scene, camera, options) && renderer.getLastRenderGraphStats().failedPassCount == 0,
         "scene pass did not recover after a rejected uniform upload");
+    // 驱动报错与绑定后抛异常是两条路径，后者也必须配对结束场景阶段。
+    context.throwNextSceneDraw = true;
+    require(!renderer.render(scene, camera, options) && !context.throwNextSceneDraw &&
+        renderer.getLastRenderGraphStats().failedPassCount == 1, "forward exception produced a valid frame");
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebufferAfterFailure);
+    glGetIntegerv(GL_VIEWPORT, &viewportAfterFailure.x);
+    require(drawFramebufferAfterFailure == hostDrawFramebuffer && viewportAfterFailure == hostViewport &&
+        !context.insideScenePass, "forward exception left scene framebuffer or viewport active");
+    require(renderer.render(scene, camera, options), "scene did not recover after a forward exception");
     std::cout << "OpenGL uniform upload failure closed its scene pass and recovered on the next render\n";
 }
 

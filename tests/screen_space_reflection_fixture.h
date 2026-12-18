@@ -22,7 +22,7 @@ template<class BeginFrame, class EndFrame, class ReadPixels>
 void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context, const char* backend, bool supportsTrace,
     BeginFrame beginFrame, EndFrame endFrame, ReadPixels readPixels, const std::function<void()>& failComposite = {},
     const std::function<void()>& rejectTerms = {}, const std::function<void()>& failApply = {},
-    const std::function<void()>& failMeasurement = {}) {
+    const std::function<void()>& failMeasurement = {}, const std::uint64_t* drawCount = nullptr) {
     using namespace realtimerenderingengine;
     using compute_test::require;
     const glm::ivec2 extent(121, 79);
@@ -144,6 +144,23 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
     std::cout << backend << " SSR mirror center trace=" << hit.r << '/' << hit.g << '/' << hit.b << '/' << hit.a << '\n';
     require(hit.b > 2.f && hit.a > .5f, "SSR did not return the visible blue emitter on the mirror");
     verifyUnchangedHdr(polished);
+
+    // 首次合成时不导出快照，不能依赖其他全屏效果预先创建四边形。
+    options.screenSpaceReflection.enabled = true;
+    const auto directFrame = capture();
+    const auto directColor = readPixels(*directFrame.color);
+    const auto directCalls = drawCount ? *drawCount : 0;
+    options.exportOpaqueColor = true;
+    const auto exported = capture();
+    require(directFrame.screenSpaceReflectionApplied && !directFrame.opaqueColor &&
+        exported.screenSpaceReflectionApplied && exported.opaqueColor && readPixels(*exported.color) == directColor &&
+        readTrace(exported) == trace, "SSR changed when requesting the opaque snapshot");
+    if (drawCount) {
+        std::cout << "SSR draws without/with snapshot=" << directCalls << '/' << *drawCount << std::endl;
+        require(directCalls + 1 == *drawCount, "SSR made an unrequested full-screen copy");
+    }
+    options.exportOpaqueColor = false;
+    options.screenSpaceReflection.enabled = false;
 
     // 只保留镜面作为发射追踪的表面。发光板虽过粗，仍可被镜面射线命中。
     lamp.second->material.roughness = 1.f;
@@ -310,6 +327,11 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
     const auto glass = capture();
     const auto glassColor = readPixels(*glass.color)[offset];
     require(readPixels(*glass.opaqueColor)[offset] == opaquePixel, "SSR opaque export included transparent lighting");
+    options.exportOpaqueColor = false;
+    const auto directGlass = capture();
+    require(directGlass.screenSpaceReflectionApplied && !directGlass.opaqueColor &&
+        readPixels(*directGlass.color)[offset] == glassColor, "direct SSR saw the transparent layer");
+    options.exportOpaqueColor = true;
     options.screenSpaceReflection.enabled = false;
     const auto glassProbe = readPixels(*capture().color)[offset];
     const glm::vec3 expectedChange = glm::vec3(composedPixel - probeHdr[offset]) * (1.f - transparent.second->material.opacity);

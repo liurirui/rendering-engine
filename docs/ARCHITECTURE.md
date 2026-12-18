@@ -165,7 +165,7 @@ SSAA 的场景、深度、速度、景深及 HDR 镜头合成保留内部尺寸�
 
 Hi-Z 默认关闭。每次依据当前计算管线反射的 X/Y 局部尺寸安排派发，Z 维必须为 1。实际多采样、OpenGL 4.2、缺少 storage image 能力或层级构建失败时，层级附件为空，原场景颜色与可用深度照常发布。层级资源由 MeshRenderer 持有，在不透明与透明阶段之间生成，随实际请求尺寸重建，关闭请求后释放。
 
-`RenderFrameOptions::screenSpaceReflection` 的 `enabled` 和 `exportTrace` 都会请求屏幕空间反射追踪，后者单独请求追踪附件导出。MeshRenderer 在帧图中复用合成前不透明 HDR 快照、法线粗糙度和 Hi-Z。HDR 金字塔与 Hi-Z 共用每 mip 的存储图像调度，底级每个 RGB 纹素的权重为 1，归约时使用所覆盖的底级纹素数做线性颜色加权平均。追踪阶段在屏幕直线内插值倒数视深，按 Hi-Z 单元边界跳步，降到最细级后按厚度与二分细化命中。着色器按接收面粗糙度对相邻 HDR mip 取样并插值，距离、边缘、厚度和光滑度决定置信度。`RenderedFrame::screenSpaceReflectionTrace` 的 RGB 为线性辐亮度，A 为置信度。屏外和未命中纹素全零。[McGuire 与 Mara，屏幕空间射线遍历](https://jcgt.org/published/0003/04/04/paper.pdf)
+`RenderFrameOptions::screenSpaceReflection` 的 `enabled` 和 `exportTrace` 都会请求屏幕空间反射追踪，后者单独请求追踪附件导出。MeshRenderer 复用法线粗糙度和 Hi-Z。请求导出不透明颜色时，追踪从独立快照读取。其余情况直接读取透明绘制前的主 HDR，金字塔与合成写入独立目标，最后再写回主颜色。HDR 金字塔与 Hi-Z 共用每 mip 的存储图像调度，底级每个 RGB 纹素的权重为 1，归约时使用所覆盖的底级纹素数做线性颜色加权平均。追踪阶段在屏幕直线内插值倒数视深，按 Hi-Z 单元边界跳步，降到最细级后按厚度与二分细化命中。着色器按接收面粗糙度对相邻 HDR mip 取样并插值，距离、边缘、厚度和光滑度决定置信度。`RenderedFrame::screenSpaceReflectionTrace` 的 RGB 为线性辐亮度，A 为置信度。屏外和未命中纹素全零。[McGuire 与 Mara，屏幕空间射线遍历](https://jcgt.org/published/0003/04/04/paper.pdf)
 
 启用 SSR 合成时，内置 PBR 材质阶段独立产生环境镜面光和 BRDF 响应，两项包含材质 AO。着色技术通过 `supportsReflectionTerms` 声明这两个线性输出，只有法线粗糙度契约的技术仍可参与反射追踪。独立阶段使材质镜面数据分配或写出失败时仍能保留法线、AO 和反射追踪。合成在独立 HDR 候选中使用 `原颜色 + 置信度 × (命中辐亮度 × BRDF 响应 − 原环境镜面光)`。缺少环境图时，原环境镜面光为零，命中使用 Fresnel 响应。成功的候选在透明阶段前回写主颜色，并在请求时作为不透明 HDR 导出。回写在发出绘制前失败时，载入的主颜色仍然有效。泛光自发光遮罩、深度和刚体速度沿用原始几何阶段。未命中、合成未完成、不兼容材质或级联着色调试使用原有不透明照明。
 

@@ -181,7 +181,6 @@ static bool bindClusteredLights(RenderContext& context, const ClusterLightGrid& 
 static void setupLitShaderCommon(RenderContext& context, Shader& shader, const CameraView& view,
     const DirectionLight* mainLight, const glm::mat4& lightSpaceMatrix, const IBLSystem* iblSystem) {
     // 相机、主方向光和基于图像的光照（IBL）由本渲染阶段内的绘制共享。
-    shader.use();
     ShaderFrameParameters frame;
     frame.projection = view.projection;
     frame.view = view.view;
@@ -215,12 +214,85 @@ struct ForwardDrawEffects {
     SceneStyleSettings style;
 };
 
+// 只在前向回调内借用当前视图和已经解析的阴影资源，不跨帧保存。
+struct ForwardLighting {
+    const CameraView& view;
+    const DirectionLight* mainLight;
+    const glm::mat4& lightSpaceMatrix;
+    const IBLSystem* iblSystem;
+    const Texture2D* shadowDepth;
+    const Texture2D* cascadeAtlas;
+    const DirectionalShadowCascades* cascades;
+    const LocalLights& localLights;
+    const LocalShadowPlan& localShadows;
+    const Texture2D* localAtlas;
+
+    bool bindShadows(RenderContext& context, Shader& shader, bool clustered) const {
+        const auto* layout = shader.programLayout();
+        context.bindTexture2D(1, shadowDepth);
+        const auto filtering = mainLight ? directionalShadowFiltering(mainLight->shadowSettings) : DirectionalShadowFiltering{};
+        shader.setInt("directionalShadowFilterRadius", filtering.radius);
+        shader.setFloat("directionalShadowConstantBias", filtering.constantBiasTexels);
+        shader.setFloat("directionalShadowSlopeBias", filtering.slopeBiasTexels);
+        shader.setFloat("directionalShadowDepthPerTexel", shadowDepth ?
+            directionalShadowDepthPerTexel(lightSpaceMatrix, shadowDepth->width(), shadowDepth->height()) : 0.f);
+        const bool supportsCascades = layout &&
+            std::any_of(layout->samplers.begin(), layout->samplers.end(), [](const auto& sampler) {
+                return sampler.name == "directionalCascadeAtlas";
+            });
+        const bool usesCascades = supportsCascades && cascadeAtlas && cascades;
+        if (supportsCascades) {
+            constexpr int atlasSlot = 15; // 纹理槽 2–11 供材质使用，12–14 供 IBL 使用。
+            context.bindTexture2D(atlasSlot, usesCascades ? cascadeAtlas : nullptr);
+            shader.setInt("directionalCascadeAtlas", atlasSlot);
+        }
+        if (usesCascades) {
+            for (std::size_t index = 0; index < cascades->count; ++index) {
+                const auto element = "[" + std::to_string(index) + "]";
+                const auto& cascade = cascades->views[index];
+                shader.setMat4(("directionalCascadeClip" + element).c_str(), cascade.clipFromWorld);
+                shader.setFloat(("directionalCascadeEnd" + element).c_str(), cascade.endDistance);
+                shader.setFloat(("directionalCascadeBlendStart" + element).c_str(), cascade.blendStartDistance);
+                shader.setFloat(("directionalCascadeDepthPerTexel" + element).c_str(),
+                    directionalShadowDepthPerTexel(cascade.clipFromWorld, cascadeAtlas->width() / 2, cascadeAtlas->height() / 2));
+            }
+        }
+        shader.setInt("directionalCascadeCount", usesCascades ? static_cast<int>(cascades->count) : 0);
+        shader.setBool("visualizeDirectionalCascades", usesCascades && mainLight && mainLight->shadowSettings.visualizeCascades);
+        const bool supportsLocalAtlas = layout &&
+            std::any_of(layout->samplers.begin(), layout->samplers.end(), [](const auto& sampler) {
+                return sampler.name == "localShadowAtlas";
+            });
+        if (supportsLocalAtlas) {
+            constexpr int localAtlasSlot = 16;
+            context.bindTexture2D(localAtlasSlot, localAtlas);
+            shader.setInt("localShadowAtlas", localAtlasSlot);
+        }
+        shader.setInt("localShadowColumns", localAtlas ? localShadows.tilesPerRow : 0);
+        if (!clustered) bindFixedLocalLights(shader, localLights, localAtlas != nullptr);
+        if (localAtlas) {
+            for (const auto& tile : localShadows.tiles) {
+                const auto element = "[" + std::to_string(tile.index) + "]";
+                shader.setMat4(("localShadowClip" + element).c_str(), tile.clipFromWorld);
+                shader.setFloat(("localShadowDepthScale" + element).c_str(), tile.perspectiveDepthScale);
+            }
+        }
+        return shadowDepth || usesCascades;
+    }
+};
+
+static void bindSceneStyle(Shader& shader, const SceneStyleSettings& style) {
+    const bool enabled = style.mode == SceneStyle::Illustrated || style.mode == SceneStyle::Cel;
+    const float strength = enabled && std::isfinite(style.strength) ? std::clamp(style.strength, 0.f, 1.f) : 0.f;
+    const float softness = std::isfinite(style.softness) ? std::clamp(style.softness, 0.f, .5f) : .12f;
+    shader.setVec3("engineSceneStyle", strength, softness, style.mode == SceneStyle::Cel ? 1.f : 0.f);
+    const auto tint = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.f, 1.f) : 1.f; };
+    shader.setVec3("engineShadowTint", tint(style.shadowTint.r), tint(style.shadowTint.g), tint(style.shadowTint.b));
+}
+
 static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, AssetManager& assetManager,
-    const CameraView& view, const DirectionLight* mainLight, const glm::mat4& lightSpaceMatrix,
-    const std::shared_ptr<Shader>& fallbackShader, const IBLSystem* iblSystem,
-    const std::vector<RenderItem>& items, const Texture2D* shadowDepth, const Texture2D* cascadeAtlas,
-    const DirectionalShadowCascades* cascades, const LocalLights& localLights, const LocalShadowPlan& localShadows,
-    const Texture2D* localAtlas, float materialMipBias, bool screenSpaceAo, const ForwardDrawEffects& effects,
+    const ForwardLighting& lighting, const std::shared_ptr<Shader>& fallbackShader,
+    const std::vector<RenderItem>& items, float materialMipBias, bool screenSpaceAo, const ForwardDrawEffects& effects,
     const ClusteredMaterialShaders* clusteredShaders, LocalLightStats& lightStats,
     const ClusteredMaterialShaders* weightedShaders = nullptr, const RenderQueue* opaqueQueue = nullptr) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
@@ -279,15 +351,10 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         if (clustered) ++lightStats.clusteredDraws;
         else ++lightStats.fixedDraws;
         if (pipeline.bind(*renderContext, *shader, item, bool(outlineProgram))) {
-            setupLitShaderCommon(*renderContext, *shader, view, mainLight, lightSpaceMatrix, iblSystem);
+            setupLitShaderCommon(*renderContext, *shader, lighting.view, lighting.mainLight,
+                lighting.lightSpaceMatrix, lighting.iblSystem);
             if (shader == fallbackShader.get() || item.shader().name == ShaderLibrary::DefaultLitShaderName()) {
-                const auto& style = effects.style;
-                const bool enabled = style.mode == SceneStyle::Illustrated || style.mode == SceneStyle::Cel;
-                const float strength = enabled && std::isfinite(style.strength) ? std::clamp(style.strength, 0.f, 1.f) : 0.f;
-                const float softness = std::isfinite(style.softness) ? std::clamp(style.softness, 0.f, .5f) : .12f;
-                shader->setVec3("engineSceneStyle", strength, softness, style.mode == SceneStyle::Cel ? 1.f : 0.f);
-                const auto tint = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.f, 1.f) : 1.f; };
-                shader->setVec3("engineShadowTint", tint(style.shadowTint.r), tint(style.shadowTint.g), tint(style.shadowTint.b));
+                bindSceneStyle(*shader, effects.style);
             }
             if (std::find(item.shader().defines.begin(), item.shader().defines.end(), "MATERIAL_LAKE") != item.shader().defines.end())
                 shader->setFloat("lakeTime", effects.timeSeconds);
@@ -298,55 +365,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
                 shader->setBool("hasEngineScreenSpaceAo", screenSpaceAo);
                 shader->setInt(screenInputUniform, screenSpaceAo ? screenSpaceInputSlot : 2);
             }
-            renderContext->bindTexture2D(1, shadowDepth);
-            const auto filtering = mainLight ? directionalShadowFiltering(mainLight->shadowSettings) : DirectionalShadowFiltering{};
-            shader->setInt("directionalShadowFilterRadius", filtering.radius);
-            shader->setFloat("directionalShadowConstantBias", filtering.constantBiasTexels);
-            shader->setFloat("directionalShadowSlopeBias", filtering.slopeBiasTexels);
-            shader->setFloat("directionalShadowDepthPerTexel", shadowDepth ?
-                directionalShadowDepthPerTexel(lightSpaceMatrix, shadowDepth->width(), shadowDepth->height()) : 0.f);
-            const bool supportsCascades = layout &&
-                std::any_of(layout->samplers.begin(), layout->samplers.end(), [](const auto& sampler) {
-                    return sampler.name == "directionalCascadeAtlas";
-                });
-            const bool usesCascades = supportsCascades && cascadeAtlas && cascades;
-            if (supportsCascades) {
-                constexpr int atlasSlot = 15; // 纹理槽 2–11 供材质使用，12–14 供 IBL 使用。
-                renderContext->bindTexture2D(atlasSlot, usesCascades ? cascadeAtlas : nullptr);
-                shader->setInt("directionalCascadeAtlas", atlasSlot);
-            }
-            if (usesCascades) {
-                for (std::size_t index = 0; index < cascades->count; ++index) {
-                    const auto element = "[" + std::to_string(index) + "]";
-                    const auto& cascade = cascades->views[index];
-                    shader->setMat4(("directionalCascadeClip" + element).c_str(), cascade.clipFromWorld);
-                    shader->setFloat(("directionalCascadeEnd" + element).c_str(), cascade.endDistance);
-                    shader->setFloat(("directionalCascadeBlendStart" + element).c_str(), cascade.blendStartDistance);
-                    shader->setFloat(("directionalCascadeDepthPerTexel" + element).c_str(),
-                        directionalShadowDepthPerTexel(cascade.clipFromWorld, cascadeAtlas->width() / 2, cascadeAtlas->height() / 2));
-                }
-            }
-            shader->setInt("directionalCascadeCount", usesCascades ? static_cast<int>(cascades->count) : 0);
-            shader->setBool("visualizeDirectionalCascades", usesCascades && mainLight && mainLight->shadowSettings.visualizeCascades);
-            const bool supportsLocalAtlas = layout &&
-                std::any_of(layout->samplers.begin(), layout->samplers.end(), [](const auto& sampler) {
-                    return sampler.name == "localShadowAtlas";
-                });
-            if (supportsLocalAtlas) {
-                constexpr int localAtlasSlot = 16;
-                renderContext->bindTexture2D(localAtlasSlot, localAtlas);
-                shader->setInt("localShadowAtlas", localAtlasSlot);
-            }
-            shader->setInt("localShadowColumns", localAtlas ? localShadows.tilesPerRow : 0);
-            if (!clustered) bindFixedLocalLights(*shader, localLights, localAtlas != nullptr);
-            if (localAtlas) {
-                for (const auto& tile : localShadows.tiles) {
-                    const auto element = "[" + std::to_string(tile.index) + "]";
-                    shader->setMat4(("localShadowClip" + element).c_str(), tile.clipFromWorld);
-                    shader->setFloat(("localShadowDepthScale" + element).c_str(), tile.perspectiveDepthScale);
-                }
-            }
-            shadowReady = shadowDepth || usesCascades;
+            shadowReady = lighting.bindShadows(*renderContext, *shader, clustered != nullptr);
         }
 
         const Material& material = *item.material;
@@ -359,7 +378,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         ShaderObjectParameters object;
         object.model = item.worldMatrix;
         object.receiveShadows = item.receiveShadows && shadowReady;
-        shader->setBool("receiveLocalShadows", item.receiveShadows && localAtlas);
+        shader->setBool("receiveLocalShadows", item.receiveShadows && lighting.localAtlas);
         shader->bindObjectParameters(object);
         const bool supportsTransmission = screenInputUniform == screenSpaceInputUniform &&
             item.shader().name == ShaderLibrary::DefaultLitShaderName();
@@ -786,7 +805,9 @@ bool MeshRenderer::addOpaqueReflectionCopy(RenderGraph& graph, RenderGraphResour
     RenderGraphResourceHandle destination, const ColorAttachment& sceneColor) {
     const auto shader = assetManager_.getShaderLibrary().getPassStrict(
         ShaderHandle(ShaderLibrary::OpaqueColorCopyShaderName()), ShaderPassType::Forward);
-    if (!shader || !fullscreenQuad_) return false;
+    if (!shader) return false;
+    if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
+    if (!fullscreenQuad_) return false;
     if (opaqueReflectionFramebuffer_.colorAttachments.empty()) {
         auto attachment = sceneColor;
         attachment.action = AttachmentAction::Load;
@@ -805,9 +826,32 @@ bool MeshRenderer::addOpaqueReflectionCopy(RenderGraph& graph, RenderGraphResour
     return true;
 }
 
-ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
-    RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView,
-    FroxelTemporalHistory* fogHistory, glm::vec2 displayPixelsPerScenePixel) {
+void MeshRenderer::addReflectionPasses(RenderGraph& graph, ScenePassOutput& output, const CameraView& view,
+    const std::shared_ptr<const RenderQueue>& queue, const ScreenSpaceReflectionOptions& options,
+    float materialMipBias, bool composite) {
+    if (!screenSpaceReflection_) screenSpaceReflection_ = std::make_unique<ScreenSpaceReflection>();
+    auto& shaders = assetManager_.getShaderLibrary();
+    // 未导出时直接读不透明阶段的主颜色。金字塔与合成均写独立目标，写回排在两次读取之后。
+    const auto source = output.opaqueColor.isValid() ? output.opaqueColor : output.hdr;
+    output.reflectionTrace = screenSpaceReflection_->addTrace(graph, renderContext_, shaders, source,
+        output.depthHierarchy, output.normalRoughness, view, options);
+    if (!output.reflectionTrace.isValid()) return;
+    if (options.measureTrace) {
+        output.reflectionMeasurement = screenSpaceReflection_->addMeasurement(graph, renderContext_, shaders,
+            output.reflectionTrace, output.depthHierarchy, output.normalRoughness, view, options);
+    }
+    if (!composite) return;
+
+    const auto terms = addSceneReflectionTermsPass(graph, shaders, queue, targetExtent(), view, materialMipBias, iblSystem_.get());
+    const auto candidate = screenSpaceReflection_->addComposite(graph, shaders, source, output.reflectionTrace, terms);
+    // 合成失败时透明仍载入原颜色，未成功回写的候选不能作为不透明结果发布。
+    if (candidate.isValid() && addOpaqueReflectionCopy(graph, candidate, output.hdr,
+        sceneTarget_->framebuffer().colorAttachments.front())) {
+        output.reflectedOpaqueColor = candidate;
+    }
+}
+
+void MeshRenderer::resetFrameStats(const RenderFrameOptions& options) {
     localShadowStats_ = {};
     localLightStats_ = {};
     ambientOcclusionApplied_ = false;
@@ -824,9 +868,10 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     weightedTransparencyDraws_ = 0;
     transparentFogDraws_ = 0;
     localLightStats_.requested = options.localLighting.mode;
-    if (!hasValidTarget()) return {};
-    // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
-    updateEnvironment(input.environmentHdrPath);
+}
+
+std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInput& input, const CameraView& view,
+    bool enableInstancing) {
     auto renderQueue = std::make_shared<RenderQueue>();
     // 只借用上一视图的数量估算容量。资源、可见性和顺序均由本次输入决定。
     const auto count = input.instances.size();
@@ -864,10 +909,22 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 Logger::Warn("Missing material UV. " + issue);
         }
     }
-    renderQueue->enableInstancing = options.enableInstancing && renderContext_.backend() == RenderBackend::OpenGL;
+    renderQueue->enableInstancing = enableInstancing && renderContext_.backend() == RenderBackend::OpenGL;
     // 保持 getRenderStats() 返回的引用地址稳定。各阶段在当前帧图执行时追加调用数。
     *lastRenderStats_ = renderQueue->stats;
     renderQueue->executionStats = lastRenderStats_;
+    return renderQueue;
+}
+
+ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
+    RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView,
+    FroxelTemporalHistory* fogHistory, glm::vec2 displayPixelsPerScenePixel) {
+    resetFrameStats(options);
+    if (!hasValidTarget()) return {};
+    // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
+    updateEnvironment(input.environmentHdrPath);
+    auto renderQueue = buildRenderQueue(input, view, options.enableInstancing);
+    auto& shaders = assetManager_.getShaderLibrary();
     const auto* mainLight = input.directionalLight && input.directionalLight->isActive() ? input.directionalLight : nullptr;
     glm::mat4 lightSpaceMatrix(1.0f);
     const auto& shadowView = stableView ? *stableView : view;
@@ -1005,13 +1062,12 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const bool wantsToonOutline = !toonCapture.colors.empty();
 
     enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
-    auto drawForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
+    auto recordForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
         timeSeconds = std::isfinite(options.time) ? options.time : 0.f, style = options.sceneStyle,
         localLights = std::move(localLights), localShadows = localShadowPlan, grid,
         clusteredShaders = std::move(clusteredShaders), materialMipBias, ao, weighted](RenderContext* renderContext,
             const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission,
             const TransparentFogInputs& fogInputs) {
-        if (!renderContext->beginRendering(target)) return RenderGraphPassResult::Skipped;
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget.handle);
         const auto* cascadeAtlas = inputs.sampledTexture(shadowAtlas.handle);
         const auto* cascadePlan = cascades ? &*cascades : nullptr;
@@ -1034,24 +1090,20 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
 
         const auto fogBindings = prepareTransparentFog(inputs, fogInputs, view, sceneFogStatus_, froxelFogStats_);
         const auto* addresses = grid ? &grid->addressContract : nullptr;
+        const ForwardLighting lighting{view, mainLight, lightSpaceMatrix, iblSystem_.get(), shadowDepth,
+            cascadeAtlas, cascadePlan, localLights, *localShadows, localAtlas};
         if (weightedPass) {
-            constexpr auto name = "scene weighted material draws";
-            const bool drawn = runRenderCommand(name, [&] {
-                renderContext->setDepthStencilState({true, false});
-                renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
-                    defaultLitShader, iblSystem_.get(), weighted->weightedItems, shadowDepth, cascadeAtlas,
-                    cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, false,
-                    {nullptr, &fogBindings, addresses, &weighted->fogDraws, false, timeSeconds, style},
-                    activeClusters, weighted->recordedLights, &weighted->fixed);
-            });
-            const bool ended = runRenderCommand(name, [&] { renderContext->endRendering(); });
-            return renderContext->checkErrors(name) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+            renderContext->setDepthStencilState({true, false});
+            renderItemsWithMaterials(renderContext, assetManager_, lighting, defaultLitShader,
+                weighted->weightedItems, materialMipBias, false,
+                {nullptr, &fogBindings, addresses, &weighted->fogDraws, false, timeSeconds, style},
+                activeClusters, weighted->recordedLights, &weighted->fixed);
+            return;
         }
         const auto drawItems = [&](const std::vector<RenderItem>& items, bool writeDepth, bool useAo, const Texture2D* background) {
             renderContext->setDepthStencilState({true, writeDepth});
-            transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, view, mainLight, lightSpaceMatrix,
-                defaultLitShader, iblSystem_.get(), items, shadowDepth, cascadeAtlas,
-                cascadePlan, localLights, *localShadows, localAtlas, materialMipBias, useAo,
+            transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, lighting,
+                defaultLitShader, items, materialMipBias, useAo,
                 {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_,
                     writeDepth && target.colorAttachments.size() == 4, timeSeconds, style}, activeClusters, localLightStats_, nullptr,
                 writeDepth ? renderQueue.get() : nullptr);
@@ -1079,9 +1131,15 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             localLightStats_.clippedPointLights = 0;
             localLightStats_.clippedSpotLights = 0;
         }
-
-        renderContext->endRendering();
-        return renderContext->checkErrors("scene pass") ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+    };
+    // 普通和加权队列共用收尾逻辑。进入渲染后，即使绑定或绘制抛出异常也要恢复宿主目标。
+    auto drawForward = [record = std::move(recordForward)](RenderContext* context, const RenderGraphPassInputs& inputs,
+        FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission, const TransparentFogInputs& fogInputs) {
+        if (!context->beginRendering(target)) return RenderGraphPassResult::Skipped;
+        const char* name = queue == ForwardQueue::Weighted ? "scene weighted material draws" : "scene pass";
+        const bool drawn = runRenderCommand(name, [&] { record(context, inputs, target, queue, transmission, fogInputs); });
+        const bool ended = runRenderCommand(name, [&] { context->endRendering(); });
+        return context->checkErrors(name) && drawn && ended ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
     };
     const auto forward = std::make_shared<decltype(drawForward)>(std::move(drawForward));
     const auto addForwardPass = [&](const char* name, FrameBufferInfo& target, ForwardQueue queue,
@@ -1115,42 +1173,30 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 return (*forward)(context, inputs, target, queue, transmission, fogInputs);
             });
     };
-    const bool captureOpaque = !multisampled && (options.exportOpaqueColor || (wantsReflectionTrace && surface.normalRoughness.isValid()));
+    const bool exportOpaque = !multisampled && options.exportOpaqueColor;
+    const bool traceReflections = wantsReflectionTrace && surface.normalRoughness.isValid();
     const bool wantsTransmission = !multisampled && std::any_of(renderQueue->transparentItems.begin(),
         renderQueue->transparentItems.end(), [](const RenderItem& item) {
             return item.material && item.material->hasTransmission() && item.shader().name == ShaderLibrary::DefaultLitShaderName();
         });
-    const bool splitTransparency = (captureOpaque || ao.full.isValid() || wantsTransmission || weighted || fog ||
+    const bool splitTransparency = (exportOpaque || traceReflections || ao.full.isValid() || wantsTransmission || weighted || fog ||
         wantsFroxelFog || wantsToonOutline) && !renderQueue->transparentItems.empty();
     auto& framebuffer = drawTarget.framebuffer();
     const auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", framebuffer,
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
-    const auto opaqueColor = captureOpaque ? addOpaqueColorSnapshot(rg, sceneTarget, scenePass, drawTarget)
-        : RenderGraphResourceHandle{};
-    RenderGraphResourceHandle hierarchy;
-    if (!multisampled && (options.exportDepthHierarchy || (wantsReflectionTrace && opaqueColor.isValid()))) {
+    ScenePassOutput output;
+    output.hdr = sceneTarget;
+    output.normalRoughness = surface.normalRoughness;
+    if (exportOpaque) output.opaqueColor = addOpaqueColorSnapshot(rg, sceneTarget, scenePass, drawTarget);
+    if (!multisampled && (options.exportDepthHierarchy || traceReflections)) {
         if (!sceneDepthHierarchy_)
             sceneDepthHierarchy_ = std::make_unique<SceneTextureHierarchy>(SceneTextureHierarchy::Kind::ViewDepth);
-        hierarchy = sceneDepthHierarchy_->addPasses(rg, renderContext_, shaders, depth, view.projection);
+        output.depthHierarchy = sceneDepthHierarchy_->addPasses(rg, renderContext_, shaders, depth, view.projection);
     } else {
         sceneDepthHierarchy_.reset();
     }
-    RenderGraphResourceHandle trace, reflectedOpaque;
-    std::shared_ptr<const ScreenSpaceReflectionMeasurement> reflectionMeasurement;
-    if (wantsReflectionTrace && opaqueColor.isValid() && hierarchy.isValid()) {
-        if (!screenSpaceReflection_) screenSpaceReflection_ = std::make_unique<ScreenSpaceReflection>();
-        trace = screenSpaceReflection_->addTrace(rg, renderContext_, shaders, opaqueColor, hierarchy,
-            surface.normalRoughness, view, options.screenSpaceReflection);
-        if (options.screenSpaceReflection.measureTrace)
-            reflectionMeasurement = screenSpaceReflection_->addMeasurement(rg, renderContext_, shaders, trace, hierarchy,
-                surface.normalRoughness, view, options.screenSpaceReflection);
-        if (wantsReflectionComposite && trace.isValid()) {
-            const auto terms = addSceneReflectionTermsPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, iblSystem_.get());
-            reflectedOpaque = screenSpaceReflection_->addComposite(rg, shaders, opaqueColor, trace, terms);
-            // 帧图只将完整的候选颜色写回主附件。合成失败时透明仍载入原不透明颜色。
-            if (reflectedOpaque.isValid() && !addOpaqueReflectionCopy(rg, reflectedOpaque, sceneTarget, framebuffer.colorAttachments[0]))
-                reflectedOpaque = {};
-        }
+    if (traceReflections && output.depthHierarchy.isValid()) {
+        addReflectionPasses(rg, output, view, renderQueue, options.screenSpaceReflection, materialMipBias, wantsReflectionComposite);
     } else {
         screenSpaceReflection_.reset();
     }
@@ -1225,10 +1271,16 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
     }
     if (!multisampled) {
-        const bool exportSurface = options.needsSceneVelocity() || options.usesShutterBlur();
-        return {sceneTarget, {}, bloomMask, depth, exportSurface ? renderQueue : nullptr, grid, opaqueColor,
-            surface.normalRoughness, ao.full, ao.half, ao.algorithm, hierarchy, trace, reflectedOpaque, reflectionMeasurement,
-            fogGrid.integrated, fogDebug};
+        output.emissiveMask = bloomMask;
+        output.singleSampleDepth = depth;
+        if (options.needsSceneVelocity() || options.usesShutterBlur()) output.surfaceQueue = renderQueue;
+        output.clusterLights = grid;
+        output.ambientOcclusion = ao.full;
+        output.ambientOcclusionHalf = ao.half;
+        output.screenSpaceAoAlgorithm = ao.algorithm;
+        output.integratedFog = fogGrid.integrated;
+        output.fogDebug = fogDebug;
+        return output;
     }
 
     const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
@@ -1299,7 +1351,6 @@ void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const Camera
             pipeline.shader = lightDebugShader.get();
             context->bindPipeline(pipeline);
             auto& shader = *lightDebugShader;
-            shader.use();
             shader.setMat4("projection", view.projection);
             shader.setMat4("view", view.view);
             shader.setFloat("lightVisualIntensity", 4.0f);
