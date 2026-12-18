@@ -854,6 +854,28 @@ void verifySamplers(const fs::path& fixtures) {
     }
 }
 
+void verifyEmissiveStrength(const fs::path& fixtures) {
+    const auto bytes = readImageBytes((fixtures / "packed.gltf").string());
+    const std::string source(bytes.begin(), bytes.end());
+    const auto pos = source.find(R"("pbrMetallicRoughness")");
+    require(pos != std::string::npos, "missing glTF material");
+    const auto path = fs::path("model-import-test") / "emission.gltf";
+    const auto load = [&](const char* fields) {
+        std::ofstream(path) << source.substr(0, pos) << R"("extensions":{"KHR_materials_emissive_strength":{)"
+            << fields << "}}," << source.substr(pos);
+        return importModelAsset(path.generic_string());
+    };
+    // 夹具的线性自发光为 (0.2, 0.3, 0.4)。不声明其他扩展，防止漏掉单独的强度扩展。
+    const auto hdr = load(R"("emissiveStrength":16)");
+    const auto unscaled = load("");
+    const auto dark = load(R"("emissiveStrength":0)");
+    require(hdr && unscaled && dark &&
+        hdr->model->meshes.at(0)->material->material.emissiveColor == glm::vec3(3.2f, 4.8f, 6.4f) &&
+        unscaled->model->meshes.at(0)->material->material.emissiveColor == glm::vec3(.2f, .3f, .4f) &&
+        dark->model->meshes.at(0)->material->material.emissiveColor == glm::vec3(0) &&
+        !load(R"("emissiveStrength":-1)"), "incorrect glTF emissive strength");
+}
+
 void verifyClearcoat(const fs::path& fixtures) {
     const auto bytes = readImageBytes((fixtures / "packed.gltf").string());
     const std::string source(bytes.begin(), bytes.end());
@@ -1005,6 +1027,7 @@ int main(int argc, char** argv) try {
     verifyNonUnitAnimationTickRate(argv[1]);
     verifyImportedKeys(argv[1]);
     verifyClearcoat(argv[1]);
+    verifyEmissiveStrength(argv[1]);
     verifyUVs(argv[1]);
     verifySamplers(argv[1]);
     verifyTextureTransforms(argv[1]);

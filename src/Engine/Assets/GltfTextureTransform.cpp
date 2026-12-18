@@ -298,9 +298,9 @@ glm::vec2 pairOfFloats(View text) {
 }
 
 template<glm::length_t Count>
-glm::vec<Count, float> nodeComponents(View text) {
+glm::vec<Count, float> vectorComponents(View text) {
     const auto entries = array(text);
-    check(entries.size() == Count, "Invalid glTF node TRS component count");
+    check(entries.size() == Count, "Invalid glTF vector component count");
     glm::vec<Count, float> result;
     for (glm::length_t i = 0; i < Count; ++i) result[i] = number(entries[i]);
     return result;
@@ -309,13 +309,13 @@ glm::vec<Count, float> nodeComponents(View text) {
 ModelNodeTrs readRestTrs(View node) {
     ModelNodeTrs rest;
     if (const auto translation = field(node, "translation"); !translation.empty())
-        rest.translation = nodeComponents<3>(translation);
+        rest.translation = vectorComponents<3>(translation);
     if (const auto rotation = field(node, "rotation"); !rotation.empty()) {
-        const auto q = nodeComponents<4>(rotation);
+        const auto q = vectorComponents<4>(rotation);
         check(glm::length(glm::dvec4(q)) > 0., "Zero glTF node rotation");
         rest.rotation = glm::quat(q.w, q.x, q.y, q.z);
     }
-    if (const auto scale = field(node, "scale"); !scale.empty()) rest.scale = nodeComponents<3>(scale);
+    if (const auto scale = field(node, "scale"); !scale.empty()) rest.scale = vectorComponents<3>(scale);
     return rest;
 }
 
@@ -327,6 +327,20 @@ View textureInfo(View material, TextureSlot slot) {
     if (slot == &Material::diffuseMap) return field(pbr, "baseColorTexture");
     if (slot == &Material::metallicRoughnessMap) return field(pbr, "metallicRoughnessTexture");
     return {};
+}
+
+void readEmissiveStrength(View material, View extensions, Material& target) {
+    const auto extension = field(extensions, "KHR_materials_emissive_strength");
+    if (extension.empty()) return;
+    const auto value = field(extension, "emissiveStrength");
+    const float strength = value.empty() ? 1.f : number(value);
+    check(strength >= 0.f, "Invalid emissive strength");
+    // 从原始线性因子重建 HDR 颜色，避免依赖 Assimp 是否已经合并过强度。贴图仍在片元阶段相乘。
+    const auto factor = field(material, "emissiveFactor");
+    const auto rgb = factor.empty() ? glm::vec3(0.f) : vectorComponents<3>(factor);
+    check(glm::all(glm::greaterThanEqual(rgb, glm::vec3(0.f))) &&
+        glm::all(glm::lessThanEqual(rgb, glm::vec3(1.f))), "Invalid emissive factor");
+    target.emissiveColor = rgb * strength;
 }
 
 // 从源材质索引读取扩展。缺少纹理支持时保留标量，明确报告与源材质的差异。
@@ -373,7 +387,8 @@ bool GltfInput::prepare(const EncodedImage& bytes) {
         if (json.empty()) return false;
         const bool escapedKeys = json.find("\\u") != View::npos;
         if (escapedKeys || json.find("KHR_texture_transform") != View::npos ||
-            json.find("KHR_materials_clearcoat") != View::npos)
+            json.find("KHR_materials_clearcoat") != View::npos ||
+            json.find("KHR_materials_emissive_strength") != View::npos)
             materials = array(field(json, "materials"));
 
         std::vector<View> nodes;
@@ -1099,10 +1114,12 @@ bool GltfInput::applyMaterialExtensions(ModelImport& model, bool flipUVs) const 
             asset.name.erase(0, size_t(parsed.ptr - asset.name.data()) + 1);
             asset.material.name = asset.name;
             const auto material = materials[index];
-            readClearcoat(field(material, "extensions"), asset.material);
+            const auto extensions = field(material, "extensions");
+            readClearcoat(extensions, asset.material);
+            readEmissiveStrength(material, extensions, asset.material);
             while (binding != model.bindings.end() && binding->materialIndex == i) {
                 const auto info = binding->legacyDiffuse
-                    ? field(field(field(material, "extensions"), "KHR_materials_pbrSpecularGlossiness"), "diffuseTexture")
+                    ? field(field(extensions, "KHR_materials_pbrSpecularGlossiness"), "diffuseTexture")
                     : textureInfo(material, binding->slot);
                 const auto transform = field(field(info, "extensions"), "KHR_texture_transform");
                 if (!transform.empty()) apply(binding->uv, transform, flipUVs);
