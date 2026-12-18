@@ -5244,8 +5244,29 @@ static void verifyMemoryAccounting() {
         pool.release(acquired);
         require(pool.stats().estimatedBytes == 172 && !pool.stats().estimatedInUseBytes &&
             context.memoryStats().get(StorageClass::Texture2D) == 172, "pool release dropped retained storage");
+        // 兼容目标复用同一份存储。并发借用第二份时峰值翻倍，重复归还不能减去另一份。
+        target.debugName = "second pass";
+        auto* reused = pool.acquire(target);
+        auto* second = pool.acquire(target);
+        require(reused == acquired && reused->debugName() == target.debugName && second && second != reused &&
+            pool.stats().reuseCount == 1 && pool.stats().inUseTargets == 2 && pool.stats().estimatedBytes == 344 &&
+            pool.stats().peakEstimatedInUseBytes == 344, "pool reuse or peak tracking failed");
+        pool.release(reused);
+        pool.release(reused);
+        require(pool.stats().estimatedInUseBytes == 172 && pool.stats().inUseTargets == 1, "duplicate release underflow");
+        pool.release(second);
+        target.width = 0;
+        auto* narrow = pool.acquire(target);
+        require(narrow && narrow->width() == 1, "zero-width target was not normalized");
+        pool.release(narrow);
+        const auto retained = pool.stats().estimatedBytes;
+        require(pool.acquire(target) == narrow && pool.stats().estimatedBytes == retained &&
+            pool.stats().totalTargets == 3 && pool.stats().acquireCount == 5,
+            "repeated zero-width requests grew the pool or double-counted an acquisition");
+        pool.release(narrow);
         pool.clear();
-        require(context.memoryStats().get(StorageClass::Texture2D) == 0, "pool clear retained storage");
+        require(context.memoryStats().get(StorageClass::Texture2D) == 0 && pool.stats().totalTargets == 0 &&
+            pool.stats().peakEstimatedInUseBytes == 0, "pool clear retained storage");
     }
     require(!context.memoryStats().current && context.memoryStats().peak >= 1440, "texture or buffer lifetime");
     {

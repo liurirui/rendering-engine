@@ -7,8 +7,8 @@
 
 NAMESPACE_START
 
-// 仅缓存临时 RenderTarget 的 GPU attachment。RenderGraph 是唯一的 lease 调用方；
-// 长期资产和外部导入的 FBO 不进入池，防止所有权混淆。
+// 仅缓存 RenderGraph 借用的临时附件。池拥有目标，使用方不得调整其尺寸。
+// 长期资产和外部导入的 FBO 不进入池。
 class RenderTargetPool final {
 public:
     struct Stats {
@@ -34,11 +34,11 @@ public:
 private:
     struct Slot {
         std::unique_ptr<RenderTarget> target;
-        RenderTargetDesc allocationDesc;
+        size_t bytes = 0;
         bool inUse = false;
     };
 
-    void refreshStats();
+    RenderTarget* borrow(Slot& slot);
 
     RenderContext& renderContext_;
     std::vector<Slot> slots_;
