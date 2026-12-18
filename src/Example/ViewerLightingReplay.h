@@ -24,14 +24,30 @@ public:
     bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>& rgb, double seconds);
 
 private:
+    void moveCursor(float x, float y) const;
+    void pressLeft(bool down) const;
+    // 下列阶段共用从资产回放首帧算起的步号，切换项目不重新计数。
     void replayAssets(ViewerSession& session, const WorkbenchSelection& selection,
         std::optional<ProjectAction>& action, unsigned step);
+    void replayMaterialDrop(ViewerSession& session, const WorkbenchSelection& selection,
+        std::optional<ProjectAction>& action, unsigned step);
+    void replayModelDrop(ViewerSession& session, const WorkbenchSelection& selection,
+        std::optional<ProjectAction>& action, unsigned step);
+    void replayAnimation(ViewerSession& session, unsigned step);
+    void replayObjectMenu(ViewerSession& session, const WorkbenchSelection& selection,
+        std::optional<ProjectAction>& action, unsigned step);
+    void replaySavedObjects(ViewerSession& session, const WorkbenchSelection& selection,
+        std::optional<ProjectAction>& action, unsigned step);
+    void replayCameras(ViewerSession& session, std::optional<ProjectAction>& action, unsigned step);
+    void replayEffects(ViewerSession& session, std::optional<ProjectAction>& action, unsigned step);
+
     void replayDocument(ViewerSession& session, std::optional<ProjectAction>& action, unsigned step);
     void replayRecovery(ViewerSession& session, const WorkbenchSelection& selection,
         std::optional<ProjectAction>& action, unsigned step);
     std::uint64_t recoverySelection_ = 0;
     std::string originalProject_;
     std::uint64_t droppedRoot_ = 0;
+    glm::vec2 blendCenter_{};
     void replayColors(ViewerSession& session, const WorkbenchSelection& selection, unsigned step);
     void replayTransforms(ViewerSession& session, const WorkbenchSelection& selection, unsigned step);
     void replaySelection(ViewerSession& session, const WorkbenchSelection& selection, unsigned step);

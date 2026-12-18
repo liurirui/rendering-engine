@@ -34,15 +34,12 @@ ViewerLightingReplay::ViewerLightingReplay(GLFWwindow* window, const std::filesy
 void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& frame,
     const WorkbenchSelection& selection, std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions) {
     capture_.clear();
-    const auto selected = selection.primary().node;
     if (frame_ >= 656) return replayDocument(session, action, frame_ - 656);
     if (frame_ >= 630) return replayRecovery(session, selection, action, frame_ - 630);
     if (frame_ >= 477) return replayAssets(session, selection, action, frame_ - 477);
     if (frame_ >= 385) return replayColors(session, selection, frame_ - 385);
     if (frame_ >= 301) return replayTransforms(session, selection, frame_ - 301);
     if (frame_ >= 255) return replaySelection(session, selection, frame_ - 255);
-    const auto move = [&](float x, float y) { ImGui_ImplGlfw_CursorPosCallback(window_, x, y); };
-    const auto button = [&](int state) { ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, state, 0); };
     const auto activate = [](const char* panel, const char* label) {
         auto* window = ImGui::FindWindowByName(panel);
         require(window, "Missing lighting replay panel");
@@ -87,7 +84,7 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
     require(frame.sceneFog == SceneFogStatus::Froxel && fog.temporal == FroxelTemporalStatus::Disabled &&
         frame.sceneExtent == glm::ivec2(788, 482), "Lighting replay requires default spatial froxel rendering");
     // 保持同一机位、灯、介质和曝光。先保留启动帧，再仅改变下一帧采样设置作独立对照。
-    if (frame_ >= 4 && frame_ <= 6) {
+    if (frame_ <= 6) {
         require(fog.localLighting == FroxelLocalLightingStatus::ClusteredShadowed &&
             fog.localShadowProjections == 1, "Missing volumetric spot shadow");
         Logger::Info(std::string("Lighting replay ") + froxelLocalLightingText(fog.localLighting) +
@@ -97,36 +94,36 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
     }
     // 1280×720 默认布局的逻辑坐标。通过回读节点及命令状态检出控件位置或输入时序变化。
     const auto click = [&](unsigned first, float x, float y) {
-        if (frame_ == first) move(x, y);
-        if (frame_ == first + 1) button(GLFW_PRESS);
-        if (frame_ == first + 2) button(GLFW_RELEASE);
+        if (frame_ == first) moveCursor(x, y);
+        if (frame_ == first + 1) pressLeft(true);
+        if (frame_ == first + 2) pressLeft(false);
     };
     const auto drag = [&](unsigned first, float x, float y, float delta) {
-        if (frame_ == first) move(x, y);
-        if (frame_ == first + 1) button(GLFW_PRESS);
-        if (frame_ == first + 2) move(x + delta, y);
-        if (frame_ == first + 3) button(GLFW_RELEASE);
+        if (frame_ == first) moveCursor(x, y);
+        if (frame_ == first + 1) pressLeft(true);
+        if (frame_ == first + 2) moveCursor(x + delta, y);
+        if (frame_ == first + 3) pressLeft(false);
     };
     const auto undo = [&] { activate("Workspace tools", "Undo"); };
     auto& document = session.document();
     const float x = lamp.getTransform().localPosition().x;
     const auto& light = *lamp.getLight();
     const float extinction = mist.getFogMedium()->extinction;
-    const auto file = (output_ / "shaft.renderproj").u8string();
+    const auto selected = selection.primary().node;
     click(6, 401, 108);
     // 保持按下时取消，随后再连续拖动一次并松开。
-    if (frame_ == 11) move(1030, 250);
-    if (frame_ == 18) move(1050, 250);
-    if (frame_ == 12 || frame_ == 19) button(GLFW_PRESS);
-    if (frame_ == 13) move(1110, 250);
-    if (frame_ >= 20 && frame_ < 28) move(1050.f + 8.f * (frame_ - 19), 250);
+    if (frame_ == 11) moveCursor(1030, 250);
+    if (frame_ == 18) moveCursor(1050, 250);
+    if (frame_ == 12 || frame_ == 19) pressLeft(true);
+    if (frame_ == 13) moveCursor(1110, 250);
+    if (frame_ >= 20 && frame_ < 28) moveCursor(1050.f + 8.f * (frame_ - 19), 250);
     // 当帧面板修改下一帧的场景，逐步核对 8 像素 × 每像素 0.02 米，不能只判断终点发生变化。
     if (frame_ >= 21 && frame_ <= 28) {
         const float expected = -2.45f + .16f * float(frame_ - 20);
         require(std::abs(x - expected) < .001f && document.lighting().previewing(), "Lamp drag step mismatch");
     }
     if (frame_ >= 22 && frame_ <= 29) capture_ = "move-" + std::to_string(frame_);
-    if (frame_ == 28) button(GLFW_RELEASE);
+    if (frame_ == 28) pressLeft(false);
     click(31, 900, 160);
     click(37, 86, 196);
     drag(40, 1120, 356, -360);
@@ -164,7 +161,7 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
         break;
     case 15:
         ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_RELEASE, 0);
-        button(GLFW_RELEASE);
+        pressLeft(false);
         break;
     case 17:
         require(x == -2.45f && !document.hasUnsavedChanges(), "Escape did not restore the lamp");
@@ -205,12 +202,12 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
         savedIntensity_ = light.intensity;
         savedExtinction_ = extinction;
         require(light.intensity == 22.f && std::abs(extinction - .13f) < .0001f && document.hasUnsavedChanges(), "Missing edits to save");
-        action = ProjectAction{ProjectActionKind::Save, generation_, file};
+        action = ProjectAction{ProjectActionKind::Save, generation_, (output_ / "shaft.renderproj").u8string()};
         break;
     case 95:
         require(!document.hasUnsavedChanges(), "Saving lighting edits failed");
         capture_ = "saved";
-        action = ProjectAction{ProjectActionKind::Open, generation_, file};
+        action = ProjectAction{ProjectActionKind::Open, generation_, (output_ / "shaft.renderproj").u8string()};
         break;
     case 98:
         require(session.scene().getInstanceId() != generation_ && light.intensity == savedIntensity_ &&
@@ -239,105 +236,139 @@ void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const Rendere
         ", enabled=" + std::to_string(light.enabled) + ", extinction=" + std::to_string(extinction));
 }
 
+namespace {
+// 重开、删除都会使旧节点身份失效。只在断言所在帧从当前文档解析预设实例。
+SceneNode::Id presetNode(ViewerSession& session) {
+    return session.document().modelInstanceNode(session.sceneEntry().presetModelId);
+}
+
+ImGuiWindow* inspectorPanel() {
+    auto* panel = ImGui::FindWindowByName("Inspector");
+    require(panel && panel->Active, "missing inspector panel");
+    return panel;
+}
+
+// 先定位控件，随后一帧由 ImGui 布局更新导航矩形。点击和拖动仍通过 GLFW 发送。
+void locateInspectorItem(const char* label) {
+    auto* panel = inspectorPanel();
+    ImGui::SetFocusID(panel->GetID(uiText(label)), panel);
+}
+
+ImVec2 inspectorItemCenter(const char* label) {
+    auto* panel = inspectorPanel();
+    const auto& gui = *ImGui::GetCurrentContext();
+    require(gui.NavWindow == panel && gui.NavId == panel->GetID(uiText(label)), "inspector focus changed");
+    const auto area = ImGui::WindowRectRelToAbs(panel, panel->NavRectRel[ImGuiNavLayer_Main]);
+    require(!area.IsInverted() && panel->ClipRect.Contains(area.GetCenter()), "inspector control is not visible");
+    return area.GetCenter();
+}
+
+void openObjectMenu() {
+    auto* panel = ImGui::FindWindowByName("Hierarchy");
+    require(panel, "missing hierarchy panel");
+    ImGui::ActivateItemByID(panel->GetID(uiText("Objects")));
+}
+
+void activateMenuItem(const char* label) {
+    auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+    require(!stack.empty() && stack.back().Window, "missing object menu");
+    ImGui::ActivateItemByID(stack.back().Window->GetID(label));
+}
+}
+
+void ViewerLightingReplay::moveCursor(float x, float y) const {
+    ImGui_ImplGlfw_CursorPosCallback(window_, x, y);
+}
+
+void ViewerLightingReplay::pressLeft(bool down) const {
+    ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, down ? GLFW_PRESS : GLFW_RELEASE, 0);
+}
+
 void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchSelection& selection,
+    std::optional<ProjectAction>& action, unsigned step) {
+    if (step < 15) return replayMaterialDrop(session, selection, action, step);
+    if (step < 17) return; // 等待角色预设完成切场，随后逐帧核对仍在预期场景。
+    require(session.sceneEntry().kind == ViewerSceneKind::Character, "asset replay scene not loaded");
+    if (step < 40) return replayModelDrop(session, selection, action, step);
+    if (step < 60) return replayAnimation(session, step);
+    if (step < 89) return replayObjectMenu(session, selection, action, step);
+    if (step < 99) return replaySavedObjects(session, selection, action, step);
+    if (step < 117) return replayCameras(session, action, step);
+    replayEffects(session, action, step);
+}
+
+void ViewerLightingReplay::replayMaterialDrop(ViewerSession& session, const WorkbenchSelection& selection,
     std::optional<ProjectAction>& action, unsigned step) {
     auto& scene = session.scene();
     auto& document = session.document();
     auto& history = document.history();
     const auto& roots = scene.getRootChildren();
-    const auto move = [&](float x, float y) { ImGui_ImplGlfw_CursorPosCallback(window_, x, y); };
-    const auto press = [&](bool down) {
-        ImGui_ImplGlfw_MouseButtonCallback(window_, GLFW_MOUSE_BUTTON_LEFT, down ? GLFW_PRESS : GLFW_RELEASE, 0);
-    };
-    if (step == 15 || step == 16) return;
-    if (step < 15) {
-        auto& destination = *roots.at(3)->getMeshes().front();
+    const auto destination = [&] { return roots.at(3)->getMeshes().front().get(); };
+    switch (step) {
+    case 0:
+        require(history.undo(scene) && history.undo(scene) && !document.hasUnsavedChanges(), "asset setup failed");
+        moveCursor(190, 625);
+        break;
+    case 1: pressLeft(true); break;
+    case 2: pressLeft(false); break;
+    case 3:
+        require(selection.primary().mesh(scene) == destination(), "asset click did not select mesh slot");
+        capture_ = "asset-slot";
+        moveCursor(55, 625);
+        break;
+    case 4: case 9: pressLeft(true); break;
+    case 5: moveCursor(555, 225); break;
+    case 6: case 12: pressLeft(false); break;
+    case 7:
+        require(history.canRedo() && !document.hasUnsavedChanges() && roots.size() == 5 &&
+            selection.primary().mesh(scene) == destination(), "material instantiated as model");
+        capture_ = "asset-wrong-type";
+        break;
+    case 8: moveCursor(55, 625); break;
+    case 10: moveCursor(1100, 146); break;
+    case 11: capture_ = "asset-hover"; break;
+    case 13: case 14: {
+        const auto* target = destination();
         const auto source = roots.at(2)->getMeshes().front()->effectiveMaterialAsset();
-        switch (step) {
-        case 0:
-            require(history.undo(scene) && history.undo(scene) && !document.hasUnsavedChanges(), "asset setup failed");
-            move(190, 625);
-            break;
-        case 1: press(true); break;
-        case 2: press(false); break;
-        case 3:
-            require(selection.primary().mesh(scene) == &destination, "asset click did not select mesh slot");
-            capture_ = "asset-slot";
-            move(55, 625);
-            break;
-        case 4: case 9: press(true); break;
-        case 5: move(555, 225); break;
-        case 6: case 12: press(false); break;
-        case 7:
-            require(history.canRedo() && !document.hasUnsavedChanges() && roots.size() == 5 &&
-                selection.primary().mesh(scene) == &destination, "material instantiated as model");
-            capture_ = "asset-wrong-type";
-            break;
-        case 8: move(55, 625); break;
-        case 10: move(1100, 146); break;
-        case 11: capture_ = "asset-hover"; break;
-        case 13:
-            require(selection.primary().mesh(scene) == &destination && destination.effectiveMaterialAsset() == source &&
+        if (step == 13) {
+            require(selection.primary().mesh(scene) == target && target->effectiveMaterialAsset() == source &&
                 history.canUndo() && !history.canRedo(), "asset drag missed the material slot");
             capture_ = "asset-bound";
             break;
-        case 14:
-            require(history.undo(scene) && !document.hasUnsavedChanges() && destination.effectiveMaterialAsset() != source &&
-                history.redo(scene) && destination.effectiveMaterialAsset() == source && history.undo(scene),
-                "material drop undo/redo failed");
-            action = ProjectAction{ProjectActionKind::SelectScene, scene.getInstanceId(), "character"};
-            break;
         }
-        return;
+        require(history.undo(scene) && !document.hasUnsavedChanges() && target->effectiveMaterialAsset() != source &&
+            history.redo(scene) && target->effectiveMaterialAsset() == source && history.undo(scene),
+            "material drop undo/redo failed");
+        action = ProjectAction{ProjectActionKind::SelectScene, scene.getInstanceId(), "character"};
+        break;
     }
-    // 角色预设有地板、可编辑方向灯和模型根节点。
-    require(session.sceneEntry().kind == ViewerSceneKind::Character, "asset replay scene not loaded");
-    const auto file = (output_ / "model.renderproj").generic_string();
-    const auto objects = (output_ / "objects.renderproj").generic_string();
-    const auto removed = (output_ / "removed.renderproj").generic_string();
-    const auto primary = document.modelInstanceNode(session.sceneEntry().presetModelId);
-    auto& views = document.cameras();
-    const auto settingsFile = (output_ / "effects.renderproj").generic_string();
-    const auto* settings = document.effects().current();
-    const auto environment = [](const char* key) {
-        auto* panel = ImGui::FindWindowByName("Environment");
-        require(panel && panel->Active, "environment panel inactive");
-        ImGui::ActivateItemByID(panel->GetID(uiText(key)));
-    };
-    const auto cameraFile = (output_ / "cameras.renderproj").generic_string();
-    const auto cameraMenu = [] {
-        auto* tools = ImGui::FindWindowByName("Workspace tools");
-        require(tools, "missing camera tools");
-        ImGui::ActivateItemByID(tools->GetID(uiText("Cameras")));
-    };
-    const auto openMenu = [] {
-        auto* panel = ImGui::FindWindowByName("Hierarchy");
-        require(panel, "missing hierarchy panel");
-        ImGui::ActivateItemByID(panel->GetID(uiText("Objects")));
-    };
-    const auto menuItem = [](const char* label) {
-        auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
-        require(!stack.empty() && stack.back().Window, "missing object menu");
-        ImGui::ActivateItemByID(stack.back().Window->GetID(label));
-    };
+    }
+}
+
+void ViewerLightingReplay::replayModelDrop(ViewerSession& session, const WorkbenchSelection& selection,
+    std::optional<ProjectAction>& action, unsigned step) {
+    auto& scene = session.scene();
+    auto& document = session.document();
+    auto& history = document.history();
+    const auto& roots = scene.getRootChildren();
     switch (step) {
     case 17:
         require(roots.size() == 3 && !document.hasUnsavedChanges(), "missing model");
         capture_ = "asset-character";
-        move(185, 650);
+        moveCursor(185, 650);
         break;
-    case 18: case 24: press(true); break;
-    case 19: case 25: move(500, 250); break;
+    case 18: case 24: pressLeft(true); break;
+    case 19: case 25: moveCursor(500, 250); break;
     case 20: ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_PRESS, 0); break;
     case 21:
         ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_RELEASE, 0);
-        press(false);
+        pressLeft(false);
         break;
     case 23:
         require(roots.size() == 3 && !document.hasUnsavedChanges(), "cancelled drop changed model");
-        move(185, 650);
+        moveCursor(185, 650);
         break;
-    case 26: press(false); break;
+    case 26: pressLeft(false); break;
     case 27:
         droppedRoot_ = selection.primary().node;
         require(roots.size() == 4 && roots.back()->getId() == droppedRoot_ && history.canUndo(), "model drop failed");
@@ -347,11 +378,11 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         require(history.undo(scene) && !document.hasUnsavedChanges() && !scene.findNode(droppedRoot_) &&
             history.redo(scene) && scene.findNode(droppedRoot_), "model drop lost stable root");
         generation_ = scene.getInstanceId();
-        action = ProjectAction{ProjectActionKind::Save, generation_, file};
+        action = ProjectAction{ProjectActionKind::Save, generation_, (output_ / "model.renderproj").generic_string()};
         break;
     case 30:
         require(!document.hasUnsavedChanges(), "model drop did not save");
-        action = ProjectAction{ProjectActionKind::Open, generation_, file};
+        action = ProjectAction{ProjectActionKind::Open, generation_, (output_ / "model.renderproj").generic_string()};
         break;
     case 34:
         require(generation_ != scene.getInstanceId() && roots.size() == 4 && !history.canUndo() &&
@@ -360,7 +391,7 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         Logger::Info("Asset drop restored two model instances, original drop root=" + std::to_string(droppedRoot_));
         break;
     case 35: {
-        auto* original = scene.findNode(document.modelInstanceNode(session.sceneEntry().presetModelId));
+        auto* original = scene.findNode(presetNode(session));
         NodeTransform floor(*roots.front());
         floor.position.x = 7.f;
         require(original && document.transforms().setVisible(*original, false) &&
@@ -371,11 +402,13 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         break;
     }
     case 37:
+        // 材质槽展开时包含路径和动态列表，会把动画控件推到检查器可见区域之外。
+        ImGui::ActivateItemByID(inspectorPanel()->GetID(uiText("Material slots")));
         require(!document.hasUnsavedChanges(), "hidden character save failed");
         action = ProjectAction{ProjectActionKind::Open, generation_, (output_ / "hidden.renderproj").u8string()};
         break;
     case 39: {
-        auto* original = scene.findNode(document.modelInstanceNode(session.sceneEntry().presetModelId));
+        auto* original = scene.findNode(presetNode(session));
         require(generation_ != scene.getInstanceId() && !document.hasUnsavedChanges() && original &&
             !original->isVisibleSelf() && roots.size() == 4 && roots.back().get() != original &&
             scene.visibleWorldBounds(*roots.back()).isValid() && roots.front()->getTransform().localPosition().x == 7.f,
@@ -385,83 +418,117 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
             "cannot reveal and undo the restored character");
         Logger::Info("Hidden preset restored, sibling visible, floor x=7, reveal and undo retained save point");
         capture_ = "asset-hidden";
+        locateInspectorItem("Blend A to B");
         break;
     }
+    }
+}
+
+void ViewerLightingReplay::replayAnimation(ViewerSession& session, unsigned step) {
+    auto& scene = session.scene();
+    auto& document = session.document();
+    auto& history = document.history();
+    const auto blend = [&] {
+        const auto* player = scene.modelPlayback(presetNode(session));
+        require(player, "missing character playback");
+        return player->state().sample.blend;
+    };
+    switch (step) {
     // 上一步撤销显隐留下重做分支。取消后继续按住并移动，旧手势不能重新开启。
-    case 40: move(1100, 325); break;
-    case 41: press(true); break;
+    case 40: {
+        const auto center = inspectorItemCenter("Blend A to B");
+        blendCenter_ = {center.x, center.y};
+        moveCursor(center.x, center.y);
+        break;
+    }
+    case 41: pressLeft(true); break;
     case 42:
         require(document.playbackPreview().active() && history.canRedo() &&
-            scene.modelPlayback(primary)->state().sample.blend > 0.f, "blend drag did not preview");
+            blend() > 0.f, "blend drag did not preview");
         ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_PRESS, 0);
         break;
     case 43:
         ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_RELEASE, 0);
-        move(1065, 325);
+        moveCursor(blendCenter_.x - 35.f, blendCenter_.y);
         break;
     case 45:
         require(!document.hasUnsavedChanges() && history.canRedo() &&
-            scene.modelPlayback(primary)->state().sample.blend == 0.f, "cancelled animation revived on hold");
-        press(false);
+            blend() == 0.f, "cancelled animation revived on hold");
+        pressLeft(false);
         break;
-    case 47: move(1044, 325); break;
-    case 48: press(true); break;
-    case 49: move(1100, 325); break;
-    case 50: press(false); break;
+    case 47: moveCursor(blendCenter_.x - 50.f, blendCenter_.y); break;
+    case 48: pressLeft(true); break;
+    case 49: moveCursor(blendCenter_.x, blendCenter_.y); break;
+    case 50: pressLeft(false); break;
     case 52:
         require(!document.previewing() && history.canUndo() && !history.canRedo() &&
-            scene.modelPlayback(primary)->state().sample.blend > 0.f && history.undo(scene) &&
-            !document.hasUnsavedChanges() && scene.modelPlayback(primary)->state().sample.blend == 0.f,
+            blend() > 0.f && history.undo(scene) &&
+            !document.hasUnsavedChanges() && blend() == 0.f,
             "fresh animation drag was not one command");
         Logger::Info("Animation drag: Escape and hold preserved redo, next drag undone once");
         break;
     // 检查器中单步一次。回放时钟已冻结，重开分组文件时必须仍是同一采样。
-    case 54: move(1082, 360); break;
-    case 55: press(true); break;
-    case 56: press(false); break;
+    case 53: locateInspectorItem("Step 1/30 s"); break;
+    case 54: {
+        const auto center = inspectorItemCenter("Step 1/30 s");
+        moveCursor(center.x, center.y);
+        break;
+    }
+    case 55: pressLeft(true); break;
+    case 56: pressLeft(false); break;
     case 58: {
-        const auto* player = scene.modelPlayback(primary);
-        require(player && player->state().sample.first && !player->state().playing &&
-            std::abs(player->state().sample.first->seconds - (.5 + 1. / 30.)) < 1.e-8 &&
-            history.undo(scene) && !document.hasUnsavedChanges() && player->state().sample.first->seconds == .5 &&
+        const auto* playback = scene.modelPlayback(presetNode(session));
+        require(playback && playback->state().sample.first && !playback->state().playing &&
+            std::abs(playback->state().sample.first->seconds - (.5 + 1. / 30.)) < 1.e-8 &&
+            history.undo(scene) && !document.hasUnsavedChanges() && playback->state().sample.first->seconds == .5 &&
             history.redo(scene) && document.hasUnsavedChanges(), "animation step or undo failed");
         capture_ = "animation-step";
         break;
     }
-    case 60: move(178, 133); break;
-    case 61: press(true); break;
-    case 62: press(false); break;
+    }
+}
+
+void ViewerLightingReplay::replayObjectMenu(ViewerSession& session, const WorkbenchSelection& selection,
+    std::optional<ProjectAction>& action, unsigned step) {
+    auto& scene = session.scene();
+    auto& document = session.document();
+    auto& history = document.history();
+    const auto& roots = scene.getRootChildren();
+    switch (step) {
+    case 60: moveCursor(178, 133); break;
+    case 61: pressLeft(true); break;
+    case 62: pressLeft(false); break;
     case 64:
         capture_ = "object-menu";
-        require(selection.primary().node == primary, "hidden model not selected");
-        menuItem(uiText("Duplicate object"));
+        require(selection.primary().node == presetNode(session), "hidden model not selected");
+        activateMenuItem(uiText("Duplicate object"));
         break;
     case 66:
         droppedRoot_ = selection.primary().node;
-        require(roots.size() == 5 && roots.back()->getId() == droppedRoot_ && droppedRoot_ != primary &&
+        require(roots.size() == 5 && roots.back()->getId() == droppedRoot_ && droppedRoot_ != presetNode(session) &&
             scene.modelPlayback(droppedRoot_), "object menu did not duplicate the model");
         capture_ = "object-copy";
-        openMenu();
+        openObjectMenu();
         break;
-    case 68: menuItem(uiText("Delete object")); break;
+    case 68: activateMenuItem(uiText("Delete object")); break;
     case 70:
         require(roots.size() == 4 && !scene.findNode(droppedRoot_) && !selection.primary().node &&
             history.undo(scene) && scene.findNode(droppedRoot_) && history.redo(scene) && !scene.findNode(droppedRoot_),
             "object deletion or stable undo failed");
-        openMenu();
+        openObjectMenu();
         break;
-    case 72: menuItem(uiText("New group")); break;
+    case 72: activateMenuItem(uiText("New group")); break;
     case 74:
         require(roots.size() == 5 && roots.back()->getId() == selection.primary().node &&
             roots.back()->getChildren().empty() && !scene.modelPlayback(selection.primary().node), "group not created");
         droppedRoot_ = roots.back()->getId();
-        move(103, 260);
+        moveCursor(103, 260);
         break;
-    case 75: press(true); break;
-    case 76: press(false); break;
+    case 75: pressLeft(true); break;
+    case 76: pressLeft(false); break;
     case 78:
-        require(selection.primary().node == primary, "hierarchy row did not select the original");
-        openMenu();
+        require(selection.primary().node == presetNode(session), "hierarchy row did not select the original");
+        openObjectMenu();
         break;
     case 80: {
         capture_ = "object-targets";
@@ -469,32 +536,48 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         require(!stack.empty() && stack.back().Window, "missing parent targets");
         // 组是最后一个顶层候选。按实际弹窗边界点击，避免通过控件 ID 跳过滚动和遮挡检查。
         const auto* popup = stack.back().Window;
-        move(popup->Pos.x + 42.f, popup->Pos.y + popup->Size.y - 16.f);
+        moveCursor(popup->Pos.x + 42.f, popup->Pos.y + popup->Size.y - 16.f);
         break;
     }
-    case 81: press(true); break;
-    case 82: press(false); break;
-    case 84:
-        require(roots.size() == 4 && selection.primary().node == primary && scene.findNode(primary) &&
-            scene.findNode(primary)->getParent() == scene.findNode(droppedRoot_) &&
+    case 81: pressLeft(true); break;
+    case 82: pressLeft(false); break;
+    case 84: {
+        const auto primary = presetNode(session);
+        const auto* original = scene.findNode(primary);
+        require(roots.size() == 4 && selection.primary().node == primary && original &&
+            original->getParent() == scene.findNode(droppedRoot_) &&
             history.undo(scene) && roots.size() == 5 && history.redo(scene) && roots.size() == 4,
             "reparent selection or redo failed");
         capture_ = "object-grouped";
         generation_ = scene.getInstanceId();
-        action = ProjectAction{ProjectActionKind::Save, generation_, objects};
+        action = ProjectAction{ProjectActionKind::Save, generation_, (output_ / "objects.renderproj").generic_string()};
         break;
+    }
     case 86:
         require(!document.hasUnsavedChanges(), "object save failed");
-        action = ProjectAction{ProjectActionKind::Open, generation_, objects};
+        action = ProjectAction{ProjectActionKind::Open, generation_, (output_ / "objects.renderproj").generic_string()};
         break;
+    }
+}
+
+void ViewerLightingReplay::replaySavedObjects(ViewerSession& session, const WorkbenchSelection& selection,
+    std::optional<ProjectAction>& action, unsigned step) {
+    auto& scene = session.scene();
+    auto& document = session.document();
+    auto& history = document.history();
+    const auto& roots = scene.getRootChildren();
+    switch (step) {
     case 89: {
-        require(scene.getInstanceId() != generation_ && roots.size() == 4 && primary &&
-            scene.findNode(primary)->getParent() == roots.back().get() && selection.primary().node == primary &&
+        const auto primary = presetNode(session);
+        const auto* original = scene.findNode(primary);
+        require(scene.getInstanceId() != generation_ && roots.size() == 4 && primary && original &&
+            original->getParent() == roots.back().get() && selection.primary().node == primary &&
             !document.hasUnsavedChanges() && !history.canUndo(), "grouped character did not reopen");
-        require(scene.modelPlayback(primary) && scene.modelPlayback(primary)->state().sample.first &&
-            std::abs(scene.modelPlayback(primary)->state().sample.first->seconds - (.5 + 1. / 30.)) < 1.e-8,
+        const auto* playback = scene.modelPlayback(primary);
+        require(playback && playback->state().sample.first &&
+            std::abs(playback->state().sample.first->seconds - (.5 + 1. / 30.)) < 1.e-8,
             "preset reset the saved clip time");
-        auto configured = scene.modelPlayback(primary)->state();
+        auto configured = playback->state();
         configured.rate = 2.;
         configured.looping = false;
         configured.sample.second = configured.sample.first;
@@ -508,27 +591,41 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
             document.save(output_ / "tick.renderproj"), "tick replaced playback settings");
         Logger::Info("Animation step restored with group, t=0.533333");
         capture_ = "object-reopened";
-        openMenu();
+        openObjectMenu();
         break;
     }
-    case 91: menuItem(uiText("Delete object")); break;
+    case 91: activateMenuItem(uiText("Delete object")); break;
     case 93:
-        require(!primary && !selection.primary().node && roots.size() == 4 && roots.back()->getChildren().empty(),
+        require(!presetNode(session) && !selection.primary().node && roots.size() == 4 && roots.back()->getChildren().empty(),
             "preset character not removed");
         generation_ = scene.getInstanceId();
-        action = ProjectAction{ProjectActionKind::Save, generation_, removed};
+        action = ProjectAction{ProjectActionKind::Save, generation_, (output_ / "removed.renderproj").generic_string()};
         break;
     case 95:
         require(!document.hasUnsavedChanges(), "preset removal did not save");
-        action = ProjectAction{ProjectActionKind::Open, generation_, removed};
+        action = ProjectAction{ProjectActionKind::Open, generation_, (output_ / "removed.renderproj").generic_string()};
         break;
     case 98:
-        require(generation_ != scene.getInstanceId() && !primary && !selection.primary().node &&
+        require(generation_ != scene.getInstanceId() && !presetNode(session) && !selection.primary().node &&
             roots.size() == 4 && !history.canUndo() && !document.hasUnsavedChanges() &&
             scene.modelPlayback(roots.at(2)->getId()), "deleted character returned or sibling lost");
         capture_ = "object-removed";
         Logger::Info("Object menu: copy, delete, undo, group, reparent, reopen and preset removal passed");
         break;
+    }
+}
+
+void ViewerLightingReplay::replayCameras(ViewerSession& session, std::optional<ProjectAction>& action, unsigned step) {
+    auto& scene = session.scene();
+    auto& document = session.document();
+    auto& history = document.history();
+    auto& views = document.cameras();
+    const auto cameraMenu = [] {
+        auto* tools = ImGui::FindWindowByName("Workspace tools");
+        require(tools, "missing camera tools");
+        ImGui::ActivateItemByID(tools->GetID(uiText("Cameras")));
+    };
+    switch (step) {
     case 99:
         require(views.views().size() == 1 && !history.canUndo(), "expected one initial camera");
         session.camera().setPosition({3, 2, 5});
@@ -536,7 +633,7 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         session.camera().setVerticalFov(36.f);
         cameraMenu();
         break;
-    case 101: menuItem(uiText("Capture new camera")); break;
+    case 101: activateMenuItem(uiText("Capture new camera")); break;
     case 103:
         require(views.views().size() == 2 && views.active() == views.views().back().id &&
             document.hasUnsavedChanges(), "camera was not captured");
@@ -557,11 +654,11 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
             session.camera().position() == glm::vec3(3, 2, 5) && history.redo(scene) &&
             views.active() == views.views().front().id && history.undo(scene), "camera menu switch or undo failed");
         generation_ = scene.getInstanceId();
-        action = ProjectAction{ProjectActionKind::Save, generation_, cameraFile};
+        action = ProjectAction{ProjectActionKind::Save, generation_, (output_ / "cameras.renderproj").generic_string()};
         break;
     case 109:
         require(!document.hasUnsavedChanges() && history.canRedo(), "camera save point lost");
-        action = ProjectAction{ProjectActionKind::Open, generation_, cameraFile};
+        action = ProjectAction{ProjectActionKind::Open, generation_, (output_ / "cameras.renderproj").generic_string()};
         break;
     case 112:
         require(scene.getInstanceId() != generation_ && views.views().size() == 2 &&
@@ -571,10 +668,24 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
             "camera view was replaced by the preset");
         capture_ = "camera-reopened";
         Logger::Info("Camera views: 2, active=second, position=(3,2,5), yaw=-115, pitch=-12, fov=36");
-        move(1080, 93);
+        moveCursor(1080, 93);
         break;
-    case 113: press(true); break;
-    case 114: press(false); break;
+    case 113: pressLeft(true); break;
+    case 114: pressLeft(false); break;
+    }
+}
+
+void ViewerLightingReplay::replayEffects(ViewerSession& session, std::optional<ProjectAction>& action, unsigned step) {
+    auto& scene = session.scene();
+    auto& document = session.document();
+    auto& history = document.history();
+    const auto* settings = document.effects().current();
+    const auto environment = [](const char* key) {
+        auto* panel = ImGui::FindWindowByName("Environment");
+        require(panel && panel->Active, "environment panel inactive");
+        ImGui::ActivateItemByID(panel->GetID(uiText(key)));
+    };
+    switch (step) {
     case 117:
         require(settings && settings->volumeProfiles.empty(), "unexpected initial volumes");
         capture_ = "effects-before";
@@ -585,39 +696,39 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
         capture_ = "effects-panel";
         require(settings->volumeProfiles.size() == 1 && history.undo(scene) && !document.hasUnsavedChanges() &&
             settings->volumeProfiles.empty() && history.canRedo(), "add volume history failed");
-        move(1070, 204);
+        moveCursor(1070, 204);
         break;
-    case 123: press(true); break;
-    case 124: move(1190, 204); break;
+    case 123: pressLeft(true); break;
+    case 124: moveCursor(1190, 204); break;
     case 125:
         require(document.effects().active() && history.canRedo(), "exposure did not start preview");
         ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_PRESS, 0);
         break;
     case 126:
         ImGui_ImplGlfw_KeyCallback(window_, GLFW_KEY_ESCAPE, 0, GLFW_RELEASE, 0);
-        move(1170, 204);
+        moveCursor(1170, 204);
         break;
-    case 127: press(false); break;
+    case 127: pressLeft(false); break;
     case 129:
         require(history.canRedo() && settings->display.exposure == DisplayOptions{}.exposure &&
             history.redo(scene) && settings->volumeProfiles.size() == 1, "cancelled exposure lost redo");
-        move(1070, 204);
+        moveCursor(1070, 204);
         break;
-    case 130: press(true); break;
-    case 131: move(1120, 204); break;
-    case 132: move(1210, 204); break;
-    case 133: press(false); break;
+    case 130: pressLeft(true); break;
+    case 131: moveCursor(1120, 204); break;
+    case 132: moveCursor(1210, 204); break;
+    case 133: pressLeft(false); break;
     case 135:
         require(settings->display.exposure > 3.f && history.undo(scene) &&
             settings->display.exposure == DisplayOptions{}.exposure && history.redo(scene),
             "exposure was not one history command");
         capture_ = "effects-applied";
         generation_ = scene.getInstanceId();
-        action = ProjectAction{ProjectActionKind::Save, generation_, settingsFile};
+        action = ProjectAction{ProjectActionKind::Save, generation_, (output_ / "effects.renderproj").generic_string()};
         break;
     case 137:
         require(!document.hasUnsavedChanges(), "effects did not save");
-        action = ProjectAction{ProjectActionKind::Open, generation_, settingsFile};
+        action = ProjectAction{ProjectActionKind::Open, generation_, (output_ / "effects.renderproj").generic_string()};
         break;
     case 140:
         require(generation_ != scene.getInstanceId() && settings && settings->display.exposure > 3.f &&
@@ -625,22 +736,22 @@ void ViewerLightingReplay::replayAssets(ViewerSession& session, const WorkbenchS
             "effects did not reopen");
         capture_ = "effects-reopened";
         Logger::Info("Effects restored: 1 volume, exposure=" + std::to_string(settings->display.exposure));
-        move(1245, 150);
+        moveCursor(1245, 150);
         break;
-    case 141: press(true); break;
-    case 142: press(false); break;
+    case 141: pressLeft(true); break;
+    case 142: pressLeft(false); break;
     case 145: case 147: {
         const auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
         require(!stack.empty() && stack.back().Window, "color picker did not open");
         const auto origin = stack.back().Window->Pos;
-        move(origin.x + (step == 145 ? 35.f : 90.f), origin.y + 60.f);
+        moveCursor(origin.x + (step == 145 ? 35.f : 90.f), origin.y + 60.f);
         break;
     }
-    case 146: press(true); break;
+    case 146: pressLeft(true); break;
     case 148:
         require(document.effects().active(), "color picker cancelled its own drag");
         capture_ = "effect-picker";
-        press(false);
+        pressLeft(false);
         break;
     case 150:
         require(!document.effects().active() && document.hasUnsavedChanges() && history.undo(scene) &&
