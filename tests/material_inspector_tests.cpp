@@ -193,6 +193,7 @@ void run() {
 
     // 使用工程内 ImGui 的导航激活接口。下一帧真正执行控件分支，不依赖系统鼠标或固定像素位置。
     bool overRed = false;
+    bool overStrength = false;
     auto frame = [&](const char* next, const char* id = nullptr, MaterialScope scope = MaterialScope::Instance) {
         ImGui::NewFrame();
         ImGui::SetNextWindowSize(ImVec2(1000, 3200));
@@ -210,20 +211,24 @@ void run() {
         }
         changed |= inspector.draw(scene, slot, history, true, &textures);
         if (next) {
+            const bool group = id && !*id;
             if (id) {
                 ImGui::PushID(&mesh);
                 ImGui::PushID(static_cast<int>(scope));
-                ImGui::PushID(id);
+                if (!group) ImGui::PushID(id);
             }
             ImGui::ActivateItemByID(ImGui::GetID(next));
             if (id) {
-                ImGui::PopID();
+                if (!group) ImGui::PopID();
                 ImGui::PopID();
                 ImGui::PopID();
             }
         }
         ImGui::PushID(&mesh);
         ImGui::PushID(static_cast<int>(MaterialScope::Instance));
+        ImGui::PushID("emissiveStrength");
+        overStrength = ImGui::GetHoveredID() == ImGui::GetID("Emission multiplier");
+        ImGui::PopID();
         ImGui::PushID("emissive");
         ImGui::PushID("Emissive Color");
         overRed = ImGui::GetHoveredID() == ImGui::GetID("##X");
@@ -232,6 +237,10 @@ void run() {
         ImGui::Render();
         return changed;
     };
+    const auto expand = [&](const char* group, MaterialScope scope = MaterialScope::Instance) {
+        require(!frame(group, "", scope) && !frame(nullptr), "expanding a group changed the material");
+    };
+    expand("Surface");
     require(!frame("Choose image", "map.baseColor") && !frame(nullptr) && textures.choosing(),
         "image chooser did not bind the texture action");
     textures.cancel();
@@ -241,6 +250,7 @@ void run() {
     textures.cancel();
     asset->material.workflow = MaterialWorkflow::EngineDefault;
     require(!textures.busy() && !history.canUndo(), "cancelled chooser changed history");
+    expand("Transparency and transmission");
     require(!frame("Double Sided", "doubleSided"), "initial draw edited selection");
     require(frame("Undo") && mesh.resolvedMaterial().doubleSided && !other.resolvedMaterial().doubleSided,
         "instance control changed both meshes");
@@ -248,6 +258,8 @@ void run() {
     require(frame("Reset", "doubleSided") && mesh.resolvedMaterial().doubleSided, "redo failed");
     require(frame("Override", "opacity") && !mesh.hasMaterialOverrides(), "single reset failed");
     require(frame("Shared asset") && mesh.materialInstance->overrides.find("opacity"), "same-value override lost");
+    require(!frame(nullptr), "scope switch edited asset");
+    expand("Transparency and transmission", MaterialScope::Shared);
     require(!frame("Double Sided", "doubleSided", MaterialScope::Shared), "mode change edited asset");
     require(frame("Only this instance") && mesh.resolvedMaterial().doubleSided && other.resolvedMaterial().doubleSided,
         "shared control did not affect both meshes");
@@ -255,6 +267,7 @@ void run() {
     require(frame(nullptr) && !mesh.hasMaterialOverrides(), "reset all failed");
 
     // 定位实际的红色分量控件，再投递鼠标按下、拖动、松开事件。
+    expand("Emission");
     frame("Override", "emissive");
     require(frame(nullptr) && mesh.hasMaterialOverrides(), "zero override failed");
     float y = 0.f;
@@ -296,6 +309,27 @@ void run() {
     require(frame("Undo") && mesh.hasMaterialOverrides() && mesh.resolvedMaterial().emissiveColor.r == 0.f,
         "drag merged with previous override or required more than one undo");
     require(frame(nullptr) && !mesh.hasMaterialOverrides(), "override did not remain an independent command");
+    // 模拟发光芯的导入值，单独拖动倍率。一次撤销恢复继承，颜色及其他实例不变。
+    const glm::vec3 tint(.58f, .81f, 1.f);
+    asset->material.emissiveColor = tint;
+    asset->material.emissiveStrength = 21.f;
+    for (int row = 0; !overStrength && row < 3200; row += 8) {
+        y = float(row);
+        io.AddMousePosEvent(140.f, y);
+        frame(nullptr);
+    }
+    require(overStrength, "missing emission multiplier");
+    io.AddMouseButtonEvent(0, true);
+    frame(nullptr);
+    io.AddMousePosEvent(200.f, y);
+    require(frame(nullptr) && mesh.resolvedMaterial().emissiveStrength > 21.f &&
+        mesh.resolvedMaterial().emissiveColor == tint && other.resolvedMaterial().emissiveStrength == 21.f &&
+        !mesh.materialInstance->overrides.find("emissive"), "strength drag changed color or shared asset");
+    io.AddMouseButtonEvent(0, false);
+    frame("Undo");
+    require(frame("Redo") && !mesh.hasMaterialOverrides() && frame("Reset", "emissiveStrength") &&
+        mesh.resolvedMaterial().emissiveStrength > 21.f && frame(nullptr) &&
+        !mesh.hasMaterialOverrides(), "strength history or reset failed");
     verifyMeshInspector();
     verifySlotPage();
 }

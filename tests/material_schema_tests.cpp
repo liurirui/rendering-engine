@@ -23,7 +23,7 @@ void require(bool ok, const char* message) {
 
 void verifySchema() {
     const auto& schema = materialSchema();
-    require(schema.size() == 57, "missing material fields");
+    require(schema.size() == 58, "missing material fields");
     for (const auto& parameter : schema) {
         require(!parameter.id.empty() && materialParameter(parameter.id) == &parameter, "invalid or repeated id");
         for (const auto& other : schema)
@@ -34,6 +34,12 @@ void verifySchema() {
             std::holds_alternative<MaterialTexture>(parameter.defaultValue()), "missing slot semantic");
     }
     Material material;
+    const auto* strength = materialParameter("emissiveStrength");
+    require(strength && material.emissiveStrength == 1.f && strength->write(material, 0.f) &&
+        strength->write(material, 21.f) && !strength->write(material, -1.f) &&
+        !strength->write(material, std::numeric_limits<float>::infinity()) &&
+        !strength->write(material, std::numeric_limits<float>::quiet_NaN()) && material.emissiveStrength == 21.f,
+        "invalid emission multiplier");
     for (auto id : {"clearcoat", "clearcoatRoughness"}) {
         const auto* field = materialParameter(id);
         require(field && std::get<float>(field->read(material)) == 0.f && field->write(material, .75f) &&

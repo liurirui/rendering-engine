@@ -79,7 +79,7 @@ Windows 工作台根据当前窗口 DPI 更新面板、控件和字体。字体�
 
 拖动区域边缘调整宽高，双击分隔条恢复自适应尺寸。将页签拖到另一组的标签栏或同组其他页签的前后即可停靠或重排，空区域会在拖动时显示落点。右键页签或点击组末尾的 **...** 可以隐藏、移动或收起整组。空间不足时从 **...** 切换其他页签。
 
-项目保存、打开和当前状态在 **File**。左栏可按名称搜索层级，勾选框只切换节点显隐。右栏在 **Inspector**、**Environment**、**Rendering** 之间切换，材质常用参数直接显示，其他参数在 **More properties**。底栏可选取场景网格、查看引用数、导入模型、查看引擎日志、渲染统计及帧图汇总。
+项目保存、打开和当前状态在 **File**。左栏可按名称搜索层级，勾选框只切换节点显隐。右栏在 **Inspector**、**Environment**、**Rendering** 之间切换，材质常用参数直接显示，其余按自发光、表面与贴图、清漆等用途分组。底栏可选取场景网格、查看引用数、导入模型、查看引擎日志、渲染统计及帧图汇总。
 
 两个后端都可用 `--project=路径.renderproj` 启动并按文件预设恢复项目。带空格的参数用引号包住。切换后端时先保存并关闭当前窗口，再用同一项目路径和另一个 `--backend` 启动。工作台的 **Scene** 可切换展示场景，并记住本次运行中每个场景最近保存或打开的项目。打开、切换或关窗遇到未保存编辑时，可选择保存、放弃或取消。项目读取失败时原场景继续可用。预览和上传结束后可保存普通节点的变换和显隐。
 
@@ -121,7 +121,7 @@ OpenGL 可用 `--lighting-ui-replay=build/lighting-run` 在默认布局中回放
 
 在 OpenGL 工作台点击模型表面可选中射线命中的最近三角形所属网格。穿过几何空洞可以选中后方对象。正反面均可选，透明或遮罩贴图的透明像素仍按几何表面选取。隐藏网格和退化面不参与拾取。也可以在 Scene Hierarchy 中展开对象并选择网格。Material 面板默认使用 **Only this instance**。调整 Base Color 后，当前实例的变化会在下一帧显示在场景里。用 **Override** 固定当前值，**Reset** 恢复该项继承，**Reset Material to Asset** 清除该网格的全部覆盖。贴图的 **Clear** 表示显式清空。切换 **Shared asset** 可展开引用列表，检查受影响的场景对象后再改 Roughness。共享编辑会影响所有引用该资产且未覆盖对应项的实例，包括其他场景。模式保持到下一次手动切换。
 
-在 Material 的 `map.baseColor` 下点 **Choose image**，选 `resources/textures/background.jpg`，观察当前网格换图，再撤销。基础色和自发光按 sRGB 读取，法线和 ORM 按线性数据读取。法线需要切线，自发光颜色为零时需调高颜色才能看到效果。将 Workflow 设为 Metallic Roughness，在 `map.metallicRoughness` 下点 **Choose ORM**，遮蔽和金属粗糙度会一起更新，分别读取 R 与 G/B。各槽仍使用自己的 UV 和因子。
+在 Material 的 `map.baseColor` 下点 **Choose image**，选 `resources/textures/background.jpg`，观察当前网格换图，再撤销。基础色和自发光按 sRGB 读取，法线和 ORM 按线性数据读取。法线需要切线，自发光颜色和强度独立编辑，任一为零时均不发光。将 Workflow 设为 Metallic Roughness，在 `map.metallicRoughness` 下点 **Choose ORM**，遮蔽和金属粗糙度会一起更新，分别读取 R 与 G/B。各槽仍使用自己的 UV 和因子。
 
 展开 **Sampler** 可调整 U/V 寻址、放大、缩小和 mip 过滤。用 Viewer Floor 尝试把 U 从 Repeat 改到 Clamp，再撤销检查木纹。该操作需要原文件字节仍与载入时一致。每次只处理一张图，切换选择后仍针对原目标。用 **Cancel image** 取消，目标消失、版本变化或文件加载失败时保留旧值。
 

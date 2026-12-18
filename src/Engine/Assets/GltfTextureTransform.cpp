@@ -335,12 +335,13 @@ void readEmissiveStrength(View material, View extensions, Material& target) {
     const auto value = field(extension, "emissiveStrength");
     const float strength = value.empty() ? 1.f : number(value);
     check(strength >= 0.f, "Invalid emissive strength");
-    // 从原始线性因子重建 HDR 颜色，避免依赖 Assimp 是否已经合并过强度。贴图仍在片元阶段相乘。
+    // 从源文件分别读取颜色和倍率，避免重复使用 Assimp 可能已放大的颜色。
     const auto factor = field(material, "emissiveFactor");
     const auto rgb = factor.empty() ? glm::vec3(0.f) : vectorComponents<3>(factor);
     check(glm::all(glm::greaterThanEqual(rgb, glm::vec3(0.f))) &&
         glm::all(glm::lessThanEqual(rgb, glm::vec3(1.f))), "Invalid emissive factor");
-    target.emissiveColor = rgb * strength;
+    target.emissiveColor = rgb;
+    target.emissiveStrength = strength;
 }
 
 // 从源材质索引读取扩展。缺少纹理支持时保留标量，明确报告与源材质的差异。

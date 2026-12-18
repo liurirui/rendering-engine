@@ -61,7 +61,9 @@ public:
     glm::vec3 ambientColor = glm::vec3(0.1f);
     glm::vec3 diffuseColor = glm::vec3(1.0f);
     glm::vec3 specularColor = glm::vec3(0.04f);
+    // 线性 RGB 允许保留旧材质的 HDR 值。强度是非负倍率，零强度不抹掉颜色。
     glm::vec3 emissiveColor = glm::vec3(0.0f);
+    float emissiveStrength = 1.f;
     float metallic = 0.0f;
     float roughness = 1.0f;
     // 无色介质清漆的覆盖系数和感知粗糙度，范围均为 [0, 1]。零覆盖时保持单层材质。

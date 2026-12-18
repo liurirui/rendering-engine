@@ -4,7 +4,6 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <algorithm>
-#include <array>
 #include <utility>
 #include <Assets/MeshResource.h>
 
@@ -19,6 +18,7 @@ ImGuiID topPopup() {
 const char* label(std::string_view id) {
     if (id == "baseColor") return uiText("Base Color");
     if (id == "emissive") return uiText("Emissive Color");
+    if (id == "emissiveStrength") return uiText("Emission multiplier");
     if (id == "alphaMode") return uiText("Alpha Mode");
     if (id == "alphaCutoff") return uiText("Alpha Cutoff");
     if (id == "doubleSided") return uiText("Double Sided");
@@ -64,6 +64,14 @@ bool choose(const char* name, T& selected, const char* const (&items)[N]) {
 
 bool activeField(const MaterialParameter& parameter, const Material& material) {
     if (!parameter.appliesTo(material)) return false;
+    if (parameter.id == "normalScale") return material.hasNormalMap();
+    if (parameter.id == "occlusionStrength") return material.hasAoMap();
+    if (parameter.id == "clearcoatRoughness") return material.clearcoat > 0.f;
+    if (parameter.id == "opacity") return material.alphaMode != MaterialAlphaMode::Opaque;
+    if (parameter.id.substr(0, 3) == "uv.") {
+        const auto* map = materialParameter("map." + std::string(parameter.id.substr(3)));
+        return map && std::get<MaterialTexture>(map->read(material)) != nullptr;
+    }
     if (parameter.id == "alphaCutoff") return material.alphaMode == MaterialAlphaMode::Mask;
     if (parameter.id == "transmission")
         return material.alphaMode == MaterialAlphaMode::Auto || material.alphaMode == MaterialAlphaMode::Blend;
@@ -73,6 +81,16 @@ bool activeField(const MaterialParameter& parameter, const Material& material) {
     if (parameter.id == "toon.outlineWidth" || parameter.id == "toon.outlineColor") return !material.isTransparent();
     return true;
 }
+
+// 分组只决定展示次序。字段类型、范围、工作流与覆盖仍由同一份材质参数表决定。
+struct ParameterGroup {
+    const char* title;
+    std::vector<const MaterialParameter*> fields;
+
+    ParameterGroup(const char* name, std::initializer_list<const char*> ids) : title(name) {
+        for (auto id : ids) fields.push_back(materialParameter(id));
+    }
+};
 
 void drawTextureActions(MaterialTextures& textures, Scene& scene, const MaterialTarget& target,
     const MaterialParameter& parameter, const MaterialTexture& image) {
@@ -305,13 +323,7 @@ bool MaterialInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& 
 
     ImGui::PushID(&mesh);
     ImGui::PushID(static_cast<int>(scope_));
-    // 常用参数始终可见。其余字段保留 schema 顺序和原有覆盖语义。
-    constexpr std::array common{"baseColor", "roughness", "metallic", "shadingModel"};
-    const auto drawParameter = [&](const MaterialParameter& parameter) {
-        const bool overridden = mesh.materialInstance && mesh.materialInstance->overrides.find(parameter.id);
-        const bool applicable = activeField(parameter, material);
-        // 切换工作流后仍可单独移除不再生效的覆盖。
-        if (!applicable && !(local && overridden)) return;
+    const auto drawParameter = [&](const MaterialParameter& parameter, bool applicable, bool overridden) {
         ImGui::PushID(parameter.id.data());
         auto value = parameter.read(material);
         const auto* uv = std::get_if<MaterialUV>(&value);
@@ -362,11 +374,39 @@ bool MaterialInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& 
         }
         ImGui::PopID();
     };
-    for (const auto* id : common)
-        drawParameter(*materialParameter(id));
-    if (!narrowInspector() || ImGui::CollapsingHeader(uiText("More properties")))
-        for (const auto& parameter : materialSchema())
-            if (std::find(common.begin(), common.end(), parameter.id) == common.end()) drawParameter(parameter);
+    static const ParameterGroup groups[] = {
+        {nullptr, {"baseColor", "roughness", "metallic", "shadingModel"}},
+        {"Emission", {"emissive", "emissiveStrength", "map.emissive"}},
+        {"Surface", {"workflow", "map.baseColor", "ambient", "specular", "map.specular", "map.reflection",
+            "map.metallicRoughness", "map.metallic", "map.roughness"}},
+        {"Normals and occlusion", {"map.normal", "normalScale", "map.occlusion", "occlusionStrength"}},
+        {"Coating", {"clearcoat", "clearcoatRoughness"}},
+        {"Transparency and transmission", {"alphaMode", "alphaCutoff", "opacity", "doubleSided",
+            "transmission", "ior", "thickness", "absorption", "weightedTransparency"}},
+        {"Toon lighting", {"toon.light", "toon.shadow", "toon.highlight", "toon.rim", "toon.threshold",
+            "toon.feather", "toon.highlightThreshold", "toon.rimThreshold", "toon.halfLambert",
+            "toon.outlineWidth", "toon.outlineColor", "map.toonRamp", "map.toonFace"}},
+        {"Outdoor style", {"terrainDetail", "foliageLighting"}},
+        {"Texture coordinates", {"uv.baseColor", "uv.emissive", "uv.normal", "uv.occlusion", "uv.specular",
+            "uv.reflection", "uv.metallicRoughness", "uv.metallic", "uv.roughness", "uv.toonFace"}},
+    };
+    for (const auto& group : groups) {
+        bool header = group.title != nullptr;
+        for (const auto* field : group.fields) {
+            const bool overridden = mesh.materialInstance && mesh.materialInstance->overrides.find(field->id);
+            const bool applicable = activeField(*field, material);
+            // 空组隐藏。切换工作流或移除贴图后，仍允许清掉暂时失效的实例覆盖。
+            if (!applicable && !(local && overridden)) continue;
+            if (header) {
+                if (field->id == "emissive" && (material.emissiveColor != glm::vec3(0.f) || material.hasEmissiveMap()))
+                    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+                if (!ImGui::TreeNodeEx(uiText(group.title), ImGuiTreeNodeFlags_SpanAvailWidth |
+                        ImGuiTreeNodeFlags_NoTreePushOnOpen)) break;
+                header = false;
+            }
+            drawParameter(*field, applicable, overridden);
+        }
+    }
     ImGui::PopID();
     ImGui::PopID();
     return changed;

@@ -67,7 +67,8 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
     shader.setVec3("diffuseColor", material.diffuseColor);
     shader.setVec3("specular", material.specularColor);
     shader.setVec3("specularColor", material.specularColor);
-    shader.setVec3("emissiveColor", material.emissiveColor);
+    // 仅在绑定时合成线性 HDR 值。旧着色器和自发光遮罩共用这一份结果。
+    shader.setVec3("emissiveColor", material.emissiveColor * material.emissiveStrength);
     shader.setFloat("metallic", material.metallic);
     shader.setFloat("roughness", material.roughness);
     shader.setFloat("clearcoat", material.clearcoat);

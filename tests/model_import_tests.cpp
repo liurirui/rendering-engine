@@ -869,10 +869,12 @@ void verifyEmissiveStrength(const fs::path& fixtures) {
     const auto hdr = load(R"("emissiveStrength":16)");
     const auto unscaled = load("");
     const auto dark = load(R"("emissiveStrength":0)");
-    require(hdr && unscaled && dark &&
-        hdr->model->meshes.at(0)->material->material.emissiveColor == glm::vec3(3.2f, 4.8f, 6.4f) &&
-        unscaled->model->meshes.at(0)->material->material.emissiveColor == glm::vec3(.2f, .3f, .4f) &&
-        dark->model->meshes.at(0)->material->material.emissiveColor == glm::vec3(0) &&
+    const auto matches = [](const auto& imported, float strength) {
+        if (!imported) return false;
+        const auto& material = imported->model->meshes.at(0)->material->material;
+        return material.emissiveColor == glm::vec3(.2f, .3f, .4f) && material.emissiveStrength == strength;
+    };
+    require(matches(hdr, 16.f) && matches(unscaled, 1.f) && matches(dark, 0.f) &&
         !load(R"("emissiveStrength":-1)"), "incorrect glTF emissive strength");
 }
 

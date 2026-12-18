@@ -91,6 +91,7 @@ const std::vector<MaterialParameter>& materialSchema() {
         {"baseColor", &Material::diffuseColor, 0, hdr, Domain::LinearRGB},
         {"specular", &Material::specularColor, 0, hdr, Domain::LinearRGB, Slot::None, Technique::SpecularGlossiness},
         {"emissive", &Material::emissiveColor, 0, hdr, Domain::LinearRGB},
+        {"emissiveStrength", &Material::emissiveStrength, 0, hdr},
         {"metallic", &Material::metallic, 0, 1, Domain::Data, Slot::None, Technique::Lit},
         {"terrainDetail", &Material::terrainDetail, 0, 1, Domain::Data, Slot::None, Technique::Lit},
         {"foliageLighting", &Material::foliageLighting, 0, 1, Domain::Data, Slot::None, Technique::Lit},

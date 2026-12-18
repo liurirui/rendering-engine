@@ -396,6 +396,20 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     options.bloom.enabled = true;
     const auto composite = readColor(context, renderer.renderFrame(input, camera, options).color);
     require(composite != sceneHdr, "emissive edge did not produce a Bloom contribution");
+    // 分离颜色和强度必须保持旧 HDR 颜色及其光晕。用二的幂避免换算舍入干扰。
+    material->material.emissiveColor = glm::vec3(1.f, .5f, .25f);
+    material->material.emissiveStrength = 4.f;
+    require(readColor(context, renderer.renderFrame(input, camera, options).color) == composite,
+        "emission multiplier changed the equivalent HDR or Bloom result");
+    material->material.emissiveStrength = 0.f;
+    const auto off = readColor(context, renderer.renderFrame(input, camera, options).color);
+    options.bloom.enabled = false;
+    require(off != sceneHdr && readColor(context, renderer.renderFrame(input, camera, options).color) == off,
+        "zero emission left a visible glow");
+    material->material.emissiveStrength = 4.f;
+    require(readColor(context, renderer.renderFrame(input, camera, options).color) == sceneHdr,
+        "emission multiplier did not restore the HDR result");
+    options.bloom.enabled = true;
     // 合成写入失败必须放弃当前目标，归还宿主帧缓冲，并在下一帧重新完成合成。
     context.watchedShader = assets.getShaderLibrary().getPassStrict(
         ShaderHandle(std::string(ShaderLibrary::PostProcessShaderName()) + "/bloom"), ShaderPassType::Forward);
@@ -3980,11 +3994,12 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
         auto normal = assets.loadTexture2D("resources/textures/wood.png");
         require(image && normal, "project images missing");
         asset->material.roughness = .375f;
+        asset->material.emissiveStrength = 21.f;
         asset->material.doubleSided = true;
         asset->material.normalMap = normal;
         require(left.setMaterialOverride("baseColor", red) && left.setMaterialOverride("map.baseColor", image) &&
             left.setMaterialOverride("map.emissive", MaterialTexture{}) && left.setMaterialOverride("uv.baseColor", uv) &&
-            left.setMaterialOverride("opacity", asset->material.opacity) &&
+            left.setMaterialOverride("opacity", asset->material.opacity) && left.setMaterialOverride("emissive", red) &&
             left.setMaterialOverride("shadingModel", ShadingModel::Toon) &&
             left.setMaterialOverride("toon.shadow", glm::vec3(.15f, .2f, .3f)) &&
             left.setMaterialOverride("toon.threshold", .625f) &&
@@ -4022,6 +4037,7 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
     reject(bytes.substr(0, bytes.size() - 4));
     for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
         {"materials 1", "materials 9"}, {"left/0", "other/0"}, {"right/0", "left/0"},
+        {"emissiveStrength 21", "emissiveStrength -1"}, {"emissiveStrength 21", "emissiveStrength 2 emissiveStrength 21"},
         {"roughness ", "unknown "}, {"roughness ", "roughness .3 roughness "},
         {"roughness 0.375", "roughness nan"}, {"opacity 1", "opacity 2"},
         {"wood.png", "lost.png"}, {"uv.baseColor 1", "uv.baseColor 2"}}) {
@@ -4037,6 +4053,8 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
         "valid material restore failed");
     const auto value = left.resolvedMaterial();
     require(value.diffuseColor == red && right.resolvedMaterial().diffuseColor != red &&
+        value.emissiveColor == red && value.emissiveStrength == 21.f &&
+        !left.materialInstance->overrides.find("emissiveStrength") &&
         value.roughness == .375f && value.doubleSided && value.shadingModel == ShadingModel::Toon &&
         value.toonShadowColor == glm::vec3(.15f, .2f, .3f) && value.toonThreshold == .625f &&
         bool(value.toonRamp) && value.toonRamp->desc().format == TextureFormat::RGBA8_UNorm &&

@@ -597,7 +597,7 @@ WorldMatrix = ParentWorldMatrix × LocalMatrix
 
 `Material` 是纯数据对象，支持 base color、normal、metallic、roughness、combined metallic-roughness、AO、emissive、specular、reflection、height，以及颜色、透明度和折射率等因子。
 
-导入 glTF 的 `KHR_materials_emissive_strength` 时，按源材质索引读取线性 `emissiveFactor`，乘以非负的 `emissiveStrength` 后存入现有的 `emissiveColor`。缺省颜色为黑，缺省强度为 1。检查器和项目覆盖读写合并后的线性 HDR 颜色。自发光贴图仍由片元着色器采样，场景 HDR 和自发光遮罩共用该结果。自发光表面不会自动生成照亮周围物体的场景光源。
+glTF 导入按源材质索引分别读取线性 `emissiveFactor` 和 `KHR_materials_emissive_strength.emissiveStrength`，缺省为黑色和 1。材质参数表用 `emissive` 和 `emissiveStrength` 分别跟踪颜色和非负倍率。编辑器按用途排列同一份参数表，项目分别记录共享差异和显式实例覆盖。MaterialSystem 绑定时相乘一次，着色器收到线性 HDR 值。自发光贴图仍由片元着色器采样，场景 HDR 和自发光遮罩共用该结果。自发光表面不会自动生成照亮周围物体的场景光源。
 
 `MaterialAsset` 通过 `ShaderHandle` 指向 Shader 资源，但不持有 OpenGL program。渲染链路为：
 

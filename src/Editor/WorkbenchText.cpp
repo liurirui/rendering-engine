@@ -307,6 +307,15 @@ const char* translation(std::string_view key) {
         // 材质参数与贴图
         {"Base Color", "基色"},
         {"Emissive Color", "自发光颜色"},
+        {"Emission multiplier", "自发光强度（倍率）"},
+        {"Emission", "自发光"},
+        {"Surface", "表面与贴图"},
+        {"Normals and occlusion", "法线与遮蔽"},
+        {"Coating", "清漆"},
+        {"Transparency and transmission", "透明与透射"},
+        {"Toon lighting", "卡通光照"},
+        {"Outdoor style", "户外风格"},
+        {"Texture coordinates", "贴图坐标"},
         {"Alpha Mode", "透明模式"},
         {"Alpha Cutoff", "遮罩阈值"},
         {"Double Sided", "双面渲染"},
@@ -417,7 +426,6 @@ const char* translation(std::string_view key) {
         {"%s (inactive)", "%s（未生效）"},
         {"Normal mapping requires tangents on this mesh", "使用法线贴图需要网格切线"},
         {"Clear", "清除"},
-        {"More properties", "更多属性"},
 
         // 网格与编辑范围
         {"Unnamed material", "未命名材质"},
