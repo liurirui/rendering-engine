@@ -15,7 +15,6 @@ public:
         SceneNode::Id runtime;
         SceneNode::Id parent; // 零表示场景根下的对象。
         glm::mat4 source;
-        NodeTransform initial;
     };
     using Bindings = std::vector<Binding>;
 
@@ -27,8 +26,8 @@ public:
     bool contains(SceneNode::Id id) const { return registered_.count(id) != 0; }
     using Keys = std::vector<std::pair<std::string, SceneNode::Id>>;
     void write(std::ostream& out, const Scene& scene, const Keys& lighting) const;
-    Scene::Hierarchy readHierarchy(std::istream& in, bool present, const Keys& lighting) const;
-    void read(std::istream& in, bool present);
+    Scene::Hierarchy readHierarchy(std::istream& in, const Keys& lighting) const;
+    void read(std::istream& in);
     void publish() const;
 
 private:
@@ -38,8 +37,7 @@ private:
     };
     std::map<std::string, Entry> entries_;
     std::set<SceneNode::Id> registered_;
-    Scene::Hierarchy original_;
-    std::set<SceneNode::Id> boundChildren_;
+    std::map<SceneNode::Id, SceneNode::Id> boundParents_;
 };
 
 NAMESPACE_END

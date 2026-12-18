@@ -233,17 +233,4 @@ void MaterialOverrides::copyFrom(std::string_view id, const MaterialOverrides& s
     else values_.insert_or_assign(it->first, it->second);
 }
 
-MaterialOverrides MaterialOverrides::migrate(const Material& base, const Material& snapshot, LegacyMaterialMode mode) {
-    MaterialOverrides result;
-    for (const auto& parameter : materialSchema()) {
-        // 旧版没有着色模型和逐槽 UV 参数。原有导入值即使超出新编辑范围也应无损迁移。
-        if (parameter.id == "shadingModel" || parameter.id.substr(0, 3) == "uv.") continue;
-        if (parameter.technique == MaterialTechnique::Toon && snapshot.shadingModel != ShadingModel::Toon) continue;
-        auto value = parameter.read(snapshot);
-        if (mode == LegacyMaterialMode::PreserveSnapshot || !sameMaterialValue(value, parameter.read(base)))
-            result.values_.emplace(parameter.id, std::move(value));
-    }
-    return result;
-}
-
 NAMESPACE_END

@@ -26,12 +26,10 @@ void verifyMeshProject(Context& context) {
     const auto folder = fs::path("logs/material-regression") / newPersistentId();
     fs::create_directories(folder);
     {
-        // 宿主只靠文件头选择预设。旧版也允许带转义的引号和跨行空白，正文留给 open 校验。
+        // 宿主只靠文件头选择预设。允许带转义的引号和跨行空白，正文留给 open 校验。
         const auto probe = folder / "preset.renderproj";
-        for (int version = 1; version <= 4; ++version) {
-            write(probe, "render-project-v" + std::to_string(version) + "\r\n \"a\\\"b\" invalid-body");
-            check(ProjectDocument::filePreset(probe) == "a\"b", "legacy or escaped preset probe failed");
-        }
+        write(probe, "render-project-v4\r\n \"a\\\"b\" invalid-body");
+        check(ProjectDocument::filePreset(probe) == "a\"b", "escaped preset probe failed");
         for (const auto* bad : {"", "render-project-v5 \"panel\"", "render-project-v4 panel",
             "render-project-v4 \"panel", "render-project-v4 \"\""}) {
             write(probe, bad);
@@ -129,7 +127,7 @@ void verifyMeshProject(Context& context) {
     }
     const auto saved = read(path);
     check(saved.rfind("render-project-v4 ", 0) == 0 && saved.find("\nmeshes 1 5 3\n") != std::string::npos &&
-        saved.find("\nmaterials 2 3 5\n") != std::string::npos, "unexpected mesh project sections or alias counts");
+        saved.find("\nmaterials 3 3 5\n") != std::string::npos, "unexpected mesh project sections or alias counts");
     {
         AssetManager assets(context, folder.generic_string());
         Scene scene("changed mesh");

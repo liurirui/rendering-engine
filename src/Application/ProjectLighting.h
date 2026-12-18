@@ -50,7 +50,7 @@ private:
         std::vector<std::optional<LightingState>> values;
     };
     void write(std::ostream& out) const;
-    Candidate read(std::istream& in, bool version3) const;
+    Candidate read(std::istream& in) const;
     // 统一层级使用独立命名空间，预设灯名不能与普通节点路径混用。
     std::vector<std::pair<std::string, SceneNode::Id>> keys(const Candidate* candidate = nullptr) const;
     bool publish(Candidate& candidate, const Scene::Hierarchy& order);

@@ -154,7 +154,7 @@ void verifyPair(ViewerSession& session, const std::filesystem::path& path) {
 void ViewerLightingReplay::replayDocument(ViewerSession& session, std::optional<ProjectAction>& action, unsigned step) {
     const auto live = session.scene().getInstanceId();
     const auto target = output_ / "pair.renderproj";
-    const auto upgraded = output_ / "upgraded.renderproj";
+    const auto editedShaft = output_ / "shaft-edited.renderproj";
     switch (step) {
     case 0: action = ProjectAction{ProjectActionKind::Open, live, (output_ / "model.renderproj").u8string()}; break;
     case 3: preparePair(session); break;
@@ -174,25 +174,25 @@ void ViewerLightingReplay::replayDocument(ViewerSession& session, std::optional<
         verifyPair(session, target);
         capture_ = "pair-reopened";
         break;
-    case 17: action = ProjectAction{ProjectActionKind::Open, live, legacyProject_.u8string()}; break;
+    case 17: action = ProjectAction{ProjectActionKind::Open, live, (output_ / "shaft.renderproj").u8string()}; break;
     case 20: {
         auto& doc = session.document();
         const auto& roots = session.scene().getRootChildren();
         require(session.sceneEntry().kind == ViewerSceneKind::LightShaft && roots.size() == 5 &&
             roots[0]->getLight() && roots[1]->getFogMedium() && !doc.hasUnsavedChanges() &&
-            !doc.history().canUndo() && !doc.restoredNodeState(), "Legacy shaft did not migrate");
-        capture_ = "legacy-on";
+            !doc.history().canUndo(), "Shaft project did not reopen cleanly");
+        capture_ = "shaft-on";
         generation_ = live;
         const auto spot = LightingState::capture(*roots[0]);
         const auto mist = LightingState::capture(*roots[1]);
         require(spot.light->enabled && spot.light->intensity == 22.f &&
-            std::abs(mist.fog->extinction - .13f) < .00001f, "Legacy lighting duplicated or reset");
+            std::abs(mist.fog->extinction - .13f) < .00001f, "Saved lighting duplicated or reset");
         auto next = spot;
         next.light->enabled = false;
-        require(doc.lighting().edit(roots[0]->getId(), spot, next), "Could not turn off legacy light");
+        require(doc.lighting().edit(roots[0]->getId(), spot, next), "Could not turn off shaft light");
         next = mist;
         next.fog->extinction = .08f;
-        require(doc.lighting().edit(roots[1]->getId(), mist, next), "Could not change legacy fog");
+        require(doc.lighting().edit(roots[1]->getId(), mist, next), "Could not change shaft fog");
         auto& blocker = *roots[3];
         auto value = NodeTransform(blocker);
         const auto x = value.position.x;
@@ -200,26 +200,26 @@ void ViewerLightingReplay::replayDocument(ViewerSession& session, std::optional<
         require(x == -.86f && doc.transforms().previewLocal({blocker.getId()}, value) &&
             doc.transforms().finish(true) && doc.history().undo(session.scene()) &&
             blocker.getTransform().localPosition().x == x && doc.history().redo(session.scene()),
-            "Legacy ordinary transform did not undo");
+            "Saved ordinary transform did not undo");
         break;
     }
     case 24:
-        capture_ = "legacy-off";
-        action = ProjectAction{ProjectActionKind::Save, live, upgraded.u8string()};
+        capture_ = "shaft-off";
+        action = ProjectAction{ProjectActionKind::Save, live, editedShaft.u8string()};
         break;
     case 26:
-        require(!session.document().hasUnsavedChanges(), "Legacy project upgrade failed");
-        action = ProjectAction{ProjectActionKind::Open, live, upgraded.u8string()};
+        require(!session.document().hasUnsavedChanges(), "Saving shaft edits failed");
+        action = ProjectAction{ProjectActionKind::Open, live, editedShaft.u8string()};
         break;
     case 30: {
         const auto& roots = session.scene().getRootChildren();
         require(live != generation_ && roots.size() == 5 && roots[0]->getLight() && !roots[0]->getLight()->enabled &&
             roots[1]->getFogMedium() && roots[1]->getFogMedium()->extinction == .08f &&
             std::abs(roots[3]->getTransform().localPosition().x + .36f) < .00001f &&
-            session.document().restoredNodeState() && !session.document().hasUnsavedChanges() &&
-            !session.document().history().canUndo(), "Upgraded project did not preserve legacy edits");
-        capture_ = "legacy-reopened";
-        Logger::Info("Legacy v3 to v4: roots=5, spot off, extinction=0.08, blocker x=-0.36, history clean");
+            !session.document().hasUnsavedChanges() &&
+            !session.document().history().canUndo(), "Reopened project did not preserve shaft edits");
+        capture_ = "shaft-reopened";
+        Logger::Info("Shaft round trip: roots=5, spot off, extinction=0.08, blocker x=-0.36, history clean");
         break;
     }
     }

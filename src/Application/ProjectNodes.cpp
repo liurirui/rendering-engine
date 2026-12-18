@@ -16,7 +16,7 @@ std::string nodeKey(const std::string& parent, const std::string& name, std::siz
 
 void appendNode(ProjectNodes::Bindings& result, const SceneNode& node, const std::string& key, SceneNode::Id parent) {
     check(validId(key));
-    result.push_back({key, node.getId(), parent, node.getTransform().GetSourceLocalMatrix(), NodeTransform(node)});
+    result.push_back({key, node.getId(), parent, node.getTransform().GetSourceLocalMatrix()});
     std::map<std::string, std::size_t> occurrence;
     for (const auto& child : node.getChildren()) {
         const auto& name = child->GetName();
@@ -61,15 +61,14 @@ void ProjectNodes::bind(Scene& scene, const Bindings& bindings) {
         auto* node = scene.findNode(binding.runtime);
         check(node && node->getParent() && !node->getLight() && !node->getFogMedium());
         const auto* parent = node->getParent();
-        original_.push_back({binding.runtime, binding.parent});
         // 归属取自来源父链。外部把骨骼拆出实例后，不能因当前播放器查找为空就当成静态节点。
         if (binding.parent && scene.modelPlaybackRootId(binding.parent)) {
             check((parent->getParent() ? parent->getId() : 0) == binding.parent);
-            boundChildren_.insert(binding.runtime);
+            boundParents_.emplace(binding.runtime, binding.parent);
         }
         check(node->getTransform().GetSourceLocalMatrix() == binding.source);
         check(registered_.insert(binding.runtime).second);
-        check(entries_.emplace(binding.key, Entry{node, binding.initial}).second);
+        check(entries_.emplace(binding.key, Entry{node, NodeTransform(*node)}).second);
     }
 }
 
@@ -97,12 +96,7 @@ void ProjectNodes::write(std::ostream& out, const Scene& scene, const Keys& ligh
         out << "link " << std::quoted(keys.at(link.node)) << ' ' << std::quoted(keys.at(link.parent)) << '\n';
 }
 
-Scene::Hierarchy ProjectNodes::readHierarchy(std::istream& in, bool present, const Keys& lighting) const {
-    if (!present) {
-        auto result = original_;
-        for (const auto& [key, id] : lighting) result.push_back({id, 0});
-        return result;
-    }
+Scene::Hierarchy ProjectNodes::readHierarchy(std::istream& in, const Keys& lighting) const {
     const std::map<std::string, SceneNode::Id> lights(lighting.begin(), lighting.end());
     expect(in, "hierarchy");
     const auto count = entries_.size() + lighting.size();
@@ -110,8 +104,6 @@ Scene::Hierarchy ProjectNodes::readHierarchy(std::istream& in, bool present, con
     // 文件采用父先子后顺序。父键必须已经出现，从而同时拒绝环和悬空引用。
     struct Parent { SceneNode::Id id; std::size_t depth; };
     std::map<std::string, Parent> seen{{"root", {0, 0}}};
-    std::map<SceneNode::Id, SceneNode::Id> source;
-    for (const auto& link : original_) source.emplace(link.node, link.parent);
     Scene::Hierarchy order;
     order.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
@@ -125,16 +117,15 @@ Scene::Hierarchy ProjectNodes::readHierarchy(std::istream& in, bool present, con
         const auto light = lights.find(key);
         check(entry != entries_.end() || (light != lights.end() && !to));
         const auto id = entry != entries_.end() ? entry->second.node->getId() : light->second;
-        check(!boundChildren_.count(id) || source.at(id) == to);
+        const auto bound = boundParents_.find(id);
+        check(bound == boundParents_.end() || bound->second == to);
         check(seen.emplace(key, Parent{id, parent->second.depth + 1}).second);
         order.push_back({id, to});
     }
     return order;
 }
 
-void ProjectNodes::read(std::istream& in, bool present) {
-    // v1 至 v3 不含此段，恢复登记时的节点默认值。
-    if (!present) return;
+void ProjectNodes::read(std::istream& in) {
     expect(in, "nodes");
     check(number(in) == 1 && number(in) == entries_.size());
     std::set<std::string> seen;

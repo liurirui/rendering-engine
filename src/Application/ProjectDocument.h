@@ -41,8 +41,6 @@ private:
 // 所有操作均在设备线程串行执行。读写文件前宿主须停止编辑，等待模型和单图请求完成。
 class ProjectDocument {
 public:
-    using NodeEditState = NodeTransform;
-
     struct PresetModel {
         std::shared_ptr<const ModelAsset> asset;
         std::string persistentId;
@@ -79,10 +77,6 @@ public:
     SceneNode::Id modelInstanceNode(std::string_view persistentId) const;
     bool hasUnsavedChanges() const { return previewing() || !history_.atSavePoint() || modelInstancesModified_ || hasUnstoredSceneEdits(); }
     bool hasUnstoredSceneEdits() const { return !unstoredNodes_.empty(); }
-    // 旧版项目未记录普通节点变换。宿主仅在这种情况下补入预设布局。
-    bool restoredNodeState() const { return restoredNodeState_; }
-    // 兼容直接编辑局部值的宿主。工作台经 ProjectTransforms 进入命令栈。
-    void noteNodeEdit(const SceneNode& node, const NodeEditState& previous);
     // 供宿主先选择候选场景，完整验证仍由候选文档的 open 执行。
     static std::optional<std::string> filePreset(const std::filesystem::path& path);
     bool save(const std::filesystem::path& path);
@@ -127,9 +121,7 @@ private:
     std::string preset_;
     ProjectMaterials builtins_;
     ProjectNodes::Bindings presetNodes_;
-    std::vector<SceneNode::Id> presetRoots_;
     ProjectNodes nodeTable(const std::vector<Instance>& instances) const;
-    bool restoredNodeState_ = false;
     bool valid_ = true;
     std::vector<Instance> instances_;
     EditHistory history_;
@@ -141,9 +133,9 @@ private:
     PlaybackPreview playbackPreview_{scene_, history_};
     MaterialPreview materialPreview_{scene_, history_};
     bool modelInstancesModified_ = false;
-    using UnstoredNodes = std::map<SceneNode::Id, NodeEditState>;
+    using UnstoredNodes = std::map<SceneNode::Id, NodeTransform>;
     static void trackUnstored(UnstoredNodes& values, SceneNode::Id id,
-        const NodeEditState& previous, const NodeEditState& current);
+        const NodeTransform& previous, const NodeTransform& current);
     UnstoredNodes unstoredNodes_;
     std::optional<MissingAsset> missingAsset_;
     std::string status_;

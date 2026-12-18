@@ -38,9 +38,7 @@ private:
         std::vector<Local> local;
         void publish() noexcept;
     };
-    enum class Format { Original, WithBindings };
-    bool write(std::ostream& out, Scene& scene, const AssetManager& assets, Format format) const;
-    bool prepare(std::istream& in, Scene& scene, AssetManager& assets, Format format, Prepared& result) const;
+    bool prepare(std::istream& in, Scene& scene, AssetManager& assets, Prepared& result) const;
 
     struct Binding {
         MeshTarget target;

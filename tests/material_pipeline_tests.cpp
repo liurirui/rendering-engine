@@ -2490,8 +2490,8 @@ public:
         verifySceneSections();
         verifyLightingHistory();
         verifyEmitterAppearance();
-        verifySchemaMigration();
-        verifyPresetSlotCompatibility();
+        verifyFixedProject();
+        verifyPresetSlots();
         verifyRelocation();
     }
 
@@ -2575,13 +2575,14 @@ private:
         require(!effects.edit(draft) && !doc.hasUnsavedChanges(), "bad volume accepted");
         const auto reject = [&](std::string field, std::string value) {
             auto bad = bytes;
-            const auto start = bad.find(field, bad.find("effects 1 "));
+            const auto start = bad.find(field, bad.find("effects 2 "));
             require(start != std::string::npos, "missing effect field");
             bad.replace(start, field.size(), value);
             std::ofstream(folder / "bad-effect.renderproj", std::ios::binary) << bad;
             require(!doc.open(folder / "bad-effect.renderproj") && history.canUndo() && history.atSavePoint() &&
                 options.volumeProfiles.size() == 2 && read(file) == bytes, "bad effect overwrote the live project");
         };
+        reject("effects 2 ", "effects 1 ");
         reject("grid 12", "grid 0");
         reject("post 2", "post 77");
         reject("profiles ", "profiles 99999999");
@@ -2607,8 +2608,8 @@ private:
             live.renderScale == .67f && live.froxelFog.measureGpu && live.depthOfField.exportCircleOfConfusion &&
             live.time == 73.f && live.pixelRipple.startTimeSeconds == 29.f && reopened.save(file) && read(file) == bytes,
             "effects or host settings did not survive project load");
-        // v1 项目保持原样。v2 的场景风格独立于材质，可撤销，坏文件不能污染当前视图。
-        require(live.sceneStyle.mode == SceneStyle::Material, "legacy project inherited a lighting style");
+        // 场景风格独立于材质，可撤销，坏文件不能污染当前视图。
+        require(live.sceneStyle.mode == SceneStyle::Material, "default scene style changed on load");
         auto styled = options;
         styled.sceneStyle = {SceneStyle::Cel, .8f, .04f, {.45f, .6f, .92f}};
         const auto styleFile = folder / "styled.renderproj";
@@ -2624,7 +2625,7 @@ private:
         styleText.replace(startStyle, 8, "style 9 ");
         std::ofstream(folder / "bad-style.renderproj", std::ios::binary) << styleText;
         require(!reopened.open(folder / "bad-style.renderproj") && live.sceneStyle.mode == SceneStyle::Cel &&
-            reopened.open(file) && live.sceneStyle.mode == SceneStyle::Material, "invalid or legacy style leaked");
+            reopened.open(file) && live.sceneStyle.mode == SceneStyle::Material, "invalid or stale style leaked");
         std::cout << "Effects: 2 ordered volumes, fog off, host diagnostics retained, exact round trip\n";
     }
 
@@ -2963,22 +2964,19 @@ private:
         reject(bytes + "unexpected\n");
         require(history.redo(scene) && !document.hasUnsavedChanges(), "redo after failed read lost save point");
 
-        // 相同预设的 v2 没有灯雾段，重开应恢复原预设，不能带入会话中新增、编辑或删除的灯。
-        const auto prior = folder / "prior.renderproj";
-        auto v3 = bytes;
-        v3.replace(0, 17, "render-project-v3");
-        v3.erase(v3.find("nodes 1 "), v3.find("meshes ") - v3.find("nodes 1 "));
-        std::ofstream(prior, std::ios::binary) << v3;
-        require(document.open(prior) && scene.getRootChildren().size() == 2 && !scene.findNode(id) &&
-            document.open(prior) && scene.getRootChildren().size() == 2 &&
-            document.save(resaved) && read(resaved) == bytes, "legacy added lights duplicated or deletion lost");
-        auto old = v3;
-        old.replace(0, 17, "render-project-v2");
-        old.erase(old.find("lighting 1 3\n"), old.find("meshes ") - old.find("lighting 1 3\n"));
-        std::ofstream(prior, std::ios::binary) << old;
-        require(document.open(prior) && scene.findNode(id) == lamp && LightingState::capture(*lamp) == initial &&
-            !scene.findNode(fog) && !scene.findNode(copy) && !history.canUndo() && !document.hasUnsavedChanges(),
-            "legacy project did not reset lighting to the preset");
+        // 反复打开同一份文件不能重复生成灯和雾，缺段或版本错误也不能污染现场。
+        require(document.open(file) && scene.getRootChildren().size() == 2 && !scene.findNode(id) &&
+            document.open(file) && scene.getRootChildren().size() == 2 &&
+            document.save(resaved) && read(resaved) == bytes, "reopen duplicated lights or lost deletion");
+        for (auto version : {"render-project-v1", "render-project-v2", "render-project-v3"}) {
+            auto invalid = bytes;
+            invalid.replace(0, 17, version);
+            const auto prior = folder / "prior.renderproj";
+            std::ofstream(prior, std::ios::binary) << invalid;
+            require(!ProjectDocument::filePreset(prior) && !document.open(prior) &&
+                scene.getRootChildren().size() == 2 && !document.hasUnsavedChanges(),
+                "unsupported project version was accepted");
+        }
     }
 
     void verifyEmitterAppearance() {
@@ -3007,133 +3005,117 @@ private:
             "project restored a removed light or lost its mesh material");
     }
 
-    void verifySchemaMigration() {
-        const auto legacyFolder = folder / "schema2";
-        fs::create_directories(legacyFolder);
-        const auto legacy = legacyFolder / "saved.renderproj";
-        const auto modelFile = legacyFolder / "two copies.gltf";
-        const auto roundTrip = legacyFolder / "resaved.renderproj";
-        fs::copy_file("tests/fixtures/imported-schema2.renderproj", legacy);
+    void verifyFixedProject() {
+        const auto fixtureFolder = folder / "fixed";
+        fs::create_directories(fixtureFolder);
+        const auto fixture = fixtureFolder / "saved.renderproj";
+        const auto modelFile = fixtureFolder / "two copies.gltf";
+        const auto roundTrip = fixtureFolder / "resaved.renderproj";
+        fs::copy_file("tests/fixtures/imported-pair.renderproj", fixture);
         {
-            // 历史项目记录的是 LF 版本模型的字节摘要，还原 Git 检出可能转换的行尾。
+            // 固定项目记录的是 LF 版本模型的字节摘要，还原 Git 检出可能转换的行尾。
             std::ifstream input("tests/fixtures/uv_sampler.gltf");
             std::ofstream output(modelFile, std::ios::binary);
             for (std::string line; std::getline(input, line);) {
                 output << line;
                 if (!input.eof()) output.put('\n');
             }
-            require(input.eof() && bool(output), "could not copy the schema2 model fixture");
+            require(input.eof() && bool(output), "could not copy the fixed model fixture");
         }
         const auto verifyRestored = [](Scene& scene) {
             const auto nodes = scene.getMeshNodes();
-            require(nodes.size() == 2, "schema2 project lost an instance");
+            require(nodes.size() == 2, "fixed project lost an instance");
             const auto& first = *nodes.at(0)->getMeshes().front();
             const auto& second = *nodes.at(1)->getMeshes().front();
             require(first.sourceModel && first.sourceModel == second.sourceModel &&
                 first.resource == second.resource && first.materialAsset == second.materialAsset,
-                "schema2 project lost shared model, mesh or material identity");
+                "fixed project lost shared model, mesh or material identity");
             const auto a = first.resolvedMaterial();
             const auto b = second.resolvedMaterial();
             const glm::vec3 red(1, 0, 0);
             require(a.roughness == .625f && b.roughness == .625f && a.diffuseColor == red &&
                 b.diffuseColor != red && !a.emissiveMap && b.emissiveMap && !second.hasMaterialOverrides(),
-                "schema2 project lost a shared or instance material override");
+                "fixed project lost a shared or instance material override");
         };
         {
-            AssetManager assets(context, legacyFolder.generic_string());
-            Scene scene("schema2 reopen");
+            AssetManager assets(context, fixtureFolder.generic_string());
+            Scene scene("fixed reopen");
             ProjectDocument project(scene, assets, "empty");
-            const auto opened = project.open(legacy);
+            const auto opened = project.open(fixture);
             require(opened, project.status().c_str());
             verifyRestored(scene);
-            require(project.save(roundTrip), "schema2 project migration failed");
-            // 只剥离新版本头和新增段。原实例、几何、材质及其共享关系仍须逐字节相同。
-            auto upgraded = read(roundTrip);
-            const auto extra = upgraded.find("lighting 1 0\nnodes 1 2\n");
-            const auto meshes = upgraded.find("meshes 1 ");
-            require(upgraded.find("render-project-v4 ") == 0 && extra < meshes && meshes != std::string::npos,
-                "schema2 migration is missing the ordinary node table");
-            upgraded.erase(extra, meshes - extra);
-            upgraded.replace(0, 17, "render-project-v2");
-            require(upgraded == read(legacy), "schema2 project slot keys or mesh source fingerprints changed on save");
+            require(project.save(roundTrip), "fixed project save failed");
+            require(read(roundTrip) == read(fixture), "project fields or fingerprints changed on save");
         }
         {
-            AssetManager assets(context, legacyFolder.generic_string());
-            Scene scene("schema2 cold round trip");
+            AssetManager assets(context, fixtureFolder.generic_string());
+            Scene scene("fixed cold round trip");
             ProjectDocument project(scene, assets, "empty");
-            require(project.open(roundTrip), "saved schema2 project did not reopen in a fresh asset manager");
+            require(project.open(roundTrip), "saved fixed project did not reopen in a fresh asset manager");
             verifyRestored(scene);
             // 用等长的 JSON 空白替换，确保来源检查能识别原始字节变化。
             const auto sourceSize = fs::file_size(modelFile);
             auto sourceBytes = read(modelFile);
-            require(!sourceBytes.empty() && sourceBytes.back() == '\n', "unexpected schema2 model fixture ending");
+            require(!sourceBytes.empty() && sourceBytes.back() == '\n', "unexpected fixed model fixture ending");
             sourceBytes.back() = ' ';
             std::ofstream(modelFile, std::ios::binary) << sourceBytes;
             require(fs::file_size(modelFile) == sourceSize && read(modelFile) == sourceBytes,
                 "could not create the same-length source witness");
-            require(!project.open(legacy) && project.status().find("Model source changed") != std::string::npos,
-                "a changed model was accepted by a live schema2 project");
+            require(!project.open(fixture) && project.status().find("Model source changed") != std::string::npos,
+                "a changed model was accepted by a live fixed project");
             verifyRestored(scene);
         }
         {
-            AssetManager assets(context, legacyFolder.generic_string());
-            Scene scene("schema2 cold changed source");
+            AssetManager assets(context, fixtureFolder.generic_string());
+            Scene scene("fixed cold changed source");
             ProjectDocument project(scene, assets, "empty");
-            require(!project.open(legacy) && project.status().find("Mesh source mismatch") != std::string::npos &&
+            require(!project.open(fixture) && project.status().find("Mesh source mismatch") != std::string::npos &&
                 scene.getRootChildren().empty(),
-                "schema2 source mismatch published candidate instances");
+                "fixed source mismatch published candidate instances");
         }
     }
 
-    // 固定的旧文件不经过当前写出器。运行时重排两个预设槽后仍须按原槽恢复实例覆盖。
-    void verifyPresetSlotCompatibility() {
+    // 运行时重排两个预设槽后仍须按原槽恢复实例覆盖。
+    void verifyPresetSlots() {
         AssetManager assets(context, ".");
         Scene scene("compatibility");
-        auto node = std::make_unique<SceneNode>("Legacy");
+        auto node = std::make_unique<SceneNode>("Sample");
         auto* mounted = node.get();
         for (int i = 0; i < 2; ++i) {
             auto mesh = std::make_unique<Mesh>();
             mesh->materialAsset = std::make_shared<MaterialAsset>();
             node->addMesh(std::move(mesh));
         }
-        require(scene.attach(std::move(node)), "legacy preset attachment failed");
-        ProjectDocument legacy(scene, assets, "legacy");
+        require(scene.attach(std::move(node)), "preset preset attachment failed");
+        ProjectDocument preset(scene, assets, "preset");
         auto& first = *mounted->getMeshes()[0];
         auto& second = *mounted->getMeshes()[1];
-        const auto file = folder / "legacy.renderproj";
-        std::ofstream(file, std::ios::binary) << R"(render-project-v1 "legacy" 0
-materials 1 2 2
-asset "preset/6:Legacy/0"
-roughness 0.625
-end
-asset "preset/6:Legacy/1"
-end
-slot "preset/6:Legacy/0" "preset/6:Legacy/0"
-baseColor 1 0 0
-end
-slot "preset/6:Legacy/1" "preset/6:Legacy/1"
-end
-)";
+        const auto file = folder / "preset.renderproj";
+        first.materialAsset->material.roughness = .625f;
+        require(first.setMaterialOverride("baseColor", glm::vec3(1, 0, 0)) && preset.save(file),
+            "could not save the preset slot fixture");
+        first.materialAsset->material.roughness = 1.f;
+        first.resetMaterialInstance();
         require(mounted->swapMeshes(first.slotId(), second.slotId()) &&
-            setMeshMaterial(legacy.history(), scene, first, second.materialAsset) && legacy.open(file) &&
-            !legacy.history().canUndo() && !first.hasMaterialBindingOverride() && first.hasMaterialOverrides() &&
+            setMeshMaterial(preset.history(), scene, first, second.materialAsset) && preset.open(file) &&
+            !preset.history().canUndo() && !first.hasMaterialBindingOverride() && first.hasMaterialOverrides() &&
             first.resolvedMaterial().roughness == .625f && first.resolvedMaterial().diffuseColor == glm::vec3(1, 0, 0) &&
-            !second.hasMaterialOverrides(), "legacy material section followed display order");
-        require(legacy.save(file) && legacy.open(file) && first.resolvedMaterial().roughness == .625f,
-            "legacy material section did not upgrade to a mesh project");
-        const auto upgraded = read(file);
-        const auto slot = upgraded.find("slot \"preset/6:Legacy/0\"");
-        require(slot != std::string::npos, "missing upgraded slot");
-        const auto originalKey = upgraded.find("Legacy/0", upgraded.find("Legacy/0", slot) + 1);
-        const auto assignedKey = upgraded.find("Legacy/0", originalKey + 1);
+            !second.hasMaterialOverrides(), "preset material section followed display order");
+        require(preset.save(file) && preset.open(file) && first.resolvedMaterial().roughness == .625f,
+            "preset material section did not round trip");
+        const auto saved = read(file);
+        const auto slot = saved.find("slot \"preset/6:Sample/0\"");
+        require(slot != std::string::npos, "missing saved slot");
+        const auto originalKey = saved.find("Sample/0", saved.find("Sample/0", slot) + 1);
+        const auto assignedKey = saved.find("Sample/0", originalKey + 1);
         require(originalKey != std::string::npos && assignedKey != std::string::npos &&
-            setMeshVisible(legacy.history(), scene, first, false), "invalid binding fixture");
+            setMeshVisible(preset.history(), scene, first, false), "invalid binding fixture");
         for (auto position : {originalKey, assignedKey}) {
-            auto invalid = upgraded;
+            auto invalid = saved;
             // 原始绑定指向另一个有效资产，或当前绑定指向不存在的资产，两者都应整批拒绝。
             invalid[position + 7] = position == originalKey ? '1' : '9';
             std::ofstream(file, std::ios::binary) << invalid;
-            require(!legacy.open(file) && !first.visible && legacy.history().canUndo() &&
+            require(!preset.open(file) && !first.visible && preset.history().canUndo() &&
                 !first.hasMaterialBindingOverride(), "invalid binding changed the scene");
         }
     }
@@ -3340,16 +3322,18 @@ end
         auto& transform = node.getTransform();
         const auto before = transform.localPosition();
         const auto editNode = [&](const glm::vec3& position, bool visible) {
-            const ProjectDocument::NodeEditState previous(node);
-            transform.setLocalPosition(position);
-            node.setVisible(visible);
-            project.noteNodeEdit(node, previous);
+            NodeTransform value(node);
+            value.position = position;
+            value.visible = visible;
+            require(project.transforms().previewLocal({node.getId()}, value) &&
+                project.transforms().finish(true), "node transform command failed");
         };
+        editNode(before, false);
         editNode(before + glm::vec3(1.f, 0.f, 0.f), false);
         require(project.hasUnstoredSceneEdits() && project.hasUnsavedChanges(), "changed node passed as saved");
-        editNode(before, false);
-        require(project.hasUnstoredSceneEdits() && project.hasUnsavedChanges(), "partially restored node passed as clean");
-        editNode(before, true);
+        require(project.history().undo(scene) && transform.localPosition() == before && !node.isVisibleSelf() &&
+            project.hasUnstoredSceneEdits() && project.hasUnsavedChanges(), "partially restored node passed as clean");
+        require(project.history().undo(scene) && node.isVisibleSelf(), "visibility undo failed");
         require(!project.hasUnstoredSceneEdits() && !project.hasUnsavedChanges() && project.save(floor),
             "restoring the complete node left unsaved edits");
         require(read(floor) == fileBeforeEdit, "restoring the same values changed file data");
@@ -3541,7 +3525,7 @@ static void verifyProjectDocument(FaultInjectingContext& context) {
     std::cout << "Project saved, replaced, rolled back and reopened under moved root with two instances\n";
 }
 
-static void verifyLegacyMaterialSection(FaultInjectingContext& context) {
+static void verifyNonFiniteMaterialSection(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     Scene scene("Legacy material");
     auto asset = std::make_shared<MaterialAsset>();
@@ -3562,7 +3546,6 @@ static void verifyLegacyMaterialSection(FaultInjectingContext& context) {
     ProjectMaterials section;
     EditHistory history;
     a.materialInstance = std::make_shared<MaterialInstance>(asset);
-    a.materialInstance->overrides = MaterialOverrides::migrate(base, base, LegacyMaterialMode::Differences);
     auto mismatch = base;
     mismatch.emissiveColor.g = .5f;
     const auto target = MaterialTarget::capture(scene, a, MaterialScope::Shared).value();
@@ -4036,7 +4019,7 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
     reject(bytes + "trailing");
     reject(bytes.substr(0, bytes.size() - 4));
     for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
-        {"materials 1", "materials 9"}, {"left/0", "other/0"}, {"right/0", "left/0"},
+        {"materials 3", "materials 1"}, {"materials 3", "materials 2"}, {"materials 3", "materials 9"}, {"left/0", "other/0"}, {"right/0", "left/0"},
         {"emissiveStrength 21", "emissiveStrength -1"}, {"emissiveStrength 21", "emissiveStrength 2 emissiveStrength 21"},
         {"roughness ", "unknown "}, {"roughness ", "roughness .3 roughness "},
         {"roughness 0.375", "roughness nan"}, {"opacity 1", "opacity 2"},
@@ -5600,7 +5583,7 @@ static void run() {
     verifyTextureEditing(context);
     verifyProjectDocument(context);
     verifyMeshProject(context);
-    verifyLegacyMaterialSection(context);
+    verifyNonFiniteMaterialSection(context);
     verifyProjectMaterials(context);
     verifySkinnedPlacement();
     verifyModelPlayback(context);

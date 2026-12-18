@@ -162,16 +162,12 @@ bool ProjectMaterials::bind(MeshTarget target, const Mesh& mesh, std::string slo
     return true;
 }
 
-bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager& assets) const {
-    return write(out, scene, assets, Format::Original);
-}
-
-bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager& assets, Format format) const try {
+bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager& assets) const try {
     std::ostringstream buffer;
     buffer.imbue(std::locale::classic());
     buffer << std::setprecision(std::numeric_limits<float>::max_digits10);
     std::map<const MaterialAsset*, std::string> ids;
-    buffer << (format == Format::WithBindings ? "materials 2 " : "materials 1 ") << bases_.size() << ' ' << slots_.size() << '\n';
+    buffer << "materials 3 " << bases_.size() << ' ' << slots_.size() << '\n';
     for (const auto& [key, base] : bases_) {
         const auto asset = base.asset.lock();
         check(asset && ids.emplace(asset.get(), key).second);
@@ -188,9 +184,7 @@ bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager
         check(mesh && mesh->originalMaterialAsset() == bases_.at(binding.assetId).asset.lock());
         buffer << "slot " << std::quoted(key) << ' ' << std::quoted(binding.assetId);
         const auto& current = ids.at(mesh->effectiveMaterialAsset().get());
-        if (format == Format::WithBindings) buffer << ' ' << std::quoted(current);
-        else check(current == binding.assetId);
-        buffer << '\n';
+        buffer << ' ' << std::quoted(current) << '\n';
         if (mesh->materialInstance) writeValues(buffer, assets, mesh->materialInstance->overrides);
         else buffer << "end\n";
     }
@@ -203,7 +197,7 @@ bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager
 
 bool ProjectMaterials::restore(std::istream& in, Scene& scene, AssetManager& assets, EditHistory& history) const {
     Prepared result;
-    if (!prepare(in, scene, assets, Format::Original, result)) return false;
+    if (!prepare(in, scene, assets, result)) return false;
     result.publish();
     history.clear();
     return true;
@@ -211,14 +205,13 @@ bool ProjectMaterials::restore(std::istream& in, Scene& scene, AssetManager& ass
 
 bool ProjectMaterials::validate(std::istream& in, Scene& scene, AssetManager& assets) const {
     Prepared result;
-    return prepare(in, scene, assets, Format::Original, result);
+    return prepare(in, scene, assets, result);
 }
 
-bool ProjectMaterials::prepare(std::istream& in, Scene& scene, AssetManager& assets, Format format,
+bool ProjectMaterials::prepare(std::istream& in, Scene& scene, AssetManager& assets,
     Prepared& result) const try {
     expect(in, "materials");
-    const bool withBindings = format == Format::WithBindings;
-    check(number<unsigned>(in) == (withBindings ? 2u : 1u) &&
+    check(number<unsigned>(in) == 3u &&
         number<size_t>(in) == bases_.size() && number<size_t>(in) == slots_.size());
     std::map<std::string, Material> shared;
     for (size_t i = 0; i < bases_.size(); ++i) {
@@ -234,7 +227,7 @@ bool ProjectMaterials::prepare(std::istream& in, Scene& scene, AssetManager& ass
         const auto key = quotedId(in);
         const auto& binding = slots_.at(key);
         check(!local.count(key) && quotedId(in) == binding.assetId);
-        const auto assigned = withBindings ? quotedId(in) : binding.assetId;
+        const auto assigned = quotedId(in);
         auto& update = local[key];
         update.asset = bases_.at(assigned).asset.lock();
         check(bool(update.asset));

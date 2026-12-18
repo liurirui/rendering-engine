@@ -361,7 +361,7 @@ void ProjectLighting::write(std::ostream& out) const {
     }
 }
 
-ProjectLighting::Candidate ProjectLighting::read(std::istream& in, bool version3) const {
+ProjectLighting::Candidate ProjectLighting::read(std::istream& in) const {
     Candidate result;
     std::map<std::string, std::size_t> required;
     for (const auto& target : targets_) {
@@ -371,8 +371,6 @@ ProjectLighting::Candidate ProjectLighting::read(std::istream& in, bool version3
         result.targets.push_back(target);
         result.values.push_back(target->preset);
     }
-    // 旧文件没有灯雾段，恢复本预设初值，不继承当前会话的修改。
-    if (!version3) return result;
     expect(in, "lighting");
     check(number(in) == 1);
     const auto count = number(in);

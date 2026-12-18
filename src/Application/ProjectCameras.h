@@ -34,7 +34,7 @@ private:
     };
     struct Command;
     void write(std::ostream& out) const;
-    State read(std::istream& in, bool present) const;
+    State read(std::istream& in) const;
     void publish(State state);
     bool commit(State next);
 

@@ -17,11 +17,17 @@ std::optional<ProjectDocument::PresetModel> loadSceneModel(AssetManager& assets,
 
 }
 
+const char* ViewerSession::projectPreset(ViewerSceneKind kind, ViewerLegacyScene layout) {
+    // 两个经典场景的灯体和槽不同。由项目键确定布局，跨后端打开也只构建一次。
+    if (kind == ViewerSceneKind::Default && layout != ViewerLegacyScene::OpenGL) return "viewer-violet";
+    return viewerScene(kind).projectPreset;
+}
+
 ViewerSession::ViewerSession(AssetManager& assets, ViewerSceneKind kind, ViewerLegacyScene legacyScene,
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& importOptions, bool restoreProject)
     : kind_(kind), scene_(legacyScene == ViewerLegacyScene::OpenGL ? "scene" : "Vulkan viewer"),
       camera_(glm::vec3(0.f, 0.f, 3.f)),
-      document_(initializeScene(assets, legacyScene, shadowOptions), assets, viewerScene(kind).projectPreset,
+      document_(initializeScene(assets, legacyScene, shadowOptions), assets, projectPreset(kind, legacyScene),
           restoreProject ? std::nullopt : loadSceneModel(assets, viewerScene(kind))),
       modelImport_(assets, scene_, importOptions), textures_(assets, modelImport_.queue()) {
     if (kind_ == ViewerSceneKind::Character && !restoreProject) prepareCharacter(importOptions.play, true);
@@ -47,13 +53,13 @@ bool ViewerSession::loadProject(const std::filesystem::path& path) {
     return true;
 }
 
-void ViewerSession::prepareCharacter(bool play, bool applyShowcaseMaterial) {
+void ViewerSession::prepareCharacter(bool play, bool newCharacter) {
     initialSelection_ = character_ = document_.modelInstanceNode(sceneEntry().presetModelId);
     auto* root = scene_.findNode(character_);
-    // v4 的对象表是完整清单，允许用户删除最初的角色。旧版仍必须含预设模型。
-    if (!root && document_.restoredNodeState()) return;
+    // 重开时以文件中的实例清单为准，用户可以删除预设角色。
+    if (!root && !newCharacter) return;
     if (!root) throw std::runtime_error("Viewer project is missing its preset character.");
-    if (!document_.restoredNodeState()) {
+    if (newCharacter) {
         ModelPlaybackState state;
         state.sample.first = ModelClipSample{0, .5};
         state.playing = play;
@@ -71,19 +77,16 @@ void ViewerSession::prepareCharacter(bool play, bool applyShowcaseMaterial) {
             const auto& slots = node->getMeshes();
             return std::any_of(slots.begin(), slots.end(), [](const auto& mesh) { return mesh->visible; });
         });
-        if (applyShowcaseMaterial || hasVisibleSlot)
+        if (newCharacter || hasVisibleSlot)
             throw std::runtime_error("Viewer preset model has no visible bounds.");
         return;
     }
     const auto centre = bounds.center();
     const float radius = glm::length(bounds.extents());
-    // 新项目已恢复用户编辑的地板，只有首次创建或读旧版时才按角色范围自动布置。
-    if (!document_.restoredNodeState()) {
-        auto& floor = scene_.getRootChildren().front()->getTransform();
-        floor.setLocalPosition({centre.x, bounds.min.y - .08f * radius, centre.z});
-        floor.setLocalScale(glm::vec3(.16f * radius));
-    }
-    if (!applyShowcaseMaterial) return;
+    if (!newCharacter) return;
+    auto& floor = scene_.getRootChildren().front()->getTransform();
+    floor.setLocalPosition({centre.x, bounds.min.y - .08f * radius, centre.z});
+    floor.setLocalScale(glm::vec3(.16f * radius));
     // 该 Collada 示例的透明材质在普通展示中不可见。只为展台实例设置不透明材质。
     for (const auto* node : scene_.getMeshNodes()) {
         if (scene_.modelPlaybackRootId(node->getId()) != character_) continue;

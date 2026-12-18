@@ -2687,7 +2687,7 @@ void verifyViewerProjectSwitch(RenderContext& context, RenderContext& vulkan, co
     const auto staleSave = folder / "stale.renderproj";
     {
         std::ofstream file(malformed, std::ios::binary);
-        file << "render-project-v2 \"viewer-5\" 0\n";
+        file << "render-project-v4 \"viewer-5\" 0\n";
     }
     {
         const auto source = folder / "transient.gltf";
@@ -2772,9 +2772,7 @@ void verifyViewerProjectSwitch(RenderContext& context, RenderContext& vulkan, co
         "returning to the saved scene lost its material or inherited the old edit history");
 
     auto* object = session.scene().findNode(session.initialSelection());
-    const ProjectDocument::NodeEditState previous(*object);
-    object->setVisible(false);
-    document.noteNodeEdit(*object, previous);
+    require(document.transforms().setVisible(*object, false), "visibility command rejected");
     apply(ProjectActionKind::Close);
     require(projects.interaction().confirmLeave && projects.interaction().canSave && document.hasUnsavedChanges(),
         "node visibility edit did not allow saving before close");

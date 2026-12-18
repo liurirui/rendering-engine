@@ -767,7 +767,7 @@ bool parseModel(const ModelSource& source, ModelImport& result, ModelFiles& file
 
     auto& modelAsset = result.model;
     modelAsset->sourcePath = normalizePath(path);
-    modelAsset->version.projectSourceVersion = deformed ? deformedModelProjectVersion() : staticModelProjectVersion();
+    modelAsset->version.projectSourceVersion = modelImporterVersion();
     ImportedNodeNames names;
     const auto* originalRoot = scene->mRootNode;
     modelAsset->root = processNode(originalRoot,

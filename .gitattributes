@@ -3,4 +3,4 @@
 * text=auto eol=crlf
 
 # 兼容性测试逐字节比对由旧版本写出的项目文件。
-tests/fixtures/imported-schema2.renderproj -text !eol
+tests/fixtures/imported-pair.renderproj -text !eol

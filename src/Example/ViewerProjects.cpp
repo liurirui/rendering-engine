@@ -109,38 +109,22 @@ std::unique_ptr<ViewerProject> ViewerProjects::create(ViewerSceneKind kind, View
 std::unique_ptr<ViewerProject> ViewerProjects::open(const fs::path& path) {
     const auto preset = ProjectDocument::filePreset(path);
     const auto& scenes = viewerScenes();
+    const auto layout = preset == ViewerSession::projectPreset(ViewerSceneKind::Default, ViewerLegacyScene::Vulkan)
+        ? ViewerLegacyScene::Vulkan : ViewerLegacyScene::OpenGL;
     const auto found = std::find_if(scenes.begin(), scenes.end(), [&](const auto& scene) {
-        return preset && *preset == scene.projectPreset;
+        return preset == ViewerSession::projectPreset(scene.kind, layout);
     });
     if (found == scenes.end()) {
         status_ = "Open failed. Unrecognized or missing Viewer project.";
         return {};
     }
-
-    std::string missingStatus;
-    const auto onPreset = [&](ViewerLegacyScene legacy) -> std::unique_ptr<ViewerProject> {
-        auto candidate = create(found->kind, legacy, {}, true);
-        if (candidate->session.loadProject(path)) return candidate;
-        const auto& document = candidate->session.document();
-        status_ = document.status();
-        if (document.missingAsset()) {
-            missingStatus = status_;
-            missingUri_ = document.missingAsset()->uri;
-            retryPath_ = path.u8string();
-        }
-        return {};
-    };
-    if (auto candidate = onPreset(legacy_)) return candidate;
-    // 两个旧宿主写过相同预设键。只有项目槽验证能区分其场景内容。
-    if (found->kind == ViewerSceneKind::Default) {
-        const auto alternate = legacy_ == ViewerLegacyScene::OpenGL ? ViewerLegacyScene::Vulkan : ViewerLegacyScene::OpenGL;
-        if (auto candidate = onPreset(alternate)) {
-            retryPath_.clear();
-            missingUri_.clear();
-            return candidate;
-        }
-        // 第二个候选可能只是不匹配预设，保留第一个候选已经确认缺失的来源。
-        if (!missingStatus.empty()) status_ = missingStatus;
+    auto candidate = create(found->kind, found->kind == ViewerSceneKind::Default ? layout : legacy_, {}, true);
+    if (candidate->session.loadProject(path)) return candidate;
+    const auto& document = candidate->session.document();
+    status_ = document.status();
+    if (document.missingAsset()) {
+        missingUri_ = document.missingAsset()->uri;
+        retryPath_ = path.u8string();
     }
     return {};
 }

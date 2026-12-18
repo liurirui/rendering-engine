@@ -93,14 +93,6 @@ std::string modelImporterVersion() {
     return assimpVersion() + "/schema3/";
 }
 
-std::string staticModelProjectVersion() {
-    return assimpVersion() + "/schema2/";
-}
-
-std::string deformedModelProjectVersion() {
-    return assimpVersion() + "/schema3/";
-}
-
 std::string ModelSource::key() const {
     const auto identity = id.empty() ? "path/" + field(std::filesystem::absolute(path).lexically_normal().generic_string())
                                      : "id/" + field(id);

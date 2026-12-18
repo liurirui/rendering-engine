@@ -29,7 +29,7 @@ private:
     struct Command;
     std::unique_ptr<EditCommand> enableFogCommand();
     using State = std::optional<RenderFrameOptions>;
-    State read(std::istream& in, bool present) const;
+    State read(std::istream& in) const;
     void write(std::ostream& out) const;
     void publish(State next);
 

@@ -30,7 +30,7 @@ public:
     // 按文档实例标识注册实际持有播放器的根，静态模型和组跳过。
     void bind(Scene& scene, const std::string& instance, SceneNode::Id root);
     void write(std::ostream& out, const Scene& scene) const;
-    void read(std::istream& in, Scene& scene, bool present);
+    void read(std::istream& in, Scene& scene);
     void publish(Scene& scene);
 
 private:

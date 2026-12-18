@@ -62,23 +62,11 @@ std::string readFile(const fs::path& path) {
     return bytes;
 }
 
-struct ProjectHeader {
-    std::string preset;
-    bool withMeshes = false;
-    bool withLighting = false;
-    bool withNodes = false;
-};
-
-std::optional<ProjectHeader> readHeader(std::istream& in) {
-    std::string magic;
-    ProjectHeader header;
-    if (!(in >> magic >> std::ws) || in.peek() != '"' || !(in >> std::quoted(header.preset)) ||
-        !project_text::validId(header.preset)) return {};
-    header.withNodes = magic == "render-project-v4";
-    header.withLighting = header.withNodes || magic == "render-project-v3";
-    if (header.withLighting || magic == "render-project-v2") header.withMeshes = true;
-    else if (magic != "render-project-v1") return {};
-    return header;
+std::optional<std::string> readPreset(std::istream& in) {
+    std::string magic, preset;
+    if (!(in >> magic >> std::ws) || magic != "render-project-v4" || in.peek() != '"' ||
+        !(in >> std::quoted(preset)) || !project_text::validId(preset)) return {};
+    return preset;
 }
 
 struct TemporaryFile {
@@ -120,13 +108,8 @@ struct Attachments {
 };
 }
 
-void ProjectDocument::noteNodeEdit(const SceneNode& node, const NodeEditState& previous) {
-    const NodeEditState current(node);
-    if (scene_.findNode(node.getId()) == &node) trackUnstored(unstoredNodes_, node.getId(), previous, current);
-}
-
 void ProjectDocument::trackUnstored(UnstoredNodes& values, SceneNode::Id id,
-    const NodeEditState& previous, const NodeEditState& current) {
+    const NodeTransform& previous, const NodeTransform& current) {
     // 从最近的保存点或载入点起比较，恢复整个节点后消除变换脏标记。
     if (current == previous) return;
     const auto entry = values.try_emplace(id, previous).first;
@@ -136,7 +119,6 @@ void ProjectDocument::trackUnstored(UnstoredNodes& values, SceneNode::Id id,
 ProjectDocument::ProjectDocument(Scene& scene, AssetManager& assets, std::string preset, std::optional<PresetModel> initialModel)
     : scene_(scene), assets_(assets), preset_(std::move(preset)),
       presetNodes_(ProjectNodes::preset(scene)), lighting_(scene, history_, effects_) {
-    for (const auto& root : scene.getRootChildren()) presetRoots_.push_back(root->getId());
     // 预设按唯一节点名和原始槽号配对。共享同一材质时用最小的持久槽键标识，避免依赖显示顺序。
     struct PresetSlot {
         const SceneNode* node;
@@ -352,11 +334,9 @@ bool ProjectDocument::bindModel(ProjectMaterials& section, const Instance& insta
 bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     std::istringstream in(bytes);
     in.imbue(std::locale::classic());
-    const auto header = readHeader(in);
-    if (!header || header->preset != preset_) return false;
+    if (readPreset(in) != preset_) return false;
     const auto count = project_text::number(in);
     if (count > maxInstances) return false;
-    const bool withMeshes = header->withMeshes;
     const std::string failure = validateOnly ? "Save failed. " : "Open failed. ";
     status_ = failure + "Check model instances and registered slots.";
     const auto revision = scene_.meshEditRevision();
@@ -380,7 +360,7 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
         std::string id;
         ModelSource source;
         if (!(in >> id)) return false;
-        if (header->withNodes && id == "group") {
+        if (id == "group") {
             if (!(in >> id) || !validInstanceId(id) || !ids.insert(id).second) return false;
             const auto name = project_text::quotedId(in);
             if (rebuild) {
@@ -447,50 +427,36 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
             item->source.options.flipUVs != source.options.flipUVs || !bindModel(section, *item)) return false;
     }
     status_ = failure + "Check light and fog nodes.";
-    auto lighting = lighting_.read(in, header->withLighting);
+    auto lighting = lighting_.read(in);
     status_ = failure + "Check node identities, source transforms and editable values.";
     auto nodes = nodeTable(candidate);
-    nodes.read(in, header->withNodes);
+    nodes.read(in);
     status_ = failure + "Check node hierarchy and animation bindings.";
-    auto order = nodes.readHierarchy(in, header->withNodes, lighting_.keys(&lighting));
-    if (!header->withNodes) {
-        // 旧版预设灯与普通节点交错。按构造时的顺序合并后再追加实例和独立灯。
-        std::map<SceneNode::Id, std::size_t> rank;
-        for (std::size_t i = 0; i < presetRoots_.size(); ++i) rank.emplace(presetRoots_[i], i);
-        const auto priority = [&](const Scene::Link& link) {
-            const auto it = rank.find(link.node);
-            return it == rank.end() ? presetRoots_.size() : it->second;
-        };
-        std::stable_sort(order.begin(), order.end(),
-            [&](const auto& a, const auto& b) { return priority(a) < priority(b); });
-    }
+    auto order = nodes.readHierarchy(in, lighting_.keys(&lighting));
     status_ = failure + "Check animation bindings and playback state.";
     ProjectAnimation animation;
     for (const auto& item : candidate) animation.bind(scene_, item.id, item.root);
-    animation.read(in, scene_, header->withNodes);
+    animation.read(in, scene_);
     status_ = failure + "Check saved cameras and active view.";
-    auto cameras = cameras_.read(in, header->withNodes);
+    auto cameras = cameras_.read(in);
     status_ = failure + "Check effect settings and volumes.";
-    auto effects = effects_.read(in, header->withNodes);
+    auto effects = effects_.read(in);
     ProjectMeshes meshes;
-    if (withMeshes) {
-        status_ = failure + "Check registered mesh slots.";
-        if (!meshes.read(in, scene_, assets_, meshSlots(section), validateOnly)) {
-            status_ = failure + meshes.error();
-            return false;
-        }
+    status_ = failure + "Check registered mesh slots.";
+    if (!meshes.read(in, scene_, assets_, meshSlots(section), validateOnly)) {
+        status_ = failure + meshes.error();
+        return false;
     }
     status_ = failure + "Check material bindings and images.";
     ProjectMaterials::Prepared materials;
-    const auto format = withMeshes ? ProjectMaterials::Format::WithBindings : ProjectMaterials::Format::Original;
-    if (!section.prepare(in, scene_, assets_, format, materials)) {
+    if (!section.prepare(in, scene_, assets_, materials)) {
         if (!materials.missingImage.empty()) {
             missingAsset_ = MissingAsset{MissingAsset::Kind::Image, std::move(materials.missingImage)};
             status_ = failure + "Missing image source. Restore the original file and retry.";
         }
         return false;
     }
-    if (revision != scene_.meshEditRevision() || (withMeshes && !meshes.ready(scene_))) {
+    if (revision != scene_.meshEditRevision() || !meshes.ready(scene_)) {
         status_ = "Mesh sources or edits changed during project validation.";
         return false;
     }
@@ -502,10 +468,9 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     animation.publish(scene_);
     cameras_.publish(std::move(cameras));
     effects_.publish(std::move(effects));
-    restoredNodeState_ = header->withNodes;
     unstoredNodes_.clear();
     materials.publish();
-    if (withMeshes) meshes.publish(scene_);
+    meshes.publish(scene_);
     scene_.notifyMeshEdit();
     history_.clear();
     history_.markSaved();
@@ -546,7 +511,7 @@ bool ProjectDocument::save(const fs::path& path) try {
     cameras_.write(out);
     effects_.write(out);
     if (!ProjectMeshes::write(out, scene_, meshSlots(section)) ||
-        !section.write(out, scene_, assets_, ProjectMaterials::Format::WithBindings) ||
+        !section.write(out, scene_, assets_) ||
         out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;
     TemporaryFile temp{path.parent_path() / (newPersistentId() + ".tmp")};
     const auto bytes = out.str();
@@ -584,9 +549,8 @@ std::optional<std::string> ProjectDocument::filePreset(const fs::path& path) try
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     if (!checkedProjectSize(input)) return {};
     input.imbue(std::locale::classic());
-    const auto header = readHeader(input);
-    if (!header || input.bad()) return {};
-    return header->preset;
+    const auto preset = readPreset(input);
+    return input.bad() ? std::nullopt : preset;
 } catch (const std::exception&) {
     return {};
 }

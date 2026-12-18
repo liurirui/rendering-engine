@@ -162,37 +162,32 @@ void ProjectAnimation::write(std::ostream& out, const Scene& scene) const {
     }
 }
 
-void ProjectAnimation::read(std::istream& in, Scene& scene, bool present) {
-    if (present) {
-        expect(in, "animation");
-        check(number(in) == 1 && number(in) == roots_.size());
-    }
+void ProjectAnimation::read(std::istream& in, Scene& scene) {
+    expect(in, "animation");
+    check(number(in) == 1 && number(in) == roots_.size());
     std::set<std::string> seen;
-    for (const auto& [id, original] : roots_) {
+    for (std::size_t player = 0; player < roots_.size(); ++player) {
         ModelPlaybackState state;
-        auto root = original;
-        if (present) {
-            expect(in, "player");
-            const auto instance = quotedId(in);
-            check(seen.insert(instance).second);
-            root = roots_.at(instance);
-            const auto& asset = scene.modelPlayback(root)->asset();
-            check(quotedId(in) == asset.version.projectSourceVersion && number<std::uint64_t>(in) == asset.version.content);
-            const Bindings keys(asset);
-            state.sample.first = keys.readClip(in);
-            state.sample.second = keys.readClip(in);
-            state.sample.blend = number<float>(in);
-            state.rate = number<double>(in);
-            state.playing = flag(in);
-            state.looping = flag(in);
-            check(validTimes(asset, state));
-            const auto count = number(in);
-            check(count <= keys.targets.size());
-            for (std::size_t i = 0; i < count; ++i) {
-                expect(in, "weight");
-                const auto key = keys.targets.at(quotedId(in));
-                check(state.morphOverrides.emplace(key, number<float>(in)).second);
-            }
+        expect(in, "player");
+        const auto instance = quotedId(in);
+        check(seen.insert(instance).second);
+        const auto root = roots_.at(instance);
+        const auto& asset = scene.modelPlayback(root)->asset();
+        check(quotedId(in) == asset.version.projectSourceVersion && number<std::uint64_t>(in) == asset.version.content);
+        const Bindings keys(asset);
+        state.sample.first = keys.readClip(in);
+        state.sample.second = keys.readClip(in);
+        state.sample.blend = number<float>(in);
+        state.rate = number<double>(in);
+        state.playing = flag(in);
+        state.looping = flag(in);
+        check(validTimes(asset, state));
+        const auto count = number(in);
+        check(count <= keys.targets.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            expect(in, "weight");
+            const auto key = keys.targets.at(quotedId(in));
+            check(state.morphOverrides.emplace(key, number<float>(in)).second);
         }
         auto prepared = scene.preparePlayback(root, std::move(state));
         check(prepared.has_value());

@@ -89,26 +89,20 @@ void verifyTextures() {
     require(edits.set("map.normal", MaterialTexture{}) && !edits.resolve(Material{}).normalMap, "clear failed");
 }
 
-void verifyLegacyNaN() {
-    Material base;
+void verifyCapturedValues() {
+    // 编辑历史按原值保存现场，新的数值输入仍要通过范围与有限性检查。
+    Material source;
     const float nan = std::numeric_limits<float>::quiet_NaN();
-    base.roughness = nan;
-    base.emissiveColor = {nan, .2f, .3f};
-    Material old = base;
-    auto inherited = MaterialOverrides::migrate(base, old, LegacyMaterialMode::Differences);
-    require(!inherited.find("roughness") && !inherited.find("emissive"), "unchanged NaN became an override");
-    auto snapshot = MaterialOverrides::migrate(base, old, LegacyMaterialMode::PreserveSnapshot);
-    old.emissiveColor.g = .7f;
-    auto changed = MaterialOverrides::migrate(base, old, LegacyMaterialMode::Differences);
-    base.roughness = .5f;
-    base.emissiveColor = {.1f, .4f, .6f};
-    const auto result = inherited.resolve(base);
-    const auto preserved = snapshot.resolve(base);
-    const auto color = changed.resolve(base).emissiveColor;
-    require(result.roughness == .5f && result.emissiveColor == base.emissiveColor &&
-        std::isnan(preserved.roughness) && std::isnan(preserved.emissiveColor.r) &&
-        std::isnan(color.r) && color.g == .7f && color.b == .3f, "legacy NaN masked a real change");
-    require(!inherited.set("roughness", nan) && !inherited.set("emissive", old.emissiveColor),
+    source.roughness = nan;
+    source.emissiveColor = {nan, .2f, .3f};
+    MaterialOverrides snapshot;
+    snapshot.capture("roughness", source);
+    snapshot.capture("emissive", source);
+    require(sameMaterialValue(*snapshot.find("roughness"), nan) &&
+        sameMaterialValue(*snapshot.find("emissive"), source.emissiveColor), "identical NaN values differ");
+    source.emissiveColor.g = .7f;
+    require(!sameMaterialValue(*snapshot.find("emissive"), source.emissiveColor), "NaN masked a real change");
+    require(!snapshot.set("roughness", nan) && !snapshot.set("emissive", source.emissiveColor),
         "new non-finite material value accepted");
 }
 
@@ -134,18 +128,12 @@ void verifyOverrides() {
         result.diffuseColor == glm::vec3(1, 0, 0), "explicit null, equal value or inheritance lost");
     require(edits.reset("roughness") && !edits.reset("roughness") && edits.resolve(base).roughness == .25f &&
         !edits.resolve(base).diffuseMap, "reset changed unrelated fields");
-
-    Material old = base;
-    old.diffuseMap.reset();
-    old.refractiveIndex = 4.f;
-    auto differences = MaterialOverrides::migrate(base, old, LegacyMaterialMode::Differences);
-    auto snapshot = MaterialOverrides::migrate(base, old, LegacyMaterialMode::PreserveSnapshot);
-    base.roughness = .75f;
-    base.shadingModel = ShadingModel::Toon;
-    require(!differences.find("roughness") && differences.resolve(base).roughness == .75f &&
-        !differences.resolve(base).diffuseMap && differences.resolve(base).refractiveIndex == 4.f &&
-        snapshot.resolve(base).roughness == .25f && snapshot.resolve(base).shadingModel == ShadingModel::Toon,
-        "legacy migration changed authored values");
+    base.emissiveColor = {.58f, .81f, 1.f};
+    base.emissiveStrength = 21.f;
+    require(edits.set("emissiveStrength", 0.f), "zero strength rejected");
+    base.emissiveColor = {1.f, .4f, .1f};
+    require(edits.resolve(base).emissiveColor == base.emissiveColor && edits.resolve(base).emissiveStrength == 0.f &&
+        edits.reset("emissiveStrength") && edits.resolve(base).emissiveStrength == 21.f, "emission inheritance lost");
 }
 }
 
@@ -153,7 +141,7 @@ int main() try {
     verifySchema();
     verifyTextures();
     verifyOverrides();
-    verifyLegacyNaN();
+    verifyCapturedValues();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

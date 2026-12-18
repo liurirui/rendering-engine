@@ -131,8 +131,7 @@ void ProjectCameras::write(std::ostream& out) const {
     }
 }
 
-ProjectCameras::State ProjectCameras::read(std::istream& in, bool present) const {
-    if (!present) return initial_;
+ProjectCameras::State ProjectCameras::read(std::istream& in) const {
     expect(in, "cameras");
     check(number(in) == 1);
     const auto count = number(in);

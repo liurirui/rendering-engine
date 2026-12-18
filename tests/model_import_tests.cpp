@@ -413,7 +413,7 @@ void verifyColladaClip(const fs::path& fixtures) {
     require(first && second, "Collada animation fixture did not import");
     for (const auto* model : {first->model.get(), second->model.get()}) {
         require(model->root->localTransform[0].x == .01f && model->animations.size() == 1 &&
-            model->version.projectSourceVersion == deformedModelProjectVersion(), "Collada clip or source unit was lost");
+            model->version.projectSourceVersion == modelImporterVersion(), "Collada clip or source unit was lost");
         const auto& clip = model->animations[0];
         require(clip.durationSeconds == 2. && clip.tracks.size() == 3, "Collada clip duration or source TRS tracks changed");
         const auto& translation = clip.tracks[0];
@@ -521,7 +521,7 @@ void verifyImportedDeformation(const fs::path& fixtures) {
     verifyGltfClips(model);
     verifyGltfClips(*second->model);
     verifyGltfPoses(model);
-    require(model.version.projectSourceVersion == deformedModelProjectVersion() &&
+    require(model.version.projectSourceVersion == modelImporterVersion() &&
         model.version.content == second->model->version.content && model.meshes.size() == 1,
         "deformed import version or mesh count differs on reload");
     const auto& mesh = *model.meshes.at(0);

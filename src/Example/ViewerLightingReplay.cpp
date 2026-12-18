@@ -21,10 +21,8 @@ void require(bool valid, const char* message) {
 }
 }
 
-ViewerLightingReplay::ViewerLightingReplay(GLFWwindow* window, const std::filesystem::path& output,
-    const std::filesystem::path& root)
-    : window_(window), output_(std::filesystem::absolute(output)), legacyProject_(root / "tests/fixtures/viewer-shaft-v3.renderproj") {
-    require(std::filesystem::is_regular_file(legacyProject_), "Missing lighting replay v3 project");
+ViewerLightingReplay::ViewerLightingReplay(GLFWwindow* window, const std::filesystem::path& output)
+    : window_(window), output_(std::filesystem::absolute(output)) {
     std::filesystem::create_directories(output_);
     require(std::filesystem::is_empty(output_), "Use an empty lighting replay directory");
     prepareViewerReplayInput(window_);

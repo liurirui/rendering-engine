@@ -89,9 +89,8 @@ auto groups(T& o) {
 
 // 同一份字段表用于读、写与变更检测。辅助参数保留命名分组，以便定位损坏的项目。
 template<class T, class Visit>
-void extraFields(T& options, bool withStyle, Visit visit) {
+void extraFields(T& options, Visit visit) {
     const auto apply = [&](const auto& group) {
-        if (!withStyle && group.first == "style") return;
         std::apply([&](auto&... values) { visit(group.first, values...); }, group.second);
     };
     std::apply([&](const auto&... entries) { (apply(entries), ...); }, groups(options));
@@ -143,10 +142,10 @@ bool valid(const Options& o) {
 }
 
 constexpr std::size_t maxVolumeBytes = 4 * 1024 * 1024;
-void writeSettings(std::ostream& out, const Options& o, bool withStyle = true) {
+void writeSettings(std::ostream& out, const Options& o) {
     check(valid(o));
     out << std::setprecision(std::numeric_limits<float>::max_digits10);
-    extraFields(o, withStyle, [&](std::string_view group, auto... values) {
+    extraFields(o, [&](std::string_view group, auto... values) {
         out << group;
         ((out << ' ' << encoded(values)), ...);
         out << '\n';
@@ -161,9 +160,9 @@ void writeSettings(std::ostream& out, const Options& o, bool withStyle = true) {
     out << "profiles " << text.size() << '\n' << text;
 }
 
-Options readSettings(std::istream& in, bool withStyle = true) {
+Options readSettings(std::istream& in) {
     Options next;
-    extraFields(next, withStyle, [&](std::string_view group, auto&... values) {
+    extraFields(next, [&](std::string_view group, auto&... values) {
         expect(in, group);
         (decode(in, values), ...);
     });
@@ -299,24 +298,17 @@ void ProjectEffects::publish(State next) {
 
 void ProjectEffects::write(std::ostream& out) const {
     const auto* source = options_ ? options_ : loaded_ ? &*loaded_ : nullptr;
-    // 未使用风格参数的工程继续写旧格式。关闭风格后也保留用户调过的参数。
-    const SceneStyleSettings defaults;
-    const bool styled = source && (source->sceneStyle.mode != defaults.mode ||
-        source->sceneStyle.strength != defaults.strength || source->sceneStyle.softness != defaults.softness ||
-        source->sceneStyle.shadowTint != defaults.shadowTint);
-    out << "effects " << (styled ? 2 : 1) << ' ' << int(source != nullptr) << '\n';
-    if (source) writeSettings(out, *source, styled);
+    out << "effects 2 " << int(source != nullptr) << '\n';
+    if (source) writeSettings(out, *source);
 }
 
-ProjectEffects::State ProjectEffects::read(std::istream& in, bool present) const {
-    if (!present) return initial_;
+ProjectEffects::State ProjectEffects::read(std::istream& in) const {
     expect(in, "effects");
-    const auto version = number(in);
-    check(version == 1 || version == 2);
+    check(number(in) == 2);
     const auto enabled = number(in);
     check(enabled <= 1);
     if (!enabled) return initial_;
-    return readSettings(in, version == 2);
+    return readSettings(in);
 }
 
 NAMESPACE_END

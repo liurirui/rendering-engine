@@ -18,11 +18,6 @@ std::string newPersistentId();
 // 缓存身份包含导入器及其内存数据布局版本。
 std::string modelImporterVersion();
 
-// 原静态导入路径的项目来源版本。几何、节点顺序和子资源身份兼容时沿用。
-std::string staticModelProjectVersion();
-// 带形变或动画的来源保留未合并的顶点编号，使用独立的持久化版本。
-std::string deformedModelProjectVersion();
-
 class AssetManifest {
 public:
     AssetId registerSource(const std::string& uri);
@@ -65,7 +60,7 @@ struct ModelVersion {
     // 供文档重建同一来源。派生键包含导入器版本和路径编码，调用方不应反向解析它。
     AssetId assetId;
     ModelImportOptions options;
-    // 用于项目核对来源和歧义槽。由导入路径给出，不随缓存布局单独升级而改变。
+    // 记录发布时的导入器版本。打开项目时与内容摘要一起核对网格和动画来源。
     std::string projectSourceVersion;
 };
 

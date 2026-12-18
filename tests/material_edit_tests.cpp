@@ -179,13 +179,17 @@ void run() {
     require(!history.redo(scene) && asset->material.opacity == .125f, "redo overwrote external edit");
     history.clear();
 
-    // 旧快照中超出新编辑范围的值也要能撤销。
-    auto legacy = asset->material;
-    legacy.refractiveIndex = 4.f;
-    mesh.ensureMaterialInstance().overrides = MaterialOverrides::migrate(asset->material, legacy,
-        LegacyMaterialMode::Differences);
+    // 导入值可能超出编辑器允许的范围。撤销仍应恢复捕获的原值。
+    auto imported = asset->material;
+    imported.refractiveIndex = 4.f;
+    const auto publishField = [&](std::string_view field) {
+        MaterialOverrides captured;
+        captured.capture(field, imported);
+        mesh.publishMaterialOverrides(std::move(captured));
+    };
+    publishField("ior");
     require(resetMaterialOverrides(history, scene, instance) && history.undo(scene) &&
-        mesh.resolvedMaterial().refractiveIndex == 4.f, "legacy restore rejected");
+        mesh.resolvedMaterial().refractiveIndex == 4.f, "imported restore rejected");
 
     history.clear();
     b->addMesh(std::make_unique<Mesh>(mesh));
@@ -203,17 +207,17 @@ void run() {
     require(!editMaterial(history, scene, shared, {{"roughness", nan}}) &&
         editMaterial(history, scene, shared, {{"roughness", .5f}}) && history.undo(scene) &&
         std::isnan(asset->material.roughness) && history.redo(scene) && asset->material.roughness == .5f,
-        "invalid legacy scalar could not be repaired");
-    legacy = asset->material;
-    legacy.diffuseColor.g = nan;
-    mesh.publishMaterialOverrides(MaterialOverrides::migrate(asset->material, legacy, LegacyMaterialMode::Differences));
-    require(!editMaterial(history, scene, instance, {{"baseColor", legacy.diffuseColor}}) &&
+        "invalid imported scalar could not be repaired");
+    imported = asset->material;
+    imported.diffuseColor.g = nan;
+    publishField("baseColor");
+    require(!editMaterial(history, scene, instance, {{"baseColor", imported.diffuseColor}}) &&
         resetMaterialOverrides(history, scene, instance) && history.undo(scene) &&
         std::isnan(mesh.resolvedMaterial().diffuseColor.g) && history.redo(scene) && !mesh.hasMaterialOverrides(),
-        "invalid legacy vector could not be reset");
-    require(history.undo(scene), "could not restore legacy vector");
-    legacy.diffuseColor.r = .5f;
-    mesh.publishMaterialOverrides(MaterialOverrides::migrate(asset->material, legacy, LegacyMaterialMode::Differences));
+        "invalid imported vector could not be reset");
+    require(history.undo(scene), "could not restore imported vector");
+    imported.diffuseColor.r = .5f;
+    publishField("baseColor");
     require(!history.redo(scene), "NaN hid a different component change");
 
     history.clear();

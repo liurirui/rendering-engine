@@ -48,8 +48,6 @@ const MaterialParameter* materialParameter(std::string_view id);
 // 从贴图成员找到对应坐标。自定义高度图没有内置采样通路。
 MaterialUV Material::* materialUVSlot(MaterialTexture Material::* slot);
 
-enum class LegacyMaterialMode { Differences, PreserveSnapshot };
-
 class MaterialOverrides {
 public:
     // 空贴图是显式值。只有 reset 恢复继承，设为与基础值相同也保留覆盖。
@@ -64,8 +62,6 @@ public:
     void capture(std::string_view id, const Material& source);
     void copyFrom(std::string_view id, const MaterialOverrides& source);
     void applyTo(Material& target) const;
-
-    static MaterialOverrides migrate(const Material& base, const Material& snapshot, LegacyMaterialMode mode);
 private:
     // 键始终取自描述符，不能借用调用者传入的字符串。
     std::map<std::string_view, MaterialValue> values_;

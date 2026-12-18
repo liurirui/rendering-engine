@@ -21,6 +21,7 @@ struct ViewerFrameInput {
 // 会话借用设备线程上的 AssetManager。窗口、UI 后端和呈现仍由宿主管理。
 class ViewerSession {
 public:
+    static const char* projectPreset(ViewerSceneKind kind, ViewerLegacyScene layout);
     ViewerSession(AssetManager& assets, ViewerSceneKind kind, ViewerLegacyScene legacyScene,
         const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& importOptions, bool restoreProject = false);
     ~ViewerSession();
@@ -56,7 +57,7 @@ public:
 private:
     Scene& initializeScene(AssetManager& assets, ViewerLegacyScene legacyScene, const ViewerShadowOptions& shadowOptions);
     void initializeLegacyScene(AssetManager& assets, ViewerLegacyScene legacyScene);
-    void prepareCharacter(bool play, bool applyShowcaseMaterial);
+    void prepareCharacter(bool play, bool newCharacter);
 
     ViewerSceneKind kind_;
     Scene scene_;

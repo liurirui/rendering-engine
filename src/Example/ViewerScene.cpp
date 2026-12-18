@@ -35,7 +35,7 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
 }
 
 const std::array<ViewerSceneEntry, 14>& viewerScenes() {
-    // CLI 使用稳定名称，旧项目中的预设键按原值读取与写入。
+    // 命令行名称和项目预设键均独立于显示标题与菜单顺序。
     static constexpr std::array<ViewerSceneEntry, 14> entries{{
         {ViewerSceneKind::Orrery, "orrery", "Celestial gallery", "viewer-orrery"},
         {ViewerSceneKind::Windtide, "windtide", "Windtide Island", "viewer-harbor",
