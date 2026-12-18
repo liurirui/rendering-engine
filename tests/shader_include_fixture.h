@@ -180,6 +180,18 @@ void main() { color = vec4(getRed() + SHIFT, 0, 0, ALPHA); }
     require(shaders.getRigidVelocityVariant(pairHandle) == motion, "surface lookup did not recover after matching reloads");
     expectRed(*forward, .375f);
     expectRed(*motion, .375f);
+
+    // 旧键把宏之间的分隔符与表达式中的加号混为一谈。直接读回 #ifdef 的两个分支。
+    files.write("keys.frag", "#version 420 core\nlayout(location = 0) out vec4 color;\n"
+        "void main() {\n#ifdef B\n color = vec4(0.75, 0, 0, 1);\n#else\n color = vec4(0.25, 0, 0, 1);\n#endif\n}\n");
+    shaders.registerPass("tests/keys", ShaderPassType::Forward, {"screen.vert", "keys.frag", ""});
+    const auto expression = shaders.get(ShaderHandle("tests/keys", {"A 1+B"}));
+    const auto twoMacros = shaders.get(ShaderHandle("tests/keys", {"A 1", "B"}));
+    require(expression && twoMacros && expression != twoMacros &&
+        shaders.get(ShaderHandle("tests/keys", {"B", "A 1", "B"})) == twoMacros,
+        "macro expression aliased distinct defines or equivalent defines missed the cache");
+    expectRed(*expression, .25f);
+    expectRed(*twoMacros, .75f);
     require(!shaders.getPassStrict(ShaderHandle(primary.name, {"ENABLE_BROKEN_INCLUDE"}), ShaderPassType::Forward),
         "activating the include with an unterminated comment did not reject the program");
     require(!shaders.getPassStrict(ShaderHandle(primary.name, {"ENABLE_UNMATCHED_ENDIF"}), ShaderPassType::Forward),

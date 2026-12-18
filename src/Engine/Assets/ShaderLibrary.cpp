@@ -59,8 +59,32 @@ std::string injectDefines(const std::string& source, const std::vector<std::stri
 }
 
 void normalizeDefines(std::vector<std::string>& defines) {
+    if (defines.size() < 2) return;
     std::sort(defines.begin(), defines.end());
     defines.erase(std::unique(defines.begin(), defines.end()), defines.end());
+}
+
+std::string programKey(const std::string& name, ShaderPassType pass, const std::vector<std::string>& normalizedDefines) {
+    // 宏值可以包含加法。转义分隔符和转义符，避免一条表达式与两条独立宏共用程序。
+    std::string key;
+    const auto appendPart = [&](const std::string& part) {
+        if (part.find_first_of("#+\\") == std::string::npos) {
+            key += part;
+            return;
+        }
+        for (char ch : part) {
+            if (ch == '#' || ch == '+' || ch == '\\') key += '\\';
+            key += ch;
+        }
+    };
+    appendPart(name);
+    key += '#';
+    key += passName(pass);
+    for (const auto& define : normalizedDefines) {
+        key += '+';
+        appendPart(define);
+    }
+    return key;
 }
 
 std::uint64_t sourceHash(std::string_view source) {
@@ -385,9 +409,8 @@ std::optional<FroxelFogPrograms> ShaderLibrary::getFroxelFogPrograms(FroxelFogIn
     const bool clusteredLocalLights = !clusterAddressContract.empty();
     if (sampleLocalShadows && !clusteredLocalLights) return {};
     const ShaderHandle compositeHandle(AnalyticFogShaderName(), {"ENGINE_FROXEL_FOG"});
-    const auto composite = getPassStrict(compositeHandle, ShaderPassType::Forward);
+    const auto* composite = resolveProgram(compositeHandle);
     if (!composite) return {};
-    const auto& graphics = programs_.at(buildProgramKey(compositeHandle.name, ShaderPassType::Forward, compositeHandle.defines));
     ShaderHandle injectHandle(clusteredLocalLights ? fogClusteredInject : FroxelFogInjectShaderName(), {"ENGINE_FOG_INJECT"});
     if (clusteredLocalLights) injectHandle.defines.emplace_back("ENGINE_FOG_CLUSTERED");
     if (injection == FroxelFogInjection::Directional) {
@@ -409,10 +432,10 @@ std::optional<FroxelFogPrograms> ShaderLibrary::getFroxelFogPrograms(FroxelFogIn
     const auto* inject = resolveComputeProgram(injectHandle);
     const auto* integrate = resolveComputeProgram(ShaderHandle(FroxelFogIntegrateShaderName(), {"ENGINE_FOG_INTEGRATE"}));
     if (!inject || !inject->pipeline || !integrate || !integrate->pipeline ||
-        inject->compiledSource != integrate->compiledSource || graphics.fogContract.empty() ||
-        graphics.fogContract != inject->fogContract || graphics.fogContract != integrate->fogContract ||
+        inject->compiledSource != integrate->compiledSource || composite->fogContract.empty() ||
+        composite->fogContract != inject->fogContract || composite->fogContract != integrate->fogContract ||
         (clusteredLocalLights && clusterAddressContract != inject->clusterAddressContract)) return {};
-    return FroxelFogPrograms{inject->pipeline, integrate->pipeline, composite};
+    return FroxelFogPrograms{inject->pipeline, integrate->pipeline, composite->shader};
 }
 
 FroxelTemporalPrograms ShaderLibrary::getFroxelTemporalPrograms() {
@@ -428,40 +451,33 @@ FroxelTemporalPrograms ShaderLibrary::getFroxelTemporalPrograms() {
 
 std::shared_ptr<Shader> ShaderLibrary::getSceneGradeToneMap(const ShaderHandle& handle) {
     if (handle.name != ToneMapShaderName()) return {};
-    constexpr auto pass = ShaderPassType::Forward;
-    const ShaderHandle bakeHandle(SceneGradeBakeShaderName());
-    const auto bake = getPassStrict(bakeHandle, pass);
-    const ShaderHandle gradeHandle(sceneGradeToneMapName, handle.defines);
-    const auto toneMap = getPassStrict(gradeHandle, pass);
-    return bake && toneMap && matchingSharedFragment(bakeHandle, gradeHandle) ? toneMap : nullptr;
+    const auto* bake = resolveProgram(ShaderHandle(SceneGradeBakeShaderName()));
+    const auto* toneMap = resolveProgram(ShaderHandle(sceneGradeToneMapName), ShaderPassType::Forward, handle.defines);
+    return bake && toneMap && matchingSharedFragment(*bake, *toneMap) ? toneMap->shader : nullptr;
 }
 
 DepthOfFieldPrograms ShaderLibrary::getDepthOfFieldPrograms(bool exportCoc) {
     constexpr auto pass = ShaderPassType::Forward;
-    const ShaderHandle layerHandle(dofLayersName);
-    const auto layers = getPassStrict(layerHandle, pass);
+    const auto* layers = resolveProgram(ShaderHandle(dofLayersName));
     const auto expandNear = getPassStrict(ShaderHandle(dofExpandNearName), pass);
     const auto gather = getPassStrict(ShaderHandle(dofGatherName), pass);
     if (!layers || !expandNear || !gather) return {};
 
     ShaderHandle compositeHandle(dofCompositeName);
     const auto loadComposite = [&]() -> std::shared_ptr<Shader> {
-        const auto program = getPassStrict(compositeHandle, pass);
-        return program && matchingSharedFragment(layerHandle, compositeHandle) ? program : nullptr;
+        const auto* program = resolveProgram(compositeHandle);
+        return program && matchingSharedFragment(*layers, *program) ? program->shader : nullptr;
     };
     if (exportCoc) {
         compositeHandle.defines.emplace_back("ENGINE_DOF_COC");
-        if (const auto program = loadComposite()) return {layers, expandNear, gather, program, true};
+        if (const auto program = loadComposite()) return {layers->shader, expandNear, gather, program, true};
         compositeHandle.defines.clear();
     }
-    if (const auto program = loadComposite()) return {layers, expandNear, gather, program, false};
+    if (const auto program = loadComposite()) return {layers->shader, expandNear, gather, program, false};
     return {};
 }
 
-bool ShaderLibrary::matchingSharedFragment(const ShaderHandle& producer, const ShaderHandle& consumer) const {
-    constexpr auto pass = ShaderPassType::Forward;
-    const auto& source = programs_.at(buildProgramKey(producer.name, pass, producer.defines));
-    const auto& target = programs_.at(buildProgramKey(consumer.name, pass, consumer.defines));
+bool ShaderLibrary::matchingSharedFragment(const ProgramRecord& source, const ProgramRecord& target) {
     // 只对成功发布时的共享片元包含展开内容配对，失败的编辑不替换快照。
     return !source.sharedFragmentSource.empty() && source.sharedFragmentSource == target.sharedFragmentSource &&
         source.sharedFragmentRevision == source.shader->programRevision() &&
@@ -493,39 +509,55 @@ std::shared_ptr<Shader> ShaderLibrary::getOrCreate(const std::string& name) {
 
 std::shared_ptr<Shader> ShaderLibrary::getPass(const ShaderHandle& handle, ShaderPassType pass,
     const std::vector<std::string>& defines) {
-    ShaderHandle requested = handle;
-    if (!requested.isValid()) {
-        requested.name = DefaultLitShaderName();
-    }
-    auto shader = findPass(requested, pass, defines);
-    if (shader || requested.name == DefaultLitShaderName()) {
-        return shader;
-    }
-    Logger::Warn("Shader pass unavailable. technique=" + requested.name + ", pass=" + passName(pass) +
+    if (!handle.isValid()) return getPassStrict(ShaderHandle(DefaultLitShaderName(), handle.defines), pass, defines);
+    auto shader = getPassStrict(handle, pass, defines);
+    if (shader || handle.name == DefaultLitShaderName()) return shader;
+    Logger::Warn("Shader pass unavailable. technique=" + handle.name + ", pass=" + passName(pass) +
         ", fallback=" + DefaultLitShaderName());
-    requested.name = DefaultLitShaderName();
-    return findPass(requested, ShaderPassType::Forward, defines);
+    return getPassStrict(ShaderHandle(DefaultLitShaderName(), handle.defines), ShaderPassType::Forward, defines);
 }
 
 std::shared_ptr<Shader> ShaderLibrary::getPassStrict(const ShaderHandle& handle, ShaderPassType pass,
     const std::vector<std::string>& defines) {
-    return handle.isValid() ? findPass(handle, pass, defines) : nullptr;
+    const auto* program = resolveProgram(handle, pass, defines);
+    return program ? program->shader : nullptr;
 }
 
 std::shared_ptr<Shader> ShaderLibrary::getClusteredLightingVariant(const ShaderHandle& handle,
     const std::string& clusterAddressContract) {
-    constexpr auto pass = ShaderPassType::Forward;
-    if (handle.name != DefaultLitShaderName() || !getPassStrict(handle, pass)) return nullptr;
-    auto variant = handle;
-    variant.defines.emplace_back("ENGINE_CLUSTERED_LIGHTS");
-    auto shader = getPassStrict(variant, pass);
-    if (!shader) return nullptr;
+    const auto* program = resolveLightingVariant(handle, false, true, clusterAddressContract);
+    return program ? program->shader : nullptr;
+}
 
-    const auto& base = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
-    const auto& clustered = programs_.at(buildProgramKey(variant.name, pass, variant.defines));
-    const auto* layout = shader->programLayout();
-    if (base.compiledSources != clustered.compiledSources || !layout ||
-        (!clusterAddressContract.empty() && clustered.clusterAddressContract != clusterAddressContract)) return nullptr;
+std::shared_ptr<Shader> ShaderLibrary::getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered,
+    const std::string& clusterAddressContract) {
+    const auto* program = resolveLightingVariant(handle, true, clustered, clusterAddressContract);
+    return program ? program->shader : nullptr;
+}
+
+const ShaderLibrary::ProgramRecord* ShaderLibrary::resolveLightingVariant(const ShaderHandle& handle,
+    bool weighted, bool clustered, const std::string& clusterAddressContract) {
+    if (handle.name != DefaultLitShaderName() || (weighted && clustered && clusterAddressContract.empty())) return nullptr;
+    const auto* base = resolveProgram(handle);
+    if (!base) return nullptr;
+
+    // 加权透明先核对固定灯光版本，再按需与分簇版本配对。热重载后各步都必须同源。
+    std::vector<std::string> extra;
+    if (weighted) {
+        if (!base->source.supportsWeightedTransparency) return nullptr;
+        extra.emplace_back("ENGINE_WEIGHTED_TRANSPARENCY");
+        const auto* transparency = resolveProgram(handle, ShaderPassType::Forward, extra);
+        if (!transparency || !transparency->source.supportsWeightedTransparency ||
+            base->compiledSources != transparency->compiledSources) return nullptr;
+        base = transparency;
+    }
+    if (!clustered) return base;
+    extra.emplace_back("ENGINE_CLUSTERED_LIGHTS");
+    const auto* lighting = resolveProgram(handle, ShaderPassType::Forward, extra);
+    if (!lighting || base->compiledSources != lighting->compiledSources ||
+        (!clusterAddressContract.empty() && lighting->clusterAddressContract != clusterAddressContract)) return nullptr;
+    const auto* layout = lighting->shader->programLayout();
+    if (!layout) return nullptr;
     const auto& storage = layout->fragmentStorageBuffers;
     if (storage.size() != 4) return nullptr;
     constexpr std::string_view blocks[]{"ClusterParameters", "ClusterLights", "ClusterSpans", "ClusterIndices"};
@@ -534,38 +566,21 @@ std::shared_ptr<Shader> ShaderLibrary::getClusteredLightingVariant(const ShaderH
             return block.binding == slot && block.name == blocks[slot];
         })) return nullptr;
     }
-    return shader;
-}
-
-std::shared_ptr<Shader> ShaderLibrary::getWeightedTransparencyVariant(const ShaderHandle& handle, bool clustered,
-    const std::string& clusterAddressContract) {
-    if (clustered && clusterAddressContract.empty()) return nullptr;
-    constexpr auto pass = ShaderPassType::Forward;
-    if (handle.name != DefaultLitShaderName() || !getPassStrict(handle, pass)) return nullptr;
-    const auto& base = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
-    if (!base.source.supportsWeightedTransparency) return nullptr;
-    auto variant = handle;
-    variant.defines.emplace_back("ENGINE_WEIGHTED_TRANSPARENCY");
-    auto shader = getPassStrict(variant, pass);
-    if (!shader) return nullptr;
-    const auto& weighted = programs_.at(buildProgramKey(variant.name, pass, variant.defines));
-    if (!weighted.source.supportsWeightedTransparency || base.compiledSources != weighted.compiledSources) return nullptr;
-    return clustered ? getClusteredLightingVariant(variant, clusterAddressContract) : shader;
+    return lighting;
 }
 
 std::shared_ptr<Shader> ShaderLibrary::getFoggedForwardVariant(const ShaderHandle& handle, bool weighted, bool clustered,
     const std::string& clusterAddressContract, const Shader* froxelComposite, bool glass) {
     constexpr auto pass = ShaderPassType::Forward;
-    if (handle.name != DefaultLitShaderName() || !getPassStrict(handle, pass)) return {};
+    if (handle.name != DefaultLitShaderName()) return {};
+    const auto* base = resolveProgram(handle);
+    if (!base) return {};
     auto variant = handle;
     variant.defines.emplace_back(froxelComposite ? "ENGINE_TRANSPARENT_FROXEL_FOG" : "ENGINE_TRANSPARENT_ANALYTIC_FOG");
     if (glass) variant.defines.emplace_back("ENGINE_TRANSPARENT_GLASS_FOG");
-    std::shared_ptr<Shader> shader;
-    if (weighted) shader = getWeightedTransparencyVariant(variant, clustered, clusterAddressContract);
-    else if (clustered) shader = getClusteredLightingVariant(variant, clusterAddressContract);
-    else shader = getPassStrict(variant, pass);
-    if (!shader) return {};
-    const auto* layout = shader->programLayout();
+    const auto* fogged = resolveLightingVariant(variant, weighted, clustered, clusterAddressContract);
+    if (!fogged || base->compiledSources != fogged->compiledSources) return {};
+    const auto* layout = fogged->shader->programLayout();
     if (!layout) return {};
     const auto fogBlock = std::find_if(layout->blocks.begin(), layout->blocks.end(), [](const auto& block) {
         return block.name == "TransparentFog" && (block.activeStages & shaderStageMask(GraphicsShaderStage::Fragment));
@@ -600,29 +615,20 @@ std::shared_ptr<Shader> ShaderLibrary::getFoggedForwardVariant(const ShaderHandl
         !hasMember("fragmentFogHeightFalloff", Scalar::Float)) {
         return {};
     }
-    if (weighted) variant.defines.emplace_back("ENGINE_WEIGHTED_TRANSPARENCY");
-    if (clustered) variant.defines.emplace_back("ENGINE_CLUSTERED_LIGHTS");
-    const auto& base = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
-    const auto& fogged = programs_.at(buildProgramKey(variant.name, pass, variant.defines));
-    if (base.compiledSources != fogged.compiledSources) return {};
+    // 此处只核对当前合成程序，不能为了通过配对而另行创建程序。
     const auto compositeDefines = froxelComposite ? std::vector<std::string>{"ENGINE_FROXEL_FOG"} : std::vector<std::string>{};
-    const auto composite = programs_.find(buildProgramKey(AnalyticFogShaderName(), pass, compositeDefines));
+    const auto composite = programs_.find(programKey(AnalyticFogShaderName(), pass, compositeDefines));
     if (composite == programs_.end() || (froxelComposite && composite->second.shader.get() != froxelComposite) ||
-        fogged.fogContract.empty() || fogged.fogContract != composite->second.fogContract) return {};
-    return shader;
+        fogged->fogContract.empty() || fogged->fogContract != composite->second.fogContract) return {};
+    return fogged->shader;
 }
 
 std::shared_ptr<Shader> ShaderLibrary::getScreenSpaceReflectionCountVariant(std::uint32_t tileSize) {
-    constexpr auto pass = ShaderPassType::Forward;
     const ShaderHandle trace(ScreenSpaceReflectionShaderName());
-    if (!getPassStrict(trace, pass)) return nullptr;
-    const ShaderHandle count(trace.name, {"ENGINE_SSR_COUNT_TILE " + std::to_string(tileSize)});
-    const auto shader = getPassStrict(count, pass);
-    if (!shader) return nullptr;
-
-    const auto& traceProgram = programs_.at(buildProgramKey(trace.name, pass, trace.defines));
-    const auto& countProgram = programs_.at(buildProgramKey(count.name, pass, count.defines));
-    return traceProgram.compiledSources == countProgram.compiledSources ? shader : nullptr;
+    const auto* base = resolveProgram(trace);
+    if (!base) return nullptr;
+    const auto* count = resolveProgram(trace, ShaderPassType::Forward, {"ENGINE_SSR_COUNT_TILE " + std::to_string(tileSize)});
+    return count && base->compiledSources == count->compiledSources ? count->shader : nullptr;
 }
 
 std::uint64_t ShaderLibrary::standardShadowRevision(const Shader& program) const {
@@ -633,7 +639,7 @@ std::uint64_t ShaderLibrary::standardShadowRevision(const Shader& program) const
 std::uint64_t ShaderLibrary::standardShadowRevision(const Shader& program, const ShaderHandle& handle) const {
     auto defines = handle.defines;
     normalizeDefines(defines);
-    const auto key = buildProgramKey(handle.name, ShaderPassType::Shadow, defines);
+    const auto key = programKey(handle.name, ShaderPassType::Shadow, defines);
     const auto record = programs_.find(key);
     const auto revision = program.programRevision();
     if (record == programs_.end() || record->second.shader.get() != &program ||
@@ -656,47 +662,42 @@ std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& for
         if (reflection) return source.supportsReflectionTerms;
         return motion ? source.supportsRigidVelocity : source.supportsNormalRoughness;
     };
-    const auto pass = ShaderPassType::Forward;
-    if (!getPassStrict(forward, pass)) return nullptr;
-    const auto& base = programs_.at(buildProgramKey(forward.name, pass, forward.defines));
-    if (!supports(base.source)) return nullptr;
+    const auto* base = resolveProgram(forward);
+    if (!base || !supports(base->source)) return nullptr;
 
     auto handle = forward;
     if (motion) {
-        const auto& unused = base.source.unusedVelocityDefines;
+        const auto& unused = base->source.unusedVelocityDefines;
         auto& defines = handle.defines;
         defines.erase(std::remove_if(defines.begin(), defines.end(), [&](const std::string& define) {
             return std::find(unused.begin(), unused.end(), define) != unused.end();
         }), defines.end());
     }
     handle.defines.emplace_back(motion ? "ENGINE_RIGID_VELOCITY" : reflection ? "ENGINE_REFLECTION_TERMS" : "ENGINE_NORMAL_ROUGHNESS");
-    auto shader = getPassStrict(handle, pass);
-    if (!shader) return nullptr;
-    const auto& variant = programs_.at(buildProgramKey(handle.name, pass, handle.defines));
-    if (!supports(variant.source) || base.compiledSources != variant.compiledSources) return nullptr;
-    if (carriesPreviousDepth) *carriesPreviousDepth = motion && base.source.supportsPreviousViewDepth && variant.source.supportsPreviousViewDepth;
-    if (motion && standardVelocityRevision && variant.standardVelocityRevision == shader->programRevision())
-        *standardVelocityRevision = variant.standardVelocityRevision;
-    return shader;
+    const auto* variant = resolveProgram(handle);
+    if (!variant || !supports(variant->source) || base->compiledSources != variant->compiledSources) return nullptr;
+    if (carriesPreviousDepth)
+        *carriesPreviousDepth = motion && base->source.supportsPreviousViewDepth && variant->source.supportsPreviousViewDepth;
+    if (motion && standardVelocityRevision && variant->standardVelocityRevision == variant->shader->programRevision())
+        *standardVelocityRevision = variant->standardVelocityRevision;
+    return variant->shader;
 }
 
-std::shared_ptr<Shader> ShaderLibrary::findPass(const ShaderHandle& handle, ShaderPassType pass,
+const ShaderLibrary::ProgramRecord* ShaderLibrary::resolveProgram(const ShaderHandle& handle, ShaderPassType pass,
     const std::vector<std::string>& defines) {
-    std::vector<std::string> resolvedDefines = handle.defines;
+    if (!handle.isValid()) return nullptr;
+    // 缓存键和源码注入共用同一组宏，避免创建或配对变体时再次排序。
+    std::vector<std::string> resolvedDefines;
+    resolvedDefines.reserve(handle.defines.size() + defines.size());
+    resolvedDefines.insert(resolvedDefines.end(), handle.defines.begin(), handle.defines.end());
     resolvedDefines.insert(resolvedDefines.end(), defines.begin(), defines.end());
     normalizeDefines(resolvedDefines);
     const std::string& techniqueName = handle.name;
-    const std::string key = buildProgramKey(techniqueName, pass, resolvedDefines);
-    auto existing = programs_.find(key);
-    if (existing != programs_.end()) {
-        return existing->second.shader->isValid() ? existing->second.shader : nullptr;
-    }
+    auto key = programKey(techniqueName, pass, resolvedDefines);
+    const auto existing = programs_.find(key);
+    if (existing != programs_.end())
+        return existing->second.shader->isValid() ? &existing->second : nullptr;
 
-    return createProgram(techniqueName, pass, resolvedDefines);
-}
-
-std::shared_ptr<Shader> ShaderLibrary::createProgram(const std::string& techniqueName, ShaderPassType pass,
-    const std::vector<std::string>& defines) {
     auto techniqueIt = techniques_.find(techniqueName);
     if (techniqueIt == techniques_.end()) {
         Logger::Error("Unknown shader technique. name=" + techniqueName);
@@ -709,17 +710,70 @@ std::shared_ptr<Shader> ShaderLibrary::createProgram(const std::string& techniqu
     }
 
     ProgramRecord record;
-    record.key = buildProgramKey(techniqueName, pass, defines);
+    record.key = key;
     record.techniqueName = techniqueName;
     record.pass = pass;
     record.source = passIt->second;
-    record.defines = defines;
+    record.defines = std::move(resolvedDefines);
     record.shader = renderContext_.createShader(record.key);
     if (!record.shader) return nullptr;
     const bool valid = compileRecord(record, false);
-    const std::string key = record.key;
-    const auto& stored = programs_.emplace(key, std::move(record)).first->second;
-    return valid ? stored.shader : nullptr;
+    // 初次编译失败也要保留依赖，文件修复后由热重载重试。
+    const auto& stored = programs_.emplace(std::move(key), std::move(record)).first->second;
+    return valid ? &stored : nullptr;
+}
+
+// 空路径表示当前变体不使用该约定。文件展开时只收集需要与其他程序或 C++ 布局核对的内容。
+struct ShaderLibrary::FragmentIncludes {
+    std::filesystem::path clusterLayout, clusterAddress, fog, shared;
+
+    std::vector<std::filesystem::path> paths() const {
+        std::vector<std::filesystem::path> result;
+        if (!clusterLayout.empty()) {
+            result.push_back(clusterLayout);
+            result.push_back(clusterAddress);
+        }
+        if (!fog.empty()) result.push_back(fog);
+        if (!shared.empty()) result.push_back(shared);
+        return result;
+    }
+
+    const char* mismatch(const shader_source::ExpandedSource& source) const {
+        const auto uniqueSource = [&](const std::filesystem::path& path) {
+            const auto& matches = source.capturedIncludes.at(path);
+            return matches.size() == 1 && !matches.front().empty();
+        };
+        if (!clusterLayout.empty() && !matchesStorageContract(source.capturedIncludes.at(clusterLayout), clusterStorageHash))
+            return "Clustered fragment shader rejected incompatible storage layout. name=";
+        if (!clusterAddress.empty() && !uniqueSource(clusterAddress))
+            return "Clustered fragment shader rejected missing or repeated address contract. name=";
+        if (!shared.empty() && !uniqueSource(shared))
+            return "Shader rejected missing or repeated shared fragment include. name=";
+        return nullptr;
+    }
+};
+
+ShaderLibrary::FragmentIncludes ShaderLibrary::fragmentIncludes(const ProgramRecord& record) const {
+    FragmentIncludes includes;
+    const auto hasDefine = [&](const char* define) {
+        return std::find(record.defines.begin(), record.defines.end(), define) != record.defines.end();
+    };
+    const bool defaultLit = record.techniqueName == DefaultLitShaderName();
+    if (defaultLit && hasDefine("ENGINE_CLUSTERED_LIGHTS")) {
+        includes.clusterLayout = resolvePath(clusterLayoutPath);
+        includes.clusterAddress = resolvePath(clusterAddressPath);
+    }
+    const bool opaqueFog = record.techniqueName == AnalyticFogShaderName();
+    const bool froxelFog = (opaqueFog && hasDefine("ENGINE_FROXEL_FOG")) ||
+        (defaultLit && hasDefine("ENGINE_TRANSPARENT_FROXEL_FOG"));
+    if (froxelFog) includes.fog = resolvePath(froxelContractPath);
+    else if (opaqueFog || (defaultLit && hasDefine("ENGINE_TRANSPARENT_ANALYTIC_FOG")))
+        includes.fog = resolvePath(analyticFogContractPath);
+    if (record.techniqueName == SceneGradeBakeShaderName() || record.techniqueName == sceneGradeToneMapName)
+        includes.shared = resolvePath(sceneGradeContractPath);
+    else if (record.techniqueName == dofLayersName || record.techniqueName == dofCompositeName)
+        includes.shared = resolvePath(dofDepthSourcePath);
+    return includes;
 }
 
 bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
@@ -728,30 +782,8 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     const std::string fragmentPath = resolvePath(record.source.fragmentPath);
     const std::string geometryPath = resolvePath(record.source.geometryPath);
     auto vertex = shader_source::expandIncludes(vertexPath);
-    const bool clusterFragment = record.techniqueName == DefaultLitShaderName() &&
-        std::find(record.defines.begin(), record.defines.end(), "ENGINE_CLUSTERED_LIGHTS") != record.defines.end();
-    const auto hasDefine = [&](const char* define) {
-        return std::find(record.defines.begin(), record.defines.end(), define) != record.defines.end();
-    };
-    const bool opaqueFog = record.techniqueName == AnalyticFogShaderName();
-    const bool defaultLit = record.techniqueName == DefaultLitShaderName();
-    const bool froxelFog = (opaqueFog && hasDefine("ENGINE_FROXEL_FOG")) ||
-        (defaultLit && hasDefine("ENGINE_TRANSPARENT_FROXEL_FOG"));
-    const bool fogConsumer = opaqueFog || froxelFog || (defaultLit && hasDefine("ENGINE_TRANSPARENT_ANALYTIC_FOG"));
-    const bool sceneGradeProgram = record.techniqueName == SceneGradeBakeShaderName() || record.techniqueName == sceneGradeToneMapName;
-    const bool dofDepthProgram = record.techniqueName == dofLayersName || record.techniqueName == dofCompositeName;
-    const std::filesystem::path sharedFragment = resolvePath(sceneGradeProgram ? sceneGradeContractPath : (dofDepthProgram ? dofDepthSourcePath : ""));
-    const std::filesystem::path clusterLayout = resolvePath(clusterLayoutPath);
-    const std::filesystem::path clusterAddress = resolvePath(clusterAddressPath);
-    const std::filesystem::path fogContract = resolvePath(froxelFog ? froxelContractPath : analyticFogContractPath);
-    std::vector<std::filesystem::path> fragmentContracts;
-    if (clusterFragment) {
-        fragmentContracts.push_back(clusterLayout);
-        fragmentContracts.push_back(clusterAddress);
-    }
-    if (fogConsumer) fragmentContracts.push_back(fogContract);
-    if (!sharedFragment.empty()) fragmentContracts.push_back(sharedFragment);
-    auto fragment = shader_source::expandIncludes(fragmentPath, fragmentContracts);
+    const auto includes = fragmentIncludes(record);
+    auto fragment = shader_source::expandIncludes(fragmentPath, includes.paths());
     auto geometry = geometryPath.empty() ? shader_source::ExpandedSource{} : shader_source::expandIncludes(geometryPath);
     // 缺失文件也参与本次依赖快照。它们恢复时可自动重试，并继续保留上次成功的程序。
     record.dependencies = std::move(vertex.dependencies);
@@ -765,23 +797,9 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         }
         return false;
     }
-    if (clusterFragment && !matchesStorageContract(fragment.capturedIncludes.at(clusterLayout), clusterStorageHash)) {
+    if (const auto* reason = includes.mismatch(fragment)) {
         if (isReload) ++stats_.failedReloads;
-        Logger::Warn("Clustered fragment shader rejected incompatible storage layout. name=" + record.key);
-        return false;
-    }
-
-    const auto* compiledAddress = clusterFragment ? &fragment.capturedIncludes.at(clusterAddress) : nullptr;
-    if (compiledAddress && (compiledAddress->size() != 1 || compiledAddress->front().empty())) {
-        if (isReload) ++stats_.failedReloads;
-        Logger::Warn("Clustered fragment shader rejected missing or repeated address contract. name=" + record.key);
-        return false;
-    }
-
-    const auto* compiledShared = sharedFragment.empty() ? nullptr : &fragment.capturedIncludes.at(sharedFragment);
-    if (compiledShared && (compiledShared->size() != 1 || compiledShared->front().empty())) {
-        if (isReload) ++stats_.failedReloads;
-        Logger::Warn("Shader rejected missing or repeated shared fragment include. name=" + record.key);
+        Logger::Warn(reason + record.key);
         return false;
     }
 
@@ -812,10 +830,11 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     }
 
     record.compiledSources = sources;
-    if (fogConsumer) record.fogContract = std::move(fragment.capturedIncludes.at(fogContract));
-    if (compiledAddress) record.clusterAddressContract = compiledAddress->front();
-    if (compiledShared) {
-        record.sharedFragmentSource = compiledShared->front();
+    if (!includes.fog.empty()) record.fogContract = std::move(fragment.capturedIncludes.at(includes.fog));
+    if (!includes.clusterAddress.empty())
+        record.clusterAddressContract = std::move(fragment.capturedIncludes.at(includes.clusterAddress).front());
+    if (!includes.shared.empty()) {
+        record.sharedFragmentSource = std::move(fragment.capturedIncludes.at(includes.shared).front());
         record.sharedFragmentRevision = record.shader->programRevision();
     }
     const bool deformedShadow = record.techniqueName == DeformedDepthShaderName();
@@ -966,14 +985,6 @@ std::string ShaderLibrary::resolvePath(const std::string& path) const {
     std::replace(normalized.begin(), normalized.end(), '\\', '/');
     const std::filesystem::path source(normalized);
     return (std::filesystem::path(rootPath_) / source).lexically_normal().generic_string();
-}
-
-std::string ShaderLibrary::buildProgramKey(const std::string& techniqueName, ShaderPassType pass,
-    std::vector<std::string> defines) {
-    normalizeDefines(defines);
-    std::string key = techniqueName + "#" + passName(pass);
-    for (const std::string& define : defines) key += "+" + define;
-    return key;
 }
 
 NAMESPACE_END

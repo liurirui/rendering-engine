@@ -238,19 +238,20 @@ private:
         std::map<std::vector<std::string>, ComputeProgramRecord> variants;
     };
 
-    std::shared_ptr<Shader> findPass(const ShaderHandle& handle, ShaderPassType pass,
-        const std::vector<std::string>& defines);
+    // 只借用当前库中有效的程序记录。插入其他变体不会使记录失效，配对时直接读取成功编译的快照。
+    const ProgramRecord* resolveProgram(const ShaderHandle& handle, ShaderPassType pass = ShaderPassType::Forward,
+        const std::vector<std::string>& defines = {});
+    const ProgramRecord* resolveLightingVariant(const ShaderHandle& handle, bool weighted, bool clustered,
+        const std::string& clusterAddressContract);
     void registerBuiltinTechniques();
-    std::shared_ptr<Shader> createProgram(const std::string& techniqueName, ShaderPassType pass,
-        const std::vector<std::string>& defines);
+    struct FragmentIncludes;
+    FragmentIncludes fragmentIncludes(const ProgramRecord& record) const;
     bool compileRecord(ProgramRecord& record, bool isReload);
-    bool matchingSharedFragment(const ShaderHandle& producer, const ShaderHandle& consumer) const;
+    static bool matchingSharedFragment(const ProgramRecord& source, const ProgramRecord& target);
     const ComputeProgramRecord* resolveComputeProgram(const ShaderHandle& handle);
     void compileComputeRecord(const std::string& name, const ComputeShaderPassDesc& desc,
         const std::vector<std::string>& defines, const std::string& path, ComputeProgramRecord& record);
     std::string resolvePath(const std::string& path) const;
-    static std::string buildProgramKey(const std::string& techniqueName, ShaderPassType pass,
-        std::vector<std::string> defines);
 
     RenderContext& renderContext_;
     std::string rootPath_;
