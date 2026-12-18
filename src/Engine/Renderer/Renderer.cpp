@@ -242,6 +242,148 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     return renderFrame(input, camera, options, false);
 }
 
+Renderer::PreparedView Renderer::prepareView(const RenderFrameInput& input, const RenderFrameOptions& options,
+    bool sceneInput, RenderedFrame& frame) {
+    frame.requestedUpscaler = options.requestedUpscaler();
+    frame.requestedUpscalerAvailability = upscalerAvailability(frame.requestedUpscaler);
+    auto reconstruction = frame.requestedUpscalerAvailability == UpscalerAvailability::Available
+        ? frame.requestedUpscaler : UpscalerMode::NativeTaa;
+    if ((reconstruction == UpscalerMode::Taau || isExternalUpscaler(reconstruction)) && frame.sceneExtent == displayExtent_) {
+        reconstruction = UpscalerMode::NativeTaa;
+        frame.upscalerFallback = UpscalerFallback::MatchingExtent;
+    }
+    if (!input.historyKey) {
+        viewHistories_.erase(options.viewId.slot);
+        frame.viewHistoryStatus = ViewHistoryStatus::UntrackedWorld;
+        return {reconstruction};
+    }
+
+    auto [slot, inserted] = viewHistories_.try_emplace(options.viewId.slot);
+    auto* history = &slot->second;
+    if (inserted) history->viewId = options.viewId;
+    if (reconstruction == UpscalerMode::Taau && !history->prepareDisplayHistory(renderContext_, displayExtent_)) {
+        reconstruction = UpscalerMode::NativeTaa;
+        frame.upscalerFallback = UpscalerFallback::HistoryTargetsUnavailable;
+    }
+    frame.viewHistoryStatus = options.resetMotionHistory ? ViewHistoryStatus::ExplicitReset :
+        history->match(options.viewId, input.historyKey, sceneInput, frame.view.cameraId);
+    if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous && history->meshEditRevision != input.meshEditRevision)
+        frame.viewHistoryStatus = ViewHistoryStatus::ExplicitReset;
+    if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous && history->reconstruction != reconstruction)
+        frame.viewHistoryStatus = ViewHistoryStatus::ReconstructionChanged;
+    if (history->reconstruction == UpscalerMode::Taau && reconstruction != UpscalerMode::Taau) {
+        history->gpu = {};
+        history->feedback = {};
+    }
+    if (history->reconstruction != reconstruction) {
+        history->externalUpscaler.reset();
+        history->externalOutput.reset();
+        history->externalResult = ExternalUpscaleResult::InputsUnavailable;
+    }
+    if (history->reconstruction != reconstruction || !options.requestsTemporalReconstruction())
+        history->phases = {};
+    history->reconstruction = reconstruction;
+    if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous) {
+        frame.previousStableView = history->view;
+        frame.previousSampling = history->sampling;
+    }
+    const Texture2D* previousCapture = nullptr;
+    const RenderTarget* previousFeedback = nullptr;
+    if (frame.previousStableView && history->gpu.previousTarget()) {
+        previousCapture = history->gpu.previousTarget()->colorTexture();
+        if (options.needsTemporalResolve()) previousFeedback = history->feedback.previousTarget();
+    }
+    history->gpu.hasPrevious = false;
+    history->feedback.hasPrevious = false;
+    // 从这里到发布 HDR 之间的每个失败出口都会中断本槽，其他槽不受影响。
+    history->viewId = options.viewId;
+    history->scenePoses.reset();
+    history->status = ViewHistoryStatus::PreviousFrameFailed;
+    return {reconstruction, history, previousCapture, previousFeedback};
+}
+
+void Renderer::ViewHistory::recordScenePoses(const RenderFrameInput& input, bool rememberMotion,
+    const RenderQueue* drawnQueue) {
+    // 形变的历史姿态只能来自成功绘制的网格。纯 LOD 视图只需保存具备选级能力的实例。
+    std::set<const MeshDeformationFrame*> drawnShapes;
+    if (drawnQueue) {
+        for (const auto& item : drawnQueue->opaqueItems) {
+            if (item.deformationFrame) drawnShapes.insert(item.deformationFrame.get());
+        }
+    }
+    for (const auto& instance : input.instances) {
+        if (!rememberMotion && !instance.lodPrimitive) continue;
+        if (!instance.key || (instance.deformation && !drawnShapes.count(instance.deformation.get()))) continue;
+        if (!scenePoses) scenePoses.emplace();
+        scenePoses->emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration,
+            instance.range, instance.geometryRevision, instance.deformation, instance.selectedLevel});
+    }
+}
+
+namespace {
+// 建图时记录候选，执行后只发布真正参与合成的附件。句柄仅在本次帧图有效。
+struct SceneAttachments {
+    RenderGraphExportHandle depth, depthHierarchy, trace, opaque, reflectedOpaque;
+    RenderGraphExportHandle volume, debugSlice, ao, aoHalf;
+
+    SceneAttachments(RenderGraph& graph, const ScenePassOutput& scene, const RenderFrameOptions& options) {
+        auto exportIfValid = [&graph](const char* name, RenderGraphResourceHandle resource) {
+            return resource.isValid() ? graph.exportTexture(name, {resource}) : RenderGraphExportHandle{};
+        };
+        if (options.exportSceneDepth) depth = exportIfValid("frame scene depth", scene.singleSampleDepth);
+        if (options.exportDepthHierarchy) depthHierarchy = exportIfValid("frame scene hi-z", scene.depthHierarchy);
+        if (options.screenSpaceReflection.exportTrace)
+            trace = exportIfValid("frame screen-space reflection trace", scene.reflectionTrace);
+        debugSlice = exportIfValid("frame fog debug slice", scene.fogDebug);
+        if (options.froxelFog.exportIntegrated)
+            volume = exportIfValid("frame integrated fog volume", scene.integratedFog);
+        if (options.exportOpaqueColor && scene.opaqueColor.isValid()) {
+            opaque = exportIfValid("frame opaque HDR", scene.opaqueColor);
+            reflectedOpaque = exportIfValid("frame reflected opaque HDR", scene.reflectedOpaqueColor);
+        }
+        if (scene.ambientOcclusion.isValid()) {
+            ao = graph.exportTexture("frame ambient visibility", {scene.ambientOcclusion});
+            aoHalf = graph.exportTexture("half scene ambient visibility", {scene.ambientOcclusionHalf});
+        }
+    }
+
+    void publish(const RenderGraph& graph, const ScenePassOutput& sceneOutput, bool aoApplied, RenderedFrame& frame) const {
+        frame.sceneDepth = graph.exportedTexture(depth);
+        frame.sceneDepthHierarchy = graph.exportedTexture(depthHierarchy);
+        frame.screenSpaceReflectionTrace = graph.exportedTexture(trace);
+        frame.opaqueColor = graph.exportedTexture(frame.screenSpaceReflectionApplied ? reflectedOpaque : opaque);
+        if (aoApplied) {
+            frame.ambientOcclusion = graph.exportedTexture(ao);
+            frame.ambientOcclusionHalf = graph.exportedTexture(aoHalf);
+            if (frame.ambientOcclusion) frame.appliedScreenSpaceAo = sceneOutput.screenSpaceAoAlgorithm;
+        }
+    }
+
+    void publishFog(const RenderGraph& graph, const FroxelFogOptions& fog,
+        FroxelTemporalHistory* fogHistory, RenderedFrame& frame) const {
+        if (frame.sceneFog == SceneFogStatus::Froxel) {
+            frame.integratedFogVolume = graph.exportedTexture(volume);
+            frame.froxelDebugColor = graph.exportedTexture(debugSlice);
+        } else {
+            frame.froxelFog.debugSlice.reset();
+            if (fog.enabled && fog.temporal.requested())
+                frame.froxelFog.temporal = FroxelTemporalStatus::Unavailable;
+            // 投影计数只描述最终参与画面合成的体积阴影。
+            frame.froxelFog.directionalShadowProjections = 0;
+            frame.froxelFog.localShadowProjections = 0;
+            if (fog.enabled && fog.directionalLighting.enabled)
+                frame.froxelFog.directionalLighting = FroxelDirectionalLightingStatus::Unavailable;
+            if (fog.enabled && fog.localLighting.enabled && fog.localLighting.maxLightsPerVoxel)
+                frame.froxelFog.localLighting = FroxelLocalLightingStatus::Unavailable;
+        }
+        if (fogHistory) {
+            fogHistory->finishFrame(frame.sceneFog == SceneFogStatus::Froxel &&
+                (frame.froxelFog.temporal == FroxelTemporalStatus::Seeded || frame.froxelFog.temporal == FroxelTemporalStatus::Reprojected));
+        }
+    }
+};
+}
+
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
     RenderFrameOptions options, bool sceneInput, GraphProfiler* profiler) {
     applyVolumeProfiles(options, camera.position());
@@ -266,61 +408,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.dynamicResolution = dynamicResolution_.status(gpuTimer_ != nullptr);
     // 整数化场景网格会略微改变其宽高比，投影仍以最终显示网格为准。
     frame.view = camera.getView(static_cast<float>(displayExtent_.x) / displayExtent_.y);
-    frame.requestedUpscaler = options.requestedUpscaler();
-    frame.requestedUpscalerAvailability = upscalerAvailability(frame.requestedUpscaler);
-    auto reconstruction = frame.requestedUpscalerAvailability == UpscalerAvailability::Available
-        ? frame.requestedUpscaler : UpscalerMode::NativeTaa;
-    if ((reconstruction == UpscalerMode::Taau || isExternalUpscaler(reconstruction)) && extent == displayExtent_) {
-        reconstruction = UpscalerMode::NativeTaa;
-        frame.upscalerFallback = UpscalerFallback::MatchingExtent;
-    }
-    ViewHistory* history = nullptr;
-    const Texture2D* previousCapture = nullptr;
-    const RenderTarget* previousFeedback = nullptr;
-    if (input.historyKey) {
-        auto [slot, inserted] = viewHistories_.try_emplace(options.viewId.slot);
-        history = &slot->second;
-        if (inserted) history->viewId = options.viewId;
-        if (reconstruction == UpscalerMode::Taau && !history->prepareDisplayHistory(renderContext_, displayExtent_)) {
-            reconstruction = UpscalerMode::NativeTaa;
-            frame.upscalerFallback = UpscalerFallback::HistoryTargetsUnavailable;
-        }
-        frame.viewHistoryStatus = options.resetMotionHistory ? ViewHistoryStatus::ExplicitReset :
-            history->match(options.viewId, input.historyKey, sceneInput, frame.view.cameraId);
-        if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous && history->meshEditRevision != input.meshEditRevision)
-            frame.viewHistoryStatus = ViewHistoryStatus::ExplicitReset;
-        if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous && history->reconstruction != reconstruction)
-            frame.viewHistoryStatus = ViewHistoryStatus::ReconstructionChanged;
-        if (history->reconstruction == UpscalerMode::Taau && reconstruction != UpscalerMode::Taau) {
-            history->gpu = {};
-            history->feedback = {};
-        }
-        if (history->reconstruction != reconstruction) {
-            history->externalUpscaler.reset();
-            history->externalOutput.reset();
-            history->externalResult = ExternalUpscaleResult::InputsUnavailable;
-        }
-        if (history->reconstruction != reconstruction || !options.requestsTemporalReconstruction())
-            history->phases = {};
-        history->reconstruction = reconstruction;
-        if (frame.viewHistoryStatus == ViewHistoryStatus::Continuous) {
-            frame.previousStableView = history->view;
-            frame.previousSampling = history->sampling;
-        }
-        if (frame.previousStableView && history->gpu.previousTarget()) {
-            previousCapture = history->gpu.previousTarget()->colorTexture();
-            if (options.needsTemporalResolve()) previousFeedback = history->feedback.previousTarget();
-        }
-        history->gpu.hasPrevious = false;
-        history->feedback.hasPrevious = false;
-        // 从这里到发布 HDR 之间的每个失败出口都会中断本槽，其他槽不受影响。
-        history->viewId = options.viewId;
-        history->scenePoses.reset();
-        history->status = ViewHistoryStatus::PreviousFrameFailed;
-    } else {
-        viewHistories_.erase(options.viewId.slot);
-        frame.viewHistoryStatus = ViewHistoryStatus::UntrackedWorld;
-    }
+    const auto [reconstruction, history, previousCapture, previousFeedback] =
+        prepareView(input, options, sceneInput, frame);
     UpscaleFrameInput upscaleInput;
     upscaleInput.sceneExtent = extent;
     upscaleInput.displayExtent = displayExtent_;
@@ -554,34 +643,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     RenderGraphExportHandle reactiveMaskExport;
     if (upscaleInput.reactiveMask.isValid())
         reactiveMaskExport = frameGraph_.exportTexture("frame external reactive mask", {upscaleInput.reactiveMask});
-    RenderGraphExportHandle depthExport;
-    if (options.exportSceneDepth && sceneOutput.singleSampleDepth.isValid()) {
-        depthExport = frameGraph_.exportTexture("frame scene depth", {sceneOutput.singleSampleDepth});
-    }
-    RenderGraphExportHandle depthHierarchyExport, traceExport, opaqueExport, reflectedOpaqueExport;
-    if (options.exportDepthHierarchy && sceneOutput.depthHierarchy.isValid()) {
-        depthHierarchyExport = frameGraph_.exportTexture("frame scene hi-z", {sceneOutput.depthHierarchy});
-    }
-    if (options.screenSpaceReflection.exportTrace && sceneOutput.reflectionTrace.isValid()) {
-        traceExport = frameGraph_.exportTexture("frame screen-space reflection trace", {sceneOutput.reflectionTrace});
-    }
-    RenderGraphExportHandle fogVolumeExport, fogDebugExport;
-    if (sceneOutput.fogDebug.isValid())
-        fogDebugExport = frameGraph_.exportTexture("frame fog debug slice", {sceneOutput.fogDebug});
-    if (options.froxelFog.exportIntegrated && sceneOutput.integratedFog.isValid()) {
-        fogVolumeExport = frameGraph_.exportTexture("frame integrated fog volume", {sceneOutput.integratedFog});
-    }
-    if (options.exportOpaqueColor && sceneOutput.opaqueColor.isValid()) {
-        opaqueExport = frameGraph_.exportTexture("frame opaque HDR", {sceneOutput.opaqueColor});
-        if (sceneOutput.reflectedOpaqueColor.isValid()) {
-            reflectedOpaqueExport = frameGraph_.exportTexture("frame reflected opaque HDR", {sceneOutput.reflectedOpaqueColor});
-        }
-    }
-    RenderGraphExportHandle aoExport, aoHalfExport;
-    if (sceneOutput.ambientOcclusion.isValid()) {
-        aoExport = frameGraph_.exportTexture("frame ambient visibility", {sceneOutput.ambientOcclusion});
-        aoHalfExport = frameGraph_.exportTexture("half scene ambient visibility", {sceneOutput.ambientOcclusionHalf});
-    }
+    const SceneAttachments attachments(frameGraph_, sceneOutput, options);
 
     // 计时覆盖帧图的 GPU 命令。窗口呈现、工作台和 CPU 端建图在区间之外。
     FrameTimingScope timing(targetsReady && options.dynamicResolution.enabled ? gpuTimer_.get() : nullptr,
@@ -654,41 +716,15 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.localLights = meshRenderer_->localLightStats();
     lastClusterLights_ = sceneOutput.clusterLights;
     lastReflectionMeasurement_ = sceneOutput.reflectionMeasurement;
-    frame.sceneDepth = frameGraph_.exportedTexture(depthExport);
-    frame.sceneDepthHierarchy = frameGraph_.exportedTexture(depthHierarchyExport);
-    frame.screenSpaceReflectionTrace = frameGraph_.exportedTexture(traceExport);
     frame.screenSpaceReflectionApplied = meshRenderer_->screenSpaceReflectionApplied();
     frame.sceneFog = meshRenderer_->sceneFogStatus();
     frame.froxelFog = meshRenderer_->froxelFogStats();
     if (fogProfile) frame.froxelFog.gpu = fogProfile->stats();
-    if (frame.sceneFog == SceneFogStatus::Froxel) {
-        frame.integratedFogVolume = frameGraph_.exportedTexture(fogVolumeExport);
-        frame.froxelDebugColor = frameGraph_.exportedTexture(fogDebugExport);
-    } else {
-        frame.froxelFog.debugSlice.reset();
-        if (options.froxelFog.enabled && options.froxelFog.temporal.requested())
-            frame.froxelFog.temporal = FroxelTemporalStatus::Unavailable;
-        // 投影计数只描述最终参与画面合成的体积阴影。
-        frame.froxelFog.directionalShadowProjections = 0;
-        frame.froxelFog.localShadowProjections = 0;
-        if (options.froxelFog.enabled && options.froxelFog.directionalLighting.enabled)
-            frame.froxelFog.directionalLighting = FroxelDirectionalLightingStatus::Unavailable;
-        if (options.froxelFog.enabled && options.froxelFog.localLighting.enabled && options.froxelFog.localLighting.maxLightsPerVoxel)
-            frame.froxelFog.localLighting = FroxelLocalLightingStatus::Unavailable;
-    }
-    if (fogHistory) {
-        fogHistory->finishFrame(frame.sceneFog == SceneFogStatus::Froxel &&
-            (frame.froxelFog.temporal == FroxelTemporalStatus::Seeded || frame.froxelFog.temporal == FroxelTemporalStatus::Reprojected));
-    }
+    attachments.publish(frameGraph_, sceneOutput, meshRenderer_->ambientOcclusionApplied(), frame);
+    attachments.publishFog(frameGraph_, options.froxelFog, fogHistory, frame);
     frame.transparentTransmissionDraws = meshRenderer_->transparentTransmissionDraws();
     frame.weightedTransparencyDraws = meshRenderer_->weightedTransparencyDraws();
     frame.transparentFogDraws = meshRenderer_->transparentFogDraws();
-    frame.opaqueColor = frameGraph_.exportedTexture(frame.screenSpaceReflectionApplied ? reflectedOpaqueExport : opaqueExport);
-    if (meshRenderer_->ambientOcclusionApplied()) {
-        frame.ambientOcclusion = frameGraph_.exportedTexture(aoExport);
-        frame.ambientOcclusionHalf = frameGraph_.exportedTexture(aoHalfExport);
-        if (frame.ambientOcclusion) frame.appliedScreenSpaceAo = sceneOutput.screenSpaceAoAlgorithm;
-    }
     frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
     frame.sceneVelocityValidity = frameGraph_.exportedTexture(validityExport);
     frame.foregroundMotion = frameGraph_.exportedTexture(foregroundMotionExport);
@@ -734,22 +770,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         history->meshEditRevision = input.meshEditRevision;
         history->sceneInput = sceneInput;
         history->status = ViewHistoryStatus::Continuous;
-        const bool rememberMotion = frame.sceneVelocity || options.usesShutterBlur();
-        if (sceneInput && (rememberMotion || std::any_of(input.instances.begin(), input.instances.end(),
-            [](const RenderInstance& instance) { return bool(instance.lodPrimitive); }))) {
-            // 快门首帧也可记录姿态。形变姿态只记录实际入队并成功绘制的当前数据。
-            std::set<const MeshDeformationFrame*> drawnShapes;
-            if (sceneOutput.surfaceQueue && lastRenderGraphStats_.failedPassCount == 0) {
-                for (const auto& item : sceneOutput.surfaceQueue->opaqueItems)
-                    if (item.deformationFrame) drawnShapes.insert(item.deformationFrame.get());
-            }
-            auto& poses = history->scenePoses.emplace();
-            for (const auto& instance : input.instances) {
-                if (!rememberMotion && !instance.lodPrimitive) continue;
-                if (!instance.key || (instance.deformation && !drawnShapes.count(instance.deformation.get()))) continue;
-                poses.emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration,
-                    instance.range, instance.geometryRevision, instance.deformation, instance.selectedLevel});
-            }
+        if (sceneInput) {
+            const bool rememberMotion = frame.sceneVelocity || options.usesShutterBlur();
+            const auto* drawnQueue = lastRenderGraphStats_.failedPassCount == 0 ? sceneOutput.surfaceQueue.get() : nullptr;
+            history->recordScenePoses(input, rememberMotion, drawnQueue);
         }
         history->nextJitterSample = options.needsHaltonJitter() ? (jitterIndex + 1) % jitterPhaseCount : 0;
         lastMotionView_ = options.viewId;

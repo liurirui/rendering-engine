@@ -282,10 +282,20 @@ private:
         TemporalUvBounds transparentBounds;
         std::size_t nextJitterSample = 0;
         ViewHistoryStatus match(RenderViewId requested, std::uint64_t world, bool fromScene, std::uint64_t cameraId) const;
+        void recordScenePoses(const RenderFrameInput& input, bool rememberMotion, const RenderQueue* drawnQueue);
         bool prepareDisplayHistory(RenderContext& context, glm::ivec2 extent);
         RenderGraphResourceHandle addExternalUpscale(RenderGraph& graph, RenderContext& context,
             const UpscaleFrameInput& input, float verticalFovRadians, bool continuousScene);
     };
+    // 借用当前视口历史槽中的读目标，写入成功前不得作为下一帧的输入。
+    struct PreparedView {
+        UpscalerMode reconstruction;
+        ViewHistory* history = nullptr;
+        const Texture2D* previousCapture = nullptr;
+        const RenderTarget* previousFeedback = nullptr;
+    };
+    PreparedView prepareView(const RenderFrameInput& input, const RenderFrameOptions& options,
+        bool sceneInput, RenderedFrame& frame);
     std::map<std::uint64_t, ViewHistory> viewHistories_;
     // 残影效果只有一对颜色目标，跨视口切换后须从当前颜色重新累积。
     std::optional<RenderViewId> lastMotionView_;
