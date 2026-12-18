@@ -78,6 +78,8 @@ public:
 	void createModel(const std::string& modelPath, AssetManager& assets);
 	// 返回重新计算的世界矩阵数量，包含受影响的后代节点。
 	std::size_t updateWorldTransforms();
+	// 按场景顺序收集可见网格、灯和介质。返回前所有节点（含隐藏骨骼）的世界矩阵都已更新。
+	std::vector<SceneNode*> updateAndCollectVisibleRenderNodes();
 	std::uint64_t getInstanceId() const { return instanceId_; }
 	// 文档在整批网格修改发布后通知一次。各视图独立识别编辑前的历史，撤销也视为一次修改。
 	void notifyMeshEdit() { ++meshEditRevision_; }
@@ -140,6 +142,9 @@ private:
 	const std::uint64_t instanceId_;
 	std::uint64_t meshEditRevision_ = 0;
 	std::unordered_map<SceneNode::Id, SceneNode*> nodesById_;
+	// 非拥有索引。只在子树挂接与分离时改变，播放状态替换不改变所属节点。
+	std::unordered_map<SceneNode::Id, SceneNode*> playbackRoots_;
+	bool stepPlayback(SceneNode& node, double elapsedSeconds);
 	void unindexSubtree(SceneNode& node);
 	bool owns(const SceneNode* node) const;
 	std::shared_ptr<LightCollection> lights_ = std::make_shared<LightCollection>();
@@ -155,7 +160,8 @@ private:
 	std::optional<MeshHit> pickInView(const CameraView& view, const glm::vec2& point, const glm::vec2& viewportSize,
 		bool allowDeformedBounds);
 	std::optional<MeshHit> pickRay(const glm::dvec3& origin, const glm::dvec3& direction, bool allowDeformedBounds);
-	std::size_t updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged);
+	std::size_t updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged,
+		std::vector<SceneNode*>* visible = nullptr);
 	static void collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeComponents);
 	std::string environmentHdrPath_;
 };

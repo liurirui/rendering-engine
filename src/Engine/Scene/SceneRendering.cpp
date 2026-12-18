@@ -50,7 +50,7 @@ void appendLight(RenderFrameInput& input, const Light& light) {
 }
 
 static RenderFrameInput extractSceneAt(Scene& scene, float time) {
-    scene.updateWorldTransforms();
+    const auto visibleNodes = scene.updateAndCollectVisibleRenderNodes();
     RenderFrameInput input;
     input.historyKey = scene.getInstanceId();
     input.meshEditRevision = scene.meshEditRevision();
@@ -58,7 +58,7 @@ static RenderFrameInput extractSceneAt(Scene& scene, float time) {
     input.lightLifetime = scene.retainLights();
     for (const auto& light : *input.lightLifetime) appendLight(input, *light);
     std::shared_ptr<LightCollection> snapshots;
-    for (const SceneNode* node : scene.getVisibleRenderNodes()) {
+    for (const SceneNode* node : visibleNodes) {
         if (node->getLight()) {
             if (auto light = snapshotLight(*node)) {
                 if (!snapshots) snapshots = std::make_shared<LightCollection>();
@@ -98,8 +98,8 @@ static RenderFrameInput extractSceneAt(Scene& scene, float time) {
             if (geometry && geometry->deformation) {
                 instance.deformation = std::make_shared<const MeshDeformationFrame>(MeshDeformationFrame{
                     geometry, scene.modelMeshPose(*node, *mesh)});
-            } else if (geometry && mesh->lod == 0 && !mesh->primitiveId.empty() && mesh->matchesGeometryRange()) {
-                const auto* part = geometry->primitive(mesh->primitiveId);
+            } else if (mesh->lod == 0) {
+                const auto* part = mesh->matchedPrimitive();
                 if (part && part->levels.size() > 1 && part->levels[1].geometricError > 0.f)
                     instance.lodPrimitive = std::shared_ptr<const MeshPrimitive>(geometry, part);
             }

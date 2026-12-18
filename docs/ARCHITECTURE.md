@@ -97,7 +97,7 @@ Compute 读取二维颜色或深度时，RenderGraph 使用原有 `ShaderSample`
 Viewer
   -> 收集输入，提供 RenderFrameOptions
   -> Renderer::renderFrame(scene, camera, options)
-      -> extractRenderFrameInput(Scene&) 更新世界矩阵，从可见节点生成 RenderFrameInput
+      -> extractRenderFrameInput(Scene&) 一次遍历更新全部世界矩阵并收集可见节点，再提取姿态和渲染输入
   -> Renderer::renderFrame(input, camera, options) 的共用渲染流程
       -> 构建 RenderQueue
       -> 解析输入的 HDR 路径，按需准备 IBL
@@ -324,6 +324,8 @@ MSAA 开启时，Scene Pass 写入多采样 HDR、Bloom mask 和深度。Light D
 OpenGL RHI 在顶层 Pass 开始时报告并清除遗留错误。多采样 Pass 临时禁用宿主的 sample mask、sample coverage、alpha-to-coverage、alpha-to-one 和 sample shading，结束后恢复其开关，保留宿主设定的覆盖值和最小逐采样着色比例。Vulkan RHI 每帧记录验证错误计数基线，只用相对该基线新增的错误判断当前输出。Context 的累计诊断仍用于日志和测试。
 
 具有自己世界或实体系统的宿主可以直接调用 `renderFrame(const RenderFrameInput&, const Camera&, ...)`。提交实例包含同一 RHI 上下文创建的共享网格和材质、世界矩阵、局部 Bounds，以及法线贴图和阴影标记。灯光在调用期间借用，HDR 路径可选。连续帧可设置非零的 `historyKey`，换世界时换键，镜头跳切用 `resetMotionHistory`。键为零时，每次提交重新建立历史。同一相机服务多个视口时，宿主可在每次提交的 `RenderFrameOptions::viewId` 中指定视口槽和世代，重用槽位时递增世代。两项默认均为零，保留单视口用法。Renderer 当前保存一套 Afterimage 残影历史，切换槽位或世代时从本次 HDR 重新累积，切回也会重新累积。两种输入入口共用渲染队列、Pass 和帧输出。 Scene 适配函数声明在 `Scene/SceneRendering.h`。它复制世界矩阵、局部 Bounds 和环境路径，共享网格与材质，并在输入的 `lightLifetime` 中持有 Scene 的旧独立灯光集合。复制输入会延长同一批灯光对象的生命周期；Scene 销毁后仍可提交。提取时记录点光顺序与主方向光，之后对旧独立灯的属性编辑仍然可见。节点灯的世界空间副本则由 `nodeLightLifetime` 持有，后续编辑和移除不影响旧帧。手工填入灯光指针的宿主继续负责其生命周期；并发编辑与提交需要由宿主同步。显式提交该结果使用直接提交入口的历史身份规则。每个提取的 `RenderInstance::key` 由节点 ID 与节点内按挂入顺序分配且不复用的 Mesh 槽号组成，使用范围为本世界。可见性、改父和其他子网格是否具备资源均不影响键。新节点使用新 ID。直接提交的宿主可提供自己的稳定键，默认留空仍可渲染。
+
+`Scene::updateAndCollectVisibleRenderNodes` 保持父先子后顺序，隐藏分支仍更新骨骼。`Scene` 的播放根索引不拥有节点，随子树挂接、回滚和分离同步。替换播放状态不更换根节点。
 
 宿主可用 `extractRenderFrameInput(scene, previous)` 传入前一次模拟的快照。同世界内唯一匹配的实例把前次的世界矩阵复制到 `previousWorldMatrix`。新出现的实例、已换世界或前次键重复的实例保留空值。宿主选择何时替换前次快照，因此为多个视口提取不会推进姿态。单参数提取只提供当前矩阵，直接提交也可自行提供前次矩阵。
 

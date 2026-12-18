@@ -3645,6 +3645,13 @@ static void verifyModelPlayback(FaultInjectingContext& context) {
     require(detached && !scene.modelPlayback(left) && other.attach(std::move(detached)) &&
         other.modelPlayback(left)->pose() == mixed && other.findModelNode(left, jointIndex) == jointA &&
         jointA->getTransform().getLocalMatrix()[3].x == 1.75f, "moving an entire instance changed its playback state");
+    // 挂接后只有新场景能推进该实例，冻结时连姿态快照也应保持。
+    first.playing = true;
+    require(other.setModelPlayback(left, first), "could not restart moved playback");
+    const auto frozen = other.modelPlayback(left)->pose();
+    require(scene.advanceModelPlaybacks(.1, right) == 0 && other.advanceModelPlaybacks(.1, left) == 0 &&
+        other.modelPlayback(left)->pose() == frozen && other.advanceModelPlaybacks(.1) == 1 &&
+        other.modelPlayback(left)->pose() != frozen, "playback index did not follow detached subtree");
     verifyPlaybackBlendEndpoints(scene, right, *jointB);
 }
 

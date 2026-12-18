@@ -14,6 +14,7 @@ NAMESPACE_START
 
 class MeshResource;
 struct MeshAsset;
+struct MeshPrimitive;
 struct ModelAsset;
 
     class Mesh
@@ -33,6 +34,8 @@ struct ModelAsset;
         bool selectLod(std::size_t level);
         // 具名段须与当前级别声明一致。无名的手工范围只需有效。
         bool matchesGeometryRange() const;
+        // 只返回匹配的具名段。指针借用当前几何版本，跨帧持有时须同时保留 geometryAsset()。
+        const MeshPrimitive* matchedPrimitive() const;
         // 缺省范围绘制整个网格。显式范围的 localBounds 须包住该段全部顶点。
         std::optional<MeshRange> range;
         bool visible = true;

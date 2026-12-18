@@ -32,9 +32,19 @@ Scene::Scene(const std::string& sceneName)
 	nodesById_.emplace(root_->getId(), root_.get());
 }
 
+static bool hasRenderContent(const SceneNode& node, bool includeComponents) {
+	return !node.getMeshes().empty() || (includeComponents && (node.getFogMedium() || node.getLight()));
+}
+
+std::vector<SceneNode*> Scene::updateAndCollectVisibleRenderNodes() {
+	std::vector<SceneNode*> visible;
+	updateWorldTransform(*root_, glm::mat4(1.f), false, &visible);
+	return visible;
+}
+
 void Scene::collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeComponents) {
 	if (visibleOnly && !node->isVisibleSelf()) return;
-	if (!node->getMeshes().empty() || (includeComponents && (node->getFogMedium() || node->getLight()))) objects.push_back(node);
+	if (hasRenderContent(*node, includeComponents)) objects.push_back(node);
 	for (const auto& child : node->getChildren()) {
 		collectRenderNodes(child.get(), objects, visibleOnly, includeComponents);
 	}
@@ -75,7 +85,10 @@ bool Scene::attach(std::unique_ptr<SceneNode>&& node, SceneNode* parent) {
 	if (!node || node->sceneRoot_ || node->getParent() || !owns(parent)) return false;
 	auto& subtree = *node;
 	try {
-		visitSubtree(subtree, [this](SceneNode& entry) { nodesById_.emplace(entry.getId(), &entry); });
+		visitSubtree(subtree, [this](SceneNode& entry) {
+			nodesById_.emplace(entry.getId(), &entry);
+			if (entry.modelPlayback_) playbackRoots_.emplace(entry.getId(), &entry);
+		});
 		parent->linkChild(std::move(node));
 	} catch (...) {
 		// 向索引或父节点的子节点数组分配空间时都可能失败，此时所有权仍在调用方。
@@ -242,7 +255,10 @@ std::unique_ptr<SceneNode> Scene::detach(SceneNode* node) {
 }
 
 void Scene::unindexSubtree(SceneNode& node) {
-	visitSubtree(node, [this](SceneNode& entry) { nodesById_.erase(entry.getId()); });
+	visitSubtree(node, [this](SceneNode& entry) {
+		if (entry.modelPlayback_) playbackRoots_.erase(entry.getId());
+		nodesById_.erase(entry.getId());
+	});
 }
 
 SceneNode* Scene::findNode(SceneNode::Id id) const {
@@ -384,24 +400,26 @@ bool Scene::publishPlayback(PreparedPlayback&& candidate) {
 
 bool Scene::stepModelPlayback(SceneNode::Id id, double elapsedSeconds) {
     auto* node = findNode(id);
-    auto* playback = node ? node->modelPlayback_.get() : nullptr;
-    if (!playback) return false;
-    const auto previous = playback->pose();
+    return node && node->modelPlayback_ && stepPlayback(*node, elapsedSeconds);
+}
+
+bool Scene::stepPlayback(SceneNode& node, double elapsedSeconds) {
+    auto& playback = *node.modelPlayback_;
+    const auto previous = playback.pose();
     bool wrapped = false;
-    if (!playback->step(elapsedSeconds, wrapped)) return false;
-    if (previous != playback->pose()) applyModelPose(*node);
-    if (wrapped) node->markMotionDiscontinuity();
+    if (!playback.step(elapsedSeconds, wrapped)) return false;
+    if (previous != playback.pose()) applyModelPose(node);
+    if (wrapped) node.markMotionDiscontinuity();
     return true;
 }
 
 std::size_t Scene::advanceModelPlaybacks(double elapsedSeconds, SceneNode::Id frozenRoot) {
     std::size_t advanced = 0;
-    for (const auto& [id, node] : nodesById_) {
-        if (id == frozenRoot) continue;
-        const auto* playback = node->modelPlayback_.get();
-        if (!playback || !playback->state().playing) continue;
-        const auto previous = playback->pose();
-        if (stepModelPlayback(id, elapsedSeconds) && previous != playback->pose()) ++advanced;
+    for (const auto& [id, node] : playbackRoots_) {
+        const auto& playback = *node->modelPlayback_;
+        if (id == frozenRoot || !playback.state().playing) continue;
+        const auto previous = playback.pose();
+        if (stepPlayback(*node, elapsedSeconds) && previous != playback.pose()) ++advanced;
     }
     return advanced;
 }
@@ -436,13 +454,18 @@ std::optional<MeshPose> Scene::modelMeshPose(const SceneNode& node, const Mesh& 
     return makeMeshPose(deformation, modelFromNode(node), joints, weights);
 }
 
-bool Mesh::matchesGeometryRange() const {
+const MeshPrimitive* Mesh::matchedPrimitive() const {
     const auto& geometry = geometryAsset();
-    if (!geometry || (range && !range->valid(geometry->indices.size()))) return false;
-    if (primitiveId.empty()) return lod == 0 && geometry->primitives.empty();
+    if (!geometry || primitiveId.empty() || (range && !range->valid(geometry->indices.size()))) return nullptr;
     const auto* part = geometry->primitive(primitiveId);
-    return part && part->materialSlot == materialSlot && lod < part->levels.size() &&
-        range == part->levels[lod].range;
+    if (!part || part->materialSlot != materialSlot || lod >= part->levels.size()) return nullptr;
+    return range == part->levels[lod].range ? part : nullptr;
+}
+
+bool Mesh::matchesGeometryRange() const {
+    if (!primitiveId.empty()) return matchedPrimitive() != nullptr;
+    const auto& geometry = geometryAsset();
+    return geometry && lod == 0 && geometry->primitives.empty() && (!range || range->valid(geometry->indices.size()));
 }
 
 void Mesh::publishGeometry(const std::shared_ptr<const MeshAsset>& version) {
@@ -887,16 +910,22 @@ std::optional<MeshHit> Scene::pickRay(const glm::dvec3& origin, const glm::dvec3
 }
 
 // 父节点矩阵递归向下传播，Transform 内部再组合运行时 TRS 与导入矩阵。
-std::size_t Scene::updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged) {
+std::size_t Scene::updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged,
+	std::vector<SceneNode*>* visible) {
+	// 隐藏的子树只停止收集。骨骼可能被其他可见节点引用，仍需传递父级变换。
+	if (visible && !node.isVisibleSelf()) visible = nullptr;
+	if (visible && hasRenderContent(node, true)) visible->push_back(&node);
+
 	auto& transform = node.transform_;
 	const bool changed = parentChanged || transform.dirty_;
 	if (changed) {
 		transform.world_ = parentWorld * transform.getLocalMatrix();
-		transform.dirty_ = false;
 	}
 	std::size_t updated = changed ? 1 : 0;
 	for (const auto& child : node.getChildren())
-		updated += updateWorldTransform(*child, transform.world_, changed);
+		updated += updateWorldTransform(*child, transform.world_, changed, visible);
+	// 收集可见节点可能因分配失败而中断。子树完成前保留父级脏标记，重试时才能更新其余子节点。
+	transform.dirty_ = false;
 	return updated;
 }
 
