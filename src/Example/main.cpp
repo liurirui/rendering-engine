@@ -573,7 +573,15 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     OpenGLRenderContext openGLRenderContext;
     if (const auto device = openGLRenderContext.deviceInfo()) {
         Logger::Info("OpenGL context ready. version=" + std::to_string(device->apiMajor) + "." + std::to_string(device->apiMinor) +
-            ", compute=" + (openGLRenderContext.computeCapabilities() ? "available" : "unavailable"));
+            ", compute=" + (openGLRenderContext.computeCapabilities() ? "available" : "unavailable") +
+            ", renderer=" + device->deviceName);
+    }
+    // 主屏模式只提供诊断参考。窗口可能在其他屏幕上，实际呈现节奏还取决于合成器和驱动。
+    if (auto* primary = glfwGetPrimaryMonitor()) {
+        if (const auto* mode = glfwGetVideoMode(primary); mode && mode->refreshRate > 0) {
+            Logger::Info("Primary display mode: " + std::to_string(mode->width) + "x" + std::to_string(mode->height) +
+                " @ " + std::to_string(mode->refreshRate) + " Hz");
+        }
     }
     auto screenQuad = createFullscreenQuad(openGLRenderContext);
     openGLRenderContext.windowsWidth = SRC_WIDTH;
