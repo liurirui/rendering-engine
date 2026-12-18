@@ -670,7 +670,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     {
         const auto frameStart = glfwGetTime();
         glfwPollEvents();
-        if (noUi && windowInput.closeShortcut(workspace)) glfwSetWindowShouldClose(window, GLFW_TRUE);
+        if (noUi && windowInput.closeWithoutUi()) glfwSetWindowShouldClose(window, GLFW_TRUE);
         if (glfwWindowShouldClose(window) && !projectAction) {
             if (noUi) break;
             glfwSetWindowShouldClose(window, GLFW_FALSE);
@@ -744,14 +744,11 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                     " pointer=" + std::to_string(keys.pointer.x) + "," + std::to_string(keys.pointer.y) +
                     " presented=" + std::to_string(previous != nullptr) + " cancel=" + std::to_string(actions.cancel));
             }
-            if (editorUI.workspaceActions(workspace, windowStatus, actions, graphViewer.panel.frozen)) glfwSetWindowShouldClose(window, GLFW_TRUE);
-            // 最大化或退出临时层会改变可见区域。新布局必须与上一呈现重新比对。
-            layout = workspace.layout(windowStatus);
-            previous = windowInput.previous(layout, session, frameOptions.viewId);
-            editorUI.interact(scene, session.document(), previous, actions);
+            layout = windowInput.interact(session, editorUI, workspace, windowStatus, frameOptions.viewId,
+                actions, graphViewer.panel.frozen);
         }
         const double editorEnd = glfwGetTime();
-        const auto input = windowInput.sample(session.isTemporalDemo(), previous, noUi ? nullptr : &actions);
+        const auto input = windowInput.sample(session.isTemporalDemo(), noUi ? nullptr : &actions);
         const auto& area = layout.pixels;
         const double resizeStart = glfwGetTime();
         renderer.resize(area.size.x, area.size.y);
@@ -877,12 +874,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             if (!sampleMemory) memory.nextSample = 0.;
             if (windowControls.setMemoryBaseline) memory.baseline = memory.sample;
             if (windowControls.resetProfiler) resetProfiler();
-            if (windowControls.resetCamera) windowInput.resetCamera(session, frameOptions);
-            if (editorUI.applyFocus(scene, session.camera(), layout)) {
-                // 临时面板在图像上方，窄屏时会挡住聚焦后的中心。常驻停靠布局保持原样。
-                workspace.temporaryOpen = false;
-                frameOptions.resetMotionHistory = true;
-            }
+            windowInput.applyCameraActions(session, editorUI, workspace, layout, frameOptions, windowControls.resetCamera);
             projectAction = std::move(controls.action);
             if (action.cancel) loader.cancel();
             else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));

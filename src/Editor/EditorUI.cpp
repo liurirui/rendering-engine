@@ -701,17 +701,6 @@ bool EditorUI::workspaceActions(Workspace& workspace, const ViewerWindowStatus& 
     return false;
 }
 
-void EditorUI::workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window) {
-    auto actions = routeWorkbench(readWorkbenchInput(), nullptr, false, false);
-    // 旧调用方另行处理关窗。
-    if (actions.command == WorkbenchKey::Escape) actions.command = WorkbenchKey::None;
-    workspaceActions(workspace, window, actions);
-}
-
-void EditorUI::interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, bool cameraIsLooking) {
-    interact(scene, document, previous, routeWorkbench(readWorkbenchInput(), previous, cameraIsLooking, dragging(document)));
-}
-
 void EditorUI::interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous,
     const WorkbenchActions& actions) {
     selection_.sync(scene);

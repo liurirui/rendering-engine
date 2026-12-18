@@ -1,6 +1,8 @@
 #include "ViewerWindowInput.h"
 #include "ViewerCameraInput.h"
 
+#include <Editor/EditorUI.h>
+#include <Editor/WorkbenchInput.h>
 #include <imgui.h>
 
 namespace realtimerenderingengine {
@@ -69,26 +71,33 @@ WorkbenchActions ViewerWindowInput::route(const PresentedViewport* previous, boo
     return actions;
 }
 
-ViewerFrameInput ViewerWindowInput::sample(bool temporal, const PresentedViewport* previous,
-    const WorkbenchActions* actions) {
+WorkspaceLayout ViewerWindowInput::interact(ViewerSession& session, EditorUI& editor, Workspace& workspace,
+    const ViewerWindowStatus& status, RenderViewId view, const WorkbenchActions& actions, bool frozenGraph) {
+    if (editor.workspaceActions(workspace, status, actions, frozenGraph)) glfwSetWindowShouldClose(window_, GLFW_TRUE);
+    // 最大化或退出临时层会改变可见区域。只在新布局仍匹配上一呈现时允许视口操作。
+    const auto layout = workspace.layout(status);
+    editor.interact(session.scene(), session.document(), previous(layout, session, view), actions);
+    return layout;
+}
+
+ViewerFrameInput ViewerWindowInput::sample(bool temporal, const WorkbenchActions* actions) {
     ViewerFrameInput input;
-    const auto* io = editorInput();
     const bool focused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE;
     const auto down = [this](int key) { return glfwGetKey(window_, key) == GLFW_PRESS; };
     if (temporal) {
         input.temporalKeys = {down(GLFW_KEY_F6), down(GLFW_KEY_F7), down(GLFW_KEY_HOME), down(GLFW_KEY_F8)};
-        input.acceptTemporalKeys = actions ? actions->temporalKeys : focused && (!io || !io->WantCaptureKeyboard);
+        input.acceptTemporalKeys = actions ? actions->temporalKeys : focused;
     }
     const bool wasLooking = camera_->isLooking();
     if (actions) {
-        input.cameraMotion = applyCameraInput(*camera_, *actions, actions->input.flight);
+        input.cameraMotion = applyCameraInput(*camera_, *actions);
     } else {
         const bool rightDown = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
         const auto axis = [&](int positive, int negative) {
             return static_cast<float>(down(positive)) - static_cast<float>(down(negative));
         };
         const glm::vec3 motion{axis(GLFW_KEY_D, GLFW_KEY_A), axis(GLFW_KEY_Q, GLFW_KEY_E), axis(GLFW_KEY_W, GLFW_KEY_S)};
-        input.cameraMotion = routeCameraInput(*camera_, previous, focused, rightDown, motion);
+        if (camera_->updateLookCapture(rightDown, focused, false)) input.cameraMotion = motion;
     }
     const bool looking = camera_->isLooking();
     if (looking != wasLooking)
@@ -107,34 +116,28 @@ void ViewerWindowInput::beforeUiFrame() {
         ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput;
 }
 
-bool ViewerWindowInput::closeShortcut(Workspace& workspace) {
-    const auto* io = editorInput();
-    if (!io) {
-        const bool down = glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS;
-        const bool pressed = down && !escapeWasDown_;
-        escapeWasDown_ = down;
-        if (!pressed) return false;
-        if (!camera_ || !camera_->isLooking()) return true;
-        suspend();
-        return false;
-    }
-    // 使用平台后端本帧的按下边沿。不能再在 NewFrame 之前按 GLFW 电平提前关窗。
-    if (uiOwnedEscape_ || !ImGui::IsKeyPressed(ImGuiKey_Escape, false)) return false;
-    if (camera_ && camera_->isLooking()) {
-        suspend();
-        return false;
-    }
-    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) || io->WantTextInput ||
-        ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left)) return false;
-    if (workspace.dismissLayer()) return false;
-    return !io->WantCaptureKeyboard;
+bool ViewerWindowInput::closeWithoutUi() {
+    const bool down = glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS;
+    const bool pressed = down && !escapeWasDown_;
+    escapeWasDown_ = down;
+    if (!pressed) return false;
+    if (!camera_ || !camera_->isLooking()) return true;
+    suspend();
+    return false;
 }
 
-void ViewerWindowInput::resetCamera(ViewerSession& session, RenderFrameOptions& options) {
-    if (!initialCamera_) return;
-    suspend();
-    session.camera() = *initialCamera_;
-    options.resetMotionHistory = true;
+void ViewerWindowInput::applyCameraActions(ViewerSession& session, EditorUI& editor, Workspace& workspace,
+    const WorkspaceLayout& layout, RenderFrameOptions& options, bool reset) {
+    if (reset && initialCamera_) {
+        suspend();
+        session.camera() = *initialCamera_;
+        options.resetMotionHistory = true;
+    }
+    if (editor.applyFocus(session.scene(), session.camera(), layout)) {
+        // 临时面板在窄窗中会挡住聚焦后的中心。常驻停靠布局保持原样。
+        workspace.temporaryOpen = false;
+        options.resetMotionHistory = true;
+    }
 }
 
 void ViewerWindowInput::onButton(GLFWwindow* window, int button, int action, int) {

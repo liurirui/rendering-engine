@@ -275,12 +275,6 @@ bool MaterialInspector::drawBatch(Scene& scene, const WorkbenchSelection& select
     return previewValue(preview, targets, "baseColor", color);
 }
 
-bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented,
-    MaterialTextures* textures, MaterialPreview* preview) {
-    const auto slot = MeshTarget::capture(scene, mesh);
-    return slot && draw(scene, *slot, history, scenePresented, textures, preview);
-}
-
 bool MaterialInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& history, bool scenePresented,
     MaterialTextures* textures, MaterialPreview* preview) {
     auto* selected = slot.resolve(scene);

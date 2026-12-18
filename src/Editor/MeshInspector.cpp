@@ -208,12 +208,6 @@ std::optional<SelectionItem> MeshInspector::drawSlots(const Scene& scene, const 
     return {};
 }
 
-bool MeshInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, AssetManager& assets,
-    std::optional<std::uint32_t>& face) {
-    const auto slot = MeshTarget::capture(scene, mesh);
-    return slot && draw(scene, *slot, history, assets, face);
-}
-
 bool MeshInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& history, AssetManager& assets,
     std::optional<std::uint32_t>& face) {
     auto* selected = slot.resolve(scene);

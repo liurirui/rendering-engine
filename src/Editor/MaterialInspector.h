@@ -12,8 +12,6 @@ public:
     const std::string& status() const { return status_; }
     bool drawHistory(Scene& scene, EditHistory& history);
     bool applyHistory(Scene& scene, EditHistory& history, bool undo);
-    bool draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented,
-        MaterialTextures* textures = nullptr, MaterialPreview* preview = nullptr);
     bool draw(Scene& scene, const MeshTarget& slot, EditHistory& history, bool scenePresented,
         MaterialTextures* textures = nullptr, MaterialPreview* preview = nullptr);
     void settlePreview(MaterialPreview& preview, const WorkbenchInput& input, bool validView);

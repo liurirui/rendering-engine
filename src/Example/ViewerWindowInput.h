@@ -6,6 +6,8 @@
 
 namespace realtimerenderingengine {
 
+class EditorUI;
+
 // 先于 ImGui 平台后端安装 GLFW 回调，供平台层保留回调链。
 class ViewerWindowInput {
 public:
@@ -19,11 +21,15 @@ public:
     const PresentedViewport* previous(const WorkspaceLayout& layout, ViewerSession& session, RenderViewId view) const;
     void presented(const PresentedViewport& viewport) { presented_ = viewport; }
     WorkbenchActions route(const PresentedViewport* previous, bool dragging);
-    ViewerFrameInput sample(bool temporal, const PresentedViewport* previous, const WorkbenchActions* actions = nullptr);
+    WorkspaceLayout interact(ViewerSession& session, EditorUI& editor, Workspace& workspace,
+        const ViewerWindowStatus& status, RenderViewId view, const WorkbenchActions& actions, bool frozenGraph = false);
+    // 无界面时传空，仅从 GLFW 读取相机与演示快捷键。
+    ViewerFrameInput sample(bool temporal, const WorkbenchActions* actions);
     // 在 ImGui::NewFrame 消费导航取消之前，记录当前弹窗和输入控件的按键归属。
     void beforeUiFrame();
-    bool closeShortcut(Workspace& workspace);
-    void resetCamera(ViewerSession& session, RenderFrameOptions& options);
+    bool closeWithoutUi();
+    void applyCameraActions(ViewerSession& session, EditorUI& editor, Workspace& workspace,
+        const WorkspaceLayout& layout, RenderFrameOptions& options, bool reset);
 
 private:
     static void onFocus(GLFWwindow* window, int focused);

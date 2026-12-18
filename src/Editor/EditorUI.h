@@ -77,8 +77,8 @@ public:
     bool dragging(ProjectDocument& document) const;
     bool workspaceActions(Workspace& workspace, const ViewerWindowStatus& window, const WorkbenchActions& actions,
         bool frozenGraph = false);
+    // 在推进本帧场景和相机前处理上次呈现的视口。过期、未呈现或只读画面传空。
     void interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, const WorkbenchActions& actions);
-    void workspaceKeys(Workspace& workspace, const ViewerWindowStatus& window);
     const WorkbenchSelection& selection() const { return selection_; }
     std::uint64_t selectedNodeId() const { return selection_.primary().node; }
     bool applyFocus(Scene& scene, Camera& camera, const WorkspaceLayout& layout);
@@ -87,9 +87,6 @@ public:
     void setFacePicking(bool enabled);
     // 材质展台可将选中槽的现有检查器放到工作台首屏。
     void selectNode(const Scene& scene, std::uint64_t id, bool materialFirst = false);
-
-    // 在推进本帧场景和相机前处理上次呈现的视口。过期、未呈现或只读画面传空。
-    void interact(Scene& scene, ProjectDocument& document, const PresentedViewport* previous, bool cameraIsLooking);
 
     // 在宿主已开始的 ImGui 帧内构造面板和绘制数据。
     void draw(Renderer& renderer, Scene& scene, AssetManager& assetManager,

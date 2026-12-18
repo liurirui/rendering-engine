@@ -80,9 +80,7 @@ void verifyMeshInspector() {
             ImGui::NewFrame();
             ImGui::SetNextWindowSize(ImVec2(1000, 3200));
             ImGui::Begin("Mesh inspector");
-            // 通过兼容入口定位控件，再从工作台使用的槽入口触发，二者必须沿用同一状态。
-            const bool changed = schedule ? inspector.draw(scene, mesh, history, assets, face)
-                                          : inspector.draw(scene, slot, history, assets, face);
+            const bool changed = inspector.draw(scene, slot, history, assets, face);
             if (schedule) {
                 ImGui::PushID(&mesh);
                 if (material) ImGui::PushID(material);

@@ -3,6 +3,7 @@
 #include <glfw3.h>
 #include <Application/MaterialTextures.h>
 #include <Editor/EditorUI.h>
+#include <Editor/WorkbenchInput.h>
 #include <Editor/WorkbenchText.h>
 #include <Example/OpenGLWorkbenchUi.h>
 #include <Example/ViewerCameraInput.h>
@@ -40,6 +41,12 @@ void require(bool ok, const char* message) {
 
 void verifyWorkbenchText();
 
+// 隐藏窗口回放与正式工作台使用同一份输入仲裁结果。
+void interactWithViewport(EditorUI& editor, Scene& scene, ProjectDocument& document, const PresentedViewport* previous) {
+    const auto actions = routeWorkbench(readWorkbenchInput(), previous, false, editor.dragging(document));
+    editor.interact(scene, document, previous, actions);
+}
+
 void verifyCameraFocus(GLFWwindow* window) {
     GlfwImGuiContext ui;
     require(ui.initialize(window, ImGui_ImplGlfw_InitForOpenGL), "input context unavailable");
@@ -53,7 +60,11 @@ void verifyCameraFocus(GLFWwindow* window) {
     viewport.layout.visible = {{300, 0}, {800, 800}};
     const glm::vec3 forward{0, 0, 1};
     const auto route = [&](bool right, bool focused = true) {
-        return routeCameraInput(flight, &viewport, focused, right, forward);
+        auto input = readWorkbenchInput();
+        input.focused &= focused;
+        input.rightDown = right;
+        input.flight = forward;
+        return applyCameraInput(flight, routeWorkbench(input, &viewport, flight.isLooking(), false));
     };
     char search[32]{};
     const auto panel = [&](bool text) {
@@ -134,7 +145,7 @@ void verifyCameraFocus(GLFWwindow* window) {
         const auto snapshot = readWorkbenchInput();
         const auto actions = routeWorkbench(snapshot, &viewport, flight.isLooking(), false);
         require(snapshot.text && actions.command == WorkbenchKey::None, "text key changed the tool");
-        flight.move(applyCameraInput(flight, actions, snapshot.flight), .04f);
+        flight.move(applyCameraInput(flight, actions), .04f);
         panel(false);
         io.AddKeyEvent(key, false);
         ui.beginFrame();
@@ -261,8 +272,9 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     const auto draw = [&](ImGuiID activateNext = 0, const char* shot = nullptr) {
         glfwPollEvents();
         workbenchUi.beginFrame();
-        editor.interact(scene, document, previous.matches(layout, scene.getInstanceId(), options.viewId,
-            camera.getView(1.f).cameraId, scene.meshEditRevision()) ? &previous : nullptr, false);
+        const auto* presented = previous.matches(layout, scene.getInstanceId(), options.viewId,
+            camera.getView(1.f).cameraId, scene.meshEditRevision()) ? &previous : nullptr;
+        interactWithViewport(editor, scene, document, presented);
         const auto meshRevision = scene.meshEditRevision();
         const auto frame = renderer.renderFrame(scene, camera, options);
         options.resetMotionHistory = false;
@@ -533,8 +545,9 @@ void verifyLightingViewport(GLFWwindow* window) {
         glfwPollEvents();
         ui.beginFrame();
         const auto layout = workspace.layout(status);
-        editor.interact(scene, document, previous.matches(layout, scene.getInstanceId(), options.viewId,
-            camera.getView(1.f).cameraId, scene.meshEditRevision()) ? &previous : nullptr, false);
+        const auto* presented = previous.matches(layout, scene.getInstanceId(), options.viewId,
+            camera.getView(1.f).cameraId, scene.meshEditRevision()) ? &previous : nullptr;
+        interactWithViewport(editor, scene, document, presented);
         renderer.resize(layout.pixels.size.x, layout.pixels.size.y);
         const auto frame = renderer.renderFrame(scene, camera, options);
         editor.draw(renderer, scene, assets, frame, {content, false, layout}, options, model, document, textures,
@@ -576,7 +589,7 @@ void verifyLightingViewport(GLFWwindow* window) {
     require(document.lighting().preview(id, preview), "cannot start cancelled lamp preview");
     ui.beginFrame();
     ImGui::OpenPopup("Interruption");
-    editor.interact(scene, document, &previous, false);
+    interactWithViewport(editor, scene, document, &previous);
     require(!document.hasUnsavedChanges() && document.history().canRedo() &&
         LightingState::capture(*scene.findNode(id)) == before, "popup release committed an interrupted preview");
     if (ImGui::BeginPopup("Interruption")) {
@@ -760,8 +773,9 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     const auto draw = [&](double seconds = 0., const char* shot = nullptr, bool inspectLabels = false) {
         glfwPollEvents();
         workbenchUi.beginFrame();
-        editor.interact(scene, document, previous.matches(layout, scene.getInstanceId(), options.viewId,
-            camera.getView(1.f).cameraId, scene.meshEditRevision()) ? &previous : nullptr, false);
+        const auto* presented = previous.matches(layout, scene.getInstanceId(), options.viewId,
+            camera.getView(1.f).cameraId, scene.meshEditRevision()) ? &previous : nullptr;
+        interactWithViewport(editor, scene, document, presented);
         scene.advanceModelPlaybacks(seconds);
         const auto meshRevision = scene.meshEditRevision();
         const auto frame = renderer.renderFrame(scene, camera, options);

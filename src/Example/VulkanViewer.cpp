@@ -221,7 +221,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         while (true) {
             const auto frameStart = glfwGetTime();
             glfwPollEvents();
-            if (!showUi && windowInput.closeShortcut(workspace)) glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
+            if (!showUi && windowInput.closeWithoutUi()) glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
             if (glfwWindowShouldClose(window.get()) && !projectAction) {
                 if (!showUi) break;
                 glfwSetWindowShouldClose(window.get(), GLFW_FALSE);
@@ -286,14 +286,14 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 displayWidth, displayHeight);
             windowStatus.presentationFps = cadence.fps;
             windowStatus.uiScale = uiScale;
+            auto layout = workspace.layout(windowStatus, showUi);
+            WorkbenchActions actions;
             if (showUi) {
-                if (windowInput.closeShortcut(workspace)) glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
-                editor.workspaceKeys(workspace, windowStatus);
+                const auto* previous = windowInput.previous(layout, session, options.viewId);
+                actions = windowInput.route(previous, editor.dragging(session.document()));
+                layout = windowInput.interact(session, editor, workspace, windowStatus, options.viewId, actions);
             }
-            const auto layout = workspace.layout(windowStatus, showUi);
-            const auto* previous = windowInput.previous(layout, session, options.viewId);
-            const auto input = windowInput.sample(session.isTemporalDemo(), previous);
-            if (showUi) editor.interact(scene, session.document(), previous, session.flyCamera().isLooking());
+            const auto input = windowInput.sample(session.isTemporalDemo(), showUi ? &actions : nullptr);
             renderer.resize(layout.pixels.size.x, layout.pixels.size.y);
             if (displayWidth != lastWidth || displayHeight != lastHeight) {
                 lastWidth = displayWidth;
@@ -376,7 +376,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 auto controls = projects.interaction();
                 editor.draw(renderer, scene, assets, frame, state, options, action,
                     session.document(), session.textures(), textureAction, &windowControls, &controls, &workspace);
-                if (windowControls.resetCamera) windowInput.resetCamera(session, options);
+                windowInput.applyCameraActions(session, editor, workspace, layout, options, windowControls.resetCamera);
                 projectAction = std::move(controls.action);
                 if (action.cancel) loader.cancel();
                 else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
