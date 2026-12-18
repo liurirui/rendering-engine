@@ -14,36 +14,32 @@
 #include "ViewerWindowRecovery.h"
 
 #include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/type_ptr.hpp>
 
-#include<Engine/Scene/Scene.h>
+#include <Engine/Scene/Scene.h>
 #include <Engine/Base/Camera.h>
-#include<Engine/Base/Light.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
-#include<Engine/Renderer/Renderer.h>
+#include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/FullscreenQuad.h>
-#include<Engine/Assets/AssetManager.h>
-#include<Engine/Base/Logger.h>
+#include <Engine/Assets/AssetManager.h>
+#include <Engine/Base/Logger.h>
 #include <RHI/Shader.h>
 #include <Editor/EditorUI.h>
 #include "ViewerStyle.h"
 #include <imgui.h>
 
-#include <iostream>
 #include <algorithm>
 #include <charconv>
 #include <iterator>
 #include <cmath>
 #include <memory>
 #include <optional>
-
-#include<Engine/Base/Constants.h>
+#include <sstream>
+#include <string>
+#include <string_view>
 
 #include <windows.h>
 #include <psapi.h>
 #include <shellapi.h>
-#include <sstream>
 
 #if defined(_MSC_VER) && (_MSC_VER >= 1900) && !defined(IMGUI_DISABLE_WIN32_FUNCTIONS)
 #pragma comment(lib, "legacy_stdio_definitions")
@@ -53,7 +49,6 @@
 #include <Application/ViewerMemory.h>
 
 using namespace realtimerenderingengine;
-using std::to_string;
 
 #ifdef RENDER_ENGINE_VULKAN
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
@@ -70,8 +65,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 // 初始窗口尺寸
 const unsigned int SRC_WIDTH = 800;
 const unsigned int SRC_HEIGHT = 600;
-
-bool debugGPU = true;
 
 static bool directoryExists(const std::string& path)
 {
@@ -129,6 +122,122 @@ static void APIENTRY opengl_debug_message_callback(GLenum source, GLenum type, G
         ", type=" + std::to_string(type) +
         ", id=" + std::to_string(id) +
         ", message=" + std::string(message, length));
+}
+
+static std::optional<float> positiveArgument(const std::string& value) {
+    std::istringstream input(value);
+    float number = 0.f;
+    if ((input >> number) && input.eof() && std::isfinite(number) && number > 0.f) return number;
+    return {};
+}
+
+static void applyRenderValue(const std::string& argument, RenderFrameOptions& frameOptions,
+    std::optional<UpscalerMode>& explicitUpscaler) {
+    const auto separator = argument.find('=');
+    if (separator == std::string::npos) return;
+    const auto name = argument.substr(0, separator);
+    const auto value = argument.substr(separator + 1);
+    if (name == "--upscaler") {
+        const char* names[] = {"spatial", "taa", "taau", "fsr", "dlss", "xess"};
+        const auto match = std::find(std::begin(names), std::end(names), value);
+        if (match == std::end(names)) Logger::Warn("Unknown upscaler: " + value);
+        else explicitUpscaler = static_cast<UpscalerMode>(match - std::begin(names));
+    }
+    else if (name == "--taa-debug") {
+        const char* names[] = {"final", "jitter", "velocity", "reprojection", "rejection", "clip", "weight"};
+        const auto match = std::find(std::begin(names), std::end(names), value);
+        if (match == std::end(names)) Logger::Warn("Unknown TAA debug view: " + value);
+        else {
+            frameOptions.nativeTaa = true;
+            frameOptions.temporalDebug = static_cast<TemporalDebugView>(match - std::begin(names));
+        }
+    }
+    else if (name == "--msaa") {
+        if (value == "1" || value == "2" || value == "4") {
+            frameOptions.sceneSamples = static_cast<std::uint32_t>(value.front() - '0');
+        } else {
+            Logger::Warn("Expected --msaa=1, --msaa=2 or --msaa=4. argument=" + argument);
+        }
+    }
+    else if (name == "--gpu-budget-ms") {
+        if (const auto budget = positiveArgument(value)) frameOptions.dynamicResolution.targetGpuMs = *budget;
+        else Logger::Warn("Expected a positive GPU budget in " + argument);
+    }
+    else if (name == "--render-scale" || name == "--min-render-scale") {
+        const auto scale = positiveArgument(value);
+        if (!scale || *scale > 1.f) Logger::Warn("Expected " + name + " in (0, 1]. argument=" + argument);
+        else if (name == "--render-scale") frameOptions.renderScale = *scale;
+        else frameOptions.dynamicResolution.minimumScale = *scale;
+    }
+    else if (name == "--exposure") {
+        if (const auto exposure = positiveArgument(value)) frameOptions.display.exposure = *exposure;
+        else Logger::Warn("Expected a positive exposure in " + argument);
+    }
+}
+
+// 按命令行顺序叠加场景和画质选项。显式指定的重建模式在所有场景默认值之后统一应用。
+static void applyRenderArgument(const std::string& argument, RenderFrameOptions& frameOptions,
+    std::optional<UpscalerMode>& explicitUpscaler) {
+    if (argument == "--fxaa" || argument == "--fxaa-low") {
+        frameOptions.display.antiAliasing = DisplayAntiAliasing::FXAA;
+        frameOptions.display.fxaaQuality = argument == "--fxaa-low" ? FxaaQuality::Low : FxaaQuality::High;
+    }
+    else if (argument == "--smaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::SMAA;
+    else if (argument == "--jitter-sequence") frameOptions.useHaltonJitter = true;
+    else if (argument == "--taa") explicitUpscaler = UpscalerMode::NativeTaa;
+    else if (argument == "--taau") explicitUpscaler = UpscalerMode::Taau;
+    else if (argument == "--clustered-lights") frameOptions.localLighting.mode = LocalLightingMode::Clustered;
+    else if (argument == "--ssao" || argument == "--gtao") {
+        frameOptions.screenSpaceAo.enabled = true;
+        frameOptions.screenSpaceAo.algorithm = argument == "--gtao" ? ScreenSpaceAoAlgorithm::Gtao : ScreenSpaceAoAlgorithm::Ssao;
+    }
+    else if (argument == "--hi-z") frameOptions.exportDepthHierarchy = true;
+    else if (argument == "--ssr") frameOptions.screenSpaceReflection.enabled = true;
+    else if (argument == "--ssr-trace") frameOptions.screenSpaceReflection.exportTrace = true;
+    else if (argument == "--ssr-metrics") frameOptions.screenSpaceReflection.measureTrace = true;
+    else if (argument == "--auto-exposure") frameOptions.display.autoExposure.enabled = true;
+    else if (argument == "--filmic") frameOptions.display.toneCurve = ToneCurve::Filmic;
+    else if (argument == "--depth-of-field") {
+        frameOptions.depthOfField.enabled = true;
+        frameOptions.depthOfField.focusMeters = 2.4f;
+        frameOptions.depthOfField.fNumber = 1.2f;
+    }
+    else if (argument == "--lens-effects") {
+        auto& lens = frameOptions.display.lens;
+        lens.enabled = true;
+        lens.vignette = .32f;
+        lens.distortion = .035f;
+        lens.chromaticAberration = .006f;
+        lens.zoom = 1.08f;
+        lens.grain = .035f;
+    }
+    else if (argument == "--display-dither") frameOptions.display.dither = true;
+    else if (argument == "--scene-grade") {
+        auto& grade = frameOptions.display.grade;
+        grade.enabled = true;
+        grade.whiteBalance = {1.08f, 1.f, .92f};
+        grade.contrast = 1.10f;
+        grade.highlights = {.08f, .02f, -.04f};
+    }
+    else if (argument == "--fog" || argument == "--height-fog") {
+        frameOptions.analyticFog.enabled = true;
+        frameOptions.analyticFog.heightFalloff = argument == "--height-fog" ? .35f : 0.f;
+    }
+    else if (argument == "--froxel-fog" || argument == "--froxel-height-fog") {
+        frameOptions.froxelFog.enabled = true;
+        frameOptions.analyticFog.heightFalloff = argument == "--froxel-height-fog" ? .35f : 0.f;
+    }
+    else if (argument == "--froxel-fog-timing") {
+        frameOptions.froxelFog.enabled = true;
+        frameOptions.froxelFog.measureGpu = true;
+    }
+    else if (argument == "--froxel-fog-history") {
+        frameOptions.froxelFog.enabled = true;
+        frameOptions.froxelFog.temporal.enabled = true;
+    }
+    else if (argument == "--bloom") frameOptions.bloom.enabled = true;
+    else if (argument == "--dynamic-resolution") frameOptions.dynamicResolution.enabled = true;
+    else applyRenderValue(argument, frameOptions, explicitUpscaler);
 }
 
 int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPSTR, _In_ int nShowCmd)
@@ -241,160 +350,33 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument.compare(0, 8, "--model=") == 0) imports.path = argument.substr(8);
         else if (argument == "--vk-validation") validation = true;
         else if (argument == "--vulkan-smoke") smoke = true;
-        else if (argument == "--fxaa" || argument == "--fxaa-low") {
-            frameOptions.display.antiAliasing = DisplayAntiAliasing::FXAA;
-            frameOptions.display.fxaaQuality = argument == "--fxaa-low" ? FxaaQuality::Low : FxaaQuality::High;
-        }
-        else if (argument == "--smaa") frameOptions.display.antiAliasing = DisplayAntiAliasing::SMAA;
-        else if (argument == "--jitter-sequence") frameOptions.useHaltonJitter = true;
-        else if (argument == "--taa") explicitUpscaler = UpscalerMode::NativeTaa;
-        else if (argument == "--taau") explicitUpscaler = UpscalerMode::Taau;
-        else if (argument.compare(0, 11, "--upscaler=") == 0) {
-            const auto value = argument.substr(11);
-            const char* names[] = {"spatial", "taa", "taau", "fsr", "dlss", "xess"};
-            const auto match = std::find(std::begin(names), std::end(names), value);
-            if (match == std::end(names)) Logger::Warn("Unknown upscaler: " + value);
-            else explicitUpscaler = static_cast<UpscalerMode>(match - std::begin(names));
-        }
-        else if (argument == "--taa-demo") {
-            sceneKind = ViewerSceneKind::Temporal;
+        else if (argument == "--taa-demo" || argument == "--local-fog-demo") {
+            sceneKind = argument == "--taa-demo" ? ViewerSceneKind::Temporal : ViewerSceneKind::LocalFog;
             applyViewerSceneOptions(sceneKind, frameOptions);
         }
         else if (argument == "--shadow-demo") sceneKind = ViewerSceneKind::Shadow;
-        else if (argument == "--directional-fog-demo") {
-            sceneKind = ViewerSceneKind::Shadow;
-            frameOptions.froxelFog.enabled = true;
-            frameOptions.froxelFog.directionalLighting.enabled = true;
-            frameOptions.analyticFog.color = glm::vec3(0.f);
-            frameOptions.analyticFog.extinction = .3f;
-            frameOptions.analyticFog.maxDistance = 12.f;
-        }
-        else if (argument == "--froxel-fog-timing") {
-            frameOptions.froxelFog.enabled = true;
-            frameOptions.froxelFog.measureGpu = true;
-        }
-        else if (argument == "--froxel-fog-history") {
-            frameOptions.froxelFog.enabled = true;
-            frameOptions.froxelFog.temporal.enabled = true;
-        }
         else if (argument == "--spot-shadow-demo") sceneKind = ViewerSceneKind::SpotShadow;
-        else if (argument == "--local-light-fog-demo") {
-            sceneKind = ViewerSceneKind::SpotShadow;
+        else if (argument == "--directional-fog-demo" || argument == "--local-light-fog-demo") {
+            const bool local = argument == "--local-light-fog-demo";
+            sceneKind = local ? ViewerSceneKind::SpotShadow : ViewerSceneKind::Shadow;
             frameOptions.froxelFog.enabled = true;
-            frameOptions.froxelFog.localLighting.enabled = true;
+            if (local) frameOptions.froxelFog.localLighting.enabled = true;
+            else frameOptions.froxelFog.directionalLighting.enabled = true;
             frameOptions.analyticFog.color = glm::vec3(0.f);
-            frameOptions.analyticFog.extinction = .45f;
+            frameOptions.analyticFog.extinction = local ? .45f : .3f;
             frameOptions.analyticFog.maxDistance = 12.f;
         }
         else if (argument == "--point-shadow-demo") sceneKind = ViewerSceneKind::PointShadow;
         else if (argument == "--pbr-grid-demo") sceneKind = ViewerSceneKind::PbrGrid;
-        else if (argument == "--local-fog-demo") {
-            sceneKind = ViewerSceneKind::LocalFog;
-            applyViewerSceneOptions(sceneKind, frameOptions);
-        }
         else if (argument == "--glass-demo") sceneKind = ViewerSceneKind::Glass;
         else if (argument == "--weighted-transparency-demo") sceneKind = ViewerSceneKind::WeightedTransparency;
-        else if (argument == "--clustered-lights") frameOptions.localLighting.mode = LocalLightingMode::Clustered;
-        else if (argument == "--ssao" || argument == "--gtao") {
-            frameOptions.screenSpaceAo.enabled = true;
-            frameOptions.screenSpaceAo.algorithm = argument == "--gtao" ? ScreenSpaceAoAlgorithm::Gtao : ScreenSpaceAoAlgorithm::Ssao;
-        }
-        else if (argument == "--hi-z") frameOptions.exportDepthHierarchy = true;
-        else if (argument == "--ssr") frameOptions.screenSpaceReflection.enabled = true;
-        else if (argument == "--ssr-trace") frameOptions.screenSpaceReflection.exportTrace = true;
-        else if (argument == "--ssr-metrics") frameOptions.screenSpaceReflection.measureTrace = true;
-        else if (argument == "--auto-exposure") frameOptions.display.autoExposure.enabled = true;
-        else if (argument == "--filmic") frameOptions.display.toneCurve = ToneCurve::Filmic;
-        else if (argument == "--depth-of-field") {
-            frameOptions.depthOfField.enabled = true;
-            frameOptions.depthOfField.focusMeters = 2.4f;
-            frameOptions.depthOfField.fNumber = 1.2f;
-        }
-        else if (argument == "--lens-effects") {
-            auto& lens = frameOptions.display.lens;
-            lens.enabled = true;
-            lens.vignette = .32f;
-            lens.distortion = .035f;
-            lens.chromaticAberration = .006f;
-            lens.zoom = 1.08f;
-            lens.grain = .035f;
-        }
-        else if (argument == "--display-dither") frameOptions.display.dither = true;
-        else if (argument == "--scene-grade") {
-            auto& grade = frameOptions.display.grade;
-            grade.enabled = true;
-            grade.whiteBalance = {1.08f, 1.f, .92f};
-            grade.contrast = 1.10f;
-            grade.highlights = {.08f, .02f, -.04f};
-        }
-        else if (argument == "--fog" || argument == "--height-fog") {
-            frameOptions.analyticFog.enabled = true;
-            frameOptions.analyticFog.heightFalloff = argument == "--height-fog" ? .35f : 0.f;
-        }
-        else if (argument == "--froxel-fog" || argument == "--froxel-height-fog") {
-            frameOptions.froxelFog.enabled = true;
-            frameOptions.analyticFog.heightFalloff = argument == "--froxel-height-fog" ? .35f : 0.f;
-        }
         else if (argument == "--shadow-cascades=3") shadowOptions.cascadeCount = 3;
         else if (argument == "--shadow-cascades=4") shadowOptions.cascadeCount = 4;
         else if (argument == "--shadow-cascade-debug") shadowOptions.visualizeCascades = true;
         else if (argument == "--shadow-filter=hard") shadowOptions.filter = DirectionalShadowFilter::Hard;
         else if (argument == "--shadow-filter=3x3") shadowOptions.filter = DirectionalShadowFilter::PCF3x3;
         else if (argument == "--shadow-filter=5x5") shadowOptions.filter = DirectionalShadowFilter::PCF5x5;
-        else if (argument.compare(0, 12, "--taa-debug=") == 0) {
-            const std::string view = argument.substr(12);
-            const char* names[] = {"final", "jitter", "velocity", "reprojection", "rejection", "clip", "weight"};
-            const auto match = std::find(std::begin(names), std::end(names), view);
-            if (match == std::end(names)) Logger::Warn("Unknown TAA debug view: " + view);
-            else {
-                frameOptions.nativeTaa = true;
-                frameOptions.temporalDebug = static_cast<TemporalDebugView>(match - std::begin(names));
-            }
-        }
-        else if (argument == "--bloom") frameOptions.bloom.enabled = true;
-        else if (argument == "--dynamic-resolution") frameOptions.dynamicResolution.enabled = true;
-        else if (argument.compare(0, 16, "--gpu-budget-ms=") == 0) {
-            std::istringstream value(argument.substr(16));
-            float budget = 0.f;
-            if ((value >> budget) && value.eof() && std::isfinite(budget) && budget > 0.f)
-                frameOptions.dynamicResolution.targetGpuMs = budget;
-            else
-                Logger::Warn("Expected a positive GPU budget in " + argument);
-        }
-        else if (argument.compare(0, 19, "--min-render-scale=") == 0) {
-            std::istringstream value(argument.substr(19));
-            float scale = 0.f;
-            if ((value >> scale) && value.eof() && std::isfinite(scale) && scale > 0.f && scale <= 1.f)
-                frameOptions.dynamicResolution.minimumScale = scale;
-            else
-                Logger::Warn("Expected --min-render-scale in (0, 1]. argument=" + argument);
-        }
-        else if (argument.compare(0, 15, "--render-scale=") == 0) {
-            std::istringstream value(argument.substr(15));
-            float scale = 0.f;
-            if ((value >> scale) && value.eof() && std::isfinite(scale) && scale > 0.f && scale <= 1.f)
-                frameOptions.renderScale = scale;
-            else
-                Logger::Warn("Expected --render-scale in (0, 1]. argument=" + argument);
-        }
-        else if (argument.compare(0, 7, "--msaa=") == 0) {
-            const auto value = argument.substr(7);
-            if (value == "1" || value == "2" || value == "4") {
-                frameOptions.sceneSamples = static_cast<std::uint32_t>(value.front() - '0');
-            } else {
-                Logger::Warn("Expected --msaa=1, --msaa=2 or --msaa=4. argument=" + argument);
-            }
-        }
-        else if (argument.compare(0, 11, "--exposure=") == 0) {
-            std::istringstream value(argument.substr(11));
-            float exposure = 0.0f;
-            if ((value >> exposure) && value.eof() && std::isfinite(exposure) && exposure > 0.0f) {
-                frameOptions.display.exposure = exposure;
-            }
-            else {
-                Logger::Warn("Expected a positive exposure in " + argument);
-            }
-        }
+        else applyRenderArgument(argument, frameOptions, explicitUpscaler);
     }
     if (explicitUpscaler) {
         frameOptions.upscaler = *explicitUpscaler;
@@ -492,6 +474,39 @@ static int requestOpenGLSwapInterval(bool vsync) {
     return interval;
 }
 
+static RenderedFrame renderOpenGLScene(ViewerProject& project, const RenderFrameOptions& options,
+    OpenGLRenderContext& context, OpenGLGraphViewer& viewer, std::optional<GraphProfiler>& profiler,
+    const ViewerFrameCosts& costs, double start) {
+    // 控件在呈现后更新。采样、复制和计时必须使用本帧开始时的同一个决定。
+    const bool sample = viewer.needsSample(start);
+    const bool recordTiming = costs.detailed || sample;
+    if (viewer.panel.visible || costs.detailed) {
+        if (!profiler) profiler.emplace(context);
+        if (recordTiming) profiler->prepare(costs.frame, options.viewId);
+        else profiler->poll(); // 两次采样之间以及冻结时仍需回收此前的时间戳。
+        if (viewer.panel.visible) viewer.panel.match(profiler->latest());
+        if (costs.detailed) context.beginDrawStatistics();
+    } else profiler.reset();
+
+    const auto overrides = viewer.inspectionOptions(options, sample);
+    if (sample) viewer.begin(*profiler, context, start);
+    auto frame = project.renderer.renderFrame(project.session.scene(), project.session.camera(),
+        overrides ? *overrides : options, recordTiming ? &*profiler : nullptr);
+    if (sample) viewer.finish(*profiler, context, frame);
+    return frame;
+}
+
+static void logOpenGLReflectionMetrics(Renderer& renderer, const RenderedFrame& frame) {
+    const auto counts = renderer.readLastScreenSpaceReflectionMetrics();
+    if (!counts) Logger::Info("OpenGL Viewer SSR measurement unavailable for this frame.");
+    else if (const auto eligible = counts->eligiblePixels()) {
+        Logger::Info("OpenGL Viewer SSR hit rate=" + std::to_string(100.0 * counts->hitPixels / eligible) + "% (" +
+            std::to_string(counts->hitPixels) + "/" + std::to_string(eligible) + ")" +
+            (frame.screenSpaceReflectionApplied ? ", probe fallback=" : ", trace misses=") +
+            std::to_string(counts->missedPixels) + ".");
+    } else Logger::Info("OpenGL Viewer SSR sample has no eligible opaque pixels.");
+}
+
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
     bool windowRecovery, ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay,
@@ -539,8 +554,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     Logger::Info("OpenGL window requested VSync=" + std::to_string(requestedSwapInterval) +
         ", frame limit=" + std::to_string(windowOptions.frameLimit));
 
-        // 通过 GLAD 加载 OpenGL 函数指针
-    // ---------------------------------------
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
     {
         Logger::Error("Failed to initialize GLAD");
@@ -675,6 +688,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 memory = {};
                 graphViewer.close();
                 prepareProject(oldKind);
+                lastView = frameOptions.viewId;
                 screenShader.reset();
                 update.previous->session.close();
             }
@@ -747,8 +761,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         const auto& clearColor = frameOptions.clearColor;
         glClearColor(clearColor.x * clearColor.w, clearColor.y * clearColor.w, clearColor.z * clearColor.w, clearColor.w);
         glClear(GL_COLOR_BUFFER_BIT);
-
-
         const double resizeEnd = glfwGetTime();
         if (!replay.tick) {
             double time;
@@ -767,28 +779,16 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         }
         const auto meshRevision = scene.meshEditRevision();
         const double renderStart = glfwGetTime();
-        // 宿主下一帧才响应面板可见性。非工作台或面板关闭时不发逐阶段查询，也不读取绘制状态。
         costs.detailed = sampleProfiler;
         auto& graphPanel = graphViewer.panel;
         const bool inspecting = graphPanel.visible;
-        const bool sampleGraph = graphViewer.needsSample(renderStart);
-        const bool recordTiming = costs.detailed || sampleGraph;
-        if (inspecting || costs.detailed) {
-            if (!graphProfiler) graphProfiler.emplace(openGLRenderContext);
-            if (recordTiming) graphProfiler->prepare(hostFrame, frameOptions.viewId);
-            else graphProfiler->poll();
-            if (inspecting) graphPanel.match(graphProfiler->latest());
-            if (costs.detailed) openGLRenderContext.beginDrawStatistics();
-        } else graphProfiler.reset();
-        std::optional<RenderFrameOptions> inspectionOptions;
-        if (inspecting) {
-            inspectionOptions = frameOptions;
-            graphViewer.configure(*inspectionOptions);
+        const auto frame = renderOpenGLScene(project, frameOptions, openGLRenderContext, graphViewer,
+            graphProfiler, costs, renderStart);
+        // 工作台由 EditorUI 消费测量。无 UI 时在下一次提交覆盖结果前只读回一次。
+        if (noUi && frameOptions.screenSpaceReflection.measureTrace) {
+            logOpenGLReflectionMetrics(renderer, frame);
+            frameOptions.screenSpaceReflection.measureTrace = false;
         }
-        if (sampleGraph) graphViewer.begin(*graphProfiler, openGLRenderContext, renderStart);
-        const auto frame = renderer.renderFrame(scene, session.camera(),
-            inspectionOptions ? *inspectionOptions : frameOptions, recordTiming ? &*graphProfiler : nullptr);
-        if (sampleGraph) graphViewer.finish(*graphProfiler, openGLRenderContext, frame);
         const double renderEnd = glfwGetTime();
         costs.update = 1000. * (editorStart - frameStart + resizeStart - editorEnd + renderStart - resizeEnd);
         costs.render = 1000. * (resizeEnd - resizeStart + renderEnd - renderStart);

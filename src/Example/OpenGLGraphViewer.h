@@ -4,6 +4,7 @@
 #include <RHI/OpenGL/OpenGLRenderContext.h>
 #include <Renderer/Renderer.h>
 #include <filesystem>
+#include <optional>
 
 namespace realtimerenderingengine {
 
@@ -15,7 +16,8 @@ public:
     bool needsSample(double now) const;
     void begin(GraphProfiler& profiler, OpenGLRenderContext& context, double now);
     void finish(GraphProfiler& profiler, OpenGLRenderContext& context, const RenderedFrame& frame);
-    void configure(RenderFrameOptions& options) const;
+    // 无需覆盖时沿用工作台参数，覆盖只对本帧生效。
+    std::optional<RenderFrameOptions> inspectionOptions(const RenderFrameOptions& base, bool sample) const;
     const Texture2D* preview() const { return preview_.get(); }
     void save(const std::filesystem::path& parent, glm::ivec2 size, const std::vector<std::uint8_t>& rgb);
 private:

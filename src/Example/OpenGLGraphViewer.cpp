@@ -16,20 +16,30 @@ bool OpenGLGraphViewer::needsSample(double now) const {
     return panel.visible && !panel.frozen && (panel.requested != panel.captured || now >= next_);
 }
 
-void OpenGLGraphViewer::configure(RenderFrameOptions& options) const {
+std::optional<RenderFrameOptions> OpenGLGraphViewer::inspectionOptions(const RenderFrameOptions& base, bool sample) const {
+    if (!panel.visible) return {};
     const auto image = graphImages[panel.requested].image;
-    // 只修改本次传给渲染器的副本，保留工作台原有的效果选项。
+    // 速度需要相邻两帧的姿态。没有时域重建或快门时，中断速度导出可能丢失上一帧姿态。
+    const bool needsPreviewInputs = sample || image == GraphImage::Velocity;
+    // 快照覆盖视口期间，跳过原有的诊断画面。关闭快照后恢复工作台选择。
+    if (!needsPreviewInputs && base.temporalDebug == TemporalDebugView::Off && base.froxelFog.debugView == FroxelDebugView::None)
+        return {};
+    auto options = base;
     options.temporalDebug = TemporalDebugView::Off;
     options.froxelFog.debugView = FroxelDebugView::None;
+    if (!needsPreviewInputs) return options;
     switch (image) {
     case GraphImage::Depth: options.exportSceneDepth = true; break;
     case GraphImage::Normal:
     case GraphImage::Roughness: options.exportNormalRoughness = true; break;
     case GraphImage::Velocity: options.exportSceneVelocity = true; break;
-    case GraphImage::Reflection: options.screenSpaceReflection.exportTrace = options.screenSpaceReflection.enabled; break;
+    case GraphImage::Reflection:
+        if (options.screenSpaceReflection.enabled) options.screenSpaceReflection.exportTrace = true;
+        break;
     case GraphImage::Fog: options.froxelFog.debugView = FroxelDebugView::Density; break;
     default: break;
     }
+    return options;
 }
 
 void OpenGLGraphViewer::begin(GraphProfiler& profiler, OpenGLRenderContext& context, double now) {
