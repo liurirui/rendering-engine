@@ -8,6 +8,7 @@
 #include <Engine/Scene/Scene.h>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <iterator>
 
 namespace realtimerenderingengine::testing {
@@ -219,6 +220,18 @@ void main() { FragColor = TexCoords + inputValues.value; }
         assets.readEnvironmentSource(legacyPath).bytes == legacy.bytes, "retrying unchanged TGA bytes did not restore environment lighting");
     expectBakes(beforeLegacy.environmentBakes + 1, beforeLegacy.brdfBakes);
     std::cout << backend << " IBL cache: legacy TGA allocation failure also restored lighting with unchanged bytes\n";
+    // 纯黑非金属没有漫反射。常量环境下除去入射辐亮度，剩下的就是方向半球镜面反射率。
+    auto& probe = *scene.getRootChildren().front();
+    auto& surface = *probe.getMeshes().front();
+    require(surface.setMaterialOverride("baseColor", glm::vec3(0.f)) && surface.setMaterialOverride("roughness", .1f),
+        "IBL specular probe setup failed");
+    const float normal = capture(renderer, "blue.hdr").b / blue.b;
+    probe.getTransform().setLocalRotation({0.f, glm::degrees(std::acos(.2f)), 0.f});
+    const float grazing = capture(renderer, "blue.hdr").b / blue.b;
+    std::cout << backend << " IBL dielectric response: normal=" << normal << ", grazing=" << grazing << '\n';
+    // F0 为 0.04，粗糙度 0.1 时，对 GGX 分布积分 Schlick 菲涅耳，N·V 为 0.2 时约为 0.339。
+    require(std::abs(normal - .04f) < .003f && std::abs(grazing - .339f) < .012f,
+        "IBL dielectric specular differs from integrated Fresnel");
 }
 
 } // 命名空间 shader_test 结束
