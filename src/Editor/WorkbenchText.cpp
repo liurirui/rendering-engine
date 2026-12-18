@@ -332,6 +332,8 @@ const char* translation(std::string_view key) {
         {"Face Mask UV", "面部遮罩 UV"},
         {"Normal Scale", "法线强度"},
         {"Occlusion Strength", "遮蔽强度"},
+        {"Clearcoat", "清漆强度"},
+        {"Clearcoat roughness", "清漆粗糙度"},
         {"Roughness", "粗糙度"},
         {"Metallic", "金属度"},
         {"Opacity", "不透明度"},

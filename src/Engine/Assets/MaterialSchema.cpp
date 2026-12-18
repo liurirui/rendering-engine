@@ -95,6 +95,8 @@ const std::vector<MaterialParameter>& materialSchema() {
         {"terrainDetail", &Material::terrainDetail, 0, 1, Domain::Data, Slot::None, Technique::Lit},
         {"foliageLighting", &Material::foliageLighting, 0, 1, Domain::Data, Slot::None, Technique::Lit},
         {"roughness", &Material::roughness, 0, 1, Domain::Data, Slot::None, Technique::Lit},
+        {"clearcoat", &Material::clearcoat, 0, 1, Domain::Data, Slot::None, Technique::Lit},
+        {"clearcoatRoughness", &Material::clearcoatRoughness, 0, 1, Domain::Data, Slot::None, Technique::Lit},
         {"shininess", &Material::shininess, 0, hdr, Domain::Data, Slot::None, Technique::CustomOnly},
         {"opacity", &Material::opacity},
         {"ior", &Material::refractiveIndex, 1, 3, Domain::Data, Slot::None, Technique::Lit},

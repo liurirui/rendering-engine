@@ -70,6 +70,8 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
     shader.setVec3("emissiveColor", material.emissiveColor);
     shader.setFloat("metallic", material.metallic);
     shader.setFloat("roughness", material.roughness);
+    shader.setFloat("clearcoat", material.clearcoat);
+    shader.setFloat("clearcoatRoughness", material.clearcoatRoughness);
     shader.setFloat("shininess", material.shininess);
     shader.setFloat("opacity", material.opacity);
     shader.setInt("alphaMode", material.alphaMode == MaterialAlphaMode::Mask ? 1 : (material.isTransparent() ? 2 : 0));

@@ -847,7 +847,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     const bool standardVelocity = renderContext_.backend() == RenderBackend::OpenGL &&
         record.pass == ShaderPassType::Forward && record.techniqueName == DefaultLitShaderName() &&
         geometryPath.empty() && record.defines.size() == 1 && record.defines.front() == "ENGINE_RIGID_VELOCITY" &&
-        sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0x495f8340cf9c2d39ull;
+        sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0x52459a041640ce8full;
     record.standardVelocityRevision = standardVelocity ? record.shader->programRevision() : 0;
     if (!hadProgram) {
         ++stats_.programCount;

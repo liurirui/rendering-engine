@@ -23,7 +23,7 @@ void require(bool ok, const char* message) {
 
 void verifySchema() {
     const auto& schema = materialSchema();
-    require(schema.size() == 55, "missing material fields");
+    require(schema.size() == 57, "missing material fields");
     for (const auto& parameter : schema) {
         require(!parameter.id.empty() && materialParameter(parameter.id) == &parameter, "invalid or repeated id");
         for (const auto& other : schema)
@@ -34,6 +34,11 @@ void verifySchema() {
             std::holds_alternative<MaterialTexture>(parameter.defaultValue()), "missing slot semantic");
     }
     Material material;
+    for (auto id : {"clearcoat", "clearcoatRoughness"}) {
+        const auto* field = materialParameter(id);
+        require(field && std::get<float>(field->read(material)) == 0.f && field->write(material, .75f) &&
+            !field->write(material, 1.01f) && !field->write(material, -.01f), "invalid clearcoat range");
+    }
     const auto& packed = *materialParameter("map.metallicRoughness");
     require(!packed.appliesTo(material) && packed.domain == MaterialDomain::Data &&
         materialParameter("map.baseColor")->domain == MaterialDomain::SRGB, "bad slot metadata");

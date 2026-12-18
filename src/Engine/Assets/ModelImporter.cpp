@@ -730,7 +730,7 @@ bool ModelReader::readMaterials(const aiScene& scene, const ModelSource& source,
         }
         materials.push_back(loadMaterial(scene.mMaterials[i], &scene, result, sourceIsGltf, requestedImage));
     }
-    if (sourceIsGltf && !gltf.applyTransforms(result, source.options.flipUVs)) return false;
+    if (sourceIsGltf && !gltf.applyMaterialExtensions(result, source.options.flipUVs)) return false;
     // 扩展可覆盖原始坐标集，所以最后才判定是否可用。
     auto& bindings = result.bindings;
     bindings.erase(std::remove_if(bindings.begin(), bindings.end(), [&](const auto& binding) {

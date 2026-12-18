@@ -64,6 +64,9 @@ public:
     glm::vec3 emissiveColor = glm::vec3(0.0f);
     float metallic = 0.0f;
     float roughness = 1.0f;
+    // 无色介质清漆的覆盖系数和感知粗糙度，范围均为 [0, 1]。零覆盖时保持单层材质。
+    float clearcoat = 0.f;
+    float clearcoatRoughness = 0.f;
     float shininess = 32.0f;
     float opacity = 1.0f;
     float refractiveIndex = 1.0f;

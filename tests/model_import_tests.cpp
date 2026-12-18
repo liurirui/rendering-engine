@@ -854,6 +854,28 @@ void verifySamplers(const fs::path& fixtures) {
     }
 }
 
+void verifyClearcoat(const fs::path& fixtures) {
+    const auto bytes = readImageBytes((fixtures / "packed.gltf").string());
+    const std::string source(bytes.begin(), bytes.end());
+    const auto pos = source.find(R"("pbrMetallicRoughness")");
+    require(pos != std::string::npos, "missing glTF material");
+    const auto path = fs::path("model-import-test") / "clearcoat.gltf";
+    const auto load = [&](const char* fields) {
+        std::ofstream(path) << source.substr(0, pos) << R"("extensions":{"KHR_materials_clearcoat":{)"
+            << fields << "}}," << source.substr(pos);
+        return importModelAsset(path.generic_string());
+    };
+    const auto coated = load(R"("clearcoatFactor":0.75,"clearcoatRoughnessFactor":0.125)");
+    require(coated && !coated->model->meshes.empty(), "clearcoat glTF import failed");
+    const auto& surface = coated->model->meshes.front()->material->material;
+    require(surface.clearcoat == .75f && surface.clearcoatRoughness == .125f &&
+        surface.roughness == .7f, "clearcoat factors changed the base material");
+    const auto empty = load("");
+    require(empty && empty->model->meshes.front()->material->material.clearcoat == 0.f &&
+        !load(R"("clearcoatFactor":1.1)") && !load(R"("clearcoatRoughnessFactor":-1)"),
+        "clearcoat defaults or range check failed");
+}
+
 void verifyEmbedded(const fs::path& fixtures) {
     auto data = importModelAsset((fixtures / "packed.gltf").generic_string());
     require(data && data->model->root && data->model->transformedNodeCount &&
@@ -982,6 +1004,7 @@ int main(int argc, char** argv) try {
     verifySmallColladaRestScale(argv[1]);
     verifyNonUnitAnimationTickRate(argv[1]);
     verifyImportedKeys(argv[1]);
+    verifyClearcoat(argv[1]);
     verifyUVs(argv[1]);
     verifySamplers(argv[1]);
     verifyTextureTransforms(argv[1]);

@@ -232,6 +232,29 @@ void main() { FragColor = TexCoords + inputValues.value; }
     // F0 为 0.04，粗糙度 0.1 时，对 GGX 分布积分 Schlick 菲涅耳，N·V 为 0.2 时约为 0.339。
     require(std::abs(normal - .04f) < .003f && std::abs(grazing - .339f) < .012f,
         "IBL dielectric specular differs from integrated Fresnel");
+
+    // 清漆用视角菲涅耳在底层与清漆 BRDF 之间分配能量。该方向下权重为 0.35457，
+    // 粗糙度 0.4 对应的积分可见性 A+B 约 0.679，故独立增量约 0.241。
+    require(surface.setMaterialOverride("clearcoat", 1.f) && surface.setMaterialOverride("clearcoatRoughness", .4f),
+        "grazing clearcoat probe setup failed");
+    const float layered = capture(renderer, "blue.hdr").b / blue.b;
+    require(std::abs(layered - (grazing * (1.f - .35457f) + .24073f)) < .012f, "clearcoat mixed Fresnel twice");
+
+    // 正视黑色金属时只应看到无色清漆，改变底层粗糙度不应改变清漆的正视峰值。
+    probe.getTransform().setLocalRotation(glm::vec3(0.f));
+    require(surface.setMaterialOverride("metallic", 1.f) &&
+        surface.setMaterialOverride("clearcoatRoughness", .1f), "clearcoat probe setup failed");
+    const auto coat = capture(renderer, "blue.hdr");
+    require(glm::length(coat / blue - glm::vec3(.04f)) < .003f, "clearcoat IBL lost the neutral dielectric response");
+    require(scene.AddLight(LightType::Direction, {0, 0, -1}, glm::vec3(1.f), 1.f) &&
+        surface.setMaterialOverride("clearcoatRoughness", .4f), "clearcoat direct light setup failed");
+    // 正入射时 G=1，D=1/(π·r⁴)，剩余 F/4。半覆盖时仅传递一半清漆高光。
+    const float expected = .04f / (4.f * 3.14159265f * .4f * .4f * .4f * .4f);
+    const auto full = capture(renderer, nullptr);
+    require(glm::length(full - glm::vec3(expected)) < .002f &&
+        surface.setMaterialOverride("roughness", .85f) && surface.setMaterialOverride("clearcoat", .5f) &&
+        glm::length(capture(renderer, nullptr) - full * .5f) < .002f, "clearcoat direct lighting or layer weight changed");
+    std::cout << backend << " clearcoat IBL=" << coat.b / blue.b << ", direct=" << full.r << '\n';
 }
 
 } // 命名空间 shader_test 结束

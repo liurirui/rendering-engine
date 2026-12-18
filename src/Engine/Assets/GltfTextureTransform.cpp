@@ -329,6 +329,23 @@ View textureInfo(View material, TextureSlot slot) {
     return {};
 }
 
+// 从源材质索引读取扩展。缺少纹理支持时保留标量，明确报告与源材质的差异。
+void readClearcoat(View extensions, Material& target) {
+    const auto coat = field(extensions, "KHR_materials_clearcoat");
+    if (coat.empty()) return;
+    const auto factor = [&](View key) {
+        const auto text = field(coat, key);
+        const float value = text.empty() ? 0.f : number(text);
+        check(value >= 0.f && value <= 1.f, "Invalid clearcoat factor");
+        return value;
+    };
+    target.clearcoat = factor("clearcoatFactor");
+    target.clearcoatRoughness = factor("clearcoatRoughnessFactor");
+    if (!field(coat, "clearcoatTexture").empty() || !field(coat, "clearcoatRoughnessTexture").empty() ||
+        !field(coat, "clearcoatNormalTexture").empty())
+        Logger::Warn("Clearcoat textures unsupported, using scalar factors. material=" + target.name);
+}
+
 void apply(MaterialUV& uv, View transform, bool flipUVs) {
     if (const auto set = field(transform, "texCoord"); !set.empty()) {
         unsigned index = 0;
@@ -355,7 +372,8 @@ bool GltfInput::prepare(const EncodedImage& bytes) {
         const auto json = gltfJson(bytes, useTextEntry);
         if (json.empty()) return false;
         const bool escapedKeys = json.find("\\u") != View::npos;
-        if (json.find("KHR_texture_transform") != View::npos || escapedKeys)
+        if (escapedKeys || json.find("KHR_texture_transform") != View::npos ||
+            json.find("KHR_materials_clearcoat") != View::npos)
             materials = array(field(json, "materials"));
 
         std::vector<View> nodes;
@@ -1063,7 +1081,7 @@ bool GltfInput::readAnimations(ModelAsset& model, const EncodedImage& bytes,
     }
 }
 
-bool GltfInput::applyTransforms(ModelImport& model, bool flipUVs) const {
+bool GltfInput::applyMaterialExtensions(ModelImport& model, bool flipUVs) const {
     if (materials.empty()) return true;
     try {
         auto binding = model.bindings.begin();
@@ -1081,6 +1099,7 @@ bool GltfInput::applyTransforms(ModelImport& model, bool flipUVs) const {
             asset.name.erase(0, size_t(parsed.ptr - asset.name.data()) + 1);
             asset.material.name = asset.name;
             const auto material = materials[index];
+            readClearcoat(field(material, "extensions"), asset.material);
             while (binding != model.bindings.end() && binding->materialIndex == i) {
                 const auto info = binding->legacyDiffuse
                     ? field(field(field(material, "extensions"), "KHR_materials_pbrSpecularGlossiness"), "diffuseTexture")
@@ -1092,7 +1111,7 @@ bool GltfInput::applyTransforms(ModelImport& model, bool flipUVs) const {
         }
         return true;
     } catch (const std::invalid_argument&) {
-        Logger::Error("Invalid or unsupported KHR_texture_transform. model=" + model.model->sourcePath);
+        Logger::Error("Invalid glTF material extension or texture transform. model=" + model.model->sourcePath);
         return false;
     }
 }

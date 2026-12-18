@@ -45,6 +45,8 @@ const char* label(std::string_view id) {
     if (id == "uv.toonFace") return uiText("Face Mask UV");
     if (id == "normalScale") return uiText("Normal Scale");
     if (id == "occlusionStrength") return uiText("Occlusion Strength");
+    if (id == "clearcoat") return uiText("Clearcoat");
+    if (id == "clearcoatRoughness") return uiText("Clearcoat roughness");
     if (id == "roughness") return uiText("Roughness");
     if (id == "metallic") return uiText("Metallic");
     if (id == "opacity") return uiText("Opacity");
