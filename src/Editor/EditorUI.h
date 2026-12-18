@@ -104,7 +104,7 @@ private:
     WorkbenchKey historyKey_ = WorkbenchKey::None;
 
     void drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
-    void drawHierarchyNode(Scene& scene, SceneNode& object, SceneNode*& selectedObject, Mesh*& selectedMesh,
+    void drawHierarchyNode(Scene& scene, SceneNode& object,
         ProjectDocument& document, bool filtered = false);
     char search_[128]{};
     std::unordered_set<std::uint64_t> matchingNodes_;

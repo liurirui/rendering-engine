@@ -691,6 +691,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     glm::vec2 boxX;
     std::string drawnText;
     EditorWindowControls* windowControls = nullptr;
+    ProjectInteraction* projectUi = nullptr;
     const auto labelLog = "logs/mesh-viewport/" + newPersistentId() + ".txt";
     const auto layout = WorkspaceLayout::arrange({"OpenGL", {}, {width, height}, {width, height}}, false);
     PresentedViewport previous;
@@ -716,7 +717,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         context.draw(*quad, 0, 6);
         if (inspectLabels) ImGui::LogToFile(0, labelLog.c_str());
         editor.draw(renderer, scene, assets, frame, {content, false, layout},
-            options, modelAction, document, textures, {}, windowControls);
+            options, modelAction, document, textures, {}, windowControls, projectUi);
         boxX = objectOutlineX();
         if (inspectLabels) {
             ImGui::LogFinish();
@@ -1040,6 +1041,21 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
         break;
     }
     require(testedSibling, "missing second skinned carrier");
+
+    // 从父节点跳转到展示网格。触发按钮的同一帧就应显示新检查对象，不能沿用旧节点或旧槽。
+    const std::vector<ProjectSceneChoice> choices{{"actor", "Actor", {}}};
+    ProjectInteraction interaction{1, choices, "actor", "Actor", {}};
+    projectUi = &interaction;
+    interaction.subject = actor->getId();
+    editor.selectNode(scene, root);
+    ImGui::SetWindowSize(title, ImVec2(680, io.DisplaySize.y));
+    ImGui::SetScrollY(panel, 0.f);
+    draw();
+    ImGui::ActivateItemByID(panel->GetID("Inspect subject"));
+    draw(0., nullptr, true);
+    require(editor.selection().primary().mesh(scene) == &mesh &&
+        drawnText.find("Posed bounds only") != std::string::npos, "subject inspector lagged a frame");
+    projectUi = nullptr;
     mesh.visible = false;
     require(!scene.visibleWorldBounds(*actor, &mesh).isValid() && !scene.visibleWorldBounds(*modelRoot).isValid(),
         "hidden slot remained in its own or its parent's outline");
