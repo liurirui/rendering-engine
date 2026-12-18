@@ -214,6 +214,16 @@ ShaderProgramLayout reflectGlProgram(GLuint program, bool geometry) {
 struct OpenGLUniformBlock {
     std::uint32_t binding;
     std::vector<unsigned char> bytes;
+    std::uint64_t uploadedGeneration = 0;
+    std::size_t uploadedOffset = 0;
+
+    void write(std::size_t offset, const void* source, std::size_t count) {
+        auto* destination = bytes.data() + offset;
+        // 逐字节比较保留浮点位模式。块已变脏时后续写入无需继续比较。
+        if (uploadedGeneration && std::memcmp(destination, source, count) == 0) return;
+        std::memcpy(destination, source, count);
+        uploadedGeneration = 0;
+    }
 };
 
 struct OpenGLUniformMember {
@@ -374,17 +384,24 @@ private:
         return address;
     }
 
+    struct UploadPlan {
+        FrameUniformAllocator allocator;
+        std::size_t capacity;
+        bool refreshStorage;
+    };
+    bool reserveUniformRanges(UploadPlan& plan) const;
+
     void writeParameter(OpenGLParameterAddress address, const void* value, std::size_t bytes,
         const glm::mat4* matrix = nullptr) const {
         for (std::size_t i = 0; i < address.count; ++i) {
             const auto& member = parameters_.members[address.first + i];
             if (member.bytes != bytes) continue;
-            auto* destination = parameters_.blocks[member.block].bytes.data() + member.offset;
+            auto& block = parameters_.blocks[member.block];
             if (member.rowMajor && matrix) {
                 const auto transposed = glm::transpose(*matrix);
-                std::memcpy(destination, &transposed[0][0], bytes);
+                block.write(member.offset, &transposed[0][0], bytes);
             } else {
-                std::memcpy(destination, value, bytes);
+                block.write(member.offset, value, bytes);
             }
         }
     }
@@ -496,6 +513,24 @@ bool OpenGLShader::compileAndReplace(const char* vertex, const char* fragment, c
     return true;
 }
 
+bool OpenGLShader::reserveUniformRanges(UploadPlan& plan) const {
+    for (std::size_t index = 0; index < parameters_.blocks.size(); ++index) {
+        const auto& block = parameters_.blocks[index];
+        auto& binding = owner_.uniformBindings_[index];
+        // 同一存储只追加，不原地覆盖。换视图或扩容后，包括其他着色器在内的旧偏移都失效。
+        binding.needsUpload = plan.refreshStorage || !block.uploadedGeneration ||
+            block.uploadedGeneration != owner_.uniformStorageGeneration_;
+        if (!binding.needsUpload) {
+            binding.offset = block.uploadedOffset;
+            continue;
+        }
+        const auto offset = plan.allocator.allocate(block.bytes.size(), owner_.uniformAlignment_, plan.capacity);
+        if (!offset) return false;
+        binding.offset = *offset;
+    }
+    return true;
+}
+
 bool OpenGLShader::bindParameters() const {
     if (parameters_.blocks.empty()) return true;
     if (!owner_.uniformAlignment_) {
@@ -509,26 +544,17 @@ bool OpenGLShader::bindParameters() const {
     }
     auto& bindings = owner_.uniformBindings_;
     bindings.resize(parameters_.blocks.size());
-    auto allocator = owner_.uniformAllocator_;
-    auto capacity = owner_.uniformCapacity_ ? owner_.uniformCapacity_ : 64 * 1024;
-    bool refreshStorage = owner_.uniformStorageNeedsRefresh_;
-    if (refreshStorage) allocator.reset();
-    const auto reserve = [&] {
-        for (std::size_t index = 0; index < parameters_.blocks.size(); ++index) {
-            const auto offset = allocator.allocate(parameters_.blocks[index].bytes.size(), owner_.uniformAlignment_, capacity);
-            if (!offset) return false;
-            bindings[index].offset = *offset;
-        }
-        return true;
-    };
-    while (!reserve()) {
-        if (capacity > static_cast<std::size_t>((std::numeric_limits<GLsizeiptr>::max)()) / 2) {
+    UploadPlan plan{owner_.uniformAllocator_, owner_.uniformCapacity_ ? owner_.uniformCapacity_ : 64 * 1024,
+        owner_.uniformStorageNeedsRefresh_};
+    if (plan.refreshStorage) plan.allocator.reset();
+    while (!reserveUniformRanges(plan)) {
+        if (plan.capacity > static_cast<std::size_t>((std::numeric_limits<GLsizeiptr>::max)()) / 2) {
             Logger::Error("OpenGL frame uniform storage exhausted.");
             return false;
         }
-        capacity *= 2;
-        allocator.reset();
-        refreshStorage = true;
+        plan.capacity *= 2;
+        plan.allocator.reset();
+        plan.refreshStorage = true;
     }
     if (!owner_.uniformBuffer_) {
         glGenBuffers(1, &owner_.uniformBuffer_);
@@ -543,18 +569,19 @@ bool OpenGLShader::bindParameters() const {
     owner_.previousUniformBuffer_ = static_cast<GLuint>(previous);
     glBindBuffer(GL_UNIFORM_BUFFER, owner_.uniformBuffer_);
     // 先为整个绘制预留区间，再替换存储。前一次绘制的命令继续引用驱动保留的旧存储。
-    if (refreshStorage) glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(capacity), nullptr, GL_STREAM_DRAW);
+    if (plan.refreshStorage) glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(plan.capacity), nullptr, GL_STREAM_DRAW);
     for (std::size_t index = 0; index < parameters_.blocks.size(); ++index) {
         const auto& block = parameters_.blocks[index];
+        if (!bindings[index].needsUpload) continue;
         glBufferSubData(GL_UNIFORM_BUFFER, static_cast<GLintptr>(bindings[index].offset),
             static_cast<GLsizeiptr>(block.bytes.size()), block.bytes.data());
     }
     if (!checkOpenGLErrors("upload shader uniform blocks")) {
         glBindBuffer(GL_UNIFORM_BUFFER, owner_.previousUniformBuffer_);
-        if (refreshStorage) owner_.uniformStorageNeedsRefresh_ = true;
+        if (plan.refreshStorage) owner_.uniformStorageNeedsRefresh_ = true;
         return false;
     }
-    if (refreshStorage) owner_.uniformStorage_.assign(owner_.memory_, StorageClass::Uniform, capacity);
+    if (plan.refreshStorage) owner_.uniformStorage_.assign(owner_.memory_, StorageClass::Uniform, plan.capacity);
     for (std::size_t index = 0; index < parameters_.blocks.size(); ++index) {
         const auto& block = parameters_.blocks[index];
         auto& binding = bindings[index];
@@ -569,11 +596,19 @@ bool OpenGLShader::bindParameters() const {
     }
     if (!checkOpenGLErrors("bind shader uniform blocks")) {
         owner_.restoreDrawParameters();
-        if (refreshStorage) owner_.uniformStorageNeedsRefresh_ = true;
+        if (plan.refreshStorage) owner_.uniformStorageNeedsRefresh_ = true;
         return false;
     }
-    owner_.uniformAllocator_ = allocator;
-    owner_.uniformCapacity_ = capacity;
+    owner_.uniformAllocator_ = plan.allocator;
+    owner_.uniformCapacity_ = plan.capacity;
+    // 上传和绑定都成功才发布偏移。失败的块保留脏标记，下一次绘制会重试。
+    if (plan.refreshStorage) ++owner_.uniformStorageGeneration_;
+    for (std::size_t index = 0; index < parameters_.blocks.size(); ++index) {
+        if (!bindings[index].needsUpload) continue;
+        auto& block = parameters_.blocks[index];
+        block.uploadedGeneration = owner_.uniformStorageGeneration_;
+        block.uploadedOffset = bindings[index].offset;
+    }
     owner_.uniformStorageNeedsRefresh_ = false;
     return true;
 }

@@ -102,10 +102,13 @@ private:
     unsigned int uniformBuffer_ = 0;
     std::size_t uniformAlignment_ = 0;
     std::size_t uniformCapacity_ = 0;
+    // glBufferData 会替换整个存储。以代数区分同一缓冲对象的不同存储，零表示尚未上传。
+    std::uint64_t uniformStorageGeneration_ = 0;
     bool uniformStorageNeedsRefresh_ = true;
     FrameUniformAllocator uniformAllocator_;
     bool drawParameterUploadFailed_ = false;
     struct UniformBinding {
+        bool needsUpload = true;
         std::size_t offset = 0;
         unsigned int slot = 0;
         unsigned int previousName = 0;

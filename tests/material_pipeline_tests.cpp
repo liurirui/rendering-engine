@@ -767,22 +767,31 @@ static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshResource>& geo
         "recreated instance inherited a deleted pose");
 }
 
-class RejectUniformUpload {
+class UniformUploadProbe {
 public:
-    RejectUniformUpload() {
-        triggered = false;
-        nativeUpload_ = glad_glBufferSubData;
+    explicit UniformUploadProbe(bool rejectFirst = false) : rejectFirst_(rejectFirst) {
+        active_ = this;
         glad_glBufferSubData = upload;
     }
-    ~RejectUniformUpload() { glad_glBufferSubData = nativeUpload_; }
-    static inline bool triggered = false;
+    ~UniformUploadProbe() {
+        glad_glBufferSubData = nativeUpload_;
+        active_ = nullptr;
+    }
+    unsigned calls = 0;
 
 private:
-    static inline PFNGLBUFFERSUBDATAPROC nativeUpload_ = nullptr;
+    static inline UniformUploadProbe* active_ = nullptr;
+    PFNGLBUFFERSUBDATAPROC nativeUpload_ = glad_glBufferSubData;
+    bool rejectFirst_;
+
     static void APIENTRY upload(GLenum target, GLintptr offset, GLsizeiptr size, const void* data) {
-        // 只让第一个 UBO 上传产生真实的 GL_INVALID_VALUE。
-        if (target == GL_UNIFORM_BUFFER && !std::exchange(triggered, true)) offset = -1;
-        nativeUpload_(target, offset, size, data);
+        auto& probe = *active_;
+        if (target == GL_UNIFORM_BUFFER) {
+            ++probe.calls;
+            // 仅首个 UBO 上传注入真实的 GL_INVALID_VALUE，不干扰其他缓冲。
+            if (probe.rejectFirst_ && probe.calls == 1) offset = -1;
+        }
+        probe.nativeUpload_(target, offset, size, data);
     }
 };
 
@@ -816,8 +825,8 @@ static void verifySceneErrorBoundary(FaultInjectingContext& context) {
     const glm::ivec4 hostViewport(3, 7, 21, 29);
     glViewport(hostViewport.x, hostViewport.y, hostViewport.z, hostViewport.w);
     {
-        const RejectUniformUpload reject;
-        require(!renderer.render(scene, camera, options) && RejectUniformUpload::triggered &&
+        UniformUploadProbe reject(true);
+        require(!renderer.render(scene, camera, options) && reject.calls != 0 &&
             renderer.getLastRenderGraphStats().failedPassCount == 1,
             "a rejected uniform upload did not fail its scene pass");
     }
@@ -2121,18 +2130,32 @@ void main() { color = vec4(ranged, whole, 0, 1); }
     context.bindPipeline(pipeline);
     engine->setFloat("amount", .5f);
     engine->setFloat("gain", .25f);
-    context.draw(*triangle, 0, 3);
-    require(context.checkErrors("grouped shader with host UBOs") && hostStatePreserved(),
-        "a successful grouped draw changed the host uniform bindings");
     {
-        const RejectUniformUpload reject;
+        UniformUploadProbe uploads;
         context.draw(*triangle, 0, 3);
-        require(RejectUniformUpload::triggered && !context.checkErrors("expected uniform upload failure") && hostStatePreserved(),
+        require(uploads.calls == 2 && context.checkErrors("grouped shader with host UBOs") && hostStatePreserved(),
+            "first draw did not upload both blocks or changed the host uniform bindings");
+        engine->setFloat("amount", .5f);
+        context.draw(*triangle, 0, 3);
+        require(uploads.calls == 2 && hostStatePreserved(), "unchanged uniforms were uploaded twice");
+        engine->setFloat("amount", .75f);
+        context.draw(*triangle, 0, 3);
+        require(uploads.calls == 3 && hostStatePreserved(), "changing Draw uploaded View again");
+        context.beginViewParameters();
+        context.draw(*triangle, 0, 3);
+        require(uploads.calls == 5 && hostStatePreserved(), "new storage reused ranges from the previous view");
+    }
+    // 变更 View 后强制上传失败，直接与间接绘制都必须重试该块。
+    engine->setFloat("gain", .5f);
+    {
+        UniformUploadProbe reject(true);
+        context.draw(*triangle, 0, 3);
+        require(reject.calls != 0 && !context.checkErrors("expected uniform upload failure") && hostStatePreserved(),
             "a rejected grouped draw changed the host bindings or lost the error");
     }
     {
-        const RejectUniformUpload reject;
-        require(!context.drawIndirect(*triangle, *indirect, 0) && RejectUniformUpload::triggered &&
+        UniformUploadProbe reject(true);
+        require(!context.drawIndirect(*triangle, *indirect, 0) && reject.calls != 0 &&
             hostStatePreserved() && context.checkErrors("reported indirect upload failure"),
             "indirect draw did not return its upload failure or changed the host bindings");
     }
