@@ -219,17 +219,22 @@ void drawSelectedFace(const SceneNode& node, const Mesh& mesh, std::uint32_t fac
 
 // 图标只在工作台绘制。拾取和绘制共用相同的逻辑像素半径与稳定投影。
 SceneNode::Id lightIcons(Scene& scene, const CameraView& view, const WorkspaceRect& image, float scale, bool draw, glm::vec2 mouse = {}) {
-    auto* list = ImGui::GetForegroundDrawList();
+    auto* list = draw ? ImGui::GetForegroundDrawList() : nullptr;
+    const auto projection = view.viewProjection();
     SceneNode::Id hit = 0;
     const float r = 9.f * scale;
+    const auto low = list ? list->GetClipRectMin() : ImVec2{};
+    const auto high = list ? list->GetClipRectMax() : ImVec2{};
+    // 保留外圈与抗锯齿边缘。拾取仍按原逻辑像素半径判断，不受绘制裁剪区影响。
+    const float padding = r + 2.f * scale + 2.f;
     float best = (r + 3.f) * (r + 3.f);
     for (const auto* node : scene.getVisibleRenderNodes()) {
         const auto& light = node->getLight();
         if (!light) continue;
         ImVec2 p;
-        const auto clip = view.viewProjection() * node->getTransform().worldMatrix()[3];
+        const auto clip = projection * node->getTransform().worldMatrix()[3];
         if (!clipPointToScreen(clip, image, p) || std::abs(clip.z) > clip.w) continue;
-        if (!draw) {
+        if (!list) {
             const float d = (p.x - mouse.x) * (p.x - mouse.x) + (p.y - mouse.y) * (p.y - mouse.y);
             if (d <= best) {
                 hit = node->getId();
@@ -237,6 +242,8 @@ SceneNode::Id lightIcons(Scene& scene, const CameraView& view, const WorkspaceRe
             }
             continue;
         }
+        if (p.x + padding < low.x || p.x - padding > high.x ||
+            p.y + padding < low.y || p.y - padding > high.y) continue;
         const auto ink = light->enabled ? IM_COL32(255, 211, 100, 255) : IM_COL32(153, 162, 176, 255);
         list->AddCircleFilled(p, r + 2.f * scale, IM_COL32(20, 24, 30, 220));
         const auto at = [&](float x, float y) { return ImVec2(p.x + x * r, p.y + y * r); };
@@ -461,15 +468,105 @@ void EditorUI::drawHierarchyNode(Scene& scene, SceneNode& object, SceneNode*& se
     ImGui::PopID();
 }
 
+namespace {
+constexpr int kUniformScaleHandle = 3;
+constexpr int kRingSegments = 48;
+
+// 平移、缩放只需要一条线段。旋转环使用相同的屏幕折线做绘制和拾取，避免每帧分配。
+struct GizmoPath {
+    std::array<ImVec2, kRingSegments + 1> points;
+    int count = 0;
+};
+
+using GizmoPaths = std::array<GizmoPath, 3>;
+
+void projectGizmoPaths(GizmoPaths& paths, const glm::vec3& pivot, const ImVec2& screenPivot,
+    const glm::mat3& axes, float length, TransformTool tool, const glm::mat4& viewProjection,
+    const WorkspaceRect& image) {
+    for (int axis = 0; axis < 3; ++axis) {
+        auto& path = paths[axis];
+        ImVec2 end;
+        if (!projectWorldPoint(pivot + axes[axis] * length, viewProjection, image, end)) continue;
+        if (tool != TransformTool::Rotate) {
+            path.points[0] = screenPivot;
+            path.points[1] = end;
+            path.count = 2;
+            continue;
+        }
+        const float radius = length * .82f;
+        for (int i = 0; i <= kRingSegments; ++i) {
+            const float angle = (static_cast<float>(i) / kRingSegments) * glm::two_pi<float>();
+            const auto point = pivot + radius *
+                (std::cos(angle) * axes[(axis + 1) % 3] + std::sin(angle) * axes[(axis + 2) % 3]);
+            if (projectWorldPoint(point, viewProjection, image, path.points[path.count])) ++path.count;
+        }
+    }
+}
+
+int hitGizmo(const GizmoPaths& paths, const ImVec2& pivot, TransformTool tool,
+    const ImVec2& mouse, float radius) {
+    // 等比缩放的中心手柄优先于从中心出发的三条轴。
+    if (tool == TransformTool::Scale && glm::length(glm::vec2(mouse.x - pivot.x, mouse.y - pivot.y)) < radius)
+        return kUniformScaleHandle;
+    int nearest = -1;
+    float best = radius;
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto& path = paths[axis];
+        for (int i = 1; i < path.count; ++i) {
+            const float distance = distanceToSegment(mouse, path.points[i - 1], path.points[i]);
+            if (distance < best) {
+                best = distance;
+                nearest = axis;
+            }
+        }
+    }
+    return nearest;
+}
+
+void drawGizmo(ImDrawList* list, const GizmoPaths& paths, const ImVec2& pivot,
+    TransformTool tool, int active, float scale) {
+    const auto square = [&](ImVec2 center, float radius, ImU32 color) {
+        list->AddRectFilled(ImVec2(center.x - radius, center.y - radius),
+            ImVec2(center.x + radius, center.y + radius), color);
+    };
+    const ImU32 highlight = IM_COL32(255, 220, 70, 255);
+    const ImU32 center = IM_COL32(240, 240, 240, 255);
+    const float thickness = (tool == TransformTool::Rotate ? 2.5f : 3.f) * scale;
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto& path = paths[axis];
+        if (path.count < 2) continue;
+        const ImU32 color = active == axis ? highlight : kAxisColors[axis];
+        for (int i = 1; i < path.count; ++i)
+            list->AddLine(path.points[i - 1], path.points[i], color, thickness);
+        if (tool == TransformTool::Rotate) continue;
+        const auto end = path.points[1];
+        if (tool == TransformTool::Scale) {
+            square(end, 5.f * scale, color);
+            continue;
+        }
+        const glm::vec2 axisDirection(end.x - pivot.x, end.y - pivot.y);
+        const float length = glm::length(axisDirection);
+        if (length <= 1.e-4f) continue;
+        const auto direction = axisDirection / length;
+        const glm::vec2 perpendicular(-direction.y, direction.x);
+        const ImVec2 base(end.x - direction.x * 14.f * scale, end.y - direction.y * 14.f * scale);
+        list->AddTriangleFilled(end,
+            ImVec2(base.x + perpendicular.x * 6.f * scale, base.y + perpendicular.y * 6.f * scale),
+            ImVec2(base.x - perpendicular.x * 6.f * scale, base.y - perpendicular.y * 6.f * scale), color);
+    }
+    if (tool == TransformTool::Scale)
+        square(pivot, 6.f * scale, active == kUniformScaleHandle ? highlight : center);
+    else
+        list->AddCircleFilled(pivot, 5.f * scale, center);
+}
+} // 匿名命名空间结束
+
 bool EditorUI::applyGizmoDelta(ProjectTransforms& transforms, const CameraView& view, const glm::vec2& viewportSize,
     const glm::vec2& mousePosition) {
     const ImVec2 pointer(pointerInput_.pointer.x, pointerInput_.pointer.y);
     if (!transforms.matches(selection_.items()) || !ImGui::IsMousePosValid(&pointer)) return false;
-    const float pixels = glm::dot(mousePosition - gizmoDragStartMouse_, gizmoDragAxisScreen_);
-    TransformDelta delta{gizmoOperation_, dragPivot_, gizmoAxisWorld_, pixels * gizmoWorldPerPixel_, snap_};
-    if (gizmoOperation_ == GizmoOperation::Scale) {
-        delta.amount = (std::max)(.01f, 1.f + pixels * .01f);
-    } else if (gizmoOperation_ == GizmoOperation::Rotate) {
+    TransformDelta delta{gizmoOperation_, dragPivot_, gizmoAxisWorld_, 0.f, snap_};
+    if (gizmoOperation_ == GizmoOperation::Rotate) {
         glm::vec3 hit;
         if (!intersectMouseRayPlane(view, mousePosition, viewportSize, dragPivot_, gizmoRotationPlaneNormal_, hit) ||
             glm::length(hit - dragPivot_) < 1.e-4f) return false;
@@ -477,151 +574,64 @@ bool EditorUI::applyGizmoDelta(ProjectTransforms& transforms, const CameraView& 
         // 右手系有符号夹角使用起拖时的世界轴与主选原点，不能随着预览的旋转漂移。
         delta.amount = glm::degrees(std::atan2(glm::dot(gizmoRotationPlaneNormal_,
             glm::cross(gizmoRotationStartVector_, current)), glm::dot(gizmoRotationStartVector_, current)));
+    } else {
+        const float pixels = glm::dot(mousePosition - gizmoDragStartMouse_, gizmoDragAxisScreen_);
+        delta.amount = gizmoOperation_ == GizmoOperation::Scale
+            ? (std::max)(.01f, 1.f + pixels * .01f) : pixels * gizmoWorldPerPixel_;
     }
     return transforms.preview(delta);
 }
 
 bool EditorUI::transformGizmo(SceneNode& object, const Bounds& selectionBounds, const CameraView& view,
     const WorkspaceRect& image, float uiScale, ProjectDocument* input) {
-    Transform& transform = object.getTransform();
-
     const glm::mat4 viewProjection = view.viewProjection();
-    gizmoPivot_ = glm::vec3(transform.worldMatrix()[3]);
-    const float cameraDistance = glm::max(glm::length(view.position - gizmoPivot_), 0.25f);
-    const float axisLength = cameraDistance * 0.16f;
-
-    ImDrawList* drawList = ImGui::GetForegroundDrawList();
-    if (!input) drawSelectionOutline(drawList, viewProjection, image, selectionBounds);
+    auto* drawList = input ? nullptr : ImGui::GetForegroundDrawList();
+    if (drawList) drawSelectionOutline(drawList, viewProjection, image, selectionBounds);
     if (gizmoOperation_ == GizmoOperation::Select) return false;
 
     const auto axes = transformAxes(object, space_);
     if (!axes) return false;
-    ImVec2 pivotScreen;
-    if (!projectWorldPoint(gizmoPivot_, viewProjection, image, pivotScreen)) return false;
-    const ImVec2 mouse(pointerInput_.pointer.x, pointerInput_.pointer.y);
-    std::array<ImVec2, 3> endPoints;
-    std::array<glm::vec2, 3> dragDirections;
-    std::array<std::vector<ImVec2>, 3> rotationRings;
-    std::array<bool, 3> visibleAxes{};
-    int hoveredAxis = -1;
-    const float hitRadius = 10.f * uiScale;
-    float nearestDistance = hitRadius;
-    for (int axis = 0; axis < 3; ++axis) {
-        if (!projectWorldPoint(gizmoPivot_ + (*axes)[axis] * axisLength, viewProjection,
-            image, endPoints[axis])) continue;
-        visibleAxes[axis] = true;
-        dragDirections[axis] = glm::vec2(endPoints[axis].x - pivotScreen.x, endPoints[axis].y - pivotScreen.y);
-        float distance = distanceToSegment(mouse, pivotScreen, endPoints[axis]);
-        if (gizmoOperation_ == GizmoOperation::Rotate) {
-            constexpr int segments = 48;
-            const float ringRadius = axisLength * 0.82f;
-            for (int segment = 0; segment <= segments; ++segment) {
-                const float angle = (static_cast<float>(segment) / static_cast<float>(segments)) * glm::two_pi<float>();
-                const glm::vec3 ringPoint = gizmoPivot_ + ringRadius *
-                    (std::cos(angle) * (*axes)[(axis + 1) % 3] + std::sin(angle) * (*axes)[(axis + 2) % 3]);
-                ImVec2 screenPoint;
-                if (projectWorldPoint(ringPoint, viewProjection, image, screenPoint)) {
-                    rotationRings[axis].push_back(screenPoint);
-                }
-            }
-            distance = hitRadius;
-            for (size_t point = 1; point < rotationRings[axis].size(); ++point) {
-                distance = glm::min(distance, distanceToSegment(mouse, rotationRings[axis][point - 1], rotationRings[axis][point]));
-            }
-            ImVec2 dragPoint;
-            if (projectWorldPoint(gizmoPivot_ + ringRadius * (*axes)[(axis + 1) % 3], viewProjection,
-                image, dragPoint)) {
-                dragDirections[axis] = glm::vec2(dragPoint.x - pivotScreen.x, dragPoint.y - pivotScreen.y);
-            }
-        }
-        if (distance < nearestDistance) {
-            nearestDistance = distance;
-            hoveredAxis = axis;
-        }
-    }
-
-    if (gizmoOperation_ == GizmoOperation::Scale) {
-        const float centerDistance = std::sqrt((mouse.x - pivotScreen.x) * (mouse.x - pivotScreen.x) +
-            (mouse.y - pivotScreen.y) * (mouse.y - pivotScreen.y));
-        if (centerDistance < hitRadius) hoveredAxis = 3;
-    }
-
-    if (!input) {
-        for (int axis = 0; axis < 3; ++axis) {
-            if (!visibleAxes[axis]) continue;
-            const ImU32 color = activeGizmoAxis_ == axis ? IM_COL32(255, 220, 70, 255) : kAxisColors[axis];
-            if (gizmoOperation_ == GizmoOperation::Rotate) {
-                // 旋转环由操作平面上的世界坐标投影，命中也使用同一组线段。
-                for (size_t point = 1; point < rotationRings[axis].size(); ++point) {
-                    drawList->AddLine(rotationRings[axis][point - 1], rotationRings[axis][point], color, 2.5f * uiScale);
-                }
-            }
-            else {
-                drawList->AddLine(pivotScreen, endPoints[axis], color, 3.0f * uiScale);
-                if (gizmoOperation_ == GizmoOperation::Scale) {
-                    drawList->AddRectFilled(ImVec2(endPoints[axis].x - 5.0f * uiScale, endPoints[axis].y - 5.0f * uiScale),
-                        ImVec2(endPoints[axis].x + 5.0f * uiScale, endPoints[axis].y + 5.0f * uiScale), color);
-                }
-                else {
-                    // Move 模式使用箭头而不是圆点，清晰表达可沿该轴正方向平移。
-                    const glm::vec2 axisDirection(endPoints[axis].x - pivotScreen.x,
-                        endPoints[axis].y - pivotScreen.y);
-                    const float axisLengthOnScreen = glm::length(axisDirection);
-                    if (axisLengthOnScreen > 1e-4f) {
-                        const glm::vec2 direction = axisDirection / axisLengthOnScreen;
-                        const glm::vec2 perpendicular(-direction.y, direction.x);
-                        const ImVec2 base(endPoints[axis].x - direction.x * 14.0f * uiScale,
-                            endPoints[axis].y - direction.y * 14.0f * uiScale);
-                        drawList->AddTriangleFilled(endPoints[axis],
-                            ImVec2(base.x + perpendicular.x * 6.0f * uiScale, base.y + perpendicular.y * 6.0f * uiScale),
-                            ImVec2(base.x - perpendicular.x * 6.0f * uiScale, base.y - perpendicular.y * 6.0f * uiScale), color);
-                    }
-                }
-            }
-        }
-        if (gizmoOperation_ == GizmoOperation::Scale) {
-            const ImU32 centerColor = activeGizmoAxis_ == 3 ? IM_COL32(255, 220, 70, 255) : IM_COL32(240, 240, 240, 255);
-            drawList->AddRectFilled(ImVec2(pivotScreen.x - 6.0f * uiScale, pivotScreen.y - 6.0f * uiScale),
-                ImVec2(pivotScreen.x + 6.0f * uiScale, pivotScreen.y + 6.0f * uiScale), centerColor);
-        }
-        else {
-            drawList->AddCircleFilled(pivotScreen, 5.0f * uiScale, IM_COL32(240, 240, 240, 255));
-        }
-
+    gizmoPivot_ = glm::vec3(object.getTransform().worldMatrix()[3]);
+    ImVec2 pivot;
+    if (!projectWorldPoint(gizmoPivot_, viewProjection, image, pivot)) return false;
+    const float axisLength = glm::max(glm::length(view.position - gizmoPivot_), .25f) * .16f;
+    GizmoPaths paths;
+    projectGizmoPaths(paths, gizmoPivot_, pivot, *axes, axisLength, gizmoOperation_, viewProjection, image);
+    if (drawList) {
+        drawGizmo(drawList, paths, pivot, gizmoOperation_, activeGizmoAxis_, uiScale);
         return false;
     }
 
-    const auto localMouse = glm::vec2(mouse.x, mouse.y) - glm::vec2(image.origin);
-    if (activeGizmoAxis_ < 0 && hoveredAxis >= 0 && pointerInput_.leftPressed) {
-        activeGizmoAxis_ = hoveredAxis;
-        gizmoDragStartMouse_ = localMouse;
-        const glm::vec2 projectedAxis = hoveredAxis == 3 ? glm::vec2(0.707f, -0.707f) : dragDirections[hoveredAxis];
-        const float projectedAxisLength = glm::length(projectedAxis);
-        gizmoDragAxisScreen_ = projectedAxisLength > 1e-4f ? projectedAxis / projectedAxisLength : glm::vec2(1.0f, 0.0f);
-        gizmoAxisWorld_ = hoveredAxis == 3 ? glm::vec3(0.0f) : (*axes)[hoveredAxis];
-        dragPivot_ = gizmoPivot_;
-        gizmoWorldPerPixel_ = hoveredAxis != 3 && projectedAxisLength > 1e-4f
-            ? axisLength / projectedAxisLength : 0.0f;
-        if (gizmoOperation_ == GizmoOperation::Rotate) {
-            gizmoRotationPlaneNormal_ = (*axes)[hoveredAxis];
-            glm::vec3 hitPoint;
-            if (!intersectMouseRayPlane(view, gizmoDragStartMouse_, glm::vec2(image.size),
-                gizmoPivot_, gizmoRotationPlaneNormal_, hitPoint)) {
-                activeGizmoAxis_ = -1;
-                return false;
-            }
-            const glm::vec3 startVector = hitPoint - gizmoPivot_;
-            if (glm::dot(startVector, startVector) < 1e-8f) {
-                activeGizmoAxis_ = -1;
-                return false;
-            }
-            gizmoRotationStartVector_ = glm::normalize(startVector);
+    const ImVec2 mouse(pointerInput_.pointer.x, pointerInput_.pointer.y);
+    const int hoveredAxis = hitGizmo(paths, pivot, gizmoOperation_, mouse, 10.f * uiScale);
+    if (hoveredAxis < 0) return false;
+    if (activeGizmoAxis_ >= 0 || !pointerInput_.leftPressed) return true;
+
+    gizmoDragStartMouse_ = glm::vec2(mouse.x, mouse.y) - glm::vec2(image.origin);
+    dragPivot_ = gizmoPivot_;
+    const bool uniform = hoveredAxis == kUniformScaleHandle;
+    gizmoAxisWorld_ = uniform ? glm::vec3(0.f) : (*axes)[hoveredAxis];
+    if (gizmoOperation_ == GizmoOperation::Rotate) {
+        gizmoRotationPlaneNormal_ = gizmoAxisWorld_;
+        glm::vec3 hit;
+        if (!intersectMouseRayPlane(view, gizmoDragStartMouse_, glm::vec2(image.size),
+            dragPivot_, gizmoRotationPlaneNormal_, hit)) return false;
+        const auto start = hit - dragPivot_;
+        if (glm::dot(start, start) < 1.e-8f) return false;
+        gizmoRotationStartVector_ = glm::normalize(start);
+    } else {
+        glm::vec2 direction(.707f, -.707f);
+        if (!uniform) {
+            const auto end = paths[hoveredAxis].points[1];
+            direction = glm::vec2(end.x - pivot.x, end.y - pivot.y);
         }
-        transformRejected_ = !input->transforms().begin(selection_.items());
-        if (transformRejected_) activeGizmoAxis_ = -1;
-        return true;
+        const float length = glm::length(direction);
+        gizmoDragAxisScreen_ = length > 1.e-4f ? direction / length : glm::vec2(1.f, 0.f);
+        gizmoWorldPerPixel_ = !uniform && length > 1.e-4f ? axisLength / length : 0.f;
     }
-    return hoveredAxis >= 0;
+    transformRejected_ = !input->transforms().begin(selection_.items());
+    if (!transformRejected_) activeGizmoAxis_ = hoveredAxis;
+    return true;
 }
 
 void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFirst) {
@@ -801,10 +811,12 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     }
     if (!actions.beginScene) return;
     const auto& image = previous->layout.image;
-    auto* selected = scene.findNode(selectedNodeId());
-    auto* mesh = selection_.primary().mesh(scene);
-    if (!scene.isVisibleInHierarchy(selected)) activeGizmoAxis_ = -1;
-    else if (transformGizmo(*selected, scene.visibleWorldBounds(*selected, mesh), previous->camera, image, previous->layout.uiScale, &document)) return;
+    if (gizmoOperation_ != GizmoOperation::Select) {
+        auto* selected = scene.findNode(selectedNodeId());
+        // 命中只需要主选坐标轴。选框包围盒由实际绘制时计算。
+        if (scene.isVisibleInHierarchy(selected) &&
+            transformGizmo(*selected, {}, previous->camera, image, previous->layout.uiScale, &document)) return;
+    }
 
     // 按下即反馈点选。超过阈值改为框选，取消或叠加选择时使用按下前的集合。
     if (gizmoOperation_ == GizmoOperation::Select && pointerInput_.leftDown)
@@ -1711,15 +1723,6 @@ void EditorUI::drawInspector(PanelContext& ui) {
         inspectedFace.lod = selectedMesh->lod;
     };
     const auto checkFace = [&] { inspectedFace.validate(scene, selectedMesh); };
-    const auto drawMaterial = [&] {
-        if (!selectedMesh || !ImGui::CollapsingHeader(uiText("Material"), ImGuiTreeNodeFlags_DefaultOpen)) return;
-        const auto material = selectedMesh->resolvedMaterial();
-        if (material.shadingModel == ShadingModel::Toon && material.toonOutlineWidth > 0.f &&
-            !material.isTransparent() && frame.sceneSamples > 1)
-            ImGui::TextDisabled(uiText("Toon outline requires single-sample scene depth"));
-        if (inspector_.draw(scene, *selectedMesh, history, scenePresented, &textures, &document.materialPreview()))
-            frameOptions.resetMotionHistory = true;
-    };
     ImGui::TextWrapped("%s", nodeCaption(*selectedObject));
     const auto* lock = uiText(pinned.node ? "Unlock" : "Lock");
     sameLineIfFits(lock);
@@ -1834,12 +1837,24 @@ void EditorUI::drawInspector(PanelContext& ui) {
     ImGui::EndDisabled();
     const bool materialFirst = materialFirst_ || (locatedSlot_.slot &&
         locatedSlot_ == (pinned.node ? pinned : selection_.primary()));
+    // 网格和材质检查器共用实际检查的槽。锁定时它可能属于主选以外的节点。
+    const auto inspectedSlot = selectedMesh ? MeshTarget::capture(scene, *selectedObject, *selectedMesh) : MeshTarget{};
+    const auto drawMaterial = [&] {
+        if (!selectedMesh || !ImGui::CollapsingHeader(uiText("Material"), ImGuiTreeNodeFlags_DefaultOpen)) return;
+        if (frame.sceneSamples > 1) {
+            const auto material = selectedMesh->resolvedMaterial();
+            if (material.shadingModel == ShadingModel::Toon && material.toonOutlineWidth > 0.f && !material.isTransparent())
+                ImGui::TextDisabled(uiText("Toon outline requires single-sample scene depth"));
+        }
+        if (inspector_.draw(scene, inspectedSlot, history, scenePresented, &textures, &document.materialPreview()))
+            frameOptions.resetMotionHistory = true;
+    };
     if (materialFirst) drawMaterial();
     // 载入、撤销和重做都可能切换当前级别，面板提交前须再次核对面号。
     checkFace();
     if (selectedMesh && ImGui::CollapsingHeader(uiText("Mesh"), ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto previousFace = inspectedFace.index;
-        if (meshInspector_.draw(scene, *selectedMesh, history, assetManager, inspectedFace.index))
+        if (meshInspector_.draw(scene, inspectedSlot, history, assetManager, inspectedFace.index))
             frameOptions.resetMotionHistory = true;
         if (previousFace != inspectedFace.index) rememberFace();
         // 锁定期间检查器独立保存范围，主选与锁定项相同才同步视口。

@@ -147,11 +147,20 @@ std::optional<SelectionItem> MeshInspector::drawSlots(const Scene& scene, const 
     std::size_t count = 0;
     const auto matches = [&](std::string_view name) { return name.find(slotFilter_) != std::string_view::npos; };
     const auto visit = [&](auto&& self, const SceneNode& node) -> void {
-        for (const auto& slot : node.getMeshes()) {
-            if (*slotFilter_ && !matches(nodeCaption(node)) && !matches(meshCaption(*slot)) &&
-                !matches(slot->materialSlot) && !matches(materialName(slot->effectiveMaterialAsset()))) continue;
-            if (count >= start && count - start < rows.size()) rows[count - start] = {&node, slot.get()};
-            ++count;
+        const auto& slots = node.getMeshes();
+        if (!*slotFilter_ || matches(nodeCaption(node))) {
+            // 整个节点都匹配时直接合计槽数，只访问与当前页重叠的槽。
+            const auto first = (std::max)(start, count);
+            const auto end = (std::min)(start + rows.size(), count + slots.size());
+            for (auto i = first; i < end; ++i) rows[i - start] = {&node, slots[i - count].get()};
+            count += slots.size();
+        } else {
+            for (const auto& slot : slots) {
+                if (!matches(meshCaption(*slot)) && !matches(slot->materialSlot) &&
+                    !matches(materialName(slot->effectiveMaterialAsset()))) continue;
+                if (count >= start && count - start < rows.size()) rows[count - start] = {&node, slot.get()};
+                ++count;
+            }
         }
         for (const auto& child : node.getChildren()) self(self, *child);
     };
@@ -201,10 +210,17 @@ std::optional<SelectionItem> MeshInspector::drawSlots(const Scene& scene, const 
 
 bool MeshInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, AssetManager& assets,
     std::optional<std::uint32_t>& face) {
-    const auto target = MeshTarget::capture(scene, mesh);
-    if (!target) return false;
-    if (!target_ || !target_->sameTarget(*target)) {
-        target_ = target;
+    const auto slot = MeshTarget::capture(scene, mesh);
+    return slot && draw(scene, *slot, history, assets, face);
+}
+
+bool MeshInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& history, AssetManager& assets,
+    std::optional<std::uint32_t>& face) {
+    auto* selected = slot.resolve(scene);
+    if (!selected) return false;
+    auto& mesh = *selected;
+    if (!target_ || !target_->sameTarget(slot)) {
+        target_ = slot;
         scope_.reset();
         status_.clear();
     }

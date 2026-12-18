@@ -20,12 +20,20 @@ std::string materialKey(const Mesh& mesh) {
 }
 
 std::optional<MaterialTarget> MaterialTarget::capture(const Scene& scene, const Mesh& mesh, MaterialScope scope) {
+    const auto slot = MeshTarget::capture(scene, mesh);
+    return slot ? fromSlot(*slot, mesh, scope) : std::nullopt;
+}
+
+std::optional<MaterialTarget> MaterialTarget::capture(Scene& scene, const MeshTarget& slot, MaterialScope scope) {
+    const auto* mesh = slot.resolve(scene);
+    return mesh ? fromSlot(slot, *mesh, scope) : std::nullopt;
+}
+
+std::optional<MaterialTarget> MaterialTarget::fromSlot(const MeshTarget& slot, const Mesh& mesh, MaterialScope scope) {
     if (!mesh.effectiveMaterialAsset() || (scope != MaterialScope::Instance && scope != MaterialScope::Shared))
         return std::nullopt;
-    const auto target = MeshTarget::capture(scene, mesh);
-    if (!target) return std::nullopt;
     MaterialTarget result;
-    result.mesh_ = *target;
+    result.mesh_ = slot;
     result.asset_ = mesh.effectiveMaterialAsset();
     result.assetKey_ = materialKey(mesh);
     result.scope_ = scope;

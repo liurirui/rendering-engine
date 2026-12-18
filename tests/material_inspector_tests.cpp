@@ -75,11 +75,14 @@ void verifyMeshInspector() {
     auto& empty = add(false);
 
     const auto activate = [&](Mesh& mesh, const char* label, const MaterialAsset* material = nullptr) {
+        const auto slot = MeshTarget::capture(scene, mesh).value();
         const auto frame = [&](bool schedule) {
             ImGui::NewFrame();
             ImGui::SetNextWindowSize(ImVec2(1000, 3200));
             ImGui::Begin("Mesh inspector");
-            const bool changed = inspector.draw(scene, mesh, history, assets, face);
+            // 通过兼容入口定位控件，再从工作台使用的槽入口触发，二者必须沿用同一状态。
+            const bool changed = schedule ? inspector.draw(scene, mesh, history, assets, face)
+                                          : inspector.draw(scene, slot, history, assets, face);
             if (schedule) {
                 ImGui::PushID(&mesh);
                 if (material) ImGui::PushID(material);
@@ -126,6 +129,42 @@ void verifyMeshInspector() {
     require(!activate(second, "Normals") && history.canRedo(), "new selection inherited an active shared scope");
 }
 
+void verifySlotPage() {
+    Scene scene("slot pages");
+    MeshInspector inspector;
+    auto parent = std::make_unique<SceneNode>();
+    auto child = std::make_unique<SceneNode>();
+    auto* root = parent.get();
+    auto* owner = child.get();
+    // 每页四槽。父节点的三槽和子节点首槽占满第一页，第二页从子节点的第二槽开始。
+    for (int i = 0; i < 3; ++i) {
+        parent->addMesh(std::make_unique<Mesh>());
+        child->addMesh(std::make_unique<Mesh>());
+    }
+    require(scene.attach(std::move(parent)) && scene.attach(std::move(child), root), "slot fixture failed");
+    const auto* target = owner->getMeshes()[1].get();
+    const auto frame = [&](const char* next = nullptr, const Mesh* mesh = nullptr) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(1000, 3200));
+        ImGui::Begin("Slots");
+        const auto chosen = inspector.drawSlots(scene, *root, true);
+        if (next) {
+            if (mesh) ImGui::PushID(mesh);
+            ImGui::ActivateItemByID(ImGui::GetID(next));
+            if (mesh) ImGui::PopID();
+        }
+        ImGui::End();
+        ImGui::Render();
+        return chosen;
+    };
+    frame("Next page");
+    frame();
+    frame("Edit slot", target);
+    const auto chosen = frame();
+    require(chosen && chosen->node == owner->getId() && chosen->mesh(scene) == target,
+        "slot page crossed node or slot boundary");
+}
+
 void run() {
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
@@ -141,7 +180,9 @@ void run() {
     }
     auto& mesh = *node->getMeshes()[0];
     auto& other = *node->getMeshes()[1];
+    auto* owner = node.get();
     require(scene.attach(std::move(node)), "fixture setup failed");
+    const auto slot = MeshTarget::capture(scene, *owner, mesh);
     MaterialInspector inspector;
     EditHistory history;
     // 只验证选择器入口和取消，不创建窗口或提交任何图形命令。
@@ -167,7 +208,7 @@ void run() {
             ImGui::Render();
             return false;
         }
-        changed |= inspector.draw(scene, mesh, history, true, &textures);
+        changed |= inspector.draw(scene, slot, history, true, &textures);
         if (next) {
             if (id) {
                 ImGui::PushID(&mesh);
@@ -256,6 +297,7 @@ void run() {
         "drag merged with previous override or required more than one undo");
     require(frame(nullptr) && !mesh.hasMaterialOverrides(), "override did not remain an independent command");
     verifyMeshInspector();
+    verifySlotPage();
 }
 }
 

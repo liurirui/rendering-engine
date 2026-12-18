@@ -124,15 +124,23 @@ void run() {
     auto& mesh = *a->getMeshes()[1];
     auto shared = MaterialTarget::capture(scene, mesh, MaterialScope::Shared).value();
     auto instance = MaterialTarget::capture(scene, mesh, MaterialScope::Instance).value();
+    // 面板锁定后，主选可以移到同名同材质的另一节点。沿用已知槽时仍须严格区分所属节点。
+    const auto selected = MeshTarget::capture(scene, *a, mesh);
+    require(MaterialTarget::capture(scene, selected, MaterialScope::Instance).value().sameTarget(instance) &&
+        MaterialTarget::capture(scene, selected, MaterialScope::Shared).value().sameTarget(shared) &&
+        !MaterialTarget::capture(scene, MeshTarget::capture(scene, *b, mesh), MaterialScope::Instance),
+        "located material slot lost its owner or scope");
     require(shared.assetKey() == source->materialKey && shared.affectedNodes(scene).size() == 2 &&
         instance.affectedNodes(scene) == std::vector<SceneNode::Id>{a->getId()}, "wrong affected objects");
     auto& oldSlot = *b->getMeshes().back();
-    auto removed = MaterialTarget::capture(scene, oldSlot, MaterialScope::Instance).value();
+    const auto oldTarget = MeshTarget::capture(scene, *b, oldSlot);
+    auto removed = MaterialTarget::capture(scene, oldTarget, MaterialScope::Instance).value();
     require(editMaterial(history, scene, removed, {{"opacity", .4f}}), "slot edit failed");
     auto replacement = std::make_unique<Mesh>(oldSlot);
     require(b->removeMesh(oldSlot.slotId()), "could not remove edited slot");
     b->addMesh(std::move(replacement));
-    require(!removed.resolve(scene) && !history.undo(scene) && history.canUndo() &&
+    require(!removed.resolve(scene) && !MaterialTarget::capture(scene, oldTarget, MaterialScope::Instance) &&
+        !history.undo(scene) && history.canUndo() &&
         b->getMeshes().back()->resolvedMaterial().opacity == .4f, "undo edited replacement slot");
     b->getMeshes().back()->resetMaterialInstance();
     history.clear();
@@ -158,10 +166,14 @@ void run() {
     Scene other("editing");
     auto detached = scene.detach(a);
     require(!history.undo(scene) && !history.undo(other) && !instance.resolve(scene) &&
+        !MaterialTarget::capture(scene, selected, MaterialScope::Instance) &&
+        !MaterialTarget::capture(other, selected, MaterialScope::Instance) &&
         asset->material.opacity == .5f, "stale target was modified");
     require(scene.attach(std::move(detached)) && history.undo(scene), "failed undo moved cursor");
     mesh.materialAsset = std::make_shared<MaterialAsset>();
     require(!history.redo(scene) && !shared.resolve(scene), "late edit crossed asset version");
+    const auto rebound = MaterialTarget::capture(scene, selected, MaterialScope::Shared).value();
+    require(rebound.resolve(scene) == &mesh && !rebound.sameTarget(shared), "located slot reused stale material");
     mesh.materialAsset = asset;
     asset->material.opacity = .125f;
     require(!history.redo(scene) && asset->material.opacity == .125f, "redo overwrote external edit");

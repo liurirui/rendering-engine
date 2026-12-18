@@ -10,6 +10,8 @@ enum class MaterialScope { Instance, Shared };
 class MaterialTarget {
 public:
     static std::optional<MaterialTarget> capture(const Scene& scene, const Mesh& mesh, MaterialScope scope);
+    // 已定位的槽仍需核对场景和来源版本。材质以本次捕获时的实际绑定为准。
+    static std::optional<MaterialTarget> capture(Scene& scene, const MeshTarget& slot, MaterialScope scope);
     Mesh* resolve(Scene& scene) const;
     bool sameTarget(const MaterialTarget& other) const;
     SceneNode::Id nodeId() const { return mesh_.nodeId(); }
@@ -21,6 +23,7 @@ public:
 
 private:
     MaterialTarget() = default;
+    static std::optional<MaterialTarget> fromSlot(const MeshTarget& slot, const Mesh& mesh, MaterialScope scope);
     MeshTarget mesh_;
     std::string assetKey_;
     MaterialScope scope_ = MaterialScope::Instance;

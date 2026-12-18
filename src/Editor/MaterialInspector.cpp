@@ -5,6 +5,7 @@
 #include <imgui_internal.h>
 #include <algorithm>
 #include <array>
+#include <utility>
 #include <Assets/MeshResource.h>
 
 namespace realtimerenderingengine {
@@ -212,34 +213,59 @@ bool MaterialInspector::previewValue(MaterialPreview& preview, const std::vector
 }
 
 bool MaterialInspector::drawBatch(Scene& scene, const WorkbenchSelection& selection, MaterialPreview& preview) {
-    std::vector<MaterialTarget> targets;
+    const auto selectedSlot = [](const SceneNode* node, SelectionItem item) -> Mesh* {
+        if (!node) return nullptr;
+        if (item.slot) return node->findMesh(*item.slot);
+        const auto& slots = node->getMeshes();
+        return slots.size() == 1 ? slots.front().get() : nullptr;
+    };
     glm::vec3 color{};
     bool mixed = false;
+    bool first = true;
     for (auto item : selection.items()) {
         const auto* node = scene.findNode(item.node);
-        auto* mesh = item.mesh(scene);
-        if (node && !item.slot && node->getMeshes().size() == 1) mesh = node->getMeshes().front().get();
+        const auto* mesh = selectedSlot(node, item);
         if (!mesh || !mesh->visible || !scene.isVisibleInHierarchy(node) || !mesh->effectiveMaterialAsset()) {
             ImGui::TextWrapped("%s", uiText("Batch color unavailable"));
             return false;
         }
-        const auto target = MaterialTarget::capture(scene, *mesh, MaterialScope::Instance);
-        if (!target) return false;
         const auto next = mesh->resolvedMaterial().diffuseColor;
-        if (!targets.empty() && next != color) mixed = true;
+        if (!first && next != color) mixed = true;
+        first = false;
         color = next;
-        targets.push_back(*target);
     }
     ImGui::SeparatorText(uiText("Instance"));
     ImGui::TextWrapped("%s", uiText(mixed ? "Mixed colors" : "Batch color"));
     ImGui::PushID("BatchColor");
     const bool changed = editLinearColor(uiText("Base Color"), color);
     ImGui::PopID();
-    return changed && previewValue(preview, targets, "baseColor", color);
+    if (!changed) return false;
+
+    // 只有改色时才复制槽键和材质身份。保留选择顺序，末项是拖回原值时的主选基准。
+    std::vector<MaterialTarget> targets;
+    targets.reserve(selection.items().size());
+    for (auto item : selection.items()) {
+        const auto* node = scene.findNode(item.node);
+        const auto* mesh = selectedSlot(node, item);
+        if (!mesh) return false;
+        auto target = MaterialTarget::capture(scene, MeshTarget::capture(scene, *node, *mesh), MaterialScope::Instance);
+        if (!target) return false;
+        targets.push_back(std::move(*target));
+    }
+    return previewValue(preview, targets, "baseColor", color);
 }
 
 bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, bool scenePresented,
     MaterialTextures* textures, MaterialPreview* preview) {
+    const auto slot = MeshTarget::capture(scene, mesh);
+    return slot && draw(scene, *slot, history, scenePresented, textures, preview);
+}
+
+bool MaterialInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& history, bool scenePresented,
+    MaterialTextures* textures, MaterialPreview* preview) {
+    auto* selected = slot.resolve(scene);
+    if (!selected) return false;
+    auto& mesh = *selected;
     const auto asset = mesh.effectiveMaterialAsset();
     if (!asset) {
         ImGui::TextDisabled(uiText("No material asset"));
@@ -249,7 +275,7 @@ bool MaterialInspector::draw(Scene& scene, Mesh& mesh, EditHistory& history, boo
         scope_ = MaterialScope::Instance;
     sameLineIfFits(uiText("Shared asset"), true);
     if (ImGui::RadioButton(uiText("Shared asset"), scope_ == MaterialScope::Shared)) scope_ = MaterialScope::Shared;
-    const auto target = MaterialTarget::capture(scene, mesh, scope_);
+    const auto target = MaterialTarget::capture(scene, slot, scope_);
     if (!target) return false;
     const bool local = scope_ == MaterialScope::Instance;
     const auto nodes = target->affectedNodes(scene);
