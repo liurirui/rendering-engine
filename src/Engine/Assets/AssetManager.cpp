@@ -481,9 +481,11 @@ std::shared_ptr<ModelAsset> AssetManager::reuseMatching(const ModelImport& impor
         const auto entry = textureCache_.find(binding.source);
         // 以发布时的导入值核对图片身份。共享编辑可能替换或清空当前槽，不能因此丢弃编辑。
         const auto& original = cached->second->materials.at(binding.materialIndex)->imported;
-        if (!original || entry == textureCache_.end() || !entry->second.variants.count(imageKey(binding)) ||
-            entry->second.digest != imported.images.at(binding.source).digest ||
-            entry->second.find(imageKey(binding)) != (*original).*binding.slot) return {};
+        if (!original || entry == textureCache_.end() ||
+            entry->second.digest != imported.images.at(binding.source).digest) return {};
+        const auto& variants = entry->second.variants;
+        const auto variant = variants.find(imageKey(binding));
+        if (variant == variants.end() || variant->second != (*original).*binding.slot) return {};
         matched.push_back(&entry->second);
     }
     for (auto* image : matched) image->revision = std::max(image->revision, revision);
