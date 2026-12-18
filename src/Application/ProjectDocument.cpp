@@ -11,6 +11,10 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#ifdef _WIN32
+#include <chrono>
+#include <thread>
+#endif
 
 NAMESPACE_START
 
@@ -79,6 +83,26 @@ std::optional<ProjectHeader> readHeader(std::istream& in) {
 
 struct TemporaryFile {
     fs::path path;
+
+    bool replace(const fs::path& destination) {
+        std::error_code error;
+        fs::rename(path, destination, error);
+#ifdef _WIN32
+        // 目标文件短暂禁止删除共享时，Windows 也可能报告拒绝访问。
+        // 只重试同目录的原子替换，不删除旧档。持续占用或权限不足仍由调用方报告保存失败。
+        for (int delay : {1, 4, 12, 24}) {
+            if (error != std::errc::permission_denied && error != std::errc::device_or_resource_busy) break;
+            std::error_code statusError;
+            if (!fs::is_regular_file(destination, statusError)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+            fs::rename(path, destination, error);
+        }
+#endif
+        if (error) return false;
+        path.clear();
+        return true;
+    }
+
     ~TemporaryFile() {
         std::error_code ignored;
         if (!path.empty()) fs::remove(path, ignored);
@@ -534,8 +558,7 @@ bool ProjectDocument::save(const fs::path& path) try {
     const auto saved = readFile(temp.path);
     if (saved != bytes || !read(saved, true)) return false;
     status_ = "Save failed. Could not replace the project file.";
-    fs::rename(temp.path, path);
-    temp.path.clear();
+    if (!temp.replace(path)) return false;
     unstoredNodes_.clear();
     history_.markSaved();
     modelInstancesModified_ = false;

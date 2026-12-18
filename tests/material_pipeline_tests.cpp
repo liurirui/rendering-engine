@@ -4460,9 +4460,13 @@ static void checkTransformHistory(AssetManager& assets) {
         child->getTransform().localPosition() == glm::vec3(0) && !document.save(path) &&
         edits.finish(true) && document.hasUnstoredSceneEdits() && document.save(path) && history.atSavePoint(),
         "parent applied twice or ordinary save failed");
-    require(history.undo(scene) && document.hasUnsavedChanges() && close(pos(child), origin) && !history.canUndo() &&
-        history.redo(scene) && !document.hasUnsavedChanges() && close(pos(child), origin + .75f * x) &&
-        history.undo(scene) && document.save(path) && history.canRedo(), "mixed undo/redo failed");
+    require(history.undo(scene) && document.hasUnsavedChanges() && close(pos(child), origin) && !history.canUndo(),
+        "mixed undo did not restore the child or dirty state");
+    require(history.redo(scene) && !document.hasUnsavedChanges() && close(pos(child), origin + .75f * x),
+        "mixed redo did not restore the saved transform");
+    require(history.undo(scene), "could not undo the saved transform a second time");
+    if (!document.save(path)) throw std::runtime_error("save after mixed undo: " + document.status());
+    require(history.canRedo(), "saving the undone transform truncated redo");
     require(edits.begin({{b}}) && translate((*basis)[0], 1.f) && close(pos(child), origin + y) &&
         edits.finish(false) && close(pos(child), origin) && history.canRedo(), "local drag did not cancel");
     require(edits.begin({{b}}) && translate(x, 0.f) && edits.finish(true) && history.atSavePoint() && history.canRedo(),
