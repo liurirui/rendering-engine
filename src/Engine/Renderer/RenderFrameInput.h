@@ -74,14 +74,12 @@ struct RenderFrameInput {
     // 同一世界的连续帧应使用稳定的非零键。
     // 传零会在每次调用时重新建立时域历史。
     std::uint64_t historyKey = 0;
-    // 延长已提取光源对象的生命周期，其属性仍可修改。
+    // 节点灯的世界空间副本随帧共享，移动或移除节点不会改写已提取的帧。
     std::shared_ptr<const LightCollection> lightLifetime;
     std::vector<const SpotLight*> spotLights;
     std::vector<RenderFogMedium> fogMedia;
     // 同一世界内发布网格编辑后递增，避免时域累积混合修改前的画面。
     std::uint64_t meshEditRevision = 0;
-    // 节点灯的世界空间副本随帧共享，节点被移动或移除也不会改写旧快照。
-    std::shared_ptr<const LightCollection> nodeLightLifetime;
 };
 
 NAMESPACE_END

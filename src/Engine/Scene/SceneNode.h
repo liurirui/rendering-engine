@@ -56,6 +56,7 @@ public:
     SceneNode* getParent() const { return parent_; }
     // 模型导入时的实例边界，静态和带动画的模型都具备，和播放器的存在无关。
     bool isModelInstanceRoot() const { return modelInstanceRoot_; }
+    std::optional<SceneLight>& getLight() { return light_; }
     const std::optional<SceneLight>& getLight() const { return light_; }
     void setLight(std::optional<SceneLight> light) { light_ = light; }
     // 读取已同步世界矩阵。没有有效照射方向时返回空值，点光无需方向。

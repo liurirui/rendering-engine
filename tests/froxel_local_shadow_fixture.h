@@ -21,13 +21,15 @@ void verifyFroxelLocalShadows(realtimerenderingengine::RenderContext& context, c
     board->getTransform().setLocalScale({.32f, .75f, 1.f});
     Camera camera({0.f, 2.f, 3.f});
     const glm::vec3 lightPosition{-.66f, 2.f, 1.7f};
-    auto* point = static_cast<PointLight*>(scene.AddLight(LightType::Point, lightPosition, {1.f, 0.f, 0.f}, 12.f));
-    point->castShadows = true;
-    point->setRange(3.5f);
-    auto* spot = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, lightPosition, {0.f, 0.f, 1.f}, 12.f));
-    spot->setDirection(glm::vec3(0.f, 2.f, 0.f) - lightPosition);
-    spot->setCone(14.f, 35.f);
-    spot->setRange(3.5f);
+    auto& pointNode = scene.addPointLight(lightPosition, {1.f, 0.f, 0.f}, 12.f);
+    auto& point = *pointNode.getLight();
+    point.castShadows = true;
+    point.range = 3.5f;
+    auto& spotNode = scene.addSpotLight(lightPosition, glm::vec3(0.f, 2.f, 0.f) - lightPosition, {0.f, 0.f, 1.f}, 12.f);
+    auto& spot = *spotNode.getLight();
+    spot.innerAngle = 14.f;
+    spot.outerAngle = 35.f;
+    spot.range = 3.5f;
 
     RenderFrameOptions options;
     options.clearColor = {0.f, 0.f, 0.f, 1.f};
@@ -70,15 +72,15 @@ void verifyFroxelLocalShadows(realtimerenderingengine::RenderContext& context, c
         options.froxelFog.tileSize = 2;
         options.froxelFog.temporal.enabled = true;
         options.froxelFog.temporal.jitter = true;
-        const float pointIntensity = point->getIntensity();
-        point->setIntensity(0.f);
+        const float pointIntensity = point.intensity;
+        point.intensity = 0.f;
         board->getTransform().setLocalPosition({-.34f, 2.f, .84f});
         for (unsigned frameIndex = 0; frameIndex < 24; ++frameIndex) {
             const float phase = float(frameIndex) / 23.f;
             options.time = phase * 2.f;
             const glm::vec3 position = lightPosition + glm::vec3(1.25f * phase, 0.f, 0.f);
-            spot->setPosition(position);
-            spot->setDirection(glm::vec3(-.55f + 1.1f * phase, 2.f, 0.f) - position);
+            spotNode.getTransform().setLocalPosition(position);
+            spot.direction = glm::vec3(-.55f + 1.1f * phase, 2.f, 0.f) - position;
             beginFrame();
             const auto frame = renderer.renderFrame(scene, camera, options);
             submitFrame();
@@ -86,9 +88,9 @@ void verifyFroxelLocalShadows(realtimerenderingengine::RenderContext& context, c
                 "moving spotlight evidence lost its froxel shadow projection");
             evidence.write("moving-spotlight", frameIndex, captureExtent, readPixels(*frame.color));
         }
-        point->setIntensity(pointIntensity);
-        spot->setPosition(lightPosition);
-        spot->setDirection(glm::vec3(0.f, 2.f, 0.f) - lightPosition);
+        point.intensity = pointIntensity;
+        spotNode.getTransform().setLocalPosition(lightPosition);
+        spot.direction = glm::vec3(0.f, 2.f, 0.f) - lightPosition;
         renderer.resize(extent.x, extent.y);
         options = referenceOptions;
     }
@@ -126,7 +128,7 @@ void verifyFroxelLocalShadows(realtimerenderingengine::RenderContext& context, c
         const auto warmed = render(true);
         require(warmed.atlas.renderedTiles == 7, "atlas fault test did not initialize its cache");
         // 移灯只令六个点光面失效。图集已初始化，但本帧需要更新的面失败后不能采样旧深度。
-        point->setPosition(lightPosition + glm::vec3(.025f, 0.f, 0.f));
+        pointNode.getTransform().setLocalPosition(lightPosition + glm::vec3(.025f, 0.f, 0.f));
         rejectAtlas(true);
         const auto rejected = render(false, FroxelDirectionalLightingStatus::Disabled, 1);
         rejectAtlas(false);
@@ -136,7 +138,7 @@ void verifyFroxelLocalShadows(realtimerenderingengine::RenderContext& context, c
         require(error < .001f && rejected.surface == shiftedUnshadowed.surface &&
             rejected.atlas.renderedTiles == 0 && rejected.atlas.reusedTiles == 0,
             "failed local atlas refresh reused stale shadows");
-        point->setPosition(lightPosition);
+        pointNode.getTransform().setLocalPosition(lightPosition);
         options.localShadows.tileBudget = 7;
         const auto recovered = render(true);
         require(recovered.surface == blocked.surface && recovered.scattering == blocked.scattering,
@@ -144,10 +146,11 @@ void verifyFroxelLocalShadows(realtimerenderingengine::RenderContext& context, c
         std::cout << backend << " local atlas refresh failure retained unshadowed surface and fog, error=" << error << '\n';
     }
 
-    auto* sun = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, {0.f, 0.f, -1.f}, {0.f, 1.f, 0.f}, 2.f));
-    sun->shadowSettings.width = sun->shadowSettings.height = 128;
-    sun->shadowSettings.cascadeCount = 3;
-    sun->shadowSettings.maxDistance = 7.f;
+    auto& sunNode = scene.addDirectionalLight({0.f, 0.f, -1.f}, {0.f, 1.f, 0.f}, 2.f);
+    auto& sun = *sunNode.getLight();
+    sun.directionalShadow.width = sun.directionalShadow.height = 128;
+    sun.directionalShadow.cascadeCount = 3;
+    sun.directionalShadow.maxDistance = 7.f;
     options.froxelFog.directionalLighting.enabled = true;
     const auto both = render(true, FroxelDirectionalLightingStatus::Shadowed);
     require(std::abs(both.scattering.r - blocked.scattering.r) < .001f && std::abs(both.scattering.b - blocked.scattering.b) < .001f &&
@@ -171,12 +174,13 @@ void verifyFroxelLocalShadows(realtimerenderingengine::RenderContext& context, c
         std::cout << backend << " fog integration failure published zero volume shadow projections, analytic RGB error="
             << error << '\n';
     }
-    // 同一旧夹具交给节点层级后只保留聚光，验证提取、表面、阴影图集和体积看见同一盏灯。
-    const auto nodes = scene.promoteLightsToNodes();
-    require(nodes.size() == 3 && scene.GetAllLights().empty(), "legacy light migration duplicated a light");
-    nodes[0]->setVisible(false);
-    nodes[2]->setVisible(false);
-    auto* lamp = nodes[1];
+    // 只保留聚光，验证提取、表面、阴影图集和体积看见同一盏灯。
+    const auto allLights = extractRenderFrameInput(scene);
+    require(allLights.pointLights.size() == 1 && allLights.spotLights.size() == 1 &&
+        allLights.directionalLight && allLights.lightLifetime->size() == 3, "missing or duplicated node light");
+    pointNode.setVisible(false);
+    sunNode.setVisible(false);
+    auto* lamp = &spotNode;
     board->getTransform().setLocalPosition({-4.f, 2.f, .84f});
     options.froxelFog.directionalLighting.enabled = false;
     const auto sample = [&](bool active) {

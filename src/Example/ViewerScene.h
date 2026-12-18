@@ -56,7 +56,7 @@ Bounds frameViewerModel(Scene& scene, SceneNode& root, Camera& camera);
 
 struct ViewerShadowDemo {
     SceneNode* caster = nullptr;
-    DirectionLight* light = nullptr;
+    SceneNode* light = nullptr;
     glm::vec3 cameraPosition{};
 };
 struct ViewerShadowOptions {
@@ -69,20 +69,10 @@ inline const glm::vec3 viewerShadowDemoOrigin(900.f, 50.f, -700.f);
 ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets,
     const glm::vec3& origin = viewerShadowDemoOrigin, const ViewerShadowOptions& options = {});
 
-struct ViewerSpotShadowDemo {
-    SceneNode* caster = nullptr;
-    SpotLight* light = nullptr;
-    glm::vec3 cameraPosition{};
-};
-ViewerSpotShadowDemo addViewerSpotShadowDemo(Scene& scene, AssetManager& assets,
+ViewerShadowDemo addViewerSpotShadowDemo(Scene& scene, AssetManager& assets,
     const glm::vec3& origin = viewerShadowDemoOrigin);
 
-struct ViewerPointShadowDemo {
-    SceneNode* caster = nullptr;
-    PointLight* light = nullptr;
-    glm::vec3 cameraPosition{};
-};
-ViewerPointShadowDemo addViewerPointShadowDemo(Scene& scene, AssetManager& assets,
+ViewerShadowDemo addViewerPointShadowDemo(Scene& scene, AssetManager& assets,
     const glm::vec3& origin = viewerShadowDemoOrigin);
 
 struct ViewerPbrGrid {

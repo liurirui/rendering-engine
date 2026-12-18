@@ -55,8 +55,6 @@ static RenderFrameInput extractSceneAt(Scene& scene, float time) {
     input.historyKey = scene.getInstanceId();
     input.meshEditRevision = scene.meshEditRevision();
     input.environmentHdrPath = scene.getEnvironmentHdrPath();
-    input.lightLifetime = scene.retainLights();
-    for (const auto& light : *input.lightLifetime) appendLight(input, *light);
     std::shared_ptr<LightCollection> snapshots;
     for (const SceneNode* node : visibleNodes) {
         if (node->getLight()) {
@@ -106,7 +104,7 @@ static RenderFrameInput extractSceneAt(Scene& scene, float time) {
             input.instances.push_back(std::move(instance));
         }
     }
-    input.nodeLightLifetime = std::move(snapshots);
+    input.lightLifetime = std::move(snapshots);
     return input;
 }
 

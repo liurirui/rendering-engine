@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <stdexcept>
 #include <tuple>
 #include <utility>
 NAMESPACE_START
@@ -688,78 +689,43 @@ void Scene::createModel(const std::string& modelPath, AssetManager& assets) {
 }
 
 
-std::vector<SceneNode*> Scene::promoteLightsToNodes() {
-    std::vector<SceneNode*> nodes;
-    if (lights_->empty()) return nodes;
-    nodes.reserve(lights_->size());
-    for (const auto& light : *lights_) {
-        SceneLight data;
-        data.type = light->getType();
-        data.enabled = light->Switch;
-        data.color = light->getColor();
-        data.intensity = light->getIntensity();
-        const auto* spot = dynamic_cast<const SpotLight*>(light.get());
-        const auto* point = dynamic_cast<const PointLight*>(light.get());
-        auto node = std::make_unique<SceneNode>(spot ? "Spot Light" : point ? "Point Light" : "Directional Light");
-        if (point) {
-            node->getTransform().setLocalPosition(point->getPosition());
-            data.range = point->getRange();
-            data.attenuationModel = point->attenuationModel();
-            data.attenuation = {point->getConstantAttenuation(), point->getLinearAttenuation(), point->getQuadraticAttenuation()};
-            data.castShadows = point->castShadows;
-            if (spot) {
-                data.direction = spot->getDirection();
-                data.innerAngle = spot->innerHalfAngle();
-                data.outerAngle = spot->outerHalfAngle();
-            }
-        } else {
-            const auto& sun = static_cast<const DirectionLight&>(*light);
-            data.direction = sun.getDirection();
-            data.directionalShadow = sun.shadowSettings;
-            data.castShadows = sun.shadowSettings.width > 0 && sun.shadowSettings.height > 0;
-        }
-        node->setLight(data);
-        nodes.push_back(node.get());
-        if (!attach(std::move(node))) {
-            nodes.pop_back();
-            for (auto* previous : nodes) detach(previous);
-            return {};
-        }
-    }
-    lights_ = std::make_shared<LightCollection>();
-    mainDirectionalLight = nullptr;
-    return nodes;
+namespace {
+SceneNode& attachLight(Scene& scene, const char* name, glm::vec3 position, const SceneLight& light) {
+    auto node = std::make_unique<SceneNode>(name);
+    node->getTransform().setLocalPosition(position);
+    node->setLight(light);
+    auto& result = *node;
+    if (!scene.attach(std::move(node))) throw std::runtime_error("Could not attach light node.");
+    return result;
+}
 }
 
-DirectionLight* Scene::GetMainDirectionalLight() const {
-	return mainDirectionalLight;
+SceneNode& Scene::addDirectionalLight(glm::vec3 direction, glm::vec3 color, float intensity) {
+    SceneLight light;
+    light.type = LightType::Direction;
+    light.direction = direction;
+    light.color = color;
+    light.intensity = intensity;
+    light.castShadows = true;
+    return attachLight(*this, "Directional Light", glm::vec3(0.f), light);
 }
 
-Light* Scene::AddLight(LightType type, const glm::vec3& param, const glm::vec3& color, float intensity) {
-	std::unique_ptr<Light> newLight;
+SceneNode& Scene::addPointLight(glm::vec3 position, glm::vec3 color, float intensity) {
+    SceneLight light;
+    light.type = LightType::Point;
+    light.color = color;
+    light.intensity = intensity;
+    return attachLight(*this, "Point Light", position, light);
+}
 
-	switch (type) {
-		case LightType::Direction: {
-			newLight = std::make_unique<DirectionLight>(param, color, intensity);
-			break;
-		}
-		case LightType::Point: {
-			newLight = std::make_unique<PointLight>(param, color, intensity);
-			break;
-		}
-		case LightType::Spot: {
-			newLight = std::make_unique<SpotLight>(param, glm::vec3(0, -1, 0), color, intensity);
-			break;
-		}
-	}
-	auto* light = newLight.get();
-	if (light) {
-		lights_->push_back(std::move(newLight));
-		if (!mainDirectionalLight && type == LightType::Direction) {
-			mainDirectionalLight = static_cast<DirectionLight*>(light);
-		}
-	}
-	return light;
+SceneNode& Scene::addSpotLight(glm::vec3 position, glm::vec3 direction, glm::vec3 color, float intensity) {
+    SceneLight light;
+    light.type = LightType::Spot;
+    light.direction = direction;
+    light.color = color;
+    light.intensity = intensity;
+    light.castShadows = true;
+    return attachLight(*this, "Spot Light", position, light);
 }
 
 std::size_t Scene::updateWorldTransforms() {

@@ -114,30 +114,29 @@ void verifyForwardPlus(RenderContext& context, const char* backend, bool expectC
     addSurface("forward-plus:transparent", transparentDepth, {-1.f, -1.f, transparentEdge, 66.f}, transparentAlbedo, true, false);
 
     // 第一盏点光的中心越过眼平面，作用范围仍覆盖透明板，且到不了远处的不透明平面。
-    auto* nearLight = static_cast<PointLight*>(scene.AddLight(LightType::Point, positionAt({11.f, 19.f}, -.015f), {0, .8f, 0}, .16f));
-    nearLight->setIntensityCandela(.16f);
-    nearLight->setRange(.32f);
-    nearLight->castShadows = false;
+    auto& nearLight = *scene.addPointLight(positionAt({11.f, 19.f}, -.015f), {0, .8f, 0}, .16f).getLight();
+    nearLight.attenuationModel = LocalLightAttenuationModel::InverseSquare;
+    nearLight.range = .32f;
     for (int light = 1; light <= 8; ++light) {
         const bool ninth = light == 8;
         const glm::vec2 pixel = ninth ? glm::vec2(32.f, 49.f) : glm::vec2(8.f + light * 7.f, 7.f + light * 3.f);
-        auto* point = static_cast<PointLight*>(scene.AddLight(LightType::Point, positionAt(pixel, .88f), {1, .3f, .1f}, .6f));
-        point->setIntensityCandela(ninth ? 3.f : .6f);
-        point->setRange(ninth ? 1.35f : 1.05f);
-        point->castShadows = false;
+        auto& point = *scene.addPointLight(positionAt(pixel, .88f), {1, .3f, .1f}, ninth ? 3.f : .6f).getLight();
+        point.attenuationModel = LocalLightAttenuationModel::InverseSquare;
+        point.range = ninth ? 1.35f : 1.05f;
     }
-    std::array<SpotLight*, 9> spots{};
+    std::array<SceneNode*, 9> spots{};
     for (std::size_t light = 0; light < spots.size(); ++light) {
         const bool ninth = light == 8;
         const glm::vec2 pixel = ninth ? glm::vec2(44.f, 32.f) : glm::vec2(18.f + light * 3.f, 15.f + light * 4.f);
         const auto position = positionAt(pixel, .76f);
-        auto* spot = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, position, {.13f, .25f, 1}, .3f));
-        spots[light] = spot;
-        spot->setDirection(positionAt(pixel, opaqueDepth) - position);
-        spot->setCone(12.f, 22.f);
-        spot->setRange(1.55f);
-        spot->setIntensityCandela(ninth ? 2.f : .3f);
-        spot->castShadows = false;
+        spots[light] = &scene.addSpotLight(position, positionAt(pixel, opaqueDepth) - position,
+            {.13f, .25f, 1}, ninth ? 2.f : .3f);
+        auto& spot = *spots[light]->getLight();
+        spot.innerAngle = 12.f;
+        spot.outerAngle = 22.f;
+        spot.range = 1.55f;
+        spot.attenuationModel = LocalLightAttenuationModel::InverseSquare;
+        spot.castShadows = false;
     }
 
     Renderer renderer(context, assets);
@@ -293,16 +292,16 @@ void verifyForwardPlus(RenderContext& context, const char* backend, bool expectC
     if (rejectExtraShadowTile) {
         // 第一盏聚光的遮挡落在挡板左侧。第九盏聚光只在分簇图集申请第二块瓦片。
         const auto fixedSpotPosition = positionAt({54.f, 45.5f}, .60f);
-        auto& light = *spots.front();
-        light.setPosition(fixedSpotPosition);
-        light.setDirection(positionAt({35.5f, 45.5f}, opaqueDepth) - fixedSpotPosition);
-        light.setRange(4.f);
-        light.setIntensityCandela(6.f);
+        spots.front()->getTransform().setLocalPosition(fixedSpotPosition);
+        auto& light = *spots.front()->getLight();
+        light.direction = positionAt({35.5f, 45.5f}, opaqueDepth) - fixedSpotPosition;
+        light.range = 4.f;
+        light.intensity = 6.f;
         addSurface("forward-plus:shadow-blocker", 1.05f, {38.f, 39.f, 45.f, 52.f}, .2f, false, true);
         const int shadedProbe = pixelIndex(35, 45);
         const float unshadowed = capture(LocalLightingMode::Fixed, 32768).second[shadedProbe].b;
         light.castShadows = true;
-        spots.back()->castShadows = true;
+        spots.back()->getLight()->castShadows = true;
         const auto [shadowedFrame, shadowedPixels] = capture(LocalLightingMode::Fixed, 32768);
         const auto& shadows = shadowedFrame.localShadows;
         require(shadows.requestedTiles == 1 && shadows.renderedTiles + shadows.reusedTiles == 1 &&

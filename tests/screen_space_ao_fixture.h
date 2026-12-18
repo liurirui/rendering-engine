@@ -64,7 +64,7 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     const auto wall = addQuad(scene, "ssao:wall", wallCorners, {0, 0, 1});
     addQuad(scene, "ssao:corner", {{{-.45f, -.9f, 0}, {-.45f, .9f, 0}, {-.45f, .9f, .8f}, {-.45f, -.9f, .8f}}}, {1, 0, 0});
     addQuad(scene, "ssao:rod", {{{.508f, -.4f, 1.2f}, {.532f, -.4f, 1.2f}, {.532f, .4f, 1.2f}, {.508f, .4f, 1.2f}}}, {0, 0, 1});
-    auto* direction = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, {0, 0, -1}, glm::vec3(1.f), 0.f));
+    auto& direction = *scene.addDirectionalLight({0, 0, -1}, glm::vec3(1.f), 0.f).getLight();
 
     struct Readback {
         std::vector<glm::vec4> hdr;
@@ -76,7 +76,7 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     options.screenSpaceAo = {false, .65f, 2.5f, algorithm};
     const auto capture = [&](bool enable, float direct, bool inject = false) {
         options.screenSpaceAo.enabled = enable;
-        direction->setIntensity(direct);
+        direction.intensity = direct;
         beginFrame();
         if (inject) failUpsample();
         const auto frame = renderer.renderFrame(scene, camera, options);

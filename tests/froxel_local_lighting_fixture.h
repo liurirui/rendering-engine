@@ -23,17 +23,19 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
     Scene scene("Local fog lit by shared clusters");
     Camera camera({0.f, 2.f, 3.f});
     for (int n = 0; n < 8; ++n) {
-        auto* outside = static_cast<PointLight*>(scene.AddLight(LightType::Point, {20.f + n, 2.f, 1.f}, {1.f, 1.f, 1.f}, 6.f));
-        outside->setRange(1.f);
+        auto& outside = *scene.addPointLight({20.f + n, 2.f, 1.f}, {1.f, 1.f, 1.f}, 6.f).getLight();
+        outside.range = 1.f;
     }
-    auto* point = static_cast<PointLight*>(scene.AddLight(LightType::Point, {.45f, 2.f, 1.65f}, {1.f, 0.f, 0.f}, 6.f));
-    point->setAttenuation(1.f, .12f, .06f);
-    point->setRange(2.35f);
-    auto* spot = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, {.3f, 2.f, 1.9f}, {0.f, 0.f, 1.f}, 9.f));
-    spot->setDirection({-.3f, 0.f, -1.f});
-    spot->setCone(15.f, 31.f);
-    spot->setRange(2.6f);
-    spot->castShadows = false;
+    auto& pointNode = scene.addPointLight({.45f, 2.f, 1.65f}, {1.f, 0.f, 0.f}, 6.f);
+    auto& point = *pointNode.getLight();
+    point.attenuation = {1.f, .12f, .06f};
+    point.range = 2.35f;
+    auto& spotNode = scene.addSpotLight({.3f, 2.f, 1.9f}, {-.3f, 0.f, -1.f}, {0.f, 0.f, 1.f}, 9.f);
+    auto& spot = *spotNode.getLight();
+    spot.innerAngle = 15.f;
+    spot.outerAngle = 31.f;
+    spot.range = 2.6f;
+    spot.castShadows = false;
 
     RenderFrameOptions options;
     options.clearColor = {0.f, 0.f, 0.f, 1.f};
@@ -58,21 +60,23 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
         return glm::vec3(readPixels(*frame.color)[center]);
     };
 
-    const auto sampleLight = [](const PointLight& light, const SpotLight* coneLight, glm::vec3 position) {
-        const auto offset = position - light.getPosition();
+    // 这两个灯都挂在根下。参考值从局部参数独立计算，不读取渲染器的灯表。
+    const auto sampleLight = [](const SceneNode& node, glm::vec3 position) {
+        const auto& light = *node.getLight();
+        const auto offset = position - node.getTransform().localPosition();
         const float distance = glm::length(offset);
-        if (!(distance > .001f && distance < light.getRange())) return glm::vec3(0.f);
-        const float fade = 1.f - std::pow(distance / light.getRange(), 4.f);
-        const float denominator = light.getConstantAttenuation() + light.getLinearAttenuation() * distance +
-            light.getQuadraticAttenuation() * distance * distance;
+        if (!(distance > .001f && distance < light.range)) return glm::vec3(0.f);
+        const float fade = 1.f - std::pow(distance / light.range, 4.f);
+        const auto& attenuation = light.attenuation;
+        const float denominator = attenuation.x + attenuation.y * distance + attenuation.z * distance * distance;
         float cone = 1.f;
-        if (coneLight) {
-            const float cosine = glm::dot(offset / distance, coneLight->getDirection());
-            const float inner = std::cos(glm::radians(coneLight->innerHalfAngle()));
-            const float outer = std::cos(glm::radians(coneLight->outerHalfAngle()));
+        if (light.type == LightType::Spot) {
+            const float cosine = glm::dot(offset / distance, glm::normalize(light.direction));
+            const float inner = std::cos(glm::radians(light.innerAngle));
+            const float outer = std::cos(glm::radians(light.outerAngle));
             cone = glm::smoothstep(outer, inner, cosine);
         }
-        return light.getColor() * (light.getIntensity() * fade * fade * cone / (denominator * 12.5663706f));
+        return light.color * (light.intensity * fade * fade * cone / (denominator * 12.5663706f));
     };
     const auto expected = [&](unsigned budget, glm::vec3 directional) {
         float previous = 0.f;
@@ -82,8 +86,8 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
             const float boundary = Camera::nearPlane * std::pow(options.analyticFog.maxDistance / Camera::nearPlane,
                 float(layer + 1) / options.froxelFog.depthSlices);
             const glm::vec3 position = camera.position() - glm::vec3(0.f, 0.f, .5f * (boundary + previous));
-            const auto pointSource = sampleLight(*point, nullptr, position) * local.scatteringAlbedo;
-            const auto spotSource = sampleLight(*spot, spot, position) * local.scatteringAlbedo;
+            const auto pointSource = sampleLight(pointNode, position) * local.scatteringAlbedo;
+            const auto spotSource = sampleLight(spotNode, position) * local.scatteringAlbedo;
             const auto first = budget > 0 ? pointSource : glm::vec3(0.f);
             const auto next = budget > 1 || (budget == 1 && first == glm::vec3(0.f)) ? spotSource : glm::vec3(0.f);
             const float segment = std::exp(-options.analyticFog.extinction * (boundary - previous));
@@ -107,12 +111,13 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
         bypass == glm::vec3(0.f), "ninth point or cone scattering did not match the cluster and budget reference");
 
     // 让横向光锥的轴线穿过第 39 个层边界。锥宽小于相邻中心间距，中心点采样会完全漏光。
-    const auto initialPosition = spot->getPosition();
-    const auto initialDirection = spot->getDirection();
+    const auto initialPosition = spotNode.getTransform().localPosition();
+    const auto initialDirection = spot.direction;
     const auto boundaryDepth = Camera::nearPlane * std::pow(options.analyticFog.maxDistance / Camera::nearPlane, 39.f / 64.f);
-    spot->setPosition({.3f, 2.f, camera.position().z - boundaryDepth});
-    spot->setDirection({-1.f, 0.f, 0.f});
-    spot->setCone(2.75f, 4.7f);
+    spotNode.getTransform().setLocalPosition({.3f, 2.f, camera.position().z - boundaryDepth});
+    spot.direction = {-1.f, 0.f, 0.f};
+    spot.innerAngle = 2.75f;
+    spot.outerAngle = 4.7f;
     local.maxLightsPerVoxel = 16;
     local.depthSamples = 0; // 下限钳到原有单点。
     const auto missed = render(FroxelLocalLightingStatus::Clustered, FroxelDirectionalLightingStatus::Disabled);
@@ -124,16 +129,17 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
     for (int i = 0; i < 50000; ++i) {
         const float depth = (float(i) + .5f) * step;
         const auto position = camera.position() - glm::vec3(0.f, 0.f, depth);
-        reference += sampleLight(*spot, spot, position).b * options.analyticFog.extinction * step *
+        reference += sampleLight(spotNode, position).b * options.analyticFog.extinction * step *
             std::exp(-options.analyticFog.extinction * depth);
     }
     std::cout << backend << " narrow shaft center/substeps/reference B=" << missed.b << '/' << shaft.b << '/' << reference << '\n';
     require(missed.b < .00001f && reference > .004 && std::abs(shaft.b - reference) < .0006,
         "a narrow shaft crossing a depth boundary was lost or overbright");
     local.depthSamples = 1;
-    spot->setPosition(initialPosition);
-    spot->setDirection(initialDirection);
-    spot->setCone(15.f, 31.f);
+    spotNode.getTransform().setLocalPosition(initialPosition);
+    spot.direction = initialDirection;
+    spot.innerAngle = 15.f;
+    spot.outerAngle = 31.f;
 
     // 蓝色只来自聚光灯，移出视锥和突然关灯都应立刻回到零，红色点光保持不动。
     local.maxLightsPerVoxel = 16;
@@ -150,24 +156,24 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
         return glm::vec3(readPixels(*frame.color)[center]);
     };
     const auto initial = trackSpot(FroxelTemporalStatus::Seeded);
-    const auto origin = spot->getPosition();
-    spot->setPosition({20.f, 2.f, 1.9f});
+    const auto origin = spotNode.getTransform().localPosition();
+    spotNode.getTransform().setLocalPosition({20.f, 2.f, 1.9f});
     const auto moved = trackSpot(FroxelTemporalStatus::Reprojected);
-    spot->setPosition(origin);
+    spotNode.getTransform().setLocalPosition(origin);
     const auto returnedSpot = trackSpot(FroxelTemporalStatus::Reprojected);
-    spot->setIntensity(0.f);
+    spot.intensity = 0.f;
     const auto off = trackSpot(FroxelTemporalStatus::Reprojected);
     require(glm::length(initial - all) < .001f && glm::length(returnedSpot - all) < .001f &&
         moved.b == 0.f && off.b == 0.f && std::abs(moved.r - all.r) < .001f && std::abs(off.r - all.r) < .001f,
         "moving or disabling the spot retained historical scattering or disturbed the other light");
     std::cout << backend << " temporal spot blue on/moved/returnedSpot/off=" << initial.b << '/' << moved.b << '/'
               << returnedSpot.b << '/' << off.b << '\n';
-    spot->setIntensity(9.f);
+    spot.intensity = 9.f;
     options.froxelFog.temporal.enabled = false;
 
     // 红色反照率滤掉排在第一位的蓝灯。两档预算应留下同一盏红灯。
-    point->setColor({0.f, 0.f, 1.f});
-    spot->setColor({1.f, 0.f, 0.f});
+    point.color = {0.f, 0.f, 1.f};
+    spot.color = {1.f, 0.f, 0.f};
     local.scatteringAlbedo = {1.f, 0.f, 0.f};
     local.maxLightsPerVoxel = 1;
     const auto redOne = render(FroxelLocalLightingStatus::Clustered, FroxelDirectionalLightingStatus::Disabled);
@@ -178,12 +184,12 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
         << ", error=" << maskedError << '\n';
     require(redOne == redBoth && redOne.r > .04f && maskedError < .002f,
         "a zero RGB contribution consumed the local scattering budget");
-    point->setColor({1.f, 0.f, 0.f});
-    spot->setColor({0.f, 0.f, 1.f});
+    point.color = {1.f, 0.f, 0.f};
+    spot.color = {0.f, 0.f, 1.f};
     local.scatteringAlbedo = glm::vec3(1.f);
 
-    auto* sun = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, {0.f, 0.f, -1.f}, {0.f, 1.f, 0.f}, 2.f));
-    sun->shadowSettings.width = 0;
+    auto& sun = *scene.addDirectionalLight({0.f, 0.f, -1.f}, {0.f, 1.f, 0.f}, 2.f).getLight();
+    sun.directionalShadow.width = 0;
     options.froxelFog.directionalLighting.enabled = true;
     local.maxLightsPerVoxel = 16;
     const auto combined = render(FroxelLocalLightingStatus::Clustered, FroxelDirectionalLightingStatus::Unshadowed);
@@ -295,10 +301,10 @@ void verifyFogKeepsSurfaceClusters(realtimerenderingengine::RenderContext& conte
     Camera camera({0.f, 2.f, .137f});
     // 远面 1000/2000 时首簇终点分别约为 .14678/.15108 米。蓝灯的包围盒
     // 从 .1484 米开始，只有错误地把表面灯表扩到 2000 米才会抢占唯一索引。
-    auto* decoy = static_cast<PointLight*>(scene.AddLight(LightType::Point, {0.f, 2.f, -.0214f}, {0.f, 0.f, 1.f}, 1.f));
-    decoy->setRange(.01f);
-    auto* visible = static_cast<PointLight*>(scene.AddLight(LightType::Point, {0.f, 2.f, .01f}, {1.f, 0.f, 0.f}, 12.f));
-    visible->setRange(.04f);
+    auto& decoy = *scene.addPointLight({0.f, 2.f, -.0214f}, {0.f, 0.f, 1.f}, 1.f).getLight();
+    decoy.range = .01f;
+    auto& visible = *scene.addPointLight({0.f, 2.f, .01f}, {1.f, 0.f, 0.f}, 12.f).getLight();
+    visible.range = .04f;
 
     RenderFrameOptions options;
     options.localLighting.mode = LocalLightingMode::Clustered;

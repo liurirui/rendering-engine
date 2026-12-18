@@ -17,8 +17,8 @@ void verifyFroxelHistory(realtimerenderingengine::RenderContext& context, const 
     renderer.resize(extent.x, extent.y);
     Scene scene("Per-view froxel reprojection");
     Camera camera({0.f, 2.f, 3.f});
-    auto* sun = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, {0.f, 0.f, -1.f}, {1.f, 0.f, 0.f}, 2.f));
-    sun->shadowSettings.width = 0;
+    auto& sun = *scene.addDirectionalLight({0.f, 0.f, -1.f}, {1.f, 0.f, 0.f}, 2.f).getLight();
+    sun.directionalShadow.width = 0;
 
     RenderFrameOptions options;
     options.clearColor = {0.f, 0.f, 0.f, 1.f};
@@ -45,13 +45,13 @@ void verifyFroxelHistory(realtimerenderingengine::RenderContext& context, const 
         return std::pair{readPixels(*frame.color)[center].r, frame.froxelFog.imageBytes};
     };
     const auto low = capture(FroxelTemporalStatus::Disabled);
-    sun->setIntensity(2.08f);
+    sun.intensity = 2.08f;
     const auto high = capture(FroxelTemporalStatus::Disabled);
-    sun->setIntensity(2.f);
+    sun.intensity = 2.f;
     temporal.enabled = true;
     const auto seed = capture(FroxelTemporalStatus::Seeded);
     require(seed.first == low.first && seed.second == 2 * low.second, "first fog history did not copy the current source");
-    sun->setIntensity(2.08f);
+    sun.intensity = 2.08f;
     camera.setPosition({.04f, 2.f, 3.f});
     const auto mixed = capture(FroxelTemporalStatus::Reprojected);
     // 源项变化低于拒绝阈值，均匀雾使中心射线移动后仍有相同解析参考。
@@ -65,20 +65,20 @@ void verifyFroxelHistory(realtimerenderingengine::RenderContext& context, const 
     require(independent.first == high.first, "another view inherited the first view's source");
     renderer.releaseViewHistory(options.viewId);
     options.viewId.slot = 0;
-    sun->setIntensity(0.f);
+    sun.intensity = 0.f;
     const auto switchedOff = capture(FroxelTemporalStatus::Reprojected);
     require(switchedOff.first == 0.f, "a fully changed light retained historical radiance");
 
-    sun->setIntensity(.01f);
+    sun.intensity = .01f;
     options.resetMotionHistory = true;
     const auto weakLight = capture(FroxelTemporalStatus::Seeded);
     options.resetMotionHistory = false;
-    sun->setIntensity(0.f);
+    sun.intensity = 0.f;
     const auto weakOff = capture(FroxelTemporalStatus::Reprojected);
     require(weakLight.first > .0002f && weakLight.first < .001f && weakOff.first == 0.f,
         "subthreshold illumination survived a complete switch-off");
 
-    sun->setIntensity(2.08f);
+    sun.intensity = 2.08f;
     options.resetMotionHistory = true;
     const auto cut = capture(FroxelTemporalStatus::Seeded);
     require(cut.first == high.first, "camera cut did not discard fog history");
@@ -151,7 +151,7 @@ void verifyFroxelHistory(realtimerenderingengine::RenderContext& context, const 
     require(jitteredEdgeError < .0007f, "subcell jitter changed valid support at the fog distance edge");
     // 中心雾列恰好擦过盒的右侧。停机后完整读取两个八相周期，照明抖动不能改变消光。
     const auto savedOptions = options;
-    const auto savedIntensity = sun->getIntensity();
+    const auto savedIntensity = sun.intensity;
     renderer.resize(72, 56);
     camera.setVerticalFov(45.f);
     options.clearColor = glm::vec4(1.f);
@@ -166,19 +166,19 @@ void verifyFroxelHistory(realtimerenderingengine::RenderContext& context, const 
         edge->setFogMedium(FogMedium{FogMediumShape::Box, 1.f, glm::vec3(1.f), soft ? .85f : 0.f,
             2.5f, FogDensityProfile{soft ? .42f : 0.f}});
         camera.setPosition(glm::vec3(0.f));
-        sun->setIntensity(0.f);
+        sun.intensity = 0.f;
         temporal.enabled = false;
         const auto reference = readPixels(*draw(FroxelTemporalStatus::Disabled).color);
         const auto probe = 28 * 72 + (soft ? 27 : 35);
         require(reference[probe].r < .94f, "stationary fog boundary missed the probe");
         temporal.enabled = true;
-        sun->setIntensity(6.f);
+        sun.intensity = 6.f;
         camera.setPosition({-.04f, 0.f, 0.f});
         draw(FroxelTemporalStatus::Seeded);
         camera.setPosition(glm::vec3(0.f));
         const auto lit = readPixels(*draw(FroxelTemporalStatus::Reprojected).color);
         require(lit[probe].r > reference[probe].r + .01f, "stationary fog did not receive light");
-        sun->setIntensity(0.f);
+        sun.intensity = 0.f;
         float low = 1.f, high = 0.f, error = 0.f;
         for (int phase = 0; phase < 16; ++phase) {
             const auto pixels = readPixels(*draw(FroxelTemporalStatus::Reprojected).color);
@@ -195,7 +195,7 @@ void verifyFroxelHistory(realtimerenderingengine::RenderContext& context, const 
     edge->setVisible(false);
     renderer.resize(extent.x, extent.y);
     options = savedOptions;
-    sun->setIntensity(savedIntensity);
+    sun.intensity = savedIntensity;
     options.froxelFog.temporal.jitter = false;
 
     // 只保留局部介质，接收面位于积分段中间。过滤历史为纯存储图像，部分段合成仍有消光和累计散射。
@@ -234,7 +234,7 @@ void verifyFroxelHistory(realtimerenderingengine::RenderContext& context, const 
     const auto pose = [&](int frame) {
         camera.setPosition({.04f * (std::min)(frame, 4), 2.f, frame == 10 ? 3.6f : 3.f});
         moving->getTransform().setLocalPosition({frame < 7 ? 0.f : .3f, 2.f, frame < 7 ? 1.f : 1.16f});
-        sun->setIntensity(frame == 9 ? 0.f : 5.f);
+        sun.intensity = frame == 9 ? 0.f : 5.f;
     };
     temporal.enabled = false;
     std::vector<float> baseline;

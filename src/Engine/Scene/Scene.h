@@ -118,16 +118,10 @@ public:
 	std::unique_ptr<SceneNode> detach(SceneNode* node);
 	// 按标识在当前场景树中查找，返回的指针仅供借用。
 	SceneNode* findNode(SceneNode::Id id) const;
-	// 方向光的 param 是方向，点光和聚光灯的 param 是位置。
-	// 旧接口只管理独立灯。节点灯随可见层级提取，不重复放入旧列表。
-	Light* AddLight(LightType type, const glm::vec3& param,
-		const glm::vec3& color, float intensity);
-
-	// 初始化结束后可一次性把独立灯转为根下的可编辑节点。此后不能再借用原灯指针。
-	// 已提取的旧帧继续持有原集合。返回节点按原灯序排列。
-	std::vector<SceneNode*> promoteLightsToNodes();
-	const LightCollection& GetAllLights() const { return *lights_; }
-	std::shared_ptr<const LightCollection> retainLights() const { return lights_; }
+    // 在根下创建可编辑灯节点。位置为世界米，方向从光源指向受光区，节点由场景持有。
+    SceneNode& addDirectionalLight(glm::vec3 direction, glm::vec3 color, float intensity);
+    SceneNode& addPointLight(glm::vec3 position, glm::vec3 color, float intensity);
+    SceneNode& addSpotLight(glm::vec3 position, glm::vec3 direction, glm::vec3 color, float intensity);
 	const std::vector<std::unique_ptr<SceneNode>>& getRootChildren() const { return root_->getChildren(); }
 	std::vector<SceneNode*> getMeshNodes() const;
 	std::vector<SceneNode*> getVisibleMeshNodes() const;
@@ -137,7 +131,6 @@ public:
 	Bounds visibleWorldBounds(const SceneNode& node, const Mesh* mesh = nullptr) const;
 	// 使用已同步的世界矩阵，只合并当前节点自己的可见网格。灯雾和子节点由调用方单独处理。
 	Bounds visibleNodeMeshBounds(const SceneNode& node) const;
-	DirectionLight* GetMainDirectionalLight() const;
 
 private:
 	std::unique_ptr<SceneNode> root_;
@@ -149,9 +142,6 @@ private:
 	bool stepPlayback(SceneNode& node, double elapsedSeconds);
 	void unindexSubtree(SceneNode& node);
 	bool owns(const SceneNode* node) const;
-	std::shared_ptr<LightCollection> lights_ = std::make_shared<LightCollection>();
-	DirectionLight* mainDirectionalLight = nullptr;
-
 	static std::unique_ptr<SceneNode> instantiateModelNode(const ModelNodeAsset& node, const ModelAsset& asset,
 		std::vector<SceneNode*>* playbackNodes);
 	const SceneNode* modelPlaybackRoot(const SceneNode& node) const;

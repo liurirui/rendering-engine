@@ -182,9 +182,9 @@ std::array<float, 2> verifyDirectionalShadows(RenderContext& context, const Fram
     caster.castShadows = true;
     require(unshadowed[0] - fitted[0] > .2f && std::abs(unshadowed[1] - fitted[1]) < .025f,
         "the offscreen caster did not cause the shadow contrast");
-    distantDemo.light->shadowSettings.fitCamera = false;
+    distantDemo.light->getLight()->directionalShadow.fitCamera = false;
     require(closePixels(capture(distant, distantDemo), unshadowed), "the fixed reference unexpectedly shaded the distant receiver");
-    distantDemo.light->shadowSettings.fitCamera = true;
+    distantDemo.light->getLight()->directionalShadow.fitCamera = true;
 
     distantDemo.caster->getTransform().setLocalScale({-1, 1, 1});
     options.jitterPixels = {.5f, -.5f};
@@ -211,7 +211,7 @@ void verifyDirectionalCascades(RenderContext& context, const FrameCallback& begi
     Scene scene("Directional shadow cascades");
     const auto demo = addViewerShadowDemo(scene, assets);
     require(demo.caster != nullptr, "could not create the cascade fixture");
-    auto& settings = demo.light->shadowSettings;
+    auto& settings = demo.light->getLight()->directionalShadow;
     settings.width = 191;
     settings.height = 137;
     Renderer renderer(context, assets);
@@ -234,7 +234,7 @@ void verifyDirectionalCascades(RenderContext& context, const FrameCallback& begi
         settings.cascadeCount = count;
         const Camera camera(demo.cameraPosition);
         const RenderQueue queue;
-        const auto plan = directionalShadowCascades(camera.getView(1.f), demo.light->getDirection(), settings, queue);
+        const auto plan = directionalShadowCascades(camera.getView(1.f), demo.light->getLight()->direction, settings, queue);
         require(plan && plan->count == count, "could not plan all requested directional cascade views");
         float startDistance = Camera::nearPlane;
         for (unsigned int index = 0; index < count; ++index) {
@@ -267,7 +267,7 @@ void verifyDirectionalShadowQuality(RenderContext& context, const FrameCallback&
     Scene scene("Directional shadow quality");
     const auto demo = addViewerShadowDemo(scene, assets);
     require(demo.caster != nullptr, "could not create the directional shadow quality fixture");
-    auto& settings = demo.light->shadowSettings;
+    auto& settings = demo.light->getLight()->directionalShadow;
     settings.width = 191;
     settings.height = 137;
     settings.cascadeCount = 3;
@@ -325,7 +325,7 @@ void verifyDirectionalShadowQuality(RenderContext& context, const FrameCallback&
 
     settings.filter = DirectionalShadowFilter::PCF3x3;
     const RenderQueue emptyQueue;
-    const auto plan = directionalShadowCascades(camera.getView(1.f), demo.light->getDirection(), settings, emptyQueue);
+    const auto plan = directionalShadowCascades(camera.getView(1.f), demo.light->getLight()->direction, settings, emptyQueue);
     require(plan && plan->views[0].endDistance < 5.f && plan->views[1].blendStartDistance > 5.f,
         "camera motion fixture did not start in the interior of cascade two");
     const auto rows = glm::transpose(plan->views[1].clipFromWorld);
@@ -404,7 +404,7 @@ void verifyDirectionalShadowQuality(RenderContext& context, const FrameCallback&
     settings.constantBiasTexels = 0.f;
     scene.getRootChildren().front()->getTransform().setLocalScale({4.f, 4.f, 1.f});
     camera.setPosition({demo.cameraPosition.x, demo.cameraPosition.y, receiverZ + settings.maxDistance - .02f});
-    const auto lastPlan = directionalShadowCascades(camera.getView(1.f), demo.light->getDirection(), settings, emptyQueue);
+    const auto lastPlan = directionalShadowCascades(camera.getView(1.f), demo.light->getLight()->direction, settings, emptyQueue);
     glm::vec3 probeOrigin, probeDirection;
     require(lastPlan && camera.getView(1.f).screenRay({size - .5f, size * .5f - .5f}, {size, size}, probeOrigin, probeDirection),
         "could not locate the far clear-depth probe");
@@ -435,13 +435,14 @@ std::array<glm::vec3, 3> verifySpotShadows(RenderContext& context, const FrameCa
     Scene scene("Spot shadow budget");
     const auto demo = addViewerSpotShadowDemo(scene, assets);
     require(demo.caster && demo.light, "could not create the spot shadow Viewer fixture");
-    auto& red = *demo.light;
-    red.setColor({1.f, .05f, .05f});
-    auto* blue = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, red.getPosition(), {.05f, .05f, 1.f}, red.getIntensity()));
-    require(blue != nullptr, "scene spot creation did not return a light");
-    blue->setDirection(red.getDirection());
-    blue->setCone(red.innerHalfAngle(), red.outerHalfAngle());
-    blue->setRange(red.getRange());
+    auto& red = *demo.light->getLight();
+    red.color = {1.f, .05f, .05f};
+    auto& second = scene.addSpotLight(demo.light->getTransform().localPosition(), red.direction, {.05f, .05f, 1.f}, red.intensity);
+    require(second.getLight().has_value(), "scene spot creation did not attach a light");
+    auto& blue = *second.getLight();
+    blue.innerAngle = red.innerAngle;
+    blue.outerAngle = red.outerAngle;
+    blue.range = red.range;
     const auto input = extractRenderFrameInput(scene);
     require(input.spotLights.size() == 2 && input.pointLights.empty(), "spot extraction confused the two local light types");
     Camera camera(demo.cameraPosition);
@@ -471,23 +472,24 @@ std::array<glm::vec3, 3> verifySpotShadows(RenderContext& context, const FrameCa
     require(renderer.getRenderStats().visibleItems == 1 && renderer.getRenderStats().shadowItems == 1,
         "the spot fixture lost its offscreen caster");
 
-    red.setDirection({0.f, 1.f, 0.f});
-    blue->setDirection({0.f, 1.f, 0.f});
+    red.direction = {0.f, 1.f, 0.f};
+    blue.direction = {0.f, 1.f, 0.f};
     const auto outsideCone = capture(0, false).first;
     require(glm::length(outsideCone - shadowed) < .03f, "the spot light illuminated outside its cone");
 
-    blue->turnOff();
-    red.setDirection({0.f, 0.f, -1.f});
-    red.setCone(25.f, 30.f);
-    red.setRange(30.f);
-    red.setColor(glm::vec3(1.f));
+    blue.enabled = false;
+    red.direction = {0.f, 0.f, -1.f};
+    red.innerAngle = 25.f;
+    red.outerAngle = 30.f;
+    red.range = 30.f;
+    red.color = glm::vec3(1.f);
     auto* receiverNode = scene.getRootChildren().front().get();
     auto& receiver = *receiverNode->getMeshes().front();
     auto& caster = *demo.caster->getMeshes().front();
     receiverNode->getTransform().setLocalRotation({0.f, 45.f, 0.f});
     receiver.castShadows = true;
     caster.castShadows = false;
-    red.setPosition(viewerShadowDemoOrigin + glm::vec3(0.f, 0.f, 1.f));
+    demo.light->getTransform().setLocalPosition(viewerShadowDemoOrigin + glm::vec3(0.f, 0.f, 1.f));
     options.localShadows.tileBudget = 1;
     const auto nearPixels = [&] {
         beginFrame();
@@ -514,8 +516,8 @@ std::array<glm::vec3, 3> verifySpotShadows(RenderContext& context, const FrameCa
     receiverNode->getTransform().setLocalRotation({0.f, 0.f, 0.f});
     demo.caster->getTransform().setLocalPosition(viewerShadowDemoOrigin + glm::vec3(0.f, 0.f, .5f));
     caster.castShadows = true;
-    red.setPosition(viewerShadowDemoOrigin + glm::vec3(0.f, 0.f, 20.f));
-    red.setIntensity(120.f);
+    demo.light->getTransform().setLocalPosition(viewerShadowDemoOrigin + glm::vec3(0.f, 0.f, 20.f));
+    red.intensity = 120.f;
     camera.setPosition(viewerShadowDemoOrigin + glm::vec3(2.f, 0.f, 1.3f));
     camera.setOrientation(glm::degrees(std::atan2(-1.3f, -2.f)), 0.f);
     const auto farShadowed = capture(1, false).first.r;
@@ -551,9 +553,9 @@ std::array<float, 6> verifyPointShadows(RenderContext& context, const FrameCallb
     };
 
     const Camera viewerCamera(demo.cameraPosition);
-    demo.light->castShadows = false;
+    demo.light->getLight()->castShadows = false;
     const auto [unshadowed, disabled] = capture(viewerCamera, 6);
-    demo.light->castShadows = true;
+    demo.light->getLight()->castShadows = true;
     const auto [denied, fiveTiles] = capture(viewerCamera, 5);
     const auto [shadowed, sixTiles] = capture(viewerCamera, 6);
     require(disabled.requestedTiles == 0 && disabled.renderedTiles == 0 && fiveTiles.requestedTiles == 6 &&
@@ -567,8 +569,11 @@ std::array<float, 6> verifyPointShadows(RenderContext& context, const FrameCallb
 
     auto input = extractRenderFrameInput(scene);
     require(input.pointLights.size() == 1 && input.spotLights.empty(), "point extraction mixed the local light types");
+    // 六面测试直接旋转提交副本，不改写从场景提取的灯光快照。
+    auto rotatedLight = *input.pointLights.front();
+    input.pointLights.front() = &rotatedLight;
     const auto instances = input.instances;
-    const auto lightPosition = demo.light->getPosition();
+    const auto lightPosition = demo.light->getTransform().localPosition();
     const auto origin = viewerShadowDemoOrigin;
     const auto rotate = [](float degrees, const glm::vec3& axis) {
         return glm::rotate(glm::mat4(1.f), glm::radians(degrees), axis);
@@ -585,7 +590,7 @@ std::array<float, 6> verifyPointShadows(RenderContext& context, const FrameCallb
             glm::translate(glm::mat4(1.f), -origin);
         for (std::size_t item = 0; item < instances.size(); ++item)
             input.instances[item].worldMatrix = worldTransform * instances[item].worldMatrix;
-        demo.light->setPosition(glm::vec3(worldTransform * glm::vec4(lightPosition, 1.f)));
+        rotatedLight.setPosition(glm::vec3(worldTransform * glm::vec4(lightPosition, 1.f)));
         const glm::vec3 forward = glm::mat3(rotation) * viewerCamera.forward();
         Camera camera(glm::vec3(worldTransform * glm::vec4(demo.cameraPosition, 1.f)),
             glm::mat3(rotation) * viewerCamera.worldUp(), glm::degrees(std::atan2(forward.z, forward.x)), 0.f);
@@ -599,7 +604,7 @@ std::array<float, 6> verifyPointShadows(RenderContext& context, const FrameCallb
     float seamMax = 0.f;
     for (const float x : {3.98f, 4.f, 4.02f}) {
         const glm::vec3 offset(-x, 0.f, 4.f);
-        demo.light->setPosition(origin + offset);
+        demo.light->getTransform().setLocalPosition(origin + offset);
         demo.caster->getTransform().setLocalPosition(origin + offset * .5f);
         seamMax = (std::max)(seamMax, capture(viewerCamera, 6).first);
     }
@@ -618,9 +623,9 @@ void verifyLocalLightUnits(RenderContext& context, const FrameCallback& beginFra
     Scene scene("Local light units");
     const auto demo = addViewerPointShadowDemo(scene, assets);
     require(demo.caster && demo.light, "local light unit fixture unavailable");
-    auto& point = *demo.light;
+    auto& point = *demo.light->getLight();
     point.castShadows = false;
-    point.setRange(4.f);
+    point.range = 4.f;
     Camera camera(demo.cameraPosition);
     Renderer renderer(context, assets);
     renderer.resize(size, size);
@@ -633,13 +638,15 @@ void verifyLocalLightUnits(RenderContext& context, const FrameCallback& beginFra
         require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == 0, "local light unit frame failed");
         return std::pair{readPixel(*frame.color, size / 2, size / 2).r, frame.localLights};
     };
-    const auto place = [&](float distance) { point.setPosition(viewerShadowDemoOrigin + glm::vec3(0, 0, distance)); };
+    const auto place = [&](float distance) { demo.light->getTransform().setLocalPosition(viewerShadowDemoOrigin + glm::vec3(0, 0, distance)); };
     place(1.f);
-    point.setIntensity(0.f);
+    point.intensity = 0.f;
     const float ambient = capture().first;
 
-    point.setIntensityCandela(4.f);
-    require(point.attenuationModel() == LocalLightAttenuationModel::InverseSquare, "candela mode did not enable inverse-square falloff");
+    point.attenuationModel = LocalLightAttenuationModel::InverseSquare;
+    point.intensity = 4.f;
+    require(extractRenderFrameInput(scene).pointLights.at(0)->attenuationModel() == LocalLightAttenuationModel::InverseSquare,
+        "candela mode did not enable inverse-square falloff");
     const float oneMeter = capture().first - ambient;
     place(2.f);
     const float distant = capture().first - ambient;
@@ -660,23 +667,26 @@ void verifyLocalLightUnits(RenderContext& context, const FrameCallback& beginFra
         std::abs(nearEdge / oneMeter - fadeSquared(3.5f) / (3.5f * 3.5f * fadeSquared(1.f))) < .006f &&
         std::abs(atLimit) < .002f && std::abs(beyond) < .002f, "inverse-square falloff or range fade differed from the CPU reference");
     place(2.f);
-    point.turnOff();
+    point.enabled = false;
     require(std::abs(capture().first - ambient) < .002f, "turning off a candela light retained illumination");
-    point.turnOn();
+    point.enabled = true;
     require(std::abs(capture().first - ambient - distant) < .01f, "turning on a candela light did not restore its intensity");
-    point.setAttenuation(2.f, .5f, .5f);
+    point.attenuationModel = LocalLightAttenuationModel::Legacy;
+    point.attenuation = {2.f, .5f, .5f};
     const float legacy = capture().first - ambient;
     // d=2 时旧分母为 2+.5×2+.5×4=5，坎德拉分母为 4。
-    require(point.attenuationModel() == LocalLightAttenuationModel::Legacy && std::abs(legacy / distant - .8f) < .02f,
+    require(extractRenderFrameInput(scene).pointLights.at(0)->attenuationModel() == LocalLightAttenuationModel::Legacy &&
+        std::abs(legacy / distant - .8f) < .02f,
         "legacy polynomial coefficients did not retain their attenuation");
-    point.setRange(std::numeric_limits<float>::infinity());
+    point.range = std::numeric_limits<float>::infinity();
     const float legacyUnlimited = capture().first - ambient;
     require(std::abs(legacyUnlimited * fadeSquared(2.f) - legacy) < .01f,
         "the legacy point light lost its unbounded range compatibility");
-    point.setRange(4.f);
+    point.range = 4.f;
 
     auto input = extractRenderFrameInput(scene);
-    SpotLight spot(point.getPosition(), {0, 0, -1}, glm::vec3(1.f), 0.f);
+    const auto* extractedPoint = input.pointLights.at(0);
+    SpotLight spot(extractedPoint->getPosition(), {0, 0, -1}, glm::vec3(1.f), 0.f);
     spot.castShadows = false;
     spot.setRange(4.f);
     spot.setIntensityCandela(4.f);
@@ -685,12 +695,12 @@ void verifyLocalLightUnits(RenderContext& context, const FrameCallback& beginFra
     const float spotCenter = capture(&input).first - ambient;
     require(std::abs(spotCenter - distant) < .01f, "the candela spot on its axis differed from the equivalent point light");
 
-    PointLight dark(point.getPosition(), glm::vec3(1.f), 0.f);
-    SpotLight away(point.getPosition(), {0, 0, 1}, glm::vec3(1.f), 4.f);
+    PointLight dark(extractedPoint->getPosition(), glm::vec3(1.f), 0.f);
+    SpotLight away(extractedPoint->getPosition(), {0, 0, 1}, glm::vec3(1.f), 4.f);
     away.castShadows = false;
     input.pointLights.assign(8, &dark);
     input.pointLights.insert(input.pointLights.begin(), nullptr);
-    input.pointLights.push_back(&point);
+    input.pointLights.push_back(extractedPoint);
     input.spotLights.assign(8, &away);
     input.spotLights.push_back(&spot);
     const auto [limited, stats] = capture(&input);
@@ -708,9 +718,9 @@ void verifyDeformedLocalShadowCache(RenderContext& context, const FrameCallback&
     Scene scene("deformed local shadow");
     const auto demo = addViewerPointShadowDemo(scene, assets);
     require(demo.caster && demo.light, "could not create deformed shadow fixture");
-    auto* spot = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, demo.light->getPosition(), glm::vec3(1.f), 8.f));
-    spot->setDirection(viewerShadowDemoOrigin - demo.light->getPosition());
-    spot->setRange(demo.light->getRange());
+    const auto position = demo.light->getTransform().localPosition();
+    auto& spot = scene.addSpotLight(position, viewerShadowDemoOrigin - position, glm::vec3(1.f), 8.f);
+    spot.getLight()->range = demo.light->getLight()->range;
     auto input = extractRenderFrameInput(scene);
     const auto caster = std::find_if(input.instances.begin(), input.instances.end(), [&](const auto& value) {
         return value.key && value.key->node == demo.caster->getId();
@@ -785,10 +795,9 @@ void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFr
     Scene scene("Local shadow cache");
     const auto demo = addViewerPointShadowDemo(scene, assets);
     require(demo.caster && demo.light, "could not create the point shadow cache fixture");
-    const auto lightPosition = demo.light->getPosition();
-    auto* spot = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, lightPosition, glm::vec3(1.f), 8.f));
-    spot->setDirection(viewerShadowDemoOrigin - lightPosition);
-    spot->setRange(demo.light->getRange());
+    const auto lightPosition = demo.light->getTransform().localPosition();
+    auto& spot = *scene.addSpotLight(lightPosition, viewerShadowDemoOrigin - lightPosition, glm::vec3(1.f), 8.f).getLight();
+    spot.range = demo.light->getLight()->range;
     auto& transform = demo.caster->getTransform();
     auto& caster = *demo.caster->getMeshes().front();
     const auto casterPosition = transform.localPosition();
@@ -847,7 +856,7 @@ void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFr
     require(std::abs(checkCaster("full caster restored", 3) - panned) < .015f,
         "restoring the complete caster did not restore its shadow");
 
-    spot->setDirection(spot->getDirection() + glm::vec3(0, .06f, 0));
+    spot.direction = glm::normalize(spot.direction) + glm::vec3(0, .06f, 0);
     const auto [spotMoved, spotOnly] = capture("spot-only");
     require(spotOnly.renderedTiles == 1 && spotOnly.reusedTiles == 6 && std::abs(spotMoved - first) < .015f,
         "a spot orientation update disturbed the point tiles");
@@ -882,7 +891,7 @@ void verifyLocalShadowCache(RenderContext& context, const FrameCallback& beginFr
     require(capture("budget restored").first < .15f, "restored budget did not restore point shadowing");
 
     if (faultContext) {
-        demo.light->setPosition(lightPosition + glm::vec3(0, .1f, 0));
+        demo.light->getTransform().setLocalPosition(lightPosition + glm::vec3(0, .1f, 0));
         faultContext->failLocalShadowTile = 2;
         const auto [fallback, failed] = capture("second tile failed", 1);
         require(faultContext->failLocalShadowTile == 0 && failed.renderedTiles == 0 && failed.reusedTiles == 0 &&
@@ -1024,8 +1033,8 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
     auto& scene = *sceneOwner;
     scene.createModel("tests/fixtures/packed.gltf", assets);
     require(!scene.getMeshNodes().empty(), "packed PBR fixture did not load");
-    scene.AddLight(LightType::Direction, glm::vec3(0.0f, -.4f, -1.0f), glm::vec3(1.0f), 2.0f);
-    scene.AddLight(LightType::Point, glm::vec3(-.3f, .4f, 1.5f), glm::vec3(.4f, .8f, .6f), .5f);
+    scene.addDirectionalLight(glm::vec3(0.0f, -.4f, -1.0f), glm::vec3(1.0f), 2.0f);
+    scene.addPointLight(glm::vec3(-.3f, .4f, 1.5f), glm::vec3(.4f, .8f, .6f), .5f);
     Renderer renderer(context, assets);
     Camera camera(glm::vec3(0, 0, 3));
     auto& transform = scene.getRootChildren().front()->getTransform();
@@ -1060,8 +1069,10 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
     // 渲染前提取应能看到父节点尚未传播的修改。后续编辑场景时，已提取的值仍保留原值。
     transform.setLocalPosition(glm::vec3(0.0f, 0.f, 0.f));
     auto extracted = extractRenderFrameInput(scene);
-    require(extracted.historyKey == scene.getInstanceId() && extracted.directionalLight == scene.GetMainDirectionalLight() &&
-        extracted.pointLights.size() == 1 && extracted.pointLights.front() == scene.GetAllLights().back().get(),
+    require(extracted.historyKey == scene.getInstanceId() && extracted.directionalLight &&
+        extracted.directionalLight->getIntensity() == 2.f && extracted.pointLights.size() == 1 &&
+        extracted.pointLights.front()->getPosition() == glm::vec3(-.3f, .4f, 1.5f) &&
+        extracted.lightLifetime && extracted.lightLifetime->size() == 2,
         "scene extraction lost world identity or lights");
     require(!extracted.instances.empty() && extracted.instances.front().meshResource == scene.getMeshNodes().front()->getMeshes().front()->resource,
         "scene extraction lost shared geometry");
@@ -1075,7 +1086,7 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
     }
     scene.getRootChildren().front()->setVisible(false);
     require(extractRenderFrameInput(scene).instances.empty(), "hidden parent submitted mesh instances");
-    const std::weak_ptr<const LightCollection> lights = scene.retainLights();
+    const std::weak_ptr<const LightCollection> lights = extracted.lightLifetime;
     auto saved = extracted;
     extracted = {};
     sceneOwner.reset();
@@ -2023,7 +2034,7 @@ void verifyToonLighting(const char* backend, RenderContext& context, const Frame
     material.toonHighlightColor = glm::vec3(0.f);
     material.toonThreshold = .5f;
     material.toonFeather = .05f;
-    auto& sun = *static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, -perpendicular, glm::vec3(1.f), 1.f));
+    auto& sun = *scene.addDirectionalLight(-perpendicular, glm::vec3(1.f), 1.f).getLight();
     Renderer renderer(context, assets);
     const Camera camera({0.f, 0.f, 3.f});
     RenderFrameOptions options;
@@ -2045,11 +2056,11 @@ void verifyToonLighting(const char* backend, RenderContext& context, const Frame
         return glm::length(actual - expected) < .008f;
     };
     require(equals(capture("forward"), {.8f, .2f}), "Toon bands do not match the first direction");
-    sun.setDirection(-slanted);
+    sun.direction = -slanted;
     require(equals(capture("rotated"), {.2f, .8f}), "Toon bands did not swap with the light");
-    sun.setDirection({-std::sqrt(.75f), 0.f, -.5f});
+    sun.direction = {-std::sqrt(.75f), 0.f, -.5f};
     require(equals(capture("transition"), {.5f, .8f}), "Toon feather did not interpolate at the authored threshold");
-    sun.setDirection(-perpendicular);
+    sun.direction = -perpendicular;
     material.toonHighlightColor = glm::vec3(.25f);
     require(equals(capture("highlight"), {1.05f, .2f}), "Toon highlight used the wrong band");
     material.toonHighlightColor = glm::vec3(0.f);
@@ -2088,7 +2099,7 @@ void verifyToonLighting(const char* backend, RenderContext& context, const Frame
     material.toonRamp = makeRow(256, TexelFilter::Nearest, rampRow);
     material.toonFaceMask = makeRow(2, TexelFilter::Linear, std::array<unsigned char, 8>{0, 0, 0, 255, 255, 255, 255, 255});
     require(material.toonRamp && material.toonFaceMask, "could not upload step ramp and linear face mask");
-    sun.setDirection({-std::sqrt(.75f), 0.f, -.5f});
+    sun.direction = {-std::sqrt(.75f), 0.f, -.5f};
     const float pixelsPerWorld = .5f * extent / (3.f * std::tan(glm::radians(camera.verticalFov() * .5f)));
     const float transitionU = .5f + ((19.5f - .5f * extent) / pixelsPerWorld + .5f) / .7f;
     material.toonFaceUV.offset.x = .495f - transitionU;
@@ -2108,7 +2119,7 @@ void verifyToonLighting(const char* backend, RenderContext& context, const Frame
     material.toonFaceUV = {};
     material.toonRamp.reset();
     material.toonFaceMask = solidTexture({0, 0, 0, 255});
-    sun.setDirection({-.8f, 0.f, -.6f});
+    sun.direction = {-.8f, 0.f, -.6f};
     require(material.toonFaceMask && equals(capture("face mask"), glm::vec2(.2f)), "Toon face mask did not offset the band");
     material.alphaMode = MaterialAlphaMode::Mask;
     material.diffuseMap = solidTexture({255, 255, 255, 0});
@@ -2116,23 +2127,23 @@ void verifyToonLighting(const char* backend, RenderContext& context, const Frame
     material.diffuseMap.reset();
     material.toonFaceMask.reset();
     material.alphaMode = MaterialAlphaMode::Opaque;
-    sun.setIntensity(0.f);
+    sun.intensity = 0.f;
     material.toonRimColor = glm::vec3(.18f);
     require(equals(capture("rim"), {0.f, .18f}), "Toon rim did not use the viewing angle");
     material.toonRimColor = glm::vec3(0.f);
 
-    auto& point = *static_cast<PointLight*>(scene.AddLight(LightType::Point, {-.5f, 0.f, 2.f}, glm::vec3(1.f), 1.f));
-    point.setAttenuation(1.f, 0.f, 0.f);
-    point.setRange(30.f);
+    auto& point = *scene.addPointLight({-.5f, 0.f, 2.f}, glm::vec3(1.f), 1.f).getLight();
+    point.attenuation = {1.f, 0.f, 0.f};
+    point.range = 30.f;
     options.localLighting.mode = LocalLightingMode::Fixed;
     require(equals(capture("point"), {.8f, .2f}), "Toon point light used a different band function");
-    point.setIntensity(0.f);
+    point.intensity = 0.f;
 
     // 左方受光点投到阻挡物的 X 约为 .1。阻挡物在相机射线以外，仅改变不透明阴影。
-    sun.setIntensity(1.f);
-    sun.setDirection({-.6f, 0.f, -.8f});
-    sun.shadowSettings.maxDistance = 8.f;
-    sun.shadowSettings.filter = DirectionalShadowFilter::Hard;
+    sun.intensity = 1.f;
+    sun.direction = {-.6f, 0.f, -.8f};
+    sun.directionalShadow.maxDistance = 8.f;
+    sun.directionalShadow.filter = DirectionalShadowFilter::Hard;
     auto& receiver = *scene.getRootChildren().front()->getMeshes().front();
     receiver.castShadows = false;
     receiver.receiveShadows = true;
@@ -2843,12 +2854,11 @@ CharacterTick verifyVampireTick(const char* backend, RenderContext& context, con
         auto& floor = *target.getRootChildren().front();
         floor.getTransform().setLocalPosition({center.x, framing.min.y - .08f * radius, center.z});
         floor.getTransform().setLocalScale(glm::vec3(.16f * radius));
-        auto* light = static_cast<DirectionLight*>(target.AddLight(LightType::Direction,
-            {-.55f, -1.f, -.6f}, {1.f, 1.f, 1.f}, 2.f));
+        auto& light = *target.addDirectionalLight({-.55f, -1.f, -.6f}, {1.f, 1.f, 1.f}, 2.f).getLight();
         // 固定光投影，避免投影体包围盒变化也改变阴影的比较基准。
-        light->shadowSettings.fitCamera = false;
-        light->shadowSettings.extent = 3.8f * radius;
-        light->shadowSettings.filter = DirectionalShadowFilter::Hard;
+        light.directionalShadow.fitCamera = false;
+        light.directionalShadow.extent = 3.8f * radius;
+        light.directionalShadow.filter = DirectionalShadowFilter::Hard;
     };
     setPreset(scene);
     for (auto* mesh : shape) {

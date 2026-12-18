@@ -481,7 +481,7 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     const auto lamp = addViewerPointLight(lampScene, assets, "Test Point Light",
         {1.f, 0.f, 0.f}, blueLight, 1.f, 4.f, {0.f, 0.f, 9.2f});
     const auto before = extractRenderFrameInput(lampScene);
-    require(lamp.hasEmitter() && before.pointLights.size() == 1 && lampScene.GetAllLights().empty(),
+    require(lamp.hasEmitter() && before.pointLights.size() == 1 && before.lightLifetime && before.lightLifetime->size() == 1,
         "Viewer point light did not create exactly one node light");
     auto* lampNode = lampScene.findNode(lamp.nodeId);
     const auto* lampLight = before.pointLights.front();
@@ -2871,9 +2871,10 @@ private:
     void verifyLightingHistory() {
         AssetManager assets(context, ".");
         const auto preset = [](Scene& scene) {
-            auto* original = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, {1, 2, 3}, glm::vec3(1.f), 7.f));
-            original->setCone(12.f, 31.f);
-            return scene.promoteLightsToNodes().at(0);
+            auto& lamp = scene.addSpotLight({1, 2, 3}, {0, -1, 0}, glm::vec3(1.f), 7.f);
+            lamp.getLight()->innerAngle = 12.f;
+            lamp.getLight()->outerAngle = 31.f;
+            return &lamp;
         };
         Scene scene("lighting");
         auto* lamp = preset(scene);
@@ -4908,17 +4909,17 @@ static void verifyCascadeAtlasFallback(FaultInjectingContext& context) {
         return glm::vec3(readColor(context, frame.color)[32 * 64 + 32]);
     };
     const auto single = center();
-    demo.light->shadowSettings.cascadeCount = 3;
-    demo.light->shadowSettings.visualizeCascades = true;
+    demo.light->getLight()->directionalShadow.cascadeCount = 3;
+    demo.light->getLight()->directionalShadow.visualizeCascades = true;
     const auto cascaded = center();
     require(cascaded.g > .8f && renderer.getLastRenderGraphStats().failedPassCount == 0, "the directional atlas was not active");
     // 变更分割触发级联重画，保留已验证的单区深度作为同帧回退。
-    demo.light->shadowSettings.cascadeCount = 4;
+    demo.light->getLight()->directionalShadow.cascadeCount = 4;
     context.rejectDirectionalCascadeTile = true;
     require(glm::length(center() - single) < .01f && renderer.getLastRenderGraphStats().failedPassCount == 1,
         "a partly written atlas was sampled instead of the same-frame single shadow map");
     context.rejectDirectionalCascadeTile = false;
-    demo.light->shadowSettings.cascadeCount = 3;
+    demo.light->getLight()->directionalShadow.cascadeCount = 3;
     require(glm::length(center() - cascaded) < .01f && renderer.getLastRenderGraphStats().failedPassCount == 0,
         "the directional atlas did not recover on the next frame");
     std::cout << "OpenGL rejected a partial directional atlas, used the single shadow and recovered\n";
@@ -5857,9 +5858,8 @@ void main() {
         {
             Scene styledScene("scene lighting styles");
             styledScene.createModel("tests/fixtures/red.gltf", assets);
-            auto* key = static_cast<DirectionLight*>(styledScene.AddLight(
-                LightType::Direction, glm::vec3(-.92f, 0.f, -.39f), glm::vec3(1.f), 3.f));
-            key->shadowSettings.width = 0;
+            auto& key = *styledScene.addDirectionalLight(glm::vec3(-.92f, 0.f, -.39f), glm::vec3(1.f), 3.f).getLight();
+            key.directionalShadow.width = 0;
             auto& mesh = *styledScene.getMeshNodes().front()->getMeshes().front();
             require(mesh.setMaterialOverride("baseColor", glm::vec3(.75f)) &&
                 mesh.setMaterialOverride("metallic", 0.f) &&
@@ -6134,7 +6134,7 @@ void main() {
             independentlyHidden->setVisible(false);
             RenderFrameOptions visibilityOptions;
             visibilityOptions.clearColor = clearColor;
-            visibilityScene.AddLight(LightType::Direction, glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1), 2.0f);
+            visibilityScene.addDirectionalLight(glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1), 2.0f);
             const auto expectVisibility = [&](bool visible) {
                 const auto* frame = renderer.render(visibilityScene, camera, visibilityOptions);
                 const auto& stats = renderer.getRenderStats();
@@ -6162,7 +6162,7 @@ void main() {
         const ShaderHandle debugHandle(ShaderLibrary::LightDebugShaderName());
         shaders.registerPass(debugHandle.name, ShaderPassType::Debug,
             {"resources/shaders/light_debug.vert", debugSource.path, ""});
-        scene.AddLight(LightType::Point, glm::vec3(0, 0, -1), glm::vec3(0, 0, 1), 0);
+        scene.addPointLight(glm::vec3(0, 0, -1), glm::vec3(0, 0, 1), 0);
         const auto withoutMarker = readFrame(renderer.render(scene, camera, options));
         const auto passCount = renderer.getLastRenderGraphStats().passCount;
         options.debugLightMarkers = true;
@@ -6197,7 +6197,9 @@ void main() {
         options.bloom.enabled = false;
         scene.createModel("tests/fixtures/red.gltf", assets);
         auto* occluder = scene.getMeshNodes().front();
-        auto* importedRoot = scene.getRootChildren().front().get();
+        auto* importedRoot = occluder;
+        while (importedRoot && !importedRoot->isModelInstanceRoot()) importedRoot = importedRoot->getParent();
+        require(importedRoot, "occluder is not part of the imported hierarchy");
         importedRoot->getTransform().setLocalPosition(glm::vec3(.05f, 0.f, 0.f));
         const auto noDebugOccluded = centerPixel(renderer.render(scene, camera, options));
         require(scene.pickObject(camera, 32, 32, 64, 64) == occluder, "pick did not use the renderer's world transform");
@@ -6217,8 +6219,7 @@ void main() {
 
         Mesh* floor = createViewerFloor(scene, assets);
         require(floor && floor->resolvedMaterial().hasDiffuseMap(), "Viewer floor failed to load");
-        auto* sun = static_cast<DirectionLight*>(
-            scene.AddLight(LightType::Direction, glm::vec3(-.5f,-.8f,-.5f), glm::vec3(1), 2));
+        auto& sun = *scene.addDirectionalLight(glm::vec3(-.5f,-.8f,-.5f), glm::vec3(1), 2).getLight();
         renderer.render(scene, camera, options);
         const auto& floorStats = renderer.getRenderStats();
         require(floorStats.visibleItems == 1 && floorStats.shadowItems == 1,
@@ -6227,14 +6228,14 @@ void main() {
         require(lit && uniform(*lit, "hasIBL") == 0, "scene without an HDR path used IBL");
         require(boundBlockInt(context, *numericGeometry, *lit, "receiveShadows") == 1, "directional shadow did not reach the lighting pass");
         const auto shadowPasses = renderer.getLastRenderGraphStats().passCount;
-        sun->shadowSettings.width = 0;
+        sun.directionalShadow.width = 0;
         renderer.render(scene, camera, options);
         require(renderer.getLastRenderGraphStats().passCount + 1 == shadowPasses &&
             boundBlockInt(context, *numericGeometry, *lit, "receiveShadows") == 0, "disabled shadow sampled the previous shadow target");
 
-        sun->shadowSettings.width = 191;
-        sun->shadowSettings.height = 137;
-        sun->setDirection(glm::vec3(0, -1, 0));
+        sun.directionalShadow.width = 191;
+        sun.directionalShadow.height = 137;
+        sun.direction = glm::vec3(0, -1, 0);
         renderer.render(scene, camera, options);
         glActiveTexture(GL_TEXTURE1);
         GLint shadowWidth = 0;

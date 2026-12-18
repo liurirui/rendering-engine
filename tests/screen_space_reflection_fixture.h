@@ -210,7 +210,7 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
     mirrorMaterial.metallic = 1.f;
     // 方向光靠近镜面反射方向并略偏离峰值，便于在有限 HDR 误差内对照直接镜面光。
     const auto lightDirection = -glm::normalize(towardEmitter + glm::vec3(0.f, .15f, 0.f));
-    auto* direct = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, lightDirection, glm::vec3(.65f), 1.6f));
+    auto& direct = *scene.addDirectionalLight(lightDirection, glm::vec3(.65f), 1.6f).getLight();
     options.exportOpaqueColor = true;
     const glm::vec3 noProbe(readPixels(*capture().color)[offset]);
     require(noProbe.b > mirrorMaterial.emissiveColor.b + .001f, "SSR fixture did not get directional specular");
@@ -441,7 +441,7 @@ void main() {
     options.screenSpaceReflection.enabled = false;
     options.exportOpaqueColor = false;
     scene.setEnvironmentHdrPath({});
-    direct->setIntensity(0.f);
+    direct.intensity = 0.f;
 
     mirror.first->getTransform().setLocalPosition(receiver + glm::vec3(5.f, 0.f, 0.f));
     const auto worldAtPixel = [&](glm::vec2 pixel, float depth) {

@@ -168,16 +168,12 @@ Scene& ViewerSession::initializeScene(AssetManager& assets, ViewerLegacyScene le
     case ViewerSceneKind::Character:
         if (!createViewerFloor(scene_, assets)) throw std::runtime_error("Character showcase floor unavailable.");
         scene_.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
-        scene_.AddLight(LightType::Direction, {-.5f, -.8f, -.5f}, glm::vec3(1.f), 2.f);
+        scene_.addDirectionalLight({-.5f, -.8f, -.5f}, glm::vec3(1.f), 2.f);
         break;
     case ViewerSceneKind::Default:
         initializeLegacyScene(assets, legacyScene);
         break;
     }
-    // 阴影等旧示例先按原 API 配灯。在文档登记和首帧提取之前移交给可编辑层级。
-    const auto count = scene_.GetAllLights().size();
-    if (scene_.promoteLightsToNodes().size() != count)
-        throw std::runtime_error("Viewer light nodes could not be attached.");
     return scene_;
 }
 
@@ -192,7 +188,7 @@ void ViewerSession::initializeLegacyScene(AssetManager& assets, ViewerLegacyScen
         Logger::Warn("Viewer Bloom sample could not be created.");
     }
     scene_.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
-    scene_.AddLight(LightType::Direction, glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1.f), 2.f);
+    scene_.addDirectionalLight(glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1.f), 2.f);
     std::array<ViewerLightEmitter, 4> pointLights{};
     if (legacyScene == ViewerLegacyScene::OpenGL) {
         pointLights = {

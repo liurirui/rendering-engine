@@ -31,11 +31,11 @@ inline void verify() {
     Renderer renderer(context, assets);
     renderer.resize(side, side);
     RenderFrameOptions options;
-    auto& settings = demo.light->shadowSettings;
+    auto& settings = demo.light->getLight()->directionalShadow;
     auto& mesh = *demo.caster->getMeshes().at(0);
     auto& transform = demo.caster->getTransform();
     const auto position = viewerShadowDemoOrigin + glm::vec3(-2.4f, 0.f, 2.f);
-    const auto direction = demo.light->getDirection();
+    const auto direction = demo.light->getLight()->direction;
 
     struct Frame {
         std::vector<glm::vec4> pixels;
@@ -99,10 +99,10 @@ inline void verify() {
             throw std::runtime_error("discarded mask still cast a shadow");
         if (repeat("mask opacity was not refreshed").pixels != shaded.pixels)
             throw std::runtime_error("opaque mask did not restore shadows");
-        demo.light->setDirection({.65f, 0.f, -1.f});
+        demo.light->getLight()->direction = {.65f, 0.f, -1.f};
         if (!(repeat("light direction was not refreshed").red() - shaded.red() > .2f))
             throw std::runtime_error("old directional projection remained");
-        demo.light->setDirection(direction);
+        demo.light->getLight()->direction = direction;
         if (repeat("restored direction was not refreshed").pixels != shaded.pixels)
             throw std::runtime_error("restored light projection mismatch");
         const int width = settings.width;

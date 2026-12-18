@@ -50,10 +50,11 @@ void verifyFroxelDirectionalLighting(realtimerenderingengine::RenderContext& con
     Camera camera({0.f, 2.f, 3.f});
     const glm::vec3 sunColor{1.f, .75f, .55f};
     const glm::vec3 incoming = glm::normalize(glm::vec3(1.f, 0.f, -1.f));
-    auto* sun = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, incoming, sunColor, 12.5663706f));
-    sun->shadowSettings.width = sun->shadowSettings.height = 256;
-    sun->shadowSettings.maxDistance = 7.f;
-    sun->shadowSettings.filter = DirectionalShadowFilter::Hard;
+    auto& sunNode = scene.addDirectionalLight(incoming, sunColor, 12.5663706f);
+    auto& sun = *sunNode.getLight();
+    sun.directionalShadow.width = sun.directionalShadow.height = 256;
+    sun.directionalShadow.maxDistance = 7.f;
+    sun.directionalShadow.filter = DirectionalShadowFilter::Hard;
 
     RenderFrameOptions options;
     options.analyticFog.color = glm::vec3(0.f);
@@ -81,7 +82,7 @@ void verifyFroxelDirectionalLighting(realtimerenderingengine::RenderContext& con
     options.froxelFog.measureGpu = true;
     options.froxelFog.temporal.enabled = true;
     options.froxelFog.temporal.jitter = false;
-    sun->shadowSettings.cascadeCount = 1;
+    sun.directionalShadow.cascadeCount = 1;
     caster->getTransform().setLocalPosition({-5.f, 2.f, 1.f});
     // 每次提交后读回颜色，让后续帧可取出异步时间戳。
     for (int pass = 0; pass < 5; ++pass) render(true, FroxelDirectionalLightingStatus::Shadowed, 1);
@@ -184,7 +185,7 @@ void verifyFroxelDirectionalLighting(realtimerenderingengine::RenderContext& con
         renderer.resize(captureExtent.x, captureExtent.y);
         options.froxelFog.enabled = true;
         options.froxelFog.tileSize = 2;
-        sun->shadowSettings.cascadeCount = 3;
+        sun.directionalShadow.cascadeCount = 3;
         for (unsigned frameIndex = 0; frameIndex < 24; ++frameIndex) {
             const float movement = std::sin(3.14159265f * float(frameIndex) / 23.f);
             caster->getTransform().setLocalPosition({-3.4f + 3.2f * movement, 2.f, 1.f});
@@ -208,7 +209,7 @@ void verifyFroxelDirectionalLighting(realtimerenderingengine::RenderContext& con
     };
     glm::vec3 singleBlockedFog(0.f);
     for (const unsigned cascades : {1u, 3u, 4u}) {
-        sun->shadowSettings.cascadeCount = cascades;
+        sun.directionalShadow.cascadeCount = cascades;
         caster->getTransform().setLocalPosition({-5.f, 2.f, 1.f});
         const auto openSurface = render(false, FroxelDirectionalLightingStatus::Disabled);
         const auto openFog = render(true, FroxelDirectionalLightingStatus::Shadowed, cascades);
@@ -229,21 +230,21 @@ void verifyFroxelDirectionalLighting(realtimerenderingengine::RenderContext& con
 
     if (skipAtlas) {
         // 上帧四级图集已缓存，切换分割后强制进入图集写入路径，单区仍可供表面与雾复用。
-        sun->shadowSettings.cascadeCount = 3;
+        sun.directionalShadow.cascadeCount = 3;
         skipAtlas(true);
         const auto fallback = render(true, FroxelDirectionalLightingStatus::Shadowed, 1);
         skipAtlas(false);
         const auto restored = render(true, FroxelDirectionalLightingStatus::Shadowed, 3);
         const auto reused = render(true, FroxelDirectionalLightingStatus::Shadowed, 3);
         require(glm::length(restored - reused) < .001f, "cached volume and surface shadows diverged after recovery");
-        sun->shadowSettings.cascadeCount = 4;
+        sun.directionalShadow.cascadeCount = 4;
         const float error = glm::length(fallback - singleBlockedFog);
         std::cout << backend << " fog shadow dropped to single projection: RGB error=" << error << '\n';
         require(error < .001f, "volume and surface did not use the same surviving single shadow");
     }
 
     // 不可创建阴影时仍使用方向散射，以偏置相函数对照独立的 CPU 解析结果。
-    sun->shadowSettings.width = 0;
+    sun.directionalShadow.width = 0;
     options.froxelFog.directionalLighting.anisotropy = .45f;
     const auto unshadowedSurface = render(false, FroxelDirectionalLightingStatus::Disabled);
     const auto unshadowedFog = render(true, FroxelDirectionalLightingStatus::Unshadowed);
@@ -252,33 +253,35 @@ void verifyFroxelDirectionalLighting(realtimerenderingengine::RenderContext& con
     std::cout << backend << " fog directional without shadow: anisotropic HG error=" << anisotropicError << '\n';
     require(anisotropicError < .008f, "unshadowed anisotropic fog did not match the expected scattering");
 
-    sun->shadowSettings.width = 256;
-    sun->Switch = false;
-    sun->setIntensity(0.f);
+    sun.directionalShadow.width = 256;
+    sun.enabled = false;
+    sun.intensity = 0.f;
     const auto darkSurface = render(false, FroxelDirectionalLightingStatus::Disabled);
-    sun->setIntensity(12.5663706f);
+    sun.intensity = 12.5663706f;
     const auto switchedOffSurface = render(false, FroxelDirectionalLightingStatus::Disabled);
     const auto switchedOffFog = render(true, FroxelDirectionalLightingStatus::Unavailable);
     const float offSurfaceError = glm::length(switchedOffSurface - darkSurface);
     const float offFogError = glm::length(switchedOffFog - darkSurface * transmittance);
-    sun->Switch = true;
-    sun->shadowSettings.width = 0;
+    sun.enabled = true;
+    sun.directionalShadow.width = 0;
     const auto relitSurface = render(false, FroxelDirectionalLightingStatus::Disabled);
     const auto relitFog = render(true, FroxelDirectionalLightingStatus::Unshadowed);
     std::cout << backend << " directional switch off with positive intensity: surface/fog RGB errors="
         << offSurfaceError << '/' << offFogError << '\n';
 
-    sun->setColor(glm::vec3(1.f));
-    sun->setIntensity(100000.f);
+    sun.color = glm::vec3(1.f);
+    sun.intensity = 100000.f;
     options.froxelFog.directionalLighting.scatteringAlbedo = glm::vec3(1.f);
     options.froxelFog.directionalLighting.anisotropy = 0.f;
     // 用黑背景隔离高强度源项，避免表面 HDR 与低精度透射乘积掩盖介质误差。
-    for (const auto& node : scene.getRootChildren()) node->setVisible(false);
+    for (const auto& node : scene.getRootChildren()) {
+        if (node.get() != &sunNode) node->setVisible(false);
+    }
     options.clearColor = {0.f, 0.f, 0.f, 1.f};
     const float skyTransmittance = std::exp(-options.analyticFog.extinction * options.analyticFog.maxDistance);
     const auto highFog = render(true, FroxelDirectionalLightingStatus::Unshadowed);
     const glm::vec3 highSource = highFog / (1.f - skyTransmittance);
-    const float expectedSource = sun->getIntensity() / 12.5663706f;
+    const float expectedSource = sun.intensity / 12.5663706f;
     // 将解析源项直接送入同一体积积分路径。两次读回经历相同的半精度写入和合成。
     options.froxelFog.directionalLighting.enabled = false;
     options.analyticFog.color = glm::vec3(expectedSource);

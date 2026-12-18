@@ -246,7 +246,7 @@ void main() { FragColor = TexCoords + inputValues.value; }
         surface.setMaterialOverride("clearcoatRoughness", .1f), "clearcoat probe setup failed");
     const auto coat = capture(renderer, "blue.hdr");
     require(glm::length(coat / blue - glm::vec3(.04f)) < .003f, "clearcoat IBL lost the neutral dielectric response");
-    require(scene.AddLight(LightType::Direction, {0, 0, -1}, glm::vec3(1.f), 1.f) &&
+    require(scene.addDirectionalLight({0, 0, -1}, glm::vec3(1.f), 1.f).getLight() &&
         surface.setMaterialOverride("clearcoatRoughness", .4f), "clearcoat direct light setup failed");
     // 正入射时 G=1，D=1/(π·r⁴)，剩余 F/4。半覆盖时仅传递一半清漆高光。
     const float expected = .04f / (4.f * 3.14159265f * .4f * .4f * .4f * .4f);

@@ -155,8 +155,8 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
     addSurface("Far layer", {0, 0, .55f}, {.45f, .40f}, farColor, .5f);
     addSurface("Hidden layer", {0, 0, -.35f}, {.30f, .30f}, {8.f, 0, 0}, .75f);
     const glm::vec3 markerPosition(1.15f, .55f, .4f);
-    auto* marker = static_cast<PointLight*>(scene.AddLight(LightType::Point, markerPosition, {1, 0, 0}, 0.f));
-    marker->castShadows = false;
+    auto& marker = *scene.addPointLight(markerPosition, {1, 0, 0}, 0.f).getLight();
+    marker.castShadows = false;
 
     RenderFrameOptions options;
     options.clearColor = {.09f, .2f, .7f, .4f};
@@ -536,10 +536,10 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
     const TextureUpload2D upload{&zero, sizeof(zero)};
     MaterialTexture aoMap(context.createTexture2D(ao, &upload));
     require(aoMap && material.set("map.occlusion", aoMap), "material AO input could not be uploaded");
-    auto* direction = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, {0, 0, -1}, {1, 1, 1}, 0.f));
+    auto& direction = *scene.addDirectionalLight({0, 0, -1}, {1, 1, 1}, 0.f).getLight();
     const auto litProbe = [&](float occlusion, float intensity) {
         require(material.set("occlusionStrength", occlusion), "invalid AO strength");
-        direction->setIntensity(intensity);
+        direction.intensity = intensity;
         const auto frame = capture();
         require(frame.opaqueColor != nullptr, "lighting probe could not read opaque HDR");
         return readPixels(*frame.opaqueColor)[pixelIndex(frame.sceneExtent, frame.sceneExtent / 2)];

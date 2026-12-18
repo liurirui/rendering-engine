@@ -162,8 +162,8 @@ inline void verify() {
     }
     // 镜像改变绕序，最远项在视锥外。中心项必须仍可按原节点拾取。
     nodes[4]->getTransform().setLocalScale({-1, 1, 1});
-    auto* sun = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction, {.5f, -1.f, -.5f}, glm::vec3(1), 2.f));
-    sun->shadowSettings.width = sun->shadowSettings.height = 128;
+    auto& sun = *scene.addDirectionalLight({.5f, -1.f, -.5f}, glm::vec3(1), 2.f).getLight();
+    sun.directionalShadow.width = sun.directionalShadow.height = 128;
     RenderFrameOptions options;
     options.exportSceneVelocity = true;
     const auto capture = [&](bool enable, bool reject) {

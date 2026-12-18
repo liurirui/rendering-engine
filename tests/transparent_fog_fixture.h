@@ -128,8 +128,8 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
         weightedError = checkStage(volumeStatus, true);
         if (volumeAvailable && context.maxFragmentStorageBuffers() >= 4) {
             // 激活时域雾、分簇灯表和加权透明的组合。视锥外短距灯不改变颜色参考。
-            auto* distantLight = static_cast<PointLight*>(scene.AddLight(LightType::Point, {10.f, 6.f, 0.f}, glm::vec3(1.f), 1.f));
-            distantLight->setRange(.2f);
+            auto& distantLight = *scene.addPointLight({10.f, 6.f, 0.f}, glm::vec3(1.f), 1.f).getLight();
+            distantLight.range = .2f;
             options.localLighting.mode = LocalLightingMode::Clustered;
             weightedError = (std::max)(weightedError, checkStage(volumeStatus, true));
             options.localLighting.mode = LocalLightingMode::Automatic;
@@ -328,9 +328,8 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
         const float interiorExtinction = float(-std::log(.02) / internalLength);
         const float tailAlbedo = .015f;
         constexpr float isotropicSource = 101.f;
-        auto* sun = static_cast<DirectionLight*>(scene.AddLight(LightType::Direction,
-            {0.f, 0.f, 1.f}, glm::vec3(1.f), isotropicSource * 12.5663706f));
-        sun->shadowSettings.width = 0;
+        auto& sun = *scene.addDirectionalLight({0.f, 0.f, 1.f}, glm::vec3(1.f), isotropicSource * 12.5663706f).getLight();
+        sun.directionalShadow.width = 0;
         auto* brightInterior = addFogBox("Bright fog inside the glass slab", 1.8f, 2.12f, interiorExtinction, 1.f);
         auto* tail = addFogBox("Scattering behind the bright slab", 2.55f, 3.5f, 1.f, tailAlbedo);
         denseBox->setVisible(false);
@@ -344,7 +343,7 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
         const float cancellationError = glm::length(glm::vec3(afterBrightSlab[center]) - expectedTail);
         brightInterior->setVisible(false);
         tail->setVisible(false);
-        sun->Switch = false;
+        sun.enabled = false;
         denseBox->setVisible(true);
         options.froxelFog.directionalLighting.enabled = false;
 

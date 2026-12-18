@@ -221,34 +221,35 @@ ViewerShadowDemo addViewerShadowDemo(Scene& scene, AssetManager& assets, const g
     auto* casterNode = addViewerShadowGeometry(scene, assets, origin);
     if (!casterNode) return {};
     // 光线在到达接收面前沿 +X 移动 2.4 个单位，阴影落在画面中央。
-    auto* light = static_cast<DirectionLight*>(
-        scene.AddLight(LightType::Direction, glm::vec3(1.2f, 0.f, -1.f), glm::vec3(1.f), 4.f));
-    light->shadowSettings.maxDistance = 16.f;
-    light->shadowSettings.cascadeCount = options.cascadeCount;
-    light->shadowSettings.visualizeCascades = options.visualizeCascades;
-    light->shadowSettings.filter = options.filter;
-    return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
+    auto& light = scene.addDirectionalLight({1.2f, 0.f, -1.f}, glm::vec3(1.f), 4.f);
+    auto& shadow = light.getLight()->directionalShadow;
+    shadow.maxDistance = 16.f;
+    shadow.cascadeCount = options.cascadeCount;
+    shadow.visualizeCascades = options.visualizeCascades;
+    shadow.filter = options.filter;
+    return {casterNode, &light, origin + glm::vec3(0.f, 0.f, 5.f)};
 }
 
-ViewerSpotShadowDemo addViewerSpotShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin) {
+ViewerShadowDemo addViewerSpotShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin) {
     auto* casterNode = addViewerShadowGeometry(scene, assets, origin);
     if (!casterNode) return {};
     const glm::vec3 lightOffset(-4.8f, 0.f, 4.f);
-    auto* light = static_cast<SpotLight*>(scene.AddLight(LightType::Spot, origin + lightOffset, glm::vec3(1.f), 8.f));
-    light->setDirection(-lightOffset);
-    light->setCone(12.f, 23.f);
-    light->setRange(12.f);
-    return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
+    auto& light = scene.addSpotLight(origin + lightOffset, -lightOffset, glm::vec3(1.f), 8.f);
+    auto& spot = *light.getLight();
+    spot.innerAngle = 12.f;
+    spot.outerAngle = 23.f;
+    spot.range = 12.f;
+    return {casterNode, &light, origin + glm::vec3(0.f, 0.f, 5.f)};
 }
 
-ViewerPointShadowDemo addViewerPointShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin) {
+ViewerShadowDemo addViewerPointShadowDemo(Scene& scene, AssetManager& assets, const glm::vec3& origin) {
     auto* casterNode = addViewerShadowGeometry(scene, assets, origin);
     if (!casterNode) return {};
     const glm::vec3 lightOffset(-4.8f, 0.f, 4.f);
-    auto* light = static_cast<PointLight*>(scene.AddLight(LightType::Point, origin + lightOffset, glm::vec3(1.f), 8.f));
-    light->setRange(12.f);
-    light->castShadows = true;
-    return {casterNode, light, origin + glm::vec3(0.f, 0.f, 5.f)};
+    auto& light = scene.addPointLight(origin + lightOffset, glm::vec3(1.f), 8.f);
+    light.getLight()->range = 12.f;
+    light.getLight()->castShadows = true;
+    return {casterNode, &light, origin + glm::vec3(0.f, 0.f, 5.f)};
 }
 
 namespace {
@@ -406,7 +407,7 @@ bool addViewerGlassDemo(Scene& scene, AssetManager& assets) {
     // 两块玻璃沿相反方向倾斜并穿过彼此，条纹用于观察折射位移。
     if (!addPane("Near teal glass", "viewer:near-glass", {-.34f, 0.f, .1f}, 28.f, {.85f, .12f, .06f}) ||
         !addPane("Far amber glass", "viewer:far-glass", {.34f, 0.f, -.15f}, -28.f, {.07f, .35f, .85f})) return false;
-    scene.AddLight(LightType::Point, {-.4f, 1.1f, 2.8f}, glm::vec3(1.f), 5.f);
+    scene.addPointLight({-.4f, 1.1f, 2.8f}, glm::vec3(1.f), 5.f);
     return true;
 }
 
@@ -429,7 +430,7 @@ bool addViewerWeightedTransparencyDemo(Scene& scene, AssetManager& assets) {
             node->getTransform().setLocalRotation({0.f, 0.f, angle * 180.f / glm::pi<float>()});
         } else return false;
     }
-    scene.AddLight(LightType::Point, {-.4f, 1.1f, 2.8f}, glm::vec3(1.f), 5.f);
+    scene.addPointLight({-.4f, 1.1f, 2.8f}, glm::vec3(1.f), 5.f);
     return true;
 }
 

@@ -231,7 +231,7 @@ void main() {
     material.refractiveIndex = 1.5f;
     material.transmission = 0.f;
     material.transmissionAbsorption = glm::vec3(0.f);
-    scene.AddLight(LightType::Direction, -glm::reflect(ray, glassNormal), glm::vec3(1.f), 2.f);
+    scene.addDirectionalLight(-glm::reflect(ray, glassNormal), glm::vec3(1.f), 2.f);
     const auto mirror = glm::vec3(read(capture().color));
     material.transmission = 1.f;
     const auto transmittingMirror = glm::vec3(read(capture().color));
