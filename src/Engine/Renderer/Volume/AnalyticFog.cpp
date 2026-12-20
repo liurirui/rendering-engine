@@ -13,7 +13,7 @@
 NAMESPACE_START
 
 std::optional<AnalyticFog> resolveAnalyticFog(const AnalyticFogOptions& options, float eyeHeight,
-    bool multisampled, bool shadowDebug, SceneFogStatus& status) {
+    bool shadowDebug, SceneFogStatus& status) {
     status = SceneFogStatus::Disabled;
     if (!options.enabled || options.extinction == 0.f) return {};
 
@@ -28,10 +28,6 @@ std::optional<AnalyticFog> resolveAnalyticFog(const AnalyticFogOptions& options,
     constexpr auto maxFloat = (std::numeric_limits<float>::max)();
     if (std::abs(logEyeExtinction) > maxFloat || double(options.heightFalloff) * options.maxDistance > maxFloat) return {};
 
-    if (multisampled) {
-        status = SceneFogStatus::Multisampled;
-        return {};
-    }
     if (shadowDebug) {
         status = SceneFogStatus::ShadowDebug;
         return {};

@@ -121,7 +121,7 @@ private:
     std::uint32_t requestedSamples_ = 1;
     SceneSampleFallback sampleFallback_ = SceneSampleFallback::None;
     bool resolveFailed_ = false;
-    RenderTarget& selectSceneTarget(std::uint32_t requestedSamples);
+    RenderTarget& selectSceneTarget(std::uint32_t requestedSamples, SceneSampleFallback constraint);
     std::unique_ptr<RenderTarget> shadowTarget_;
     std::unique_ptr<RenderTarget> shadowCascadeAtlas_;
     std::unique_ptr<RenderTarget> localShadowAtlas_;

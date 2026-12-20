@@ -179,6 +179,7 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     options.screenSpaceAo.strength = 2.5f;
     options.sceneSamples = 4;
     const auto msaa = capture(true, 0.f);
+    require(msaa.sceneSamples == 1 && !msaa.visibility.empty(), "MSAA preference suppressed AO");
     std::cout << backend << ' ' << mode << " contact HDR base / applied / material=" << ambient.hdr[contactIndex].r << '/'
               << occluded.hdr[contactIndex].r << '/' << withMaterialAo.hdr[contactIndex].r << ", direct=" << unoccludedDirect.r
               << ", probe specular=" << probeOn.hdr[contactIndex].r << ", MSAA=" << msaa.sceneSamples << '\n';

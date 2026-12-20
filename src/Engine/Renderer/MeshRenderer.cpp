@@ -441,12 +441,27 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
     Logger::Info("Scene HDR target configured. colorAttachment=0, bloomMaskAttachment=1");
 }
 
-RenderTarget& MeshRenderer::selectSceneTarget(std::uint32_t rawRequest) {
-    const auto requested = validAttachmentSamples(rawRequest) ? rawRequest : 1u;
-    // 无效输入共用单采样目标，但诊断信息要反映本次请求。
-    if (requested == 1) {
-        sampleFallback_ = rawRequest == 1 ? SceneSampleFallback::None : SceneSampleFallback::InvalidRequest;
-    }
+// 多采样路径只解析颜色与泛光遮罩。先确定视图实际需要的输入，再选附件，避免额外开关改变雾效等通道的可用性。
+// 仅导出调试纹理不应改变渲染，诊断读回和单个材质也不参与抢占 MSAA。
+static SceneSampleFallback singleSampleReason(const RenderFrameOptions& options, bool fog, bool ao, bool reflections) {
+    if (options.sceneSamples != 2 && options.sceneSamples != 4) return SceneSampleFallback::None;
+    if (options.ssaa.scale != SsaaScale::Off) return SceneSampleFallback::Ssaa;
+    if (options.requestsTemporalReconstruction()) return SceneSampleFallback::NativeTaa;
+    if (fog) return SceneSampleFallback::Fog;
+    if (ao) return SceneSampleFallback::AmbientOcclusion;
+    if (reflections && options.screenSpaceReflection.enabled) return SceneSampleFallback::Reflection;
+    if (options.depthOfField.enabled && options.depthOfField.maxRadiusPixels > .5f)
+        return SceneSampleFallback::DepthOfField;
+    if (options.usesShutterBlur() && options.shutterBlur.enabled() && !options.needsHaltonJitter() &&
+        options.jitterPixels == glm::vec2(0.f)) return SceneSampleFallback::ShutterBlur;
+    return SceneSampleFallback::None;
+}
+
+RenderTarget& MeshRenderer::selectSceneTarget(std::uint32_t rawRequest, SceneSampleFallback constraint) {
+    if (!validAttachmentSamples(rawRequest)) constraint = SceneSampleFallback::InvalidRequest;
+    const auto requested = constraint == SceneSampleFallback::None ? rawRequest : 1u;
+    // 即使沿用单采样目标，也须刷新本帧原因。例如从体积雾切到显式 1×。
+    if (requested == 1) sampleFallback_ = constraint;
     const bool requestChanged = requested != requestedSamples_;
     if (!requestChanged && !resolveFailed_) return multisampleTarget_ ? *multisampleTarget_ : *sceneTarget_;
 
@@ -960,25 +975,29 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             if (!canBuildClusters) localLightStats_.fallback = LocalLightingFallback::ShaderUnavailable;
         }
     }
-    auto& drawTarget = selectSceneTarget(options.sceneSamples);
-    const bool multisampled = &drawTarget != sceneTarget_.get();
     const bool shadowDebug = mainLight && mainLight->shadowSettings.visualizeCascades;
     auto requestedFog = options.analyticFog;
     requestedFog.enabled |= options.froxelFog.enabled;
-    const auto fog = resolveAnalyticFog(requestedFog, view.position.y, multisampled, shadowDebug, sceneFogStatus_);
-    if (options.froxelFog.enabled && !input.fogMedia.empty() && sceneFogStatus_ == SceneFogStatus::Disabled) {
-        if (multisampled) sceneFogStatus_ = SceneFogStatus::Multisampled;
-        else if (shadowDebug) sceneFogStatus_ = SceneFogStatus::ShadowDebug;
-    }
-    const bool wantsFroxelFog = options.froxelFog.enabled &&
-        (fog || (sceneFogStatus_ == SceneFogStatus::Disabled && !input.fogMedia.empty()));
-
+    const auto fog = resolveAnalyticFog(requestedFog, view.position.y, shadowDebug, sceneFogStatus_);
+    const bool localFog = options.froxelFog.enabled && sceneFogStatus_ == SceneFogStatus::Disabled &&
+        std::any_of(input.fogMedia.begin(), input.fogMedia.end(), [](const RenderFogMedium& entry) {
+            return std::isfinite(entry.medium.extinction) && entry.medium.extinction > 0.f;
+        });
+    if (localFog && shadowDebug) sceneFogStatus_ = SceneFogStatus::ShadowDebug;
+    const bool wantsFroxelFog = options.froxelFog.enabled && (fog || (localFog && !shadowDebug));
     const auto compute = wantsFroxelFog ? renderContext_.computeCapabilities() : std::nullopt;
-    const bool canBuildVolumeClusters = compute && std::isfinite(requestedFog.maxDistance) &&
+    const bool hasVolumePath = compute && renderContext_.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD);
+    const auto& aoSettings = options.screenSpaceAo;
+    const bool wantsAo = aoSettings.enabled && std::isfinite(aoSettings.radius) && aoSettings.radius > 0.f &&
+        std::isfinite(aoSettings.strength) && aoSettings.strength > 0.f && supportsScreenSpaceAo(shaders, renderQueue->opaqueItems);
+    const bool traceRequested = options.screenSpaceReflection.requestsTrace() && SceneTextureHierarchy::supported(renderContext_);
+    const auto reason = singleSampleReason(options, fog || hasVolumePath, wantsAo, traceRequested && !shadowDebug);
+    auto& drawTarget = selectSceneTarget(options.sceneSamples, reason);
+    const bool multisampled = &drawTarget != sceneTarget_.get();
+    const bool canBuildVolumeClusters = hasVolumePath && std::isfinite(requestedFog.maxDistance) &&
         requestedFog.maxDistance > Camera::nearPlane && options.froxelFog.localLighting.enabled &&
         options.froxelFog.localLighting.maxLightsPerVoxel > 0 && !localLights.data.empty() &&
-        compute->maxStorageBuffersPerStage >= 8 && compute->maxStorageBufferBindings >= 12 &&
-        renderContext_.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD);
+        compute->maxStorageBuffersPerStage >= 8 && compute->maxStorageBufferBindings >= 12;
     const bool wantsLocalAtlas = std::any_of(localLights.data.begin(), localLights.data.end(), [](const LocalLightData& light) {
         return light.castShadows != 0;
     });
@@ -1015,12 +1034,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto sceneTarget = rg.importTexture(multisampled ? "scene.msaa.hdr" : "scene.hdr", *drawTarget.colorTexture());
     const auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
     const auto depth = rg.importTexture("scene.depth", *drawTarget.depthTexture());
-    const bool wantsAo = !multisampled && options.screenSpaceAo.enabled && std::isfinite(options.screenSpaceAo.radius) &&
-        std::isfinite(options.screenSpaceAo.strength) && options.screenSpaceAo.radius > 0.f && options.screenSpaceAo.strength > 0.f &&
-        supportsScreenSpaceAo(shaders, renderQueue->opaqueItems);
     SceneNormalRoughnessOutput surface;
-    const bool wantsReflectionTrace = !multisampled && options.screenSpaceReflection.requestsTrace() &&
-        SceneTextureHierarchy::supported(renderContext_);
+    const bool wantsReflectionTrace = !multisampled && traceRequested;
     const bool wantsReflectionComposite = wantsReflectionTrace && options.screenSpaceReflection.enabled &&
         !renderQueue->opaqueItems.empty() && !(mainLight && mainLight->shadowSettings.visualizeCascades);
     if (!multisampled && (wantsAo || options.exportNormalRoughness || wantsReflectionTrace)) {
@@ -1182,7 +1197,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             return item.material && item.material->hasTransmission() && item.shader().name == ShaderLibrary::DefaultLitShaderName();
         });
     const bool splitTransparency = (exportOpaque || traceReflections || ao.full.isValid() || wantsTransmission || weighted || fog ||
-        wantsFroxelFog || wantsToonOutline) && !renderQueue->transparentItems.empty();
+        hasVolumePath || wantsToonOutline) && !renderQueue->transparentItems.empty();
     auto& framebuffer = drawTarget.framebuffer();
     const auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", framebuffer,
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);

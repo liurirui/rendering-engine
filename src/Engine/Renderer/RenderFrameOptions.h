@@ -46,7 +46,10 @@ inline bool isExternalUpscaler(UpscalerMode mode) {
     return mode == UpscalerMode::Fsr || mode == UpscalerMode::Dlss || mode == UpscalerMode::Xess;
 }
 
-enum class SceneSampleFallback { None, InvalidRequest, UnsupportedAttachments, TargetCreationFailed, PreviousResolveFailed, NativeTaa };
+enum class SceneSampleFallback {
+    None, InvalidRequest, UnsupportedAttachments, TargetCreationFailed, PreviousResolveFailed,
+    Ssaa, NativeTaa, Fog, AmbientOcclusion, Reflection, DepthOfField, ShutterBlur
+};
 
 inline const char* sceneSampleFallbackText(SceneSampleFallback reason) {
     switch (reason) {
@@ -55,7 +58,13 @@ inline const char* sceneSampleFallbackText(SceneSampleFallback reason) {
     case SceneSampleFallback::UnsupportedAttachments: return "unsupported attachment samples";
     case SceneSampleFallback::TargetCreationFailed: return "target creation failed";
     case SceneSampleFallback::PreviousResolveFailed: return "previous resolve failed";
+    case SceneSampleFallback::Ssaa: return "SSAA uses 1x";
     case SceneSampleFallback::NativeTaa: return "temporal reconstruction uses 1x";
+    case SceneSampleFallback::Fog: return "fog needs single-sample depth";
+    case SceneSampleFallback::AmbientOcclusion: return "AO needs single-sample depth";
+    case SceneSampleFallback::Reflection: return "SSR needs single-sample depth";
+    case SceneSampleFallback::DepthOfField: return "depth of field needs single-sample depth";
+    case SceneSampleFallback::ShutterBlur: return "shutter blur needs single-sample motion";
     }
     return "unknown";
 }
@@ -299,13 +308,12 @@ struct AnalyticFogOptions {
     float maxDistance = 32.f; // 从相机沿射线积分的上限，单位 m。
 };
 
-enum class SceneFogStatus { Disabled, InvalidSettings, Multisampled, ShadowDebug, Unavailable, Analytic, Froxel };
+enum class SceneFogStatus { Disabled, InvalidSettings, ShadowDebug, Unavailable, Analytic, Froxel };
 
 inline const char* sceneFogStatusText(SceneFogStatus status) {
     switch (status) {
     case SceneFogStatus::Disabled: return "disabled or zero extinction";
     case SceneFogStatus::InvalidSettings: return "invalid settings";
-    case SceneFogStatus::Multisampled: return "requires single-sample scene depth";
     case SceneFogStatus::ShadowDebug: return "directional shadow debug";
     case SceneFogStatus::Unavailable: return "fog pass unavailable";
     case SceneFogStatus::Analytic: return "analytic fog active";
@@ -377,7 +385,7 @@ enum class FroxelDebugView { None, Density, Source, Scattering, Transmittance };
 
 struct FroxelFogOptions {
     bool enabled = false; // 注入全局及场景局部介质。体积路径不可用时沿用全局解析雾。
-    std::uint32_t tileSize = 8; // 场景像素，横纵使用同一瓦片宽度。
+    std::uint32_t tileSize = 8; // SSAA 放大前的场景像素，横纵使用同一瓦片宽度。
     std::uint32_t depthSlices = 64;
     std::uint64_t imageBudgetBytes = 128ull * 1024 * 1024; // 当前视图的介质、累计散射和双历史纹理合计预算。
     bool exportIntegrated = false;
@@ -387,7 +395,7 @@ struct FroxelFogOptions {
     FroxelDirectionalLightingOptions directionalLighting;
     FroxelLocalLightingOptions localLighting;
     FroxelTemporalOptions temporal;
-    // 大于 tileSize 时允许在图像预算内增大瓦片，单位为场景像素。默认严格使用请求尺寸。
+    // 大于 tileSize 时允许在图像预算内增大瓦片，单位与 tileSize 一致。默认严格使用请求尺寸。
     std::uint32_t budgetTileLimit = 0;
 };
 

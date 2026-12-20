@@ -230,10 +230,9 @@ void verifyDepthOfFieldAndLens(Context& context, const char* backend,
     beginFrame();
     const auto msaa = renderer.renderFrame(scene, camera, options);
     submitFrame();
-    if (msaa.sceneSamples > 1) {
-        require(msaa.displayColor && msaa.depthOfField == DepthOfFieldStatus::NoSingleSampleDepth &&
-            !msaa.circleOfConfusion, "MSAA did not bypass the single-sample DoF stages");
-    }
+    require(msaa.sceneSamples == 1 && msaa.sceneSampleFallback == SceneSampleFallback::DepthOfField &&
+        msaa.displayColor && msaa.depthOfField == DepthOfFieldStatus::Applied && msaa.circleOfConfusion,
+        "MSAA preference suppressed depth of field");
 
     // 低分渲染和视口重建继续使用场景网格速度，弥散圆以显示网格的像素为单位。
     options.sceneSamples = 1;

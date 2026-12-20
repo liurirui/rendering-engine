@@ -1163,6 +1163,15 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     require(single.color && single.sceneSamples == 1 && single.sceneSampleFallback == SceneSampleFallback::None,
         "explicit 1x kept a previous fallback reason");
     options.sceneSamples = 4;
+    // 首帧建立快门历史，第二帧验证真实 HDR 镜头输出。随后关闭快门，继续检查多重采样覆盖。
+    auto shutter = options;
+    shutter.effect = PostProcessEffect::ShutterBlur;
+    shutter.time = 0.f;
+    renderer.renderFrame(input, camera, shutter);
+    shutter.time = 1.f / 60.f;
+    const auto blurred = renderer.renderFrame(input, camera, shutter);
+    require(blurred.sceneSamples == 1 && blurred.sceneSampleFallback == SceneSampleFallback::ShutterBlur &&
+        blurred.color && blurred.hdrResourceName == "post.shutter", "MSAA preference suppressed shutter blur");
     const auto baseline = renderer.renderFrame(input, camera, options);
     require(baseline.color && baseline.displayColor, "MSAA did not produce a frame");
     if (baseline.sceneSamples == 1) return;

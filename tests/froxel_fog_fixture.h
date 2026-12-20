@@ -323,6 +323,38 @@ void main() {
     // 12 毫米的片层远薄于第 44 层的跨度。沿轴线移动时球和盒的完整弦长都恒为 12 毫米。
     FogMedium thin{FogMediumShape::Box, 50.f, {.8f, .65f, .55f}, 0.f, 2.f, FogDensityProfile{}};
     auto* sheet = addMedium("Thin fog", {0, 2, 1}, {-1.f, 1.f, .006f}, thin);
+    // 只有局部介质，全局消光为零。预算仅够原始网格的两张 RGBA16F，翻倍光栅时不能丢失雾。
+    if (context.backend() == RenderBackend::OpenGL) {
+        const auto budget = volume.imageBudgetBytes;
+        volume.imageBudgetBytes = std::uint64_t(extent.x) * extent.y * volume.depthSlices * 16u;
+        options.sceneSamples = 4;
+        auto empty = thin;
+        empty.extinction = 0.f;
+        sheet->setFogMedium(empty);
+        require(render(SceneFogStatus::Disabled).sceneSampleFallback != SceneSampleFallback::Fog,
+            "zero local extinction stole MSAA");
+        sheet->setFogMedium(thin);
+        const auto start = render(SceneFogStatus::Froxel);
+        const auto localPixels = readPixels(*start.color);
+        const auto center = background.size() / 2;
+        require(localPixels[center] != background[center] && start.sceneSampleFallback == SceneSampleFallback::Fog,
+            "local-only fog did not survive the MSAA request");
+        for (auto scale : {SsaaScale::Double, SsaaScale::OneAndHalf}) {
+            options.ssaa.scale = scale;
+            const auto frame = render(SceneFogStatus::Froxel);
+            require(frame.appliedSsaa == scale && frame.sceneSamples == 1 &&
+                frame.sceneSampleFallback == SceneSampleFallback::Ssaa && frame.froxelFog.tileSize == 2 &&
+                frame.froxelFog.imageBytes <= volume.imageBudgetBytes && frame.froxelFog.localMediaCount == 1 &&
+                frame.color->width() == extent.x && frame.color->height() == extent.y &&
+                readPixels(*frame.color)[center] != background[center], "SSAA lost local fog or exceeded the original volume budget");
+        }
+        options.ssaa.scale = SsaaScale::Off;
+        const auto restored = render(SceneFogStatus::Froxel);
+        require(restored.froxelFog.tileSize == 1 && volume.tileSize == 1 && readPixels(*restored.color) == localPixels,
+            "leaving SSAA did not restore the local fog image");
+        options.sceneSamples = 1;
+        volume.imageBudgetBytes = budget;
+    }
     const float boundary = Camera::nearPlane * std::pow(fog.maxDistance / Camera::nearPlane, 44.f / 64.f);
     const auto farSample = [&] {
         const auto frame = render(SceneFogStatus::Froxel);

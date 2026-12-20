@@ -15,6 +15,8 @@
 #include <Base/Logger.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <limits>
 #include <set>
 
 NAMESPACE_START
@@ -384,16 +386,30 @@ struct SceneAttachments {
 };
 }
 
+// 雾网格的预算以 SSAA 前的视口为准。按实际生效的倍率换算，包含分配失败后继续使用上一组附件的帧。
+static void scaleFogTiles(FroxelFogOptions& fog, SsaaScale scale) {
+    const auto scaled = [scale](std::uint32_t pixels) {
+        constexpr auto limit = (std::numeric_limits<std::uint32_t>::max)();
+        const auto value = std::ceil(double(pixels) * ssaaFactor(scale));
+        return value >= limit ? limit : static_cast<std::uint32_t>(value);
+    };
+    fog.tileSize = scaled(fog.tileSize);
+    fog.budgetTileLimit = scaled(fog.budgetTileLimit);
+}
+
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
     RenderFrameOptions options, bool sceneInput, GraphProfiler* profiler) {
     applyVolumeProfiles(options, camera.position());
     lastClusterLights_.reset();
     lastReflectionMeasurement_.reset();
     RenderedFrame frame;
+    frame.requestedSceneSamples = options.sceneSamples;
     const bool targetsReady = updateResolution(options, frame);
+    if (frame.appliedSsaa != SsaaScale::Off) {
+        options.ssaa.scale = frame.appliedSsaa;
+        scaleFogTiles(options.froxelFog, frame.appliedSsaa);
+    }
     const bool useTemporal = options.requestsTemporalReconstruction();
-    const bool singleSampleForTaa = useTemporal && (options.sceneSamples == 2 || options.sceneSamples == 4);
-    if (singleSampleForTaa) options.sceneSamples = 1;
     // Renderer 统一调度每帧的阴影、场景与后处理阶段。
     // 每 500 毫秒检查一次外部着色器文件。重编译成功后原子替换程序，失败则保留上一版。
     assetManager_.getShaderLibrary().updateHotReload();
@@ -731,7 +747,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.externalReactiveMask = frameGraph_.exportedTexture(reactiveMaskExport);
     frame.sceneNormalRoughness = frameGraph_.exportedTexture(normalExport);
     frame.sceneSamples = meshRenderer_->sceneSamples();
-    frame.sceneSampleFallback = singleSampleForTaa ? SceneSampleFallback::NativeTaa : meshRenderer_->sceneSampleFallback();
+    frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
     if (useExternalUpscale && history->externalResult != ExternalUpscaleResult::Success) {
         frame.upscalerFallback = externalFallback(history->externalResult);
         if (frameGraph_.wasWritten(upscalerOutput.fallback) || frameGraph_.wasWritten(upscalerOutput.hdr))
@@ -839,7 +855,6 @@ bool Renderer::updateResolution(RenderFrameOptions& options, RenderedFrame& fram
         options.useHaltonJitter = options.exportTemporalResolve = false;
         options.temporalDebug = TemporalDebugView::Off;
         options.jitterPixels = {};
-        options.sceneSamples = 1;
     };
     if (frame.requestedSsaa != SsaaScale::Off) spatialOnly();
     dynamicResolution_.configure(options, requestedDisplayExtent_);

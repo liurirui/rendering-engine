@@ -145,7 +145,7 @@ glTF 导入保留各贴图的 UV0 或 UV1、放大缩小过滤、mip 过滤及 U
 
 用 `--weighted-transparency-demo` 查看重叠粒子。OpenGL 工作台的 Material 面板可在普通透明材质上切换 Weighted Transparency，以对比加权近似和对象排序。玻璃保持有序透射，实际多采样和缺少浮点混合能力的帧沿用普通透明。Vulkan smoke 日志记录实际加权绘制数，`weighted_transparency_gl` 和 `weighted_transparency_vulkan` 对照顺序置换、背景透过率与常规透明回退。
 
-两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎按场景附件支持的采样数协商实际档位。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置手动曝光，或用 `--auto-exposure` 启用每视口 HDR 测光。OpenGL 工作台可调整保留百分位、EV 上下限和明暗适应秒数，并显示实际测光方式。GL 4.2 使用全帧光栅平均。用 `--filmic` 选择带白点的 Filmic 曲线，用 `--display-dither` 开启窗口输出抖动。工作台可切换这两项并调整 Filmic 白点。`--scene-grade` 加载一组可见的白平衡、对比和高光设置。工作台的 Scene Grade 可编辑 RGB 倍率和颜色轮 EV，并显示实际使用的 3D LUT 或 2D 图集。用 `--depth-of-field` 开启单采样景深，或用 `--lens-effects` 试用暗角、色差、畸变和颗粒。工作台可调整焦距对应的传感器高度、对焦距离、光圈和镜头参数。打开 Volumes 面板后添加全局或局部 Volume，捕获当前场景与显示设置，并逐组选择 Inherit、Blend 或 Bypass。更高优先级后应用，同级按列表顺序。Save profiles 和 Load profiles 使用本地 UTF-8 文本配置。面板底部报告当前实际阶段。
+两个后端共用场景 MSAA、Tone Mapping 和 FXAA。用 `--msaa=1`、`--msaa=2` 或 `--msaa=4` 请求场景采样档位，默认 1×。引擎先检查效果所需的深度与速度输入，再按附件能力协商实际档位。SSAA、时域重建、有效雾效、AO、SSR、景深或快门运动模糊可使本帧使用 1×，原请求保留。用 `--fxaa` 选择显示阶段的 FXAA High，也可用 `--fxaa-low` 选择 FXAA Low。用 `--exposure=1.35` 设置手动曝光，或用 `--auto-exposure` 启用每视口 HDR 测光。OpenGL 工作台可调整保留百分位、EV 上下限和明暗适应秒数，并显示实际测光方式。GL 4.2 使用全帧光栅平均。用 `--filmic` 选择带白点的 Filmic 曲线，用 `--display-dither` 开启窗口输出抖动。工作台可切换这两项并调整 Filmic 白点。`--scene-grade` 加载一组可见的白平衡、对比和高光设置。工作台的 Scene Grade 可编辑 RGB 倍率和颜色轮 EV，并显示实际使用的 3D LUT 或 2D 图集。用 `--depth-of-field` 开启单采样景深，或用 `--lens-effects` 试用暗角、色差、畸变和颗粒。工作台可调整焦距对应的传感器高度、对焦距离、光圈和镜头参数。打开 Volumes 面板后添加全局或局部 Volume，捕获当前场景与显示设置，并逐组选择 Inherit、Blend 或 Bypass。更高优先级后应用，同级按列表顺序。Save profiles 和 Load profiles 使用本地 UTF-8 文本配置。面板底部报告当前实际阶段。
 
 调用方先通过 `ShaderLibrary::registerPass` 描述全屏技术，再调用 `Renderer::registerDisplayEffect` 提供效果 ID、阶段、优先级、技术和参数。每阶段优先级由小到大，相同值按登记先后执行。重复 ID 拒绝登记。同一个 ID 可用 `enableDisplayEffect` 切换，或用 `unregisterDisplayEffect` 停止调度。
 
@@ -173,7 +173,7 @@ glTF 导入保留各贴图的 UV0 或 UV1、放大缩小过滤、mip 过滤及 U
 
 用 `--taa-demo` 打开固定的时域测试场景，可与 `--backend=vulkan` 和 `--taa-debug=rejection` 等参数组合。上半部是静止的斜细线，下半部的栅栏沿水平方向匀速往返，宽边后方会露出棋盘。按 **F6** 暂停或继续，暂停时 **F7** 前进一步，**Home** 跳回起点，**F8** 在两个镜头位置间切换。动画每次绘制前推进一个固定步，与实时帧率无关。进入或退出暂停、单步、跳回和切镜时，首帧采用当前重建；保持暂停时标题显示当前 tick，姿态固定，后续采样继续收敛。OpenGL 工作台修改材质参数、替换地面贴图或恢复材质后，下次渲染也重新开始累积。
 
-OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当前帧没有 HDR 输出时隐藏该行。Vulkan 窗口标题仅在取得 HDR 输出时更新，遇到空帧会保留原有标题。发生降级时，两端都会显示原因，例如附件不支持请求的档位、创建多采样目标失败，或此前的 resolve 失败。AA 基准在 `sceneSampleFallback` 字段记录相同原因。
+OpenGL 面板的 `Frame MSAA` 显示当前帧的请求与实际采样数；当前帧没有 HDR 输出时隐藏该行。Vulkan 窗口标题仅在取得 HDR 输出时更新，遇到空帧会保留原有标题。发生降级时，两端都会显示原因，例如雾效需要单采样深度、附件不支持请求的档位、创建多采样目标失败，或此前的 resolve 失败。AA 基准在 `sceneSampleFallback` 字段记录相同原因。
 
 用 `--bloom` 开启自发光光晕。两个 Viewer 的默认场景都包含橙色自发光样例，各点光源也配有同色的自发光灯体。OpenGL Viewer 可在编辑面板单独切换 Bloom、调节强度，并与其他后处理效果组合。场景树中移动灯体时，对应点光源也会移动。
 

@@ -155,14 +155,22 @@ void verifyAnalyticFog(realtimerenderingengine::RenderContext& context, const ch
         options.bloom.enabled = false;
         std::cout << backend << " native analytic fog preparation failure preserved HDR, bloom and depth; next frame recovered\n";
     }
+    const auto reference = readPixels(*render(SceneFogStatus::Analytic).color);
     options.sceneSamples = 4;
     fog.enabled = false;
     const auto msaa = render(SceneFogStatus::Disabled);
-    if (msaa.sceneSamples == 4) {
-        const auto resolved = readPixels(*msaa.color);
-        fog.enabled = true;
-        require(readPixels(*render(SceneFogStatus::Multisampled).color) == resolved, "fog changed the multisampled HDR resolve");
-    }
+    const auto resolved = readPixels(*msaa.color);
+    fog.enabled = true;
+    const auto withFog = render(SceneFogStatus::Analytic);
+    require(withFog.requestedSceneSamples == 4 && withFog.sceneSamples == 1 && withFog.sceneDepth &&
+        withFog.sceneSampleFallback == SceneSampleFallback::Fog && readPixels(*withFog.color) == reference &&
+        reference != original, "MSAA preference suppressed analytic fog or lost the sampleable depth");
+    fog.extinction = 0.f;
+    const auto resumed = render(SceneFogStatus::Disabled);
+    require(resumed.sceneSamples == msaa.sceneSamples && resumed.sceneSampleFallback == msaa.sceneSampleFallback &&
+        readPixels(*resumed.color) == resolved, "zero extinction did not restore MSAA");
+    fog.extinction = -1.f;
+    require(render(SceneFogStatus::InvalidSettings).sceneSamples == msaa.sceneSamples, "invalid fog stole MSAA");
     std::cout << backend << " analytic fog capability check scene samples=" << msaa.sceneSamples << '\n';
 
     options.sceneSamples = 1;

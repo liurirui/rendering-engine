@@ -333,18 +333,26 @@ void verifyFogKeepsSurfaceClusters(realtimerenderingengine::RenderContext& conte
         readPixels(*active.opaqueColor) == pixels && zeroDensity == pixels && pixels[center].r > 2.f,
         "long fog changed the capacity-one surface light list");
 
+    const auto withScattering = readPixels(*active.color);
+    require(withScattering != pixels, "fog made no visible change");
     options.sceneSamples = 4;
     options.froxelFog.enabled = false;
     const auto baselineMsaa = render(SceneFogStatus::Disabled);
-    require(baselineMsaa.sceneSamples > 1, "MSAA fog bypass was not exercised");
+    require(baselineMsaa.sceneSamples > 1, "MSAA preference was not exercised");
     const auto msaaPixels = readPixels(*baselineMsaa.color);
     const auto baselineMsaaPasses = renderer.getLastRenderGraphStats().passCount;
     options.froxelFog.enabled = true;
-    const auto bypass = render(SceneFogStatus::Multisampled);
-    require(bypass.sceneSamples == baselineMsaa.sceneSamples && readPixels(*bypass.color) == msaaPixels &&
+    const auto retained = render(SceneFogStatus::Froxel);
+    require(retained.sceneSamples == 1 && retained.sceneSampleFallback == SceneSampleFallback::Fog &&
+        retained.froxelFog.localLighting == FroxelLocalLightingStatus::Clustered && retained.opaqueColor &&
+        readPixels(*retained.opaqueColor) == pixels && readPixels(*retained.color) == withScattering,
+        "MSAA preference changed the surface light list or lost volume scattering");
+    options.froxelFog.enabled = false;
+    const auto restored = render(SceneFogStatus::Disabled);
+    require(restored.sceneSamples == baselineMsaa.sceneSamples && readPixels(*restored.color) == msaaPixels &&
         renderer.getLastRenderGraphStats().passCount == baselineMsaaPasses,
-        "MSAA fog bypass changed the capacity-one surface light list");
-    std::cout << backend << " capacity-one surface HDR with zero, long active, and MSAA-bypassed fog is identical, center R="
+        "disabling volumetric fog failed to restore the original MSAA scene");
+    std::cout << backend << " capacity-one surface HDR preserved across MSAA and volume toggles, center R="
         << pixels[center].r << '\n';
 }
 

@@ -181,8 +181,15 @@ void EditorUI::drawEnvironment(RenderFrameOptions& frameOptions, const RenderedF
     if (ImGui::CollapsingHeader(uiText("Scene Fog"))) {
         auto& fog = frameOptions.analyticFog;
         auto& volume = frameOptions.froxelFog;
-        ImGui::Checkbox(uiText("Enable Analytic Fog"), &fog.enabled);
-        ImGui::Checkbox(uiText("Enable Froxel Fog"), &volume.enabled);
+        // 两条路径共用全局介质。体积雾失败时可走解析近似，不会叠加两次。
+        const char* modes[] = {uiText("None"), uiText("Analytic Fog"), uiText("Froxel Fog")};
+        int mode = volume.enabled ? 2 : (fog.enabled ? 1 : 0);
+        if (ImGui::Combo(fieldLabel(uiText("Fog Mode")).c_str(), &mode, modes, IM_ARRAYSIZE(modes))) {
+            fog.enabled = mode == 1;
+            volume.enabled = mode == 2;
+        }
+        if (mode != 0 && fog.extinction == 0.f)
+            ImGui::TextWrapped(uiText("Zero extinction: only local media in froxel mode can contribute."));
         if (volume.enabled) {
             if (ImGui::InputScalar(fieldLabel(uiText("Tile Size (px)")).c_str(), ImGuiDataType_U32, &volume.tileSize))
                 volume.budgetTileLimit = 0; // 手动指定后严格使用用户的分块。
@@ -245,7 +252,7 @@ void EditorUI::drawEnvironment(RenderFrameOptions& frameOptions, const RenderedF
                 }
             }
         }
-        if (fog.enabled || volume.enabled) {
+        if (mode != 0) {
             ImGui::ColorEdit3(fieldLabel(uiText("Fog Color (linear)")).c_str(), &fog.color.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
             ImGui::DragFloat(fieldLabel(uiText("Extinction (m^-1)")).c_str(), &fog.extinction, .005f, 0.f, 5.f, "%.3f");
             ImGui::DragFloat(fieldLabel(uiText("Reference Height (m)")).c_str(), &fog.referenceHeight, .1f);
@@ -393,9 +400,11 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
         frameOptions.sceneSamples = 1u << requestedSamples;
     }
     if (sceneSamples) {
-        ImGui::Text(uiText("Frame MSAA: requested %ux, active %ux"), frameSampleRequest, sceneSamples);
+        ImGui::Text(uiText("Frame MSAA: requested %ux, active %ux"), frame.requestedSceneSamples, sceneSamples);
         if (sampleFallback != SceneSampleFallback::None)
-            ImGui::Text(uiText("MSAA fallback: %s"), uiText(sceneSampleFallbackText(sampleFallback)));
+            ImGui::TextWrapped(uiText("MSAA fallback: %s"), uiText(sceneSampleFallbackText(sampleFallback)));
+        if (sceneSamples > 1)
+            ImGui::TextWrapped(uiText("MSAA uses sorted transparency without refraction or Toon outlines."));
     }
     ImGui::EndDisabled();
     drawLighting(frameOptions, frame, renderer);

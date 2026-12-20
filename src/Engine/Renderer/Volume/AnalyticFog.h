@@ -21,7 +21,7 @@ struct AnalyticFog {
 };
 
 std::optional<AnalyticFog> resolveAnalyticFog(const AnalyticFogOptions& options, float eyeHeight,
-    bool multisampled, bool shadowDebug, SceneFogStatus& status);
+    bool shadowDebug, SceneFogStatus& status);
 
 // 颜色和自发光附件均由场景渲染器持有。此阶段只采样不透明深度，并载入后混合两个附件。
 void addSceneFogPass(RenderGraph& graph, ShaderLibrary& shaders, const Geometry& quad, FrameBufferInfo& target,

@@ -73,6 +73,7 @@ struct RenderedFrame {
     CameraView view;
     // 借用的线性色调映射结果，有效期与 color 相同。
     const Texture2D* displayColor = nullptr;
+    std::uint32_t requestedSceneSamples = 1; // 本帧输入的 MSAA 偏好，独立于面板下一帧的编辑值。
     // 多重采样解析前的实际场景采样数。导出的纹理均为单采样。
     std::uint32_t sceneSamples = 1;
     // 常驻场景颜色、泛光遮罩和深度附件的存储估算值。
