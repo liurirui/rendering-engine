@@ -288,6 +288,11 @@ public:
             OpenGLRenderContext::transitionTexture(texture, access, range);
     }
 
+    bool resolveColorsAndDepth(const FrameBufferInfo& source, const FrameBufferInfo& destination) override {
+        ++resolveAttempts;
+        return !failResolve && OpenGLRenderContext::resolveColorsAndDepth(source, destination);
+    }
+
     bool resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) override {
         ++resolveAttempts;
         return !failResolve && OpenGLRenderContext::resolveColors(source, destination);
@@ -1170,7 +1175,7 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     renderer.renderFrame(input, camera, shutter);
     shutter.time = 1.f / 60.f;
     const auto blurred = renderer.renderFrame(input, camera, shutter);
-    require(blurred.sceneSamples == 1 && blurred.sceneSampleFallback == SceneSampleFallback::ShutterBlur &&
+    require(blurred.sceneSamples > 1 && blurred.sceneDepthResolved &&
         blurred.color && blurred.hdrResourceName == "post.shutter", "MSAA preference suppressed shutter blur");
     const auto baseline = renderer.renderFrame(input, camera, options);
     require(baseline.color && baseline.displayColor, "MSAA did not produce a frame");
@@ -1303,6 +1308,19 @@ static void verifyMsaaRecovery(FaultInjectingContext& context) {
     renderer.resize(width, height);
     require(renderer.renderFrame(input, camera, options).sceneSamples == baseline.sceneSamples,
         "MSAA did not recover from a failed resolve after resize");
+
+    // 深度和两张颜色必须同帧发布。解析失败不能给雾效传入上一帧的附件。
+    options.analyticFog.enabled = true;
+    options.exportSceneDepth = true;
+    const auto attempts = context.resolveAttempts;
+    context.failResolve = true;
+    const auto failedDepth = renderer.renderFrame(input, camera, options);
+    context.failResolve = false;
+    require(context.resolveAttempts == attempts + 1 && !failedDepth.color && !failedDepth.sceneDepth,
+        "failed depth resolve published stale data");
+    const auto retry = renderer.renderFrame(input, camera, options);
+    require(retry.color && retry.sceneDepth && retry.sceneSamples == 1 && retry.sceneFog == SceneFogStatus::Analytic &&
+        retry.sceneSampleFallback == SceneSampleFallback::PreviousResolveFailed, "depth resolve failure lost fog");
 }
 
 static void verifyUnsubmittedHistory(FaultInjectingContext& context) {

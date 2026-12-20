@@ -378,6 +378,8 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else applyRenderArgument(argument, frameOptions, explicitUpscaler);
     }
     if (explicitUpscaler) frameOptions.upscaler = *explicitUpscaler;
+    else if (frameOptions.sceneSamples > 1 && frameOptions.temporalDebug == TemporalDebugView::Off)
+        frameOptions.upscaler = UpscalerMode::Spatial;
     int result = 1;
     const bool smokeMode = smoke || imports.smoke || clockSmoke || windowRecovery || vulkanUiSmoke != ViewerWorkbenchSmoke::None;
     if (!sceneSpecified && sceneKind == ViewerSceneKind::Default && !smokeMode && imports.path.empty() && projectPath.empty())
@@ -912,6 +914,9 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             if (!displayedFrame) throw std::runtime_error("OpenGL Viewer snapshot did not present its scene.");
             writeViewerWindowSnapshot(replay.snapshot, {display_w, display_h}, windowPixels);
             Logger::Info(std::string("OpenGL Viewer snapshot. scene=") + session.sceneEntry().id +
+                ", MSAA=" + std::to_string(frame.requestedSceneSamples) + "->" + std::to_string(frame.sceneSamples) +
+                ", resolvedDepth=" + (frame.sceneDepthResolved ? "yes" : "no") +
+                ", fog=" + sceneFogStatusText(frame.sceneFog) +
                 ", seconds=" + std::to_string(frameOptions.time) + ", path=" + replay.snapshot.u8string());
             snapshotWritten = true;
             break;

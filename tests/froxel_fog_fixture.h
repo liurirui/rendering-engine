@@ -337,7 +337,7 @@ void main() {
         const auto start = render(SceneFogStatus::Froxel);
         const auto localPixels = readPixels(*start.color);
         const auto center = background.size() / 2;
-        require(localPixels[center] != background[center] && start.sceneSampleFallback == SceneSampleFallback::Fog,
+        require(localPixels[center] != background[center] && start.sceneSamples > 1 && start.sceneDepthResolved,
             "local-only fog did not survive the MSAA request");
         for (auto scale : {SsaaScale::Double, SsaaScale::OneAndHalf}) {
             options.ssaa.scale = scale;
@@ -350,7 +350,8 @@ void main() {
         }
         options.ssaa.scale = SsaaScale::Off;
         const auto restored = render(SceneFogStatus::Froxel);
-        require(restored.froxelFog.tileSize == 1 && volume.tileSize == 1 && readPixels(*restored.color) == localPixels,
+        require(restored.froxelFog.tileSize == 1 && restored.sceneSamples == start.sceneSamples &&
+            restored.sceneDepthResolved && volume.tileSize == 1 && readPixels(*restored.color) == localPixels,
             "leaving SSAA did not restore the local fog image");
         options.sceneSamples = 1;
         volume.imageBudgetBytes = budget;

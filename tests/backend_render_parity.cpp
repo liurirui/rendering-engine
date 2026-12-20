@@ -5736,7 +5736,8 @@ void verifyAaCombinations(RenderContext& context, const FrameCallback& beginFram
     require(!render(spatial, shutter).sceneVelocity, "shutter first frame ran an unused velocity pass");
     shutter.time = 1.f / 60.f;
     const auto multisampled = render(spatial, shutter);
-    require(multisampled.sceneSamples == 1 && multisampled.sceneSampleFallback == SceneSampleFallback::ShutterBlur &&
+    require((context.backend() == RenderBackend::OpenGL ? multisampled.sceneSamples > 1 && multisampled.sceneDepthResolved :
+        multisampled.sceneSamples == 1 && multisampled.sceneSampleFallback == SceneSampleFallback::ShutterBlur) &&
         multisampled.sceneVelocity && multisampled.hdrResourceName == "post.shutter",
         "MSAA preference suppressed rigid shutter blur");
     shutter.sceneSamples = 1;

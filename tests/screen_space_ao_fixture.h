@@ -84,7 +84,7 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
         endFrame();
         require(frame.color && renderer.getLastRenderGraphStats().failedPassCount == (inject ? 1u : 0u), "SSAO scene did not render");
         std::vector<glm::vec4> visibility;
-        if (enable && !inject && frame.sceneSamples == 1 && options.screenSpaceAo.strength > 0.f) {
+        if (enable && !inject && options.screenSpaceAo.strength > 0.f) {
             require(frame.ambientOcclusion && frame.ambientOcclusionHalf && frame.sceneNormalRoughness &&
                 frame.appliedScreenSpaceAo == options.screenSpaceAo.algorithm &&
                 frame.ambientOcclusionHalf->width() == 51 && frame.ambientOcclusionHalf->height() == 35 &&
@@ -179,7 +179,8 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     options.screenSpaceAo.strength = 2.5f;
     options.sceneSamples = 4;
     const auto msaa = capture(true, 0.f);
-    require(msaa.sceneSamples == 1 && !msaa.visibility.empty(), "MSAA preference suppressed AO");
+    require((context.backend() == RenderBackend::OpenGL ? msaa.sceneSamples > 1 : msaa.sceneSamples == 1) &&
+        !msaa.visibility.empty(), "MSAA preference suppressed AO");
     std::cout << backend << ' ' << mode << " contact HDR base / applied / material=" << ambient.hdr[contactIndex].r << '/'
               << occluded.hdr[contactIndex].r << '/' << withMaterialAo.hdr[contactIndex].r << ", direct=" << unoccludedDirect.r
               << ", probe specular=" << probeOn.hdr[contactIndex].r << ", MSAA=" << msaa.sceneSamples << '\n';

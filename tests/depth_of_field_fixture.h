@@ -230,7 +230,8 @@ void verifyDepthOfFieldAndLens(Context& context, const char* backend,
     beginFrame();
     const auto msaa = renderer.renderFrame(scene, camera, options);
     submitFrame();
-    require(msaa.sceneSamples == 1 && msaa.sceneSampleFallback == SceneSampleFallback::DepthOfField &&
+    require((context.backend() == RenderBackend::OpenGL ? msaa.sceneSamples > 1 && msaa.sceneDepthResolved :
+        msaa.sceneSamples == 1 && msaa.sceneSampleFallback == SceneSampleFallback::DepthOfField) &&
         msaa.displayColor && msaa.depthOfField == DepthOfFieldStatus::Applied && msaa.circleOfConfusion,
         "MSAA preference suppressed depth of field");
 

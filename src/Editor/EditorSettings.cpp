@@ -375,6 +375,7 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
     if (settingCombo("Upscaler", upscaler,
         {"Spatial", "Native TAA", "TAAU", "FSR", "DLSS", "XeSS"})) {
         frameOptions.upscaler = static_cast<UpscalerMode>(upscaler);
+        if (frameOptions.requestsTemporalReconstruction()) frameOptions.sceneSamples = 1;
     }
     if (presented) {
         if (frame.requestedUpscaler == frame.appliedUpscaler) {
@@ -394,19 +395,29 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
             "Clip difference", "History weight"}))
             frameOptions.temporalDebug = static_cast<TemporalDebugView>(mode);
     }
+    ImGui::EndDisabled();
+    // 在默认使用 SSAA 或 TAA 的预设里也能直接切换到多重采样。
     const auto frameSampleRequest = frameOptions.sceneSamples;
-    int requestedSamples = frameSampleRequest == 4 ? 2 : (frameSampleRequest == 2 ? 1 : 0);
+    const bool otherSampling = ssaa.scale != SsaaScale::Off || frameOptions.requestsTemporalReconstruction();
+    if (otherSampling) ImGui::TextWrapped(uiText("Selecting MSAA switches to spatial reconstruction without SSAA."));
+    int requestedSamples = otherSampling ? 0 : (frameSampleRequest == 4 ? 2 : (frameSampleRequest == 2 ? 1 : 0));
     if (ImGui::Combo(fieldLabel(uiText("Scene MSAA")).c_str(), &requestedSamples, "1x\0" "2x\0" "4x\0")) {
         frameOptions.sceneSamples = 1u << requestedSamples;
+        if (requestedSamples > 0) {
+            ssaa.scale = SsaaScale::Off;
+            frameOptions.upscaler = UpscalerMode::Spatial;
+            frameOptions.temporalDebug = TemporalDebugView::Off;
+        }
     }
     if (sceneSamples) {
         ImGui::Text(uiText("Frame MSAA: requested %ux, active %ux"), frame.requestedSceneSamples, sceneSamples);
         if (sampleFallback != SceneSampleFallback::None)
             ImGui::TextWrapped(uiText("MSAA fallback: %s"), uiText(sceneSampleFallbackText(sampleFallback)));
-        if (sceneSamples > 1)
+        if (frame.sceneDepthResolved)
+            ImGui::TextWrapped(uiText("Opaque MSAA, resolved depth for effects and transparency."));
+        else if (sceneSamples > 1)
             ImGui::TextWrapped(uiText("MSAA uses sorted transparency without refraction or Toon outlines."));
     }
-    ImGui::EndDisabled();
     drawLighting(frameOptions, frame, renderer);
     if (ImGui::CollapsingHeader(uiText("Post-processing"))) drawPostProcessing(frameOptions, frame);
 }
@@ -517,10 +528,10 @@ void EditorUI::drawPostProcessing(RenderFrameOptions& frameOptions, const Render
         ImGui::SliderFloat(fieldLabel(uiText("Shutter (s)")).c_str(), &shutter.shutterSeconds, 0.f, 1.f / 15.f, "%.4f");
         ImGui::SliderFloat(fieldLabel(uiText("Max radius (px)")).c_str(), &shutter.maxRadiusPx, 0.f, 128.f, "%.1f");
         // 请求摘要使用控件刚写入的设置；上方 Frame MSAA 显示上一次渲染结果。
-        const bool requestedGrid = frameOptions.sceneSamples == 1 && !frameOptions.requestsTemporalReconstruction() &&
+        const bool requestedGrid = !frameOptions.requestsTemporalReconstruction() &&
             !frameOptions.useHaltonJitter && frameOptions.jitterPixels == glm::vec2(0.f);
         shutterBlocked = !requestedGrid || !shutter.enabled();
-        if (!requestedGrid) ImGui::TextDisabled(uiText("Request an unjittered 1x scene for Shutter Blur."));
+        if (!requestedGrid) ImGui::TextDisabled(uiText("Shutter blur requires spatial reconstruction without jitter."));
         else if (!shutter.enabled()) ImGui::TextDisabled(uiText("Set positive exposure and radius for Shutter Blur."));
     }
     auto& bloom = frameOptions.bloom;

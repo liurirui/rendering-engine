@@ -168,7 +168,10 @@ void verifyWeightedTransparency(realtimerenderingengine::RenderContext& context,
     glass.first->setVisible(false);
     options.sceneSamples = 4;
     const auto msaa = capture();
-    if (msaa.sceneSamples > 1) require(msaa.weightedTransparencyDraws == 0 &&
+    if (context.backend() == RenderBackend::OpenGL) {
+        require(msaa.sceneSamples > 1 && msaa.sceneDepthResolved && msaa.weightedTransparencyDraws == 2 &&
+            close(glm::vec3(readCenter(msaa.color)), weightedColor), "MSAA lost weighted transparency");
+    } else if (msaa.sceneSamples > 1) require(msaa.weightedTransparencyDraws == 0 &&
         close(glm::vec3(readCenter(msaa.color)), glm::mix(glm::mix(background, blue, blueAlpha), red, redAlpha)),
         "actual MSAA did not fall back to the current sorted order");
 

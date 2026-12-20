@@ -476,7 +476,8 @@ void main() {
     options.screenSpaceReflection.enabled = true;
     options.screenSpaceReflection.measureTrace = true;
     const auto withPreference = capture();
-    require(withPreference.sceneSamples == 1 && withPreference.sceneSampleFallback == SceneSampleFallback::Reflection &&
+    require((context.backend() == RenderBackend::OpenGL ? withPreference.sceneSamples > 1 && withPreference.sceneDepthResolved :
+        withPreference.sceneSamples == 1 && withPreference.sceneSampleFallback == SceneSampleFallback::Reflection) &&
         withPreference.screenSpaceReflectionTrace && withPreference.screenSpaceReflectionApplied &&
         renderer.readLastScreenSpaceReflectionMetrics(), "MSAA preference suppressed SSR");
     // 单独请求诊断不应改变光栅采样。

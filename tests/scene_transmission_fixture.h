@@ -220,7 +220,10 @@ void main() {
 
     options.sceneSamples = 4;
     const auto msaa = capture();
-    if (msaa.sceneSamples > 1) require(msaa.transparentTransmissionDraws == 0 && !msaa.opaqueColor,
+    if (context.backend() == RenderBackend::OpenGL) {
+        require(msaa.sceneSamples > 1 && msaa.sceneDepthResolved && msaa.transparentTransmissionDraws == 2 &&
+            msaa.opaqueColor, "MSAA lost the glass transmission inputs");
+    } else if (msaa.sceneSamples > 1) require(msaa.transparentTransmissionDraws == 0 && !msaa.opaqueColor,
         "multisample transparency tried to sample unresolved opaque data");
     options.sceneSamples = 1;
     farGlass.first->setVisible(false);

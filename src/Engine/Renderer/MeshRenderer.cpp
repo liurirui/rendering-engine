@@ -441,12 +441,8 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
     Logger::Info("Scene HDR target configured. colorAttachment=0, bloomMaskAttachment=1");
 }
 
-// 多采样路径只解析颜色与泛光遮罩。先确定视图实际需要的输入，再选附件，避免额外开关改变雾效等通道的可用性。
-// 仅导出调试纹理不应改变渲染，诊断读回和单个材质也不参与抢占 MSAA。
-static SceneSampleFallback singleSampleReason(const RenderFrameOptions& options, bool fog, bool ao, bool reflections) {
-    if (options.sceneSamples != 2 && options.sceneSamples != 4) return SceneSampleFallback::None;
-    if (options.ssaa.scale != SsaaScale::Off) return SceneSampleFallback::Ssaa;
-    if (options.requestsTemporalReconstruction()) return SceneSampleFallback::NativeTaa;
+// 只导出诊断纹理不改变采样策略。返回首个需要单采样输入的效果，供不支持深度解析的后端说明降级原因。
+static SceneSampleFallback depthConsumer(const RenderFrameOptions& options, bool fog, bool ao, bool reflections) {
     if (fog) return SceneSampleFallback::Fog;
     if (ao) return SceneSampleFallback::AmbientOcclusion;
     if (reflections && options.screenSpaceReflection.enabled) return SceneSampleFallback::Reflection;
@@ -458,6 +454,7 @@ static SceneSampleFallback singleSampleReason(const RenderFrameOptions& options,
 }
 
 RenderTarget& MeshRenderer::selectSceneTarget(std::uint32_t rawRequest, SceneSampleFallback constraint) {
+    if (rawRequest == 1) constraint = SceneSampleFallback::None;
     if (!validAttachmentSamples(rawRequest)) constraint = SceneSampleFallback::InvalidRequest;
     const auto requested = constraint == SceneSampleFallback::None ? rawRequest : 1u;
     // 即使沿用单采样目标，也须刷新本帧原因。例如从体积雾切到显式 1×。
@@ -533,7 +530,9 @@ bool MeshRenderer::resize(int width, int height) {
             Logger::Error("Scene requires a blendable floating-point color attachment.");
             return false;
         }
-        sceneTarget_ = std::make_unique<RenderTarget>(renderContext_, sceneTargetDescription(width, height, *format));
+        auto desc = sceneTargetDescription(width, height, *format);
+        desc.depth.resolve = renderContext_.supportsDepthResolve(desc.depth.format);
+        sceneTarget_ = std::make_unique<RenderTarget>(renderContext_, desc);
         if (!sceneTarget_->isValid()) return false;
         if (*format == TextureFormat::RGBA16_Float) Logger::Info("Scene HDR and Bloom use blendable RGBA16F attachments.");
     } else if (!sceneTarget_->resize(width, height)) {
@@ -867,6 +866,33 @@ void MeshRenderer::addReflectionPasses(RenderGraph& graph, ScenePassOutput& outp
     }
 }
 
+// 图中一次发布整组解析结果。传入深度时，后续通道需要同步切换深度、颜色与遮罩的版本。
+static RenderGraphPassHandle addSceneResolve(RenderGraph& graph, RenderTarget& source, RenderTarget& destination,
+    RenderGraphPassHandle maskWriter, RenderGraphResourceHandle& hdr, RenderGraphResourceHandle& bloom,
+    RenderGraphResourceHandle* depth) {
+    const auto resolvedHdr = graph.importTexture("scene.hdr", *destination.colorTexture());
+    const auto resolvedBloom = graph.importTexture("scene.bloomMask", *destination.colorTexture(1));
+    RenderGraphResourceAccess maskSource(bloom, TextureAccess::ResolveSource);
+    maskSource.producer = maskWriter;
+    std::vector<RenderGraphResourceAccess> resources{
+        {hdr, TextureAccess::ResolveSource}, maskSource,
+        {resolvedHdr, TextureAccess::ResolveDestination}, {resolvedBloom, TextureAccess::ResolveDestination}};
+    hdr = resolvedHdr;
+    bloom = resolvedBloom;
+    if (depth) {
+        resources.emplace_back(*depth, TextureAccess::ResolveSource);
+        *depth = graph.importTexture("scene.depth", *destination.depthTexture());
+        resources.emplace_back(*depth, TextureAccess::ResolveDestination);
+    }
+    return graph.addPass("sceneResolve", std::move(resources),
+        [&source, &destination, includeDepth = depth != nullptr](RenderContext* context) {
+            const bool success = includeDepth
+                ? context->resolveColorsAndDepth(source.framebuffer(), destination.framebuffer())
+                : context->resolveColors(source.framebuffer(), destination.framebuffer());
+            return success ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+        });
+}
+
 void MeshRenderer::resetFrameStats(const RenderFrameOptions& options) {
     localShadowStats_ = {};
     localLightStats_ = {};
@@ -991,8 +1017,12 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const bool wantsAo = aoSettings.enabled && std::isfinite(aoSettings.radius) && aoSettings.radius > 0.f &&
         std::isfinite(aoSettings.strength) && aoSettings.strength > 0.f && supportsScreenSpaceAo(shaders, renderQueue->opaqueItems);
     const bool traceRequested = options.screenSpaceReflection.requestsTrace() && SceneTextureHierarchy::supported(renderContext_);
-    const auto reason = singleSampleReason(options, fog || hasVolumePath, wantsAo, traceRequested && !shadowDebug);
-    auto& drawTarget = selectSceneTarget(options.sceneSamples, reason);
+    const auto consumer = depthConsumer(options, fog || hasVolumePath, wantsAo, traceRequested && !shadowDebug);
+    const bool canResolveDepth = sceneTarget_->desc().depth.resolve;
+    auto constraint = canResolveDepth ? SceneSampleFallback::None : consumer;
+    if (options.ssaa.scale != SsaaScale::Off) constraint = SceneSampleFallback::Ssaa;
+    else if (options.requestsTemporalReconstruction()) constraint = SceneSampleFallback::NativeTaa;
+    auto& drawTarget = selectSceneTarget(options.sceneSamples, constraint);
     const bool multisampled = &drawTarget != sceneTarget_.get();
     const bool canBuildVolumeClusters = hasVolumePath && std::isfinite(requestedFog.maxDistance) &&
         requestedFog.maxDistance > Camera::nearPlane && options.froxelFog.localLighting.enabled &&
@@ -1031,14 +1061,14 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     localShadowStats_.budgetRejectedTiles = localShadows.stats.budgetRejectedTiles;
     const auto localShadowPlan = std::make_shared<const LocalShadowPlan>(std::move(localShadows));
     drawTarget.framebuffer().colorAttachments.front().clearColor = options.clearColor;
-    const auto sceneTarget = rg.importTexture(multisampled ? "scene.msaa.hdr" : "scene.hdr", *drawTarget.colorTexture());
-    const auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
-    const auto depth = rg.importTexture("scene.depth", *drawTarget.depthTexture());
+    auto sceneTarget = rg.importTexture(multisampled ? "scene.msaa.hdr" : "scene.hdr", *drawTarget.colorTexture());
+    auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
+    auto depth = rg.importTexture(multisampled ? "scene.msaa.depth" : "scene.depth", *drawTarget.depthTexture());
     SceneNormalRoughnessOutput surface;
-    const bool wantsReflectionTrace = !multisampled && traceRequested;
+    const bool wantsReflectionTrace = traceRequested && (!multisampled || consumer != SceneSampleFallback::None);
     const bool wantsReflectionComposite = wantsReflectionTrace && options.screenSpaceReflection.enabled &&
         !renderQueue->opaqueItems.empty() && !(mainLight && mainLight->shadowSettings.visualizeCascades);
-    if (!multisampled && (wantsAo || options.exportNormalRoughness || wantsReflectionTrace)) {
+    if (wantsAo || (!multisampled && options.exportNormalRoughness) || wantsReflectionTrace) {
         surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, wantsAo);
     }
     ScreenSpaceAoOutput ao;
@@ -1063,7 +1093,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->spans.handle, grid->spans.range()));
         lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->indices.handle, grid->indices.range()));
     }
-    const auto weighted = multisampled || (mainLight && mainLight->shadowSettings.visualizeCascades) ? nullptr :
+    const auto weighted = (multisampled && !canResolveDepth) || shadowDebug ? nullptr :
         prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, clusteredShaders, grid.get());
     float maxToonWidth = 0.f;
     if (!multisampled && !shadowDebug) {
@@ -1190,22 +1220,30 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 return (*forward)(context, inputs, target, queue, transmission, fogInputs);
             });
     };
-    const bool exportOpaque = !multisampled && options.exportOpaqueColor;
     const bool traceReflections = wantsReflectionTrace && surface.normalRoughness.isValid();
-    const bool wantsTransmission = !multisampled && std::any_of(renderQueue->transparentItems.begin(),
+    const bool wantsTransmission = (!multisampled || canResolveDepth) && std::any_of(renderQueue->transparentItems.begin(),
         renderQueue->transparentItems.end(), [](const RenderItem& item) {
             return item.material && item.material->hasTransmission() && item.shader().name == ShaderLibrary::DefaultLitShaderName();
         });
-    const bool splitTransparency = (exportOpaque || traceReflections || ao.full.isValid() || wantsTransmission || weighted || fog ||
+    // 需要采样深度或不透明背景时在不透明绘制后解析，后续透明与合成统一使用解析后的附件。
+    // 普通透明保留多采样覆盖，最后仅解析两张颜色附件。
+    const bool resolveOpaque = multisampled && canResolveDepth &&
+        (consumer != SceneSampleFallback::None || wantsTransmission || weighted);
+    const bool exportOpaque = (!multisampled || resolveOpaque) && options.exportOpaqueColor;
+    const bool splitTransparency = (resolveOpaque || exportOpaque || traceReflections || ao.full.isValid() || wantsTransmission || weighted || fog ||
         hasVolumePath || wantsToonOutline) && !renderQueue->transparentItems.empty();
-    auto& framebuffer = drawTarget.framebuffer();
-    const auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", framebuffer,
+    auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", drawTarget.framebuffer(),
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
     ScenePassOutput output;
+    if (multisampled) output.multisampledHdr = sceneTarget;
+    if (resolveOpaque)
+        scenePass = addSceneResolve(rg, drawTarget, *sceneTarget_, scenePass, sceneTarget, bloomMask, &depth);
+    auto& compositeTarget = resolveOpaque ? *sceneTarget_ : drawTarget;
+    auto& framebuffer = compositeTarget.framebuffer();
     output.hdr = sceneTarget;
     output.normalRoughness = surface.normalRoughness;
-    if (exportOpaque) output.opaqueColor = addOpaqueColorSnapshot(rg, sceneTarget, scenePass, drawTarget);
-    if (!multisampled && (options.exportDepthHierarchy || traceReflections)) {
+    if (exportOpaque) output.opaqueColor = addOpaqueColorSnapshot(rg, sceneTarget, scenePass, compositeTarget);
+    if ((!multisampled || resolveOpaque) && (options.exportDepthHierarchy || traceReflections)) {
         if (!sceneDepthHierarchy_)
             sceneDepthHierarchy_ = std::make_unique<SceneTextureHierarchy>(SceneTextureHierarchy::Kind::ViewDepth);
         output.depthHierarchy = sceneDepthHierarchy_->addPasses(rg, renderContext_, shaders, depth, view.projection);
@@ -1285,33 +1323,22 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         addForwardPass("sceneTransparent", transparentFramebuffer_, ForwardQueue::Transparent, transmission, fogInputs);
     }
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty() || !input.spotLights.empty())) {
-        addLightDebugPass(input, view, rg, drawTarget, sceneTarget, depth);
+        addLightDebugPass(input, view, rg, compositeTarget, sceneTarget, depth);
     }
-    if (!multisampled) {
-        output.emissiveMask = bloomMask;
+    if (multisampled && !resolveOpaque) {
+        addSceneResolve(rg, drawTarget, *sceneTarget_, scenePass, output.hdr, bloomMask, nullptr);
+    } else {
         output.singleSampleDepth = depth;
         if (options.needsSceneVelocity() || options.usesShutterBlur()) output.surfaceQueue = renderQueue;
-        output.clusterLights = grid;
-        output.ambientOcclusion = ao.full;
-        output.ambientOcclusionHalf = ao.half;
-        output.screenSpaceAoAlgorithm = ao.algorithm;
-        output.integratedFog = fogGrid.integrated;
-        output.fogDebug = fogDebug;
-        return output;
     }
-
-    const auto resolvedHdr = rg.importTexture("scene.hdr", *sceneTarget_->colorTexture());
-    const auto resolvedBloom = rg.importTexture("scene.bloomMask", *sceneTarget_->colorTexture(1));
-    RenderGraphResourceAccess maskSource(bloomMask, TextureAccess::ResolveSource);
-    maskSource.producer = scenePass;
-    rg.addPass("sceneResolve",
-        {{sceneTarget, TextureAccess::ResolveSource}, maskSource,
-            {resolvedHdr, TextureAccess::ResolveDestination}, {resolvedBloom, TextureAccess::ResolveDestination}},
-        [this, &drawTarget](RenderContext* context) {
-            return context->resolveColors(drawTarget.framebuffer(), sceneTarget_->framebuffer())
-                ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
-        });
-    return {resolvedHdr, sceneTarget, resolvedBloom, {}, nullptr, grid, {}, {}, {}, {}};
+    output.emissiveMask = bloomMask;
+    output.clusterLights = grid;
+    output.ambientOcclusion = ao.full;
+    output.ambientOcclusionHalf = ao.half;
+    output.screenSpaceAoAlgorithm = ao.algorithm;
+    output.integratedFog = fogGrid.integrated;
+    output.fogDebug = fogDebug;
+    return output;
 }
 
 void MeshRenderer::handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output) {
@@ -1328,6 +1355,9 @@ void MeshRenderer::addLightDebugPass(const RenderFrameInput& input, const Camera
             ShaderHandle(ShaderLibrary::LightDebugShaderName()), ShaderPassType::Debug);
         if (!lightDebugShader) return;
     }
+    // 同一 MSAA 档位下开启雾或反射也会改变标记的目标。
+    if (!lightDebugFramebuffer_.colorAttachments.empty() &&
+        lightDebugFramebuffer_.colorAttachments.front().texture != colorTarget.colorTexture()) lightDebugFramebuffer_ = {};
     if (lightDebugFramebuffer_.colorAttachments.empty()) {
         auto& framebuffer = colorTarget.framebuffer();
         if (framebuffer.colorAttachments.empty() || !framebuffer.depthStencilAttachment.texture) {

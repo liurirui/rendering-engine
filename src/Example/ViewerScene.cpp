@@ -105,7 +105,7 @@ void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options) 
     }
     if (kind == ViewerSceneKind::Orrery) options.display.exposure = .92f;
     if ((kind == ViewerSceneKind::Temporal || kind == ViewerSceneKind::Windtide) &&
-        options.upscaler == UpscalerMode::Spatial)
+        options.upscaler == UpscalerMode::Spatial && options.sceneSamples == 1)
         options.upscaler = UpscalerMode::NativeTaa;
     if (kind == ViewerSceneKind::LocalFog || kind == ViewerSceneKind::LightShaft || kind == ViewerSceneKind::Orrery) {
         options.froxelFog.enabled = true;

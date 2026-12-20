@@ -61,6 +61,8 @@ public:
     bool supportsAttachmentSamples(TextureFormat format, TextureUsage usage, std::uint32_t samples) const override;
     bool supportsColorAttachmentBlend(TextureFormat format) const override;
     bool resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) override;
+    bool supportsDepthResolve(TextureFormat format) const override;
+    bool resolveColorsAndDepth(const FrameBufferInfo& source, const FrameBufferInfo& destination) override;
 
     bool prepareFramebuffer(FrameBufferInfo& fbo) override;
     bool beginRendering(FrameBufferInfo& fbo) override;
@@ -85,6 +87,7 @@ public:
     virtual void bindPipeline(GraphicsPipeline& pipeline) override;
 
 private:
+    bool resolveFramebuffer(const FrameBufferInfo& source, const FrameBufferInfo& destination, bool includeDepth);
     friend class OpenGLShader;
     DeviceMemoryStats memory_;
     StorageCharge uniformStorage_;

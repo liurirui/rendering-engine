@@ -198,7 +198,15 @@ inline bool validTextureSamples(const TextureDesc& desc, bool hasUpload) {
     const bool src = hasUsage(desc.usage, TextureUsage::ResolveSource);
     const bool dst = hasUsage(desc.usage, TextureUsage::ResolveDestination);
     const bool color = hasUsage(desc.usage, TextureUsage::ColorAttachment);
-    if (!validAttachmentSamples(desc.samples) || ((src || dst) && !isLinearColorFormat(desc.format))) return false;
+    if (!validAttachmentSamples(desc.samples)) return false;
+    const bool depth = hasUsage(desc.usage, TextureUsage::DepthStencilAttachment);
+    if ((src || dst) && (desc.format == TextureFormat::D24_UNorm_S8_UInt)) {
+        // 深度解析必须保持格式与网格，只有单采样目标可再作为深度纹理读取。
+        return depth && !color && !hasUpload && desc.kind == TextureKind::TwoD && desc.depth == 1 &&
+            textureMipCount(desc) == 1 && !hasUsage(desc.usage, TextureUsage::Storage) &&
+            (desc.samples == 1 ? dst && !src : src && !dst && !hasUsage(desc.usage, TextureUsage::Sampled));
+    }
+    if ((src || dst) && (!isLinearColorFormat(desc.format) || depth)) return false;
     if (desc.kind == TextureKind::ThreeD) {
         // GPU 填充体素。二维上传、帧缓冲切片和多采样由各自接口处理。
         return desc.depth > 0 && desc.samples == 1 && !hasUpload && !src && !dst && !color &&

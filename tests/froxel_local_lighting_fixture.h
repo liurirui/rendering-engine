@@ -343,10 +343,16 @@ void verifyFogKeepsSurfaceClusters(realtimerenderingengine::RenderContext& conte
     const auto baselineMsaaPasses = renderer.getLastRenderGraphStats().passCount;
     options.froxelFog.enabled = true;
     const auto retained = render(SceneFogStatus::Froxel);
-    require(retained.sceneSamples == 1 && retained.sceneSampleFallback == SceneSampleFallback::Fog &&
+    const bool resolvesDepth = context.backend() == RenderBackend::OpenGL;
+    require(retained.sceneSamples == (resolvesDepth ? baselineMsaa.sceneSamples : 1) &&
+        retained.sceneDepthResolved == resolvesDepth &&
+        retained.sceneSampleFallback == (resolvesDepth ? baselineMsaa.sceneSampleFallback : SceneSampleFallback::Fog) &&
         retained.froxelFog.localLighting == FroxelLocalLightingStatus::Clustered && retained.opaqueColor &&
-        readPixels(*retained.opaqueColor) == pixels && readPixels(*retained.color) == withScattering,
-        "MSAA preference changed the surface light list or lost volume scattering");
+        readPixels(*retained.opaqueColor) == (resolvesDepth ? msaaPixels : pixels),
+        "MSAA preference changed the surface light list");
+    const auto scattered = readPixels(*retained.color);
+    require(scattered != msaaPixels && glm::length(scattered[center] - withScattering[center]) < .0001f,
+        "resolved depth lost volume scattering at the receiver");
     options.froxelFog.enabled = false;
     const auto restored = render(SceneFogStatus::Disabled);
     require(restored.sceneSamples == baselineMsaa.sceneSamples && readPixels(*restored.color) == msaaPixels &&

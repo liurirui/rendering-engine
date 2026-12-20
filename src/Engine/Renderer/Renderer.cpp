@@ -747,6 +747,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.externalReactiveMask = frameGraph_.exportedTexture(reactiveMaskExport);
     frame.sceneNormalRoughness = frameGraph_.exportedTexture(normalExport);
     frame.sceneSamples = meshRenderer_->sceneSamples();
+    frame.sceneDepthResolved = frame.sceneSamples > 1 && sceneOutput.singleSampleDepth.isValid();
     frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
     if (useExternalUpscale && history->externalResult != ExternalUpscaleResult::Success) {
         frame.upscalerFallback = externalFallback(history->externalResult);

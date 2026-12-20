@@ -13,9 +13,11 @@ TextureUsage colorUsage(const RenderTargetColorDesc& color, std::uint32_t sample
     return color.resolveDestination ? usage | TextureUsage::ResolveDestination : usage;
 }
 
-TextureUsage depthUsage(std::uint32_t samples) {
-    return samples > 1 ? TextureUsage::DepthStencilAttachment :
-        TextureUsage::DepthStencilAttachment | TextureUsage::Sampled;
+TextureUsage depthUsage(const RenderTargetDepthDesc& depth, std::uint32_t samples) {
+    const auto attachment = TextureUsage::DepthStencilAttachment;
+    const auto usage = samples > 1 ? attachment : attachment | TextureUsage::Sampled;
+    if (!depth.resolve) return usage;
+    return usage | (samples > 1 ? TextureUsage::ResolveSource : TextureUsage::ResolveDestination);
 }
 }
 
@@ -31,7 +33,8 @@ bool IsRenderTargetAllocationCompatible(const RenderTargetDesc& lhs, const Rende
         }
     }
     return !lhs.depth.enabled || (lhs.depth.format == rhs.depth.format &&
-        lhs.depth.sampler == rhs.depth.sampler && lhs.depth.useStencil == rhs.depth.useStencil);
+        lhs.depth.sampler == rhs.depth.sampler && lhs.depth.useStencil == rhs.depth.useStencil &&
+        lhs.depth.resolve == rhs.depth.resolve);
 }
 
 size_t EstimateRenderTargetBytes(const RenderTargetDesc& desc) {
@@ -47,7 +50,7 @@ bool SupportsRenderTargetSamples(const RenderContext& context, const RenderTarge
     for (const auto& color : desc.colors) {
         if (!context.supportsAttachmentSamples(color.format, colorUsage(color, desc.samples), desc.samples)) return false;
     }
-    return !desc.depth.enabled || context.supportsAttachmentSamples(desc.depth.format, depthUsage(desc.samples), desc.samples);
+    return !desc.depth.enabled || context.supportsAttachmentSamples(desc.depth.format, depthUsage(desc.depth, desc.samples), desc.samples);
 }
 
 TextureDesc describeRenderTargetColor(const RenderTargetColorDesc& color, int width, int height,
@@ -69,7 +72,7 @@ TextureDesc describeRenderTargetDepth(const RenderTargetDepthDesc& depth, int wi
     desc.height = (std::max)(1, height);
     desc.samples = samples;
     desc.format = depth.format;
-    desc.usage = depthUsage(samples);
+    desc.usage = depthUsage(depth, samples);
     desc.sampler = depth.sampler;
     return desc;
 }

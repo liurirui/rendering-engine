@@ -177,7 +177,7 @@ inline bool compatibleColorResolve(const FrameBufferInfo& source, const FrameBuf
             dst.subresource.mipLevel || dst.subresource.layer) return false;
         const auto& a = src.texture->desc();
         const auto& b = dst.texture->desc();
-        if (!validTextureSamples(a, false) || !validTextureSamples(b, false) ||
+        if (!isLinearColorFormat(a.format) || !validTextureSamples(a, false) || !validTextureSamples(b, false) ||
             a.format != b.format || a.width != b.width || a.height != b.height ||
             !hasUsage(a.usage, TextureUsage::ResolveSource) ||
             !hasUsage(b.usage, TextureUsage::ResolveDestination)) return false;
@@ -351,6 +351,10 @@ public:
     // Vulkan 后端还要求当前帧处于录制状态。
     // 仅在整组解析命令录制成功后，调用方才可发布目标纹理。
     virtual bool resolveColors(const FrameBufferInfo&, const FrameBufferInfo&) { return false; }
+    // 可选的整组解析。颜色按覆盖率合成，深度取后端选择的代表样本，不对几何边界两侧的深度做算术平均。
+    // 深度附件也必须声明解析用途。任一附件失败时整组结果均不可发布。
+    virtual bool supportsDepthResolve(TextureFormat) const { return false; }
+    virtual bool resolveColorsAndDepth(const FrameBufferInfo&, const FrameBufferInfo&) { return false; }
 
     // 准备帧缓冲时保留附件内容和调用方当前绑定的帧缓冲。
     virtual bool prepareFramebuffer(FrameBufferInfo& fbo) = 0;

@@ -7,6 +7,7 @@
 #include <Engine/Base/Camera.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Scene/Scene.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -162,9 +163,26 @@ void verifyAnalyticFog(realtimerenderingengine::RenderContext& context, const ch
     const auto resolved = readPixels(*msaa.color);
     fog.enabled = true;
     const auto withFog = render(SceneFogStatus::Analytic);
-    require(withFog.requestedSceneSamples == 4 && withFog.sceneSamples == 1 && withFog.sceneDepth &&
-        withFog.sceneSampleFallback == SceneSampleFallback::Fog && readPixels(*withFog.color) == reference &&
-        reference != original, "MSAA preference suppressed analytic fog or lost the sampleable depth");
+    require(withFog.requestedSceneSamples == 4 && withFog.sceneDepth && reference != original,
+        "MSAA preference suppressed analytic fog or lost the sampleable depth");
+    const auto fogged = readPixels(*withFog.color);
+    if (context.backend() == RenderBackend::OpenGL) {
+        require(msaa.sceneSamples > 1 && withFog.sceneSamples == msaa.sceneSamples && withFog.sceneDepthResolved &&
+            withFog.opaqueColor && withFog.sceneSampleFallback == msaa.sceneSampleFallback,
+            "analytic fog disabled OpenGL MSAA");
+        // 解析后的不透明 HDR 必须保留亚像素覆盖。雾后的内部与背景再分别按真实深度对照。
+        const auto opaque = readPixels(*withFog.opaqueColor);
+        const auto partial = std::count_if(opaque.begin(), opaque.end(), [&](const auto& pixel) {
+            return pixel.r > original[index(background)].r + .01f && pixel.r < original[index(center)].r - .01f;
+        });
+        require(opaque == resolved && partial > 0 && opaque != original, "fog lost MSAA edge coverage");
+        for (const auto i : {index(center), index(background)})
+            require(glm::length(fogged[i] - reference[i]) < .0001f, "fog lost resolved surface or background depth");
+        std::cout << backend << " MSAA + fog partial coverage pixels=" << partial << '\n';
+    } else {
+        require(withFog.sceneSamples == 1 && withFog.sceneSampleFallback == SceneSampleFallback::Fog &&
+            fogged == reference, "analytic fog fallback changed the reference image");
+    }
     fog.extinction = 0.f;
     const auto resumed = render(SceneFogStatus::Disabled);
     require(resumed.sceneSamples == msaa.sceneSamples && resumed.sceneSampleFallback == msaa.sceneSampleFallback &&

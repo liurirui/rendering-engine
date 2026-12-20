@@ -74,15 +74,16 @@ struct RenderedFrame {
     // 借用的线性色调映射结果，有效期与 color 相同。
     const Texture2D* displayColor = nullptr;
     std::uint32_t requestedSceneSamples = 1; // 本帧输入的 MSAA 偏好，独立于面板下一帧的编辑值。
-    // 多重采样解析前的实际场景采样数。导出的纹理均为单采样。
+    // 不透明几何光栅化的实际样本数。导出的纹理均为单采样。
     std::uint32_t sceneSamples = 1;
+    bool sceneDepthResolved = false; // 不透明几何使用 MSAA，随后整组解析供单采样合成。
     // 常驻场景颜色、泛光遮罩和深度附件的存储估算值。
     std::size_t sceneAttachmentBytes = 0;
     // 请求的采样档位不可用的原因，仅在已发布颜色输出的帧上有效。
     SceneSampleFallback sceneSampleFallback = SceneSampleFallback::None;
     // 实际施加的光栅化偏移。发布的视图保持稳定，供拾取使用。
     glm::vec2 jitterPixels{0.f};
-    // 借用期限与 color 相同。采样红通道得到 [0,1] 的设备深度，背景为 1。
+    // 借用期限与 color 相同。红通道为 [0,1] 的设备深度，背景为 1。MSAA 解析后取每像素的代表样本。
     const Texture2D* sceneDepth = nullptr;
     // pixel 从深度附件左下角计数，deviceDepth 来自同一像素。清屏背景没有表面坐标。
     std::optional<glm::vec3> worldPositionFromDepth(glm::ivec2 pixel, float deviceDepth) const;

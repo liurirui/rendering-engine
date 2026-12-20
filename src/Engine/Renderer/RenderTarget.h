@@ -28,6 +28,7 @@ struct RenderTargetDepthDesc {
     uint32_t clearStencil = 0;
     bool useStencil = true;
     AttachmentStoreAction storeAction = AttachmentStoreAction::Store;
+    bool resolve = false; // 多采样附件作为解析源，单采样附件作为解析目标。
 };
 
 struct RenderTargetDesc {

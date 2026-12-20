@@ -345,12 +345,38 @@ bool OpenGLRenderContext::prepareFramebuffer(FrameBufferInfo& fbo) {
 }
 
 bool OpenGLRenderContext::resolveColors(const FrameBufferInfo& source, const FrameBufferInfo& destination) {
+    return resolveFramebuffer(source, destination, false);
+}
+
+bool OpenGLRenderContext::supportsDepthResolve(TextureFormat format) const {
+    return format == TextureFormat::D24_UNorm_S8_UInt;
+}
+
+bool OpenGLRenderContext::resolveColorsAndDepth(const FrameBufferInfo& source, const FrameBufferInfo& destination) {
+    return resolveFramebuffer(source, destination, true);
+}
+
+static bool matchesResolveDepth(const FrameBufferInfo& fbo, TextureUsage usage) {
+    const auto& depth = fbo.depthStencilAttachment;
+    if (!depth.texture || depth.subresource.mipLevel || depth.subresource.layer) return false;
+    const auto& desc = depth.texture->desc();
+    const auto& color = fbo.colorAttachments.front().texture->desc();
+    return validTextureSamples(desc, false) && hasUsage(desc.usage, usage) &&
+        desc.format == TextureFormat::D24_UNorm_S8_UInt && desc.samples == color.samples &&
+        desc.width == color.width && desc.height == color.height;
+}
+
+bool OpenGLRenderContext::resolveFramebuffer(const FrameBufferInfo& source, const FrameBufferInfo& destination, bool includeDepth) {
     const auto* src = dynamic_cast<const OpenGLFramebuffer*>(source.resource.get());
     const auto* dst = dynamic_cast<const OpenGLFramebuffer*>(destination.resource.get());
     if (!src || !dst || &src->context != this || &dst->context != this ||
         !compatibleColorResolve(source, destination)) return false;
 
-    const std::string operation = "scene color resolve";
+    if (includeDepth && (source.depthStencilAttachment.useStencil != destination.depthStencilAttachment.useStencil ||
+        !matchesResolveDepth(source, TextureUsage::ResolveSource) ||
+        !matchesResolveDepth(destination, TextureUsage::ResolveDestination))) return false;
+
+    const std::string operation = includeDepth ? "scene color and depth resolve" : "scene color resolve";
     reportPendingOpenGLErrors(operation);
     GLint previousDraw = 0, previousRead = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousDraw);
@@ -367,6 +393,11 @@ bool OpenGLRenderContext::resolveColors(const FrameBufferInfo& source, const Fra
         glDrawBuffer(dst->drawBuffers[i]);
         glBlitFramebuffer(0, 0, src->width, src->height, 0, 0, dst->width, dst->height,
             GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    // 深度与模板不受颜色读写槽的选择影响，整帧只解析一次。
+    if (includeDepth) {
+        const GLbitfield mask = GL_DEPTH_BUFFER_BIT | (source.depthStencilAttachment.useStencil ? GL_STENCIL_BUFFER_BIT : 0);
+        glBlitFramebuffer(0, 0, src->width, src->height, 0, 0, dst->width, dst->height, mask, GL_NEAREST);
     }
     glReadBuffer(src->drawBuffers.front());
     glDrawBuffers(static_cast<GLsizei>(count), dst->drawBuffers.data());
