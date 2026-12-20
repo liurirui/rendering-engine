@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hdr_test_source.h"
+#include "mesh_upload_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Camera.h>
@@ -48,7 +49,7 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
         material->material.ambientColor = glm::vec3(.5f);
         material->material.emissiveColor = glm::vec3(.025f);
         auto surface = std::make_unique<Mesh>();
-        surface->resource = assets.loadMeshResource(name, mesh);
+        surface->resource = mesh_test::upload(assets, name, mesh);
         surface->localBounds = mesh.localBounds;
         surface->hasNormals = surface->hasTexCoords = surface->hasTangents = true;
         surface->castShadows = false;

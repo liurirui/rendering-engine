@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hdr_test_source.h"
+#include "mesh_upload_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Camera.h>
@@ -74,7 +75,7 @@ void verifyIblCache(realtimerenderingengine::RenderContext& context, const char*
     material->material.metallic = 0.f;
     material->material.ambientColor = glm::vec3(.05f);
     auto instance = std::make_unique<Mesh>();
-    instance->resource = assets.loadMeshResource("tests:ibl-cache", mesh);
+    instance->resource = mesh_test::upload(assets, "tests:ibl-cache", mesh);
     require(instance->resource != nullptr, "IBL cache probe upload failed");
     instance->hasNormals = true;
     instance->materialAsset = material;

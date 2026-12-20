@@ -57,7 +57,7 @@ PbrGridSamples verifyPbrGrid(realtimerenderingengine::RenderContext& context, co
     AssetManager assets(context, ".");
     Scene scene("PBR sphere grid");
     const auto grid = addViewerPbrGrid(scene, assets);
-    require(grid && assets.getMeshResourceStats().resourceCount == 1, "PBR grid did not share sphere geometry");
+    require(grid && assets.getMeshResourceStats().uploadCount == 1, "PBR grid did not share sphere geometry");
     scene.setEnvironmentHdrPath((inputs.root / "hotspot.hdr").generic_string());
     const Camera camera(grid.cameraPosition);
     const auto view = camera.getView(float(extent.x) / extent.y);

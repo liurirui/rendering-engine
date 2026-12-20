@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compute_buffer_fixture.h"
+#include "mesh_upload_fixture.h"
 #include "shader_include_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
@@ -43,7 +44,7 @@ void verifySceneTransmission(realtimerenderingengine::RenderContext& context, co
         material->material.diffuseColor = glm::vec3(0.f);
         material->material.emissiveColor = emissive;
         auto mesh = std::make_unique<Mesh>();
-        mesh->resource = assets.loadMeshResource(name, quad);
+        mesh->resource = mesh_test::upload(assets, name, quad);
         mesh->localBounds = quad.localBounds;
         mesh->hasNormals = true;
         mesh->materialAsset = material;

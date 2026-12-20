@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compute_buffer_fixture.h"
+#include "mesh_upload_fixture.h"
 #include "shader_include_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
@@ -90,7 +91,7 @@ void verifyForwardPlus(RenderContext& context, const char* backend, bool expectC
         }
         mesh.indices = {0, 1, 2, 0, 2, 3};
         auto surface = std::make_unique<Mesh>();
-        surface->resource = assets.loadMeshResource(key, mesh);
+        surface->resource = mesh_test::upload(assets, key, mesh);
         surface->localBounds = mesh.localBounds;
         surface->hasNormals = true;
         surface->castShadows = castShadows;

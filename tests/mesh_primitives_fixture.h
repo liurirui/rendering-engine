@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Application/MaterialEditing.h>
+#include "mesh_upload_fixture.h"
 #include <Assets/AssetManager.h>
 #include <Assets/AssetTypes.h>
 #include <Base/Camera.h>
@@ -149,7 +150,7 @@ inline void verifyMeshPrimitives(AssetManager& assets, RenderContext& context) {
 
     const auto publish = [&](MeshAsset candidate, const char* resourceKey) {
         check(candidate.rebuildGeometry(), "primitive rebuild failed");
-        candidate.resource = assets.loadMeshResource(resourceKey, candidate);
+        candidate.resource = mesh_test::upload(assets, resourceKey, candidate);
         check(candidate.resource != nullptr, "primitive resource unavailable");
         auto model = std::make_shared<ModelAsset>();
         model->root = std::make_shared<ModelNodeAsset>();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "analytic_fog_fixture.h"
+#include "mesh_upload_fixture.h"
 #include "fog_evidence.h"
 #include <Engine/Scene/SceneRendering.h>
 
@@ -21,7 +22,7 @@ inline realtimerenderingengine::SceneNode* addFogOccluder(realtimerenderingengin
     }
     geometry.indices = {0, 1, 2, 0, 2, 3};
     auto mesh = std::make_unique<Mesh>();
-    mesh->resource = assets.loadMeshResource("fog:directional-occluder", geometry);
+    mesh->resource = mesh_test::upload(assets, "fog:directional-occluder", geometry);
     compute_test::require(mesh->resource != nullptr, "fog occluder could not upload");
     mesh->localBounds = geometry.localBounds;
     mesh->hasNormals = true;

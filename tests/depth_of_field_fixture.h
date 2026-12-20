@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compute_buffer_fixture.h"
+#include "mesh_upload_fixture.h"
 #include "shader_include_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
@@ -74,7 +75,7 @@ void verifyDepthOfFieldAndLens(Context& context, const char* backend,
         mat->material.diffuseColor = glm::vec3(0.f);
         mat->material.emissiveColor = radiance;
         auto mesh = std::make_unique<Mesh>();
-        mesh->resource = assets.loadMeshResource(name, quad);
+        mesh->resource = mesh_test::upload(assets, name, quad);
         require(mesh->resource != nullptr, "could not upload depth-of-field panel");
         mesh->hasNormals = true;
         mesh->localBounds = quad.localBounds;

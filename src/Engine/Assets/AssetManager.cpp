@@ -321,12 +321,6 @@ std::shared_ptr<ModelAsset> AssetManager::loadModelAsset(ModelSource source) {
     const auto& resolvedPath = source.path;
     auto it = modelCache_.find(source.key());
     if (it != modelCache_.end()) {
-        // 统计模型级复用：这里不会再次进入 loadMeshResource，因此需要单独记录命中。
-        for (const std::shared_ptr<MeshAsset>& meshAsset : it->second->meshes) {
-            if (meshAsset && meshAsset->resource) {
-                ++meshResourceStats_.cacheHitCount;
-            }
-        }
         Logger::Info("Model cache hit. path=" + resolvedPath);
         return it->second;
     }
@@ -489,7 +483,6 @@ std::shared_ptr<ModelAsset> AssetManager::reuseMatching(const ModelImport& impor
         matched.push_back(&entry->second);
     }
     for (auto* image : matched) image->revision = std::max(image->revision, revision);
-    meshResourceStats_.cacheHitCount += cached->second->meshes.size();
     return cached->second;
 }
 
@@ -537,10 +530,7 @@ std::shared_ptr<ModelAsset> AssetManager::publish(Upload& upload) {
 
 std::shared_ptr<const MeshAsset> AssetManager::loadProceduralMesh(const std::string& key, const MeshAsset& asset) {
     const auto found = proceduralMeshes_.find(key);
-    if (found != proceduralMeshes_.end()) {
-        ++meshResourceStats_.cacheHitCount;
-        return found->second;
-    }
+    if (found != proceduralMeshes_.end()) return found->second;
     auto mesh = std::make_shared<MeshAsset>(asset);
     mesh->material.reset();
     mesh->materialKey.clear();
@@ -551,21 +541,6 @@ std::shared_ptr<const MeshAsset> AssetManager::loadProceduralMesh(const std::str
     proceduralMeshes_.emplace(key, mesh);
     recordMeshUpload(*mesh);
     return mesh;
-}
-
-std::shared_ptr<MeshResource> AssetManager::loadMeshResource(const std::string& key, const MeshAsset& meshAsset) {
-    auto it = meshResourceCache_.find(key);
-    if (it != meshResourceCache_.end()) {
-        ++meshResourceStats_.cacheHitCount;
-        Logger::Info("Mesh resource cache hit. key=" + key);
-        return it->second;
-    }
-
-    auto resource = createMeshResource(key, meshAsset);
-    if (!resource) return nullptr;
-    meshResourceCache_.emplace(key, resource);
-    recordMeshUpload(meshAsset);
-    return resource;
 }
 
 std::shared_ptr<MeshResource> AssetManager::createMeshResource(const std::string& key, const MeshAsset& meshAsset) {
@@ -662,10 +637,7 @@ std::shared_ptr<const MeshAsset> AssetManager::editMesh(const MeshAsset& source,
 }
 
 void AssetManager::recordMeshUpload(const MeshAsset& meshAsset) {
-    ++meshResourceStats_.resourceCount;
     ++meshResourceStats_.uploadCount;
-    meshResourceStats_.vertexCount += meshAsset.vertices.size();
-    meshResourceStats_.indexCount += meshAsset.indices.size();
     meshResourceStats_.gpuBufferBytes += meshAsset.uploadBytes();
 }
 
@@ -718,15 +690,5 @@ void AssetManager::releaseUnusedModels() {
         if (it->second.texture.expired()) it = origins_.erase(it);
         else ++it;
     }
-}
-
-void AssetManager::logMeshResourceStats() const {
-    const MeshResourceStats stats = getMeshResourceStats();
-    Logger::Info("Mesh resource stats. resources=" + std::to_string(stats.resourceCount) +
-        ", uploads=" + std::to_string(stats.uploadCount) +
-        ", cacheHits=" + std::to_string(stats.cacheHitCount) +
-        ", vertices=" + std::to_string(stats.vertexCount) +
-        ", indices=" + std::to_string(stats.indexCount) +
-        ", gpuBufferBytes=" + std::to_string(stats.gpuBufferBytes));
 }
 NAMESPACE_END

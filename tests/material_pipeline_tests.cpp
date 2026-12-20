@@ -1,4 +1,5 @@
 #include <glad.h>
+#include "mesh_upload_fixture.h"
 #define GLFW_INCLUDE_NONE
 #include <glfw3.h>
 #include <Engine/Assets/AssetManager.h>
@@ -383,7 +384,7 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     material->material.emissiveColor = glm::vec3(4.f, 2.f, 1.f);
     RenderFrameInput input;
     auto& instance = input.instances.emplace_back();
-    instance.meshResource = assets.loadMeshResource("tests:post-process-edge", mesh);
+    instance.meshResource = mesh_test::upload(assets, "tests:post-process-edge", mesh);
     instance.materialAsset = material;
     instance.localBounds = mesh.localBounds;
     require(instance.meshResource != nullptr, "could not upload the asymmetric screen-edge fixture");
@@ -691,16 +692,19 @@ static void verifyMeshRanges(FaultInjectingContext& context) {
     asset.indices = {0, 1, 2, 2, 1, 3};
     asset.indexType = IndexType::UInt16;
     AssetManager assets(context, ".");
-    auto resource = assets.loadMeshResource("two triangles", asset);
+    auto resource = mesh_test::upload(assets, "two triangles", asset);
     require(resource && resource->indexType() == IndexType::UInt16 &&
         assets.getMeshResourceStats().gpuBufferBytes == 4 * sizeof(MeshVertex) + 12, "wrong compact mesh size");
+    const auto shared = assets.loadProceduralMesh("two triangles", asset);
+    require(shared && shared->resource == resource && assets.getMeshResourceStats().uploadCount == 1 &&
+        assets.getMeshResourceStats().liveResources == 1, "procedural reuse duplicated GPU geometry");
     asset.indices.back() = 4;
-    require(!assets.loadMeshResource("bad vertex", asset), "bad index accepted");
+    require(!mesh_test::upload(assets, "bad vertex", asset), "bad index accepted");
     asset.indices.pop_back();
-    require(!assets.loadMeshResource("incomplete", asset), "incomplete triangle accepted");
+    require(!mesh_test::upload(assets, "incomplete", asset), "incomplete triangle accepted");
     asset.vertices.resize(65537, asset.vertices.front());
     asset.indices.push_back(65536);
-    require(!assets.loadMeshResource("overflow", asset), "16-bit index silently truncated");
+    require(!mesh_test::upload(assets, "overflow", asset), "16-bit index silently truncated");
 
     Scene scene("mesh ranges");
     auto node = std::make_unique<SceneNode>();
@@ -1452,7 +1456,7 @@ static void verifySsaaBloom(FaultInjectingContext& context) {
                 RenderInstance instance;
                 instance.materialAsset = material;
                 instance.localBounds = mesh.localBounds;
-                instance.meshResource = assets.loadMeshResource("tests:ssaa-line/" + std::to_string(raster.x) + "x" + std::to_string(raster.y) +
+                instance.meshResource = mesh_test::upload(assets, "tests:ssaa-line/" + std::to_string(raster.x) + "x" + std::to_string(raster.y) +
                     (vertical ? "/v" : "/h") + std::to_string(phase), mesh);
                 input.instances.push_back(instance);
                 for (auto source : {BloomSource::EmissiveMask, BloomSource::SceneHighlights}) {
@@ -1541,7 +1545,7 @@ static void verifySsaa(FaultInjectingContext& context) {
         pattern.indices.insert(pattern.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
     }
     auto instance = input.instances.front();
-    instance.meshResource = assets.loadMeshResource("tests:ssaa-checker", pattern);
+    instance.meshResource = mesh_test::upload(assets, "tests:ssaa-checker", pattern);
     instance.localBounds = pattern.localBounds;
     input.instances.push_back(instance);
     for (auto scale : {SsaaScale::OneAndHalf, SsaaScale::Double}) {
@@ -4562,7 +4566,7 @@ static void checkModelImportRetry(FaultInjectingContext& context, AssetManager& 
     const auto before = assets.getMeshResourceStats();
     context.geometryUploadsBeforeFailure = 1;
     require(!assets.loadModelAsset(files.root + ".obj") &&
-        assets.getMeshResourceStats().resourceCount == before.resourceCount, "partial model was published");
+        assets.getMeshResourceStats().uploadCount == before.uploadCount, "partial model was published");
 
     files.write(true);
     auto model = assets.loadModelAsset(files.root + ".obj");
@@ -5289,7 +5293,7 @@ static void verifyLakeSurface(FaultInjectingContext& context) {
     back->shader.defines = {"MATERIAL_OUTDOOR_SKY"};
     RenderFrameInput input;
     RenderInstance layer;
-    layer.meshResource = assets.loadMeshResource("test:lake", plane);
+    layer.meshResource = mesh_test::upload(assets, "test:lake", plane);
     layer.materialAsset = back;
     layer.localBounds = plane.localBounds;
     layer.worldMatrix[3].y = -6.f;

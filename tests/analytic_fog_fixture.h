@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compute_buffer_fixture.h"
+#include "mesh_upload_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Camera.h>
@@ -30,7 +31,7 @@ inline std::shared_ptr<realtimerenderingengine::MaterialAsset> addFogReferencePa
     }
     mesh.indices = {0, 1, 2, 0, 2, 3};
     auto panel = std::make_unique<Mesh>();
-    panel->resource = assets.loadMeshResource("fog:reference-panel", mesh);
+    panel->resource = mesh_test::upload(assets, "fog:reference-panel", mesh);
     require(panel->resource != nullptr, "analytic fog reference panel could not upload");
     panel->localBounds = mesh.localBounds;
     panel->hasNormals = true;

@@ -1,4 +1,5 @@
 #include <glad.h>
+#include "mesh_upload_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Application/ProjectDocument.h>
 #include <Engine/Assets/ModelLoadQueue.h>
@@ -738,7 +739,7 @@ void verifyDeformedLocalShadowCache(RenderContext& context, const FrameCallback&
     mesh->deformation = deformation;
     mesh->hasSkin = true;
     for (auto& vertex : mesh->vertices) vertex.weights[0] = 255;
-    mesh->resource = assets.loadMeshResource("tests:deformed-shadow-caster", *mesh);
+    mesh->resource = mesh_test::upload(assets, "tests:deformed-shadow-caster", *mesh);
     require(bool(mesh->resource), "could not upload the deformed caster");
     caster->meshResource = mesh->resource;
     const auto moved = glm::translate(glm::mat4(1.f), localLift);
@@ -1402,7 +1403,7 @@ RenderFrameInput createSpatialAaReferenceScene(AssetManager& assets, float world
         quad(x, 45.f, x + .45f, 57.f);
     }
     auto& detail = input.instances.emplace_back();
-    detail.meshResource = assets.loadMeshResource("tests:spatial-aa-details", mesh);
+    detail.meshResource = mesh_test::upload(assets, "tests:spatial-aa-details", mesh);
     detail.materialAsset = input.instances.front().materialAsset;
     detail.localBounds = mesh.localBounds;
     detail.castShadows = false;
@@ -1572,7 +1573,7 @@ void verifyNormalRoughness(const char* backend, RenderContext& context, const Fr
     material->material.roughness = .8f;
     RenderFrameInput input;
     auto& instance = input.instances.emplace_back();
-    instance.meshResource = assets.loadMeshResource("tests:normal-roughness", mesh);
+    instance.meshResource = mesh_test::upload(assets, "tests:normal-roughness", mesh);
     instance.localBounds = mesh.localBounds;
     instance.materialAsset = material;
     instance.supportsNormalMapping = true;
@@ -1629,7 +1630,7 @@ void verifyNormalRoughness(const char* backend, RenderContext& context, const Fr
         vertex.texCoords = {vertex.position.x, vertex.position.y};
         vertex.texCoords1 = {vertex.position.y, -vertex.position.x};
     }
-    instance.meshResource = assets.loadMeshResource("tests:normal-uv", mesh);
+    instance.meshResource = mesh_test::upload(assets, "tests:normal-uv", mesh);
     check({1, .5f, .2f, 1});
     auto& uv = material->material.normalUV;
     uv.set = 1;
@@ -1679,7 +1680,7 @@ void verifyDeviceDeformation(const char* backend, RenderContext& context, const 
     };
     const auto draw = [&](const char* key, const std::shared_ptr<MeshAsset>& mesh, MeshPose pose,
         const glm::mat4& world, const Camera& camera, glm::vec2 expectedNormal) {
-        mesh->resource = assets.loadMeshResource(key, *mesh);
+        mesh->resource = mesh_test::upload(assets, key, *mesh);
         require(bool(mesh->resource), "could not upload device deformation fixture");
         RenderFrameInput input;
         DirectionLight light({-.3f, -.4f, -1.f}, {1.f, 1.f, 1.f}, .2f);
@@ -1826,7 +1827,7 @@ void verifyDeformedVelocity(const char* backend, RenderContext& context, const F
     deformation->morphTargets.resize(1);
     deformation->morphTargets[0].positionDeltas.assign(3, {1.f, 0.f, 0.f});
     mesh->deformation = deformation;
-    mesh->resource = assets.loadMeshResource("tests:deformed-motion", *mesh);
+    mesh->resource = mesh_test::upload(assets, "tests:deformed-motion", *mesh);
     auto model = std::make_shared<ModelAsset>();
     model->meshes.push_back(mesh);
     auto root = std::make_shared<ModelNodeAsset>();
@@ -1951,7 +1952,7 @@ bool verifyDeformedPickingPrecision(const char* backend, RenderContext& context,
     deformation->morphTargets.resize(1);
     deformation->morphTargets[0].positionDeltas.assign(3, {0x1p-16f, 0.f, 0.f});
     mesh->deformation = deformation;
-    mesh->resource = assets.loadMeshResource("tests:deformed-picking-precision", *mesh);
+    mesh->resource = mesh_test::upload(assets, "tests:deformed-picking-precision", *mesh);
 
     auto model = std::make_shared<ModelAsset>();
     model->meshes.push_back(mesh);
@@ -2016,7 +2017,7 @@ void verifyToonLighting(const char* backend, RenderContext& context, const Frame
         }
         geometry->indices.insert(geometry->indices.end(), {index, index + 1, index + 2, index, index + 2, index + 3});
     }
-    geometry->resource = assets.loadMeshResource("tests:toon-light", *geometry);
+    geometry->resource = mesh_test::upload(assets, "tests:toon-light", *geometry);
     auto model = std::make_shared<ModelAsset>();
     model->meshes.push_back(geometry);
     model->root = std::make_shared<ModelNodeAsset>();
@@ -2172,7 +2173,7 @@ void verifyToonOutline(const char* backend, RenderContext& context, const FrameC
         geometry->localBounds.encapsulate(position);
     }
     geometry->indices = {0, 1, 2, 0, 2, 3};
-    geometry->resource = assets.loadMeshResource("tests:toon-outline-quad", *geometry);
+    geometry->resource = mesh_test::upload(assets, "tests:toon-outline-quad", *geometry);
     auto model = std::make_shared<ModelAsset>();
     model->meshes.push_back(geometry);
     model->root = std::make_shared<ModelNodeAsset>();
@@ -4584,7 +4585,7 @@ void verifyShutterRotations(RenderContext& context, const FrameCallback& beginFr
     rotor.historyKey = 1;
     auto& instance = rotor.instances.emplace_back();
     instance.key = InstanceKey{1, 0};
-    instance.meshResource = assets.loadMeshResource("tests:shutter-rotor", blade);
+    instance.meshResource = mesh_test::upload(assets, "tests:shutter-rotor", blade);
     instance.localBounds = blade.localBounds;
     instance.materialAsset = bright;
     instance.castShadows = false;
@@ -4693,7 +4694,7 @@ void verifyShutterSampleBudget(RenderContext& context, const FrameCallback& begi
         const auto slot = input.instances.size();
         auto& instance = input.instances.emplace_back();
         instance.key = InstanceKey{1, slot};
-        instance.meshResource = assets.loadMeshResource(name, asset);
+        instance.meshResource = mesh_test::upload(assets, name, asset);
         instance.materialAsset = material;
         instance.localBounds = asset.localBounds;
         instance.castShadows = false;
@@ -4877,7 +4878,7 @@ void verifyUpscaleMipBias(RenderContext& context, AssetManager& assets, Renderer
     input.historyKey = 2;
     auto& instance = input.instances.emplace_back();
     instance.key = InstanceKey{2, 0};
-    instance.meshResource = assets.loadMeshResource("tests:taau-mip-selection", quad);
+    instance.meshResource = mesh_test::upload(assets, "tests:taau-mip-selection", quad);
     auto material = std::make_shared<MaterialAsset>();
     material->material.alphaMode = MaterialAlphaMode::Mask;
     material->material.diffuseColor = glm::vec3(0);

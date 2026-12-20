@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Engine/Assets/AssetManager.h>
+#include "mesh_upload_fixture.h"
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Renderer/RenderFrameInput.h>
 
@@ -27,7 +28,7 @@ inline realtimerenderingengine::RenderFrameInput createEdgeScene(realtimerenderi
     material->material.diffuseColor = glm::vec3(0.0f);
     material->material.emissiveColor = glm::vec3(3.0f);
     RenderInstance instance;
-    instance.meshResource = assets.loadMeshResource("tests:display-edges", mesh);
+    instance.meshResource = mesh_test::upload(assets, "tests:display-edges", mesh);
     instance.materialAsset = material;
     instance.localBounds = mesh.localBounds;
     instance.castShadows = false;

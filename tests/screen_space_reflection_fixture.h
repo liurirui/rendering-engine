@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compute_buffer_fixture.h"
+#include "mesh_upload_fixture.h"
 #include "hdr_test_source.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
@@ -67,7 +68,7 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
         material->material.roughness = .12f;
         material->material.alphaMode = opacity == 1.f ? MaterialAlphaMode::Opaque : MaterialAlphaMode::Blend;
         auto instance = std::make_unique<Mesh>();
-        instance->resource = assets.loadMeshResource(name, mesh);
+        instance->resource = mesh_test::upload(assets, name, mesh);
         instance->localBounds = mesh.localBounds;
         instance->hasNormals = true;
         instance->materialAsset = material;

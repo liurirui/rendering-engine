@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compute_buffer_fixture.h"
+#include "mesh_upload_fixture.h"
 #include "shader_include_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
@@ -94,7 +95,7 @@ void main() {
                 material->material.opacity = .5f;
             }
             auto meshInstance = std::make_unique<Mesh>();
-            meshInstance->resource = assets.loadMeshResource(name, mesh);
+            meshInstance->resource = mesh_test::upload(assets, name, mesh);
             meshInstance->localBounds = mesh.localBounds;
             meshInstance->hasNormals = true;
             meshInstance->materialAsset = material;

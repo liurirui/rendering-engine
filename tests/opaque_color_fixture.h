@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compute_buffer_fixture.h"
+#include "mesh_upload_fixture.h"
 #include <Application/MaterialTextures.h>
 #include <Application/MeshEditing.h>
 #include <Application/ProjectDocument.h>
@@ -124,7 +125,7 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         quad.localBounds.encapsulate(position);
     }
     quad.indices = {0, 1, 2, 0, 2, 3};
-    const auto geometry = assets.loadMeshResource("opaque-color:quad", quad);
+    const auto geometry = mesh_test::upload(assets, "opaque-color:quad", quad);
     require(geometry != nullptr, "opaque color fixture mesh could not be uploaded");
     const auto addSurface = [&](const char* name, glm::vec3 position, glm::vec2 halfExtent,
         glm::vec3 emission, float opacity) {
@@ -605,7 +606,7 @@ void main() {
             vertex.texCoords = {.125f, .25f};
             vertex.texCoords1 = {.625f, .5f + .5f * vertex.position.y};
         }
-        const auto mappedGeometry = assets.loadMeshResource("opaque-color:uv-transform", mapped);
+        const auto mappedGeometry = mesh_test::upload(assets, "opaque-color:uv-transform", mapped);
         require(mappedGeometry != nullptr, "UV transform geometry unavailable");
         auto* node = addSurface("Mapped", {0, 0, 1.5f}, {.6f, .6f}, {}, 1.f);
         auto& mesh = *node->getMeshes().front();

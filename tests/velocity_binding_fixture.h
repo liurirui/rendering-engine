@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glad.h>
+#include "mesh_upload_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Renderer/RenderGraph/RenderGraph.h>
@@ -43,7 +44,7 @@ inline void verify() {
         mesh.localBounds.encapsulate(p);
     }
     mesh.indices = {0, 1, 2};
-    auto geometry = assets.loadMeshResource("tests:velocity-binding", mesh);
+    auto geometry = mesh_test::upload(assets, "tests:velocity-binding", mesh);
     if (!geometry) throw std::runtime_error("velocity geometry missing");
 
     // 同一个全丢弃遮罩夹着两个不同材质的刚体，后四项分别隔离历史、双面和绕序。

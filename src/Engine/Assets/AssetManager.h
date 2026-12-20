@@ -30,11 +30,7 @@ struct MeshResourceStats {
     // 既有计数累计已发布的几何。以下两项按对象寿命计数，包含已创建的候选。
     size_t liveResources = 0;
     size_t retiredResources = 0;
-    size_t resourceCount = 0;
-    size_t uploadCount = 0;
-    size_t cacheHitCount = 0;
-    size_t vertexCount = 0;
-    size_t indexCount = 0;
+    size_t uploadCount = 0; // 累计发布的几何版本数，命中模型或程序化网格缓存时不增加。
     // 按每个上传版本的完整顶点与索引逻辑大小累计，共享的索引也计入各版本。
     size_t gpuBufferBytes = 0;
     // 几何编辑实际从 CPU 上传的合并段数与字节数，不含设备内复制。
@@ -85,7 +81,6 @@ public:
     void cancelModelImport(ModelSource source);
     // 程序化几何键由调用方保证唯一。缓存共享 CPU 与 GPU 几何，名称和材质仍由各实例指定。
     std::shared_ptr<const MeshAsset> loadProceduralMesh(const std::string& key, const MeshAsset& asset);
-    std::shared_ptr<MeshResource> loadMeshResource(const std::string& key, const MeshAsset& meshAsset);
     // 设备线程同步调用。源顶点和索引须与已发布的 BVH、GPU 几何对应且保持只读。
     // 返回独立版本，不改写来源缓存。失败或没有实际修改时返回空。
     std::shared_ptr<const MeshAsset> editMesh(const MeshAsset& source, const std::vector<MeshBasisEdit>& edits);
@@ -96,7 +91,6 @@ public:
     // 在设备线程合并缓存和已移交的导入数据，不等待工作线程或上传围栏。
     void collectMemory(AssetMemorySurvey& survey) const;
     MeshResourceStats getMeshResourceStats() const;
-    void logMeshResourceStats() const;
     ShaderLibrary& getShaderLibrary() { return shaderLibrary_; }
     const ShaderLibrary& getShaderLibrary() const { return shaderLibrary_; }
 
@@ -152,8 +146,6 @@ private:
     // 按图源保存内容版本，变体区分颜色空间和采样设置。大小写或符号链接产生的别名仍分别处理。
     TextureCache textureCache_;
     std::unordered_map<std::string, std::shared_ptr<ModelAsset>> modelCache_;
-    // MeshResource 的生命周期由缓存和 Mesh 实例共同持有，多个实例共享 GPU buffer。
-    std::unordered_map<std::string, std::shared_ptr<MeshResource>> meshResourceCache_;
     std::unordered_map<std::string, std::shared_ptr<const MeshAsset>> proceduralMeshes_;
     MeshResourceStats meshResourceStats_;
     struct Residency { std::size_t live = 0, retired = 0; };
