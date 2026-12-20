@@ -245,7 +245,7 @@ void verifyPostProcessPresets() {
     using Effect = PostProcessEffect;
     RenderFrameOptions options;
     require(!options.bloom.enabled, "Bloom should default to off");
-    for (Effect lens : {Effect::None, Effect::RadialBlur, Effect::Afterimage, Effect::Cartoon, Effect::Ripple, Effect::ShutterBlur}) {
+    for (Effect lens : {Effect::None, Effect::RadialBlur, Effect::Afterimage, Effect::Ripple, Effect::ShutterBlur}) {
         options.effect = lens;
         for (bool bloom : {false, true}) {
             options.bloom.enabled = bloom;

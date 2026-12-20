@@ -19,8 +19,7 @@ enum class PostProcessEffect {
     None,
     RadialBlur,
     Afterimage,
-    Cartoon,
-    Ripple,
+    Ripple = 4, // 项目文件按编号保存，已移除的效果编号不复用。
     ShutterBlur
 };
 
@@ -537,7 +536,7 @@ inline glm::ivec2 ssaaExtent(glm::ivec2 display, SsaaScale scale, std::uint32_t 
 }
 
 // 视图级光照风格不改写材质资产。专用 Toon 材质保留自己的色阶和面部遮罩。
-enum class SceneStyle { Material, Illustrated, Cel };
+enum class SceneStyle { Material, Illustrated };
 
 struct SceneStyleSettings {
     SceneStyle mode = SceneStyle::Material;

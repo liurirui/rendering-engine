@@ -102,7 +102,6 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
     registerPass("radial-blur", "resources/shaders/post_radial_blur.frag");
     registerPass("motion-blur", "resources/shaders/post_motion_blur.frag");
     registerPass("shutter-blur", "resources/shaders/post_shutter_blur.frag");
-    registerPass("cartoon", "resources/shaders/post_cartoon.frag");
     registerPass("ripple", "resources/shaders/post_ripple.frag");
 
     PipelineColorBlendAttachment pipelineColorBlendAttachment;
@@ -432,7 +431,6 @@ PostProcessRenderer::EffectPass PostProcessRenderer::effectPass(PostProcessEffec
     switch (effect) {
     case PostProcessEffect::RadialBlur: return {"post.radial", getShader(radialBlurShader_, "radial-blur")};
     case PostProcessEffect::Afterimage: return {"post.motion", getShader(afterimageShader_, "motion-blur")};
-    case PostProcessEffect::Cartoon: return {"post.cartoon", getShader(cartoonShader_, "cartoon")};
     case PostProcessEffect::Ripple: return {"post.ripple", getShader(rippleShader_, "ripple")};
     default: return {};
     }

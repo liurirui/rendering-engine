@@ -118,7 +118,7 @@ void decode(std::istream& in, T& value) {
 
 bool valid(const Options& o) {
     const auto& style = o.sceneStyle;
-    if (style.mode != SceneStyle::Material && style.mode != SceneStyle::Illustrated && style.mode != SceneStyle::Cel)
+    if (style.mode != SceneStyle::Material && style.mode != SceneStyle::Illustrated)
         return false;
     const auto unit = [](float v) { return v >= 0.f && v <= 1.f; };
     if (!unit(style.strength) || !unit(style.softness) || style.softness > .5f ||
@@ -131,7 +131,8 @@ bool valid(const Options& o) {
         f.temporal.feedback >= 0 && f.temporal.feedback <= 1 &&
         (ao == ScreenSpaceAoAlgorithm::Ssao || ao == ScreenSpaceAoAlgorithm::Gtao) &&
         (source == BloomSource::EmissiveMask || source == BloomSource::SceneHighlights) &&
-        o.effect >= PostProcessEffect::None && o.effect <= PostProcessEffect::ShutterBlur &&
+        ((o.effect >= PostProcessEffect::None && o.effect <= PostProcessEffect::Afterimage) ||
+            o.effect == PostProcessEffect::Ripple || o.effect == PostProcessEffect::ShutterBlur) &&
         (samples == RadialSampleCount::Four || samples == RadialSampleCount::Ten || samples == RadialSampleCount::Sixteen) &&
         o.shutterBlur.samples >= 3 && o.shutterBlur.samples <= 33 && o.shutterBlur.samples % 2 == 1;
 }

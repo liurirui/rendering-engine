@@ -109,7 +109,7 @@ Viewer
           -> bloom downsample mip chain（第一层读取单采样自发光遮罩，或从场景 HDR 提取高亮）
           -> bloom upsample chain
           -> bloom composite
-          -> radial / afterimage / cartoon / ripple
+          -> radial / afterimage / ripple
       -> Display [可选]：Tone Mapping → FXAA [可选]
       -> RenderGraph::execute()，返回线性 HDR 与可选的线性显示颜色
   -> screen quad 执行目标格式所需的显示编码
@@ -425,7 +425,7 @@ v4 在动画后写入 `cameras 1`。Application 的 `ProjectCameras` 管理最�
 
 机位后统一写入 `effects 2`。存在效果设置时在 `background` 后写入 `style`，记录模式、强度、受光余弦过渡半宽和线性 RGB 暗部色调。OpenGL 与 Vulkan Viewer 在准备项目时分别绑定宿主帧选项，`ProjectEffects` 只交换项目拥有的字段。无绑定的文档可以保留读入的效果，显式空段按预设初始化。背景、体积网格及历史设置、屏幕空间遮蔽和反射、泛光、径向模糊、水波与快门参数按命名分组存储。后续按字节长度嵌入至多 4 MiB 的 Volume 文本，首项承载场景基值（雾、曝光、色调、调色、景深和镜头），其余按原顺序保留，重名不合并。时钟和波纹启动时刻、诊断、GPU 预算、显示链启用、抗锯齿和分辨率沿用宿主。只读校验和准备在候选中完成。
 
-`RenderFrameOptions::sceneStyle` 按视图传给 MeshRenderer。内置前向光照在 HDR 直接光阶段重映射漫反射的入射余弦，用片元导数限制分界宽度，压低粗糙非金属的高光，间接漫反射单独乘暗部色调。固定灯和分簇灯共用这条路径。保留阴影、AO、间接镜面、发光和专用 Toon 材质语义。户外天空和水面使用同一强度调制各自的着色。切换风格不重写材质或增加全屏通道，原卡通后处理仍在合成后独立运行。
+`RenderFrameOptions::sceneStyle` 按视图传给 MeshRenderer。内置前向光照在 HDR 直接光阶段重映射漫反射的入射余弦，用片元导数限制分界宽度，压低粗糙非金属的高光，间接漫反射单独乘暗部色调。固定灯和分簇灯共用这条路径。保留阴影、AO、间接镜面、发光和专用 Toon 材质语义。户外天空和水面使用同一强度调制各自的着色。切换风格不重写材质或增加全屏通道。显式卡通分阶仅由 Toon 着色模型实现。项目不接受已移除的场景风格 2 和镜头效果 3。
 
 面板只将白名单内的变化交给命令。拖动预览占用文档历史，松开提交一次，取消时恢复原值并保留重做。记录发起预览的控件所在弹窗，外来弹窗中断会取消拖动，原取色器内的操作可以继续。诊断画面拒绝效果差异，仍可切换宿主诊断。镜头畸变可阻止拾取，但不阻止调节效果参数。新增雾所需的体积开关随同一个命令交换。打开新项目时先清除上一个项目的效果，再应用新预设和显式存档，关雾状态不会被已有局部雾强制覆盖。
 
@@ -764,7 +764,7 @@ GPU 烘焙结果可在同一录制批次使用，后续批次须确认命令提�
 
 - 主 HDR color + depth/stencil 合并为 `sceneTarget_`。
 - Bloom 默认用单采样自发光遮罩生成半尺寸第一层，显式选择 `BloomSource::SceneHighlights` 时，第一层改读场景 HDR，在四个源纹素采样位置提取曝光前高亮。MeshRenderer 通过 `ScenePassOutput::hdr` 与 `emissiveMask` 交付两张单采样纹理的图句柄。多采样场景先 resolve 两个附件，后处理声明对所选句柄的读取；图执行时检查生产者是否成功写入。每级宽高减半向下取整、各轴至少 1，首次达到 1×1 或完成 5 级时停止。L 层需要 L 次降采样、L−1 次升采样和一次全尺寸 HDR 合成。只有一层时直接合成该层。旧降采样和重建核沿用目标宽高倒数和边缘钳制。
-- Radial、Afterimage ping-pong、Cartoon、Ripple 统一管理。
+- Radial、Afterimage ping-pong、Ripple 统一管理。
 - Ripple 默认沿用原 UV 波纹。应用可在 `RenderFrameOptions::pixelRipple` 启用像素模式，提供左下原点中心 UV、起始秒数、波长、速度、最大半径与振幅。Renderer 从本帧时钟计算已到达的半径和按波长取余的相位。shader 在输入纹理的像素坐标中计算径向正弦位移、线性半径衰减和前沿，最后换回 UV 并钳制到边缘。中心一像素内按距离连续减弱方向向量，避免奇点。起始时刻之前或速度为零时波前停在中心，零振幅保留输入 RGBA。
 - 删除十余个裸纹理字段和手写 delete。
 - Bloom viewport 与 texel size 直接读取对应 RenderTarget 实际尺寸。
@@ -923,7 +923,7 @@ Pass C --write--> shadow.depth --read--> scenePass
 - 必需读取需要覆盖范围内的所有 mip 和层均可用，外部历史纹理可显式标记为已初始化。`sampleIfWritten()` 仅在完整采样视图已由本次图执行写入时准备该输入。可选输入未就绪或采样转换失败时，消费者可通过 `RenderGraphPassInputs` 选择当前 Pass 已准备好的回退输入。转换失败仅影响本次采样，帧级写入记录仍可用于 HDR 输出或后续 Pass。
 - `ShaderSample` 声明必须覆盖整张纹理的采样视图，默认范围和显式完整范围均可用。附件访问仍可声明局部 mip 和层。局部采样需先由 RHI 提供匹配的视图及绑定接口。
 - Pass 返回 `Success` 时统一发布全部声明的输出。返回 `Skipped` 表示附件内容未改变，返回 `Failed` 使声明的写入范围失效。阴影、场景深度、HDR、Bloom mask 和成组 resolve 均遵守这套规则。
-- 场景 HDR 与自发光遮罩属于持久场景目标。Bloom 的半尺寸首层、后续降采样、重建及合成输出，以及 Radial、Cartoon、Ripple 的输出均为临时资源。当前帧保留 Graph 的借用，使调用方可以消费最终 HDR 输出。
+- 场景 HDR 与自发光遮罩属于持久场景目标。Bloom 的半尺寸首层、后续降采样、重建及合成输出，以及 Radial、Ripple 的输出均为临时资源。当前帧保留 Graph 的借用，使调用方可以消费最终 HDR 输出。
 - Radial 对线性 HDR 颜色做归一化加权采样，原像素占总权重的一半。高亮经过显示阶段的 Tone Mapping 后才进入显示范围。
 - 两后端共用 `RenderFrameOptions::radialBlur`。选用 Radial 时，`centerUV` 是以视口左下为原点的归一化中心，`strength` 是最远采样点向中心移动的距离比例。渲染器将三个分量分别限制在 [0, 1]，非有限分量采用对应默认值（中心 0.5，强度 0.3）。工作台修改当前选项，Bloom 继续独立控制。默认采样核保留原有十个偏移样本。
 - `resolvePostProcess` 是 Renderer 与 Editor 共用的纯函数。仅在开关生效且强度为有限正数时安排 Bloom，随后运行选定的镜头效果。Editor 的 Requested HDR 显示按当前控件请求推导的顺序；图执行时依然按成功写出的附件选择各阶段输入。

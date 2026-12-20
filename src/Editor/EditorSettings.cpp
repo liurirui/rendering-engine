@@ -289,7 +289,7 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
     drawWindowControls(windowControls);
     auto& style = frameOptions.sceneStyle;
     int mode = static_cast<int>(style.mode);
-    const char* styles[] = {"材质原貌", "动画插画", "卡通分阶"};
+    const char* styles[] = {"材质原貌", "动画插画"};
     if (ImGui::Combo(fieldLabel("场景风格").c_str(), &mode, styles, IM_ARRAYSIZE(styles)))
         style.mode = static_cast<SceneStyle>(mode);
     if (style.mode != SceneStyle::Material && ImGui::TreeNode("场景着色")) {
@@ -497,8 +497,6 @@ void EditorUI::drawPostProcessing(RenderFrameOptions& frameOptions, const Render
     selectEffect(uiText("Radial"), PostProcessEffect::RadialBlur);
     sameLineIfFits(uiText("Afterimage"), true);
     selectEffect(uiText("Afterimage"), PostProcessEffect::Afterimage);
-    sameLineIfFits(uiText("Cartoon"), true);
-    selectEffect(uiText("Cartoon"), PostProcessEffect::Cartoon);
     sameLineIfFits(uiText("Ripple"), true);
     selectEffect(uiText("Ripple"), PostProcessEffect::Ripple);
     selectEffect(uiText("Shutter Blur"), PostProcessEffect::ShutterBlur);

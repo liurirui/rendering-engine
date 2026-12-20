@@ -71,7 +71,6 @@ private:
     std::shared_ptr<Shader> afterimageShader_;
     std::shared_ptr<Shader> shutterBlurShader_;
     std::shared_ptr<Shader> bloomShader_;
-    std::shared_ptr<Shader> cartoonShader_;
     std::shared_ptr<Shader> rippleShader_;
 
     // 残影的 A/B 目标跨帧保存历史，只在写入成功后交换读写角色。

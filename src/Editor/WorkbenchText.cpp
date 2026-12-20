@@ -673,7 +673,6 @@ const char* translation(std::string_view key) {
         {"Origin", "原图"},
         {"Radial", "径向模糊"},
         {"Afterimage", "残影"},
-        {"Cartoon", "卡通滤镜"},
         {"Ripple", "波纹"},
         {"Shutter Blur", "运动模糊"},
         {"Afterimage is bypassed during temporal reconstruction.", "时域重建期间跳过残影"},

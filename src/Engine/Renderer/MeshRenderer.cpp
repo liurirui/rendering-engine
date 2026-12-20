@@ -282,10 +282,10 @@ struct ForwardLighting {
 };
 
 static void bindSceneStyle(Shader& shader, const SceneStyleSettings& style) {
-    const bool enabled = style.mode == SceneStyle::Illustrated || style.mode == SceneStyle::Cel;
+    const bool enabled = style.mode == SceneStyle::Illustrated;
     const float strength = enabled && std::isfinite(style.strength) ? std::clamp(style.strength, 0.f, 1.f) : 0.f;
     const float softness = std::isfinite(style.softness) ? std::clamp(style.softness, 0.f, .5f) : .12f;
-    shader.setVec3("engineSceneStyle", strength, softness, style.mode == SceneStyle::Cel ? 1.f : 0.f);
+    shader.setVec2("engineSceneStyle", strength, softness);
     const auto tint = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.f, 1.f) : 1.f; };
     shader.setVec3("engineShadowTint", tint(style.shadowTint.r), tint(style.shadowTint.g), tint(style.shadowTint.b));
 }

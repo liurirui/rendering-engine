@@ -198,7 +198,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         std::optional<ProjectAction> projectAction;
         std::string shownDemoLabel;
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::None, PostProcessEffect::RadialBlur,
-            PostProcessEffect::Afterimage, PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple};
+            PostProcessEffect::Afterimage, PostProcessEffect::Afterimage, PostProcessEffect::RadialBlur, PostProcessEffect::Ripple};
         const unsigned int smokeFrames = sizeof(effects) / sizeof(effects[0]);
         unsigned int frames = 0;
         unsigned int targetExtents = 0;

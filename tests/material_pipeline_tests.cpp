@@ -437,33 +437,32 @@ static void verifyPostProcessSampling(FaultInjectingContext& context) {
     }
     require(readColor(context, renderer.renderFrame(input, camera, options).color) == composite,
         "Bloom pyramid did not recover after a rejected input");
-    options.effect = PostProcessEffect::Cartoon;
+    options.effect = PostProcessEffect::Ripple;
     const auto bloomPixels = readColor(context, renderer.renderFrame(input, camera, options).color);
     const auto previousRejections = context.rejectedSampleTransitions;
     context.failSampleTransition = "post/bloom:color0";
     const auto fallback = renderer.renderFrame(input, camera, options);
     context.failSampleTransition.clear();
     require(context.rejectedSampleTransitions > previousRejections && fallback.color && fallback.displayColor &&
-        fallback.color->desc().debugName == "post.cartoon:color0", "Cartoon skipped a usable scene after Bloom transition failed");
+        fallback.color->desc().debugName == "post.ripple:color0", "Ripple skipped a usable scene after Bloom transition failed");
     const auto fallbackPixels = readColor(context, fallback.color);
 
     options.bloom.enabled = false;
-    const auto cartoon = renderer.renderFrame(input, camera, options);
-    const auto cartoonPixels = readColor(context, cartoon.color);
-    require(cartoonPixels == fallbackPixels && cartoonPixels != bloomPixels,
-        "Cartoon sampled an unprepared Bloom texture instead of scene HDR");
+    const auto ripple = renderer.renderFrame(input, camera, options);
+    const auto ripplePixels = readColor(context, ripple.color);
+    require(ripplePixels == fallbackPixels && ripplePixels != bloomPixels,
+        "Ripple sampled an unprepared Bloom texture instead of scene HDR");
 
-    const auto width = cartoon.color->width();
-    const auto height = cartoon.color->height();
+    const auto width = ripple.color->width();
+    const auto height = ripple.color->height();
     const auto row = height / 2 * width;
-    require(cartoonPixels[row + width - 1].r > 3.f && std::abs(cartoonPixels[row].r) < .001f,
-        "Cartoon sampled the bright screen edge from the opposite side");
+    require(ripplePixels[row + width - 1].r > 3.f && std::abs(ripplePixels[row].r) < .001f,
+        "Ripple sampled the bright screen edge from the opposite side");
 
-    options.effect = PostProcessEffect::Ripple;
     const auto leftPixelFromCenter = glm::vec2(.5f / width - .5f, (height / 2 + .5f) / height - .5f);
     options.time = (20.f * glm::length(leftPixelFromCenter) - 1.57079633f) / 5.f;
-    const auto ripplePixels = readColor(context, renderer.renderFrame(input, camera, options).color);
-    require(ripplePixels[row + width - 1].r > 3.f && std::abs(ripplePixels[row].r) < .001f,
+    const auto shifted = readColor(context, renderer.renderFrame(input, camera, options).color);
+    require(shifted[row + width - 1].r > 3.f && std::abs(shifted[row].r) < .001f,
         "Ripple's linear filtering sampled the opposite screen edge");
 
     options.effect = PostProcessEffect::None;
@@ -2614,20 +2613,20 @@ private:
         // 场景风格独立于材质，可撤销，坏文件不能污染当前视图。
         require(live.sceneStyle.mode == SceneStyle::Material, "default scene style changed on load");
         auto styled = options;
-        styled.sceneStyle = {SceneStyle::Cel, .8f, .04f, {.45f, .6f, .92f}};
+        styled.sceneStyle = {SceneStyle::Illustrated, .8f, .04f, {.45f, .6f, .92f}};
         const auto styleFile = folder / "styled.renderproj";
-        require(effects.edit(styled) && options.sceneStyle.mode == SceneStyle::Cel &&
+        require(effects.edit(styled) && options.sceneStyle.mode == SceneStyle::Illustrated &&
             history.undo(scene) && options.sceneStyle.mode == SceneStyle::Material &&
             history.redo(scene) && doc.save(styleFile), "style edit lost undo or redo");
         auto styleText = read(styleFile);
-        const auto startStyle = styleText.find("style 2 ");
+        const auto startStyle = styleText.find("style 1 ");
         require(startStyle != std::string::npos && reopened.open(styleFile) &&
-            live.sceneStyle.mode == SceneStyle::Cel && live.sceneStyle.strength == .8f &&
+            live.sceneStyle.mode == SceneStyle::Illustrated && live.sceneStyle.strength == .8f &&
             live.sceneStyle.softness == .04f && live.sceneStyle.shadowTint == styled.sceneStyle.shadowTint &&
             reopened.save(styleFile) && read(styleFile) == styleText, "lighting style did not round trip");
-        styleText.replace(startStyle, 8, "style 9 ");
+        styleText.replace(startStyle, 8, "style 2 ");
         std::ofstream(folder / "bad-style.renderproj", std::ios::binary) << styleText;
-        require(!reopened.open(folder / "bad-style.renderproj") && live.sceneStyle.mode == SceneStyle::Cel &&
+        require(!reopened.open(folder / "bad-style.renderproj") && live.sceneStyle.mode == SceneStyle::Illustrated &&
             reopened.open(file) && live.sceneStyle.mode == SceneStyle::Material, "invalid or stale style leaked");
         std::cout << "Effects: 2 ordered volumes, fog off, host diagnostics retained, exact round trip\n";
     }
@@ -5873,12 +5872,11 @@ void main() {
             // 入射余弦约 0.39，落在第一个亮阶内。三种风格在 HDR 阶段就应分开。
             const auto original = sample(SceneStyle::Material);
             const auto illustrated = sample(SceneStyle::Illustrated);
-            const auto cel = sample(SceneStyle::Cel);
-            std::cout << "Scene style HDR red (original, illustrated, cel): " << original.r << ' '
-                      << illustrated.r << ' ' << cel.r << '\n';
-            require(illustrated.r > original.r + .01f && cel.r > illustrated.r + .01f,
+            std::cout << "Scene style HDR red (original, illustrated): " << original.r << ' '
+                      << illustrated.r << '\n';
+            require(illustrated.r > original.r + .01f,
                 "scene lighting styles did not alter direct diffuse response");
-            require(glm::length(sample(SceneStyle::Cel, 0.f) - original) < 1e-5f &&
+            require(glm::length(sample(SceneStyle::Illustrated, 0.f) - original) < 1e-5f &&
                 glm::length(sample(SceneStyle::Material) - original) < 1e-5f &&
                 mesh.resolvedMaterial().shadingModel != ShadingModel::Toon, "style leaked to the next view or material");
             // 同一片元在两种视图之间切换，户外效果不得污染材质原貌或显式 Toon。
@@ -5895,7 +5893,7 @@ void main() {
             require(mesh.setMaterialOverride("baseColor", glm::vec3(.75f)), "restore neutral diffuse failed");
             require(mesh.setMaterialOverride("shadingModel", ShadingModel::Toon), "toon style override failed");
             const auto authored = sample(SceneStyle::Material);
-            require(glm::length(sample(SceneStyle::Cel) - authored) < 1e-5f && glm::length(authored - original) > .01f,
+            require(glm::length(sample(SceneStyle::Illustrated) - authored) < 1e-5f && glm::length(authored - original) > .01f,
                 "scene override replaced an authored toon response");
         }
 
@@ -5924,8 +5922,8 @@ void main() {
             checkDisplay(mapped);
             displayOptions.display.exposure = .75f;
             displayOptions.bloom.enabled = true;
-            displayOptions.effect = PostProcessEffect::Cartoon;
-            context.failTexture = "post.cartoon:color0";
+            displayOptions.effect = PostProcessEffect::Ripple;
+            context.failTexture = "post.ripple:color0";
             const auto bloomFallback = renderer.renderFrame(scene, camera, displayOptions);
             require(bloomFallback.color && bloomFallback.color->desc().debugName == "post/bloom:color0",
                 "failed effect allocation did not fall back to Bloom");
@@ -5933,8 +5931,8 @@ void main() {
             context.failTexture.clear();
             context.failPass = "post/bloom:color0";
             const auto withoutBloom = renderer.renderFrame(scene, camera, displayOptions);
-            require(withoutBloom.color && withoutBloom.color->desc().debugName == "post.cartoon:color0",
-                "Cartoon did not continue after the Bloom pass failed");
+            require(withoutBloom.color && withoutBloom.color->desc().debugName == "post.ripple:color0",
+                "Ripple did not continue after the Bloom pass failed");
             checkDisplay(withoutBloom);
             const auto fallbackPixels = readColor(context, withoutBloom.color);
             context.failPass.clear();
@@ -6321,7 +6319,7 @@ void main() {
         for (const bool bloom : {false, true}) {
             options.bloom.enabled = bloom;
             for (const auto effect : {PostProcessEffect::None, PostProcessEffect::RadialBlur,
-                PostProcessEffect::Afterimage, PostProcessEffect::Cartoon, PostProcessEffect::Ripple}) {
+                PostProcessEffect::Afterimage, PostProcessEffect::Ripple}) {
                 options.effect = effect;
                 frameColor = renderer.render(scene, camera, options);
                 require(frameColor && frameColor->width() == 64 && frameColor->height() == 64, "invalid HDR frame output");
