@@ -5710,6 +5710,19 @@ static void run() {
     auto shader = assets.getShaderLibrary().get(ShaderHandle(ShaderLibrary::DefaultLitShaderName(), {"MATERIAL_NORMAL_MAP"}));
     require(shader && shader->isValid(), "PBR variant failed");
     {
+        // 直接请求已注册宏的组合也应能编译。通过材质切到 Toon 时则应去掉 Lit 专用宏。
+        MaterialAsset terrain;
+        terrain.shader = ShaderHandle(ShaderLibrary::DefaultLitShaderName(),
+            {"MATERIAL_TERRAIN_DETAIL", "MATERIAL_FOLIAGE_LIGHTING", "MATERIAL_TOON"});
+        auto combined = assets.getShaderLibrary().get(terrain.shader);
+        require(combined && combined->isValid(), "explicit outdoor Toon variant failed");
+        terrain.material.shadingModel = ShadingModel::Toon;
+        terrain.material.terrainDetail = true;
+        terrain.material.foliageLighting = true;
+        auto handle = MaterialSystem::resolveShaderHandle(&terrain, terrain.material, false);
+        require(handle.defines == std::vector<std::string>{"MATERIAL_TOON"}, "Toon retained Lit-only flags");
+    }
+    {
         MaterialSystem::PassBindings bindings;
         Mesh mesh;
         std::weak_ptr<const Material> previous;
@@ -5835,7 +5848,7 @@ void main() {
 })";
     auto body = fragment.rfind("void main()");
     fragment.erase(body);
-    fragment += "void main(){SceneColor=vec4(getMetallic(),getRoughness(),getAmbientOcclusion(),1);}";
+    fragment += "void main(){SceneColor=vec4(sampleMetallicRoughness(),getAmbientOcclusion(),1);}";
     auto channels = compileTestShader(context, "packed channels regression", surfaceVertex, fragment.c_str());
     MaterialSystem::bindMaterial(context, packedMaterial, *channels);
     context.draw(*numericGeometry, 0, 3, PrimitiveTopology::Triangles);

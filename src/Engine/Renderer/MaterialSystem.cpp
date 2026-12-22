@@ -30,19 +30,19 @@ ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAs
     const bool toon = material.shadingModel == ShadingModel::Toon;
     if (toon && handle.name != ShaderLibrary::DefaultLitShaderName())
         handle = ShaderHandle(ShaderLibrary::DefaultLitShaderName());
-    // 选择着色器变体和绑定 uniform 时使用同一份已解析的材质数据。
+    // 按实例的有效材质重建受控宏，保留自定义着色器自行定义的户外效果。
+    const bool builtin = handle.name == ShaderLibrary::DefaultLitShaderName();
     auto& defines = handle.defines;
-    defines.erase(std::remove_if(defines.begin(), defines.end(), [](const auto& define) {
-        return define == "MATERIAL_NORMAL_MAP" || define == "MATERIAL_TOON";
-    }), defines.end());
-    if (toon) defines.emplace_back("MATERIAL_TOON");
-    if (handle.name == ShaderLibrary::DefaultLitShaderName()) {
-        // 户外变体由有效材质决定，允许实例覆盖关闭基材质上的效果。
-        defines.erase(std::remove_if(defines.begin(), defines.end(), [](const auto& define) {
-            return define == "MATERIAL_TERRAIN_DETAIL" || define == "MATERIAL_FOLIAGE_LIGHTING";
-        }), defines.end());
-        if (!toon && material.terrainDetail) defines.emplace_back("MATERIAL_TERRAIN_DETAIL");
-        if (!toon && material.foliageLighting) defines.emplace_back("MATERIAL_FOLIAGE_LIGHTING");
+    const auto drivenByMaterial = [builtin](const std::string& name) {
+        if (name == "MATERIAL_NORMAL_MAP" || name == "MATERIAL_TOON") return true;
+        return builtin && (name == "MATERIAL_TERRAIN_DETAIL" || name == "MATERIAL_FOLIAGE_LIGHTING");
+    };
+    defines.erase(std::remove_if(defines.begin(), defines.end(), drivenByMaterial), defines.end());
+    if (toon) {
+        defines.emplace_back("MATERIAL_TOON");
+    } else if (builtin) {
+        if (material.terrainDetail) defines.emplace_back("MATERIAL_TERRAIN_DETAIL");
+        if (material.foliageLighting) defines.emplace_back("MATERIAL_FOLIAGE_LIGHTING");
     }
     if (supportsNormalMapping && material.hasNormalMap())
         defines.emplace_back("MATERIAL_NORMAL_MAP");
