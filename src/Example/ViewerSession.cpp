@@ -109,7 +109,8 @@ Scene& ViewerSession::initializeScene(AssetManager& assets, ViewerLegacyScene le
         scene_.setEnvironmentHdrPath("resources/objects/showroom/Studio.hdr");
         break;
     case ViewerSceneKind::Windtide:
-        addHarborEnvironment(scene_, assets);
+    case ViewerSceneKind::WindtidePbr:
+        addHarborEnvironment(scene_, assets, kind_);
         break;
     case ViewerSceneKind::Temporal:
         if (!temporalDemo_.initialize(scene_, assets)) throw std::runtime_error("Temporal demo geometry unavailable.");

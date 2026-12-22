@@ -167,6 +167,7 @@ const char* translation(std::string_view key) {
         {"Celestial gallery", "星仪展厅"},
         {"Automotive studio", "汽车展厅 · PBR"},
         {"Windtide Island", "风汐岛 · 湖心城"},
+        {"Windtide Island · PBR", "风汐岛 · 写实 PBR"},
         {"Inspect subject", "主体材质"},
         {"PBR material spheres", "PBR 材质球"},
         {"Local fog", "局部雾"},

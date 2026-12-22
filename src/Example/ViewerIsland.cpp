@@ -53,9 +53,10 @@ void addSurfaceQuad(MeshAsset& mesh, vec3 a, vec3 b, vec3 c, vec3 d) {
 }
 
 // 城区、远山和湖床随外部模型导入。天空和水面单独挂接，使用各自的着色器变体。
-void addEnvironmentSurfaces(Scene& scene, AssetManager& assets) {
+void addEnvironmentSurfaces(Scene& scene, AssetManager& assets, bool pbrEnvironment) {
     auto* parent = district(scene, "湖区 · 天际与山脉");
     const auto attach = [&](MeshAsset& asset, const char* key, const char* nodeName) {
+        if (pbrEnvironment) asset.material->shader.defines.emplace_back("MATERIAL_OUTDOOR_IBL");
         auto* node = attachViewerMesh(scene, assets, asset, key, false);
         if (!node || !scene.reparent(node, parent))
             throw std::runtime_error("Cannot attach island environment surface");
@@ -102,9 +103,11 @@ void addEveningSun(Scene& scene, vec3 direction, vec3 color, float intensity) {
 
 } // 匿名命名空间
 
-void addHarborEnvironment(Scene& scene, AssetManager& assets) {
-    addEnvironmentSurfaces(scene, assets);
-    scene.setEnvironmentHdrPath("resources/objects/windtide/Environment.hdr");
+void addHarborEnvironment(Scene& scene, AssetManager& assets, ViewerSceneKind kind) {
+    const bool pbrEnvironment = kind == ViewerSceneKind::WindtidePbr;
+    addEnvironmentSurfaces(scene, assets, pbrEnvironment);
+    scene.setEnvironmentHdrPath(pbrEnvironment ? "resources/objects/windtide/Lakeside.hdr"
+                                              : "resources/objects/windtide/Environment.hdr");
     addEveningSun(scene, {-.62f,-.86f,-.54f}, {1.f,.841f,.662f}, 5.75f);
     SceneLight lamp;
     lamp.color = {1.f,.445f,.105f};

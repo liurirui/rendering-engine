@@ -151,7 +151,7 @@ static ClusteredMaterialShaders prepareClusteredMaterialShaders(ShaderLibrary& s
             if (item.shader().name != ShaderLibrary::DefaultLitShaderName()) continue;
             if (previous && previous->sameShader(item)) continue;
             previous = &item;
-            // 天空只用太阳方向。编译器会移除所有局部灯表，不能按分簇光照的缓冲接口反射。
+            // 天空使用环境与方向光。编译器会移除所有局部灯表，不能按分簇光照的缓冲接口反射。
             if (std::find(item.shader().defines.begin(), item.shader().defines.end(), "MATERIAL_OUTDOOR_SKY") !=
                 item.shader().defines.end()) continue;
             const auto [position, inserted] = variants.try_emplace(item.shader().defines);

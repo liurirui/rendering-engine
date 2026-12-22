@@ -34,12 +34,14 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
     return scene.attach(std::move(node)) ? result : nullptr;
 }
 
-const std::array<ViewerSceneEntry, 14>& viewerScenes() {
+const std::array<ViewerSceneEntry, 15>& viewerScenes() {
     // 命令行名称和项目预设键均独立于显示标题与菜单顺序。
-    static constexpr std::array<ViewerSceneEntry, 14> entries{{
+    static constexpr std::array<ViewerSceneEntry, 15> entries{{
         {ViewerSceneKind::Orrery, "orrery", "Celestial gallery", "viewer-orrery"},
         {ViewerSceneKind::Windtide, "windtide", "Windtide Island", "viewer-harbor",
             nullptr, nullptr, "resources/levels/Windtide.renderproj"},
+        {ViewerSceneKind::WindtidePbr, "windtide-pbr", "Windtide Island · PBR", "viewer-harbor-pbr",
+            nullptr, nullptr, "resources/levels/WindtidePbr.renderproj"},
         {ViewerSceneKind::Showroom, "showroom", "Automotive studio", "viewer-showroom",
             nullptr, nullptr, "resources/levels/Showroom.renderproj"},
         {ViewerSceneKind::PbrGrid, "pbr", "PBR material spheres", "viewer-5"},
@@ -79,7 +81,7 @@ void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options) 
         options.display.grade.enabled = true;
         options.display.grade.contrast = 1.22f;
     }
-    if (kind == ViewerSceneKind::Windtide) {
+    if (isWindtide(kind)) {
         options.localLighting.mode = LocalLightingMode::Clustered;
         options.display.exposure = .98f;
         options.analyticFog.enabled = true;
@@ -104,7 +106,7 @@ void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options) 
         }
     }
     if (kind == ViewerSceneKind::Orrery) options.display.exposure = .92f;
-    if ((kind == ViewerSceneKind::Temporal || kind == ViewerSceneKind::Windtide) &&
+    if ((kind == ViewerSceneKind::Temporal || isWindtide(kind)) &&
         options.upscaler == UpscalerMode::Spatial && options.sceneSamples == 1)
         options.upscaler = UpscalerMode::NativeTaa;
     if (kind == ViewerSceneKind::LocalFog || kind == ViewerSceneKind::LightShaft || kind == ViewerSceneKind::Orrery) {
