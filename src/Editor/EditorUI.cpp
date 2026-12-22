@@ -1821,7 +1821,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
         if (!selectedMesh || !ImGui::CollapsingHeader(uiText("Material"), ImGuiTreeNodeFlags_DefaultOpen)) return;
         if (frame.sceneSamples > 1) {
             const auto material = selectedMesh->resolvedMaterial();
-            if (material.shadingModel == ShadingModel::Toon && material.toonOutlineWidth > 0.f && !material.isTransparent())
+            if (material.effectiveToonOutlineWidth() > 0.f)
                 ImGui::TextDisabled(uiText("Toon outline requires single-sample scene depth"));
         }
         if (inspector_.draw(scene, inspectedSlot, history, scenePresented, &textures, &document.materialPreview()))

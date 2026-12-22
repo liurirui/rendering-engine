@@ -5924,8 +5924,14 @@ void main() {
             require(mesh.setMaterialOverride("baseColor", glm::vec3(.75f)), "restore neutral diffuse failed");
             require(mesh.setMaterialOverride("shadingModel", ShadingModel::Toon), "toon style override failed");
             const auto authored = sample(SceneStyle::Material);
+            const auto plainPasses = renderer.getLastRenderGraphStats().passCount;
             require(glm::length(sample(SceneStyle::Illustrated) - authored) < 1e-5f && glm::length(authored - original) > .01f,
                 "scene override replaced an authored toon response");
+            // 只有显式设置宽度时才创建检测和合成两道描边工序。
+            require(mesh.setMaterialOverride("toon.outlineWidth", 2.f), "outline setup failed");
+            sample(SceneStyle::Material);
+            require(renderer.getLastRenderGraphStats().passCount == plainPasses + 2 &&
+                renderer.getLastRenderGraphStats().failedPassCount == 0, "explicit outline passes were not isolated");
         }
 
         {

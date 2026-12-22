@@ -67,6 +67,17 @@ void verifySchema() {
     checkSpecular(true);
     material.shadingModel = ShadingModel::Toon;
     checkSpecular(false);
+    // 切换着色模型不应自动描线，切到透明或常规光照也不应丢失用户的描边设置。
+    require(material.effectiveToonOutlineWidth() == 0.f, "Toon enabled outlines by default");
+    material.toonOutlineWidth = 2.f;
+    material.alphaMode = MaterialAlphaMode::Blend;
+    require(material.effectiveToonOutlineWidth() == 0.f, "transparent material requested outlines");
+    material.alphaMode = MaterialAlphaMode::Mask;
+    require(material.effectiveToonOutlineWidth() == 2.f, "alpha mask lost authored outlines");
+    material.shadingModel = ShadingModel::Lit;
+    require(material.effectiveToonOutlineWidth() == 0.f, "Lit material requested outlines");
+    material.shadingModel = ShadingModel::Toon;
+    require(material.effectiveToonOutlineWidth() == 2.f, "switching back to Toon lost the width");
     material.workflow = MaterialWorkflow::MetallicRoughness;
     require(!packed.appliesTo(material) && materialParameter("baseColor")->appliesTo(material), "bad model filter");
     require(ramp->appliesTo(material) && face->appliesTo(material) && threshold->appliesTo(material) &&

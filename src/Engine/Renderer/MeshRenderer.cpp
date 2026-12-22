@@ -321,9 +321,10 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         if (!shader) shader = weightedShaders ? weightedShaders->at(item.shader().defines).get() :
             resolveMaterialShader(assetManager, item, fallbackShader);
         if (!shader) continue;
+        const Material& material = *item.material;
+        const float outlineWidth = effects.captureToonOutline ? material.effectiveToonOutlineWidth() : 0.f;
         std::shared_ptr<Shader> outlineProgram;
-        if (effects.captureToonOutline && item.material->shadingModel == ShadingModel::Toon &&
-            item.material->toonOutlineWidth > 0.f) {
+        if (outlineWidth > 0.f) {
             auto handle = item.shader();
             handle.defines.emplace_back("ENGINE_TOON_OUTLINE_CAPTURE");
             auto& library = assetManager.getShaderLibrary();
@@ -368,11 +369,10 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             shadowReady = lighting.bindShadows(*renderContext, *shader, clustered != nullptr);
         }
 
-        const Material& material = *item.material;
         materialBindings.bind(*renderContext, item.material, *shader);
         if (outlineProgram) {
             shader->setVec3("toonOutlineColor", material.toonOutlineColor);
-            shader->setFloat("toonOutlineWidth", std::min(material.toonOutlineWidth, Material::maxToonOutlineWidth));
+            shader->setFloat("toonOutlineWidth", outlineWidth);
         }
         shader->setBool("hasNormalMap", material.hasNormalMap() && item.supportsNormalMapping);
         ShaderObjectParameters object;
@@ -1098,8 +1098,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     float maxToonWidth = 0.f;
     if (!multisampled && !shadowDebug) {
         for (const auto& item : renderQueue->opaqueItems) {
-            if (item.material->shadingModel == ShadingModel::Toon && item.material->toonOutlineWidth > 0.f)
-                maxToonWidth = std::max(maxToonWidth, std::min(item.material->toonOutlineWidth, Material::maxToonOutlineWidth));
+            maxToonWidth = std::max(maxToonWidth, item.material->effectiveToonOutlineWidth());
         }
     }
     if (maxToonWidth > 0.f && !fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);

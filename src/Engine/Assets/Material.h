@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -96,11 +97,12 @@ public:
     ShadingModel shadingModel = ShadingModel::Lit;
     MaterialWorkflow workflow = MaterialWorkflow::EngineDefault;
 
-    // Toon 色为线性 RGB。明暗与高光阈值均使用归一化点积，羽化为阈值两侧的宽度。
-    glm::vec3 toonLightColor{1.f};
-    glm::vec3 toonShadowColor{.12f, .12f, .18f};
-    glm::vec3 toonHighlightColor{.25f};
+    // Toon 色是直接乘入射光的线性 RGB 系数。亮部默认取普通非金属正面漫反射的 (1 - 0.04) / π。
+    glm::vec3 toonLightColor{.306f};
+    glm::vec3 toonShadowColor{.037f, .037f, .055f};
+    glm::vec3 toonHighlightColor{.04f};
     glm::vec3 toonRimColor{0.f};
+    // 明暗与高光阈值均使用归一化点积，羽化为阈值两侧的宽度。
     float toonThreshold = .5f;
     float toonFeather = .02f;
     float toonHighlightThreshold = .93f;
@@ -110,10 +112,15 @@ public:
     std::shared_ptr<Texture2D> toonRamp;
     std::shared_ptr<Texture2D> toonFaceMask;
     MaterialUV toonFaceUV;
-    // 轮廓宽度按显示像素计，取 0 可关闭。只描不透明和遮罩表面。
+    // 分阶光照不自动启用描边。宽度按显示像素计，零值关闭。
     static constexpr float maxToonOutlineWidth = 8.f;
-    float toonOutlineWidth = 2.f;
+    float toonOutlineWidth = 0.f;
     glm::vec3 toonOutlineColor{.02f, .02f, .03f};
+
+    float effectiveToonOutlineWidth() const {
+        if (shadingModel != ShadingModel::Toon || isTransparent() || !std::isfinite(toonOutlineWidth)) return 0.f;
+        return std::clamp(toonOutlineWidth, 0.f, maxToonOutlineWidth);
+    }
 
     static bool isSampledTexture(const Texture2D* texture) {
         return texture && hasUsage(texture->desc().usage, TextureUsage::Sampled);
