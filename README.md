@@ -6,7 +6,9 @@
 
 需要支持 C++17 的编译器。项目声明的 CMake 配置下限是 3.8，本文的构建和测试命令需要 CMake 3.20 或更高版本。使用 Visual Studio 2022 生成工程时需要 CMake 3.21 或更高版本。
 
-首次克隆或从旧版更新后，先在仓库根目录同步唯一的资源子模块。
+在 Windows 上克隆主仓后，双击 `build_project.bat` 即可生成 Visual Studio 工程。首次运行需要 Git 和网络以获取 `resources`。资源版本匹配时只做本地检查。已有构建目录同时关闭 Viewer 和测试时会跳过资源准备。
+
+更新主仓后，脚本会将干净且未切换到分支的资源子模块同步到主仓指定版本。若版本不同且资源仓正处于本地分支或有未提交改动，脚本会保留现场并提示。请先保存自己的工作，再决定是否执行以下命令。
 
 ```powershell
 git submodule update --init -- resources
@@ -14,7 +16,7 @@ git submodule update --init -- resources
 
 Viewer 和图形测试直接编译主仓的 [GLFW 3.4 源码](src/3rdparty/glfw-3.4)，默认静态链接，无需下载 GLFW 或部署 DLL。同时关闭 `BUILD_VIEWER` 和 `BUILD_TESTING` 时不编译 GLFW。旧版已初始化的 `src/3rdparty/glfw` 可以在更新主仓前执行 `git submodule deinit -- src/3rdparty/glfw` 注销。新版使用独立目录，保留旧目录也不影响构建。
 
-双击 `build_project.bat` 生成 Visual Studio 工程，或执行：
+也可直接使用 CMake 离线配置和构建。此路径不执行 Git 操作，运行 Viewer 或图形测试前需自行准备上面的资源。
 
 ```powershell
 cmake -S . -B build
