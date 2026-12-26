@@ -153,6 +153,8 @@ find_package(stb_image)
 find_package(glm)
 
 find_package(assimp)
+# 随库 Assimp 为动态库。让目录栈等含 STL 的虚函数由 DLL 提供，避免在 Debug 中混用两种容器布局。
+target_compile_definitions(engine PRIVATE ASSIMP_DLL)
 
 target_include_directories(engine
     PUBLIC

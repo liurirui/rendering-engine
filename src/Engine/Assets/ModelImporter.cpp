@@ -649,7 +649,9 @@ struct ModelReader {
             // 无 BIN 的 GLB 走同目录文本入口，避免随库 Assimp 假定存在 BIN。
             if (!gltf.parserBytes.empty()) io->parserPath = gltf.useTextEntry ? path + ".gltf" : path;
         }
-        const auto* scene = importer.ReadFile(io->parserPath.empty() ? path : io->parserPath, 0);
+        // 只向 DLL 传递路径字节，字符串及其存储始终由调用方持有。
+        const auto& importPath = io->parserPath.empty() ? path : io->parserPath;
+        const auto* scene = importer.ReadFile(importPath.c_str(), 0);
         if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
             Logger::Error("Assimp model import failed. path=" + path + ", error=" + importer.GetErrorString());
             return nullptr;

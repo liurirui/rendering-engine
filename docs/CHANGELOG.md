@@ -2,6 +2,12 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 修复 Debug 导入 OBJ 时的 Assimp 目录栈崩溃
+
+- 工程链接随库 Assimp DLL，却按静态库声明使用接口。读取 OBJ 时，宿主生成的 PushDirectory 用 Debug 标准库复制 DLL 传来的字符串，触发访问异常。
+- engine 私有启用 ASSIMP_DLL，文件路径走只读字符指针接口。dumpbin 确认两种配置均从 DLL 导入目录栈操作和字符指针版 ReadFile。保留 Assimp 头文件对目录栈、节点名称和矩阵的三条 C4251 提示，不在宿主直接操作内部容器。
+- VS2019 x64 下复现原崩溃。修复后 Debug 的 model_import、mesh_viewport 和 viewer_window_recovery_gl 均通过，另连续运行三次 model_import 成功。Release 全部 56 项通过，风汐岛与汽车展厅固定帧一致。验证限于现有 Windows DLL 和 OpenGL 配置。
+
 ## 省去未使用的 glTF 默认材质
 
 - Assimp 给 glTF 追加的匿名占位项会进入材质表并触发无稳定键的警告。仅在末项匿名且无网格引用时省去它，保留被图元实际使用的默认材质及原绑定。
