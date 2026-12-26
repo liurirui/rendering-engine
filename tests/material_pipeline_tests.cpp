@@ -554,12 +554,14 @@ static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometr
     RenderQueue first;
     RenderQueueBuilder builder;
     builder.build(input, CameraView{}, first);
-    require(first.opaqueItems.size() == 3 && first.shadowCasters.size() == 3, "material snapshot fixture did not build three opaque draws");
+    require(first.items.size() == 3 && first.opaqueOrder.size() == 3 && first.shadowOrder == first.opaqueOrder,
+        "visible and shadow draws must share the same three records");
     std::shared_ptr<const Material> shared;
     std::shared_ptr<const Material> overridden;
     std::shared_ptr<const ShaderHandle> sharedShader;
     unsigned sharedCount = 0;
-    for (const auto& item : first.opaqueItems) {
+    for (const auto index : first.opaqueOrder) {
+        const auto& item = first.items[index];
         require(item.shader().name == originalShader.name && item.shader().defines == originalShader.defines,
             "view snapshot omitted the resolved technique or its defines");
         if (item.materialInstance) {
@@ -572,7 +574,8 @@ static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometr
             ++sharedCount;
         }
     }
-    for (const auto& caster : first.shadowCasters) {
+    for (const auto index : first.shadowOrder) {
+        const auto& caster = first.items[index];
         if (!caster.materialInstance)
             require(caster.shaderSelection == sharedShader, "shadow draw lost the visible shader selection");
     }
@@ -587,32 +590,34 @@ static void verifyMaterialSnapshots(const std::shared_ptr<MeshResource>& geometr
     RenderQueue next;
     builder.build(input, CameraView{}, next);
     require(shared->opacity == 1.f && shared->emissiveColor.r == .25f &&
-        next.transparentItems.size() == 2 && next.opaqueItems.size() == 1 &&
-        next.transparentItems[0].material == next.transparentItems[1].material &&
-        next.transparentItems[0].material->emissiveColor.r == .5f &&
-        next.opaqueItems[0].material->emissiveColor.r == .75f,
+        next.transparentOrder.size() == 2 && next.opaqueOrder.size() == 1 &&
+        next.transparentItems()[0].material == next.transparentItems()[1].material &&
+        next.transparentItems()[0].material->emissiveColor.r == .5f &&
+        next.opaqueItems()[0].material->emissiveColor.r == .75f,
         "editing a source material changed a queued snapshot or did not update the next view");
-    require(first.opaqueItems.front().shader().name == originalShader.name &&
-        first.shadowCasters.front().shader().defines == originalShader.defines &&
-        next.transparentItems.front().shader().name == nextShader.name &&
-        next.opaqueItems.front().shader().defines == nextShader.defines,
+    require(first.opaqueItems()[0].shader().name == originalShader.name &&
+        first.shadowCasters()[0].shader().defines == originalShader.defines &&
+        next.transparentItems()[0].shader().name == nextShader.name &&
+        next.opaqueItems()[0].shader().defines == nextShader.defines,
         "editing a technique changed a queued shader choice or did not update the next view");
     require(instance->overrides.reset("opacity"), "opacity reset failed");
     RenderQueue inherited;
     builder.build(input, CameraView{}, inherited);
-    require(inherited.transparentItems.size() == 3 && inherited.shadowCasters.empty() &&
-        next.opaqueItems.front().material->opacity == 1.f, "reset did not reclassify the next snapshot");
+    require(inherited.transparentOrder.size() == 3 && inherited.shadowOrder.empty() &&
+        next.opaqueItems()[0].material->opacity == 1.f, "reset did not reclassify the next snapshot");
     auto second = std::make_shared<MaterialAsset>();
     second->material.roughness = .125f;
     input.instances.front().materialInstance = instance;
     input.instances.front().materialAsset = second;
     input.instances.back().materialAsset.reset();
     builder.build(input, CameraView{}, inherited);
-    require(inherited.opaqueItems.size() == 1 && inherited.transparentItems.size() == 2 &&
-        inherited.opaqueItems.front().material->roughness == .125f &&
-        inherited.opaqueItems.front().material->emissiveColor.r == .75f, "direct input reused the wrong base");
-    for (const auto& item : inherited.transparentItems)
+    require(inherited.opaqueOrder.size() == 1 && inherited.transparentOrder.size() == 2 &&
+        inherited.opaqueItems()[0].material->roughness == .125f &&
+        inherited.opaqueItems()[0].material->emissiveColor.r == .75f, "direct input reused the wrong base");
+    for (const auto index : inherited.transparentOrder) {
+        const auto& item = inherited.items[index];
         require(item.shader().name == nextShader.name && item.material->opacity == .5f, "instance lost its base shader");
+    }
     std::cout << "Material snapshots: two shared draws, distinct override, edits visible on the next view\n";
 }
 
@@ -641,8 +646,7 @@ static void verifyEquivalentInstances(const std::shared_ptr<MeshResource>& geome
     RenderQueueBuilder builder;
     RenderQueue first;
     builder.build(input, CameraView{}, first);
-    for (const auto* queue : {&first.opaqueItems, &first.shadowCasters}) {
-        const auto& items = *queue;
+    for (const auto items : {first.opaqueItems(), first.shadowCasters()}) {
         require(items.size() == 5 && items[0].materialInstance == a && items[1].materialInstance == b &&
             items[2].materialInstance == twin && items[3].materialInstance == rotated &&
             items[4].materialInstance == brighter, "equivalent instances lost identity or order");
@@ -654,8 +658,7 @@ static void verifyEquivalentInstances(const std::shared_ptr<MeshResource>& geome
     // A1、A2 原本相邻时，它们可以共享绑定并合批，紧随的 B 仍须另绘。
     std::swap(input.instances[1], input.instances[2]);
     builder.build(input, CameraView{}, next);
-    for (const auto* queue : {&next.opaqueItems, &next.shadowCasters}) {
-        const auto& items = *queue;
+    for (const auto items : {next.opaqueItems(), next.shadowCasters()}) {
         require(items.size() == 5 && items[0].materialInstance == a && items[1].materialInstance == twin &&
             items[2].materialInstance == b && items[0].material == items[1].material &&
             items[0].material != items[2].material, "adjacent equivalent draws lost their batch boundary");
@@ -663,14 +666,14 @@ static void verifyEquivalentInstances(const std::shared_ptr<MeshResource>& geome
     std::swap(input.instances[1], input.instances[2]);
     asset->material.opacity = .5f;
     builder.build(input, CameraView{}, next);
-    const auto& glass = next.transparentItems;
+    const auto glass = next.transparentItems();
     require(glass.size() == 5 && glass[0].materialInstance == a && glass[1].materialInstance == b &&
         glass[2].materialInstance == twin && glass[0].material == glass[2].material,
         "shared snapshots reordered equal-depth transparency");
     require(twin->overrides.reset("map.baseColor"), "texture reset failed");
     builder.build(input, CameraView{}, next);
-    require(glass.at(0).material != glass.at(2).material && glass[0].material->diffuseMap == texture &&
-        !glass[2].material->diffuseMap && first.opaqueItems[2].material->diffuseMap == texture,
+    require(glass.size() == 5 && glass[0].material != glass[2].material && glass[0].material->diffuseMap == texture &&
+        !glass[2].material->diffuseMap && first.opaqueItems()[2].material->diffuseMap == texture,
         "independent edit changed a sibling or a published snapshot");
 
     // 创建空实例不应拆散共享绑定，但显式写入空贴图仍是独立覆盖。
@@ -749,7 +752,7 @@ static void verifyMeshRanges(FaultInjectingContext& context) {
     RenderQueue queue;
     RenderQueueBuilder{}.build(second, CameraView{}, queue);
     require(queue.stats.visibleTriangles == 1 && queue.stats.submittedItems == 1 &&
-        queue.shadowCasters.size() == 1 && queue.opaqueItems.at(0).range == MeshRange{3, 3},
+        queue.shadowOrder.size() == 1 && queue.opaqueOrder.size() == 1 && queue.opaqueItems()[0].range == MeshRange{3, 3},
         "direct segment validation or triangle accounting failed");
 }
 
@@ -5788,12 +5791,13 @@ static void run() {
         input.instances[0].supportsNormalMapping = input.instances[2].supportsNormalMapping = true;
         RenderQueue queue;
         RenderQueueBuilder{}.build(input, CameraView{}, queue);
-        require(queue.opaqueItems.size() == 4 && queue.shadowCasters.size() == 4,
+        require(queue.opaqueOrder.size() == 4 && queue.shadowOrder.size() == 4,
             "mixed tangent basis fixture lost a draw");
-        for (const auto& item : queue.opaqueItems) {
+        for (const auto index : queue.opaqueOrder) {
+            const auto& item = queue.items[index];
             const auto& defines = item.shader().defines;
             const bool normal = std::find(defines.begin(), defines.end(), "MATERIAL_NORMAL_MAP") != defines.end();
-            require(normal == item.supportsNormalMapping && item.material == queue.opaqueItems.front().material,
+            require(normal == item.supportsNormalMapping && item.material == queue.opaqueItems()[0].material,
                 "shared material confused geometry-specific normal variants");
         }
     }

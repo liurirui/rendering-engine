@@ -60,14 +60,14 @@ inline void verifyMissingUV(realtimerenderingengine::AssetManager& assets, shade
     build();
     require(queue.stats.missingUVs.size() == 1 && queue.stats.missingUVs.front().find(
         "node=" + std::to_string(node->getId()) + " slot=0 map.baseColor UV1") != std::string::npos &&
-        queue.opaqueItems.size() == 1 && !queue.opaqueItems.front().material->hasDiffuseMap() &&
+        queue.opaqueOrder.size() == 1 && !queue.opaqueItems()[0].material->hasDiffuseMap() &&
         mesh.resolvedMaterial().hasDiffuseMap() && mesh.resolvedMaterial().baseColorUV.set == 1,
         "missing UV after refresh was silent or mutated the instance");
     files.write("change.gltf", original);
     auto restored = assets.reimportModelAsset(ModelSource{path});
     require(restored && scene.refreshModel(*restored) == 1, "could not restore UV1");
     build();
-    require(queue.stats.missingUVs.empty() && queue.opaqueItems.front().material->hasDiffuseMap(),
+    require(queue.stats.missingUVs.empty() && queue.opaqueItems()[0].material->hasDiffuseMap(),
         "restored UV did not restore the original map");
 
     // 同一资产被两种布局引用。已有单 UV 对象固定 UV0，稍后从缓存挂接的对象没有这项覆盖。
@@ -98,7 +98,7 @@ inline void verifyMissingUV(realtimerenderingengine::AssetManager& assets, shade
     require(mixed.attach(Scene::instantiateModel(*cached)), "late attach failed");
     RenderQueueBuilder().build(extractRenderFrameInput(mixed), CameraView{}, queue);
     std::size_t sampled = 0;
-    for (const auto& item : queue.opaqueItems) sampled += item.material->hasDiffuseMap();
+    for (const auto index : queue.opaqueOrder) sampled += queue.items[index].material->hasDiffuseMap();
     require(queue.stats.missingUVs.size() == 1 && sampled == 2 && history.undo(mixed),
         "mixed layouts shared an invalid snapshot or blocked undo");
 }

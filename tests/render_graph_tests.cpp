@@ -58,12 +58,14 @@ void verifyDirectionalShadowFit() {
     camera.setPosition({0, 0, 0});
 
     // 投影体位于相机后方，但沿光线能遮挡接收面。
-    queue.shadowCasters.emplace_back().worldBounds = {{-1, -1, 9}, {1, 1, 11}};
+    queue.shadowOrder.push_back(queue.items.size());
+    queue.items.emplace_back().worldBounds = {{-1, -1, 9}, {1, 1, 11}};
     const auto extended = fit();
     const glm::vec4 blocker(0, 0, 11, 1);
     require(extended && (*initial * blocker).z < -1.f && std::abs((*extended * blocker).z) <= 1.f,
         "directional depth fit lost a caster behind the camera");
-    queue.shadowCasters.emplace_back().worldBounds = {{999, -1, 99}, {1001, 1, 101}};
+    queue.shadowOrder.push_back(queue.items.size());
+    queue.items.emplace_back().worldBounds = {{999, -1, 99}, {1001, 1, 101}};
     require(fit() == extended, "an unrelated caster expanded directional depth");
     for (const unsigned int count : {3u, 4u}) {
         settings.cascadeCount = count;
@@ -90,9 +92,11 @@ void verifyDirectionalShadowFit() {
             previous = current.endDistance;
         }
         // 未知范围的投影体应为每个分区单独预留纵深，XY 纹素网格不受影响。
-        queue.shadowCasters.emplace_back();
+        queue.shadowOrder.push_back(queue.items.size());
+        queue.items.emplace_back();
         const auto padded = planDirectionalShadows(camera.getView(4.f / 3.f), direction, settings, queue);
-        queue.shadowCasters.pop_back();
+        queue.shadowOrder.pop_back();
+        queue.items.pop_back();
         require(padded.single && padded.cascades && padded.cascades->count == count &&
             std::abs((*padded.single)[2][2]) < std::abs((*plan.single)[2][2]), "unknown caster lost single-view padding");
         for (unsigned int index = 0; index < count; ++index) {
@@ -405,8 +409,12 @@ void verifyRenderQueueOrder() {
             transparent.emplace_back(0, 0, 0, -distance, i);
         }
         RenderQueue queue;
-        queue.opaqueItems = queue.transparentItems = source;
-        queue.shadowCasters.assign(source.rbegin(), source.rend());
+        queue.items = source;
+        for (std::size_t i = 0; i < source.size(); ++i) {
+            queue.opaqueOrder.push_back(i);
+            queue.shadowOrder.push_back(source.size() - 1 - i);
+            queue.transparentOrder.push_back(i);
+        }
         queue.sort();
         const auto check = [&](const auto& items, auto& keys, bool reversed, const char* message) {
             std::sort(keys.begin(), keys.end());
@@ -423,9 +431,9 @@ void verifyRenderQueueOrder() {
                     actual.worldBounds.min == expected.worldBounds.min && actual.worldBounds.max == expected.worldBounds.max, message);
             }
         };
-        check(queue.opaqueItems, opaque, false, "opaque queue state, distance or stable order changed");
-        check(queue.shadowCasters, shadow, true, "shadow queue lost its independent submission order");
-        check(queue.transparentItems, transparent, false, "transparent queue lost stable back-to-front order");
+        check(queue.opaqueItems(), opaque, false, "opaque queue state, distance or stable order changed");
+        check(queue.shadowCasters(), shadow, true, "shadow queue lost its independent submission order");
+        check(queue.transparentItems(), transparent, false, "transparent queue lost stable back-to-front order");
     }
 }
 

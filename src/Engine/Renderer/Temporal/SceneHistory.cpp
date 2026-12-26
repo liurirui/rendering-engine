@@ -12,7 +12,8 @@ NAMESPACE_START
 TemporalUvBounds transparentHistoryBounds(const RenderQueue& queue, const glm::mat4& stableViewProjection, glm::ivec2 extent) {
     TemporalUvBounds result;
     const glm::vec2 margin = 1.f / glm::vec2(extent);
-    for (const auto& item : queue.transparentItems) {
+    for (const auto index : queue.transparentOrder) {
+        const auto& item = queue.items[index];
         const auto& box = item.worldBounds;
         if (!box.isValid()) return {glm::vec2(0.f), glm::vec2(1.f)};
         for (int corner = 0; corner < 8; ++corner) {
@@ -275,7 +276,7 @@ RenderGraphResourceHandle SceneHistoryCapture::addFilter(RenderGraph& graph, Sha
 }
 
 bool TemporalPhaseWindow::updateTransparency(const RenderQueue& queue) {
-    const auto& items = queue.transparentItems;
+    const auto items = queue.transparentItems();
     bool stable = items.size() == transparentMaterials.size();
     transparentMaterials.resize(items.size());
     for (size_t i = 0; i < items.size(); ++i) {

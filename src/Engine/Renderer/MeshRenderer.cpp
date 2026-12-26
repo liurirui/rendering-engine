@@ -72,16 +72,17 @@ static const char* screenSpaceInput(const ShaderProgramLayout* layout) {
 }
 
 // 不透明队列按完整变体排序。同一变体的接口只需在本次建图时检查一次，下一帧重新读取热重载结果。
-static bool supportsScreenSpaceAo(ShaderLibrary& shaders, const std::vector<RenderItem>& items) {
+static bool supportsScreenSpaceAo(ShaderLibrary& shaders, const RenderQueue& queue) {
     const RenderItem* previous = nullptr;
-    for (const auto& item : items) {
+    for (const auto index : queue.opaqueOrder) {
+        const auto& item = queue.items[index];
         if (item.shader().name != ShaderLibrary::DefaultLitShaderName()) return false;
         if (previous && previous->sameShader(item)) continue;
         const auto shader = shaders.getPassStrict(item.shader(), ShaderPassType::Forward);
         if (!shader || !screenSpaceInput(shader->programLayout())) return false;
         previous = &item;
     }
-    return !items.empty();
+    return !queue.opaqueOrder.empty();
 }
 
 class ScopedTransmissionTexture {
@@ -100,8 +101,8 @@ private:
 using ClusteredMaterialShaders = std::map<std::vector<std::string>, std::shared_ptr<Shader>>;
 
 struct WeightedMaterialPlan {
-    std::vector<RenderItem> weightedItems;
-    std::vector<RenderItem> sortedItems;
+    RenderOrder weightedOrder;
+    RenderOrder sortedOrder;
     ClusteredMaterialShaders fixed;
     ClusteredMaterialShaders clustered;
     LocalLightStats recordedLights;
@@ -110,18 +111,20 @@ struct WeightedMaterialPlan {
 
 static std::shared_ptr<WeightedMaterialPlan> prepareWeightedMaterialPlan(RenderContext& context, ShaderLibrary& shaders,
     const RenderQueue& queue, const ClusteredMaterialShaders& regularClusters, const ClusterLightGrid* grid) {
-    const auto wantsWeighted = [](const RenderItem& item) {
+    const auto wantsWeighted = [&queue](std::size_t index) {
+        const auto& item = queue.items[index];
         return item.material && item.material->usesWeightedTransparency() && item.shader().name == ShaderLibrary::DefaultLitShaderName();
     };
-    if (std::none_of(queue.transparentItems.begin(), queue.transparentItems.end(), wantsWeighted) ||
+    if (std::none_of(queue.transparentOrder.begin(), queue.transparentOrder.end(), wantsWeighted) ||
         !context.supportsColorAttachmentBlend(TextureFormat::RGBA32_Float)) return {};
 
     auto plan = std::make_shared<WeightedMaterialPlan>();
-    for (const auto& item : queue.transparentItems) {
-        if (!wantsWeighted(item)) {
-            plan->sortedItems.push_back(item);
+    for (const auto index : queue.transparentOrder) {
+        if (!wantsWeighted(index)) {
+            plan->sortedOrder.push_back(index);
             continue;
         }
+        const auto& item = queue.items[index];
         const auto& defines = item.shader().defines;
         const auto [fixed, newFixed] = plan->fixed.try_emplace(defines);
         if (newFixed) fixed->second = shaders.getWeightedTransparencyVariant(item.shader(), false);
@@ -132,10 +135,10 @@ static std::shared_ptr<WeightedMaterialPlan> prepareWeightedMaterialPlan(RenderC
             if (newClustered) clustered->second = shaders.getWeightedTransparencyVariant(item.shader(), true, grid->addressContract);
             compatible = clustered->second != nullptr;
         }
-        auto& items = compatible ? plan->weightedItems : plan->sortedItems;
-        items.push_back(item);
+        auto& order = compatible ? plan->weightedOrder : plan->sortedOrder;
+        order.push_back(index);
     }
-    return plan->weightedItems.empty() ? nullptr : plan;
+    return plan->weightedOrder.empty() ? nullptr : plan;
 }
 
 static bool supportsClusteredLighting(RenderContext& context) {
@@ -149,9 +152,10 @@ static bool supportsClusteredLighting(RenderContext& context) {
 static ClusteredMaterialShaders prepareClusteredMaterialShaders(ShaderLibrary& shaders, const RenderQueue& queue,
     const std::string& clusterAddressContract) {
     ClusteredMaterialShaders variants;
-    const auto prepare = [&](const std::vector<RenderItem>& items) {
+    const auto prepare = [&](const RenderOrder& order) {
         const RenderItem* previous = nullptr;
-        for (const auto& item : items) {
+        for (const auto index : order) {
+            const auto& item = queue.items[index];
             if (item.shader().name != ShaderLibrary::DefaultLitShaderName()) continue;
             if (previous && previous->sameShader(item)) continue;
             previous = &item;
@@ -162,8 +166,8 @@ static ClusteredMaterialShaders prepareClusteredMaterialShaders(ShaderLibrary& s
             if (inserted) position->second = shaders.getClusteredLightingVariant(item.shader(), clusterAddressContract);
         }
     };
-    prepare(queue.opaqueItems);
-    prepare(queue.transparentItems);
+    prepare(queue.opaqueOrder);
+    prepare(queue.transparentOrder);
     return variants;
 }
 
@@ -292,7 +296,7 @@ static void bindSceneStyle(Shader& shader, const SceneStyleSettings& style) {
 
 static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, AssetManager& assetManager,
     const ForwardLighting& lighting, const std::shared_ptr<Shader>& fallbackShader,
-    const std::vector<RenderItem>& items, float materialMipBias, bool screenSpaceAo, const ForwardDrawEffects& effects,
+    RenderItemView items, float materialMipBias, bool screenSpaceAo, const ForwardDrawEffects& effects,
     const ClusteredMaterialShaders* clusteredShaders, LocalLightStats& lightStats,
     const ClusteredMaterialShaders* weightedShaders = nullptr, const RenderQueue* opaqueQueue = nullptr) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
@@ -603,8 +607,9 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
         const bool standardDepth = context.backend() == RenderBackend::OpenGL &&
             assetManager_.getShaderLibrary().standardShadowRevision(*depthMapShader) != 0;
         bool opaqueDepthBound = false;
-        for (std::size_t i = 0; i < queue.shadowCasters.size(); ++i) {
-            const auto& item = queue.shadowCasters[i];
+        const auto casters = queue.shadowCasters();
+        for (std::size_t i = 0; i < casters.size(); ++i) {
+            const auto& item = casters[i];
             if (!item.meshResource || !item.material || !frustum.intersects(item.worldBounds)) continue;
             auto* shader = depthMapShader.get();
             if (item.deformation) {
@@ -626,7 +631,7 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
                 opaqueDepthBound = false;
             }
             shader->setMat4("model", item.worldMatrix);
-            i += drawRenderRun(context, *shader, queue.shadowCasters, i, queue.enableInstancing,
+            i += drawRenderRun(context, *shader, casters, i, queue.enableInstancing,
                 &queue.executionStats->shadowInstancing, nullptr, &frustum,
                 opaqueDepthBound ? RigidBatchPolicy::OpaqueShadow : RigidBatchPolicy::Material) - 1;
         }
@@ -925,12 +930,13 @@ std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInp
     auto renderQueue = std::make_shared<RenderQueue>();
     // 只借用上一视图的数量估算容量。资源、可见性和顺序均由本次输入决定。
     const auto count = input.instances.size();
-    renderQueue->opaqueItems.reserve((std::min<std::size_t>)(lastRenderStats_->opaqueItems, count));
-    renderQueue->shadowCasters.reserve((std::min<std::size_t>)(lastRenderStats_->shadowItems, count));
-    renderQueue->transparentItems.reserve((std::min<std::size_t>)(lastRenderStats_->transparentItems, count));
+    renderQueue->opaqueOrder.reserve((std::min<std::size_t>)(lastRenderStats_->opaqueItems, count));
+    renderQueue->shadowOrder.reserve((std::min<std::size_t>)(lastRenderStats_->shadowItems, count));
+    renderQueue->transparentOrder.reserve((std::min<std::size_t>)(lastRenderStats_->transparentItems, count));
     RenderQueueBuilder().build(input, view, *renderQueue, &renderContext_);
     auto& shaders = assetManager_.getShaderLibrary();
-    for (auto& caster : renderQueue->shadowCasters) {
+    for (const auto index : renderQueue->shadowOrder) {
+        auto& caster = renderQueue->items[index];
         if (!caster.deformation) continue;
         ShaderHandle handle(ShaderLibrary::DeformedDepthShaderName());
         useDeformationDefines(handle, *caster.deformation);
@@ -1024,7 +1030,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const bool hasVolumePath = compute && renderContext_.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD);
     const auto& aoSettings = options.screenSpaceAo;
     const bool wantsAo = aoSettings.enabled && std::isfinite(aoSettings.radius) && aoSettings.radius > 0.f &&
-        std::isfinite(aoSettings.strength) && aoSettings.strength > 0.f && supportsScreenSpaceAo(shaders, renderQueue->opaqueItems);
+        std::isfinite(aoSettings.strength) && aoSettings.strength > 0.f && supportsScreenSpaceAo(shaders, *renderQueue);
     const bool traceRequested = options.screenSpaceReflection.requestsTrace() && SceneTextureHierarchy::supported(renderContext_);
     const auto consumer = depthConsumer(options, fog || hasVolumePath, wantsAo, traceRequested && !shadowDebug);
     const bool canResolveDepth = sceneTarget_->desc().depth.resolve;
@@ -1076,7 +1082,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     SceneNormalRoughnessOutput surface;
     const bool wantsReflectionTrace = traceRequested && (!multisampled || consumer != SceneSampleFallback::None);
     const bool wantsReflectionComposite = wantsReflectionTrace && options.screenSpaceReflection.enabled &&
-        !renderQueue->opaqueItems.empty() && !(mainLight && mainLight->shadowSettings.visualizeCascades);
+        !renderQueue->opaqueOrder.empty() && !(mainLight && mainLight->shadowSettings.visualizeCascades);
     if (wantsAo || (!multisampled && options.exportNormalRoughness) || wantsReflectionTrace) {
         surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, wantsAo);
     }
@@ -1106,7 +1112,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, clusteredShaders, grid.get());
     float maxToonWidth = 0.f;
     if (!multisampled && !shadowDebug) {
-        for (const auto& item : renderQueue->opaqueItems) {
+        for (const auto index : renderQueue->opaqueOrder) {
+            const auto& item = renderQueue->items[index];
             maxToonWidth = std::max(maxToonWidth, item.material->effectiveToonOutlineWidth());
         }
     }
@@ -1149,15 +1156,15 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         if (weightedPass) {
             renderContext->setDepthStencilState({true, false});
             renderItemsWithMaterials(renderContext, assetManager_, lighting, defaultLitShader,
-                weighted->weightedItems, materialMipBias, false,
+                {renderQueue->items, weighted->weightedOrder}, materialMipBias, false,
                 {nullptr, &fogBindings, addresses, &weighted->fogDraws, false, timeSeconds, style},
                 activeClusters, weighted->recordedLights, &weighted->fixed);
             return;
         }
-        const auto drawItems = [&](const std::vector<RenderItem>& items, bool writeDepth, bool useAo, const Texture2D* background) {
+        const auto drawItems = [&](const RenderOrder& order, bool writeDepth, bool useAo, const Texture2D* background) {
             renderContext->setDepthStencilState({true, writeDepth});
             transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, lighting,
-                defaultLitShader, items, materialMipBias, useAo,
+                defaultLitShader, {renderQueue->items, order}, materialMipBias, useAo,
                 {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_,
                     writeDepth && target.colorAttachments.size() == 4, timeSeconds, style}, activeClusters, localLightStats_, nullptr,
                 writeDepth ? renderQueue.get() : nullptr);
@@ -1169,11 +1176,11 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                     ambientOcclusionApplied_ = renderContext->bindPassTexture2D(screenSpaceInputSlot, *occlusion);
                 });
             }
-            drawItems(renderQueue->opaqueItems, true, ambientOcclusionApplied_, nullptr);
+            drawItems(renderQueue->opaqueOrder, true, ambientOcclusionApplied_, nullptr);
         }
         // 透明队列沿用从远到近的顺序，只测试不透明深度。
-        if (queue != ForwardQueue::Opaque && !renderQueue->transparentItems.empty()) {
-            const auto& sorted = weightedTransparencyDraws_ ? weighted->sortedItems : renderQueue->transparentItems;
+        if (queue != ForwardQueue::Opaque && !renderQueue->transparentOrder.empty()) {
+            const auto& sorted = weightedTransparencyDraws_ ? weighted->sortedOrder : renderQueue->transparentOrder;
             drawItems(sorted, false, false, inputs.sampledTexture(transmission));
             renderContext->setDepthStencilState({true, true});
         }
@@ -1229,8 +1236,9 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             });
     };
     const bool traceReflections = wantsReflectionTrace && surface.normalRoughness.isValid();
-    const bool wantsTransmission = (!multisampled || canResolveDepth) && std::any_of(renderQueue->transparentItems.begin(),
-        renderQueue->transparentItems.end(), [](const RenderItem& item) {
+    const bool wantsTransmission = (!multisampled || canResolveDepth) && std::any_of(renderQueue->transparentOrder.begin(),
+        renderQueue->transparentOrder.end(), [&](std::size_t index) {
+            const auto& item = renderQueue->items[index];
             return item.material && item.material->hasTransmission() && item.shader().name == ShaderLibrary::DefaultLitShaderName();
         });
     // 需要采样深度或不透明背景时在不透明绘制后解析，后续透明与合成统一使用解析后的附件。
@@ -1239,7 +1247,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         (consumer != SceneSampleFallback::None || wantsTransmission || weighted);
     const bool exportOpaque = (!multisampled || resolveOpaque) && options.exportOpaqueColor;
     const bool splitTransparency = (resolveOpaque || exportOpaque || traceReflections || ao.full.isValid() || wantsTransmission || weighted || fog ||
-        hasVolumePath || wantsToonOutline) && !renderQueue->transparentItems.empty();
+        hasVolumePath || wantsToonOutline) && !renderQueue->transparentOrder.empty();
     auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", drawTarget.framebuffer(),
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
     ScenePassOutput output;
@@ -1320,7 +1328,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                     return (*forward)(context, inputs, target, ForwardQueue::Weighted, {}, fogInputs);
                 },
                 [this, weighted] {
-                    weightedTransparencyDraws_ = static_cast<std::uint32_t>(weighted->weightedItems.size());
+                    weightedTransparencyDraws_ = static_cast<std::uint32_t>(weighted->weightedOrder.size());
                     transparentFogDraws_ += weighted->fogDraws;
                     localLightStats_.fixedDraws += weighted->recordedLights.fixedDraws;
                     localLightStats_.clusteredDraws += weighted->recordedLights.clusteredDraws;

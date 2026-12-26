@@ -105,6 +105,7 @@ bool Frustum::intersects(const Bounds& bounds) const {
 
 void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output, RenderContext* context) const {
     output.clear();
+    output.items.reserve(input.instances.size());
     const Frustum frustum(view.viewProjection());
     std::map<MaterialKey, MaterialSnapshot> materials;
 
@@ -157,57 +158,57 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
 
         const bool visible = frustum.intersects(item.worldBounds);
         const bool castsOpaqueShadow = item.castShadows && !item.transparent;
-        if (visible || castsOpaqueShadow) {
-            item.material = snapshot;
-            auto& shader = entry.shaders[item.supportsNormalMapping];
-            if (!shader) {
-                shader = std::make_shared<const ShaderHandle>(
-                    MaterialSystem::resolveShaderHandle(item.materialAsset.get(), *snapshot, item.supportsNormalMapping));
-            }
-            item.shaderSelection = shader;
-            if (prepareShape) {
-                if (shader->name != ShaderLibrary::DefaultLitShaderName()) {
-                    Logger::Error("Shape and skin draws require a supported engine material. shader=" + shader->name);
-                    continue;
-                }
-                const auto& source = instance.deformation->geometry;
-                if (source && source->resource == instance.meshResource) {
-                    const auto* previous = item.previousWorldMatrix ? instance.previousDeformation.get() : nullptr;
-                    item.deformation = prepareDeformationDraw(*context, *instance.deformation, range, previous);
-                }
-                if (!item.deformation) {
-                    Logger::Error("Cannot prepare shape or skin draw for the current mesh slot.");
-                    continue;
-                }
-                item.deformationFrame = instance.deformation;
-                if (!item.deformation->hasPreviousPose) item.previousWorldMatrix.reset();
-                auto deformed = std::make_shared<ShaderHandle>(*shader);
-                useDeformationDefines(*deformed, *item.deformation);
-                item.shaderSelection = std::move(deformed);
-            }
-        }
         // 相机视野外的物体仍可能向画面内投影。
-        if (!visible) {
-            if (castsOpaqueShadow) output.shadowCasters.push_back(std::move(item));
+        if (!visible && !castsOpaqueShadow) {
             ++output.stats.culledItems;
             continue;
         }
 
-        ++output.stats.visibleItems;
-        output.stats.visibleTriangles += item.range.indexCount / 3;
-        if (item.transparent) {
-            output.transparentItems.push_back(std::move(item));
+        item.material = snapshot;
+        auto& shader = entry.shaders[item.supportsNormalMapping];
+        if (!shader) {
+            shader = std::make_shared<const ShaderHandle>(
+                MaterialSystem::resolveShaderHandle(item.materialAsset.get(), *snapshot, item.supportsNormalMapping));
         }
-        else {
-            if (castsOpaqueShadow) output.shadowCasters.push_back(item);
-            output.opaqueItems.push_back(std::move(item));
+        item.shaderSelection = shader;
+        if (prepareShape) {
+            if (shader->name != ShaderLibrary::DefaultLitShaderName()) {
+                Logger::Error("Shape and skin draws require a supported engine material. shader=" + shader->name);
+                continue;
+            }
+            const auto& source = instance.deformation->geometry;
+            if (source && source->resource == instance.meshResource) {
+                const auto* previous = item.previousWorldMatrix ? instance.previousDeformation.get() : nullptr;
+                item.deformation = prepareDeformationDraw(*context, *instance.deformation, range, previous);
+            }
+            if (!item.deformation) {
+                Logger::Error("Cannot prepare shape or skin draw for the current mesh slot.");
+                continue;
+            }
+            item.deformationFrame = instance.deformation;
+            if (!item.deformation->hasPreviousPose) item.previousWorldMatrix.reset();
+            auto deformed = std::make_shared<ShaderHandle>(*shader);
+            useDeformationDefines(*deformed, *item.deformation);
+            item.shaderSelection = std::move(deformed);
         }
+
+        const auto index = output.items.size();
+        if (castsOpaqueShadow) output.shadowOrder.push_back(index);
+        if (visible) {
+            ++output.stats.visibleItems;
+            output.stats.visibleTriangles += range.indexCount / 3;
+            auto& order = item.transparent ? output.transparentOrder : output.opaqueOrder;
+            order.push_back(index);
+        } else {
+            ++output.stats.culledItems;
+        }
+        output.items.push_back(std::move(item));
     }
 
     output.sort();
-    output.stats.shadowItems = static_cast<uint32_t>(output.shadowCasters.size());
-    output.stats.opaqueItems = static_cast<uint32_t>(output.opaqueItems.size());
-    output.stats.transparentItems = static_cast<uint32_t>(output.transparentItems.size());
+    output.stats.shadowItems = static_cast<uint32_t>(output.shadowOrder.size());
+    output.stats.opaqueItems = static_cast<uint32_t>(output.opaqueOrder.size());
+    output.stats.transparentItems = static_cast<uint32_t>(output.transparentOrder.size());
 }
 
 NAMESPACE_END

@@ -19,7 +19,7 @@ Renderer
   ├─ DisplayRenderer：曝光映射到线性显示颜色，按设置执行 FXAA
   ├─ RenderGraph：校验资源访问并按依赖稳定排序后执行当前帧 Pass
   ├─ RenderQueueBuilder：从 RenderFrameInput 构建 RenderItem，执行视锥裁剪与分类
-  ├─ RenderQueue：保存 shadow / opaque / transparent 队列并完成排序
+  ├─ RenderQueue：持有视图绘制项，分别排列阴影、不透明和透明的绘制索引
   ├─ RenderTarget：拥有 framebuffer attachment 和尺寸
   └─ MaterialSystem：把材质数据绑定到 Shader
 
@@ -352,6 +352,8 @@ RenderFrameInput
       -> pipeline / material / mesh 排序
   -> Shadow Pass / Forward PBR Pass
 ```
+
+同一视图中，每个需要绘制的网格槽只在 `RenderQueue::items` 中保存一次。阴影、不透明和透明阶段各自保存和排序索引，屏外投影体可以只出现在阴影顺序中。加权透明也只拆分索引。按相邻项合批时，`RenderItemView` 借用绘制数据和相应的顺序表，生命周期受两者限制。
 
 不透明队列按 Shader、Material、MeshResource 和距离排序，减少状态切换；透明队列按相机距离从远到近绘制，并在透明阶段关闭深度写入。相机视野外的阴影投影体仍进入阴影队列。默认拟合用灯空间 XY 区间与接收范围相交的投影体扩展深度，未提供有效包围盒时保留额外近端深度余量。
 

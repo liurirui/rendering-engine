@@ -59,7 +59,8 @@ inline void verify() {
     auto queue = std::make_shared<RenderQueue>();
     queue->enableInstancing = true;
     for (int i = 0; i < 8; ++i) {
-        auto& item = queue->opaqueItems.emplace_back();
+        queue->opaqueOrder.push_back(queue->items.size());
+        auto& item = queue->items.emplace_back();
         item.meshResource = geometry;
         item.range = {0, 3};
         auto material = std::make_shared<Material>();
@@ -81,7 +82,7 @@ inline void verify() {
         std::uint64_t revision = 0;
         auto program = shaders.getSurfaceVariant(handle, SurfaceShaderVariant::RigidVelocity, nullptr, &revision);
         if (!program || bool(revision) != fast) throw std::runtime_error("velocity source provenance mismatch");
-        for (auto& item : queue->opaqueItems) item.shaderSelection = std::make_shared<ShaderHandle>(handle);
+        for (auto& item : queue->items) item.shaderSelection = std::make_shared<ShaderHandle>(handle);
         queue->executionStats = std::make_shared<RenderStats>();
         RenderGraph graph(&pool);
         const CameraView view{};

@@ -214,11 +214,11 @@ inline void verifyMeshPrimitives(AssetManager& assets, RenderContext& context) {
         RenderQueue queue;
         RenderQueueBuilder{}.build(extractRenderFrameInput(scene), CameraView{}, queue);
         check(queue.stats.submittedItems == 2 && queue.stats.visibleTriangles == (opaque.indexCount + transparent.indexCount) / 3 &&
-            queue.opaqueItems.size() == 1 && queue.opaqueItems.front().range == opaque &&
-            queue.opaqueItems.front().materialAsset == panel.effectiveMaterialAsset() &&
-            queue.transparentItems.size() == 1 && queue.transparentItems.front().range == transparent &&
-            queue.transparentItems.front().materialAsset == window.effectiveMaterialAsset() &&
-            queue.shadowCasters.size() == 1 && queue.shadowCasters.front().range == opaque,
+            queue.opaqueOrder.size() == 1 && queue.opaqueItems()[0].range == opaque &&
+            queue.opaqueItems()[0].materialAsset == panel.effectiveMaterialAsset() &&
+            queue.transparentOrder.size() == 1 && queue.transparentItems()[0].range == transparent &&
+            queue.transparentItems()[0].materialAsset == window.effectiveMaterialAsset() &&
+            queue.shadowOrder == queue.opaqueOrder && queue.shadowCasters()[0].range == opaque && queue.items.size() == 2,
             "primitive ranges disagree across forward, transparent and shadow queues");
     };
     const auto pick = [&](double x, const Mesh& mesh, std::uint32_t face) {

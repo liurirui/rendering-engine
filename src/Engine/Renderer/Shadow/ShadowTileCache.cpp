@@ -43,9 +43,10 @@ bool ShadowCasterContent::matches(const RenderItem& item) const {
 ShadowTileContent describeShadowTile(const ShadowAtlasTile& view, const RenderQueue& queue) {
     ShadowTileContent content;
     content.view = view;
-    content.casters.reserve(queue.shadowCasters.size());
+    content.casters.reserve(queue.shadowOrder.size());
     const Frustum frustum(view.clipFromWorld);
-    for (const auto& item : queue.shadowCasters) {
+    for (const auto index : queue.shadowOrder) {
+        const auto& item = queue.items[index];
         if (!item.meshResource || !item.material || !frustum.intersects(item.worldBounds)) continue;
         const Material& material = *item.material;
         ShadowCasterContent caster;
@@ -89,7 +90,8 @@ bool ShadowTileCache::matches(const ShadowAtlasTile& view, const RenderQueue& qu
     // 对命中帧就地核对绘制顺序，不重新分配投影体数组或复制弱引用。
     const Frustum frustum(view.clipFromWorld);
     auto next = cached->casters.begin();
-    for (const auto& item : queue.shadowCasters) {
+    for (const auto index : queue.shadowOrder) {
+        const auto& item = queue.items[index];
         if (!item.meshResource || !item.material || !frustum.intersects(item.worldBounds)) continue;
         if (next == cached->casters.end() || !next->matches(item)) return false;
         ++next;

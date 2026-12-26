@@ -65,16 +65,17 @@ inline void verifyStateOrder() {
     RenderItem closeItem = distantItem;
     closeItem.cameraDistance = 1.f;
     RenderQueue queue;
-    queue.opaqueItems = queue.shadowCasters = {distantItem, other, closeItem};
-    queue.transparentItems = {closeItem, other, distantItem};
+    queue.items = {distantItem, other, closeItem};
+    queue.opaqueOrder = queue.shadowOrder = {0, 1, 2};
+    queue.transparentOrder = {2, 1, 0};
     queue.sort();
     // 共用材质的两项保持连续。仅颜色阶段按相机距离细排，阴影保留提交顺序。
-    const auto distances = [](const std::vector<RenderItem>& items) {
-        return std::array<float, 3>{items.at(0).cameraDistance, items.at(1).cameraDistance, items.at(2).cameraDistance};
+    const auto distances = [](RenderItemView items) {
+        return std::array<float, 3>{items[0].cameraDistance, items[1].cameraDistance, items[2].cameraDistance};
     };
-    if (distances(queue.opaqueItems) != std::array<float, 3>{1, 3, 2} ||
-        distances(queue.shadowCasters) != std::array<float, 3>{3, 1, 2} ||
-        distances(queue.transparentItems) != std::array<float, 3>{3, 2, 1})
+    if (distances(queue.opaqueItems()) != std::array<float, 3>{1, 3, 2} ||
+        distances(queue.shadowCasters()) != std::array<float, 3>{3, 1, 2} ||
+        distances(queue.transparentItems()) != std::array<float, 3>{3, 2, 1})
         throw std::runtime_error("render state order depends on allocation or camera");
 }
 

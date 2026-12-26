@@ -118,8 +118,8 @@ bool extendToCasters(const RenderQueue& queue, const glm::dmat4& lightView, Shad
     const auto depth = glm::abs(glm::dvec3(lightView[0].z, lightView[1].z, lightView[2].z));
     const auto right = glm::abs(glm::dvec3(lightView[0].x, lightView[1].x, lightView[2].x));
     const auto up = glm::abs(glm::dvec3(lightView[0].y, lightView[1].y, lightView[2].y));
-    for (const auto& caster : queue.shadowCasters) {
-        const auto& bounds = caster.worldBounds;
+    for (const auto index : queue.shadowOrder) {
+        const auto& bounds = queue.items[index].worldBounds;
         if (!bounds.isValid() || !finite(bounds.min) || !finite(bounds.max)) {
             hasUnknownCaster = true;
             continue;

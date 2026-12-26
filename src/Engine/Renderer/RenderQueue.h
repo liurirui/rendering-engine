@@ -2,6 +2,7 @@
 
 #include "RenderItem.h"
 #include <Base/Constants.h>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 #include <string>
@@ -29,14 +30,32 @@ struct RenderStats {
     std::vector<std::string> missingUVs;
 };
 
+using RenderOrder = std::vector<std::size_t>;
+
+// 借用当前队列和某一阶段的顺序，供按相邻项合批的绘制代码使用。视图随队列更新，不能比队列或顺序表存活更久。
+struct RenderItemView {
+    const std::vector<RenderItem>& items;
+    const RenderOrder& order;
+
+    std::size_t size() const { return order.size(); }
+    const RenderItem& operator[](std::size_t i) const { return items[order[i]]; }
+};
+
 class RenderQueue {
 public:
     void clear();
     void sort();
 
-    std::vector<RenderItem> shadowCasters;
-    std::vector<RenderItem> opaqueItems;
-    std::vector<RenderItem> transparentItems;
+    // 每个入队的网格槽只持有一份绘制数据。各阶段独立排序，索引始终指向本队列的 items。
+    std::vector<RenderItem> items;
+    RenderOrder shadowOrder;
+    RenderOrder opaqueOrder;
+    RenderOrder transparentOrder;
+
+    RenderItemView opaqueItems() const { return {items, opaqueOrder}; }
+    RenderItemView transparentItems() const { return {items, transparentOrder}; }
+    RenderItemView shadowCasters() const { return {items, shadowOrder}; }
+
     RenderStats stats;
     bool enableInstancing = false;
     // 图执行期间独立累计绘制统计，宿主读取统计不必延长队列资源的生命周期。

@@ -34,7 +34,7 @@ bool compatible(const RenderItem& a, const RenderItem& b, bool velocity, RigidBa
 
 } // 匿名命名空间结束
 
-std::size_t drawRenderRun(RenderContext& context, const Shader& shader, const std::vector<RenderItem>& items,
+std::size_t drawRenderRun(RenderContext& context, const Shader& shader, RenderItemView items,
     std::size_t first, bool enabled, InstancingStats* stats, const glm::mat4* previousClipFromWorld,
     const Frustum* lightFrustum, RigidBatchPolicy policy) {
     const auto& item = items[first];

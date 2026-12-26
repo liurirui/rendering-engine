@@ -46,8 +46,9 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
     MeshPassPipeline pipeline(MeshPassPipeline::Output::Surface);
     MaterialSystem::PassBindings materialBindings(materialMipBias);
     bool samplingDisabled = false;
-    for (std::size_t i = 0; i < queue.opaqueItems.size(); ++i) {
-        const auto& item = queue.opaqueItems[i];
+    const auto items = queue.opaqueItems();
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items[i];
         const auto& program = programs[i];
         auto& shader = *program.shader;
         const bool programChanged = pipeline.bind(context, shader, item);
@@ -83,7 +84,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
             shader.setBool("hasPreviousPose", hasPreviousPose);
             if (hasPreviousPose) shader.setMat4("previousClipFromLocal", *motion->previous * *item.previousWorldMatrix);
         }
-        i += drawRenderRun(context, shader, queue.opaqueItems, i, queue.enableInstancing,
+        i += drawRenderRun(context, shader, items, i, queue.enableInstancing,
             queue.executionStats ? &queue.executionStats->surfaceInstancing : nullptr,
             motion && motion->previous ? &*motion->previous : nullptr, nullptr,
             opaqueVelocity ? RigidBatchPolicy::OpaqueVelocity : RigidBatchPolicy::Material) - 1;
@@ -96,10 +97,11 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     const auto variant = motion ? SurfaceShaderVariant::RigidVelocity :
         reflections ? SurfaceShaderVariant::ReflectionTerms : SurfaceShaderVariant::NormalRoughness;
     std::vector<SurfaceProgram> programs;
-    programs.reserve(queue->opaqueItems.size());
+    programs.reserve(queue->opaqueOrder.size());
     // 队列按着色器和宏分组。只在本次建图中复用相邻项的解析结果，热重载后下一帧重新验证。
     const RenderItem* previous = nullptr;
-    for (const auto& item : queue->opaqueItems) {
+    for (const auto index : queue->opaqueOrder) {
+        const auto& item = queue->items[index];
         if (previous && previous->sameShader(item)) {
             programs.push_back(programs.back());
             continue;
