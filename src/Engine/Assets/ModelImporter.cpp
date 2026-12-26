@@ -638,7 +638,11 @@ struct ModelReader {
         importer.SetIOHandler(io);
         sourceIsGltf = isGltfPath(path);
         if (sourceIsGltf) {
-            if (!gltf.prepare(files.read(path))) {
+            const auto directory = std::filesystem::path(path).parent_path();
+            auto readBuffer = [&files, directory](const std::string& uri) -> const EncodedImage& {
+                return files.read((directory / std::filesystem::u8path(uri)).generic_string());
+            };
+            if (!gltf.prepare(files.read(path), std::move(readBuffer))) {
                 Logger::Error("Invalid glTF container or material. path=" + path);
                 return nullptr;
             }
@@ -775,17 +779,12 @@ bool parseModel(const ModelSource& source, ModelImport& result, ModelFiles& file
         nullptr, 0, *modelAsset, gltf, names);
     std::vector<GltfMeshSkin> gltfSkins;
     std::vector<std::vector<MeshMorphTarget>> gltfTargets;
-    const auto directory = std::filesystem::path(path).parent_path();
-    const auto readBuffer = [&](const std::string& uri) -> const EncodedImage& {
-        return files.read((directory / std::filesystem::u8path(uri)).generic_string());
-    };
     if (reader.sourceIsGltf) {
         std::vector<std::size_t> vertexCounts;
         vertexCounts.reserve(scene->mNumMeshes);
         for (unsigned i = 0; i < scene->mNumMeshes; ++i) vertexCounts.push_back(scene->mMeshes[i]->mNumVertices);
-        const auto& bytes = files.read(path);
-        if (!gltf.readSkins(*modelAsset, bytes, vertexCounts, readBuffer, gltfSkins)) return false;
-        if (!gltf.readMorphTargets(*modelAsset, bytes, vertexCounts, readBuffer, gltfTargets)) return false;
+        if (!gltf.readSkins(*modelAsset, vertexCounts, gltfSkins)) return false;
+        if (!gltf.readMorphTargets(*modelAsset, vertexCounts, gltfTargets)) return false;
     }
     if (!reader.readMaterials(*scene, source, result)) return false;
     modelAsset->meshes.reserve(scene->mNumMeshes);
@@ -796,7 +795,7 @@ bool parseModel(const ModelSource& source, ModelImport& result, ModelFiles& file
         modelAsset->meshes.push_back(std::move(mesh));
     }
     if (reader.sourceIsGltf) {
-        if (!gltf.readAnimations(*modelAsset, files.read(path), readBuffer)) return false;
+        if (!gltf.readAnimations(*modelAsset)) return false;
     } else importAssimpAnimations(*scene, *modelAsset, names);
     Logger::Info("Model imported. path=" + modelAsset->sourcePath +
         ", meshes=" + std::to_string(modelAsset->meshes.size()) +

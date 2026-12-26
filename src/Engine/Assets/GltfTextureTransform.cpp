@@ -382,7 +382,7 @@ void apply(MaterialUV& uv, View transform, bool flipUVs) {
 }
 }
 
-bool GltfInput::prepare(const EncodedImage& bytes) {
+bool GltfInput::prepare(const EncodedImage& bytes, GltfBufferLoader readBuffer) {
     try {
         const auto json = gltfJson(bytes, useTextEntry);
         if (json.empty()) return false;
@@ -404,6 +404,7 @@ bool GltfInput::prepare(const EncodedImage& bytes) {
         }
         // 随库 Assimp 用名称连接节点、关节与动画。先把 glTF 的节点索引写入解析副本，保住同名节点身份。
         if (hasMorphs || hasSkins || hasAnimations) {
+            accessors_ = std::make_unique<GltfAccessorReader>(bytes, json, useTextEntry, std::move(readBuffer));
             nodes = array(field(json, "nodes"));
             const auto skinCount = array(field(json, "skins")).size();
             for (const auto node : nodes) {
@@ -599,13 +600,13 @@ struct AnimationDecodeBudget {
     }
 };
 
+}
+
 // 本次导入借用主文件和外部缓冲的快照，内嵌 data URI 由读取器解码并持有。
 class GltfAccessorReader {
 public:
-    GltfAccessorReader(const EncodedImage& source, const std::function<const EncodedImage&(const std::string&)>& read)
-        : read_(read) {
-        bool jsonOnly = false;
-        const auto json = gltfJson(source, jsonOnly);
+    GltfAccessorReader(const EncodedImage& source, View json, bool jsonOnly, GltfBufferLoader read)
+        : json_(json), read_(std::move(read)) {
         buffers_ = array(field(json, "buffers"));
         views_ = array(field(json, "bufferViews"));
         accessors_ = array(field(json, "accessors"));
@@ -615,6 +616,8 @@ public:
             binary_ = bytes.substr(offset + 8, littleEndian(bytes.substr(offset, 4)));
         }
     }
+
+    View json() const { return json_; }
 
     std::vector<glm::vec3> readMorph(View target, View key, std::size_t count) {
         const auto index = indexField(target, key, accessors_.size());
@@ -831,7 +834,8 @@ private:
         }
     }
 
-    const std::function<const EncodedImage&(const std::string&)>& read_;
+    View json_;
+    GltfBufferLoader read_;
     std::vector<View> buffers_;
     std::vector<View> views_;
     std::vector<View> accessors_;
@@ -840,6 +844,10 @@ private:
     std::map<std::size_t, View> loaded_;
 };
 
+GltfInput::GltfInput() = default;
+GltfInput::~GltfInput() = default;
+
+namespace {
 std::vector<const ModelNodeAsset*> indexedGltfNodes(const ModelAsset& model, std::size_t sourceCount) {
     std::vector<const ModelNodeAsset*> activeNodes(sourceCount);
     for (const auto& node : model.nodes) {
@@ -892,16 +900,14 @@ std::vector<MeshJoint> readSkinPalette(GltfAccessorReader& reader, View skin, co
 }
 }
 
-bool GltfInput::readSkins(const ModelAsset& model, const EncodedImage& bytes, const std::vector<std::size_t>& vertexCounts,
-    const std::function<const EncodedImage&(const std::string&)>& readBuffer, std::vector<GltfMeshSkin>& skins) const {
+bool GltfInput::readSkins(const ModelAsset& model, const std::vector<std::size_t>& vertexCounts,
+    std::vector<GltfMeshSkin>& skins) const {
     skins.resize(vertexCounts.size());
     if (std::none_of(sourceNodes.begin(), sourceNodes.end(), [](const auto& node) { return bool(node.skinIndex); })) return true;
     try {
-        bool jsonOnly = false;
-        const auto json = gltfJson(bytes, jsonOnly);
-        const auto sourceSkins = array(field(json, "skins"));
+        const auto sourceSkins = array(field(accessors_->json(), "skins"));
         const auto activeNodes = indexedGltfNodes(model, sourceNodes.size());
-        GltfAccessorReader reader(bytes, readBuffer);
+        auto& reader = *accessors_;
         std::vector<std::vector<MeshJoint>> palettes(sourceSkins.size());
         using Attachment = std::tuple<std::size_t, std::size_t, std::optional<std::size_t>>;
         std::map<std::size_t, Attachment> attachments;
@@ -949,13 +955,12 @@ bool GltfInput::readSkins(const ModelAsset& model, const EncodedImage& bytes, co
     }
 }
 
-bool GltfInput::readMorphTargets(const ModelAsset& model, const EncodedImage& bytes,
-    const std::vector<std::size_t>& vertexCounts, const std::function<const EncodedImage&(const std::string&)>& readBuffer,
+bool GltfInput::readMorphTargets(const ModelAsset& model, const std::vector<std::size_t>& vertexCounts,
     std::vector<std::vector<MeshMorphTarget>>& targets) const {
     targets.resize(vertexCounts.size());
     if (!hasMorphs) return true;
     try {
-        GltfAccessorReader reader(bytes, readBuffer);
+        auto& reader = *accessors_;
         std::map<std::size_t, std::pair<std::size_t, std::size_t>> sourcePrimitives;
         for (const auto& node : model.nodes) {
             if (!node->gltfNodeIndex) continue;
@@ -1051,16 +1056,13 @@ ModelAnimationTrack readAnimationTrack(GltfAccessorReader& reader, const ModelAs
 }
 }
 
-bool GltfInput::readAnimations(ModelAsset& model, const EncodedImage& bytes,
-    const std::function<const EncodedImage&(const std::string&)>& readBuffer) const {
+bool GltfInput::readAnimations(ModelAsset& model) const {
     if (!hasAnimations) return true;
     try {
-        bool jsonOnly = false;
-        const auto json = gltfJson(bytes, jsonOnly);
-        GltfAccessorReader reader(bytes, readBuffer);
+        auto& reader = *accessors_;
         AnimationDecodeBudget budget;
         const auto activeNodes = indexedGltfNodes(model, sourceNodes.size());
-        for (const auto animation : array(field(json, "animations"))) {
+        for (const auto animation : array(field(reader.json(), "animations"))) {
             ModelAnimationClip clip;
             if (const auto name = field(animation, "name"); !name.empty()) clip.name = jsonString(name);
             const auto samplers = array(field(animation, "samplers"));
