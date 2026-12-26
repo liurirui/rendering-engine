@@ -13,6 +13,38 @@
 #include <stdexcept>
 
 namespace realtimerenderingengine {
+void addGalleryLighting(Scene& scene) {
+    using glm::vec3;
+    const vec3 pivot(0, 1.74f, 0);
+    const auto light = [&](const char* name, vec3 position, vec3 target, vec3 color,
+        float power, float inner, float outer) {
+        auto node = std::make_unique<SceneNode>(name);
+        node->getTransform().setLocalPosition(position);
+        SceneLight l;
+        l.type = LightType::Spot;
+        l.direction = glm::normalize(target - position);
+        l.color = color;
+        l.intensity = power;
+        l.innerAngle = inner;
+        l.outerAngle = outer;
+        l.range = 13.f;
+        l.castShadows = true;
+        node->setLight(l);
+        if (!scene.attach(std::move(node))) throw std::runtime_error("Cannot attach gallery light");
+    };
+    light("展台主光",{-2.3f,5.8f,2.1f},{0,1.f,0},{1,.75f,.48f},15.f,10.f,18.f);
+    light("斜窗暖光",{-3.25f,3.97f,-3.91f},{1.85f,-.22f,.47f},{1,.608f,.22f},188.f,3.3f,7.5f);
+    light("冷调轮廓",{2.5f,3.5f,-2.f},pivot,{.21f,.54f,1.f},15.f,11.f,24.f);
+    light("穹壁洗光",{-.4f,.2f,-3.72f},{0,2.9f,-4.41f},{.04f,.29f,1.f},5.f,12.f,38.f);
+    auto fog = std::make_unique<SceneNode>("室内微尘");
+    fog->getTransform().setLocalPosition({0,2.4f,-.5f});
+    fog->getTransform().setLocalScale({5,3,3.4f});
+    fog->setFogMedium(FogMedium{FogMediumShape::Box,.016f,{.84f,.89f,.96f},.18f,6.f,
+        FogDensityProfile{.16f,vec3(0),0}});
+    if (!scene.attach(std::move(fog))) throw std::runtime_error("Cannot attach gallery haze");
+    scene.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
+}
+
 SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset& asset,
     const char* key, bool castShadows) {
     const auto geometry = assets.loadProceduralMesh(key, asset);
@@ -31,7 +63,8 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
 const std::array<ViewerSceneEntry, 15>& viewerScenes() {
     // 命令行名称和项目预设键均独立于显示标题与菜单顺序。
     static constexpr std::array<ViewerSceneEntry, 15> entries{{
-        {ViewerSceneKind::Orrery, "orrery", "Celestial gallery", "viewer-orrery"},
+        {ViewerSceneKind::Orrery, "orrery", "Celestial gallery", "viewer-orrery",
+            nullptr, "70b5b9cace46c60720b74762dfd71cec", "resources/levels/Orrery.renderproj"},
         {ViewerSceneKind::Windtide, "windtide", "Windtide Island", "viewer-harbor",
             nullptr, nullptr, "resources/levels/Windtide.renderproj"},
         {ViewerSceneKind::WindtidePbr, "windtide-pbr", "Windtide Island · PBR", "viewer-harbor-pbr",

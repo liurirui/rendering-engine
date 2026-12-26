@@ -179,8 +179,8 @@ set_tests_properties(luminance_meter_gl luminance_meter_raster_gl42 PROPERTIES
 
 if(BUILD_VULKAN)
     add_executable(backend_render_parity backend_render_parity.cpp
-        ../src/Example/ViewerScene.cpp ../src/Example/ViewerSession.cpp ../src/Example/ViewerOrrery.cpp ../src/Example/ViewerProjects.cpp
-        ../src/Example/ViewerIsland.cpp ../src/Example/OutdoorFoliage.cpp
+        ../src/Example/ViewerScene.cpp ../src/Example/ViewerSession.cpp ../src/Example/ViewerProjects.cpp
+        ../src/Example/ViewerIsland.cpp
         ../src/Example/FlyCameraController.cpp)
     set_property(TARGET backend_render_parity PROPERTY FOLDER "Tests")
     target_compile_definitions(backend_render_parity PRIVATE AA_BUILD_CONFIG="$<CONFIG>")
@@ -395,6 +395,8 @@ if(BUILD_VIEWER)
     add_test(NAME viewer_clock_gl COMMAND example --session-clock-smoke)
     add_test(NAME viewer_window_recovery_gl COMMAND example --window-recovery-smoke)
     # 从正式模板渲染一帧，捕获子模块资源缺失或工程来源指纹失配。
+    add_test(NAME orrery_template_gl COMMAND example --scene=orrery --no-ui --tick=120
+        "--scene-snapshot=${CMAKE_CURRENT_BINARY_DIR}/orrery.ppm")
     add_test(NAME windtide_template_gl COMMAND example --scene=windtide --no-ui --tick=120
         "--scene-snapshot=${CMAKE_CURRENT_BINARY_DIR}/windtide.ppm")
     add_test(NAME windtide_pbr_template_gl COMMAND example --scene=windtide-pbr --no-ui --tick=120
@@ -402,7 +404,7 @@ if(BUILD_VIEWER)
     add_test(NAME showroom_template_gl COMMAND example --scene=showroom --no-ui --tick=12
         "--scene-snapshot=${CMAKE_CURRENT_BINARY_DIR}/showroom.ppm")
     set_tests_properties(model_viewer_gl model_close_gl viewer_clock_gl viewer_window_recovery_gl
-        windtide_template_gl windtide_pbr_template_gl showroom_template_gl PROPERTIES
+        orrery_template_gl windtide_template_gl windtide_pbr_template_gl showroom_template_gl PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60 RUN_SERIAL TRUE)
     if(BUILD_VULKAN)
         set(viewer_workbench_project "${CMAKE_CURRENT_BINARY_DIR}/viewer-workbench.renderproj")

@@ -41,6 +41,7 @@ struct GltfInput {
     std::vector<std::string_view> materials;
     std::vector<GltfNodeSource> sourceNodes;
     std::vector<std::string_view> sourceMeshes;
+    bool hasMeshSettings = false;
     bool hasMorphs = false;
     bool hasAnimations = false;
 
@@ -53,6 +54,7 @@ struct GltfInput {
         std::vector<std::vector<MeshMorphTarget>>& targets) const;
     bool readSkins(const ModelAsset& model, const std::vector<std::size_t>& vertexCounts,
         std::vector<GltfMeshSkin>& skins) const;
+    bool readMeshSettings(ModelAsset& model) const;
     bool readAnimations(ModelAsset& model) const;
 
 private:

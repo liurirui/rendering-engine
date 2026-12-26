@@ -392,18 +392,23 @@ bool GltfInput::prepare(const EncodedImage& bytes, GltfBufferLoader readBuffer) 
             json.find("KHR_materials_emissive_strength") != View::npos)
             materials = array(field(json, "materials"));
 
+        const bool mayHaveSettings = json.find("\"renderEngine\"") != View::npos;
         std::vector<View> nodes;
         bool hasSkins = false;
-        if (escapedKeys || json.find("\"targets\"") != View::npos || json.find("\"skins\"") != View::npos ||
+        if (mayHaveSettings || escapedKeys || json.find("\"targets\"") != View::npos || json.find("\"skins\"") != View::npos ||
             json.find("\"animations\"") != View::npos) {
             hasSkins = hasArrayItems(json, "skins");
             hasAnimations = hasArrayItems(json, "animations");
             sourceMeshes = array(field(json, "meshes"));
-            for (const auto mesh : sourceMeshes) for (const auto primitive : array(field(mesh, "primitives")))
+            for (const auto mesh : sourceMeshes) for (const auto primitive : array(field(mesh, "primitives"))) {
                 hasMorphs |= hasArrayItems(primitive, "targets");
+                const auto extras = field(primitive, "extras");
+                if (!extras.empty() && extras.front() == '{' && !field(extras, "renderEngine").empty())
+                    hasMeshSettings = true;
+            }
         }
         // 随库 Assimp 用名称连接节点、关节与动画。先把 glTF 的节点索引写入解析副本，保住同名节点身份。
-        if (hasMorphs || hasSkins || hasAnimations) {
+        if (hasMeshSettings || hasMorphs || hasSkins || hasAnimations) {
             accessors_ = std::make_unique<GltfAccessorReader>(bytes, json, useTextEntry, std::move(readBuffer));
             nodes = array(field(json, "nodes"));
             const auto skinCount = array(field(json, "skins")).size();
@@ -631,6 +636,36 @@ public:
             for (int j = 0; j < 3; ++j) result[i][j] = scalar(entry.substr(j * 4, 4), 5126);
         });
         return result;
+    }
+
+    // 低精度索引与首级共用同一组顶点，首级仍是标准 glTF 图元，可由其他查看器直接读取。
+    void appendLod(View level, MeshAsset& mesh, MeshPrimitive& part) {
+        const auto index = indexField(level, "indices", accessors_.size());
+        check(bool(index));
+        const auto accessor = accessors_[*index];
+        const auto component = byteCount(accessor, "componentType");
+        const auto count = byteCount(accessor, "count");
+        const auto first = mesh.indices.size();
+        check(field(accessor, "type") == "\"SCALAR\"" && field(accessor, "normalized") != "true" &&
+            (component == 5121 || component == 5123 || component == 5125));
+        check(count > 0 && count % 3 == 0 && count < part.levels.back().range.indexCount &&
+            first <= UINT32_MAX - count && field(accessor, "sparse").empty(), "Invalid LOD index range");
+        const auto encodedError = field(level, "error");
+        check(!encodedError.empty());
+        const auto error = number(encodedError);
+        check(error >= part.levels.back().geometricError && std::isfinite(error), "Invalid LOD error");
+        const auto width = component == 5121 ? 1u : component == 5123 ? 2u : 4u;
+        const auto storage = validateStorage(accessor, count, width);
+        check(!field(accessor, "bufferView").empty());
+        readItems(storage, count, [&](std::size_t, View item) {
+            const auto vertex = littleEndian(item);
+            check(vertex < mesh.vertices.size(), "Invalid LOD vertex");
+            mesh.indices.push_back(vertex);
+        });
+        MeshLevel lod;
+        lod.range = {static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(count)};
+        lod.geometricError = error;
+        part.levels.push_back(lod);
     }
 
     std::size_t elementCount(View sampler, View key) const {
@@ -898,6 +933,59 @@ std::vector<MeshJoint> readSkinPalette(GltfAccessorReader& reader, View skin, co
     }
     return palette;
 }
+}
+
+bool GltfInput::readMeshSettings(ModelAsset& model) const {
+    if (!hasMeshSettings) return true;
+    try {
+        // Assimp 按首次引用重排网格。通过源节点和挂接顺序匹配图元，共享网格只追加一次。
+        std::vector<View> imported(model.meshes.size());
+        for (const auto& node : model.nodes) {
+            if (!node->gltfNodeIndex) continue;
+            const auto source = sourceNodes.at(*node->gltfNodeIndex).meshIndex;
+            if (!source) continue;
+            const auto primitives = array(field(sourceMeshes[*source], "primitives"));
+            check(primitives.size() == node->meshIndices.size(), "Cannot match glTF mesh settings");
+            for (std::size_t i = 0; i < primitives.size(); ++i) {
+                const auto index = node->meshIndices[i];
+                check(index < model.meshes.size());
+                if (!imported[index].empty()) {
+                    check(imported[index].data() == primitives[i].data(), "Conflicting glTF mesh settings");
+                    continue;
+                }
+                imported[index] = primitives[i];
+                const auto extras = field(primitives[i], "extras");
+                if (extras.empty() || extras.front() != '{') continue;
+                const auto settings = field(extras, "renderEngine");
+                if (settings.empty()) continue;
+                auto& mesh = *model.meshes[index];
+                // glTF 只为整个 mesh 命名，多材质图元可另给稳定的子资源名。
+                if (const auto name = field(settings, "name"); !name.empty()) mesh.name = jsonString(name);
+                if (const auto bend = field(settings, "windBend"); !bend.empty()) {
+                    mesh.windBend = number(bend);
+                    check(mesh.windBend >= 0.f && std::isfinite(mesh.windBend));
+                }
+                if (const auto cast = field(settings, "castShadows"); !cast.empty()) {
+                    check(cast == "true" || cast == "false");
+                    mesh.castShadows = cast == "true";
+                }
+                const auto levels = array(field(settings, "lods"));
+                if (levels.empty()) continue;
+                check(!mesh.deformation && mesh.material && mesh.indices.size() <= UINT32_MAX);
+                MeshPrimitive part{"surface", "surface"};
+                MeshLevel first;
+                first.range.indexCount = static_cast<std::uint32_t>(mesh.indices.size());
+                part.levels.push_back(first);
+                for (const auto level : levels) accessors_->appendLod(level, mesh, part);
+                mesh.materials.emplace(part.materialSlot, mesh.material);
+                mesh.primitives.push_back(std::move(part));
+            }
+        }
+        return true;
+    } catch (const std::invalid_argument& error) {
+        Logger::Error("Cannot import glTF mesh settings. path=" + model.sourcePath + ", reason=" + error.what());
+        return false;
+    }
 }
 
 bool GltfInput::readSkins(const ModelAsset& model, const std::vector<std::size_t>& vertexCounts,

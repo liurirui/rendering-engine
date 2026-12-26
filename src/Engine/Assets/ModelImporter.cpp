@@ -352,10 +352,6 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
         Logger::Warn("Mesh references an invalid source material index. mesh=" + meshAsset->name +
             ", materialIndex=" + std::to_string(mesh->mMaterialIndex));
     }
-    if (!meshAsset->rebuildGeometry()) {
-        Logger::Error("Cannot build triangle acceleration data. mesh=" + meshAsset->name);
-        return nullptr;
-    }
     return meshAsset;
 }
 
@@ -805,6 +801,13 @@ bool parseModel(const ModelSource& source, ModelImport& result, ModelFiles& file
             reader.sourceIsGltf ? &gltfTargets[i] : nullptr);
         if (!mesh) return false;
         modelAsset->meshes.push_back(std::move(mesh));
+    }
+    if (reader.sourceIsGltf && !gltf.readMeshSettings(*modelAsset)) return false;
+    for (auto& mesh : modelAsset->meshes) {
+        if (!mesh->rebuildGeometry()) {
+            Logger::Error("Cannot build triangle acceleration data. mesh=" + mesh->name);
+            return false;
+        }
     }
     if (reader.sourceIsGltf) {
         if (!gltf.readAnimations(*modelAsset)) return false;

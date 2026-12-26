@@ -50,7 +50,7 @@ void applyViewerSceneOptions(ViewerSceneKind kind, RenderFrameOptions& options);
 // 自制几何与其他预设共用资产缓存。返回的节点由场景持有。
 SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset& mesh,
     const char* key, bool castShadows);
-SceneNode* addViewerOrrery(Scene& scene, AssetManager& assets);
+void addGalleryLighting(Scene& scene);
 void addHarborEnvironment(Scene& scene, AssetManager& assets, ViewerSceneKind kind);
 
 // 返回的网格由场景持有。

@@ -41,6 +41,9 @@ struct MeshAsset {
     std::vector<MeshVertex> vertices;
     std::vector<unsigned int> indices;
     Bounds localBounds;
+    // 导入网格提供的绘制初值。风动为局部高度每增加一米对应的最大横向位移（米）。
+    float windBend = 0.f;
+    bool castShadows = true;
     bool hasNormals = false;
     bool hasTexCoords = false;
     bool hasTangents = false;

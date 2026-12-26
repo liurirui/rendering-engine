@@ -884,6 +884,37 @@ void verifyEmissiveStrength(const fs::path& fixtures) {
         !load(R"("emissiveStrength":-1)"), "incorrect glTF emissive strength");
 }
 
+void verifyMeshSettings(const fs::path& fixtures) {
+    const auto trees = fixtures.parent_path().parent_path() / "resources/objects/windtide";
+    for (const auto* file : {"Pine.gltf", "Broadleaf.gltf"}) {
+        const auto tree = importModelAsset((trees / file).generic_string());
+        require(tree && tree->model->meshes.size() == 3, "missing tree layers");
+        for (const auto& mesh : tree->model->meshes) {
+            require(mesh->primitives.size() == 1 && mesh->windBend > 0.f && !mesh->meshKey.empty(),
+                "missing tree motion or subresource identity");
+            const auto& levels = mesh->primitives.front().levels;
+            require(levels.size() == 2 && levels[1].geometricError > 0.f && levels[1].bounds.isValid() &&
+                levels[1].range.indexCount < levels[0].range.indexCount, "missing reduced tree geometry");
+        }
+    }
+    const auto bytes = readImageBytes((fixtures / "packed.gltf").string());
+    const std::string source(bytes.begin(), bytes.end());
+    const auto pos = source.find(R"("indices": 1)");
+    require(pos != std::string::npos, "missing glTF primitive");
+    const auto path = fs::path("model-import-test") / "settings.gltf";
+    const auto load = [&](const char* fields) {
+        std::ofstream(path) << source.substr(0, pos) << R"("extras":{"renderEngine":{)"
+            << fields << "}}," << source.substr(pos);
+        return importModelAsset(path.generic_string());
+    };
+    const auto data = load(R"("windBend":0.125,"castShadows":false)");
+    require(data && data->model->meshes.front()->windBend == .125f &&
+        !data->model->meshes.front()->castShadows, "missing primitive settings");
+    // 首级只有一个三角形，重复引用同一索引不能构成更低精度的 LOD。
+    require(!load(R"("lods":[{"indices":1,"error":1}])") && !load(R"("windBend":-1)"),
+        "invalid glTF mesh settings accepted");
+}
+
 void verifyClearcoat(const fs::path& fixtures) {
     const auto bytes = readImageBytes((fixtures / "packed.gltf").string());
     const std::string source(bytes.begin(), bytes.end());
@@ -1038,6 +1069,7 @@ int main(int argc, char** argv) try {
     verifyNonUnitAnimationTickRate(argv[1]);
     verifyImportedKeys(argv[1]);
     verifyClearcoat(argv[1]);
+    verifyMeshSettings(argv[1]);
     verifyEmissiveStrength(argv[1]);
     verifyUVs(argv[1]);
     verifySamplers(argv[1]);

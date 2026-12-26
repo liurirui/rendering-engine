@@ -517,6 +517,8 @@ struct MeshBinding {
     Bounds bounds;
 
     void publish(Mesh& mesh) const {
+        mesh.windBend = source->windBend;
+        mesh.castShadows = source->castShadows;
         mesh.source = source;
         mesh.range = range;
         mesh.localBounds = bounds;

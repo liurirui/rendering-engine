@@ -1,5 +1,4 @@
 #include "ViewerScene.h"
-#include "OutdoorFoliage.h"
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Assets/MeshResource.h>
 #include <Engine/Scene/Scene.h>
@@ -11,8 +10,6 @@
 namespace realtimerenderingengine {
 namespace {
 using glm::vec3;
-
-vec3 radial(float angle) { return {std::sin(angle),0,std::cos(angle)}; }
 
 SceneNode* district(Scene& scene, const char* name) {
     auto root = std::make_unique<SceneNode>(name);
@@ -120,33 +117,6 @@ void addHarborEnvironment(Scene& scene, AssetManager& assets, ViewerSceneKind ki
         for (int sign : {-1,1})
             placeLight(scene, "琥珀灯光 " + std::to_string(++index), {16 + sign*offset,6.59f,z}, lamp);
     }
-
-    OutdoorFoliage plants;
-    auto* group = district(scene, "岸林与高地花园");
-    int count = 0;
-    const auto grove = [&](vec3 origin, vec3 step, int trees, float size) {
-        for (int i = 0; i < trees; ++i) {
-            const float turn = count*2.39996f;
-            const auto base = origin + float(i)*step + .76f*radial(turn);
-            const auto kind = i%3 ? OutdoorPlant::Deciduous : OutdoorPlant::Pine;
-            auto* node = plants.add(scene, assets, kind, base, size*(1.f+.24f*std::sin(turn)), turn);
-            if (!node || !scene.reparent(node, group)) throw std::runtime_error("Could not attach harbor tree");
-            node->SetName("岸树 " + std::to_string(++count));
-        }
-    };
-    grove({-73,3.5f,-21}, {1,0,3.85f}, 7, 1.4f);
-    grove({-59,3.5f,19}, {3.4f,0,1.9f}, 6, 1.1f);
-    grove({-14,3.5f,40}, {3.3f,0,1.65f}, 7, 1.14f);
-    grove({2,3.5f,54}, {1.85f,0,1.42f}, 4, .93f);
-    grove({30,3.5f,56}, {3.3f,0,-1.9f}, 9, 1.02f);
-    grove({58,3.5f,40}, {.4f,0,-3.5f}, 6, .88f);
-    grove({69,3.5f,-2}, {.8f,0,-3.06f}, 5, 1.23f);
-    grove({-51,11,-5}, {2.52f,0,.8f}, 4, 1.08f);
-    grove({-35,11,-15}, {2.6f,0,0}, 4, 1.14f);
-    grove({-16,11,-16}, {3,0,0}, 5, 1.07f);
-    grove({-38,21,-24}, {2.3f,0,-.52f}, 4, 1.12f);
-    grove({-14,21,-25}, {2.3f,0,-1}, 4, 1.15f);
-    grove({-46,3.5f,-57}, {4.4f,0,-1.8f}, 6, 1.28f);
 }
 
 } // 命名空间 realtimerenderingengine
