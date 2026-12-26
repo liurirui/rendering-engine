@@ -299,7 +299,7 @@ Renderer::PreparedView Renderer::prepareView(const RenderFrameInput& input, cons
     history->feedback.hasPrevious = false;
     // 从这里到发布 HDR 之间的每个失败出口都会中断本槽，其他槽不受影响。
     history->viewId = options.viewId;
-    history->scenePoses.reset();
+    history->scenePoses.clear();
     history->status = ViewHistoryStatus::PreviousFrameFailed;
     return {reconstruction, history, previousCapture, previousFeedback};
 }
@@ -308,6 +308,7 @@ void Renderer::ViewHistory::recordScenePoses(const RenderFrameInput& input, bool
     const RenderQueue* drawnQueue) {
     // 形变的历史姿态只能来自成功绘制的网格。纯 LOD 视图只需保存具备选级能力的实例。
     std::set<const MeshDeformationFrame*> drawnShapes;
+    if (rememberMotion) scenePoses.reserve(input.instances.size());
     if (drawnQueue) {
         for (const auto& item : drawnQueue->opaqueItems) {
             if (item.deformationFrame) drawnShapes.insert(item.deformationFrame.get());
@@ -316,10 +317,19 @@ void Renderer::ViewHistory::recordScenePoses(const RenderFrameInput& input, bool
     for (const auto& instance : input.instances) {
         if (!rememberMotion && !instance.lodPrimitive) continue;
         if (!instance.key || (instance.deformation && !drawnShapes.count(instance.deformation.get()))) continue;
-        if (!scenePoses) scenePoses.emplace();
-        scenePoses->emplace(*instance.key, ScenePose{instance.worldMatrix, instance.meshResource, instance.motionGeneration,
+        scenePoses.push_back({*instance.key, instance.worldMatrix, instance.meshResource, instance.motionGeneration,
             instance.range, instance.geometryRevision, instance.deformation, instance.selectedLevel});
     }
+    // 场景槽的键唯一。挂接顺序通常已按键递增，重排或换父级后才需要重新排序。
+    const auto byKey = [](const ScenePose& a, const ScenePose& b) { return a.key < b.key; };
+    if (!std::is_sorted(scenePoses.begin(), scenePoses.end(), byKey))
+        std::sort(scenePoses.begin(), scenePoses.end(), byKey);
+}
+
+const Renderer::ScenePose* Renderer::ViewHistory::findScenePose(InstanceKey key) const {
+    const auto found = std::lower_bound(scenePoses.begin(), scenePoses.end(), key,
+        [](const ScenePose& pose, InstanceKey target) { return pose.key < target; });
+    return found != scenePoses.end() && found->key == key ? &*found : nullptr;
 }
 
 namespace {
@@ -916,7 +926,7 @@ bool Renderer::synchronizeTargets(float scale) {
     appliedRenderScale_ = scale;
     displayExtent_ = requestedDisplayExtent_;
     for (auto& slot : viewHistories_) {
-        slot.second.scenePoses.reset();
+        slot.second.scenePoses.clear();
         slot.second.gpu = {};
         slot.second.phases = {};
         slot.second.feedback = {};

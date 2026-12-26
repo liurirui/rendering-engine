@@ -31,6 +31,14 @@ struct DrawOrder {
     }
 };
 
+// 编号从 1 开始，默认的 0 表示首次出现。
+template<class T>
+std::size_t firstUseRank(std::unordered_map<const T*, std::size_t>& ranks, const T* resource) {
+    auto& rank = ranks[resource];
+    if (!rank) rank = ranks.size();
+    return rank;
+}
+
 // 各队列独立编号。Shader 沿用名称、宏列表的字典序，不能用哈希值或首次出现顺序替代。
 void assignStateKeys(const std::vector<RenderItem>& items, std::vector<DrawOrder>& order) {
     const auto shaderLess = [](const ShaderHandle* a, const ShaderHandle* b) {
@@ -48,8 +56,8 @@ void assignStateKeys(const std::vector<RenderItem>& items, std::vector<DrawOrder
     meshes.reserve(items.size());
     for (std::size_t i = 0; i < items.size(); ++i) {
         const auto& item = items[i];
-        order[i].material = materials.try_emplace(materialIdentity(item), materials.size()).first->second;
-        order[i].mesh = meshes.try_emplace(item.meshResource.get(), meshes.size()).first->second;
+        order[i].material = firstUseRank(materials, materialIdentity(item));
+        order[i].mesh = firstUseRank(meshes, item.meshResource.get());
         if (i && items[i - 1].sameShader(item))
             ranks.push_back(ranks.back());
         else

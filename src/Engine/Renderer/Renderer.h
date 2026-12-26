@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 NAMESPACE_START
 
@@ -242,6 +243,7 @@ private:
     std::unique_ptr<FrameGpuTimer> gpuTimer_;
     bool gpuTimerProbed_ = false;
     struct ScenePose {
+        InstanceKey key;
         glm::mat4 world;
         std::weak_ptr<const MeshResource> geometry;
         std::uint64_t motionGeneration;
@@ -273,7 +275,9 @@ private:
         std::unique_ptr<Texture2D> externalOutput;
         ExternalUpscaleResult externalResult = ExternalUpscaleResult::InputsUnavailable;
         float timeSeconds = 0.f;
-        std::optional<std::map<InstanceKey, ScenePose>> scenePoses;
+        // 按节点和槽号排序。每帧清掉旧引用，保留连续存储供同一视口复用。
+        std::vector<ScenePose> scenePoses;
+        const ScenePose* findScenePose(InstanceKey key) const;
         ViewHistoryStatus status = ViewHistoryStatus::FirstFrame;
         std::shared_ptr<const FrameSubmission> submission;
         bool hasSubmittedHistory() const { return !submission || submission->submitted; }

@@ -52,6 +52,9 @@ void appendLight(RenderFrameInput& input, const Light& light) {
 static RenderFrameInput extractSceneAt(Scene& scene, float time) {
     const auto visibleNodes = scene.updateAndCollectVisibleRenderNodes();
     RenderFrameInput input;
+    std::size_t slotCount = 0;
+    for (const auto* node : visibleNodes) slotCount += node->getMeshes().size();
+    input.instances.reserve(slotCount);
     input.historyKey = scene.getInstanceId();
     input.meshEditRevision = scene.meshEditRevision();
     input.environmentHdrPath = scene.getEnvironmentHdrPath();
@@ -150,16 +153,15 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
     const bool continuous = history && !options.resetMotionHistory &&
         history->match(options.viewId, input.historyKey, true, view.cameraId) == ViewHistoryStatus::Continuous &&
         history->meshEditRevision == input.meshEditRevision;
-    const auto* poses = continuous && history->scenePoses ? &*history->scenePoses : nullptr;
     const bool needsMotion = options.needsSceneVelocity() || options.usesShutterBlur();
     std::uint32_t candidates = 0, simplified = 0;
     for (auto& instance : input.instances) {
         const ScenePose* last = nullptr;
-        if (poses && instance.key && (instance.lodPrimitive || needsMotion)) {
-            const auto found = poses->find(*instance.key);
-            if (found != poses->end() && found->second.motionGeneration == instance.motionGeneration &&
-                found->second.geometry.lock() == instance.meshResource &&
-                found->second.geometryRevision == instance.geometryRevision) last = &found->second;
+        if (continuous && instance.key && (instance.lodPrimitive || needsMotion)) {
+            const auto* found = history->findScenePose(*instance.key);
+            if (found && found->motionGeneration == instance.motionGeneration &&
+                found->geometry.lock() == instance.meshResource &&
+                found->geometryRevision == instance.geometryRevision) last = found;
         }
         if (instance.lodPrimitive) {
             ++candidates;
