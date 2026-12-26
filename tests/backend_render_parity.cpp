@@ -235,7 +235,7 @@ void verifyDirectionalCascades(RenderContext& context, const FrameCallback& begi
         settings.cascadeCount = count;
         const Camera camera(demo.cameraPosition);
         const RenderQueue queue;
-        const auto plan = directionalShadowCascades(camera.getView(1.f), demo.light->getLight()->direction, settings, queue);
+        const auto plan = planDirectionalShadows(camera.getView(1.f), demo.light->getLight()->direction, settings, queue).cascades;
         require(plan && plan->count == count, "could not plan all requested directional cascade views");
         float startDistance = Camera::nearPlane;
         for (unsigned int index = 0; index < count; ++index) {
@@ -326,7 +326,7 @@ void verifyDirectionalShadowQuality(RenderContext& context, const FrameCallback&
 
     settings.filter = DirectionalShadowFilter::PCF3x3;
     const RenderQueue emptyQueue;
-    const auto plan = directionalShadowCascades(camera.getView(1.f), demo.light->getLight()->direction, settings, emptyQueue);
+    const auto plan = planDirectionalShadows(camera.getView(1.f), demo.light->getLight()->direction, settings, emptyQueue).cascades;
     require(plan && plan->views[0].endDistance < 5.f && plan->views[1].blendStartDistance > 5.f,
         "camera motion fixture did not start in the interior of cascade two");
     const auto rows = glm::transpose(plan->views[1].clipFromWorld);
@@ -405,7 +405,7 @@ void verifyDirectionalShadowQuality(RenderContext& context, const FrameCallback&
     settings.constantBiasTexels = 0.f;
     scene.getRootChildren().front()->getTransform().setLocalScale({4.f, 4.f, 1.f});
     camera.setPosition({demo.cameraPosition.x, demo.cameraPosition.y, receiverZ + settings.maxDistance - .02f});
-    const auto lastPlan = directionalShadowCascades(camera.getView(1.f), demo.light->getLight()->direction, settings, emptyQueue);
+    const auto lastPlan = planDirectionalShadows(camera.getView(1.f), demo.light->getLight()->direction, settings, emptyQueue).cascades;
     glm::vec3 probeOrigin, probeDirection;
     require(lastPlan && camera.getView(1.f).screenRay({size - .5f, size * .5f - .5f}, {size, size}, probeOrigin, probeDirection),
         "could not locate the far clear-depth probe");

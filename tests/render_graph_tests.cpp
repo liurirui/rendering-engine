@@ -42,7 +42,7 @@ void verifyDirectionalShadowFit() {
     const glm::vec3 direction(0, 0, -1);
     const glm::vec4 receiver(0, 0, -5, 1);
     RenderQueue queue;
-    const auto fit = [&] { return directionalShadowMatrix(camera.getView(4.f / 3.f), direction, settings, queue); };
+    const auto fit = [&] { return planDirectionalShadows(camera.getView(4.f / 3.f), direction, settings, queue).single; };
     const auto initial = fit();
     require(initial.has_value(), "could not fit a directional shadow view");
     // 从光空间投影的 X 比例反求每个纹素的世界宽度，然后分别平移四分之一和四分之三纹素。
@@ -67,7 +67,9 @@ void verifyDirectionalShadowFit() {
     require(fit() == extended, "an unrelated caster expanded directional depth");
     for (const unsigned int count : {3u, 4u}) {
         settings.cascadeCount = count;
-        const auto cascades = directionalShadowCascades(camera.getView(4.f / 3.f), direction, settings, queue);
+        const auto plan = planDirectionalShadows(camera.getView(4.f / 3.f), direction, settings, queue);
+        require(plan.single == extended, "cascade planning changed the single shadow fallback");
+        const auto& cascades = plan.cascades;
         require(cascades && cascades->count == count && cascades->views[count - 1].endDistance == 16.f,
             "directional cascades did not cover the requested view range");
         float previous = Camera::nearPlane;
@@ -86,6 +88,18 @@ void verifyDirectionalShadowFit() {
                 glm::all(glm::lessThanEqual(glm::abs(glm::vec3(clipB)), glm::vec3(1))),
                 "the cascade overlap was not covered by both projections");
             previous = current.endDistance;
+        }
+        // 未知范围的投影体应为每个分区单独预留纵深，XY 纹素网格不受影响。
+        queue.shadowCasters.emplace_back();
+        const auto padded = planDirectionalShadows(camera.getView(4.f / 3.f), direction, settings, queue);
+        queue.shadowCasters.pop_back();
+        require(padded.single && padded.cascades && padded.cascades->count == count &&
+            std::abs((*padded.single)[2][2]) < std::abs((*plan.single)[2][2]), "unknown caster lost single-view padding");
+        for (unsigned int index = 0; index < count; ++index) {
+            const auto& before = cascades->views[index].clipFromWorld;
+            const auto& after = padded.cascades->views[index].clipFromWorld;
+            require(before[0] == after[0] && before[1] == after[1] &&
+                std::abs(after[2][2]) < std::abs(before[2][2]), "unknown caster changed cascade fit incorrectly");
         }
     }
     settings.maxDistance = std::numeric_limits<float>::quiet_NaN();

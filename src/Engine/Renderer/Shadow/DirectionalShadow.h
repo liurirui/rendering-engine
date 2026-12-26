@@ -36,12 +36,14 @@ DirectionalShadowFiltering directionalShadowFiltering(const DirectionalShadowSet
 // 将较粗一轴的世界纹素换算为 [0,1] 阴影比较深度单位。
 float directionalShadowDepthPerTexel(const glm::mat4& clipFromWorld, int width, int height);
 
-// 使用未抖动的透视相机和世界空间投影体，返回引擎 [-1, 1] 深度约定的光空间矩阵。
-std::optional<glm::mat4> directionalShadowMatrix(const CameraView& view, const glm::vec3& direction,
-    const DirectionalShadowSettings& settings, const RenderQueue& queue);
+// 单区投影同时用于不支持级联的材质和图集失败时的回退。
+struct DirectionalShadowPlan {
+    std::optional<glm::mat4> single;
+    std::optional<DirectionalShadowCascades> cascades;
+};
 
-// 深度均为相机正向视距。下一层的拟合从前一层的混合起点开始，保证两层同时覆盖交界。
-std::optional<DirectionalShadowCascades> directionalShadowCascades(const CameraView& view,
-    const glm::vec3& direction, const DirectionalShadowSettings& settings, const RenderQueue& queue);
+// 所有分区使用同一未抖动相机和灯空间，输出引擎 [-1, 1] 深度约定的光空间矩阵。
+DirectionalShadowPlan planDirectionalShadows(const CameraView& view, const glm::vec3& direction,
+    const DirectionalShadowSettings& settings, const RenderQueue& queue);
 
 NAMESPACE_END

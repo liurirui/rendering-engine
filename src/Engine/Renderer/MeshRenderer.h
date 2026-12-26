@@ -85,7 +85,7 @@ private:
         std::uint32_t tilesToRender = 0;
     };
 
-    ShadowInput addShadowPass(const DirectionLight* light, const CameraView& stableView,
+    ShadowInput addShadowPass(const DirectionLight* light, const std::optional<glm::mat4>& fittedMatrix,
         const std::shared_ptr<RenderQueue>& queue,
         RenderGraph& graph, glm::mat4& lightSpaceMatrix);
     ShadowInput addCascadeShadowPass(const DirectionalShadowCascades& cascades,

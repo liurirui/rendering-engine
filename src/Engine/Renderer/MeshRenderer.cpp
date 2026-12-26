@@ -545,9 +545,9 @@ bool MeshRenderer::resize(int width, int height) {
     return true;
 }
 
-MeshRenderer::ShadowInput MeshRenderer::addShadowPass(const DirectionLight* light, const CameraView& stableView,
+MeshRenderer::ShadowInput MeshRenderer::addShadowPass(const DirectionLight* light, const std::optional<glm::mat4>& fittedMatrix,
     const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph, glm::mat4& lightSpaceMatrix) {
-    if (!light) return {};
+    if (!light || !fittedMatrix) return {};
     if (!depthMapShader) {
         depthMapShader = assetManager_.getShaderLibrary().getPassStrict(
             ShaderHandle(ShaderLibrary::DepthOnlyShaderName()), ShaderPassType::Shadow);
@@ -555,8 +555,6 @@ MeshRenderer::ShadowInput MeshRenderer::addShadowPass(const DirectionLight* ligh
     if (!depthMapShader) return {};
 
     const auto& settings = light->shadowSettings;
-    const auto fittedMatrix = directionalShadowMatrix(stableView, light->getDirection(), settings, *queue);
-    if (!fittedMatrix) return {};
 
     if (!shadowTarget_) {
         directionalShadowCache_.clear();
@@ -970,9 +968,10 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto* mainLight = input.directionalLight && input.directionalLight->isActive() ? input.directionalLight : nullptr;
     glm::mat4 lightSpaceMatrix(1.0f);
     const auto& shadowView = stableView ? *stableView : view;
-    const auto shadowTarget = addShadowPass(mainLight, shadowView, renderQueue, rg, lightSpaceMatrix);
-    const auto cascades = mainLight ? directionalShadowCascades(shadowView, mainLight->getDirection(),
-        mainLight->shadowSettings, *renderQueue) : std::nullopt;
+    const auto plan = mainLight ? planDirectionalShadows(shadowView, mainLight->getDirection(),
+        mainLight->shadowSettings, *renderQueue) : DirectionalShadowPlan{};
+    const auto shadowTarget = addShadowPass(mainLight, plan.single, renderQueue, rg, lightSpaceMatrix);
+    const auto& cascades = plan.cascades;
     if (!cascades) {
         shadowCascadeAtlas_.reset();
         cascadeShadowCache_.clear();
