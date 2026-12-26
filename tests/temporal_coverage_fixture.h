@@ -205,6 +205,65 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
     check(omitted > 0, "TAAU did not exercise an omitted foreground sample");
 }
 
+// 一个窗棂紧贴墙面，另一个前方有独立的细栏杆。两者在平移中都要保持亮线的总覆盖量。
+template<class AddPlane, class Read>
+void verifyMovingThinLines(Renderer& renderer, Scene& scene, Camera& camera, AddPlane plane, Read read) {
+    RenderFrameOptions options;
+    options.bloom.enabled = false;
+    options.upscaler = UpscalerMode::NativeTaa;
+    const auto start = camera.position();
+    const float pixelWidthAtUnitDepth = 2.f * std::tan(.5f * glm::radians(camera.verticalFov())) / 61.f;
+    constexpr int center = 30 * 97 + 48;
+    constexpr float width = 1.35f;
+    constexpr int warmup = 16, measured = 24;
+    for (bool layered : {false, true}) {
+        const float z = layered ? 0.f : -.99f;
+        const float pixelWidth = (start.z - z) * pixelWidthAtUnitDepth;
+        auto* line = plane(layered ? "coverage/frame" : "coverage/inlay", .5f * width * pixelWidth, z, false);
+        line->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(2.5f);
+        // 深度分别为 2.6、3 和 4。栏杆与墙同色，不改变亮线应有的宽度。
+        const float railPixel = 2.6f * pixelWidthAtUnitDepth;
+        auto* rail = layered ? plane("coverage/rail", .5f * railPixel, .4f, false) : nullptr;
+        if (rail) rail->getTransform().setLocalPosition({1.6f * railPixel, 0, 0});
+        renderer.releaseViewHistory(options.viewId);
+        float inputError = 0.f, outputError = 0.f, bias = 0.f, peak = 0.f;
+        for (int i = 0; i < warmup + measured; ++i) {
+            const float shift = (i - 20) * .1f;
+            camera.setPosition(start - glm::vec3(shift * pixelWidth, 0, 0));
+            const auto frame = renderer.renderFrame(scene, camera, options);
+            if (i < warmup) continue;
+            if (!frame.nativeTaaApplied || !frame.temporalResolvedHistory || !frame.currentSceneHistory)
+                throw std::runtime_error("native TAA missing during camera translation");
+            const auto input = read(frame.currentSceneHistory);
+            const auto output = read(frame.temporalResolvedHistory);
+            float raw = 0.f, resolved = 0.f, brightest = 0.f;
+            // 扣除墙面亮度 0.5，再除以亮线与墙的辐亮度差 2，积分结果为像素宽度。
+            for (int x = -5; x <= 5; ++x) {
+                raw += (input[center + x].r - .5f) / 2.f;
+                resolved += (output[center + x].r - .5f) / 2.f;
+                brightest = (std::max)(brightest, output[center + x].r);
+            }
+            inputError += (raw - width) * (raw - width);
+            outputError += (resolved - width) * (resolved - width);
+            bias += resolved - width;
+            peak += brightest;
+        }
+        std::cout << "Thin line layered=" << layered << " width RMS=" << std::sqrt(inputError / measured)
+            << " -> " << std::sqrt(outputError / measured) << " bias=" << bias / measured << " peak=" << peak / measured << std::endl;
+        // 宽度均方根误差降至单帧采样的三分之一以内，平均偏差不超过 0.15 像素，峰值保留至少六成对比度。
+        if (!(9.f * outputError <= inputError && std::abs(bias) <= .15f * measured && peak >= 1.7f * measured))
+            throw std::runtime_error("camera translation lost thin-line stability or contrast");
+        line->setVisible(false);
+        camera.setPosition(start - glm::vec3(2.f * pixelWidth, 0, 0));
+        const auto exposed = read(renderer.renderFrame(scene, camera, options).temporalResolvedHistory);
+        for (int x = -5; x <= 5; ++x)
+            if (std::abs(exposed[center + x].r - .5f) > .002f)
+                throw std::runtime_error("camera translation retained a removed line");
+        if (rail) rail->setVisible(false);
+    }
+    camera.setPosition(start);
+}
+
 // 大三角形的包围框覆盖全屏，实际只覆盖左下半幅。中间竖条写入更近的深度。
 // 三层使用相同辐亮度，使反馈变化只来自透明响应和明确设置的背景运动。
 template<class Context, class ReadColor>
@@ -401,6 +460,8 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
             "nearest-depth rejection or left edge clamp changed during temporal filtering");
     }
     backdrop->getTransform().setLocalPosition({0, 0, 0});
+    verifyMovingThinLines(renderer, scene, camera, plane,
+        [&](const Texture2D* texture) { return read(context, texture); });
     occluder->setVisible(true);
     verifyTemporalEdges(renderer, scene, camera, *occluder, plane,
         [&](const Texture2D* texture) { return read(context, texture); });
