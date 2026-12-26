@@ -18,7 +18,7 @@
 #include <RHI/Shader.h>
 #include <RHI/Vulkan/VulkanRenderContext.h>
 #define GLFW_INCLUDE_NONE
-#include <glfw3.h>
+#include <GLFW/glfw3.h>
 #include "ViewerWindowInput.h"
 #include "ViewerWindowPresentation.h"
 #include "ViewerWindowRecovery.h"

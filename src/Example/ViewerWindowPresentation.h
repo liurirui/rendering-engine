@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Application/ViewerPresentation.h>
-#include <glfw3.h>
+#include <GLFW/glfw3.h>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>

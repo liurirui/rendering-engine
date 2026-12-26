@@ -18,12 +18,13 @@ public:
 
     bool initialize(GLFWwindow* window, PlatformInit initializePlatform);
     void makeCurrent() const;
-    void beginFrame() const;
+    void beginFrame();
     ImDrawData* finishFrame() const;
     void shutdown();
 
 private:
     ImGuiContext* context_ = nullptr;
+    bool gamepadReady_ = false;
 };
 
 }

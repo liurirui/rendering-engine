@@ -1,6 +1,6 @@
 #include <glad.h>
 #define GLFW_INCLUDE_NONE
-#include <glfw3.h>
+#include <GLFW/glfw3.h>
 #include <Application/MaterialTextures.h>
 #include <Editor/EditorUI.h>
 #include <Editor/WorkbenchInput.h>
@@ -51,6 +51,8 @@ void verifyCameraFocus(GLFWwindow* window) {
     GlfwImGuiContext ui;
     require(ui.initialize(window, ImGui_ImplGlfw_InitForOpenGL), "input context unavailable");
     auto& io = ImGui::GetIO();
+    require((io.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard) && !(io.ConfigFlags & ImGuiConfigFlags_NavEnableGamepad),
+        "keyboard navigation should not require a joystick service");
     io.IniFilename = nullptr;
     io.Fonts->Build();
     Camera camera(glm::vec3(0, 0, 3));
@@ -154,6 +156,20 @@ void verifyCameraFocus(GLFWwindow* window) {
     require(std::string_view(search) == "WER" && camera.position() == stationary, "text editing moved the camera");
     std::cout << "Search=" << search << " camera unchanged, no tool command" << '\n';
     verifyWorkbenchText();
+
+    // 独立探测平台能否初始化，未接手柄也应允许开启导航。初始化失败时下一帧不能继续轮询。
+    require(glfwGetError(nullptr) == GLFW_NO_ERROR, "unexpected GLFW error during keyboard input");
+    glfwJoystickPresent(GLFW_JOYSTICK_1);
+    const bool available = glfwGetError(nullptr) == GLFW_NO_ERROR;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    for (int frame = 0; frame < 2; ++frame) {
+        ui.beginFrame();
+        panel(false);
+        require(bool(io.ConfigFlags & ImGuiConfigFlags_NavEnableGamepad) == available &&
+            (io.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard) && glfwGetError(nullptr) == GLFW_NO_ERROR,
+            "gamepad request was not isolated from keyboard input");
+    }
+    std::cout << "Gamepad service available=" << available << '\n';
 }
 
 void verifyWorkbenchText() {

@@ -55,7 +55,7 @@
 #include "../src/Example/ViewerProjectReplay.h"
 #include "../src/Example/OpenGLPresentation.h"
 #define GLFW_INCLUDE_NONE
-#include <glfw3.h>
+#include <GLFW/glfw3.h>
 #include "../src/Example/ViewerTemporalInput.h"
 #include <glm/gtc/matrix_transform.hpp>
 

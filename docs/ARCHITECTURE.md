@@ -909,7 +909,8 @@ example
 - `src/Example` 显式声明 Viewer 和宿主桥的源文件，官方 ImGui backend 统一从 `src/3rdparty/imgui/backends` 编译。
 - `src/Editor/EditorUI.*` 负责模型和贴图选择、渲染统计、Shader 热重载入口及后处理控制。
 - `Engine` 通过 `target_link_libraries(... PUBLIC ...)` 声明 Assimp、stb_image、GLAD 等静态库依赖，最终应用不再重复手工列出底层库。
-- 为当前平铺式 GLFW 头文件增加 `<GLFW/glfw3.h>` 兼容转发头，以匹配官方 backend 的标准 include 方式。
+- 仅 Viewer 或测试需要窗口依赖时，顶层 CMake 才加入官方 GLFW 3.4 子模块。宿主桥和图形测试直接链接 `glfw` 目标，由目标传递头文件路径并随构建配置选择运行库。
+- Editor 通过 ImGui 导航标志表达手柄请求。Example 的 `GlfwImGuiContext` 在首次请求时检查 GLFW 手柄服务，初始化失败后关闭本次请求，允许用户重试。键鼠路径不初始化手柄服务。
 
 这样调整的原因是隔离运行时引擎和开发期工具：未来可以构建不带 ImGui 的纯 Runtime，同时编辑器面板不会继续侵入 `Example/main.cpp`。
 

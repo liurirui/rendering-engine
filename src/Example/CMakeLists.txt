@@ -3,15 +3,14 @@ get_filename_component(CURRENT_DIR ${CMAKE_CURRENT_LIST_FILE} PATH)
 
 include_directories("${CURRENT_DIR}/..")
 
-find_package(glfw REQUIRED)
 set(viewer_imgui_backends "${CMAKE_SOURCE_DIR}/src/3rdparty/imgui/backends")
 
 add_library(viewer_ui_window STATIC
     GlfwImGuiContext.cpp GlfwImGuiContext.h
     "${viewer_imgui_backends}/imgui_impl_glfw.cpp")
 target_include_directories(viewer_ui_window PUBLIC
-    "${CURRENT_DIR}/.." "${viewer_imgui_backends}" ${glfw_INCLUDE_DIRS})
-target_link_libraries(viewer_ui_window PUBLIC imgui ${glfw_LIBRARIES})
+    "${CURRENT_DIR}/.." "${viewer_imgui_backends}")
+target_link_libraries(viewer_ui_window PUBLIC imgui glfw)
 
 add_library(viewer_ui_gl STATIC
     OpenGLWorkbenchUi.cpp OpenGLWorkbenchUi.h

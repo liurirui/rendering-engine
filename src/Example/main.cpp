@@ -7,7 +7,7 @@
 #include "OpenGLGraphViewer.h"
 
 #include <glad.h>
-#include <glfw3.h>
+#include <GLFW/glfw3.h>
 #include "ViewerWindowInput.h"
 #include "ViewerLightingReplay.h"
 #include "ViewerWindowPresentation.h"
@@ -40,10 +40,6 @@
 #include <windows.h>
 #include <psapi.h>
 #include <shellapi.h>
-
-#if defined(_MSC_VER) && (_MSC_VER >= 1900) && !defined(IMGUI_DISABLE_WIN32_FUNCTIONS)
-#pragma comment(lib, "legacy_stdio_definitions")
-#endif
 
 #include <Application/ViewerProfiler.h>
 #include <Application/ViewerMemory.h>

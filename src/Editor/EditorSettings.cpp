@@ -282,6 +282,7 @@ void EditorUI::drawWindowControls(EditorWindowControls* windowControls) {
         ImGui::Text(uiText("Window %d x %d, UI %.0f%%"), status.logicalSize.x, status.logicalSize.y, status.uiScale * 100.f);
         ImGui::Text(uiText("Framebuffer %d x %d"), status.framebufferSize.x, status.framebufferSize.y);
         ImGui::Checkbox(uiText("VSync"), &windowControls->requested.vsync);
+        ImGui::CheckboxFlags(uiText("Gamepad navigation"), &ImGui::GetIO().ConfigFlags, ImGuiConfigFlags_NavEnableGamepad);
         ImGui::SliderInt(fieldLabel(uiText("Frame limit (FPS)")).c_str(), &windowControls->requested.frameLimit, 0,
             ViewerPresentationSettings::maximumFrameLimit, "%d", ImGuiSliderFlags_AlwaysClamp);
         if (windowControls->requested.frameLimit == 0) ImGui::TextDisabled(uiText("Frame limit off"));

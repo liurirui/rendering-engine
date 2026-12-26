@@ -611,6 +611,7 @@ const char* translation(std::string_view key) {
         {"Window %d x %d, UI %.0f%%", "窗口 %d x %d，界面 %.0f%%"},
         {"Framebuffer %d x %d", "帧缓冲 %d x %d"},
         {"VSync", "垂直同步 (VSync)"},
+        {"Gamepad navigation", "手柄导航"},
         {"Frame limit (FPS)", "帧率上限 (FPS)"},
         {"Frame limit off", "不限帧"},
         {"Light Markers", "光源标记"},

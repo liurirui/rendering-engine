@@ -2,7 +2,7 @@
 #include <Editor/WorkbenchText.h>
 
 #include <Engine/Base/Logger.h>
-#include <glfw3.h>
+#include <GLFW/glfw3.h>
 #include <imgui_internal.h>
 #include <array>
 #include <fstream>

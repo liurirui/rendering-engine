@@ -1,7 +1,7 @@
 #include <glad.h>
 #include "mesh_upload_fixture.h"
 #define GLFW_INCLUDE_NONE
-#include <glfw3.h>
+#include <GLFW/glfw3.h>
 #include <Engine/Assets/AssetManager.h>
 #include <Application/MaterialTextures.h>
 #include <Application/ViewerMemory.h>
