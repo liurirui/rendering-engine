@@ -74,12 +74,9 @@ void verifyIblCache(realtimerenderingengine::RenderContext& context, const char*
     material->material.roughness = .65f;
     material->material.metallic = 0.f;
     material->material.ambientColor = glm::vec3(.05f);
-    auto instance = std::make_unique<Mesh>();
-    instance->resource = mesh_test::upload(assets, "tests:ibl-cache", mesh);
-    require(instance->resource != nullptr, "IBL cache probe upload failed");
-    instance->hasNormals = true;
+    auto instance = Mesh::fromAsset(assets.loadProceduralMesh("tests:ibl-cache", mesh));
+    require(instance != nullptr, "IBL cache probe upload failed");
     instance->materialAsset = material;
-    instance->localBounds = mesh.localBounds;
     auto node = std::make_unique<SceneNode>("Diffuse IBL probe");
     node->addMesh(std::move(instance));
     require(scene.attach(std::move(node)), "IBL cache probe attachment failed");

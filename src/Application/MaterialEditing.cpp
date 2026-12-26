@@ -71,14 +71,16 @@ std::vector<SceneNode::Id> MaterialTarget::affectedNodes(Scene& scene) const {
 namespace {
 // 不允许共享编辑把没有该坐标集的继承对象指向缺失属性。
 bool supportsUV(Scene& scene, const MaterialTarget& target, const Mesh& mesh, std::string_view id, unsigned set) {
-    if (!mesh.resource || !mesh.resource->hasUV(set)) return false;
+    const auto* geometry = mesh.gpuResource();
+    if (!geometry || !geometry->hasUV(set)) return false;
     if (target.scope() == MaterialScope::Instance) return true;
     const auto asset = mesh.effectiveMaterialAsset();
     for (const auto* node : scene.getMeshNodes()) {
         for (const auto& slot : node->getMeshes()) {
             if (slot->effectiveMaterialAsset() != asset) continue;
             if (slot->materialInstance && slot->materialInstance->overrides.find(id)) continue;
-            if (!slot->resource || !slot->resource->hasUV(set)) return false;
+            const auto* other = slot->gpuResource();
+            if (!other || !other->hasUV(set)) return false;
         }
     }
     return true;

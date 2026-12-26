@@ -67,13 +67,10 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
         material->material.opacity = opacity;
         material->material.roughness = .12f;
         material->material.alphaMode = opacity == 1.f ? MaterialAlphaMode::Opaque : MaterialAlphaMode::Blend;
-        auto instance = std::make_unique<Mesh>();
-        instance->resource = mesh_test::upload(assets, name, mesh);
-        instance->localBounds = mesh.localBounds;
-        instance->hasNormals = true;
+        auto instance = Mesh::fromAsset(assets.loadProceduralMesh(name, mesh));
+        require(instance != nullptr, "SSR fixture mesh could not upload");
         instance->materialAsset = material;
         instance->castShadows = false;
-        require(instance->resource != nullptr, "SSR fixture mesh could not upload");
         auto node = std::make_unique<SceneNode>(name);
         node->getTransform().setLocalPosition(position);
         node->addMesh(std::move(instance));

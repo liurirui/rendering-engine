@@ -25,7 +25,6 @@ private:
         MeshTarget target;
         std::shared_ptr<const ModelAsset> model;
         std::shared_ptr<const MeshAsset> before;
-        std::shared_ptr<MeshResource> resource;
         std::uint64_t revision;
         std::optional<MeshRange> range;
         std::size_t lod;

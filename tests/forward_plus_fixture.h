@@ -90,10 +90,8 @@ void verifyForwardPlus(RenderContext& context, const char* backend, bool expectC
             mesh.localBounds.encapsulate(vertex.position);
         }
         mesh.indices = {0, 1, 2, 0, 2, 3};
-        auto surface = std::make_unique<Mesh>();
-        surface->resource = mesh_test::upload(assets, key, mesh);
-        surface->localBounds = mesh.localBounds;
-        surface->hasNormals = true;
+        auto surface = Mesh::fromAsset(assets.loadProceduralMesh(key, mesh));
+        require(surface != nullptr, "Forward+ fixture surface upload failed");
         surface->castShadows = castShadows;
         auto material = std::make_shared<MaterialAsset>();
         material->material.workflow = MaterialWorkflow::MetallicRoughness;
@@ -107,7 +105,6 @@ void verifyForwardPlus(RenderContext& context, const char* backend, bool expectC
         }
         surface->materialAsset = std::move(material);
         auto node = std::make_unique<SceneNode>(key);
-        require(surface->resource != nullptr, "Forward+ fixture surface upload failed");
         node->addMesh(std::move(surface));
         require(scene.attach(std::move(node)), "Forward+ fixture scene attachment failed");
     };

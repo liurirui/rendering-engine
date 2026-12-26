@@ -84,7 +84,7 @@ inline void verifyMissingUV(realtimerenderingengine::AssetManager& assets, shade
     require(!editMaterial(history, mixed, shared, {{"uv.baseColor", uv}}), "absent shared UV accepted");
     auto dualNode = std::make_unique<SceneNode>("dual");
     auto copy = std::make_unique<Mesh>(first);
-    copy->resource = mesh.resource;
+    copy->source = mesh.geometryAsset();
     copy->resetMaterialInstance();
     auto* both = copy.get();
     dualNode->addMesh(std::move(copy));
@@ -125,7 +125,7 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         quad.localBounds.encapsulate(position);
     }
     quad.indices = {0, 1, 2, 0, 2, 3};
-    const auto geometry = mesh_test::upload(assets, "opaque-color:quad", quad);
+    const auto geometry = assets.loadProceduralMesh("opaque-color:quad", quad);
     require(geometry != nullptr, "opaque color fixture mesh could not be uploaded");
     const auto addSurface = [&](const char* name, glm::vec3 position, glm::vec2 halfExtent,
         glm::vec3 emission, float opacity) {
@@ -135,11 +135,9 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         material->material.emissiveColor = emission;
         material->material.opacity = opacity;
         material->material.alphaMode = opacity == 1.f ? MaterialAlphaMode::Opaque : MaterialAlphaMode::Blend;
-        auto mesh = std::make_unique<Mesh>();
-        mesh->resource = geometry;
+        auto mesh = Mesh::fromAsset(geometry);
+        require(mesh != nullptr, "cannot bind shared panel geometry");
         mesh->materialAsset = material;
-        mesh->localBounds = quad.localBounds;
-        mesh->hasNormals = true;
         mesh->castShadows = false;
         auto node = std::make_unique<SceneNode>(name);
         node->getTransform().setLocalPosition(position);
@@ -259,7 +257,6 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         auto node = std::make_unique<SceneNode>("two slots");
         node->addMesh(std::make_unique<Mesh>());
         auto& part = *node->getMeshes().front();
-        part.resource = resource;
         part.source = source;
         part.localBounds = quad.localBounds;
         part.materialAsset = left;
@@ -267,7 +264,7 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         auto& whole = *node->getMeshes().back();
         part.range = MeshRange{3, 3};
         require(shorter->resource->isValid() && reload.attach(std::move(node)) && reload.refreshModel(model) == 1 &&
-            whole.resource == shorter->resource && part.resource == resource && part.source == source &&
+            whole.geometryAsset()->resource == shorter->resource && part.geometryAsset()->resource == resource && part.source == source &&
             part.range == MeshRange{3, 3}, "shortened mesh displaced an explicit segment");
         beginFrame();
         const auto restored = renderer.renderFrame(reload, camera, rangeOptions);
@@ -409,7 +406,7 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
                 !front.visible && copy.originalMaterialAsset() == originalMaterial &&
                 copy.effectiveMaterialAsset() == front.materialAsset && copy.hasMaterialBindingOverride() &&
                 front.geometryAsset() == peer.geometryAsset() && front.geometryAsset() != initial &&
-                copy.geometryAsset() != front.geometryAsset() && front.hasTangents && copy.hasTangents,
+                copy.geometryAsset() != front.geometryAsset() && front.geometryAsset()->hasTangents && copy.geometryAsset()->hasTangents,
                 "mesh project lost picking, visibility, original material or shared geometry");
             Renderer viewport(context, projectAssets);
             viewport.resize(81, 47);
@@ -582,7 +579,7 @@ void main() {
         require(model && model->meshes.size() == 1, "two-UV mesh upload failed");
         auto resource = model->meshes.front()->resource;
         require(resource && resource->hasUV(0) && resource->hasUV(1) && !resource->hasUV(2) &&
-            !geometry->hasUV(0) && !geometry->hasUV(1), "wrong uploaded UV capabilities");
+            !geometry->resource->hasUV(0) && !geometry->resource->hasUV(1), "wrong uploaded UV capabilities");
         const ShaderHandle probe("tests/uv-input");
         assets.getShaderLibrary().registerPass(probe.name, ShaderPassType::Forward,
             {(sources.root / "uv.vert").generic_string(), (sources.root / "uv.frag").generic_string(), ""});
@@ -606,11 +603,11 @@ void main() {
             vertex.texCoords = {.125f, .25f};
             vertex.texCoords1 = {.625f, .5f + .5f * vertex.position.y};
         }
-        const auto mappedGeometry = mesh_test::upload(assets, "opaque-color:uv-transform", mapped);
+        const auto mappedGeometry = assets.loadProceduralMesh("opaque-color:uv-transform", mapped);
         require(mappedGeometry != nullptr, "UV transform geometry unavailable");
         auto* node = addSurface("Mapped", {0, 0, 1.5f}, {.6f, .6f}, {}, 1.f);
         auto& mesh = *node->getMeshes().front();
-        mesh.resource = mappedGeometry;
+        mesh.source = mappedGeometry;
         auto& source = mesh.materialAsset->material;
         source.ambientColor = source.diffuseColor = glm::vec3(1.f);
         const unsigned char colors[] = {255,0,0,255, 0,255,0,255, 0,0,255,0, 255,255,255,255};

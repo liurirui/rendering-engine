@@ -43,13 +43,10 @@ void verifySceneTransmission(realtimerenderingengine::RenderContext& context, co
         material->material.workflow = MaterialWorkflow::MetallicRoughness;
         material->material.diffuseColor = glm::vec3(0.f);
         material->material.emissiveColor = emissive;
-        auto mesh = std::make_unique<Mesh>();
-        mesh->resource = mesh_test::upload(assets, name, quad);
-        mesh->localBounds = quad.localBounds;
-        mesh->hasNormals = true;
+        auto mesh = Mesh::fromAsset(assets.loadProceduralMesh(name, quad));
+        require(mesh != nullptr, "transmission fixture mesh could not upload");
         mesh->materialAsset = material;
         mesh->castShadows = false;
-        require(mesh->resource != nullptr, "transmission fixture mesh could not upload");
         auto node = std::make_unique<SceneNode>(name);
         node->getTransform().setLocalPosition(center);
         node->addMesh(std::move(mesh));

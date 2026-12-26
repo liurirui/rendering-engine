@@ -1075,7 +1075,7 @@ std::array<Sample, 3> capture(RenderContext& context, const FrameCallback& begin
         extracted.pointLights.front()->getPosition() == glm::vec3(-.3f, .4f, 1.5f) &&
         extracted.lightLifetime && extracted.lightLifetime->size() == 2,
         "scene extraction lost world identity or lights");
-    require(!extracted.instances.empty() && extracted.instances.front().meshResource == scene.getMeshNodes().front()->getMeshes().front()->resource,
+    require(!extracted.instances.empty() && extracted.instances.front().meshResource == scene.getMeshNodes().front()->getMeshes().front()->geometryAsset()->resource,
         "scene extraction lost shared geometry");
     const auto originalWorld = extracted.instances.front().worldMatrix;
     transform.setLocalPosition(glm::vec3(30.f, 0.f, 0.f));
@@ -6432,10 +6432,10 @@ void verifySceneVelocityHistory(RenderContext& context, AssetManager& assets, Re
     AssetManager otherAssets(context, ".");
     Scene other("Replacement surface");
     require(addViewerBloomSample(other, otherAssets), "could not create independent geometry");
-    auto& geometry = node->getMeshes().front()->resource;
-    const auto replacement = other.getMeshNodes().front()->getMeshes().front()->resource;
-    require(geometry != replacement, "fixture reused the same geometry");
-    geometry = replacement;
+    auto& slot = *node->getMeshes().front();
+    const auto replacement = other.getMeshNodes().front()->getMeshes().front()->geometryAsset();
+    require(slot.gpuResource() != replacement->resource.get(), "fixture reused the same geometry");
+    slot.source = replacement;
     check({0, 0}, false);
     check({0, 0}, true);
     scene.detach(node).reset();

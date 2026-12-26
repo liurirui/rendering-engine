@@ -158,14 +158,8 @@ SceneNode* OutdoorFoliage::add(Scene& scene, AssetManager& assets, OutdoorPlant 
     node->getTransform().setLocalScale(vec3(scale));
     node->getTransform().setLocalRotation({0, glm::degrees(yawRadians), 0});
     for (const auto& part : geometry->primitives) {
-        auto mesh = std::make_unique<Mesh>();
-        mesh->name = geometry->name + " / " + part.id;
-        mesh->source = geometry;
-        mesh->primitiveId = part.id;
-        mesh->materialSlot = part.materialSlot;
-        mesh->materialAsset = geometry->materials.at(part.materialSlot);
-        mesh->publishGeometry(geometry);
-        if (!mesh->matchesGeometryRange()) return nullptr;
+        auto mesh = Mesh::fromAsset(geometry, part.id);
+        if (!mesh) return nullptr;
         // 同根各段使用相同剪切幅度，避免树冠与树干在风中分离。
         mesh->windBend = .022f;
         node->addMesh(std::move(mesh));

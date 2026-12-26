@@ -713,9 +713,11 @@ static void verifyMeshRanges(FaultInjectingContext& context) {
 
     Scene scene("mesh ranges");
     auto node = std::make_unique<SceneNode>();
-    node->addMesh(std::make_unique<Mesh>());
+    auto slot = Mesh::fromAsset(shared);
+    require(slot && slot->gpuResource() == resource.get() && !Mesh::fromAsset(shared, "missing"),
+        "asset binding lost shared geometry or accepted an unknown primitive");
+    node->addMesh(std::move(slot));
     auto& mesh = *node->getMeshes().front();
-    mesh.resource = resource;
     mesh.range = MeshRange{0, 3};
     mesh.materialAsset = std::make_shared<MaterialAsset>();
     require(scene.attach(std::move(node)), "range scene attach failed");
@@ -746,13 +748,13 @@ static void verifyMeshRanges(FaultInjectingContext& context) {
         "direct segment validation or triangle accounting failed");
 }
 
-static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshResource>& geometry) {
+static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshAsset>& geometry) {
     Scene scene("instance keys");
     const auto addNode = [&] {
         auto node = std::make_unique<SceneNode>("shared geometry");
         node->addMesh(std::make_unique<Mesh>());
         auto mesh = std::make_unique<Mesh>();
-        mesh->resource = geometry;
+        mesh->source = geometry;
         node->addMesh(std::move(mesh));
         auto* mounted = node.get();
         require(scene.attach(std::move(node)), "could not mount instance key fixture");
@@ -774,7 +776,7 @@ static void verifyExtractedInstanceKeys(const std::shared_ptr<MeshResource>& geo
     first->getTransform().setLocalPosition(glm::vec3(2.f, 0.f, 0.f));
     second->getTransform().setLocalPosition(glm::vec3(3.f, 0.f, 0.f));
     const auto previous = extractRenderFrameInput(scene);
-    first->getMeshes().front()->resource = geometry;
+    first->getMeshes().front()->source = geometry;
     const InstanceKey sibling{first->getId(), 0};
     require(!(sibling == a) && scene.reparent(first, second) && keys() == std::vector<InstanceKey>{b, sibling, a},
         "reparenting or enabling a sibling submesh changed an existing key");
@@ -3062,7 +3064,7 @@ private:
             const auto& first = *nodes.at(0)->getMeshes().front();
             const auto& second = *nodes.at(1)->getMeshes().front();
             require(first.sourceModel && first.sourceModel == second.sourceModel &&
-                first.resource == second.resource && first.materialAsset == second.materialAsset,
+                first.geometryAsset()->resource == second.geometryAsset()->resource && first.materialAsset == second.materialAsset,
                 "fixed project lost shared model, mesh or material identity");
             const auto a = first.resolvedMaterial();
             const auto b = second.resolvedMaterial();
@@ -3330,7 +3332,7 @@ private:
         auto& a = *nodes.at(0)->getMeshes().front();
         auto& b = *nodes.at(1)->getMeshes().front();
         require(a.sourceModel->version.assetId == identified.id && !a.sourceModel->version.options.flipUVs &&
-            a.resource == b.resource && a.materialAsset == b.materialAsset &&
+            a.geometryAsset()->resource == b.geometryAsset()->resource && a.materialAsset == b.materialAsset &&
             a.resolvedMaterial().diffuseColor == red && b.resolvedMaterial().diffuseColor != red &&
             !a.resolvedMaterial().emissiveMap && b.resolvedMaterial().emissiveMap &&
             a.resolvedMaterial().roughness == .625f && b.resolvedMaterial().roughness == .625f,
@@ -3825,7 +3827,7 @@ static void verifyModelPlayback(FaultInjectingContext& context) {
         "animated mesh nodes did not retain their uploaded geometry slots");
     const auto& meshA = *meshNodeA->getMeshes().front();
     const auto& meshB = *meshNodeB->getMeshes().front();
-    require(meshA.resource && meshA.resource == meshB.resource, "animation instances duplicated their source geometry");
+    require(meshA.geometryAsset()->resource && meshA.geometryAsset()->resource == meshB.geometryAsset()->resource, "animation instances duplicated their source geometry");
 
     ModelPlaybackState first;
     first.sample.first = ModelClipSample{1, 0.};
@@ -4879,7 +4881,7 @@ static void verifyModelPublication(FaultInjectingContext& context) {
     require(nodes.size() == 2, "missing shared instances");
     auto& edited = *nodes[0]->getMeshes().front();
     auto& other = *nodes[1]->getMeshes().front();
-    require(edited.materialAsset && edited.materialAsset == other.materialAsset && edited.resource == other.resource,
+    require(edited.materialAsset && edited.materialAsset == other.materialAsset && edited.geometryAsset()->resource == other.geometryAsset()->resource,
         "instances did not share source data");
     const glm::vec3 red(1, 0, 0);
     edited.materialAsset->material.diffuseColor = glm::vec3(1);
@@ -4888,14 +4890,14 @@ static void verifyModelPublication(FaultInjectingContext& context) {
     require(edited.resolvedMaterial().diffuseColor == red && other.resolvedMaterial().diffuseColor == glm::vec3(1) &&
         edited.resolvedMaterial().roughness == .123f && other.resolvedMaterial().roughness == .123f,
         "editing color blocked roughness propagation or affected another instance");
-    std::weak_ptr<MeshResource> oldResource = edited.resource;
+    std::weak_ptr<MeshResource> oldResource = edited.geometryAsset()->resource;
     auto updated = assets.reimportModelAsset(legacy);
-    require(updated && updated != original && edited.resource == original->meshes.front()->resource,
+    require(updated && updated != original && edited.geometryAsset()->resource == original->meshes.front()->resource,
         "upload mutated a live scene");
     updated->meshes.front()->material->material.roughness = .625f;
     original.reset();
     auto sibling = std::make_unique<Mesh>();
-    sibling->resource = first->meshes.front()->resource;
+    sibling->source = first->meshes.front();
     nodes[0]->addMesh(std::move(sibling));
     require(scene.attach(Scene::instantiateModel(*first), nodes[0]), "could not attach independent child");
     {
@@ -4912,7 +4914,7 @@ static void verifyModelPublication(FaultInjectingContext& context) {
         require(reset == 2 && retained == 3, "missing refreshed meshes, sibling slot or child instances");
     }
     require(oldResource.expired(), "old resource did not retire after last snapshot");
-    require(edited.resource == updated->meshes.front()->resource && other.resource == edited.resource &&
+    require(edited.geometryAsset()->resource == updated->meshes.front()->resource && other.geometryAsset()->resource == edited.geometryAsset()->resource &&
         edited.materialInstance->baseMaterial == updated->meshes.front()->material &&
         edited.resolvedMaterial().diffuseColor == red && edited.resolvedMaterial().roughness == .625f &&
         other.resolvedMaterial().roughness == .625f && !other.materialInstance && scene.refreshModel(*updated) == 0,
@@ -5396,7 +5398,7 @@ static void verifyModelQueue(FaultInjectingContext& context) {
     require(instances.size() == 4, "repeated load lost an instance");
     instances[0]->getTransform().setLocalPosition({3, 0, 0});
     require(instances[2]->getTransform().localPosition().x == 0 &&
-        instances[0]->getMeshes().front()->resource == instances[2]->getMeshes().front()->resource,
+        instances[0]->getMeshes().front()->geometryAsset()->resource == instances[2]->getMeshes().front()->geometryAsset()->resource,
         "shared model instances lost independent transforms");
 
     auto cancelled = queue.request(red, 15).value();
@@ -5661,7 +5663,7 @@ static void run() {
         verifyMeshPrimitives(primitiveAssets, context);
         verifyMeshEditing(context, primitiveAssets);
     }
-    verifyExtractedInstanceKeys(red->meshes.front()->resource);
+    verifyExtractedInstanceKeys(red->meshes.front());
     verifyMaterialSnapshots(red->meshes.front()->resource);
     Material& r = red->meshes[0]->material->material;
     Material& g = green->meshes[0]->material->material;
@@ -6327,7 +6329,7 @@ void main() {
         scene.createModel("tests/fixtures/red.gltf", assets); scene.createModel("tests/fixtures/green.gltf", assets);
         renderer.render(scene, camera, options);
         auto* secondRed = scene.getMeshNodes()[3];
-        require(secondRed->getMeshes().front()->resource == occluder->getMeshes().front()->resource &&
+        require(secondRed->getMeshes().front()->geometryAsset()->resource == occluder->getMeshes().front()->geometryAsset()->resource &&
             std::abs(secondRed->getTransform().worldMatrix()[3].x) < 1e-5f,
             "repeated model did not share geometry with independent world transforms");
         RecoveryShaderSource radialSource("radial");

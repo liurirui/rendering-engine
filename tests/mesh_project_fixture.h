@@ -74,12 +74,8 @@ void verifyMeshProject(Context& context) {
         auto& mounted = *node;
         for (const auto& part : geometry->primitives) {
             for (int i = 0; i < 2; ++i) {
-                auto mesh = std::make_unique<Mesh>();
-                mesh->source = geometry;
-                mesh->primitiveId = part.id;
-                mesh->materialSlot = part.materialSlot;
-                mesh->materialAsset = geometry->materials.at(part.materialSlot);
-                mesh->publishGeometry(geometry);
+                auto mesh = Mesh::fromAsset(geometry, part.id);
+                check(mesh != nullptr, "mesh project primitive binding failed");
                 node->addMesh(std::move(mesh));
             }
         }
@@ -202,7 +198,7 @@ void verifyMeshProject(Context& context) {
             a.effectiveMaterialAsset() == imported.effectiveMaterialAsset() && b.effectiveMaterialAsset() == a.effectiveMaterialAsset() &&
             a.resolvedMaterial().diffuseColor == red && !a.resolvedMaterial().emissiveMap &&
             b.resolvedMaterial().emissiveMap && !b.hasMaterialOverrides(), "material alias or explicit null lost on reopen");
-        check(a.geometryAsset() != a.source && a.geometryAsset() == b.geometryAsset() && a.resource == b.resource &&
+        check(a.geometryAsset() != a.source && a.geometryAsset() == b.geometryAsset() && a.geometryAsset()->resource == b.geometryAsset()->resource &&
             c.geometryAsset() != d.geometryAsset() && c.geometryAsset() != a.geometryAsset() && d.geometryAsset() != a.geometryAsset() &&
             a.geometryAsset()->vertices[0].normal == z && a.geometryAsset()->vertices[3].normal == y &&
             c.geometryAsset()->vertices[0].normal == z && c.geometryAsset()->vertices[3].normal == z &&

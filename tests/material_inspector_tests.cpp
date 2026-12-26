@@ -118,10 +118,10 @@ void verifyMeshInspector() {
     require(activate(first, "Normals") && first.geometryAsset() != original && second.geometryAsset() == original &&
         first.geometryAsset()->vertices[0].normal == z && first.geometryAsset()->vertices[3].normal == y &&
         history.undo(scene) && first.geometryAsset() == original, "local face edit escaped the selected slot");
-    require(activate(first, "Tangents") && first.hasTangents && !second.hasTangents && history.undo(scene),
+    require(activate(first, "Tangents") && first.geometryAsset()->hasTangents && !second.geometryAsset()->hasTangents && history.undo(scene),
         "tangent control did not create an isolated version");
     require(!activate(first, "Whole segment") && !face && !activate(first, "Shared geometry") &&
-        activate(first, "Both") && first.geometryAsset() == second.geometryAsset() && second.hasTangents &&
+        activate(first, "Both") && first.geometryAsset() == second.geometryAsset() && second.geometryAsset()->hasTangents &&
         second.geometryAsset()->vertices[3].normal == z && history.undo(scene) && second.geometryAsset() == original,
         "shared segment edit or undo failed");
     require(!activate(second, "Normals") && history.canRedo(), "new selection inherited an active shared scope");

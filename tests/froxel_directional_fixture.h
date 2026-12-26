@@ -21,11 +21,8 @@ inline realtimerenderingengine::SceneNode* addFogOccluder(realtimerenderingengin
         geometry.localBounds.encapsulate(vertex.position);
     }
     geometry.indices = {0, 1, 2, 0, 2, 3};
-    auto mesh = std::make_unique<Mesh>();
-    mesh->resource = mesh_test::upload(assets, "fog:directional-occluder", geometry);
-    compute_test::require(mesh->resource != nullptr, "fog occluder could not upload");
-    mesh->localBounds = geometry.localBounds;
-    mesh->hasNormals = true;
+    auto mesh = Mesh::fromAsset(assets.loadProceduralMesh("fog:directional-occluder", geometry));
+    compute_test::require(mesh != nullptr, "fog occluder could not upload");
     mesh->materialAsset = std::make_shared<MaterialAsset>();
     mesh->materialAsset->material.doubleSided = true;
     auto node = std::make_unique<SceneNode>("Directional fog occluder");

@@ -33,17 +33,15 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
         panel.localBounds.encapsulate(vertex.position);
     }
     panel.indices = {0, 1, 2, 0, 2, 3};
-    const auto geometry = mesh_test::upload(assets, "fog:transparent-panel", panel);
+    const auto geometry = assets.loadProceduralMesh("fog:transparent-panel", panel);
     require(geometry != nullptr, "fogged transparency panel did not upload");
     const auto addLayer = [&](const char* name, float depth, glm::vec3 color, float opacity, SceneNode** created = nullptr) {
         const auto material = std::make_shared<MaterialAsset>();
         material->material.diffuseColor = glm::vec3(0.f);
         material->material.emissiveColor = color;
         material->material.opacity = opacity;
-        auto mesh = std::make_unique<Mesh>();
-        mesh->resource = geometry;
-        mesh->localBounds = panel.localBounds;
-        mesh->hasNormals = true;
+        auto mesh = Mesh::fromAsset(geometry);
+        require(mesh != nullptr, "cannot bind shared panel geometry");
         mesh->castShadows = false;
         mesh->materialAsset = material;
         auto node = std::make_unique<SceneNode>(name);

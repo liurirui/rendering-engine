@@ -67,12 +67,14 @@ static RenderFrameInput extractSceneAt(Scene& scene, float time) {
         const auto& world = node->getTransform().worldMatrix();
         if (const auto& medium = node->getFogMedium()) input.fogMedia.push_back({*medium, world});
         for (const auto& mesh : node->getMeshes()) {
-            if (!mesh || !mesh->visible || !mesh->resource) continue;
-            if (mesh->range && (!mesh->range->indexCount || !mesh->range->valid(mesh->resource->indexCount()))) continue;
+            if (!mesh || !mesh->visible) continue;
+            const auto& geometry = mesh->geometryAsset();
+            if (!geometry || !geometry->resource) continue;
+            if (mesh->range && (!mesh->range->indexCount || !mesh->range->valid(geometry->resource->indexCount()))) continue;
             RenderInstance instance;
             instance.key = InstanceKey{node->getId(), mesh->slotId()};
             instance.motionGeneration = node->motionGeneration();
-            instance.meshResource = mesh->resource;
+            instance.meshResource = geometry->resource;
             instance.range = mesh->range;
             instance.geometryRevision = mesh->geometryRevision;
             instance.materialAsset = mesh->materialAsset;
@@ -89,11 +91,10 @@ static RenderFrameInput extractSceneAt(Scene& scene, float time) {
                     (sway * mesh->windBend * glm::length(glm::vec3(world[1])));
             }
             instance.localBounds = mesh->localBounds;
-            instance.supportsNormalMapping = mesh->hasTexCoords && mesh->hasTangents;
+            instance.supportsNormalMapping = geometry->hasTexCoords && geometry->hasTangents;
             instance.castShadows = mesh->castShadows;
             instance.receiveShadows = mesh->receiveShadows;
-            const auto& geometry = mesh->geometryAsset();
-            if (geometry && geometry->deformation) {
+            if (geometry->deformation) {
                 instance.deformation = std::make_shared<const MeshDeformationFrame>(MeshDeformationFrame{
                     geometry, scene.modelMeshPose(*node, *mesh)});
             } else if (mesh->lod == 0) {

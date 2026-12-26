@@ -124,7 +124,6 @@ struct Catalog {
 
     Catalog(Scene& scene, const ProjectMeshSlots& slots) {
         check(slots.size() <= maxSlots);
-        std::map<const MeshResource*, std::size_t> direct;
         // 首次出现的次序由持久槽键决定。即使字节相同，来源从共享变为两个副本也必须拒绝。
         for (const auto& [key, target] : slots) {
             auto* mesh = target.resolve(scene);
@@ -142,7 +141,7 @@ struct Catalog {
             }
             hash.integer(bool(mesh->source));
             if (mesh->source) {
-                check(mesh->matchesGeometryRange() && mesh->resource == mesh->geometryAsset()->resource);
+                check(mesh->matchesGeometryRange());
                 const auto [entry, inserted] = sources.try_emplace(mesh->source.get());
                 auto& source = entry->second;
                 if (inserted) source.capture(*mesh, sources.size());
@@ -153,19 +152,6 @@ struct Catalog {
                 }
             } else {
                 check(!mesh->geometryAsset() && mesh->lod == 0);
-                const auto& resource = mesh->resource;
-                hash.integer(bool(resource));
-                if (resource) {
-                    hash.integer(direct.emplace(resource.get(), direct.size() + 1).first->second);
-                    hash.integer(resource->vertexCount());
-                    hash.integer(resource->indexCount());
-                    hash.integer(indexSize(resource->indexType()));
-                    for (const auto& attribute : resource->layout().attributes) {
-                        hash.integer(attribute.location);
-                        hash.integer(attribute.components);
-                        hash.integer(static_cast<unsigned>(attribute.format));
-                    }
-                }
             }
             // 具名段的范围随 LOD 改变，只有手工范围是槽的固定属性。
             if (mesh->primitiveId.empty() && mesh->range) hash.range(*mesh->range);
@@ -325,7 +311,7 @@ bool ProjectMeshes::read(std::istream& in, Scene& scene, AssetManager& assets, c
                 saved = current;
             }
         }
-        candidates.push_back({entry->second, mesh->sourceModel, mesh->geometryAsset(), mesh->resource,
+        candidates.push_back({entry->second, mesh->sourceModel, mesh->geometryAsset(),
             mesh->geometryRevision, mesh->range, mesh->lod, mesh->visible, group, mesh->source, lod, visible != 0});
     }
     ReplayBudget budget;
@@ -374,7 +360,7 @@ bool ProjectMeshes::ready(Scene& scene) const {
     for (const auto& item : pending_) {
         const auto* mesh = item.target.resolve(scene);
         if (!mesh || mesh->sourceModel != item.model || mesh->geometryAsset() != item.before ||
-            mesh->resource != item.resource || mesh->geometryRevision != item.revision ||
+            mesh->geometryRevision != item.revision ||
             mesh->range != item.range || mesh->lod != item.lod || mesh->visible != item.visible) return false;
     }
     return true;

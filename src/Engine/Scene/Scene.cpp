@@ -460,6 +460,11 @@ std::optional<MeshPose> Scene::meshPoseForMember(const SceneNode& node, const Me
     return makeMeshPose(deformation, modelFromNode(node), joints, weights);
 }
 
+const MeshResource* Mesh::gpuResource() const {
+    const auto& geometry = geometryAsset();
+    return geometry ? geometry->resource.get() : nullptr;
+}
+
 bool Mesh::hasSkinBinding() const {
     const auto& geometry = geometryAsset();
     return modelAttachment_ && geometry && geometry->hasSkin && geometry->deformation &&
@@ -483,10 +488,6 @@ bool Mesh::matchesGeometryRange() const {
 void Mesh::publishGeometry(const std::shared_ptr<const MeshAsset>& version) {
     editedGeometry_ = version == source ? nullptr : version;
     const auto& geometry = geometryAsset();
-    resource = geometry->resource;
-    hasNormals = geometry->hasNormals;
-    hasTexCoords = geometry->hasTexCoords;
-    hasTangents = geometry->hasTangents;
     if (!primitiveId.empty()) selectLod(lod);
     else if (!range) localBounds = geometry->localBounds;
     ++geometryRevision;
@@ -494,12 +495,12 @@ void Mesh::publishGeometry(const std::shared_ptr<const MeshAsset>& version) {
 
 bool Mesh::selectLod(std::size_t level) {
     const auto& geometry = geometryAsset();
-    if (!geometry || !resource) return false;
+    if (!geometry || !geometry->resource) return false;
     if (primitiveId.empty()) return level == 0 && !range;
     const auto* primitive = geometry->primitive(primitiveId);
     if (!primitive || primitive->materialSlot != materialSlot || level >= primitive->levels.size()) return false;
     const auto& next = primitive->levels[level];
-    if (!next.range.valid(resource->indexCount())) return false;
+    if (!next.range.valid(geometry->resource->indexCount())) return false;
     lod = level;
     range = next.range;
     localBounds = next.bounds;
@@ -509,26 +510,22 @@ bool Mesh::selectLod(std::size_t level) {
 namespace {
 // 先检查每个稳定段及其材质绑定，所有分配完成后再更新场景中的引用。
 struct MeshBinding {
-    std::shared_ptr<MeshAsset> source;
+    std::shared_ptr<const MeshAsset> source;
     std::shared_ptr<MaterialAsset> material;
     std::shared_ptr<MaterialInstance> instance;
     std::optional<MeshRange> range;
     Bounds bounds;
 
-    void publish(Mesh& mesh, const ModelAsset& model) const {
-        mesh.sourceModel = model.weak_from_this().lock();
+    void publish(Mesh& mesh) const {
         mesh.source = source;
-        mesh.resource = source->resource;
-        mesh.hasNormals = source->hasNormals;
-        mesh.hasTexCoords = source->hasTexCoords;
-        mesh.hasTangents = source->hasTangents;
         mesh.range = range;
         mesh.localBounds = bounds;
         mesh.publishSourceMaterial(material, instance);
     }
 };
 
-std::optional<MeshBinding> prepareMesh(const Mesh& mesh, const std::shared_ptr<MeshAsset>& source) {
+std::optional<MeshBinding> prepareMesh(const Mesh& mesh, const std::shared_ptr<const MeshAsset>& source,
+    const MeshPrimitive* primitive) {
     if (!source->resource || !source->resource->isValid()) return std::nullopt;
     MeshBinding result;
     result.source = source;
@@ -537,7 +534,6 @@ std::optional<MeshBinding> prepareMesh(const Mesh& mesh, const std::shared_ptr<M
         result.material = source->material;
         result.bounds = source->localBounds;
     } else {
-        const auto* primitive = source->primitive(mesh.primitiveId);
         const auto material = source->materials.find(mesh.materialSlot);
         if (!source->bvh || !primitive || primitive->materialSlot != mesh.materialSlot ||
             material == source->materials.end() || !material->second || mesh.lod >= primitive->levels.size())
@@ -554,6 +550,24 @@ std::optional<MeshBinding> prepareMesh(const Mesh& mesh, const std::shared_ptr<M
     }
     return result;
 }
+}
+
+std::unique_ptr<Mesh> Mesh::fromAsset(const std::shared_ptr<const MeshAsset>& asset, const std::string& primitive) {
+    if (!asset) return nullptr;
+    auto mesh = std::make_unique<Mesh>();
+    mesh->name = asset->name;
+    mesh->materialSlot = asset->materialKey;
+    const auto* part = primitive.empty() ? nullptr : asset->primitive(primitive);
+    if (!primitive.empty()) {
+        if (!part) return nullptr;
+        mesh->primitiveId = part->id;
+        mesh->materialSlot = part->materialSlot;
+        mesh->name += " / " + part->id;
+    }
+    const auto binding = prepareMesh(*mesh, asset, part);
+    if (!binding) return nullptr;
+    binding->publish(*mesh);
+    return mesh;
 }
 
 bool Scene::attachModel(const ModelAsset& asset, std::uint64_t sceneId, SceneNode::Id parentId) {
@@ -613,7 +627,8 @@ std::size_t Scene::refreshModel(const ModelAsset& asset) {
                     continue;
                 }
             }
-            auto binding = prepareMesh(*mesh, next->second);
+            const auto* part = mesh->primitiveId.empty() ? nullptr : next->second->primitive(mesh->primitiveId);
+            auto binding = prepareMesh(*mesh, next->second, part);
             if (!binding) {
                 Logger::Warn("Retaining mesh without matching primitive, material slot or LOD. node=" +
                     node->GetName() + ", slot=" + std::to_string(mesh->slotId()) + ", primitive=" + mesh->primitiveId +
@@ -623,7 +638,11 @@ std::size_t Scene::refreshModel(const ModelAsset& asset) {
             changes.push_back({mesh.get(), std::move(*binding)});
         }
     }
-    for (const auto& change : changes) change.binding.publish(*change.mesh, asset);
+    const auto model = asset.weak_from_this().lock();
+    for (const auto& change : changes) {
+        change.mesh->sourceModel = model;
+        change.binding.publish(*change.mesh);
+    }
     return changes.size();
 }
 
@@ -641,27 +660,18 @@ std::unique_ptr<SceneNode> Scene::instantiateModelNode(const ModelNodeAsset& nod
             continue;
         }
         const std::shared_ptr<MeshAsset>& meshAsset = asset.meshes[meshIndex];
-        const auto add = [&](const MeshPrimitive* primitive) {
-            auto mesh = std::make_unique<Mesh>();
-            mesh->name = meshAsset->name;
-            mesh->modelAttachment_ = attachment;
-            if (primitive) {
-                mesh->primitiveId = primitive->id;
-                mesh->materialSlot = primitive->materialSlot;
-                mesh->name += " / " + primitive->id;
-            } else {
-                mesh->materialSlot = meshAsset->materialKey;
-            }
-            const auto binding = prepareMesh(*mesh, meshAsset);
-            if (!binding) {
-                Logger::Error("Skipping mesh with invalid geometry binding. mesh=" + mesh->name);
+        const auto add = [&](const std::string& primitive) {
+            auto mesh = Mesh::fromAsset(meshAsset, primitive);
+            if (!mesh) {
+                Logger::Error("Skipping mesh with invalid geometry binding. mesh=" + meshAsset->name);
                 return;
             }
-            binding->publish(*mesh, asset);
+            mesh->modelAttachment_ = attachment;
+            mesh->sourceModel = asset.weak_from_this().lock();
             go->addMesh(std::move(mesh));
         };
-        if (meshAsset->primitives.empty()) add(nullptr);
-        for (const auto& primitive : meshAsset->primitives) add(&primitive);
+        if (meshAsset->primitives.empty()) add({});
+        for (const auto& primitive : meshAsset->primitives) add(primitive.id);
     }
 
     for (const auto& child : node.children) {
@@ -743,17 +753,18 @@ struct Mesh::PosedBounds {
 };
 
 Bounds Scene::visibleMeshWorldBounds(const SceneNode& node, const Mesh& mesh) const {
-    if (!mesh.visible || !mesh.resource ||
-        (mesh.range && (!mesh.range->indexCount || !mesh.range->valid(mesh.resource->indexCount())))) return {};
+    const auto* resource = mesh.gpuResource();
+    if (!mesh.visible || !resource ||
+        (mesh.range && (!mesh.range->indexCount || !mesh.range->valid(resource->indexCount())))) return {};
     const auto& world = node.getTransform().worldMatrix();
     const auto& geometry = mesh.geometryAsset();
-    if (!geometry || !geometry->deformation) return mesh.localBounds.transformed(world);
+    if (!geometry->deformation) return mesh.localBounds.transformed(world);
 
     const auto determinant = glm::determinant(glm::dmat4(world));
     if (!std::isfinite(determinant) || determinant == 0.) return {};
     auto pose = meshPoseForMember(node, mesh);
     if (!pose) return {};
-    const auto range = mesh.range.value_or(MeshRange{0, static_cast<std::uint32_t>(mesh.resource->indexCount())});
+    const auto range = mesh.range.value_or(MeshRange{0, static_cast<std::uint32_t>(resource->indexCount())});
     // 局部编辑也能移动关节。以实际调色板和权重比较，覆盖未换动画采样的编辑。
     const auto& cached = mesh.posedBounds_;
     const bool sameGeometry = cached && cached->geometry.lock() == geometry &&

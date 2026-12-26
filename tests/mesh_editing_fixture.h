@@ -29,12 +29,9 @@ void verifyMeshEditing(Context& context, AssetManager& assets) {
     const auto paint = std::make_shared<MaterialAsset>();
     const auto add = [&] {
         auto node = std::make_unique<SceneNode>("panel");
-        auto mesh = std::make_unique<Mesh>();
-        mesh->source = source;
-        mesh->resource = source->resource;
-        mesh->hasNormals = true;
+        auto mesh = Mesh::fromAsset(source);
+        check(mesh != nullptr, "cannot bind editable mesh");
         mesh->materialAsset = paint;
-        mesh->localBounds = source->localBounds;
         node->addMesh(std::move(mesh));
         auto* mounted = node.get();
         check(scene.attach(std::move(node)), "could not attach edit fixture");
@@ -72,7 +69,7 @@ void verifyMeshEditing(Context& context, AssetManager& assets) {
     const auto before = extractRenderFrameInput(scene);
     const auto stats = assets.getMeshResourceStats();
     check(edit(MeshEditScope::Instance, 0) && a.source == source && a.geometryAsset() != source &&
-        a.geometryAsset()->bvh != source->bvh && a.resource != b.resource && b.resource == source->resource &&
+        a.geometryAsset()->bvh != source->bvh && a.geometryAsset()->resource != b.geometryAsset()->resource && b.geometryAsset()->resource == source->resource &&
         a.geometryAsset()->vertices[4].normal.z == 1 && a.geometryAsset()->vertices[5].normal.y == 1 &&
         source->vertices[4].normal.y == 1 && meshUserCount(scene, a) == 1 && material && material->resolve(scene) == &a &&
         pick(), "isolated mesh edit changed a sibling, picking or material binding");
@@ -85,24 +82,24 @@ void verifyMeshEditing(Context& context, AssetManager& assets) {
     frame(ViewHistoryStatus::ExplicitReset);
     frame(ViewHistoryStatus::Continuous);
 
-    std::weak_ptr<MeshResource> copy = a.resource;
+    std::weak_ptr<MeshResource> copy = a.geometryAsset()->resource;
     check(history.undo(scene) && a.geometryAsset() == source && history.canRedo() && pick(), "undo lost geometry");
     frame(ViewHistoryStatus::ExplicitReset);
     const auto revision = scene.meshEditRevision();
     context.rejectClone = true;
     check(!edit(MeshEditScope::Shared, 1) && !context.rejectClone && !edit(MeshEditScope::Instance, 2) &&
         scene.meshEditRevision() == revision && !history.canUndo() && history.canRedo() &&
-        a.resource == b.resource && a.geometryAsset() == source && pick(), "failed edit changed the scene or redo branch");
+        a.geometryAsset()->resource == b.geometryAsset()->resource && a.geometryAsset() == source && pick(), "failed edit changed the scene or redo branch");
     frame(ViewHistoryStatus::Continuous);
-    check(history.redo(scene) && a.resource == copy.lock() && history.undo(scene), "redo lost the original GPU version");
-    check(edit(MeshEditScope::Shared, 1) && a.resource == b.resource && a.geometryAsset() == b.geometryAsset() &&
+    check(history.redo(scene) && a.geometryAsset()->resource == copy.lock() && history.undo(scene), "redo lost the original GPU version");
+    check(edit(MeshEditScope::Shared, 1) && a.geometryAsset()->resource == b.geometryAsset()->resource && a.geometryAsset() == b.geometryAsset() &&
         a.geometryAsset()->vertices[5].normal.z == 1 && a.geometryAsset()->vertices[4].normal.y == 1 &&
         meshUserCount(scene, a) == 2 && !history.canRedo() && !copy.expired(), "shared edit or frame lifetime failed");
     active = {};
     check(copy.expired() && assets.getMeshResourceStats().retiredResources > stats.retiredResources,
         "abandoned geometry retained after last frame release");
-    check(history.undo(scene) && a.resource == source->resource && b.resource == a.resource &&
-        history.redo(scene) && a.resource == b.resource && pick(), "shared edit was not reversible");
+    check(history.undo(scene) && a.geometryAsset()->resource == source->resource && b.geometryAsset()->resource == a.geometryAsset()->resource &&
+        history.redo(scene) && a.geometryAsset()->resource == b.geometryAsset()->resource && pick(), "shared edit was not reversible");
 
     // 上传完成后第二个目标撤场。先前找到的第一个目标也不能发布，历史仍指向同一共享版本。
     const auto old = a.geometryAsset();

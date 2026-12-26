@@ -19,15 +19,9 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
     if (!geometry) return nullptr;
 
     auto node = std::make_unique<SceneNode>(asset.name);
-    auto mesh = std::make_unique<Mesh>();
-    mesh->name = asset.name;
-    mesh->source = geometry;
-    mesh->localBounds = geometry->localBounds;
-    mesh->hasNormals = geometry->hasNormals;
-    mesh->hasTexCoords = geometry->hasTexCoords;
-    mesh->hasTangents = geometry->hasTangents;
+    auto mesh = Mesh::fromAsset(geometry);
+    if (!mesh) return nullptr;
     mesh->castShadows = castShadows;
-    mesh->resource = geometry->resource;
     mesh->materialAsset = asset.material;
     auto* result = node.get();
     node->addMesh(std::move(mesh));

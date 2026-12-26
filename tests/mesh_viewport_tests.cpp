@@ -465,7 +465,7 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
             "normal edit did not match the clicked triangle");
     }
     draw(panel->GetID("Redo"));
-    require(mesh.geometryAsset() == original && mesh.resource == original->resource &&
+    require(mesh.geometryAsset() == original && mesh.geometryAsset()->resource == original->resource &&
         mesh.hasMaterialBindingOverride() && document.history().canRedo() && options.resetMotionHistory,
         "viewport undo did not restore the original geometry");
     require(!outline.empty(), "selected triangle outline missing");

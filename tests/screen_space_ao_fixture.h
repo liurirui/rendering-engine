@@ -48,14 +48,11 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
         material->material.diffuseColor = glm::vec3(.6f);
         material->material.ambientColor = glm::vec3(.5f);
         material->material.emissiveColor = glm::vec3(.025f);
-        auto surface = std::make_unique<Mesh>();
-        surface->resource = mesh_test::upload(assets, name, mesh);
-        surface->localBounds = mesh.localBounds;
-        surface->hasNormals = surface->hasTexCoords = surface->hasTangents = true;
+        auto surface = Mesh::fromAsset(assets.loadProceduralMesh(name, mesh));
+        require(surface != nullptr, "SSAO fixture mesh was not uploaded");
         surface->castShadows = false;
         surface->receiveShadows = false;
         surface->materialAsset = material;
-        require(surface->resource != nullptr, "SSAO fixture mesh was not uploaded");
         auto node = std::make_unique<SceneNode>(name);
         node->addMesh(std::move(surface));
         require(target.attach(std::move(node)), "SSAO fixture surface could not attach");

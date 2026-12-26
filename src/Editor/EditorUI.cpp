@@ -447,7 +447,7 @@ void EditorUI::drawHierarchyNode(Scene& scene, SceneNode& object,
             std::string meshName = mesh->name.empty() ? uiText("Mesh") : meshCaption(*mesh);
             meshName += uiText("  [slot ") + std::to_string(mesh->slotId()) + "]";
             if (!mesh->visible) meshName += uiText(" (hidden)");
-            if (!mesh->resource) meshName += uiText(" (missing)");
+            if (!mesh->gpuResource()) meshName += uiText(" (missing)");
             ImGui::PushID(std::to_string(mesh->slotId()).c_str());
             const auto label = compactLabel(meshName, ImGui::GetContentRegionAvail().x);
             const SelectionItem slot{object.getId(), mesh->slotId()};

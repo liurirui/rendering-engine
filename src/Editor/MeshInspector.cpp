@@ -237,14 +237,14 @@ bool MeshInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& hist
 
     ImGui::Separator();
     const auto& geometry = mesh.geometryAsset();
-    const bool ready = mesh.resource && mesh.resource->isValid();
-    if (ready || geometry) {
-        const auto vertices = ready ? mesh.resource->vertexCount() : geometry->vertices.size();
-        const auto indices = ready ? mesh.resource->indexCount() : geometry->indices.size();
-        const auto type = ready ? mesh.resource->indexType() : geometry->indexType;
+    const bool ready = geometry && geometry->resource && geometry->resource->isValid();
+    if (geometry) {
+        const auto vertices = geometry->vertices.size();
+        const auto indices = geometry->indices.size();
+        const auto type = geometry->indexType;
         ImGui::Text(uiText("%zu vertices  %zu indices  %s"), vertices, indices, type == IndexType::UInt16 ? "UInt16" : "UInt32");
-        if (ready) drawLayout(mesh.resource->layout());
-        const auto* part = geometry ? geometry->primitive(mesh.primitiveId) : nullptr;
+        if (ready) drawLayout(geometry->resource->layout());
+        const auto* part = geometry->primitive(mesh.primitiveId);
         const auto levels = part ? part->levels.size() : 1;
         ImGui::Text(uiText("LOD %zu  (%zu levels)"), mesh.lod, levels);
         if (levels > 1) {

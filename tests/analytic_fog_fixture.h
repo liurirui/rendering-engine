@@ -31,11 +31,8 @@ inline std::shared_ptr<realtimerenderingengine::MaterialAsset> addFogReferencePa
         mesh.localBounds.encapsulate(vertex.position);
     }
     mesh.indices = {0, 1, 2, 0, 2, 3};
-    auto panel = std::make_unique<Mesh>();
-    panel->resource = mesh_test::upload(assets, "fog:reference-panel", mesh);
-    require(panel->resource != nullptr, "analytic fog reference panel could not upload");
-    panel->localBounds = mesh.localBounds;
-    panel->hasNormals = true;
+    auto panel = Mesh::fromAsset(assets.loadProceduralMesh("fog:reference-panel", mesh));
+    require(panel != nullptr, "analytic fog reference panel could not upload");
     panel->castShadows = false;
     const auto material = std::make_shared<MaterialAsset>();
     material->material.emissiveColor = {1.8f, .22f, .04f};

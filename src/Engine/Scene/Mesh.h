@@ -22,12 +22,15 @@ struct ModelAsset;
     public:
         using SlotId = std::uint64_t;
         Mesh() = default;
+        // 创建一个可绘制槽。具名段使用对应材质与首级范围，空段名使用整个网格。
+        static std::unique_ptr<Mesh> fromAsset(const std::shared_ptr<const MeshAsset>& asset,
+            const std::string& primitive = {});
         Mesh(const Mesh&) = default;
         Mesh& operator=(const Mesh&) = delete;
         // 仅挂入节点后有效。复制的网格再次挂入时取得新槽，槽号不随显示顺序变化。
         SlotId slotId() const { return slotId_; }
 
-        // 空 primitiveId 表示旧整网格。稳定名称在同一来源网格内有效，LOD 不改变材质槽。
+        // 空 primitiveId 表示整个网格。稳定名称在同一来源网格内有效，LOD 不改变材质槽。
         std::string primitiveId;
         std::string materialSlot;
         std::size_t lod = 0;
@@ -44,9 +47,6 @@ struct ModelAsset;
         // 同一资源的几何内容变化时更新，帧快照按值保存此版本。
         std::uint64_t geometryRevision = 0;
         Bounds localBounds;
-        bool hasNormals = false;
-        bool hasTexCoords = false;
-        bool hasTangents = false;
         std::string name;
         // 基础材质来自共享 ModelAsset；实例覆盖仅在用户实际编辑时创建。
         std::shared_ptr<MaterialAsset> materialAsset;
@@ -105,7 +105,7 @@ struct ModelAsset;
         Material resolvedMaterial() const {
             return resolveMaterial(materialAsset.get(), materialInstance.get());
         }
-        // 导入实例保留其来源网格，脱离场景树后仍可使用；程序化网格可留空。
+        // 导入和程序化实例都持有原始资产。空槽不参与绘制。
         std::shared_ptr<const MeshAsset> source;
         // 编辑版与原始来源分开保存。材质目标和文件绑定仍按 source 识别，绘制与拾取使用当前版。
         const std::shared_ptr<const MeshAsset>& geometryAsset() const {
@@ -118,8 +118,8 @@ struct ModelAsset;
         // 持有已发布的完整版本，使缓存清理后新实例仍能复用场景中正在编辑的共享材质。
         // 临时构造且不由 shared_ptr 托管的模型只保留 source。
         std::shared_ptr<const ModelAsset> sourceModel;
-        // 多个实例共用同一份几何资源。
-        std::shared_ptr<MeshResource> resource;
+        // GPU 布局随几何版本切换。指针仅供即时查询，帧快照从 geometryAsset() 取得强引用。
+        const MeshResource* gpuResource() const;
         bool castShadows = true;
         bool receiveShadows = true;
 

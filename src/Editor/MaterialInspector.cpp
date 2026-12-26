@@ -5,7 +5,7 @@
 #include <imgui_internal.h>
 #include <algorithm>
 #include <utility>
-#include <Assets/MeshResource.h>
+#include <Assets/AssetTypes.h>
 
 namespace realtimerenderingengine {
 namespace {
@@ -317,6 +317,7 @@ bool MaterialInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& 
 
     ImGui::PushID(&mesh);
     ImGui::PushID(static_cast<int>(scope_));
+    const auto* resource = mesh.gpuResource();
     const auto drawParameter = [&](const MaterialParameter& parameter, bool applicable, bool overridden) {
         ImGui::PushID(parameter.id.data());
         auto value = parameter.read(material);
@@ -324,7 +325,7 @@ bool MaterialInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& 
         ImGui::Separator();
         ImGui::TextDisabled("%s", local ? (overridden ? uiText("Override") : uiText("Inherited")) :
             (overridden ? uiText("Shared (selected instance overrides this)") : uiText("Shared")));
-        if (uv && (!mesh.resource || !mesh.resource->hasUV(uv->set)))
+        if (uv && (!resource || !resource->hasUV(uv->set)))
             ImGui::TextColored(ImVec4(1, .6f, .25f, 1), uiText("Mesh has no UV%u"), uv->set);
         const auto submit = [&](std::optional<MaterialValue> next, bool continuation = false) {
             const bool applied = editMaterial(history, scene, *target, {{std::string(parameter.id), next}}, continuation);
@@ -346,7 +347,7 @@ bool MaterialInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& 
         } else if (parameter.semantic != TextureSemantic::None) {
             drawValue(parameter, value);
             const auto& image = std::get<MaterialTexture>(value);
-            if (parameter.semantic == TextureSemantic::Normal && !mesh.hasTangents)
+            if (parameter.semantic == TextureSemantic::Normal && (!mesh.geometryAsset() || !mesh.geometryAsset()->hasTangents))
                 ImGui::TextDisabled(uiText("Normal mapping requires tangents on this mesh"));
             if (textures) drawTextureActions(*textures, scene, *target, parameter, image);
             if (image && ImGui::SmallButton(uiText("Clear"))) submit(MaterialTexture{});

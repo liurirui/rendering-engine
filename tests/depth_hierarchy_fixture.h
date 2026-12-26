@@ -94,14 +94,11 @@ void main() {
                 material->material.alphaMode = MaterialAlphaMode::Blend;
                 material->material.opacity = .5f;
             }
-            auto meshInstance = std::make_unique<Mesh>();
-            meshInstance->resource = mesh_test::upload(assets, name, mesh);
-            meshInstance->localBounds = mesh.localBounds;
-            meshInstance->hasNormals = true;
+            auto meshInstance = Mesh::fromAsset(assets.loadProceduralMesh(name, mesh));
+            require(meshInstance != nullptr, "Hi-Z panel could not be uploaded");
             meshInstance->materialAsset = material;
             meshInstance->castShadows = false;
             auto node = std::make_unique<SceneNode>(name);
-            require(meshInstance->resource != nullptr, "Hi-Z panel could not be uploaded");
             node->addMesh(std::move(meshInstance));
             require(scene.attach(std::move(node)), "Hi-Z panel could not attach");
             if (transparent) return;

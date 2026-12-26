@@ -38,17 +38,15 @@ void verifyWeightedTransparency(realtimerenderingengine::RenderContext& context,
         quad.localBounds.encapsulate(vertex.position);
     }
     quad.indices = {0, 1, 2, 0, 2, 3};
-    const auto geometry = mesh_test::upload(assets, "weighted:quad", quad);
+    const auto geometry = assets.loadProceduralMesh("weighted:quad", quad);
     require(geometry != nullptr, "weighted transparency quad could not upload");
     const auto addLayer = [&](const char* name, glm::vec3 center, glm::vec2 halfSize, glm::vec3 color, float alpha) {
         auto material = std::make_shared<MaterialAsset>();
         material->material.diffuseColor = glm::vec3(0.f);
         material->material.emissiveColor = color;
         material->material.opacity = alpha;
-        auto mesh = std::make_unique<Mesh>();
-        mesh->resource = geometry;
-        mesh->localBounds = quad.localBounds;
-        mesh->hasNormals = true;
+        auto mesh = Mesh::fromAsset(geometry);
+        require(mesh != nullptr, "cannot bind shared panel geometry");
         mesh->materialAsset = material;
         mesh->castShadows = false;
         auto node = std::make_unique<SceneNode>(name);

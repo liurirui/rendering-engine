@@ -401,7 +401,7 @@ Scene::createModel(path, assets)
       -> AssetManager::uploadModel 绑定贴图、上传共享 Geometry，成功后发布缓存
   -> Scene::instantiateModel(asset)
       -> SceneNode / Mesh 运行时树
-      -> Mesh 实例引用共享 MeshResource 和材质
+      -> Mesh 槽引用 MeshAsset 和材质，帧提取时取得当前版 MeshResource
       -> Transform 保存导入节点矩阵
   -> Scene::attach 接收子树所有权
   -> Mesh::source 保留共享 MeshAsset，AssetManager 缓存模型版本
@@ -409,7 +409,9 @@ Scene::createModel(path, assets)
 
 导入器在同一文件快照上复用摘要，按槽的候选顺序选择首个可解码且 UV 可用的来源。未采用的候选仍影响版本。提取单张嵌入图会检查容器、材质和完整引用，跳过无关的几何、BVH 与动画构建。完整模型的有效性由完整导入验证。
 
-同步入口命中同一模型身份时不会重复 Assimp 导入，同一路径、字节内容、采样设置及色彩空间的贴图共享 `Texture2D`。模型首次加载时，`AssetManager` 为每个 `MeshAsset` 创建并缓存 `MeshResource`。实例共享 `Geometry`，持有独立的 Transform 与材质覆盖。CPU 顶点和索引由 `MeshAsset` 持有，场景 `Mesh` 保存局部 `Bounds`、材质与几何资源引用。
+同步入口命中同一模型身份时不会重复 Assimp 导入，同一路径、字节内容、采样设置及色彩空间的贴图共享 `Texture2D`。模型首次加载时，`AssetManager` 为每个 `MeshAsset` 创建并缓存 `MeshResource`。`MeshAsset` 持有 CPU 顶点、索引、顶点属性标记和对应的 GPU 资源引用。`Mesh::fromAsset` 为导入模型和程序化几何创建场景槽，校验整网格或具名段，绑定范围、局部包围盒及材质。节点负责变换，槽负责可见性、LOD、材质和编辑覆盖。导入槽保留已发布模型版本，用于同源刷新及材质共享。
+
+场景槽的 `geometryAsset()` 优先返回编辑版本，未编辑时返回来源。顶点属性和 `gpuResource()` 都由该版本提供，后者仅供同步借用。帧提取将该版本的 GPU 资源强引用写入 `RenderInstance`，使已提取帧不受后续换版影响。空槽不提交绘制。直接构造渲染输入的调用方仍可向 `RenderInstance` 提供 GPU 资源。
 
 导入器按父先子后登记 `ModelAsset::nodes`，保存本地矩阵、父节点、源路径以及可取得的 glTF 节点索引。glTF 含蒙皮或动画时，解析副本用临时名称把源节点索引带进 Assimp，发布时恢复显示名。同名关节通过源节点身份连接，只有名称且匹配多个节点时诊断并拒绝发布。原有节点矩阵保留导入器给出的单位和轴向转换，例如 Collada 的根节点缩放。
 

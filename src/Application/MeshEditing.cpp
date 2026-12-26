@@ -76,7 +76,7 @@ private:
         resolved.reserve(slots.size());
         for (const auto& slot : slots) {
             auto* mesh = slot.target.resolve(scene);
-            if (!mesh || mesh->geometryAsset().get() != &expected || mesh->resource != expected.resource ||
+            if (!mesh || mesh->geometryAsset().get() != &expected ||
                 mesh->lod != slot.lod || mesh->range != slot.range) return false;
             resolved.push_back(mesh);
         }
@@ -99,7 +99,7 @@ bool editMeshBasis(EditHistory& history, Scene& scene, AssetManager& assets, con
         for (const auto& slot : node->getMeshes()) {
             if (slot.get() == &mesh) found = true;
             else if (scope == MeshEditScope::Instance || slot->geometryAsset() != source) continue;
-            if (slot->resource != source->resource || !slot->matchesGeometryRange()) return false;
+            if (!slot->matchesGeometryRange()) return false;
             command->slots.push_back({MeshTarget::capture(scene, *node, *slot), slot->lod, slot->range});
         }
     }

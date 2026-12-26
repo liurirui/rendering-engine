@@ -208,7 +208,7 @@ inline void verifyMeshPrimitives(AssetManager& assets, RenderContext& context) {
     check(panel.primitiveId == "panel" && panel.materialSlot == "paint" && panel.effectiveMaterialAsset() == paint &&
         window.primitiveId == "window" && window.materialSlot == "glass" && window.effectiveMaterialAsset() == glass &&
         spare.primitiveId == "spare" && spare.range == MeshRange{12, 0} &&
-        panel.resource == window.resource && panel.resource == original->meshes[0]->resource,
+        panel.geometryAsset()->resource == window.geometryAsset()->resource && panel.geometryAsset()->resource == original->meshes[0]->resource,
         "primitive identity, material or shared geometry lost");
     const auto queueMatches = [&](MeshRange opaque, MeshRange transparent) {
         RenderQueue queue;

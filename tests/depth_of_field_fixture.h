@@ -74,11 +74,8 @@ void verifyDepthOfFieldAndLens(Context& context, const char* backend,
         auto mat = std::make_shared<MaterialAsset>();
         mat->material.diffuseColor = glm::vec3(0.f);
         mat->material.emissiveColor = radiance;
-        auto mesh = std::make_unique<Mesh>();
-        mesh->resource = mesh_test::upload(assets, name, quad);
-        require(mesh->resource != nullptr, "could not upload depth-of-field panel");
-        mesh->hasNormals = true;
-        mesh->localBounds = quad.localBounds;
+        auto mesh = Mesh::fromAsset(assets.loadProceduralMesh(name, quad));
+        require(mesh != nullptr, "could not upload depth-of-field panel");
         mesh->materialAsset = mat;
         mesh->castShadows = false;
         auto node = std::make_unique<SceneNode>(name);
