@@ -7,15 +7,6 @@
 
 NAMESPACE_START
 
-bool MaterialSystem::PassBindings::bind(RenderContext& context,
-    const std::shared_ptr<const Material>& snapshot, Shader& shader) {
-    if (!snapshot || (material_ == snapshot && shader_ == &shader)) return false;
-    MaterialSystem::bindMaterial(context, *snapshot, shader, 2, mipBias_);
-    material_ = snapshot;
-    shader_ = &shader;
-    return true;
-}
-
 ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAsset,
     const MaterialInstance* materialInstance, bool supportsNormalMapping) {
     if (!materialAsset && materialInstance) materialAsset = materialInstance->baseMaterial.get();
@@ -49,18 +40,54 @@ ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAs
     return handle;
 }
 
-static void bindMaterialTexture(RenderContext& context, const std::shared_ptr<Texture2D>& texture,
-    Shader& shader, const char* uniformName, int& slot) {
-    context.bindTexture2D(slot, Material::isSampledTexture(texture.get()) ? texture.get() : nullptr);
-    shader.setInt(uniformName, slot++);
+// 同一阶段内材质独占这些纹理槽。换程序或首次绑定必须完整设置，包括清空未使用的槽。
+static void bindMaterialMaps(RenderContext& context, Shader& shader, int firstSlot,
+    const Material& material, const Material* previous) {
+    const auto bindUV = [&](MaterialUV Material::*field, const char* scaleSet, const char* offsetRotation) {
+        const auto& uv = material.*field;
+        if (previous && previous->*field == uv) return;
+        shader.setVec3(scaleSet, uv.scale.x, uv.scale.y, static_cast<float>(uv.set));
+        shader.setVec3(offsetRotation, uv.offset.x, uv.offset.y, uv.rotation);
+    };
+    const auto bindTexture = [&](int slot, const char* name, std::shared_ptr<Texture2D> Material::*field) {
+        const auto& texture = material.*field;
+        if (!previous) shader.setInt(name, slot);
+        if (!previous || previous->*field != texture)
+            context.bindTexture2D(slot, Material::isSampledTexture(texture.get()) ? texture.get() : nullptr);
+    };
+
+    bindUV(&Material::baseColorUV, "baseColorScaleSet", "baseColorOffsetRotation");
+    bindUV(&Material::normalUV, "normalScaleSet", "normalOffsetRotation");
+    bindUV(&Material::specularUV, "specularScaleSet", "specularOffsetRotation");
+    bindUV(&Material::reflectionUV, "reflectionScaleSet", "reflectionOffsetRotation");
+    bindUV(&Material::metallicUV, "metallicScaleSet", "metallicOffsetRotation");
+    bindUV(&Material::roughnessUV, "roughnessScaleSet", "roughnessOffsetRotation");
+    bindUV(&Material::metallicRoughnessUV, "metallicRoughnessScaleSet", "metallicRoughnessOffsetRotation");
+    bindUV(&Material::occlusionUV, "occlusionScaleSet", "occlusionOffsetRotation");
+    bindUV(&Material::emissiveUV, "emissiveScaleSet", "emissiveOffsetRotation");
+
+    // baseTexture 是宿主自定义着色器使用的漫反射采样器别名。
+    if (!previous) shader.setInt("baseTexture", firstSlot);
+    bindTexture(firstSlot, "diffuseMap", &Material::diffuseMap);
+    bindTexture(firstSlot + 1, "normalMap", &Material::normalMap);
+    bindTexture(firstSlot + 2, "specularMap", &Material::specularMap);
+    bindTexture(firstSlot + 3, "reflectionMap", &Material::reflectionMap);
+    bindTexture(firstSlot + 4, "metallicMap", &Material::metallicMap);
+    bindTexture(firstSlot + 5, "roughnessMap", &Material::roughnessMap);
+    bindTexture(firstSlot + 6, "metallicRoughnessMap", &Material::metallicRoughnessMap);
+    bindTexture(firstSlot + 7, "aoMap", &Material::aoMap);
+    bindTexture(firstSlot + 8, "emissiveMap", &Material::emissiveMap);
+    bindTexture(firstSlot + 9, "heightMap", &Material::heightMap);
+
+    if (material.shadingModel != ShadingModel::Toon) return;
+    bindUV(&Material::toonFaceUV, "toonFaceScaleSet", "toonFaceOffsetRotation");
+    // 12–18 供环境光、阴影与透明雾使用。
+    bindTexture(19, "toonRamp", &Material::toonRamp);
+    bindTexture(20, "toonFaceMask", &Material::toonFaceMask);
 }
 
-static void bindUV(Shader& shader, const MaterialUV& uv, const char* scaleSet, const char* offsetRotation) {
-    shader.setVec3(scaleSet, uv.scale.x, uv.scale.y, static_cast<float>(uv.set));
-    shader.setVec3(offsetRotation, uv.offset.x, uv.offset.y, uv.rotation);
-}
-
-void MaterialSystem::bindMaterial(RenderContext& context, const Material& material, Shader& shader, int firstTextureSlot, float mipBias) {
+static void applyMaterial(RenderContext& context, const Material& material, Shader& shader, int firstTextureSlot,
+    float mipBias, const Material* previous) {
     // 由 MaterialSystem 统一将材质数据绑定到着色器的 uniform 和纹理采样器。
     shader.use();
     shader.setVec3("ambientColor", material.ambientColor);
@@ -102,30 +129,7 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
     shader.setBool("hasEmissiveMap", material.hasEmissiveMap());
     shader.setBool("hasHeightMap", material.hasHeightMap());
 
-    bindUV(shader, material.baseColorUV, "baseColorScaleSet", "baseColorOffsetRotation");
-    bindUV(shader, material.normalUV, "normalScaleSet", "normalOffsetRotation");
-    bindUV(shader, material.specularUV, "specularScaleSet", "specularOffsetRotation");
-    bindUV(shader, material.reflectionUV, "reflectionScaleSet", "reflectionOffsetRotation");
-    bindUV(shader, material.metallicUV, "metallicScaleSet", "metallicOffsetRotation");
-    bindUV(shader, material.roughnessUV, "roughnessScaleSet", "roughnessOffsetRotation");
-    bindUV(shader, material.metallicRoughnessUV, "metallicRoughnessScaleSet", "metallicRoughnessOffsetRotation");
-    bindUV(shader, material.occlusionUV, "occlusionScaleSet", "occlusionOffsetRotation");
-    bindUV(shader, material.emissiveUV, "emissiveScaleSet", "emissiveOffsetRotation");
-
-    int slot = firstTextureSlot;
-    // 保留漫反射采样器的别名，供宿主注册的渲染技术使用。
-    shader.setInt("baseTexture", firstTextureSlot);
-    bindMaterialTexture(context, material.diffuseMap, shader, "diffuseMap", slot);
-    bindMaterialTexture(context, material.normalMap, shader, "normalMap", slot);
-    bindMaterialTexture(context, material.specularMap, shader, "specularMap", slot);
-    bindMaterialTexture(context, material.reflectionMap, shader, "reflectionMap", slot);
-    bindMaterialTexture(context, material.metallicMap, shader, "metallicMap", slot);
-    bindMaterialTexture(context, material.roughnessMap, shader, "roughnessMap", slot);
-    bindMaterialTexture(context, material.metallicRoughnessMap, shader, "metallicRoughnessMap", slot);
-    bindMaterialTexture(context, material.aoMap, shader, "aoMap", slot);
-    bindMaterialTexture(context, material.emissiveMap, shader, "emissiveMap", slot);
-    bindMaterialTexture(context, material.heightMap, shader, "heightMap", slot);
-
+    bindMaterialMaps(context, shader, firstTextureSlot, material, previous);
     if (material.shadingModel != ShadingModel::Toon) return;
     shader.setVec3("toonLightColor", material.toonLightColor);
     shader.setVec3("toonShadowColor", material.toonShadowColor);
@@ -138,11 +142,21 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
     shader.setBool("toonHalfLambert", material.toonHalfLambert);
     shader.setBool("hasToonRamp", Material::isSampledTexture(material.toonRamp.get()));
     shader.setBool("hasToonFaceMask", Material::isSampledTexture(material.toonFaceMask.get()));
-    bindUV(shader, material.toonFaceUV, "toonFaceScaleSet", "toonFaceOffsetRotation");
-    // 12–18 供环境光、阴影与透明雾使用。
-    int toonSlot = 19;
-    bindMaterialTexture(context, material.toonRamp, shader, "toonRamp", toonSlot);
-    bindMaterialTexture(context, material.toonFaceMask, shader, "toonFaceMask", toonSlot);
+}
+
+void MaterialSystem::bindMaterial(RenderContext& context, const Material& material, Shader& shader, int firstTextureSlot, float mipBias) {
+    applyMaterial(context, material, shader, firstTextureSlot, mipBias, nullptr);
+}
+
+bool MaterialSystem::PassBindings::bind(RenderContext& context,
+    const std::shared_ptr<const Material>& snapshot, Shader& shader) {
+    if (!snapshot || (material_ == snapshot && shader_ == &shader)) return false;
+    const bool sameProgram = material_ && shader_ == &shader && material_->shadingModel == snapshot->shadingModel;
+    const auto* previous = sameProgram ? material_.get() : nullptr;
+    applyMaterial(context, *snapshot, shader, 2, mipBias_, previous);
+    material_ = snapshot;
+    shader_ = &shader;
+    return true;
 }
 
 void MaterialSystem::bindMaterialAsset(RenderContext& context, const MaterialAsset* materialAsset, Shader& shader, int firstTextureSlot) {

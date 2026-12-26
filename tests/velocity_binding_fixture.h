@@ -52,6 +52,10 @@ inline void verify() {
     mask->alphaMode = MaterialAlphaMode::Mask;
     mask->opacity = 0.f;
     mask->alphaCutoff = .5f;
+    // 让相邻的完整材质绑定确实需要切换高度图。空槽可复用，不能用它统计逐材质提交。
+    const auto firstMap = assets.loadTexture2D("resources/textures/wood.png", false);
+    const auto secondMap = assets.loadTexture2D("resources/textures/wood.png", true);
+    if (!firstMap || !secondMap || firstMap == secondMap) throw std::runtime_error("velocity test maps missing");
     auto queue = std::make_shared<RenderQueue>();
     queue->enableInstancing = true;
     for (int i = 0; i < 8; ++i) {
@@ -60,6 +64,7 @@ inline void verify() {
         item.range = {0, 3};
         auto material = std::make_shared<Material>();
         material->roughness = .1f * i;
+        material->heightMap = i % 2 ? firstMap : secondMap;
         material->doubleSided = i >= 6;
         item.material = i == 0 || i == 3 ? mask : material;
         item.worldMatrix[3].x = -.875f + .25f * i;

@@ -14,7 +14,7 @@ class Shader;
 
 class MaterialSystem {
 public:
-    // 同一图形阶段中连续使用相同程序和材质快照时，复用材质参数及贴图槽。
+    // 同一图形阶段中复用材质绑定。外部若改写材质参数或纹理槽，须先重置该对象。
     class PassBindings {
     public:
         explicit PassBindings(float mipBias = 0.f) : mipBias_(mipBias) {}

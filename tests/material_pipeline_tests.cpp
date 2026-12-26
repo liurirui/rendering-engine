@@ -109,6 +109,11 @@ public:
     std::uint32_t failTextureWidth = 0; // 为零时匹配任意宽度。
     std::string failPass;
     std::string failPassTexture;
+    std::uint32_t textureBindings = 0;
+    void bindTexture(std::uint32_t slot, const Texture2D* texture, TextureKind kind) override {
+        ++textureBindings;
+        OpenGLRenderContext::bindTexture(slot, texture, kind);
+    }
     bool bindPassTexture2D(std::uint32_t slot, const Texture2D& texture) override {
         if (!failPassTexture.empty() && texture.desc().debugName == failPassTexture) return false;
         return OpenGLRenderContext::bindPassTexture2D(slot, texture);
@@ -5728,6 +5733,7 @@ static void run() {
         MaterialSystem::PassBindings bindings;
         Mesh mesh;
         std::weak_ptr<const Material> previous;
+        const auto beforeMaps = context.textureBindings;
         for (float roughness : {.125f, .75f}) {
             require(mesh.setMaterialOverride("roughness", roughness), "snapshot setup failed");
             auto snapshot = std::make_shared<const Material>(mesh.resolvedMaterial());
@@ -5738,6 +5744,20 @@ static void run() {
             snapshot.reset();
             require(!previous.expired(), "binding cache borrowed a temporary snapshot");
         }
+        // 首次清空十个材质槽。粗糙度变化不重绑贴图，随后只切换并清除基础色一槽。
+        require(context.textureBindings == beforeMaps + 10, "scalar edits rebound identical material maps");
+        Material next;
+        next.diffuseMap = srgbTexture;
+        bindings.bind(context, std::make_shared<const Material>(next), *shader);
+        GLint bound = 0;
+        glActiveTexture(GL_TEXTURE2);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        require(bound && context.textureBindings == beforeMaps + 11, "adding a map touched unrelated slots");
+        next.diffuseMap.reset();
+        bindings.bind(context, std::make_shared<const Material>(next), *shader);
+        glActiveTexture(GL_TEXTURE2);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        require(!bound && context.textureBindings == beforeMaps + 12, "removing a map leaked a texture binding");
     }
     require(shader == assets.getShaderLibrary().getPass(
         ShaderHandle(ShaderLibrary::DefaultLitShaderName(), {"MATERIAL_NORMAL_MAP"}), ShaderPassType::Forward),

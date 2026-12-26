@@ -45,7 +45,7 @@ RHI
 - `Renderer` 回答“这一帧如何渲染”，不拥有场景业务对象。
 - `AssetManager` 负责资源定位、加载与复用。
 - `MaterialAsset` 描述 Shader 引用和参数，不直接调用 OpenGL。
-- `MaterialSystem` 把材质映射为 uniform 与 texture slot。
+- `MaterialSystem` 把材质映射为 uniform 与纹理槽。独立调用执行完整绑定。在同一阶段内，`PassBindings` 持有上一份不可变快照。程序与着色模型都相同时只更新有变化的 UV 和贴图槽，移除贴图会清空对应槽。切换程序或经过改写材质状态的快速路径后重新完整绑定。普通前向程序解析仅在本次绘制循环内复用，严格变体和允许回退的变体分开处理。
 - `RenderTarget` 负责 attachment 所有权、Framebuffer 描述和 resize。
 - `RenderContext` 以显式注入的方式提供 GPU 资源创建和渲染命令。Base 的 Camera 和 Light 保存 CPU 数据，Scene 的 Transform 与 Mesh 实例保存变换和资源引用。AssetManager 和 ShaderLibrary 通过 RHI 创建资源。
 - `RenderContext::bindPassTexture2D()` 在已开始的阶段临时绑定二维采样纹理，`endRendering()` 恢复该槽位在首次临时绑定前的值。调用方预先准备纹理采样状态。场景颜色复制和 SSAO 使用此接口，使后续自定义材质继续采样宿主绑定的纹理。

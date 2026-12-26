@@ -42,8 +42,12 @@
 
 NAMESPACE_START
 
+static bool requiresExactShader(const RenderItem& item) {
+    return item.deformation || item.material->shadingModel == ShadingModel::Toon;
+}
+
 static Shader* resolveMaterialShader(AssetManager& assetManager, const RenderItem& item, const std::shared_ptr<Shader>& fallbackShader) {
-    if (item.deformation || item.material->shadingModel == ShadingModel::Toon) {
+    if (requiresExactShader(item)) {
         const auto program = assetManager.getShaderLibrary().getPassStrict(item.shader(), ShaderPassType::Forward);
         if (!program) throw std::runtime_error("Cannot load required forward material shader.");
         return program.get();
@@ -193,13 +197,9 @@ static void setupLitShaderCommon(RenderContext& context, Shader& shader, const C
 
     shader.setVec3("ambient", 0.3f, 0.3f, 0.3f);
     shader.setVec3("diffuse", 0.6f, 0.6f, 0.6f);
-    shader.setVec3("specular", 1.0f, 1.0f, 1.0f);
     shader.setVec3("objectColor", 1.0f, 1.0f, 1.0f);
-    shader.setVec3("ambientColor", 0.03f, 0.03f, 0.03f);
-    shader.setFloat("shininess", 32.0f);
     shader.setBool("isMirror", false);
     shader.setBool("isGlass", false);
-    shader.setBool("receiveShadows", true);
     shader.setInt("shadowMap", 1);
     IBLSystem::bindToShader(context, shader, iblSystem);
 }
@@ -305,6 +305,9 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
     MaterialSystem::PassBindings materialBindings(materialMipBias);
     std::map<std::tuple<std::vector<std::string>, bool, bool>, std::shared_ptr<Shader>> foggedPrograms;
     const std::string emptyAddress;
+    // 仅复用本轮普通前向程序。描边、透明雾和分簇等附加变体仍逐项按实际条件选择。
+    const RenderItem* resolvedItem = nullptr;
+    Shader* resolvedShader = nullptr;
     const auto& clusterAddress = effects.clusterAddress ? *effects.clusterAddress : emptyAddress;
     for (std::size_t i = 0; i < items.size(); ++i) {
         const auto& item = items[i];
@@ -318,8 +321,15 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             if (found != clusteredShaders->end()) clustered = found->second.get();
         }
         Shader* shader = clustered;
-        if (!shader) shader = weightedShaders ? weightedShaders->at(item.shader().defines).get() :
-            resolveMaterialShader(assetManager, item, fallbackShader);
+        if (!shader && weightedShaders) shader = weightedShaders->at(item.shader().defines).get();
+        if (!shader && !weightedShaders) {
+            if (!resolvedItem || !resolvedItem->sameShader(item) ||
+                requiresExactShader(*resolvedItem) != requiresExactShader(item)) {
+                resolvedShader = resolveMaterialShader(assetManager, item, fallbackShader);
+                resolvedItem = &item;
+            }
+            shader = resolvedShader;
+        }
         if (!shader) continue;
         const Material& material = *item.material;
         const float outlineWidth = effects.captureToonOutline ? material.effectiveToonOutlineWidth() : 0.f;
