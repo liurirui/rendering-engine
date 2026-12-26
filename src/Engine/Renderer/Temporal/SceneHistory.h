@@ -42,8 +42,9 @@ struct TemporalReactiveInputs {
     // 稳定历史网格的可见透明响应。当前和前帧独立降级到各自的保守边界。
     RenderGraphResourceHandle currentMask;
     RenderGraphResourceHandle previousMask;
-    // 仅当稳定相机矩阵未变时，允许在同一输出像素上检查跨深度层的覆盖率。
-    RenderGraphResourceHandle stationaryHistory;
+    // 保留上一帧已解析的颜色和单层深度。仅静止相机能直接按整数像素累积。
+    RenderGraphResourceHandle coverageHistory;
+    bool stationaryCamera = false;
     TemporalPhaseInputs phases;
 };
 

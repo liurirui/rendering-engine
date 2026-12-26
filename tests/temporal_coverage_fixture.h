@@ -94,6 +94,54 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
     options.upscaler = UpscalerMode::NativeTaa;
     options.renderScale = 1.f;
     const float pixelWidth = 2.f * 2.6f * std::tan(.5f * glm::radians(camera.verticalFov())) / 61.f;
+    // 沿扫描线积分亮板覆盖率，再扣除相机平移造成的真实位移，剩余量就是边缘位置误差。
+    const auto start = camera.position();
+    occluder.getTransform().setLocalPosition({-.19f, 0, 0});
+    const auto measurePan = [&](float speed) {
+        renderer.releaseViewHistory(options.viewId);
+        float currentError = 0.f, resolvedError = 0.f, bias = 0.f;
+        int accepted = 0;
+        for (int i = 0; i < 32; ++i) {
+            const float shift = (i - 16) * speed;
+            camera.setPosition(start - glm::vec3(shift * pixelWidth, 0, 0));
+            const auto frame = draw();
+            if (i < 8) continue;
+            const int x = int(std::round(shift));
+            const auto error = [&](const Texture2D* texture) {
+                const auto row = read(texture);
+                float covered = 0.f;
+                for (int j = -3; j <= 3; ++j)
+                    covered += (row[center + x + j].r - .5f) / 2.f;
+                return covered - (3.5f + shift - float(x));
+            };
+            const float raw = error(frame.currentSceneHistory);
+            const float out = error(frame.temporalResolvedHistory);
+            currentError += raw * raw;
+            resolvedError += out * out;
+            bias += out;
+            accepted += read(frame.temporalFeedback)[center + x].r > 0.f;
+        }
+        std::cout << "Camera pan scale=" << options.renderScale << " px=" << speed
+            << " RMS=" << std::sqrt(currentError / 24.f) << " -> " << std::sqrt(resolvedError / 24.f)
+            << " bias=" << bias / 24.f << " accepted=" << accepted << "/24" << std::endl;
+        // 位置均方根误差至少降低四分之一，不能靠固定轮廓或拖尾降低帧差。
+        check(resolvedError < .75f * .75f * currentError && std::abs(bias) < 24.f * .12f && accepted >= 18,
+            "camera motion did not stabilize the reprojected edge");
+        // 同时移走前景和移动相机，禁止把旧轮廓混入露出的背景。
+        occluder.setVisible(false);
+        camera.setPosition(start - glm::vec3(speed * 16.f * pixelWidth, 0, 0));
+        const auto exposed = read(draw().temporalResolvedHistory);
+        for (int x = -20; x <= 20; ++x)
+            check(std::abs(exposed[center + x].r - .5f) < .002f, "panning revealed a stale silhouette");
+        occluder.setVisible(true);
+    };
+    for (const float speed : {.125f, -.375f, 1.f}) measurePan(speed);
+    options.upscaler = UpscalerMode::Taau;
+    options.renderScale = .67f;
+    measurePan(.125f);
+    options.upscaler = UpscalerMode::NativeTaa;
+    options.renderScale = 1.f;
+    camera.setPosition(start);
     auto* neighbor = plane("coverage/neighbor", .49f * pixelWidth, .4f, false);
     neighbor->getTransform().setLocalPosition({pixelWidth, 0, 0});
     neighbor->getMeshes().front()->materialAsset->material.emissiveColor = light;

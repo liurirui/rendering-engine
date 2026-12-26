@@ -551,11 +551,10 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         if (options.needsTemporalResolve() && capture.isValid() && feedbackMotion.isValid()) {
             if (useTemporal) {
                 reactive = TemporalReactiveInputs{reprojection.rawInput, upscaleInput.reactiveCoverage, history->transparentBounds};
-                // 只有去掉抖动后的相机完全相同，才能用固定像素累积轮廓的覆盖率。
-                if (previousFeedback && frame.previousStableView &&
-                    frame.previousStableView->view == frame.view.view &&
-                    frame.previousStableView->projection == frame.view.projection) {
-                    reactive->stationaryHistory = reprojection.previousInput;
+                if (previousFeedback && frame.previousStableView) {
+                    reactive->coverageHistory = reprojection.previousInput;
+                    reactive->stationaryCamera = frame.previousStableView->view == frame.view.view &&
+                        frame.previousStableView->projection == frame.view.projection;
                 }
                 // 自定义着色器未承诺写入覆盖率，不能把其未定义的附件值当作可见性。
                 const auto& queue = sceneOutput.surfaceQueue;
@@ -572,7 +571,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
                     const auto& mask = history->feedback.coverage[1 - history->feedback.writeIndex];
                     reactive->previousMask = frameGraph_.importInitializedTexture("previous visible transparency", *mask->colorTexture());
                 }
-                if (!useExternalUpscale && queue && reactive->stationaryHistory.isValid()) {
+                if (!useExternalUpscale && queue && reactive->stationaryCamera && reactive->coverageHistory.isValid()) {
                     const bool stable = history->phases.updateTransparency(*queue);
                     reactive->phases = historyCapture_.addPhase(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
                         history->phases, capture, feedbackMotion, upscaleInput, historyExtent, *reactive, stable);
