@@ -722,8 +722,18 @@ void describeVersion(ModelImport& result, const ModelSource& source, ModelFiles&
 bool ModelReader::readMaterials(const aiScene& scene, const ModelSource& source,
     ModelImport& result, std::string_view requestedImage) const {
     auto& materials = result.model->materials;
-    materials.reserve(scene.mNumMaterials);
-    for (unsigned int i = 0; i < scene.mNumMaterials; ++i) {
+    // 随库 Assimp 在 glTF 材质表末尾追加匿名默认材质。仅在没有网格引用时省去尾项，
+    // 保持其余材质索引不变，未指定材质的 primitive 仍可使用默认材质。
+    auto materialCount = scene.mNumMaterials;
+    if (sourceIsGltf && materialCount && scene.HasMeshes()) {
+        const auto last = materialCount - 1;
+        if (scene.mMaterials[last]->GetName().length == 0 &&
+            std::none_of(scene.mMeshes, scene.mMeshes + scene.mNumMeshes,
+                [last](const aiMesh* mesh) { return mesh->mMaterialIndex == last; }))
+            --materialCount;
+    }
+    materials.reserve(materialCount);
+    for (unsigned int i = 0; i < materialCount; ++i) {
         if (!gltf.materials.empty()) {
             // 前缀占用 aiString 的固定容量。若可能被截断，不能把短名当成稳定身份发布。
             const auto name = scene.mMaterials[i]->GetName();

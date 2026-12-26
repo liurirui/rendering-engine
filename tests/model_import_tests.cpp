@@ -740,6 +740,12 @@ void verifyTextureMapping(const fs::path& fixtures) {
     const auto primitive = [](unsigned index) {
         return R"({"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":)" + std::to_string(index) + "}";
     };
+    // 未指定材质的 primitive 实际使用 Assimp 的默认材质，必须保留该槽和对应的空键。
+    const auto unassigned = load(R"({"name":"unused"})", R"({"attributes":{"POSITION":0,"TEXCOORD_0":1}})");
+    require(unassigned && unassigned->model->meshes.size() == 1 && unassigned->model->materials.size() == 1 &&
+        unassigned->model->meshes.front()->material == unassigned->model->materials.front() &&
+        unassigned->model->version.materialKeys.size() == 1 && unassigned->model->version.materialKeys.front().empty(),
+        "referenced default material was lost or assigned a source identity");
     for (bool anonymous : {false, true}) {
         const auto material = [&](int offset) {
             const std::string name = anonymous ? "" : R"("name":"2:Same",)";
@@ -904,6 +910,9 @@ void verifyEmbedded(const fs::path& fixtures) {
     auto data = importModelAsset((fixtures / "packed.gltf").generic_string());
     require(data && data->model->root && data->model->transformedNodeCount &&
         data->model->meshes.size() == 1 && data->images.size() == 1, "incomplete CPU model");
+    require(data->model->materials.size() == 1 && data->model->version.materialKeys.size() == 1 &&
+        !data->model->version.materialKeys.front().empty() && data->model->materials.front() == data->model->meshes.front()->material,
+        "unused glTF fallback leaked into material assets or source keys");
     const auto alias = importModelAsset(ModelSource{(fixtures / "./packed.gltf").generic_string(), {}, {false}});
     require(alias && alias->model->version.key != data->model->version.key &&
         alias->model->version.content == data->model->version.content, "UV option contaminated content identity");
