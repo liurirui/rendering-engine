@@ -2,6 +2,11 @@
 
 本文档用于记录每一次提交具体改动了什么功能、修复了什么问题、调整了什么架构，以及这些改动的原因和影响范围。
 
+## 明确主工程与文件对话框的 CMake 策略版本
+
+- 主工程与 ImGuiFileDialog 保留各自最低版本，用版本范围声明采用截至 3.10 的策略，解决新版 CMake 对早期策略的弃用警告。
+- CMake 4.4.0-rc2 重新配置常用与独立构建目录，无弃用警告。VS2019 x64 的 Release 全部目标和 Debug 的 example、mesh_viewport_tests 均构建成功。未在旧版 CMake 运行。
+
 ## 按构建配置编译 GLFW 并按需初始化手柄导航
 
 - 仓库原有 GLFW 3.2.0 预编译库的 13 个目标文件都指定了 MSVCRT，和 Debug 的 MSVCRTD 冲突。Viewer、窗口桥和图形测试统一链接顶层 CMake 加入的官方 [GLFW 3.4](https://github.com/glfw/glfw/tree/3.4) 源码目标，固定子模块版本，采用 zlib/libpng 许可证，默认静态链接。移除旧库、转发头和为它添加的旧版标准库链接项。
