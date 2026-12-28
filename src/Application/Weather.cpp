@@ -87,16 +87,48 @@ void sampleField(const Field& field, double time, glm::dvec3 eye, const WeatherC
         p.velocity = flow * controls.speed;
         p.size *= controls.size;
         p.atlas = atlas;
+        p.precipitation = field.kind == WeatherKind::Rain || field.kind == WeatherKind::Snow ||
+            field.kind == WeatherKind::Hail;
         p.color.a *= glm::smoothstep(.65f, 2.6f, distance) * (1.f - glm::smoothstep(.63f * r, r, distance));
     }
 }
 } // 匿名命名空间
 
+void Weather::advanceSurface(SurfaceWeather& surface, double elapsed) const {
+    const float rain = strength(WeatherKind::Rain);
+    const float snow = strength(WeatherKind::Snow);
+    const auto& wetLayer = layers_[unsigned(WeatherKind::WetGround)];
+    const auto& snowLayer = layers_[unsigned(WeatherKind::SnowCover)];
+    const float dt = elapsed > 0. && std::isfinite(elapsed) ? float(elapsed) : 0.f;
+    const auto advance = [dt](float value, const WeatherControls& layer, float precipitation) {
+        const float limit = std::min(layer.strength, 1.f);
+        if (!layer.automatic) return limit;
+        const float rate = precipitation > 0.f ? precipitation / layer.accumulationSeconds : -1.f / layer.clearingSeconds;
+        return std::clamp(value + dt * rate, 0.f, limit);
+    };
+    surface.shelterParticles = rain > 0.f || snow > 0.f || has(WeatherKind::Hail);
+    surface.snowSlopeDegrees = snowLayer.slopeDegrees;
+    surface.snow = advance(surface.snow, snowLayer, snow);
+    surface.wetness = advance(surface.wetness, wetLayer, rain);
+    // 降水停止时立即停涟漪，水坑随地面慢慢干燥。手动模式可直接限定水坑面积。
+    surface.puddles = wetLayer.puddles * (wetLayer.automatic ?
+        glm::smoothstep(.40f, 1.f, surface.wetness) : surface.wetness);
+    surface.rippleStrength = wetLayer.rippleStrength * std::min(1.f, rain);
+}
+
 bool Weather::hasAtmosphere() const {
     return has(WeatherKind::Fog) || has(WeatherKind::Overcast) || has(WeatherKind::SnowMist);
 }
 
-void Weather::applyAtmosphere(RenderFrameOptions& frame) const {
+void Weather::applyToFrame(RenderFrameOptions& frame, const SurfaceWeather& surface) const {
+    if (surface.active()) frame.surfaceWeather = surface;
+    // 只在项目没有自己的 SSR 时借用临时帧设置。待水坑干涸后不再请求反射阶段。
+    if (surface.puddles > 0.f && layers_[unsigned(WeatherKind::WetGround)].reflectPuddles &&
+        !frame.screenSpaceReflection.enabled) {
+        frame.screenSpaceReflection.enabled = true;
+        frame.screenSpaceReflection.maxDistance = 35.f;
+        frame.screenSpaceReflection.thickness = .22f;
+    }
     if (!hasAtmosphere()) return;
     const bool storm = has(WeatherKind::Overcast);
     const float cloud = strength(WeatherKind::Overcast);
@@ -106,13 +138,13 @@ void Weather::applyAtmosphere(RenderFrameOptions& frame) const {
     auto& medium = frame.analyticFog;
     medium.enabled = true;
     medium.color = storm ? glm::vec3(.29f, .405f, .54f) : glm::vec3(.69f, .81f, .95f);
-    medium.extinction = (std::max)({.027f * mist, .005f * cloud, .0075f * snow});
+    medium.extinction = (std::max)({.027f * mist, .005f * cloud, .0038f * snow});
     medium.referenceHeight = 4.f;
     medium.maxDistance = 420.f;
     medium.heightFalloff = fog ? .059f : .016f;
     const float weight = (std::min)(1.f, (std::max)({mist, cloud, snow}));
     frame.sceneSunScale *= glm::mix(1.f, storm ? .26f : .54f, weight);
-    frame.outdoorOvercast = weight * (storm ? .96f : .68f);
+    frame.outdoorOvercast = weight * (storm ? .96f : .50f);
     auto& grade = frame.display.grade;
     grade.enabled = true;
     const auto tint = storm ? glm::vec3(.66f, .78f, .94f) : glm::vec3(.86f, .94f, 1.f);

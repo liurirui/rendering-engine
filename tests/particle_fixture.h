@@ -6,6 +6,7 @@
 #include <Engine/Scene/Scene.h>
 #include <filesystem>
 #include <limits>
+#include <glm/gtc/matrix_transform.hpp>
 #include <Engine/Assets/AssetIdentity.h>
 #include <iostream>
 #include <stdexcept>
@@ -18,7 +19,16 @@ inline void check(bool ok, const char* message) {
 }
 
 struct Context : OpenGLRenderContext {
-    unsigned calls = 0, records = 0;
+    unsigned calls = 0, records = 0, shelterDraws = 0;
+    bool failShelter = false;
+    bool beginRendering(FrameBufferInfo& target) override {
+        const auto* depth = target.depthStencilAttachment.texture;
+        if (depth && target.colorAttachments.empty() && depth->width() == 2048) {
+            ++shelterDraws;
+            if (failShelter) return false;
+        }
+        return OpenGLRenderContext::beginRendering(target);
+    }
     bool drawInstanceStream(const Geometry& geometry, const VertexLayout& layout, const void* bytes,
         size_t length, std::uint32_t count) override {
         const auto draw = [&](const VertexLayout& format, size_t size) {
@@ -55,11 +65,42 @@ inline void verifyWeather(AssetManager& assets) {
         doc.editWeather(wind, {.67f}),
         "weather layers missing");
     const auto file = std::filesystem::path("logs/material-regression") / (newPersistentId() + ".renderproj");
+    auto frost = doc.createGroup("Snow cover", WeatherKind::SnowCover);
+    auto road = doc.createGroup("Road", WeatherKind::WetGround);
+    WeatherControls manual;
+    manual.automatic = false;
+    manual.strength = .42f;
+    manual.reflectPuddles = true;
+    check(frost && road && doc.editWeather(road, manual), "surface weather edit failed");
+    manual.slopeDegrees = 91.f;
+    check(!doc.editWeather(frost, manual), "invalid snow slope accepted");
     check(doc.save(file), "weather save failed");
     Scene other("Weather");
     ProjectDocument opened(other, assets, "weather");
     check(opened.open(file), "weather reopen failed");
     const auto weather = opened.visibleWeather();
+    SurfaceWeather surface;
+    weather.advanceSurface(surface, 4.);
+    RenderFrameOptions frame;
+    weather.applyToFrame(frame, surface);
+    check(surface.wetness == .42f && surface.snow == .5f && surface.puddles > .3f &&
+        surface.rippleStrength == 0.f && frame.screenSpaceReflection.enabled, "manual rain or snow timing lost on disk");
+    Weather drying;
+    drying.enable(WeatherKind::WetGround, {});
+    drying.enable(WeatherKind::SnowCover, {});
+    drying.advanceSurface(surface, 6.);
+    check(std::abs(surface.wetness - .17f) < 1e-5f && surface.snow == .25f &&
+        surface.puddles == 0.f && !surface.shelterParticles, "drying or melting failed");
+    Weather rainOnly;
+    rainOnly.enable(WeatherKind::WetGround, {});
+    rainOnly.enable(WeatherKind::Rain, {});
+    SurfaceWeather oneStep, manySteps;
+    rainOnly.advanceSurface(oneStep, 6.);
+    for (int i = 0; i < 360; ++i) rainOnly.advanceSurface(manySteps, 1. / 60.);
+    check(oneStep.puddles > 0.f && oneStep.rippleStrength > 0.f &&
+        std::abs(manySteps.puddles - oneStep.puddles) < 1e-4f, "accumulation changed with frame rate");
+    Weather{}.advanceSurface(surface, 0.);
+    check(!surface.active(), "hidden surface layers kept stale state");
     check(weather.strength(WeatherKind::Wind) == .67f && !weather.has(WeatherKind::Rain) && weather.has(WeatherKind::Snow) && weather.has(WeatherKind::Hail) &&
         weather.has(WeatherKind::Wind) && weather.has(WeatherKind::Fog), "weather visibility changed on disk");
     std::filesystem::remove(file);
@@ -240,6 +281,56 @@ void verify(Read read) {
             center(frame.color).r - center(frame.temporalResolvedHistory).r > 2.99f, "particle leaked into history");
         check(std::abs(center(draw({}).color).r - baseline.r) < .005f, "particle trail after removal");
     }
+    // 让同一块水平三角形同时出现在镜头前和头顶。后者位于视野外，仍应挡住降雪。
+    options = {};
+    options.bloom.enabled = false;
+    options.exportNormalRoughness = true;
+    camera.setPosition({0, 1, 3});
+    camera.setOrientation(-90.f, -18.435f);
+    auto ground = std::make_shared<MaterialAsset>();
+    ground->material.roughness = .48f;
+    ground->material.diffuseColor = {.15f, .13f, .12f};
+    input.instances[0].materialAsset = ground;
+    input.instances[0].worldMatrix = glm::rotate(glm::mat4(1.f), glm::radians(-90.f), glm::vec3(1,0,0));
+    const auto roughness = [&] {
+        const auto frame = draw({});
+        check(frame.sceneNormalRoughness != nullptr, "missing weather surface export");
+        return center(frame.sceneNormalRoughness).b;
+    };
+    const auto dry = roughness();
+    auto& cover = options.surfaceWeather;
+    cover.snow = 1.f;
+    cover.shelterParticles = true;
+    const auto exposed = roughness();
+    check(std::abs(dry - .48f) < .01f && exposed > dry + .19f && ctx.shelterDraws == 1,
+        "open ground did not acquire snow roughness");
+    check(roughness() == exposed && ctx.shelterDraws == 1, "static shelter depth was not reused");
+    auto roof = input.instances.front();
+    roof.worldMatrix[3].y = 3.f;
+    roof.key = InstanceKey{2, 1};
+    input.instances.push_back(roof);
+    check(roughness() == dry && ctx.shelterDraws == 2, "off-camera roof did not shelter ground");
+    Billboard drop;
+    drop.center = {0, .5f, 1.5f};
+    drop.color = {1, 0, 0, 1};
+    drop.blend = BillboardBlend::Additive;
+    const auto indoor = center(draw({}).color);
+    check(center(draw({drop}).color).r > indoor.r + .9f, "roof hid an ordinary emitter");
+    drop.precipitation = true;
+    check(center(draw({drop}).color) == indoor, "indoor precipitation leaked through roof");
+    input.instances.pop_back();
+    ctx.failShelter = true;
+    check(roughness() == dry, "failed depth refresh sampled stale coverage");
+    ctx.failShelter = false;
+    check(roughness() == exposed && ctx.shelterDraws == 4, "shelter cache did not recover");
+    cover.snow = 0.f;
+    cover.wetness = 1.f;
+    check(roughness() < dry - .12f, "rain left the roughness unchanged");
+    cover.waterHeight = .1f;
+    check(roughness() == dry, "submerged ground received weather");
+    cover.waterHeight.reset();
+    ground->material.weatherResponse = 0.f;
+    check(roughness() == dry && ctx.shelterDraws == 4, "material opt-out failed or rebuilt depth");
     std::cout << "Particle stream: 100 in one draw, soft depth=" << delta.r
               << ", alpha=" << sorted.r << "/" << sorted.g << ", history isolated\n";
 }

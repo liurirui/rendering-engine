@@ -1,4 +1,5 @@
 #pragma once
+#include "Precipitation.h"
 
 #include <Base/Camera.h>
 #include <Renderer/RenderGraph/RenderGraphResource.h>
@@ -19,6 +20,6 @@ struct SceneNormalRoughnessOutput {
 // 两个附件均对齐当前光栅网格。仅在有屏幕空间消费者时保留设备深度供后续阶段采样。
 SceneNormalRoughnessOutput addSceneNormalRoughnessPass(RenderGraph& graph, ShaderLibrary& shaders,
     std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView,
-    float materialMipBias, bool retainDepth);
+    float materialMipBias, bool retainDepth, const Precipitation& precipitation = {});
 
 NAMESPACE_END

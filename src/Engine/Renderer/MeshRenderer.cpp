@@ -217,6 +217,8 @@ struct ForwardDrawEffects {
     float timeSeconds = 0.f;
     SceneStyleSettings style;
     float overcast = 0.f;
+    const Precipitation* precipitation = nullptr;
+    const RenderGraphPassInputs* inputs = nullptr;
 };
 
 // 只在前向回调内借用当前视图和已经解析的阴影资源，不跨帧保存。
@@ -371,6 +373,10 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
                 lighting.lightSpaceMatrix, lighting.iblSystem);
             if (shader == fallbackShader.get() || item.shader().name == ShaderLibrary::DefaultLitShaderName()) {
                 bindSceneStyle(*shader, effects.style);
+                if (effects.precipitation)
+                    effects.precipitation->bind(*renderContext, *shader, *effects.inputs);
+                else
+                    shader->setBool("hasPrecipitationDepth", false);
             }
             const auto& defines = item.shader().defines;
             const bool lake = std::find(defines.begin(), defines.end(), "MATERIAL_LAKE") != defines.end();
@@ -522,7 +528,7 @@ std::uint32_t MeshRenderer::sceneSamples() const {
 
 std::size_t MeshRenderer::shadowAttachmentBytes() const {
     std::size_t bytes = 0;
-    for (const auto* target : {shadowTarget_.get(), shadowCascadeAtlas_.get(), localShadowAtlas_.get()})
+    for (const auto* target : {shadowTarget_.get(), shadowCascadeAtlas_.get(), localShadowAtlas_.get(), precipitationTarget_.get()})
         if (target && target->isValid()) bytes += EstimateRenderTargetBytes(target->desc());
     return bytes;
 }
@@ -674,6 +680,37 @@ bool MeshRenderer::prepareShadowAtlas(std::unique_ptr<RenderTarget>& atlas, cons
         return atlas->isValid();
     }
     return atlas->resize(width, height);
+}
+
+Precipitation MeshRenderer::addPrecipitationPass(const RenderFrameOptions& options, glm::vec3 eye,
+    const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph) {
+    if (!options.surfaceWeather.active() || renderContext_.backend() != RenderBackend::OpenGL) {
+        precipitationCache_.clear();
+        precipitationTarget_.reset();
+        return {};
+    }
+    if (!depthMapShader) {
+        depthMapShader = assetManager_.getShaderLibrary().getPassStrict(
+            ShaderHandle(ShaderLibrary::DepthOnlyShaderName()), ShaderPassType::Shadow);
+    }
+    constexpr int resolution = 2048;
+    if (!depthMapShader || !prepareShadowAtlas(precipitationTarget_, "weather/shelter", resolution, resolution)) {
+        precipitationCache_.clear();
+        return {};
+    }
+
+    // 320 米的正交区域按 40 米（256 纹素）平移。相机小幅移动与太阳转动不改变采样网格。
+    const glm::vec3 center = glm::round(eye / 40.f) * 40.f;
+    const auto view = glm::lookAt(center + glm::vec3(0, 256, 0), center, glm::vec3(0, 0, -1));
+    Precipitation result;
+    result.clipFromWorld = glm::ortho(-160.f, 160.f, -160.f, 160.f, 0.f, 512.f) * view;
+    const auto tile = addShadowTiles("weather.shelter", "precipitationDepth", *precipitationTarget_,
+        precipitationCache_, {{0, result.clipFromWorld}}, 1, {resolution, resolution}, queue, graph);
+    result.depth = tile.handle;
+    result.cached = !tile.tilesToRender;
+    result.surface = options.surfaceWeather;
+    result.time = std::isfinite(options.time) ? options.time : 0.f;
+    return result;
 }
 
 MeshRenderer::ShadowInput MeshRenderer::addLocalShadowPass(const LocalShadowPlan& plan,
@@ -874,7 +911,7 @@ void MeshRenderer::addReflectionPasses(RenderGraph& graph, ScenePassOutput& outp
     }
     if (!composite) return;
 
-    const auto terms = addSceneReflectionTermsPass(graph, shaders, queue, targetExtent(), view, materialMipBias, iblSystem_.get());
+    const auto terms = addSceneReflectionTermsPass(graph, shaders, queue, targetExtent(), view, materialMipBias, iblSystem_.get(), output.precipitation);
     const auto candidate = screenSpaceReflection_->addComposite(graph, shaders, source, output.reflectionTrace, terms);
     // 合成失败时透明仍载入原颜色，未成功回写的候选不能作为不透明结果发布。
     if (candidate.isValid() && addOpaqueReflectionCopy(graph, candidate, output.hdr,
@@ -1087,12 +1124,13 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     auto sceneTarget = rg.importTexture(multisampled ? "scene.msaa.hdr" : "scene.hdr", *drawTarget.colorTexture());
     auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
     auto depth = rg.importTexture(multisampled ? "scene.msaa.depth" : "scene.depth", *drawTarget.depthTexture());
+    const auto precipitation = addPrecipitationPass(options, view.position, renderQueue, rg);
     SceneNormalRoughnessOutput surface;
     const bool wantsReflectionTrace = traceRequested && (!multisampled || consumer != SceneSampleFallback::None);
     const bool wantsReflectionComposite = wantsReflectionTrace && options.screenSpaceReflection.enabled &&
         !renderQueue->opaqueOrder.empty() && !(mainLight && mainLight->shadowSettings.visualizeCascades);
     if (wantsAo || (!multisampled && options.exportNormalRoughness) || wantsReflectionTrace) {
-        surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, wantsAo);
+        surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, wantsAo, precipitation);
     }
     ScreenSpaceAoOutput ao;
     if (wantsAo && surface.depth.isValid()) {
@@ -1105,6 +1143,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
 
     using Access = RenderGraphResourceAccess;
     std::vector<Access> lightingResources;
+    precipitation.declareRead(lightingResources);
     // 静止视图可直接采样已初始化的导入。计划重画的视图必须等到本帧写入成功。
     for (const auto& shadow : {shadowTarget, shadowAtlas, local}) {
         if (shadow.handle.isValid()) lightingResources.push_back(shadow.tilesToRender ?
@@ -1131,7 +1170,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const bool wantsToonOutline = !toonCapture.colors.empty();
 
     enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
-    auto recordForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
+    auto recordForward = [this, view, precipitation, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
         timeSeconds = std::isfinite(options.time) ? options.time : 0.f, style = options.sceneStyle, overcast = options.outdoorOvercast,
         localLights = std::move(localLights), localShadows = localShadowPlan, grid,
         clusteredShaders = std::move(clusteredShaders), materialMipBias, ao, weighted](RenderContext* renderContext,
@@ -1174,7 +1213,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, lighting,
                 defaultLitShader, {renderQueue->items, order}, materialMipBias, useAo,
                 {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_,
-                    writeDepth && target.colorAttachments.size() == 4, timeSeconds, style, overcast}, activeClusters, localLightStats_, nullptr,
+                    writeDepth && target.colorAttachments.size() == 4, timeSeconds, style, overcast,
+                    writeDepth ? &precipitation : nullptr, &inputs}, activeClusters, localLightStats_, nullptr,
                 writeDepth ? renderQueue.get() : nullptr);
         };
         if (queue != ForwardQueue::Transparent) {
@@ -1259,6 +1299,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", drawTarget.framebuffer(),
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
     ScenePassOutput output;
+    output.precipitation = precipitation;
     if (multisampled) output.multisampledHdr = sceneTarget;
     if (resolveOpaque)
         scenePass = addSceneResolve(rg, drawTarget, *sceneTarget_, scenePass, sceneTarget, bloomMask, &depth);

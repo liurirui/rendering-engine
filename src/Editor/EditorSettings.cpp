@@ -57,7 +57,26 @@ void EditorUI::drawEffectInspector(Scene& scene, ProjectDocument& document, Scen
             commit |= ImGui::IsItemDeactivatedAfterEdit();
         };
         const bool particles = hasWeatherParticles(effect->weather);
-        slider(particles ? "Particle density" : "Weather strength", weatherDraft_.strength, 0.f, 2.f);
+        if (isSurfaceWeather(effect->weather)) {
+            const bool rain = effect->weather == WeatherKind::WetGround;
+            commit |= ImGui::Checkbox(uiText("Follow precipitation"), &weatherDraft_.automatic);
+            slider(weatherDraft_.automatic ? "Coverage limit" : (rain ? "Ground wetness" : "Snow coverage"),
+                weatherDraft_.strength, 0.f, 1.f);
+            if (weatherDraft_.automatic) {
+                slider("Build-up (s)", weatherDraft_.accumulationSeconds, .25f, 300.f);
+                slider(rain ? "Drying (s)" : "Melting (s)", weatherDraft_.clearingSeconds, .25f, 600.f);
+            }
+            if (rain) {
+                slider("Puddle amount", weatherDraft_.puddles, 0.f, 1.f);
+                slider("Rain ripples", weatherDraft_.rippleStrength, 0.f, 2.f);
+                commit |= ImGui::Checkbox(uiText("Request SSR while puddles remain"), &weatherDraft_.reflectPuddles);
+            } else {
+                slider("Snow slope (deg)", weatherDraft_.slopeDegrees, 5.f, 85.f);
+            }
+            ImGui::TextWrapped("%s", uiText("Hide this layer to clear it. Hide only falling particles for gradual clearing."));
+        } else {
+            slider(particles ? "Particle density" : "Weather strength", weatherDraft_.strength, 0.f, 2.f);
+        }
         if (particles) {
             slider("Speed multiplier", weatherDraft_.speed, .1f, 3.f);
             slider("Size multiplier", weatherDraft_.size, .25f, 3.f);

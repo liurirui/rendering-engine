@@ -36,7 +36,8 @@ struct SurfaceProgram {
 
 static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const std::vector<SurfaceProgram>& programs,
     const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias,
-    const std::optional<ReflectionEnvironment>& reflections) {
+    const std::optional<ReflectionEnvironment>& reflections, const Precipitation& precipitation,
+    const RenderGraphPassInputs& inputs) {
     // 首帧和切镜没有前视图。已核验的内置程序只会写零，附件的清屏值已满足契约。
     // 只能整轮省略。单件无历史的前景仍可能遮挡后方有速度的物体，自定义程序也必须照常执行。
     if (motion && !motion->previous && std::all_of(programs.begin(), programs.end(),
@@ -56,6 +57,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
             shader.setMat4("view", rasterView.view);
             shader.setMat4("projection", rasterView.projection);
             if (motion) shader.setMat4("stableClipFromWorld", motion->current);
+            if (!motion) precipitation.bind(context, shader, inputs);
             if (reflections) {
                 shader.setVec3("viewPos", rasterView.position);
                 IBLSystem::bindToShader(context, shader, reflections->ibl);
@@ -93,7 +95,8 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
 
 static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibrary& shaders, std::shared_ptr<const RenderQueue> queue,
     glm::ivec2 extent, const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias,
-    bool retainDepth, const std::optional<ReflectionEnvironment>& reflections, bool* allStorePreviousDepth = nullptr) {
+    bool retainDepth, const std::optional<ReflectionEnvironment>& reflections, const Precipitation& precipitation,
+    bool* allStorePreviousDepth = nullptr) {
     const auto variant = motion ? SurfaceShaderVariant::RigidVelocity :
         reflections ? SurfaceShaderVariant::ReflectionTerms : SurfaceShaderVariant::NormalRoughness;
     std::vector<SurfaceProgram> programs;
@@ -139,13 +142,14 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     std::vector<RenderGraphResourceAccess> accesses;
     for (const auto color : outputs.colors) accesses.emplace_back(color, TextureAccess::ColorAttachment);
     accesses.emplace_back(outputs.depth, TextureAccess::DepthAttachment);
+    precipitation.declareRead(accesses);
     graph.addPass(label, std::move(accesses),
         [&graph, target = outputs.framebuffer, queue, programs = std::move(programs), rasterView, motion, materialMipBias,
-            reflections, label](RenderContext* context) {
+            reflections, precipitation, label](RenderContext* context, const RenderGraphPassInputs& inputs) {
             auto* framebuffer = graph.framebufferTarget(target);
             if (!framebuffer || !context->beginRendering(framebuffer->framebuffer())) return RenderGraphPassResult::Skipped;
             const bool drawn = runRenderCommand(label, [&] {
-                drawSurfaces(*context, *queue, programs, rasterView, motion, materialMipBias, reflections);
+                drawSurfaces(*context, *queue, programs, rasterView, motion, materialMipBias, reflections, precipitation, inputs);
             });
             // 即使绘制失败也结束已开始的阶段。结束时的附件转换同样可能失败。
             const bool ended = runRenderCommand(label, [&] { context->endRendering(); });
@@ -161,25 +165,25 @@ SceneVelocityOutputs addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& sha
     if (previousView) motion.previous = previousView->viewProjection();
     bool hasPreviousDepth = requestPreviousDepth;
     const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, motion, materialMipBias, false,
-        std::nullopt, &hasPreviousDepth);
+        std::nullopt, {}, &hasPreviousDepth);
     if (outputs.colors.empty()) return {};
     return {outputs.colors[0], outputs.colors[1], hasPreviousDepth};
 }
 
 SceneNormalRoughnessOutput addSceneNormalRoughnessPass(RenderGraph& graph, ShaderLibrary& shaders,
     std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView, float materialMipBias,
-    bool retainDepth) {
+    bool retainDepth, const Precipitation& precipitation) {
     const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, std::nullopt, materialMipBias, retainDepth,
-        std::nullopt);
+        std::nullopt, precipitation);
     if (outputs.colors.empty()) return {};
     return {outputs.colors.front(), retainDepth ? outputs.depth : RenderGraphResourceHandle{}};
 }
 
 SceneReflectionTerms addSceneReflectionTermsPass(RenderGraph& graph, ShaderLibrary& shaders,
     std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView, float materialMipBias,
-    const IBLSystem* ibl) {
+    const IBLSystem* ibl, const Precipitation& precipitation) {
     const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, std::nullopt, materialMipBias, false,
-        ReflectionEnvironment{ibl});
+        ReflectionEnvironment{ibl}, precipitation);
     if (outputs.colors.empty()) return {};
     return {outputs.colors[0], outputs.colors[1]};
 }

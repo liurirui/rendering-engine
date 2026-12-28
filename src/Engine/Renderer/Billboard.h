@@ -24,6 +24,7 @@ struct Billboard {
     glm::vec4 color{1.f};
     glm::vec4 uvRect{0.f, 0.f, 1.f, 1.f}; // 图集的左下角和宽高。
     std::shared_ptr<Texture2D> atlas; // 空纹理使用解析柔边圆斑。
+    bool precipitation = false; // 仅降水使用露天遮挡，室内发射器不受影响。
 };
 
 using Billboards = std::vector<Billboard>;

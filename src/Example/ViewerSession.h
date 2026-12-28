@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FlyCameraController.h"
+#include <Renderer/RenderFrameOptions.h>
 #include "ViewerModelImport.h"
 #include "ViewerTemporalInput.h"
 #include <Application/MaterialTextures.h>
@@ -76,6 +77,8 @@ private:
     SceneNode::Id character_ = 0;
     std::optional<double> previousFrameTime_;
     Weather weather_;
+    bool surfaceWeatherEnabled_ = false;
+    SurfaceWeather surfaceWeather_;
     double sceneSeconds_ = 0.;
     bool closed_ = false;
     // 构造文档时登记预设网格。此处的成员顺序保证预设先于文档建立。

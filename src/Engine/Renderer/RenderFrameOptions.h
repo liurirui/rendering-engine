@@ -554,6 +554,19 @@ struct SceneStyleSettings {
     glm::vec3 shadowTint{.52f, .74f, 1.f}; // 线性 RGB，调制环境漫反射。
 };
 
+// 覆盖量均为 [0, 1]。雨滴遮挡与表面残留互相独立，停雨后仍可保留水坑。
+struct SurfaceWeather {
+    float wetness = 0.f;
+    float puddles = 0.f;
+    float snow = 0.f;
+    float rippleStrength = 0.f;
+    float snowSlopeDegrees = 56.f;
+    bool shelterParticles = false;
+    std::optional<float> waterHeight; // 室外主水面的世界 Y，岸线以下不积雪。
+
+    bool active() const { return wetness > 0.f || snow > 0.f || puddles > 0.f || shelterParticles; }
+};
+
 struct RenderFrameOptions {
     glm::vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     PostProcessEffect effect = PostProcessEffect::None;
@@ -562,6 +575,7 @@ struct RenderFrameOptions {
     bool debugLightMarkers = false;
     // Scene 入口提取光照时对太阳直射强度的倍率，不修改节点或已提交的 RenderFrameInput。
     float sceneSunScale = 1.f;
+    SurfaceWeather surfaceWeather;
     float outdoorOvercast = 0.f; // 室外天空与湖面反射共用的阴云覆盖率，范围 [0,1]。
     // 当前视图发生镜头切换或其他不连续变化时设置。
     bool resetMotionHistory = false;

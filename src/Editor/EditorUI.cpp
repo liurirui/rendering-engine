@@ -1538,6 +1538,8 @@ void EditorUI::drawObjectMenu(PanelContext& ui) {
             item("Wind trails", WeatherKind::Gusts);
             item("Overcast", WeatherKind::Overcast);
             item("Snow mist", WeatherKind::SnowMist);
+            item("Wet ground", WeatherKind::WetGround);
+            item("Snow cover", WeatherKind::SnowCover);
             ImGui::EndMenu();
         }
         if (ImGui::MenuItem(uiText("Duplicate object"), nullptr, false, single)) {

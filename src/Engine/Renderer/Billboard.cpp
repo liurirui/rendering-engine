@@ -17,14 +17,14 @@ namespace {
 struct Instance {
     glm::vec4 centerAngle;
     glm::vec4 velocitySoftness;
-    glm::vec3 sizeAlignment;
+    glm::vec4 sizeAlignment;
     glm::vec4 color;
     glm::vec4 uvRect;
 };
 
 const VertexLayout layout{sizeof(Instance), {
     {1, 4, offsetof(Instance, centerAngle)}, {2, 4, offsetof(Instance, velocitySoftness)},
-    {3, 3, offsetof(Instance, sizeAlignment)}, {4, 4, offsetof(Instance, color)}, {5, 4, offsetof(Instance, uvRect)}
+    {3, 4, offsetof(Instance, sizeAlignment)}, {4, 4, offsetof(Instance, color)}, {5, 4, offsetof(Instance, uvRect)}
 }};
 
 struct Visible {
@@ -57,13 +57,14 @@ std::vector<Visible> visibleSprites(const CameraView& view, const Billboards& sp
 
 void drawSprites(RenderContext& context, const Geometry& quad, Shader& shader, const CameraView& view,
     const Texture2D& depth, const std::vector<Visible>& visible, glm::ivec2 extent, glm::vec2 rasterOffset,
-    const AnalyticFog* fog) {
+    const AnalyticFog* fog, const Precipitation& precipitation, const RenderGraphPassInputs& inputs) {
     DepthStencilState state;
     state.depthTest = state.depthWrite = false;
     context.setDepthStencilState(state);
     if (!context.bindPassTexture2D(0, depth)) throw std::runtime_error("Billboard depth binding failed.");
     std::vector<Instance> stream;
     for (size_t i = 0; i < visible.size();) {
+        const bool firstBatch = i == 0;
         const auto& material = *visible[i].sprite;
         const bool additive = material.blend == BillboardBlend::Additive;
         stream.clear();
@@ -71,7 +72,7 @@ void drawSprites(RenderContext& context, const Geometry& quad, Shader& shader, c
             const auto& p = *visible[i].sprite;
             if (material.blend != p.blend || material.atlas != p.atlas) break;
             stream.push_back({{p.center, p.rotation}, {p.velocity, p.softness},
-                {p.size, static_cast<float>(p.alignment)}, p.color, p.uvRect});
+                {p.size, static_cast<float>(p.alignment), p.precipitation ? 1.f : 0.f}, p.color, p.uvRect});
             ++i;
         } while (i < visible.size());
 
@@ -82,6 +83,7 @@ void drawSprites(RenderContext& context, const Geometry& quad, Shader& shader, c
             BlendFactor::One, BlendFactor::OneMinusSrcAlpha);
         pipeline.rasterizationState.blendState.attachmentsBlendState = {{0, blend}, {1, blend}};
         context.bindPipeline(pipeline);
+        if (firstBatch) precipitation.bind(context, shader, inputs, true);
         shader.setMat4("view", view.view);
         shader.setMat4("projection", view.projection);
         shader.setVec2("inverseExtent", 1.f / glm::vec2(extent));
@@ -142,8 +144,10 @@ RenderGraphFramebufferViews PostProcessRenderer::addBillboards(RenderGraph& grap
     if (emission.isValid()) uses.emplace_back(emission, TextureAccess::ShaderSample);
     for (const auto color : output.colors) uses.emplace_back(color, TextureAccess::ColorAttachment);
 
+    const auto precipitation = scene.precipitation.surface.shelterParticles ? scene.precipitation : Precipitation{};
+    precipitation.declareRead(uses);
     graph.addPass("billboards", std::move(uses), [this, &graph, output, view, shader, copy, depth, emission, extent,
-        rasterOffset, inputs, sprites, fog = scene.globalFog, status = scene.fogStatus, visible = std::move(visible)](RenderContext* ctx, const RenderGraphPassInputs& ready) {
+        rasterOffset, inputs, sprites, precipitation, fog = scene.globalFog, status = scene.fogStatus, visible = std::move(visible)](RenderContext* ctx, const RenderGraphPassInputs& ready) {
         auto* target = graph.framebufferTarget(output.framebuffer);
         const auto background = selectSampledFrameColor(ready, inputs);
         const auto* sceneDepth = ready.sampledTexture(depth);
@@ -162,7 +166,7 @@ RenderGraphFramebufferViews PostProcessRenderer::addBillboards(RenderGraph& grap
             ctx->draw(*quad_, 0, 6);
             const bool fogDrawn = status && (*status == SceneFogStatus::Analytic || *status == SceneFogStatus::Froxel);
             drawSprites(*ctx, *billboardQuad_, *shader, view, *sceneDepth, visible, extent, rasterOffset,
-                fogDrawn && fog ? &*fog : nullptr);
+                fogDrawn && fog ? &*fog : nullptr, precipitation, ready);
         });
         return success ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
     });

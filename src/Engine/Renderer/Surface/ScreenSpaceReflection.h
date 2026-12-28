@@ -1,4 +1,5 @@
 #pragma once
+#include "Precipitation.h"
 
 #include "SceneTextureHierarchy.h"
 #include <Base/Camera.h>
@@ -22,7 +23,7 @@ struct SceneReflectionTerms {
 
 SceneReflectionTerms addSceneReflectionTermsPass(RenderGraph& graph, ShaderLibrary& shaders,
     std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView,
-    float materialMipBias, const IBLSystem* ibl);
+    float materialMipBias, const IBLSystem* ibl, const Precipitation& precipitation = {});
 
 class ScreenSpaceReflection {
 public:

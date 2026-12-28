@@ -97,6 +97,7 @@ static void applyMaterial(RenderContext& context, const Material& material, Shad
     // 仅在绑定时合成线性 HDR 值。旧着色器和自发光遮罩共用这一份结果。
     shader.setVec3("emissiveColor", material.emissiveColor * material.emissiveStrength);
     shader.setFloat("metallic", material.metallic);
+    shader.setFloat("weatherResponse", material.weatherResponse);
     shader.setFloat("roughness", material.roughness);
     shader.setFloat("clearcoat", material.clearcoat);
     shader.setFloat("clearcoatRoughness", material.clearcoatRoughness);

@@ -52,6 +52,8 @@ list(APPEND Renderer_SOURCES
     "${CURRENT_DIR}/Renderer/Volume/FroxelDirectionalLighting.h"
     "${CURRENT_DIR}/Renderer/Volume/FroxelLocalMedia.cpp"
     "${CURRENT_DIR}/Renderer/Volume/FroxelLocalMedia.h"
+    "${CURRENT_DIR}/Renderer/Surface/Precipitation.cpp"
+    "${CURRENT_DIR}/Renderer/Surface/Precipitation.h"
     "${CURRENT_DIR}/Renderer/Surface/SceneSurfacePass.cpp"
     "${CURRENT_DIR}/Renderer/Surface/SceneTextureHierarchy.cpp"
     "${CURRENT_DIR}/Renderer/Surface/SceneTextureHierarchy.h"

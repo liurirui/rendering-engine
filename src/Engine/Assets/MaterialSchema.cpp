@@ -93,6 +93,7 @@ const std::vector<MaterialParameter>& materialSchema() {
         {"emissive", &Material::emissiveColor, 0, hdr, Domain::LinearRGB},
         {"emissiveStrength", &Material::emissiveStrength, 0, hdr},
         {"metallic", &Material::metallic, 0, 1, Domain::Data, Slot::None, Technique::Lit},
+        {"weatherResponse", &Material::weatherResponse, 0, 1},
         {"terrainDetail", &Material::terrainDetail, 0, 1, Domain::Data, Slot::None, Technique::Lit},
         {"foliageLighting", &Material::foliageLighting, 0, 1, Domain::Data, Slot::None, Technique::Lit},
         {"roughness", &Material::roughness, 0, 1, Domain::Data, Slot::None, Technique::Lit},
@@ -129,7 +130,7 @@ const std::vector<MaterialParameter>& materialSchema() {
         {"uv.metallicRoughness", &Material::metallicRoughnessUV, 0, 1, Domain::Data, Slot::None, Technique::MetallicRoughness},
         {"uv.occlusion", &Material::occlusionUV, 0, 1, Domain::Data, Slot::None, Technique::Common},
         {"uv.emissive", &Material::emissiveUV, 0, 1, Domain::Data, Slot::None, Technique::Common},
-        {"map.height", &Material::heightMap, 0, 1, Domain::Data, Slot::Height, Technique::CustomOnly}
+        {"map.height", &Material::heightMap, 0, 1, Domain::Data, Slot::Height}
     };
     return schema;
 }

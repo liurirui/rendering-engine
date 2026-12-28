@@ -81,6 +81,22 @@ bool NodeEffect::read(std::istream& in, AssetManager& assets, const std::string&
             controls.speed = number<float>(in);
             controls.size = number<float>(in);
         }
+        if (isSurfaceWeather(weather)) {
+            const int automatic = number<int>(in);
+            if ((automatic != 0 && automatic != 1) || controls.strength > 1.f) return false;
+            controls.automatic = automatic != 0;
+            controls.accumulationSeconds = number<float>(in);
+            controls.clearingSeconds = number<float>(in);
+            if (weather == WeatherKind::WetGround) {
+                controls.puddles = number<float>(in);
+                controls.rippleStrength = number<float>(in);
+                const int reflection = number<int>(in);
+                if (reflection != 0 && reflection != 1) return false;
+                controls.reflectPuddles = reflection != 0;
+            } else {
+                controls.slopeDegrees = number<float>(in);
+            }
+        }
         return isWeather(weather) && controls.valid();
     }
     if (type != "emitter") return false;
@@ -105,6 +121,12 @@ void NodeEffect::write(std::ostream& out) const {
     } else if (isWeather(weather)) {
         out << ' ' << int(weather) << ' ' << controls.strength;
         if (hasWeatherParticles(weather)) out << ' ' << controls.speed << ' ' << controls.size;
+        if (isSurfaceWeather(weather)) {
+            out << ' ' << int(controls.automatic) << ' ' << controls.accumulationSeconds << ' ' << controls.clearingSeconds;
+            if (weather == WeatherKind::WetGround)
+                out << ' ' << controls.puddles << ' ' << controls.rippleStrength << ' ' << int(controls.reflectPuddles);
+            else out << ' ' << controls.slopeDegrees;
+        }
     }
     out.precision(precision);
 }
@@ -165,6 +187,7 @@ bool ProjectDocument::editEmitter(SceneNode::Id id, const ParticleEmitter& setti
 bool ProjectDocument::editWeather(SceneNode::Id id, const WeatherControls& controls) {
     const auto* current = nodeEffect(id);
     if (!current || !isWeather(current->weather) || !controls.valid()) return false;
+    if (isSurfaceWeather(current->weather) && controls.strength > 1.f) return false;
     auto next = *current;
     next.controls = controls;
     return history_.execute(scene_, std::make_unique<EffectChange>(*this, id, std::move(next)));

@@ -23,7 +23,7 @@ void require(bool ok, const char* message) {
 
 void verifySchema() {
     const auto& schema = materialSchema();
-    require(schema.size() == 58, "missing material fields");
+    require(schema.size() == 59, "missing material fields");
     for (const auto& parameter : schema) {
         require(!parameter.id.empty() && materialParameter(parameter.id) == &parameter, "invalid or repeated id");
         for (const auto& other : schema)
@@ -57,7 +57,8 @@ void verifySchema() {
         require(materialParameter("specular")->appliesTo(material) == expected &&
             materialParameter("map.specular")->appliesTo(material) == expected &&
             !materialParameter("shininess")->appliesTo(material) &&
-            !materialParameter("map.height")->appliesTo(material), "bad specular filter");
+            materialParameter("map.height")->appliesTo(material) &&
+            materialParameter("weatherResponse")->appliesTo(material), "weather or specular filter mismatch");
     };
     checkSpecular(false);
     material.workflow = MaterialWorkflow::MetallicRoughness;

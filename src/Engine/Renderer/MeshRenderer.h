@@ -4,6 +4,7 @@
 #include <Renderer/RenderGraph/RenderGraphResource.h>
 #include <Renderer/RenderFrameOptions.h>
 #include <Renderer/Billboard.h>
+#include <Renderer/Surface/Precipitation.h>
 #include <Renderer/Volume/AnalyticFog.h>
 #include <Renderer/Shadow/LocalShadow.h>
 #include <memory>
@@ -37,6 +38,7 @@ struct ScenePassOutput {
     RenderGraphResourceHandle singleSampleDepth;
     // 只在本帧能提供软粒子所需的单采样深度时交给 HDR 合成。
     std::shared_ptr<const Billboards> billboards;
+    Precipitation precipitation;
     // 雾合成执行后才知道是否成功。状态借用自本帧的 MeshRenderer，仅在图执行期间读取。
     std::optional<AnalyticFog> globalFog;
     const SceneFogStatus* fogStatus = nullptr;
@@ -97,6 +99,8 @@ private:
         RenderGraph& graph, glm::mat4& lightSpaceMatrix);
     ShadowInput addCascadeShadowPass(const DirectionalShadowCascades& cascades,
         int tileWidth, int tileHeight, const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph);
+    Precipitation addPrecipitationPass(const RenderFrameOptions& options, glm::vec3 eye,
+        const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph);
     ShadowInput addLocalShadowPass(const LocalShadowPlan& plan, const std::shared_ptr<RenderQueue>& queue,
         RenderGraph& graph);
     ShadowInput addShadowTiles(const char* resourceName, const char* passName, RenderTarget& target,
@@ -135,6 +139,8 @@ private:
     ShadowTileCache directionalShadowCache_;
     ShadowTileCache cascadeShadowCache_;
     ShadowTileCache localShadowCache_;
+    ShadowTileCache precipitationCache_;
+    std::unique_ptr<RenderTarget> precipitationTarget_;
     LocalShadowStats localShadowStats_;
     LocalLightStats localLightStats_;
     FrameBufferInfo lightDebugFramebuffer_;

@@ -708,6 +708,12 @@ void verifyLightingViewport(GLFWwindow* window) {
     activate(uiText("Reset weather layer"));
     require(document.nodeEffect(rain)->controls.speed == 1.f && document.history().undo(scene) &&
         document.nodeEffect(rain)->controls.size == .8f, "weather inspector did not reset and undo");
+    const auto wet = document.createGroup("Wet", WeatherKind::WetGround);
+    editor.selectNode(scene, wet);
+    draw();
+    activate(uiText("Follow precipitation"));
+    require(!document.nodeEffect(wet)->controls.automatic && document.history().undo(scene) &&
+        document.nodeEffect(wet)->controls.automatic, "surface layer did not switch to manual and undo");
     draw();
     workspace.switchMode(WorkspaceMode::Presentation);
     require(draw() == 0, "presentation included an editing marker");

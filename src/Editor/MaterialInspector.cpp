@@ -25,6 +25,7 @@ const char* label(std::string_view id) {
     if (id == "ior") return uiText("Index of Refraction");
     if (id == "thickness") return uiText("Glass Thickness (world units)");
     if (id == "absorption") return uiText("Absorption (per world unit)");
+    if (id == "weatherResponse") return uiText("Weather response");
     if (id == "terrainDetail") return uiText("Stylized Terrain");
     if (id == "foliageLighting") return uiText("Stylized Foliage");
     if (id == "weightedTransparency") return uiText("Weighted Transparency");
@@ -381,7 +382,7 @@ bool MaterialInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& 
         {"Toon lighting", {"toon.light", "toon.shadow", "toon.highlight", "toon.rim", "toon.threshold",
             "toon.feather", "toon.highlightThreshold", "toon.rimThreshold", "toon.halfLambert",
             "toon.outlineWidth", "toon.outlineColor", "map.toonRamp", "map.toonFace"}},
-        {"Outdoor style", {"terrainDetail", "foliageLighting"}},
+        {"Outdoor style", {"weatherResponse", "map.height", "terrainDetail", "foliageLighting"}},
         {"Texture coordinates", {"uv.baseColor", "uv.emissive", "uv.normal", "uv.occlusion", "uv.specular",
             "uv.reflection", "uv.metallicRoughness", "uv.metallic", "uv.roughness", "uv.toonFace"}},
     };

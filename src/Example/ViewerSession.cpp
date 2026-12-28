@@ -27,6 +27,7 @@ ViewerSession::ViewerSession(AssetManager& assets, ViewerSceneKind kind, ViewerL
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& importOptions, bool restoreProject)
     : kind_(kind), scene_(legacyScene == ViewerLegacyScene::OpenGL ? "scene" : "Vulkan viewer"),
       camera_(glm::vec3(0.f, 0.f, 3.f)),
+      surfaceWeatherEnabled_(legacyScene == ViewerLegacyScene::OpenGL),
       document_(initializeScene(assets, legacyScene, shadowOptions), assets, projectPreset(kind, legacyScene),
           restoreProject ? std::nullopt : loadSceneModel(assets, viewerScene(kind))),
       modelImport_(assets, scene_, importOptions), textures_(assets, modelImport_.queue()) {
@@ -232,9 +233,11 @@ void ViewerSession::pollImports(RenderFrameOptions& options) {
 }
 
 RenderedFrame ViewerSession::renderFrame(Renderer& renderer, const RenderFrameOptions& options, GraphProfiler* profiler) {
-    if (!weather_.hasAtmosphere()) return renderer.renderFrame(scene_, camera_, options, profiler);
+    if (!weather_.hasAtmosphere() && !surfaceWeather_.active()) return renderer.renderFrame(scene_, camera_, options, profiler);
     auto frame = options;
-    weather_.applyAtmosphere(frame);
+    weather_.applyToFrame(frame, surfaceWeather_);
+    if (kind_ == ViewerSceneKind::Windtide || kind_ == ViewerSceneKind::WindtidePbr)
+        frame.surfaceWeather.waterHeight = 0.f;
     return renderer.renderFrame(scene_, camera_, frame, profiler);
 }
 
@@ -253,12 +256,15 @@ void ViewerSession::advanceFrame(double monotonicSeconds, const ViewerFrameInput
         options.resetMotionHistory = true;
     if (elapsed > 0.) scene_.advanceModelPlaybacks(elapsed, document_.playbackPreview().root());
     weather_ = document_.sampleParticles(sceneSeconds_, camera_.position());
+    if (surfaceWeatherEnabled_) weather_.advanceSurface(surfaceWeather_, elapsed);
 }
 
 void ViewerSession::sampleTick(unsigned tick, RenderFrameOptions& options) {
     const double seconds = double(tick) / 60.;
     options.time = static_cast<float>(seconds);
     weather_ = document_.sampleParticles(seconds, camera_.position());
+    surfaceWeather_ = {};
+    if (surfaceWeatherEnabled_) weather_.advanceSurface(surfaceWeather_, seconds);
     if (isTemporalDemo()) temporalDemo_.setTick(scene_, tick);
     if (character_ && scene_.findNode(character_)) {
         if (!scene_.samplePlaybackAt(character_, seconds))

@@ -78,6 +78,7 @@ public:
     float normalScale = 1.0f;
     float occlusionStrength = 1.0f;
     bool doubleSided = false;
+    float weatherResponse = 1.f; // 不透明表面接收雨雪的比例，0 为完全干燥。
     // 仅影响风格化视图中的内置 Lit。地表纹理锚定世界空间，适用于静态地形。
     bool terrainDetail = false;
     bool foliageLighting = false; // 绿色树冠的包裹光与逆光，仍受方向光阴影约束。
