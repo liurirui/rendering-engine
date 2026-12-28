@@ -308,8 +308,17 @@ void verify(Read read) {
     auto roof = input.instances.front();
     roof.worldMatrix[3].y = 3.f;
     roof.key = InstanceKey{2, 1};
+    roof.shelterHeightAxis = glm::vec3(roof.worldMatrix[1]);
     input.instances.push_back(roof);
     check(roughness() == dry && ctx.shelterDraws == 2, "off-camera roof did not shelter ground");
+    // 微风仅改变显示姿态。实际节点平移仍须重新投影并露出地面。
+    auto& canopy = input.instances.back();
+    canopy.worldMatrix[1].x += .05f;
+    check(roughness() == dry && ctx.shelterDraws == 2, "wind rebuilt the stable shelter");
+    canopy.worldMatrix[3].x += 20.f;
+    check(roughness() == exposed && ctx.shelterDraws == 3, "moving the shelter retained a stale roof");
+    canopy.worldMatrix[3].x -= 20.f;
+    check(roughness() == dry && ctx.shelterDraws == 4, "shelter did not return after translation");
     Billboard drop;
     drop.center = {0, .5f, 1.5f};
     drop.color = {1, 0, 0, 1};
@@ -322,7 +331,7 @@ void verify(Read read) {
     ctx.failShelter = true;
     check(roughness() == dry, "failed depth refresh sampled stale coverage");
     ctx.failShelter = false;
-    check(roughness() == exposed && ctx.shelterDraws == 4, "shelter cache did not recover");
+    check(roughness() == exposed && ctx.shelterDraws == 6, "shelter cache did not recover");
     cover.snow = 0.f;
     cover.wetness = 1.f;
     check(roughness() < dry - .12f, "rain left the roughness unchanged");
@@ -330,7 +339,7 @@ void verify(Read read) {
     check(roughness() == dry, "submerged ground received weather");
     cover.waterHeight.reset();
     ground->material.weatherResponse = 0.f;
-    check(roughness() == dry && ctx.shelterDraws == 4, "material opt-out failed or rebuilt depth");
+    check(roughness() == dry && ctx.shelterDraws == 6, "material opt-out failed or rebuilt depth");
     std::cout << "Particle stream: 100 in one draw, soft depth=" << delta.r
               << ", alpha=" << sorted.r << "/" << sorted.g << ", history isolated\n";
 }

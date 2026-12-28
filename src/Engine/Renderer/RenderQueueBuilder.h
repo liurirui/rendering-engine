@@ -22,7 +22,8 @@ private:
 
 class RenderQueueBuilder {
 public:
-    void build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output, RenderContext* context = nullptr) const;
+    void build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output, RenderContext* context = nullptr,
+        bool prepareShelter = false) const;
 };
 
 NAMESPACE_END

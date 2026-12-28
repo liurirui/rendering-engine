@@ -46,15 +46,18 @@ public:
     void clear();
     void sort();
 
-    // 每个入队的网格槽只持有一份绘制数据。各阶段独立排序，索引始终指向本队列的 items。
+    // 每个网格姿态只入队一次。各阶段独立排序，索引始终指向本队列的 items。
     std::vector<RenderItem> items;
     RenderOrder shadowOrder;
+    // 仅降水且有植被时生成。未受风物体复用原项，受风物体另用静止姿态。
+    RenderOrder shelterOrder;
     RenderOrder opaqueOrder;
     RenderOrder transparentOrder;
 
     RenderItemView opaqueItems() const { return {items, opaqueOrder}; }
     RenderItemView transparentItems() const { return {items, transparentOrder}; }
     RenderItemView shadowCasters() const { return {items, shadowOrder}; }
+    RenderItemView shelterCasters() const { return {items, shelterOrder.empty() ? shadowOrder : shelterOrder}; }
 
     RenderStats stats;
     bool enableInstancing = false;

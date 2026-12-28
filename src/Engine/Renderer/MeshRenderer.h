@@ -87,7 +87,7 @@ public:
 private:
     void resetFrameStats(const RenderFrameOptions& options);
     std::shared_ptr<RenderQueue> buildRenderQueue(const RenderFrameInput& input, const CameraView& view,
-        bool enableInstancing);
+        const RenderFrameOptions& options);
 
     struct ShadowInput {
         RenderGraphResourceHandle handle;
@@ -105,12 +105,12 @@ private:
         RenderGraph& graph);
     ShadowInput addShadowTiles(const char* resourceName, const char* passName, RenderTarget& target,
         ShadowTileCache& cache, const std::vector<ShadowAtlasTile>& tiles, int columns, glm::ivec2 tileExtent,
-        const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph);
+        const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph, bool shelter = false);
     bool prepareShadowAtlas(std::unique_ptr<RenderTarget>& atlas, const char* name, int width, int height);
     RenderGraphPassResult renderShadowAtlas(RenderContext& context, FrameBufferInfo& framebuffer, const RenderQueue& queue,
         const std::vector<ShadowAtlasTile>& tiles, int columns, glm::ivec2 tileExtent, bool preserveOtherTiles = false);
     RenderGraphPassResult renderShadowView(RenderContext& context, FrameBufferInfo& framebuffer, const RenderQueue& queue,
-        const glm::mat4& clipFromWorld);
+        const glm::mat4& clipFromWorld, RenderItemView casters);
     RenderGraphResourceHandle addOpaqueColorSnapshot(RenderGraph& graph, RenderGraphResourceHandle source,
         RenderGraphPassHandle opaquePass, const RenderTarget& sourceTarget);
     // 只在不透明阶段结束、主颜色还未被后续阶段改写时调度。

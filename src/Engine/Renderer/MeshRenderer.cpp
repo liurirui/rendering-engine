@@ -607,7 +607,7 @@ MeshRenderer::ShadowInput MeshRenderer::addShadowPass(const DirectionLight* ligh
 }
 
 RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, FrameBufferInfo& framebuffer,
-    const RenderQueue& queue, const glm::mat4& clipFromWorld) {
+    const RenderQueue& queue, const glm::mat4& clipFromWorld, RenderItemView casters) {
     if (!context.beginRendering(framebuffer)) return RenderGraphPassResult::Skipped;
     const bool drawn = runRenderCommand("shadow draw", [&] {
         context.setDepthStencilState({true, true});
@@ -617,7 +617,6 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
         const bool standardDepth = context.backend() == RenderBackend::OpenGL &&
             assetManager_.getShaderLibrary().standardShadowRevision(*depthMapShader) != 0;
         bool opaqueDepthBound = false;
-        const auto casters = queue.shadowCasters();
         for (std::size_t i = 0; i < casters.size(); ++i) {
             const auto& item = casters[i];
             if (!item.meshResource || !item.material || !frustum.intersects(item.worldBounds)) continue;
@@ -705,7 +704,7 @@ Precipitation MeshRenderer::addPrecipitationPass(const RenderFrameOptions& optio
     Precipitation result;
     result.clipFromWorld = glm::ortho(-160.f, 160.f, -160.f, 160.f, 0.f, 512.f) * view;
     const auto tile = addShadowTiles("weather.shelter", "precipitationDepth", *precipitationTarget_,
-        precipitationCache_, {{0, result.clipFromWorld}}, 1, {resolution, resolution}, queue, graph);
+        precipitationCache_, {{0, result.clipFromWorld}}, 1, {resolution, resolution}, queue, graph, true);
     result.depth = tile.handle;
     result.cached = !tile.tilesToRender;
     result.surface = options.surfaceWeather;
@@ -735,15 +734,16 @@ MeshRenderer::ShadowInput MeshRenderer::addLocalShadowPass(const LocalShadowPlan
 
 MeshRenderer::ShadowInput MeshRenderer::addShadowTiles(const char* resourceName, const char* passName,
     RenderTarget& target, ShadowTileCache& cache, const std::vector<ShadowAtlasTile>& tiles,
-    int columns, glm::ivec2 tileExtent, const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph) {
+    int columns, glm::ivec2 tileExtent, const std::shared_ptr<RenderQueue>& queue, RenderGraph& graph, bool shelter) {
+    const auto casters = shelter ? queue->shelterCasters() : queue->shadowCasters();
     const auto programRevision = assetManager_.getShaderLibrary().standardShadowRevision(*depthMapShader);
     const bool preserve = cache.canPreserve(tileExtent, columns, programRevision);
     std::vector<ShadowTileContent> refreshed;
     std::vector<ShadowAtlasTile> dirtyViews;
     for (const auto& tile : tiles) {
         if (programRevision) {
-            if (preserve && cache.matches(tile, *queue)) continue;
-            refreshed.push_back(describeShadowTile(tile, *queue));
+            if (preserve && cache.matches(tile, casters)) continue;
+            refreshed.push_back(describeShadowTile(tile, casters));
         }
         dirtyViews.push_back(tile);
     }
@@ -760,10 +760,10 @@ MeshRenderer::ShadowInput MeshRenderer::addShadowTiles(const char* resourceName,
     if (reuseContents) attachment.action = AttachmentAction::Load;
     const auto count = static_cast<std::uint32_t>(dirtyViews.size());
     graph.addPass(passName, {RenderGraphResourceAccess::depthAttachment(atlas, attachment, DepthAttachmentUse::Write)},
-        [this, queue, &framebuffer, &cache, reuseContents, single, programRevision, tiles = std::move(dirtyViews),
+        [this, queue, casters, &framebuffer, &cache, reuseContents, single, programRevision, tiles = std::move(dirtyViews),
             refreshed = std::move(refreshed), columns, tileExtent](RenderContext* context) mutable {
             // 深度附件一旦开始更新，失败时不得再把旧内容当成有效缓存。
-            const auto result = single ? renderShadowView(*context, framebuffer, *queue, tiles.front().clipFromWorld) :
+            const auto result = single ? renderShadowView(*context, framebuffer, *queue, tiles.front().clipFromWorld, casters) :
                 renderShadowAtlas(*context, framebuffer, *queue, tiles, columns, tileExtent, reuseContents);
             if (result != RenderGraphPassResult::Success) {
                 cache.clear();
@@ -794,7 +794,7 @@ RenderGraphPassResult MeshRenderer::renderShadowAtlas(RenderContext& context, Fr
     for (const auto& tile : tiles) {
         const auto index = static_cast<int>(tile.index);
         framebuffer.area = {index % columns * tileExtent.x, index / columns * tileExtent.y, tileExtent.x, tileExtent.y};
-        if (renderShadowView(context, framebuffer, queue, tile.clipFromWorld) != RenderGraphPassResult::Success)
+        if (renderShadowView(context, framebuffer, queue, tile.clipFromWorld, queue.shadowCasters()) != RenderGraphPassResult::Success)
             return RenderGraphPassResult::Failed;
     }
     return RenderGraphPassResult::Success;
@@ -967,14 +967,15 @@ void MeshRenderer::resetFrameStats(const RenderFrameOptions& options) {
 }
 
 std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInput& input, const CameraView& view,
-    bool enableInstancing) {
+    const RenderFrameOptions& options) {
     auto renderQueue = std::make_shared<RenderQueue>();
     // 只借用上一视图的数量估算容量。资源、可见性和顺序均由本次输入决定。
     const auto count = input.instances.size();
     renderQueue->opaqueOrder.reserve((std::min<std::size_t>)(lastRenderStats_->opaqueItems, count));
     renderQueue->shadowOrder.reserve((std::min<std::size_t>)(lastRenderStats_->shadowItems, count));
     renderQueue->transparentOrder.reserve((std::min<std::size_t>)(lastRenderStats_->transparentItems, count));
-    RenderQueueBuilder().build(input, view, *renderQueue, &renderContext_);
+    const bool shelter = options.surfaceWeather.active() && renderContext_.backend() == RenderBackend::OpenGL;
+    RenderQueueBuilder().build(input, view, *renderQueue, &renderContext_, shelter);
     auto& shaders = assetManager_.getShaderLibrary();
     for (const auto index : renderQueue->shadowOrder) {
         auto& caster = renderQueue->items[index];
@@ -1006,7 +1007,7 @@ std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInp
                 Logger::Warn("Missing material UV. " + issue);
         }
     }
-    renderQueue->enableInstancing = enableInstancing && renderContext_.backend() == RenderBackend::OpenGL;
+    renderQueue->enableInstancing = options.enableInstancing && renderContext_.backend() == RenderBackend::OpenGL;
     // 保持 getRenderStats() 返回的引用地址稳定。各阶段在当前帧图执行时追加调用数。
     *lastRenderStats_ = renderQueue->stats;
     renderQueue->executionStats = lastRenderStats_;
@@ -1020,7 +1021,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
     updateEnvironment(input.environmentHdrPath);
-    auto renderQueue = buildRenderQueue(input, view, options.enableInstancing);
+    auto renderQueue = buildRenderQueue(input, view, options);
     auto& shaders = assetManager_.getShaderLibrary();
     const auto* mainLight = input.directionalLight && input.directionalLight->isActive() ? input.directionalLight : nullptr;
     glm::mat4 lightSpaceMatrix(1.0f);

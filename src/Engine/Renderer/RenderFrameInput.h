@@ -60,6 +60,8 @@ struct RenderInstance {
     std::size_t selectedLevel = 0;
     // 可选的同版本 CPU 几何，仅用于细化刚体的近场包围盒查询。
     std::shared_ptr<const MeshAsset> geometry;
+    // 刚体植被受风时，仅为降水遮挡保留摆动前的世界空间高度轴。
+    std::optional<glm::vec3> shelterHeightAxis;
 };
 
 struct RenderFogMedium {

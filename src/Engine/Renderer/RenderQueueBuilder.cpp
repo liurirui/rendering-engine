@@ -10,6 +10,7 @@
 #include <Assets/MaterialSchema.h>
 #include <Assets/MeshResource.h>
 #include <Scene/MeshPose.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
@@ -103,9 +104,14 @@ bool Frustum::intersects(const Bounds& bounds) const {
     return true;
 }
 
-void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output, RenderContext* context) const {
+void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output,
+    RenderContext* context, bool prepareShelter) const {
     output.clear();
-    output.items.reserve(input.instances.size());
+    const auto windCount = prepareShelter ? std::count_if(input.instances.begin(), input.instances.end(),
+        [](const RenderInstance& instance) { return instance.shelterHeightAxis.has_value(); }) : 0;
+    output.items.reserve(input.instances.size() + windCount);
+    std::vector<std::size_t> shelterIndex;
+    if (windCount) shelterIndex.resize(input.instances.size() + windCount);
     const Frustum frustum(view.viewProjection());
     std::map<MaterialKey, MaterialSnapshot> materials;
 
@@ -203,9 +209,22 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
             ++output.stats.culledItems;
         }
         output.items.push_back(std::move(item));
+        if (windCount && castsOpaqueShadow && instance.shelterHeightAxis && !instance.deformation) {
+            // 剔除、缓存比较、单绘和实例化都读取同一个静止姿态。索引 0 留给无需替换的投影体。
+            shelterIndex[index] = output.items.size();
+            auto& still = output.items.emplace_back(output.items[index]);
+            still.worldMatrix[1] = glm::vec4(*instance.shelterHeightAxis, 0.f);
+            still.worldBounds = bounds.transformed(still.worldMatrix);
+        }
     }
 
     output.sort();
+    if (windCount) {
+        output.shelterOrder = output.shadowOrder;
+        for (auto& index : output.shelterOrder) {
+            if (shelterIndex[index]) index = shelterIndex[index];
+        }
+    }
     output.stats.shadowItems = static_cast<uint32_t>(output.shadowOrder.size());
     output.stats.opaqueItems = static_cast<uint32_t>(output.opaqueOrder.size());
     output.stats.transparentItems = static_cast<uint32_t>(output.transparentOrder.size());

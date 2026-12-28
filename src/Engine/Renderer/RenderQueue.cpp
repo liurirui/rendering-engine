@@ -95,6 +95,7 @@ void sortItems(const RenderQueue& queue, RenderOrder& order, DrawGroup group) {
 void RenderQueue::clear() {
     items.clear();
     shadowOrder.clear();
+    shelterOrder.clear();
     opaqueOrder.clear();
     transparentOrder.clear();
     stats = RenderStats();

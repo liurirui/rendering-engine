@@ -88,6 +88,7 @@ static RenderFrameInput extractSceneAt(Scene& scene, float time) {
             if (mesh->windBend > 0.f && std::isfinite(mesh->windBend)) {
                 // 世界空间的两个低频行波经过同一株树的根。仅剪切快照的局部高度轴，
                 // 阴影、速度、法线与颜色因而共享姿态，编辑命令与项目仍读取静止变换。
+                if (!geometry->deformation) instance.shelterHeightAxis = glm::vec3(world[1]);
                 const glm::vec3 root(world[3]);
                 const float t = std::isfinite(time) ? time : 0.f;
                 const float sway = .65f * std::sin(1.8f * t - .24f * root.x - .17f * root.z) +

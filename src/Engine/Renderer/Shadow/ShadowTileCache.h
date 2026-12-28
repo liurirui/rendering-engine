@@ -14,7 +14,7 @@ NAMESPACE_START
 
 class MeshResource;
 class Texture2D;
-class RenderQueue;
+struct RenderItemView;
 struct RenderItem;
 class Shader;
 struct FrameSubmission;
@@ -54,13 +54,13 @@ struct ShadowTileContent {
     bool reusable = true;
 };
 
-ShadowTileContent describeShadowTile(const ShadowAtlasTile& view, const RenderQueue& queue);
+ShadowTileContent describeShadowTile(const ShadowAtlasTile& view, RenderItemView casters);
 
 // 缓存只持有投影和深度绘制输入的快照。原生纹理仍由 MeshRenderer 持有。
 class ShadowTileCache {
 public:
     bool canPreserve(glm::ivec2 tileExtent, int columns, std::uint64_t programRevision) const;
-    bool matches(const ShadowAtlasTile& view, const RenderQueue& queue) const;
+    bool matches(const ShadowAtlasTile& view, RenderItemView casters) const;
     void publish(std::vector<ShadowTileContent> refreshed, glm::ivec2 tileExtent, int columns,
         std::uint64_t programRevision, std::shared_ptr<const FrameSubmission> submission);
     void clear();
