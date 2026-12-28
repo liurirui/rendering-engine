@@ -92,9 +92,10 @@ void addEveningSun(Scene& scene, vec3 direction, vec3 color, float intensity) {
     sun.intensity = intensity;
     sun.castShadows = true;
     sun.directionalShadow.width = sun.directionalShadow.height = 2048;
-    sun.directionalShadow.cascadeCount = 3;
-    sun.directionalShadow.splitLambda = .37f;
-    sun.directionalShadow.maxDistance = 265.f;
+    sun.directionalShadow.cascadeCount = 4;
+    sun.directionalShadow.splitLambda = .90f;
+    sun.directionalShadow.maxDistance = 301.f;
+    sun.directionalShadow.filter = DirectionalShadowFilter::PCF5x5;
     placeLight(scene, "斜阳 · 主光",{-15,48,24},sun);
 }
 
