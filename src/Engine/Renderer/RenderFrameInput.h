@@ -18,6 +18,7 @@ struct MaterialAsset;
 struct MaterialInstance;
 struct MeshDeformationFrame;
 struct MeshPrimitive;
+struct MeshAsset;
 
 // 标识在输入所属的世界内有效。宿主可以提供自己的稳定对象标识和子网格标识。
 struct InstanceKey {
@@ -56,6 +57,8 @@ struct RenderInstance {
     // Scene 入口只为显式提供多级误差的静态段保留此别名。直接提交帧的宿主自行指定 range。
     std::shared_ptr<const MeshPrimitive> lodPrimitive;
     std::size_t selectedLevel = 0;
+    // 可选的同版本 CPU 几何，仅用于细化刚体的近场包围盒查询。
+    std::shared_ptr<const MeshAsset> geometry;
 };
 
 struct RenderFogMedium {

@@ -12,6 +12,7 @@
 #include "RenderGraph/GraphProfiler.h"
 #include "Volume/FroxelTemporalHistory.h"
 #include <Assets/AssetManager.h>
+#include <Assets/AssetTypes.h>
 #include <Base/Logger.h>
 #include <algorithm>
 #include <array>
@@ -193,8 +194,9 @@ UpscalerFallback externalFallback(ExternalUpscaleResult result) {
 }
 
 RenderGraphResourceHandle Renderer::ViewHistory::addExternalUpscale(RenderGraph& graph, RenderContext& context,
-    const UpscaleFrameInput& input, float verticalFovRadians, bool continuousScene) {
-    const bool reset = !continuousScene || externalResult != ExternalUpscaleResult::Success;
+    const UpscaleFrameInput& input, float verticalFovRadians, float clipNear, bool continuousScene) {
+    const bool reset = !continuousScene || std::abs(view.projectionNear() - clipNear) > 1e-5f ||
+        externalResult != ExternalUpscaleResult::Success;
     externalResult = ExternalUpscaleResult::InputsUnavailable;
     if (!externalUpscaler) {
         externalResult = ExternalUpscaleResult::InitializationFailed;
@@ -224,7 +226,7 @@ RenderGraphResourceHandle Renderer::ViewHistory::addExternalUpscale(RenderGraph&
         {input.depth, TextureAccess::ShaderSample}, {input.motion, TextureAccess::ShaderSample}, {output, outputAccess}};
     if (input.reactiveMask.isValid()) resources.push_back(RenderGraphResourceAccess::sampleIfWritten(input.reactiveMask));
     graph.addPass("temporal.external", std::move(resources),
-        [this, input, output, verticalFovRadians, reset](RenderContext*, const RenderGraphPassInputs& inputs) {
+        [this, input, output, verticalFovRadians, clipNear, reset](RenderContext*, const RenderGraphPassInputs& inputs) {
             const auto* color = inputs.sampledTexture(input.hdr);
             const auto* depth = inputs.sampledTexture(input.depth);
             const auto* motion = inputs.sampledTexture(input.motion);
@@ -233,7 +235,7 @@ RenderGraphResourceHandle Renderer::ViewHistory::addExternalUpscale(RenderGraph&
             const glm::vec2 jitterPixels = input.jitterUV * glm::vec2(input.sceneExtent);
             const auto* reactive = inputs.sampledTexture(input.reactiveMask);
             externalResult = externalUpscaler->dispatch({*color, *depth, *motion, reactive, *target,
-                jitterPixels, input.deltaSeconds, 1.f, Camera::nearPlane, Camera::farPlane, verticalFovRadians, reset});
+                jitterPixels, input.deltaSeconds, 1.f, clipNear, Camera::farPlane, verticalFovRadians, reset});
             return externalResult == ExternalUpscaleResult::Success
                 ? RenderGraphPassResult::Success : RenderGraphPassResult::Skipped;
         });
@@ -408,6 +410,28 @@ static void scaleFogTiles(FroxelFogOptions& fog, SsaaScale scale) {
     fog.budgetTileLimit = scaled(fog.budgetTileLimit);
 }
 
+// D24 在 320 米处的深度步长约为 z²/(near·2²⁴)。空旷远景把步长从 61 毫米降到约 3 毫米。
+// 使用固定档位，避免随视角逐帧改变深度量化。雾和光簇仍从物理近界开始积分。
+static bool canTightenDepth(const RenderFrameInput& input, const CameraView& view, glm::ivec2 extent,
+    float clipNear, bool alreadyTight) {
+    if (input.instances.empty()) return false;
+    // 包住所有可能被切掉的点，包含光栅两轴各半像素抖动。进出阈值不同，防止在边界反复切换。
+    const glm::vec2 slopes = (1.f + 1.f / glm::vec2(extent)) / glm::vec2(view.projection[0][0], view.projection[1][1]);
+    const float radius = clipNear * (std::max)(2.f, glm::length(glm::vec3(slopes, 1.f))) * (alreadyTight ? 1.25f : 1.5f);
+    if (!std::isfinite(radius)) return false;
+    const Bounds box{view.position - radius, view.position + radius};
+    for (const auto& instance : input.instances) {
+        if (instance.deformation) return false;
+        const auto bounds = instance.localBounds.transformed(instance.worldMatrix);
+        if (!bounds.isValid()) return false;
+        if (glm::any(glm::lessThan(bounds.max, box.min)) || glm::any(glm::greaterThan(bounds.min, box.max))) continue;
+        const auto& mesh = instance.geometry;
+        if (!mesh || mesh->resource != instance.meshResource || !mesh->bvh ||
+            mesh->bvh->mayOverlap(*mesh, instance.worldMatrix, box)) return false;
+    }
+    return true;
+}
+
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
     RenderFrameOptions options, bool sceneInput, GraphProfiler* profiler) {
     applyVolumeProfiles(options, camera.position());
@@ -434,9 +458,14 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.displayExtent = displayExtent_;
     frame.dynamicResolution = dynamicResolution_.status(gpuTimer_ != nullptr);
     // 整数化场景网格会略微改变其宽高比，投影仍以最终显示网格为准。
-    frame.view = camera.getView(static_cast<float>(displayExtent_.x) / displayExtent_.y);
+    const float aspect = static_cast<float>(displayExtent_.x) / displayExtent_.y;
+    frame.view = camera.getView(aspect);
     const auto [reconstruction, history, previousCapture, previousFeedback] =
         prepareView(input, options, sceneInput, frame);
+    constexpr float distantNear = 2.f;
+    const bool alreadyTight = frame.previousStableView && frame.previousStableView->projectionNear() > 1.f;
+    if (canTightenDepth(input, frame.view, extent, distantNear, alreadyTight))
+        frame.view = camera.getView(aspect, distantNear);
     UpscaleFrameInput upscaleInput;
     upscaleInput.sceneExtent = extent;
     upscaleInput.displayExtent = displayExtent_;
@@ -571,10 +600,14 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
                     const auto& mask = history->feedback.coverage[1 - history->feedback.writeIndex];
                     reactive->previousMask = frameGraph_.importInitializedTexture("previous visible transparency", *mask->colorTexture());
                 }
-                if (!useExternalUpscale && queue && reactive->stationaryCamera && reactive->coverageHistory.isValid()) {
-                    const bool stable = history->phases.updateTransparency(*queue);
+                // 相机发生微小位移时，远景仍可能在整轮抖动内保持同一覆盖率。由着色器逐像素验证。
+                if (!useExternalUpscale && queue && reactive->coverageHistory.isValid()) {
+                    const float drift = history->phases.updateTransparency(*queue, frame.view, *frame.previousStableView, historyExtent);
+                    // 单帧回查与整轮平均使用不同位移预算，透明层和背景各允许四分之一像素。
+                    reactive->slowTransparency = drift < 0.25f;
                     reactive->phases = historyCapture_.addPhase(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
-                        history->phases, capture, feedbackMotion, upscaleInput, historyExtent, *reactive, stable);
+                        history->phases, capture, feedbackMotion, upscaleInput, historyExtent, *reactive,
+                        drift < TemporalPhaseWindow::maxDrift);
                 }
             }
             resolved = historyCapture_.addResolve(frameGraph_, renderContext_, assetManager_.getShaderLibrary(), history->feedback,
@@ -600,7 +633,7 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
                 assetManager_.getShaderLibrary(), upscaleInput, history->externalUpscaler->reactiveMaskGrid());
         }
         const auto externalOutput = history->addExternalUpscale(frameGraph_, renderContext_, upscaleInput,
-            glm::radians(camera.verticalFov()), continuousScene);
+            glm::radians(camera.verticalFov()), frame.view.projectionNear(), continuousScene);
         if (externalOutput.isValid()) upscalerOutput = {externalOutput, displayExtent_, upscalerOutput.hdr};
     }
     std::optional<ShutterBlurInputs> shutter;

@@ -13,17 +13,21 @@ NAMESPACE_START
 class ShaderLibrary;
 class Material;
 class RenderQueue;
+struct CameraView;
 
 TemporalUvBounds transparentHistoryBounds(const RenderQueue& queue, const glm::mat4& stableViewProjection, glm::ivec2 extent);
 
-// 只对连续静止的内置八相位采样开放。多留一槽，保证写当前帧时仍能读取八帧前的同相位。
+// 内置八相位采样按像素检查运动和同相位变化。多留一槽以读取八帧前的同相位。
 struct TemporalPhaseWindow {
     static constexpr unsigned period = 8;
+    // 一整轮累计漂移不得超过 1/16 个输出像素，约为原生八相位横向的最小采样间距。
+    static constexpr float maxDrift = 1.f / (16.f * period);
     static constexpr unsigned capacity = period + 1;
     std::array<std::unique_ptr<RenderTarget>, capacity> samples;
     // 透明物体没有独立的运动附件。上一帧的只读材质快照用于排除周期性的透明变化。
     std::vector<std::shared_ptr<const Material>> transparentMaterials;
-    bool updateTransparency(const RenderQueue& queue);
+    // 返回静态透明物的屏幕位移上界（输出像素），无法确认时返回无穷大。
+    float updateTransparency(const RenderQueue& queue, const CameraView& view, const CameraView& previous, glm::ivec2 extent);
     unsigned next = 0;
     unsigned count = 0;
     void commit(bool written);
@@ -31,8 +35,7 @@ struct TemporalPhaseWindow {
 
 struct TemporalPhaseInputs {
     RenderGraphResourceHandle current;
-    std::array<RenderGraphResourceHandle, TemporalPhaseWindow::period - 1> past;
-    bool ready() const { return past.back().isValid(); }
+    RenderGraphResourceHandle average;
 };
 
 struct TemporalReactiveInputs {
@@ -45,6 +48,7 @@ struct TemporalReactiveInputs {
     // 保留上一帧已解析的颜色和单层深度。仅静止相机能直接按整数像素累积。
     RenderGraphResourceHandle coverageHistory;
     bool stationaryCamera = false;
+    bool slowTransparency = false;
     TemporalPhaseInputs phases;
 };
 

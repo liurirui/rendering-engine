@@ -291,7 +291,7 @@ private:
         void recordScenePoses(const RenderFrameInput& input, bool rememberMotion, const RenderQueue* drawnQueue);
         bool prepareDisplayHistory(RenderContext& context, glm::ivec2 extent);
         RenderGraphResourceHandle addExternalUpscale(RenderGraph& graph, RenderContext& context,
-            const UpscaleFrameInput& input, float verticalFovRadians, bool continuousScene);
+            const UpscaleFrameInput& input, float verticalFovRadians, float clipNear, bool continuousScene);
     };
     // 借用当前视口历史槽中的读目标，写入成功前不得作为下一帧的输入。
     struct PreparedView {

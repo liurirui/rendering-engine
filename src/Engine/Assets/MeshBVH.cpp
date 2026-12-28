@@ -194,6 +194,29 @@ bool MeshBVH::build(const MeshAsset& mesh) {
     return true;
 }
 
+bool MeshBVH::mayOverlap(const MeshAsset& mesh, const glm::mat4& world, const Bounds& box) const {
+    const auto overlaps = [&](const Bounds& bounds) {
+        return !bounds.isValid() || !(glm::any(glm::lessThan(bounds.max, box.min)) ||
+            glm::any(glm::greaterThan(bounds.min, box.max)));
+    };
+    const auto visit = [&](auto&& self, std::uint32_t index) -> bool {
+        const Node& node = nodes_[index];
+        if (!overlaps(node.bounds.transformed(world))) return false;
+        if (!node.count) return self(self, node.left) || self(self, node.right);
+        // 封闭外壳的叶节点可能同时包含相对的两面，必须逐面排除中间的空域。
+        for (auto i = node.first; i < node.first + node.count; ++i) {
+            Bounds triangle;
+            for (unsigned j = 0; j < 3; ++j) {
+                const auto vertex = mesh.indices[faces_[i] * 3 + j];
+                triangle.encapsulate(glm::vec3(world * glm::vec4(mesh.vertices[vertex].position, 1.f)));
+            }
+            if (overlaps(triangle)) return true;
+        }
+        return false;
+    };
+    return !box.isValid() || (!nodes_.empty() && visit(visit, 0));
+}
+
 std::optional<LocalMeshHit> MeshBVH::intersect(const MeshAsset& mesh, MeshRange range,
     const glm::dvec3& origin, const glm::dvec3& direction) const {
     if (nodes_.empty() || !range.indexCount || !range.valid(mesh.indices.size())) return std::nullopt;

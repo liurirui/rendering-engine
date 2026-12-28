@@ -2,9 +2,12 @@
 
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
+#include <Engine/Assets/ShaderLibrary.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Scene/Scene.h>
 #include "../src/Example/ViewerScene.h"
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -80,8 +83,24 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
         check(accepted == 8 && maxResolved - minResolved < .25f * (maxCurrent - minCurrent) &&
             std::abs(meanCurrent - meanResolved) < .1f, "static temporal edge lost coverage history");
 
+        // 16 帧累计移动 0.008 个显示像素，未越过最近的抖动采样点。
+        // 此时中心的真实辐亮度变化不超过 2 × 0.008，不能因相机矩阵改变而重启整个窗口。
+        const auto beforeMove = camera.position();
+        const float pixelSize = 2.f * 2.6f * std::tan(.5f * glm::radians(camera.verticalFov())) / 61.f;
+        float drift = 0.f;
+        for (int i = 1; i <= 16; ++i) {
+            camera.setPosition(beforeMove + glm::vec3(i * .0005f * pixelSize, 0.f, 0.f));
+            const auto frame = draw();
+            const auto output = read(frame.temporalResolvedHistory)[center];
+            drift = (std::max)(drift, std::abs(output.r - meanResolved));
+            check(output.a == read(frame.currentSceneHistory)[center].a, "slow motion averaged geometric depth");
+        }
+        std::cout << "Subpixel pan scale=" << options.renderScale << " peak=" << drift << std::endl;
+        check(drift < .02f, "subpixel camera motion restarted a converged edge");
+
         // 亮板移走后原位置必须立即恢复背景，不能把真实的解除遮挡当作采样变化。
         occluder.getTransform().setLocalPosition({-1.f, 0, 0});
+        camera.setPosition(beforeMove);
         const auto revealed = draw();
         check(std::abs(read(revealed.temporalResolvedHistory)[center].r - .5f) < .002f,
             "moving occluder left a temporal edge ghost");
@@ -179,6 +198,22 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
     occluder.markMotionDiscontinuity();
     check(read(draw().temporalFeedback)[center].r == 0.f, "invalid foreground motion reused stationary coverage");
 
+    // 相机和场景保持相对连续，但亮板整体熄灭。颜色盒仍含旁边亮背景的值，不能单靠颜色盒去拖影。
+    light = glm::vec3(.5f);
+    renderer.releaseViewHistory(options.viewId);
+    for (int i = 0; i < 24; ++i) {
+        camera.setPosition(start + glm::vec3((i - 24) * .1f * pixelWidth, 0.f, 0.f));
+        draw();
+    }
+    light = glm::vec3(0.f);
+    camera.setPosition(start);
+    const auto movingDark = draw();
+    const auto darkPixel = read(movingDark.temporalResolvedHistory)[center];
+    std::cout << "Moving lighting change raw/out=" << read(movingDark.currentSceneHistory)[center].r
+        << "/" << darkPixel.r << std::endl;
+    check(read(movingDark.temporalFeedback)[center].r == 0.f &&
+        darkPixel == read(movingDark.currentSceneHistory)[center], "moving coverage retained a sudden lighting change");
+
     // TAAU 中，65 列光栅的第 33 列会参与最近前景扩张，但某些抖动相位下，
     // 第 47–49 列输出的深度都只看到了背景。此时也必须尊重前景自身的无效标记。
     options.upscaler = UpscalerMode::Taau;
@@ -264,6 +299,76 @@ void verifyMovingThinLines(Renderer& renderer, Scene& scene, Camera& camera, Add
     camera.setPosition(start);
 }
 
+// 宽两像素、间距两像素的竖条。半像素平移反复落在两个历史像素之间，
+// 四分之一像素平移还能检出重投影核带来的位置漂移。
+template<class AddPlane, class Read>
+void verifyMovingGrating(Renderer& renderer, Scene& scene, Camera& camera, AddPlane plane, Read read) {
+    RenderFrameOptions options;
+    options.bloom.enabled = false;
+    options.upscaler = UpscalerMode::NativeTaa;
+    const auto start = camera.position();
+    constexpr float z = -.99f;
+    const float pixelWidth = (start.z - z) * 2.f * std::tan(.5f * glm::radians(camera.verticalFov())) / 61.f;
+    std::array<SceneNode*, 19> bars{};
+    for (int i = -9; i <= 9; ++i) {
+        auto* bar = plane("coverage/grating", pixelWidth, z, false);
+        bar->getTransform().setLocalPosition({4.f * i * pixelWidth, 0, 0});
+        bar->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(2.5f);
+        bars[i + 9] = bar;
+    }
+    for (float speed : {.5f, -.25f}) {
+        renderer.releaseViewHistory(options.viewId);
+        float squaredError = 0.f, contrast = 0.f, reference = 0.f;
+        int samples = 0;
+        for (int i = -24; i <= 32; ++i) {
+            const float shift = (std::max)(i, 0) * speed;
+            camera.setPosition(start - glm::vec3(shift * pixelWidth, 0, 0));
+            const auto frame = renderer.renderFrame(scene, camera, options);
+            if (!frame.nativeTaaApplied || !frame.temporalResolvedHistory)
+                throw std::runtime_error("missing grating reconstruction");
+            if (i <= 8) continue;
+            const auto row = read(frame.temporalResolvedHistory);
+            for (int x = -12; x < 12; ++x) {
+                // 像素盒与最近亮条的交长即理论覆盖率。减去背景后按亮暗辐亮度差归一化。
+                const float distance = std::abs(std::remainder(float(x) - shift, 4.f));
+                const float expected = std::clamp(1.5f - distance, 0.f, 1.f);
+                const float actual = (row[30 * 97 + 48 + x].r - .5f) * .5f;
+                squaredError += (actual - expected) * (actual - expected);
+                contrast += (actual - .5f) * (expected - .5f);
+                reference += (expected - .5f) * (expected - .5f);
+                ++samples;
+            }
+        }
+        const float rms = std::sqrt(squaredError / samples);
+        std::cout << "Moving grating px=" << speed << " RMS=" << rms
+            << " contrast=" << contrast / reference << std::endl;
+        // 用与理论条纹同相的投影测量对比度，错位或反相的边缘不能贡献清晰度。
+        // 允许有限采样损失四分之一对比度，覆盖率均方根误差限制在六分之一像素内。
+        if (!(rms < 1.f / 6.f && contrast > .75f * reference && contrast < 1.15f * reference))
+            throw std::runtime_error("moving grating lost contrast or shifted position");
+
+        // 两种速度在第 32 帧都正好移动整数个周期。停下后预留两轮相位和四帧过渡，
+        // 随后整轮的条纹应保持稳定，中心与间隙的亮度差应恢复到理论值 2 的八成以上。
+        float low = 2.5f, high = .5f;
+        for (int i = 0; i < 28; ++i) {
+            const auto frame = renderer.renderFrame(scene, camera, options);
+            if (!frame.nativeTaaApplied || !frame.temporalResolvedHistory)
+                throw std::runtime_error("missing stopped grating reconstruction");
+            if (i < 20) continue;
+            const auto row = read(frame.temporalResolvedHistory);
+            constexpr int center = 30 * 97 + 48;
+            low = (std::min)(low, row[center].r);
+            high = (std::max)(high, row[center].r);
+            if (!(row[center].r - row[center + 2].r > 1.6f))
+                throw std::runtime_error("stopped grating did not recover contrast");
+        }
+        if (high - low > .002f) throw std::runtime_error("stopped grating retained phase flicker");
+    }
+    for (auto* bar : bars) bar->setVisible(false);
+    camera.setPosition(start);
+    renderer.releaseViewHistory(options.viewId);
+}
+
 // 大三角形的包围框覆盖全屏，实际只覆盖左下半幅。中间竖条写入更近的深度。
 // 三层使用相同辐亮度，使反馈变化只来自透明响应和明确设置的背景运动。
 template<class Context, class ReadColor>
@@ -297,6 +402,27 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
         check(node != nullptr, "could not create transparency fixture");
         return node;
     };
+    // 320 米处相隔 15 毫米的两块板必须分开，靠近后仍能看见 0.3 米处的前板。
+    auto* inset = plane("coverage/inset", 20.f, -317.015f, false);
+    auto* pane = plane("coverage/pane", 20.f, -317.f, false);
+    pane->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(2.5f);
+    RenderFrameOptions depthOptions;
+    depthOptions.bloom.enabled = false;
+    depthOptions.upscaler = UpscalerMode::NativeTaa;
+    for (int i = 0; i < 16; ++i) {
+        camera.setPosition({i * .04f, 0.f, 3.f});
+        const auto frame = renderer.renderFrame(scene, camera, depthOptions);
+        const auto sample = read(context, frame.currentSceneHistory)[30 * 97 + 48];
+        check(sample.r > 2.49f && std::abs(sample.a - 320.f) < .01f, "distant pane lost depth precision");
+    }
+    camera.setPosition({0.f, 0.f, -316.7f});
+    const auto close = renderer.renderFrame(scene, camera, depthOptions);
+    const auto nearSample = read(context, close.currentSceneHistory)[30 * 97 + 48];
+    check(nearSample.r > 2.49f && std::abs(nearSample.a - .3f) < .001f, "near pane was clipped");
+    camera.setPosition({0.f, 0.f, 3.f});
+    inset->setVisible(false);
+    pane->setVisible(false);
+    renderer.releaseViewHistory(depthOptions.viewId);
     auto* backdrop = plane("coverage/backdrop", 20.f, -1.f, false);
     auto* occluder = plane("coverage/occluder", .19f, .4f, false);
     auto* glass = plane("coverage/triangle", 20.f, 0.f, true);
@@ -398,6 +524,25 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
     glass->setVisible(true);
     for (int i = 0; i < 24; ++i) draw();
     check(weight(draw(), 18, 20) == .875f, "static transparency did not converge");
+    // 透明面没有独立速度。眼点微移时整个包围盒都满足亚像素限制，正常平移必须立即回退。
+    const auto eye = camera.position();
+    camera.setPosition(eye + glm::vec3(.00001f, 0.f, 0.f));
+    check(weight(draw(), 18, 20) == .875f, "subpixel motion discarded stable transparent coverage");
+    camera.setPosition(eye + glm::vec3(.002f, 0.f, 0.f));
+    check(weight(draw(), 18, 20) > .125f, "slow static transparency rejected subpixel history");
+    camera.setPosition(eye + glm::vec3(.02f, 0.f, 0.f));
+    check(weight(draw(), 18, 20) == .125f, "moving transparency reused background motion");
+    camera.setPosition(eye);
+    for (int i = 0; i < 24; ++i) draw();
+    // 瞬态附件可能由资源池复用，按实际绑定的着色器注入写入失败。
+    ShaderHandle average(ShaderLibrary::TemporalPhaseShaderName());
+    average.defines.emplace_back("ENGINE_PHASE_AVERAGE");
+    context.watchedShader = assets.getShaderLibrary().getPassStrict(average, ShaderPassType::Forward);
+    context.passFailure = Context::PassFailure::Draw;
+    check(weight(draw(), 18, 20) == .125f && context.passFailure == Context::PassFailure::None,
+        "unwritten phase average leaked stale coverage");
+    context.watchedShader.reset();
+    check(weight(draw(), 18, 20) == .875f, "failed average discarded valid phase samples");
     // 仅反馈着色器绑定遮罩失败，即使之前的相位采样成功也要保守回退。
     context.failPassTexture = mask;
     check(weight(draw(), 18, 20) == .125f, "mask binding failure bypassed transparent response");
@@ -461,6 +606,8 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
     }
     backdrop->getTransform().setLocalPosition({0, 0, 0});
     verifyMovingThinLines(renderer, scene, camera, plane,
+        [&](const Texture2D* texture) { return read(context, texture); });
+    verifyMovingGrating(renderer, scene, camera, plane,
         [&](const Texture2D* texture) { return read(context, texture); });
     occluder->setVisible(true);
     verifyTemporalEdges(renderer, scene, camera, *occluder, plane,

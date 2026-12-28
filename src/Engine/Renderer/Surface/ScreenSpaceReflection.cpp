@@ -97,7 +97,7 @@ RenderGraphResourceHandle ScreenSpaceReflection::addTrace(RenderGraph& graph, Re
                 shader->setMat4("projection", view.projection);
                 shader->setMat4("inverseProjection", glm::inverse(view.projection));
                 shader->setMat4("view", view.view);
-                shader->setFloat("nearPlane", Camera::nearPlane);
+                shader->setFloat("nearPlane", view.projectionNear());
                 shader->setFloat("maxDistance", maxDistance);
                 shader->setFloat("thickness", thickness);
                 shader->setFloat("roughnessLimit", roughnessLimit);

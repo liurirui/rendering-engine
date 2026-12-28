@@ -1,10 +1,12 @@
 #include "SceneHistory.h"
 #include <Assets/MaterialSchema.h>
 #include <Assets/ShaderLibrary.h>
+#include <Base/Camera.h>
 #include <Renderer/RenderCommand.h>
 #include <Renderer/FullscreenQuad.h>
 #include <Renderer/RenderQueue.h>
 #include <cmath>
+#include <limits>
 #include <RHI/Shader.h>
 
 NAMESPACE_START
@@ -275,9 +277,41 @@ RenderGraphResourceHandle SceneHistoryCapture::addFilter(RenderGraph& graph, Sha
     return output.colors.front();
 }
 
-bool TemporalPhaseWindow::updateTransparency(const RenderQueue& queue) {
+// 透明面没有独立速度，不能拿水底的速度代替。用相机到包围盒的最短距离，
+// 把视锥内任一点的前后裁剪坐标差换算成保守的屏幕位移上界。
+// 在视锥内，沿任意世界轴前进的距离都受视深和视锥斜率限制。
+// 大面积湖泊可能延伸到相机正下方，包围盒最近点却在屏幕外，不能用它估计可见水面速度。
+static float minimumVisibleDepth(const CameraView& view, const Bounds& box) {
+    if (!box.isValid()) return 0.f;
+    const auto distance = glm::abs(view.position - glm::clamp(view.position, box.min, box.max));
+    const glm::mat3 toWorld = glm::transpose(glm::mat3(view.view));
+    const auto reach = glm::abs(toWorld[0]) / view.projection[0][0] +
+        glm::abs(toWorld[1]) / view.projection[1][1] + glm::abs(toWorld[2]);
+    const auto depth = distance / reach;
+    return (std::max)({depth.x, depth.y, depth.z});
+}
+
+static float projectedDrift(const CameraView& view, const CameraView& previous, glm::ivec2 extent, float distance) {
+    if (view.view == previous.view && view.projection == previous.projection) return 0.f;
+    if (!(distance > 0.f)) return std::numeric_limits<float>::infinity();
+    const glm::dmat4 projection(view.projection);
+    const auto delta = glm::dmat4(previous.projection) * glm::dmat4(previous.view) *
+        glm::inverse(glm::dmat4(view.view)) - projection;
+    // 用当前视深归一化视空间坐标，得到 (x/z, y/z, -1, 1/z) 各分量的绝对值上界。
+    const glm::dvec2 slopes = 1.0 / glm::dvec2(projection[0][0], projection[1][1]);
+    const double inverseZ = 1.0 / distance;
+    const glm::dvec4 error = glm::abs(delta[0]) * slopes.x + glm::abs(delta[1]) * slopes.y +
+        glm::abs(delta[2]) + glm::abs(delta[3]) * inverseZ;
+    if (error.w >= 1.0) return std::numeric_limits<float>::infinity();
+    const glm::dvec2 pixels = 0.5 * glm::dvec2(extent) * (glm::dvec2(error) + error.w) / (1.0 - error.w);
+    return static_cast<float>(glm::length(pixels));
+}
+
+float TemporalPhaseWindow::updateTransparency(const RenderQueue& queue, const CameraView& view,
+    const CameraView& previous, glm::ivec2 extent) {
     const auto items = queue.transparentItems();
     bool stable = items.size() == transparentMaterials.size();
+    float nearest = Camera::farPlane;
     transparentMaterials.resize(items.size());
     for (size_t i = 0; i < items.size(); ++i) {
         const auto& item = items[i];
@@ -286,6 +320,7 @@ bool TemporalPhaseWindow::updateTransparency(const RenderQueue& queue) {
         stable = stable && item.previousWorldMatrix && *item.previousWorldMatrix == item.worldMatrix &&
             !item.deformation && item.material && last;
         if (stable) {
+            nearest = (std::min)(nearest, minimumVisibleDepth(view, item.worldBounds));
             for (const auto& parameter : materialSchema()) {
                 const auto value = parameter.read(*item.material);
                 // 可写贴图可能原地更新，引用相同不能证明内容相同。
@@ -301,7 +336,8 @@ bool TemporalPhaseWindow::updateTransparency(const RenderQueue& queue) {
         }
         last = item.material;
     }
-    return stable;
+    if (!stable) return std::numeric_limits<float>::infinity();
+    return items.size() == 0 ? 0.f : projectedDrift(view, previous, extent, nearest);
 }
 
 void TemporalPhaseWindow::commit(bool written) {
@@ -358,6 +394,7 @@ TemporalPhaseInputs SceneHistoryCapture::addPhase(RenderGraph& graph, RenderCont
         jitterUV = frame.jitterUV, reactive, stableTransparency]
         (RenderContext* ctx, const RenderGraphPassInputs& inputs) {
         return drawHistoryPass(*ctx, *target, *shader, *quad_, "temporal phase sample", [&] {
+            shader->setFloat("maxDrift", TemporalPhaseWindow::maxDrift);
             shader->setVec2("jitterUV", jitterUV.x, jitterUV.y);
             shader->setInt("currentHistory", 0);
             shader->setInt("foregroundMotion", 1);
@@ -367,13 +404,18 @@ TemporalPhaseInputs SceneHistoryCapture::addPhase(RenderGraph& graph, RenderCont
             ctx->bindTexture2D(1, inputs.sampledTexture(foreground));
             ctx->bindTexture2D(2, inputs.sampledTexture(motion));
             ctx->bindTexture2D(3, inputs.sampledTexture(validity));
-            // 没有可靠的覆盖遮罩或发现透明运动时，保守排除前后两帧的透明边界。
-            const auto rejectBounds = [&](const TemporalUvBounds& bounds, RenderGraphResourceHandle mask) {
-                if (stableTransparency && inputs.sampledTexture(mask)) return TemporalUvBounds{};
+            // 水面等大物体的投影边界可能覆盖全屏。只剔除实际可见的动态透明像素，遮罩缺失才退回边界。
+            const auto rejectBounds = [&](const TemporalUvBounds& bounds, RenderGraphResourceHandle mask,
+                int slot, const char* sampler, const char* enabled) {
+                const auto* texture = inputs.sampledTexture(mask);
+                const bool bound = texture && !stableTransparency && ctx->bindPassTexture2D(slot, *texture);
+                shader->setInt(sampler, bound ? slot : 0);
+                shader->setBool(enabled, bound);
+                if (texture && (stableTransparency || bound)) return TemporalUvBounds{};
                 return bounds;
             };
-            const auto now = rejectBounds(reactive.current, reactive.currentMask);
-            const auto old = rejectBounds(reactive.previous, reactive.previousMask);
+            const auto now = rejectBounds(reactive.current, reactive.currentMask, 6, "currentCoverage", "useCurrentCoverage");
+            const auto old = rejectBounds(reactive.previous, reactive.previousMask, 7, "previousCoverage", "usePreviousCoverage");
             shader->setVec2("rejectMin", glm::min(now.minUV, old.minUV));
             shader->setVec2("rejectMax", glm::max(now.maxUV, old.maxUV));
             shader->setInt("rasterScene", 5);
@@ -384,9 +426,33 @@ TemporalPhaseInputs SceneHistoryCapture::addPhase(RenderGraph& graph, RenderCont
         });
     });
     // 第二轮结束时，窗口内每个样本都已与上一轮的同相位样本核对。
-    if (window.count + 1 >= 2 * window.period) {
-        for (unsigned i = 0; i < result.past.size(); ++i) result.past[i] = past(i + 1);
+    // 分开求均值，让不合格的像素仍能用完整的运动重投影，且单个着色器不超过 16 个采样器。
+    if (window.count + 1 < 2 * window.period) return result;
+    ShaderHandle handle(ShaderLibrary::TemporalPhaseShaderName());
+    handle.defines.emplace_back("ENGINE_PHASE_AVERAGE");
+    const auto average = shaders.getPassStrict(handle, ShaderPassType::Forward);
+    if (!average) return result;
+    const auto target = createHistoryOutput(graph, "temporal/phase-average", extent);
+    result.average = target.colors.front();
+    std::array<RenderGraphResourceHandle, TemporalPhaseWindow::period> phases;
+    std::vector<RenderGraphResourceAccess> reads{{result.average, TextureAccess::ColorAttachment}};
+    for (unsigned i = 0; i < phases.size(); ++i) {
+        phases[i] = i ? past(i) : result.current;
+        reads.emplace_back(phases[i], TextureAccess::ShaderSample);
     }
+    graph.addPass("temporal phase average", std::move(reads), [this, &graph, average, phases, framebuffer = target.framebuffer]
+        (RenderContext* ctx, const RenderGraphPassInputs& inputs) {
+        auto* output = graph.framebufferTarget(framebuffer);
+        if (!output) return RenderGraphPassResult::Skipped;
+        return drawHistoryPass(*ctx, *output, *average, *quad_, "temporal phase average", [&] {
+            constexpr const char* names[] = {"phase0", "phase1", "phase2", "phase3", "phase4", "phase5", "phase6", "phase7"};
+            static_assert(std::size(names) == TemporalPhaseWindow::period);
+            for (unsigned i = 0; i < phases.size(); ++i) {
+                average->setInt(names[i], i);
+                ctx->bindTexture2D(i, inputs.sampledTexture(phases[i]));
+            }
+        });
+    });
     return result;
 }
 
@@ -399,15 +465,8 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
     if (previous) handle.defines.emplace_back("ENGINE_USE_HISTORY");
     if (previous && reactive) handle.defines.emplace_back("ENGINE_REACTIVE_HISTORY");
     const bool coverage = previous && reactive && reactive->coverageHistory.isValid();
-    bool cycle = coverage && reactive->phases.ready();
-    if (cycle) handle.defines.emplace_back("ENGINE_PHASE_WINDOW");
-    else if (coverage) handle.defines.emplace_back(reactive->stationaryCamera ? "ENGINE_STATIC_COVERAGE" : "ENGINE_MOVING_COVERAGE");
+    if (coverage) handle.defines.emplace_back(reactive->stationaryCamera ? "ENGINE_STATIC_COVERAGE" : "ENGINE_MOVING_COVERAGE");
     auto shader = shaders.getPassStrict(handle, ShaderPassType::Forward);
-    if (!shader && cycle) {
-        cycle = false;
-        handle.defines.back() = "ENGINE_STATIC_COVERAGE";
-        shader = shaders.getPassStrict(handle, ShaderPassType::Forward);
-    }
     if (!shader) return {};
     auto* target = targets.acquireWriteTarget(context, extent, true);
     if (!target) return {};
@@ -427,17 +486,16 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
         if (reactive) accesses.emplace_back(reactive->unfiltered, TextureAccess::ShaderSample);
         if (reactive && reactive->phases.current.isValid())
             accesses.push_back(RenderGraphResourceAccess::sampleIfWritten(reactive->phases.current));
-        if (cycle) {
-            for (auto phase : reactive->phases.past)
-                accesses.push_back(RenderGraphResourceAccess::sampleIfAvailable(phase));
-        } else if (coverage) {
+        if (coverage) {
+            if (reactive->phases.average.isValid())
+                accesses.push_back(RenderGraphResourceAccess::sampleIfWritten(reactive->phases.average));
             // 扩张速度只代表前景，轮廓两侧还要分别验证原始速度。
             for (auto input : {reactive->coverageHistory, frame.motion, frame.motionValidity})
                 accesses.emplace_back(input, TextureAccess::ShaderSample);
         }
     }
     graph.addPass("temporal feedback", std::move(accesses), [this, target, shader, current, clipped, velocity, priorState, reactive,
-        coverage, cycle, motion = frame.motion, validity = frame.motionValidity, jitterUV = frame.jitterUV]
+        coverage, motion = frame.motion, validity = frame.motionValidity, jitterUV = frame.jitterUV]
         (RenderContext* ctx, const RenderGraphPassInputs& inputs) {
         return drawHistoryPass(*ctx, *target, *shader, *quad_, "temporal feedback", [&] {
             shader->setInt("currentHistory", 0);
@@ -463,20 +521,16 @@ TemporalResolveExports SceneHistoryCapture::addResolve(RenderGraph& graph, Rende
                     };
                     const bool currentMaskReady = bindMask(reactive->currentMask, 5, "currentCoverage", "useCurrentCoverage");
                     const bool previousMaskReady = bindMask(reactive->previousMask, 6, "previousCoverage", "usePreviousCoverage");
-                    if (cycle) {
-                        // 固定采样器名也能用于不支持采样器数组的后端。任一输入不可用就走常规重投影。
-                        constexpr const char* names[] = {"phase0", "phase1", "phase2", "phase3", "phase4", "phase5", "phase6", "phase7"};
-                        static_assert(std::size(names) == TemporalPhaseWindow::period);
-                        bool ready = currentMaskReady && previousMaskReady;
-                        for (unsigned i = 0; i < std::size(names); ++i) {
-                            auto phase = i ? reactive->phases.past[i - 1] : reactive->phases.current;
-                            const auto* image = inputs.sampledTexture(phase);
-                            const bool bound = image && ctx->bindPassTexture2D(7 + i, *image);
-                            shader->setInt(names[i], bound ? 7 + i : 0);
-                            ready = ready && bound;
-                        }
+                    if (coverage) {
+                        if (!reactive->stationaryCamera) shader->setBool("slowTransparency", reactive->slowTransparency);
+                        const auto* average = inputs.sampledTexture(reactive->phases.average);
+                        const bool ready = currentMaskReady && previousMaskReady && average && ctx->bindPassTexture2D(10, *average);
+                        shader->setInt("phaseAverage", ready ? 10 : 0);
                         shader->setBool("phaseReady", ready);
-                    } else if (coverage) {
+                        const auto* sample = inputs.sampledTexture(reactive->phases.current);
+                        const bool captured = sample && ctx->bindPassTexture2D(11, *sample);
+                        shader->setInt("currentPhase", captured ? 11 : 0);
+                        shader->setBool("hasCurrentPhase", captured);
                         shader->setInt("coverageHistory", 7);
                         shader->setInt("surfaceMotion", 8);
                         shader->setInt("surfaceValidity", 9);

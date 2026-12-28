@@ -38,10 +38,10 @@ bool CameraView::screenRay(const glm::vec2& point, const glm::vec2& viewportSize
     return true;
 }
 
-CameraView Camera::getView(float aspectRatio) const {
+CameraView Camera::getView(float aspectRatio, float clipNear) const {
     CameraView result;
     result.view = GetViewMatrix();
-    result.projection = glm::perspective(glm::radians(verticalFov_), aspectRatio, nearPlane, farPlane);
+    result.projection = glm::perspective(glm::radians(verticalFov_), aspectRatio, clipNear, farPlane);
     result.position = position_;
     result.cameraId = identity_.value;
     return result;

@@ -78,6 +78,7 @@ static RenderFrameInput extractSceneAt(Scene& scene, float time) {
             instance.key = InstanceKey{node->getId(), mesh->slotId()};
             instance.motionGeneration = node->motionGeneration();
             instance.meshResource = geometry->resource;
+            instance.geometry = geometry;
             instance.range = mesh->range;
             instance.geometryRevision = mesh->geometryRevision;
             instance.materialAsset = mesh->materialAsset;

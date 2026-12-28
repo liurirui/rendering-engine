@@ -33,6 +33,9 @@ public:
     // 借用非退化面序号，顺序由建树决定，重建后失效。
     const std::vector<std::uint32_t>& activeFaces() const { return faces_; }
 
+    // 用世界空间的盒查询同一版本的整个网格。逐面包围盒仍可能误报，只有返回 false 才能排除相交。
+    bool mayOverlap(const MeshAsset& mesh, const glm::mat4& world, const Bounds& box) const;
+
     // 查询须使用建树时的几何版本。位置或索引改变后应重建。局部射线无需归一化，
     // 双面命中取射线正向最近点，包含原点，等距时取整个索引缓冲中序号较小的面。
     std::optional<LocalMeshHit> intersect(const MeshAsset& mesh, MeshRange range,

@@ -15,6 +15,8 @@ struct CameraView {
     std::uint64_t cameraId = 0; // 生成此视图的相机标识，仅在当前进程内有效。
 
     glm::mat4 viewProjection() const { return projection * view; }
+    // 引擎透视投影的实际近裁面。渲染器可在保证没有近景时收紧深度范围。
+    float projectionNear() const { return projection[3][2] / (projection[2][2] - 1.f); }
     // 三轴均使用引擎的 [-1,1] 裁剪后坐标，Y 向上。
     std::optional<glm::vec3> worldPointFromNdc(const glm::vec3& ndc) const;
     // point 与 viewportSize 使用显示图像的连续像素坐标，左上为原点，Y 向下，不裁剪越界点。
@@ -32,7 +34,7 @@ public:
         float yaw = -90.0f, float pitch = 0.0f);
 
     glm::mat4 GetViewMatrix() const;
-    CameraView getView(float aspectRatio) const;
+    CameraView getView(float aspectRatio, float clipNear = nearPlane) const;
 
     const glm::vec3& position() const { return position_; }
     const glm::vec3& forward() const { return forward_; }
