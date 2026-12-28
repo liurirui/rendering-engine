@@ -499,7 +499,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 else Logger::Info("Vulkan Viewer SSR hit rate=" +
                     std::to_string(100.0 * counts->hitPixels / counts->eligiblePixels()) + "% (" +
                     std::to_string(counts->hitPixels) + "/" + std::to_string(counts->eligiblePixels()) + ")" +
-                    (frame.screenSpaceReflectionApplied ? ", probe fallback=" : ", trace misses=") +
+                    ", trace misses=" +
                     std::to_string(counts->missedPixels) + ".");
                 options.screenSpaceReflection.measureTrace = false;
             }

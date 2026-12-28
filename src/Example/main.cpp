@@ -490,13 +490,13 @@ static RenderedFrame renderOpenGLScene(ViewerProject& project, const RenderFrame
     return frame;
 }
 
-static void logOpenGLReflectionMetrics(Renderer& renderer, const RenderedFrame& frame) {
+static void logOpenGLReflectionMetrics(Renderer& renderer) {
     const auto counts = renderer.readLastScreenSpaceReflectionMetrics();
     if (!counts) Logger::Info("OpenGL Viewer SSR measurement unavailable for this frame.");
     else if (const auto eligible = counts->eligiblePixels()) {
         Logger::Info("OpenGL Viewer SSR hit rate=" + std::to_string(100.0 * counts->hitPixels / eligible) + "% (" +
             std::to_string(counts->hitPixels) + "/" + std::to_string(eligible) + ")" +
-            (frame.screenSpaceReflectionApplied ? ", probe fallback=" : ", trace misses=") +
+            ", trace misses=" +
             std::to_string(counts->missedPixels) + ".");
     } else Logger::Info("OpenGL Viewer SSR sample has no eligible opaque pixels.");
 }
@@ -779,7 +779,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             graphProfiler, costs, renderStart);
         // 工作台由 EditorUI 消费测量。无 UI 时在下一次提交覆盖结果前只读回一次。
         if (noUi && frameOptions.screenSpaceReflection.measureTrace) {
-            logOpenGLReflectionMetrics(renderer, frame);
+            logOpenGLReflectionMetrics(renderer);
             frameOptions.screenSpaceReflection.measureTrace = false;
         }
         const double renderEnd = glfwGetTime();

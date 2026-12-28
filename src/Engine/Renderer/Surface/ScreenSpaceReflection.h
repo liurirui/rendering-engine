@@ -19,7 +19,7 @@ struct SceneReflectionTerms {
     // 两项都包含材质 AO，使用与前向不透明照明相同的镜面响应。
     RenderGraphResourceHandle probeSpecular;
     RenderGraphResourceHandle response;
-    RenderGraphResourceHandle normalRoughness; // 仅合并绘制时有效。
+    RenderGraphResourceHandle normalRoughness; // 合并绘制直接写出，分开绘制时由法线阶段提供。
 };
 
 SceneReflectionTerms addSceneReflectionTermsPass(RenderGraph& graph, ShaderLibrary& shaders,
@@ -32,7 +32,8 @@ public:
         RenderGraphResourceHandle opaqueColor, RenderGraphResourceHandle depthHierarchy,
         RenderGraphResourceHandle normalRoughness, const CameraView& view, const ScreenSpaceReflectionOptions& options);
     RenderGraphResourceHandle addComposite(RenderGraph& graph, ShaderLibrary& shaders,
-        RenderGraphResourceHandle opaqueColor, RenderGraphResourceHandle trace, const SceneReflectionTerms& surface);
+        RenderGraphResourceHandle opaqueColor, RenderGraphResourceHandle trace, const SceneReflectionTerms& surface,
+        RenderGraphResourceHandle depthHierarchy, const CameraView& view, const ScreenSpaceReflectionOptions& options);
     std::shared_ptr<const ScreenSpaceReflectionMeasurement> addMeasurement(RenderGraph& graph, RenderContext& context,
         ShaderLibrary& shaders, RenderGraphResourceHandle trace, RenderGraphResourceHandle depthHierarchy,
         RenderGraphResourceHandle normalRoughness, const CameraView& view, const ScreenSpaceReflectionOptions& options);

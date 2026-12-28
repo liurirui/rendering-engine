@@ -631,7 +631,7 @@ void EditorUI::drawLighting(RenderFrameOptions& frameOptions, const RenderedFram
             else if (const auto eligible = counts->eligiblePixels(); eligible > 0) {
                 ImGui::Text(uiText("Sample hit rate: %.1f%% (%u / %u)"),
                     100.0 * counts->hitPixels / eligible, counts->hitPixels, eligible);
-                ImGui::Text(reflectionSample_->composited ? uiText("Sample probe fallback: %u") : uiText("Sample trace misses: %u"), counts->missedPixels);
+                ImGui::Text(uiText("Sample trace misses: %u"), counts->missedPixels);
             } else ImGui::TextUnformatted(uiText("Sample has no eligible opaque pixels"));
         }
         if (reflections.enabled || reflections.exportTrace) {

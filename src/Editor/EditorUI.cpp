@@ -2200,7 +2200,7 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     MaterialTextures& textures, const MaterialTextureAction& textureAction, EditorWindowControls* windowControls,
     ProjectInteraction* project, Workspace* workspace) {
     if (frameOptions.screenSpaceReflection.measureTrace) {
-        reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics(), frame.screenSpaceReflectionApplied};
+        reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics()};
         frameOptions.screenSpaceReflection.measureTrace = false;
     }
     // 诊断画面和镜头重采样不再与场景投影对齐，视口工具共用这一呈现条件。

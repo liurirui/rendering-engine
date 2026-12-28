@@ -493,6 +493,66 @@ void main() {
         "multisampled frame unexpectedly traced without scene depth");
     std::cout << backend << " SSR sharp / rough blue=" << hit.b << '/' << rough.b << ", rough confidence=" << rough.a
               << ", offscreen confidence=" << miss.a << ", MSAA=" << multisampled.sceneSamples << '\n';
+
+    // 在右侧构造指向左上方的近竖直射线。跨过 x=880 时，沿主轴多走
+    // 0.001 像素仍不足以改变横坐标的浮点表示，重新向下取整会落回原格。
+    const glm::ivec2 wide(960, 540);
+    renderer.resize(wide.x, wide.y);
+    const auto wideView = camera.getView(float(wide.x) / wide.y);
+    const auto at = [&](float x, float y, float z) {
+        const float unit = 2.f * z / (wide.y * wideView.projection[1][1]);
+        return camera.position() + glm::vec3((x - wide.x * .5f) * unit, (y - wide.y * .5f) * unit, -z);
+    };
+    const auto side = at(880.5f, 140.5f, 3.f);
+    const auto source = at(879.5f, 300.5f, 3.65f);
+    const auto sideNormal = glm::normalize(glm::normalize(source - side) - glm::normalize(side - camera.position()));
+    const auto sideMirror = addPanel("ssr:side", side, {.22f, .15f}, sideNormal, glm::vec3(0.f), 1.f);
+    addPanel("ssr:side-emitter", source, {.095f, .1f}, {0, 0, 1}, {0.f, 0.f, 4.f}, 1.f);
+    options.sceneSamples = 1;
+    options.screenSpaceReflection.exportTrace = true;
+    // 相邻两条窄板让该列父格包住射线的深度区间，但不挡住屏幕中的反射目标。
+    addPanel("ssr:side-near", at(890.f, 225.f, 2.f), {.002f, .32f}, {0, 0, 1}, glm::vec3(0.f), 1.f);
+    addPanel("ssr:side-far", at(893.f, 225.f, 7.f), {.01f, 1.2f}, {0, 0, 1}, glm::vec3(0.f), 1.f);
+    const auto sideFrame = capture();
+    require(sideFrame.screenSpaceReflectionTrace, "side mirror did not publish SSR");
+    const auto sideHit = readPixels(*sideFrame.screenSpaceReflectionTrace)[140 * wide.x + 880];
+    require(sideHit.b > 2.f && sideHit.a > .5f, "near-vertical SSR ray stalled at the edge of a Hi-Z cell");
+
+    // 同一块粗糙接收面跨过发光板投影的轮廓。即使失去中心射线，像素覆盖范围内
+    // 仍能收到部分蓝光。远离轮廓的区域和接收面外的背景不应被涂蓝。
+    sideMirror.second->material.diffuseColor = glm::vec3(.9f);
+    sideMirror.second->material.metallic = 1.f;
+    sideMirror.second->material.roughness = .46f;
+    const auto noReflection = readPixels(*capture().color);
+    options.screenSpaceReflection.enabled = true;
+    const auto blurred = capture();
+    require(blurred.screenSpaceReflectionTrace && blurred.screenSpaceReflectionApplied, "rough SSR fixture did not composite");
+    const auto roughTrace = readPixels(*blurred.screenSpaceReflectionTrace);
+    const auto hdr = readPixels(*blurred.color);
+    const int row = 140 * wide.x;
+    int edge = 880;
+    while (edge > 840 && roughTrace[row + edge].a > 0.f) --edge;
+    const float middle = hdr[row + 880].b - noReflection[row + 880].b;
+    const float outside = hdr[row + edge].b - noReflection[row + edge].b;
+    std::cout << "SSR rough edge x=" << edge << " blue outside/center=" << outside << '/' << middle << '\n';
+    require(edge > 855 && edge < 878 && middle > .05f && outside > .02f * middle && outside < .85f * middle &&
+        hdr[row + 840] == noReflection[row + 840] && hdr[row + 825] == noReflection[row + 825],
+        "rough SSR coverage was binary or leaked outside the receiver");
+
+    // 在命中区前面加同法线、同粗糙度的窄板。只靠颜色或法线会把后面的蓝光抹上来。
+    const auto strip = addPanel("ssr:foreground", at(880.5f, 140.5f, 1.5f), {.004f, .04f},
+        sideNormal, glm::vec3(0.f), 1.f);
+    strip.second->material = sideMirror.second->material;
+    options.screenSpaceReflection.enabled = false;
+    const auto stripBase = readPixels(*capture().color);
+    options.screenSpaceReflection.enabled = true;
+    const auto coveredFrame = capture();
+    require(coveredFrame.screenSpaceReflectionApplied && coveredFrame.screenSpaceReflectionTrace,
+        "foreground SSR fixture did not publish");
+    const auto coveredTrace = readPixels(*coveredFrame.screenSpaceReflectionTrace);
+    const auto coveredHdr = readPixels(*coveredFrame.color);
+    require(coveredTrace[row + 880].a == 0.f && coveredTrace[row + 876].a > .5f &&
+        coveredHdr[row + 880] == stripBase[row + 880], "rough SSR spread across a depth discontinuity");
 }
 
 } // 命名空间 surface_test 结束

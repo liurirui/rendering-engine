@@ -915,7 +915,9 @@ void MeshRenderer::addReflectionPasses(RenderGraph& graph, ScenePassOutput& outp
         terms = addSceneReflectionTermsPass(graph, shaders, queue, targetExtent(), view, materialMipBias,
             iblSystem_.get(), output.precipitation, false);
     }
-    const auto candidate = screenSpaceReflection_->addComposite(graph, shaders, source, output.reflectionTrace, terms);
+    terms.normalRoughness = output.normalRoughness;
+    const auto candidate = screenSpaceReflection_->addComposite(graph, shaders, source, output.reflectionTrace, terms,
+        output.depthHierarchy, view, options);
     // 合成失败时透明仍载入原颜色，未成功回写的候选不能作为不透明结果发布。
     if (candidate.isValid() && addOpaqueReflectionCopy(graph, candidate, output.hdr,
         sceneTarget_->framebuffer().colorAttachments.front())) {

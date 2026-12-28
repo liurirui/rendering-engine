@@ -145,7 +145,7 @@ struct RenderedFrame {
     const Texture2D* sceneDepthHierarchy = nullptr;
     // RGBA 的 RGB 为命中位置的线性辐亮度，A 为置信度。无命中时全零，借用期限与 color 相同。
     const Texture2D* screenSpaceReflectionTrace = nullptr;
-    // 成功合成了屏幕空间反射。单个未命中纹素仍保留探针镜面光。
+    // 成功合成了屏幕空间反射。接收面覆盖范围内没有有效命中时保留探针镜面光。
     bool screenSpaceReflectionApplied = false;
     SceneFogStatus sceneFog = SceneFogStatus::Disabled;
     FroxelFogStats froxelFog;

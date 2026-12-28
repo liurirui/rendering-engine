@@ -738,7 +738,6 @@ const char* translation(std::string_view key) {
         {"Measure SSR Hits", "测量 SSR 命中率"},
         {"SSR measurement unavailable", "SSR 测量不可用"},
         {"Sample hit rate: %.1f%% (%u / %u)", "命中率 %.1f%%（%u / %u）"},
-        {"Sample probe fallback: %u", "回退到探针 %u"},
         {"Sample trace misses: %u", "追踪未命中 %u"},
         {"Sample has no eligible opaque pixels", "没有符合条件的不透明像素"},
         {"Max Distance (world units)", "最大距离（世界单位）"},

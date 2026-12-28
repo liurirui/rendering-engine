@@ -172,7 +172,6 @@ private:
     std::optional<ClusterLightMetrics> clusterLightSample_;
     struct ReflectionSample {
         std::optional<ScreenSpaceReflectionMetrics> counts;
-        bool composited = false;
     };
     std::optional<ReflectionSample> reflectionSample_;
     WorkbenchSelection selection_;

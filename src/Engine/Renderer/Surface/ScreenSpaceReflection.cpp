@@ -107,17 +107,22 @@ RenderGraphResourceHandle ScreenSpaceReflection::addTrace(RenderGraph& graph, Re
 }
 
 RenderGraphResourceHandle ScreenSpaceReflection::addComposite(RenderGraph& graph, ShaderLibrary& shaders,
-    RenderGraphResourceHandle opaqueColor, RenderGraphResourceHandle trace, const SceneReflectionTerms& surface) {
+    RenderGraphResourceHandle opaqueColor, RenderGraphResourceHandle trace, const SceneReflectionTerms& surface,
+    RenderGraphResourceHandle depthHierarchy, const CameraView& view, const ScreenSpaceReflectionOptions& options) {
     const auto source = graph.textureDescription(opaqueColor);
-    if (!source || !trace.isValid() || !surface.probeSpecular.isValid() || !surface.response.isValid() || !quad_) return {};
+    if (!source || !trace.isValid() || !surface.probeSpecular.isValid() || !surface.response.isValid() ||
+        !surface.normalRoughness.isValid() || !depthHierarchy.isValid() || !quad_) return {};
     const auto shader = shaders.getPassStrict(ShaderHandle(ShaderLibrary::ScreenSpaceReflectionCompositeShaderName()), ShaderPassType::Forward);
     if (!shader) return {};
     constexpr auto name = "scene/ssr-composite";
     const auto output = makeReflectionTarget(graph, name, *source);
     graph.addPass(name, {{opaqueColor, TextureAccess::ShaderSample}, {trace, TextureAccess::ShaderSample},
         {surface.probeSpecular, TextureAccess::ShaderSample}, {surface.response, TextureAccess::ShaderSample},
+        {depthHierarchy, TextureAccess::ShaderSample}, {surface.normalRoughness, TextureAccess::ShaderSample},
         {output.colors.front(), TextureAccess::ColorAttachment}},
-        [this, &graph, shader, framebuffer = output.framebuffer, opaqueColor, trace, surface, name](RenderContext* rhi,
+        [this, &graph, shader, framebuffer = output.framebuffer, opaqueColor, trace, surface, name, depthHierarchy,
+            inverseProjection = glm::inverse(view.projection), viewMatrix = view.view,
+            roughnessLimit = traceRoughnessLimit(options)](RenderContext* rhi,
             const RenderGraphPassInputs& inputs) {
             auto* target = graph.framebufferTarget(framebuffer);
             if (!target) return RenderGraphPassResult::Skipped;
@@ -126,6 +131,11 @@ RenderGraphResourceHandle ScreenSpaceReflection::addComposite(RenderGraph& graph
                 bindReflectionTexture(*rhi, *shader, inputs, trace, "trace", 1);
                 bindReflectionTexture(*rhi, *shader, inputs, surface.probeSpecular, "probeSpecular", 2);
                 bindReflectionTexture(*rhi, *shader, inputs, surface.response, "reflectionResponse", 3);
+                bindReflectionTexture(*rhi, *shader, inputs, depthHierarchy, "sceneDepthHierarchy", 4);
+                bindReflectionTexture(*rhi, *shader, inputs, surface.normalRoughness, "normalRoughness", 5);
+                shader->setMat4("inverseProjection", inverseProjection);
+                shader->setMat4("view", viewMatrix);
+                shader->setFloat("roughnessLimit", roughnessLimit);
             });
         });
     return output.colors.front();

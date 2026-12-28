@@ -295,7 +295,7 @@ struct ScreenSpaceReflectionOptions {
 struct ScreenSpaceReflectionMetrics {
     // 仅统计有深度、朝向相机且低于粗糙度上限的不透明场景纹素。
     std::uint32_t hitPixels = 0;  // 追踪置信度大于零。
-    std::uint32_t missedPixels = 0; // 合成启用时，这些位置保留环境探针。
+    std::uint32_t missedPixels = 0; // 中心射线未命中，粗糙表面仍可能使用相邻有效射线。
 
     std::uint32_t eligiblePixels() const { return hitPixels + missedPixels; }
 };
