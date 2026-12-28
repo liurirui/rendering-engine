@@ -484,7 +484,7 @@ static RenderedFrame renderOpenGLScene(ViewerProject& project, const RenderFrame
 
     const auto overrides = viewer.inspectionOptions(options, sample);
     if (sample) viewer.begin(*profiler, context, start);
-    auto frame = project.renderer.renderFrame(project.session.scene(), project.session.camera(),
+    auto frame = project.session.renderFrame(project.renderer,
         overrides ? *overrides : options, recordTiming ? &*profiler : nullptr);
     if (sample) viewer.finish(*profiler, context, frame);
     return frame;

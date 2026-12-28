@@ -216,6 +216,7 @@ struct ForwardDrawEffects {
     bool captureToonOutline = false;
     float timeSeconds = 0.f;
     SceneStyleSettings style;
+    float overcast = 0.f;
 };
 
 // 只在前向回调内借用当前视图和已经解析的阴影资源，不跨帧保存。
@@ -371,8 +372,11 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             if (shader == fallbackShader.get() || item.shader().name == ShaderLibrary::DefaultLitShaderName()) {
                 bindSceneStyle(*shader, effects.style);
             }
-            if (std::find(item.shader().defines.begin(), item.shader().defines.end(), "MATERIAL_LAKE") != item.shader().defines.end())
-                shader->setFloat("lakeTime", effects.timeSeconds);
+            const auto& defines = item.shader().defines;
+            const bool lake = std::find(defines.begin(), defines.end(), "MATERIAL_LAKE") != defines.end();
+            if (lake) shader->setFloat("lakeTime", effects.timeSeconds);
+            if (lake || std::find(defines.begin(), defines.end(), "MATERIAL_OUTDOOR_SKY") != defines.end())
+                shader->setFloat("outdoorOvercast", effects.overcast);
             if (foggedShader) effects.fog->setParameters(*shader);
             const auto* layout = shader->programLayout();
             screenInputUniform = screenSpaceInput(layout);
@@ -1128,7 +1132,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
 
     enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
     auto recordForward = [this, view, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
-        timeSeconds = std::isfinite(options.time) ? options.time : 0.f, style = options.sceneStyle,
+        timeSeconds = std::isfinite(options.time) ? options.time : 0.f, style = options.sceneStyle, overcast = options.outdoorOvercast,
         localLights = std::move(localLights), localShadows = localShadowPlan, grid,
         clusteredShaders = std::move(clusteredShaders), materialMipBias, ao, weighted](RenderContext* renderContext,
             const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission,
@@ -1161,7 +1165,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             renderContext->setDepthStencilState({true, false});
             renderItemsWithMaterials(renderContext, assetManager_, lighting, defaultLitShader,
                 {renderQueue->items, weighted->weightedOrder}, materialMipBias, false,
-                {nullptr, &fogBindings, addresses, &weighted->fogDraws, false, timeSeconds, style},
+                {nullptr, &fogBindings, addresses, &weighted->fogDraws, false, timeSeconds, style, overcast},
                 activeClusters, weighted->recordedLights, &weighted->fixed);
             return;
         }
@@ -1170,7 +1174,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, lighting,
                 defaultLitShader, {renderQueue->items, order}, materialMipBias, useAo,
                 {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_,
-                    writeDepth && target.colorAttachments.size() == 4, timeSeconds, style}, activeClusters, localLightStats_, nullptr,
+                    writeDepth && target.colorAttachments.size() == 4, timeSeconds, style, overcast}, activeClusters, localLightStats_, nullptr,
                 writeDepth ? renderQueue.get() : nullptr);
         };
         if (queue != ForwardQueue::Transparent) {
@@ -1357,6 +1361,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     output.ambientOcclusion = ao.full;
     output.ambientOcclusionHalf = ao.half;
     output.screenSpaceAoAlgorithm = ao.algorithm;
+    output.globalFog = fog;
+    output.fogStatus = &sceneFogStatus_;
     output.integratedFog = fogGrid.integrated;
     output.fogDebug = fogDebug;
     return output;

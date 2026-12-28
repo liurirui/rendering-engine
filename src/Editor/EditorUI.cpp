@@ -1522,6 +1522,24 @@ void EditorUI::drawObjectMenu(PanelContext& ui) {
             changed = created != 0;
             if (!changed) notify("Object change rejected");
         }
+        if (ImGui::BeginMenu(uiText("Add weather"))) {
+            const auto item = [&](const char* label, WeatherKind weather) {
+                if (!ImGui::MenuItem(uiText(label))) return;
+                created = document.createGroup(uiText(label), weather);
+                changed = created != 0;
+                if (!changed) notify("Object change rejected");
+            };
+            item("Rain streaks", WeatherKind::Rain);
+            item("Snow", WeatherKind::Snow);
+            item("Hail", WeatherKind::Hail);
+            item("Dense fog", WeatherKind::Fog);
+            item("Wind field", WeatherKind::Wind);
+            item("Airborne leaves", WeatherKind::Leaves);
+            item("Wind trails", WeatherKind::Gusts);
+            item("Overcast", WeatherKind::Overcast);
+            item("Snow mist", WeatherKind::SnowMist);
+            ImGui::EndMenu();
+        }
         if (ImGui::MenuItem(uiText("Duplicate object"), nullptr, false, single)) {
             created = document.duplicateObject(selected);
             changed = created != 0;
@@ -1809,6 +1827,9 @@ void EditorUI::drawInspector(PanelContext& ui) {
         }
     }
 
+    ImGui::BeginDisabled(blockInspector || document.previewing());
+    drawEffectInspector(scene, document, *selectedObject, pinned.node != 0);
+    ImGui::EndDisabled();
     const bool playbackEditable = !blockInspector && (!document.previewing() || document.playbackPreview().active());
     ImGui::BeginDisabled(!playbackEditable);
     drawModelAnimation(scene, selectedObject->getId(), document, playbackEditable);
@@ -1839,6 +1860,8 @@ void EditorUI::drawInspector(PanelContext& ui) {
         if (pinned.node && pinned == selection_.primary()) face_ = inspectedFace;
     }
     if (!materialFirst) drawMaterial();
+    const auto* effect = document.nodeEffect(id);
+    if (effect && isWeather(effect->weather) && selectedObject->getChildren().empty()) return;
     if (ImGui::CollapsingHeader(uiText("Transform"), ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto* placement = target.transformNode(scene);
         if (!placement) return;

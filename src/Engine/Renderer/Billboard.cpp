@@ -1,5 +1,6 @@
 #include "Billboard.h"
 #include "PostProcessRenderer.h"
+#include "MeshRenderer.h"
 #include "RenderCommand.h"
 #include "RenderGraph/RenderGraph.h"
 #include "RenderTarget.h"
@@ -55,7 +56,8 @@ std::vector<Visible> visibleSprites(const CameraView& view, const Billboards& sp
 }
 
 void drawSprites(RenderContext& context, const Geometry& quad, Shader& shader, const CameraView& view,
-    const Texture2D& depth, const std::vector<Visible>& visible, glm::ivec2 extent, glm::vec2 rasterOffset) {
+    const Texture2D& depth, const std::vector<Visible>& visible, glm::ivec2 extent, glm::vec2 rasterOffset,
+    const AnalyticFog* fog) {
     DepthStencilState state;
     state.depthTest = state.depthWrite = false;
     context.setDepthStencilState(state);
@@ -86,6 +88,8 @@ void drawSprites(RenderContext& context, const Geometry& quad, Shader& shader, c
         shader.setVec2("rasterOffset", rasterOffset);
         shader.setInt("sceneDepth", 0);
         shader.setBool("additive", additive);
+        shader.setVec3("fogParameters", fog ? glm::vec3(fog->logEyeExtinction, fog->heightFalloff, fog->maxDistance) : glm::vec3(0.f));
+        shader.setVec3("fogColor", fog ? fog->color : glm::vec3(0.f));
         shader.setBool("textured", bool(material.atlas));
         shader.setInt("atlas", material.atlas ? 1 : 0);
         if (material.atlas && !context.bindPassTexture2D(1, *material.atlas))
@@ -99,8 +103,10 @@ void drawSprites(RenderContext& context, const Geometry& quad, Shader& shader, c
 } // 匿名命名空间
 
 RenderGraphFramebufferViews PostProcessRenderer::addBillboards(RenderGraph& graph,
-    const std::shared_ptr<const Billboards>& sprites, const CameraView& view, const FrameColorCandidates& inputs,
-    RenderGraphResourceHandle depth, RenderGraphResourceHandle emission, glm::ivec2 extent, glm::vec2 rasterOffset) {
+    const ScenePassOutput& scene, const CameraView& view, const FrameColorCandidates& inputs,
+    RenderGraphResourceHandle emission, glm::ivec2 extent, glm::vec2 rasterOffset) {
+    const auto& sprites = scene.billboards;
+    const auto depth = scene.singleSampleDepth;
     auto visible = visibleSprites(view, *sprites);
     if (visible.empty()) return {};
     if (!billboardQuad_) {
@@ -137,7 +143,7 @@ RenderGraphFramebufferViews PostProcessRenderer::addBillboards(RenderGraph& grap
     for (const auto color : output.colors) uses.emplace_back(color, TextureAccess::ColorAttachment);
 
     graph.addPass("billboards", std::move(uses), [this, &graph, output, view, shader, copy, depth, emission, extent,
-        rasterOffset, inputs, sprites, visible = std::move(visible)](RenderContext* ctx, const RenderGraphPassInputs& ready) {
+        rasterOffset, inputs, sprites, fog = scene.globalFog, status = scene.fogStatus, visible = std::move(visible)](RenderContext* ctx, const RenderGraphPassInputs& ready) {
         auto* target = graph.framebufferTarget(output.framebuffer);
         const auto background = selectSampledFrameColor(ready, inputs);
         const auto* sceneDepth = ready.sampledTexture(depth);
@@ -154,7 +160,9 @@ RenderGraphFramebufferViews PostProcessRenderer::addBillboards(RenderGraph& grap
                 (emission.isValid() && !ctx->bindPassTexture2D(1, *ready.sampledTexture(emission))))
                 throw std::runtime_error("Billboard background binding failed.");
             ctx->draw(*quad_, 0, 6);
-            drawSprites(*ctx, *billboardQuad_, *shader, view, *sceneDepth, visible, extent, rasterOffset);
+            const bool fogDrawn = status && (*status == SceneFogStatus::Analytic || *status == SceneFogStatus::Froxel);
+            drawSprites(*ctx, *billboardQuad_, *shader, view, *sceneDepth, visible, extent, rasterOffset,
+                fogDrawn && fog ? &*fog : nullptr);
         });
         return success ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
     });

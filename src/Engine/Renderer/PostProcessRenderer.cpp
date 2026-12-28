@@ -296,7 +296,7 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
     auto emission = scene.emissiveMask;
     const bool needEmission = settings.bloomIntensity > 0.f && !settings.sceneHighlights;
     if (scene.billboards && (!needEmission || emission.isValid())) {
-        const auto layer = addBillboards(rg, scene.billboards, view, outputs, scene.singleSampleDepth,
+        const auto layer = addBillboards(rg, scene, view, outputs,
             needEmission ? emission : RenderGraphResourceHandle{}, outputExtent, jitterUV);
         if (!layer.colors.empty()) {
             const auto color = layer.colors.front();

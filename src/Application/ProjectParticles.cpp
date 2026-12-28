@@ -1,4 +1,4 @@
-#include "ProjectParticles.h"
+#include "ProjectDocument.h"
 #include "EditHistory.h"
 #include "ProjectText.h"
 #include <Assets/AssetManager.h>
@@ -19,10 +19,10 @@ bool valid(const ParticleEmitter& e) {
         for (int i = 0; i < v.length(); ++i) if (!(v[i] >= lo && v[i] <= hi)) return false;
         return true;
     };
-    return unsigned(e.shape) <= unsigned(EmissionShape::Cone) &&
+    return unsigned(e.shape) <= unsigned(EmissionShape::Ring) && e.outlets <= 256 &&
         unsigned(e.blend) <= unsigned(BillboardBlend::Additive) &&
-        unsigned(e.alignment) <= unsigned(BillboardAlignment::Velocity) &&
-        inside(e.origin, -1e6f, 1e6f) && inside(e.extent, 0.f, 1e4f) &&
+        unsigned(e.alignment) <= unsigned(BillboardAlignment::Horizontal) &&
+        inside(e.extent, 0.f, 1e4f) &&
         inside(e.velocity, -1e4f, 1e4f) && inside(e.gravity, -1e4f, 1e4f) &&
         (e.shape != EmissionShape::Cone || glm::length(e.velocity) > 1e-5f) &&
         range(e.coneDegrees, 0.f, 180.f) && range(e.spin, -1e4f, 1e4f) &&
@@ -37,10 +37,10 @@ bool valid(const ParticleEmitter& e) {
 template<class E, class Field>
 void fields(E& e, Field visit) {
     auto vector = [&](auto& v) { for (int i = 0; i < v.length(); ++i) visit(v[i]); };
+    if (e.shape == EmissionShape::Ring) visit(e.outlets);
     visit(e.seed);
     visit(e.rate);
     visit(e.lifetime);
-    vector(e.origin);
     vector(e.extent);
     vector(e.velocity);
     vector(e.gravity);
@@ -55,80 +55,119 @@ void fields(E& e, Field visit) {
 }
 } // 匿名命名空间
 
-bool ProjectParticles::prepare(State& candidate) const {
-    if (candidate.emitters.size() > maxEmitters) return false;
-    std::size_t count = 0;
-    for (const auto& e : candidate.emitters) {
-        if (!valid(e)) return false;
-        count += static_cast<std::size_t>(std::ceil(double(e.rate) * e.lifetime));
-        if (count > maxParticles) return false;
-    }
-    for (const auto& e : candidate.emitters) {
-        auto atlas = e.atlasPath.empty() ? nullptr : assets_.loadTexture2D(e.atlasPath, true);
-        if (!e.atlasPath.empty() && !atlas) return false;
-        candidate.atlases.push_back(std::move(atlas));
-    }
-    return true;
+std::size_t ParticleSource::capacity() const {
+    return std::size_t(std::ceil(double(settings.lifetime) * settings.rate));
 }
 
-ProjectParticles::State ProjectParticles::read(std::istream& in) const {
+static std::shared_ptr<const ParticleSource> prepare(AssetManager& assets, const ParticleEmitter& e) {
+    if (!valid(e)) return {};
+    auto atlas = e.atlasPath.empty() ? nullptr : assets.loadTexture2D(e.atlasPath, true);
+    if (!e.atlasPath.empty() && !atlas) return {};
+    return std::make_shared<ParticleSource>(ParticleSource{e, std::move(atlas)});
+}
+
+const char* NodeEffect::tag() const {
+    if (emitter) return "emitter";
+    return isWeather(weather) ? "weather" : "group";
+}
+
+bool NodeEffect::read(std::istream& in, AssetManager& assets, const std::string& type) {
     using namespace project_text;
-    State candidate;
-    in >> std::ws;
-    if (in.peek() != 'p') return candidate;
-    expect(in, "particles");
-    check(number(in) == 1);
-    const auto count = number(in);
-    check(count <= maxEmitters);
-    for (std::size_t i = 0; i < count; ++i) {
-        expect(in, "emitter");
-        auto& e = candidate.emitters.emplace_back();
-        const auto enabled = number<unsigned>(in);
-        check(enabled <= 1);
-        e.enabled = enabled != 0;
-        e.shape = static_cast<EmissionShape>(number<int>(in));
-        e.blend = static_cast<BillboardBlend>(number<int>(in));
-        e.alignment = static_cast<BillboardAlignment>(number<int>(in));
-        fields(e, [&](auto& value) { value = number<std::decay_t<decltype(value)>>(in); });
-        in >> std::ws;
-        check(in.peek() == '"' && bool(in >> std::quoted(e.atlasPath)));
+    if (type == "group") return true;
+    if (type == "weather") {
+        weather = WeatherKind(number<int>(in));
+        controls.strength = number<float>(in);
+        if (hasWeatherParticles(weather)) {
+            controls.speed = number<float>(in);
+            controls.size = number<float>(in);
+        }
+        return isWeather(weather) && controls.valid();
     }
-    check(prepare(candidate));
-    return candidate;
+    if (type != "emitter") return false;
+    ParticleEmitter e;
+    e.shape = EmissionShape(number<int>(in));
+    e.blend = BillboardBlend(number<int>(in));
+    e.alignment = BillboardAlignment(number<int>(in));
+    fields(e, [&](auto& value) { value = number<std::decay_t<decltype(value)>>(in); });
+    in >> std::ws;
+    check(in.peek() == '"' && bool(in >> std::quoted(e.atlasPath)));
+    emitter = prepare(assets, e);
+    return bool(emitter);
 }
 
-void ProjectParticles::write(std::ostream& out) const {
-    if (state_.emitters.empty()) return;
+void NodeEffect::write(std::ostream& out) const {
     const auto precision = out.precision(std::numeric_limits<float>::max_digits10);
-    out << "particles 1 " << state_.emitters.size() << '\n';
-    for (const auto& e : state_.emitters) {
-        out << "emitter " << int(e.enabled) << ' ' << int(e.shape) << ' ' << int(e.blend) << ' ' << int(e.alignment);
+    if (emitter) {
+        const auto& e = emitter->settings;
+        out << ' ' << int(e.shape) << ' ' << int(e.blend) << ' ' << int(e.alignment);
         fields(e, [&](auto value) { out << ' ' << value; });
-        out << ' ' << std::quoted(e.atlasPath) << '\n';
+        out << ' ' << std::quoted(e.atlasPath);
+    } else if (isWeather(weather)) {
+        out << ' ' << int(weather) << ' ' << controls.strength;
+        if (hasWeatherParticles(weather)) out << ' ' << controls.speed << ' ' << controls.size;
     }
     out.precision(precision);
 }
 
-void ProjectParticles::publish(State state) {
-    state_ = std::move(state);
-    ++revision_;
-    sample(time_);
+bool ProjectDocument::withinParticleBudget(const std::vector<Instance>& instances) {
+    std::size_t count = 0, capacity = 0;
+    for (const auto& item : instances) {
+        if (!item.effect.emitter) continue;
+        capacity += item.effect.emitter->capacity();
+        if (++count > 32 || capacity > 16384) return false;
+    }
+    return true;
 }
 
-class ProjectParticles::Change final : public EditCommand {
+SceneNode::Id ProjectDocument::createEmitter(std::string name, glm::vec3 position, const ParticleEmitter& settings) {
+    if (!project_text::validId(name) || !glm::all(glm::lessThanEqual(glm::abs(position), glm::vec3(1e6f)))) return 0;
+    auto source = prepare(assets_, settings);
+    if (!source) return 0;
+    auto root = std::make_unique<SceneNode>(name);
+    root->getTransform().setLocalPosition(position);
+    Instance entry{newPersistentId(), {}, *root};
+    entry.group = std::move(name);
+    entry.effect.emitter = std::move(source);
+    return insertObject(std::move(root), {entry});
+}
+
+// 历史按场景节点身份重新定位，不能保留会随复制、删除而失效的实例地址。
+class ProjectDocument::EffectChange final : public EditCommand {
 public:
-    Change(ProjectParticles& owner, State next) : owner_(owner), before_(owner.state_), after_(std::move(next)) {}
-    bool apply(Scene&) override { owner_.publish(after_); return true; }
-    bool revert(Scene&) override { owner_.publish(before_); return true; }
+    EffectChange(ProjectDocument& doc, SceneNode::Id id, NodeEffect next)
+        : document_(doc), id_(id), other_(std::move(next)) {}
+    bool apply(Scene& scene) override {
+        if (&scene != &document_.scene_ || !scene.findNode(id_)) return false;
+        for (auto& item : document_.instances_) {
+            if (item.root != id_) continue;
+            std::swap(item.effect, other_);
+            if (withinParticleBudget(document_.instances_)) return true;
+            std::swap(item.effect, other_);
+            return false;
+        }
+        return false;
+    }
+    bool revert(Scene& scene) override { return apply(scene); }
 private:
-    ProjectParticles& owner_;
-    State before_, after_;
+    ProjectDocument& document_;
+    SceneNode::Id id_;
+    NodeEffect other_;
 };
 
-bool ProjectParticles::edit(Emitters values) {
-    State candidate{std::move(values), {}};
-    if (!prepare(candidate)) return false;
-    return history_.execute(scene_, std::make_unique<Change>(*this, std::move(candidate)));
+bool ProjectDocument::editEmitter(SceneNode::Id id, const ParticleEmitter& settings) {
+    const auto* current = nodeEffect(id);
+    if (!current || !current->emitter) return false;
+    NodeEffect next;
+    next.emitter = prepare(assets_, settings);
+    return next.emitter && history_.execute(scene_, std::make_unique<EffectChange>(*this, id, std::move(next)));
+}
+
+bool ProjectDocument::editWeather(SceneNode::Id id, const WeatherControls& controls) {
+    const auto* current = nodeEffect(id);
+    if (!current || !isWeather(current->weather) || !controls.valid()) return false;
+    auto next = *current;
+    next.controls = controls;
+    return history_.execute(scene_, std::make_unique<EffectChange>(*this, id, std::move(next)));
 }
 
 NAMESPACE_END

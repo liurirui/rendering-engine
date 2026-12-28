@@ -60,6 +60,7 @@ private:
             if (position > next.size() || entry.nodes.empty() || document.modelInstanceNode(entry.id)) return false;
             next.insert(next.begin() + position, entry);
         }
+        if (!withinParticleBudget(next)) return false;
         auto* node = object.get();
         if (!scene.attach(std::move(object), target)) return false;
         if (sibling && !scene.moveBefore(*node, *sibling)) {
@@ -111,11 +112,27 @@ SceneNode::Id ProjectDocument::insertObject(std::unique_ptr<SceneNode> root, std
     return history_.execute(scene_, std::move(command)) ? id : 0;
 }
 
-SceneNode::Id ProjectDocument::createGroup(std::string name) {
-    if (!project_text::validId(name)) return 0;
+Weather ProjectDocument::visibleWeather() const {
+    Weather result;
+    for (const auto& entry : instances_) {
+        if (isWeather(entry.effect.weather) && scene_.isVisibleInHierarchy(scene_.findNode(entry.root)))
+            result.enable(entry.effect.weather, entry.effect.controls);
+    }
+    return result;
+}
+
+const NodeEffect* ProjectDocument::nodeEffect(SceneNode::Id id) const {
+    for (const auto& entry : instances_)
+        if (entry.root == id && (entry.effect.emitter || isWeather(entry.effect.weather))) return &entry.effect;
+    return nullptr;
+}
+
+SceneNode::Id ProjectDocument::createGroup(std::string name, WeatherKind weather) {
+    if (!project_text::validId(name) || (weather != WeatherKind::None && !isWeather(weather))) return 0;
     auto root = std::make_unique<SceneNode>(name);
     Instance entry{newPersistentId(), {}, *root};
     entry.group = std::move(name);
+    entry.effect.weather = weather;
     return insertObject(std::move(root), {entry});
 }
 

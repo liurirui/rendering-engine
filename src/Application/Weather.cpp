@@ -1,0 +1,136 @@
+#include "Weather.h"
+#include "ParticleRandom.h"
+#include <Renderer/RenderFrameOptions.h>
+#include <algorithm>
+#include <cmath>
+
+NAMESPACE_START
+namespace {
+
+// 同一张图集保持透明粒子的全局深度顺序，同时允许合批。编号从左下角起。
+enum class Sprite { Rain, Snow, Ice, Leaf, Gust, Flake, Seed, Maple };
+
+struct Field {
+    WeatherKind kind;
+    unsigned count;
+    float radius;
+    float fallSpeed;
+    float windResponse;
+    glm::vec2 size;
+    glm::vec4 tint;
+    Sprite sprite;
+};
+
+const Field fields[] = {
+    {WeatherKind::Rain, 6600, 15.f, 18.f, .65f, {.043f, .39f}, {.82f, 1.16f, 1.48f, .49f}, Sprite::Rain},
+    {WeatherKind::Snow, 4300, 14.f, 1.5f, .84f, {.095f, .095f}, {1.5f, 1.75f, 2.f, .88f}, Sprite::Snow},
+    {WeatherKind::Hail, 2350, 13.f, 13.f, .35f, {.073f, .117f}, {1.1f, 1.5f, 1.88f, .94f}, Sprite::Ice},
+    {WeatherKind::Leaves, 820, 15.f, .84f, 1.f, {.31f, .21f}, {1.32f, 1.14f, .55f, .96f}, Sprite::Leaf},
+    {WeatherKind::Gusts, 135, 16.f, .12f, 1.4f, {.14f, 1.28f}, {1.f, 1.27f, 1.38f, .14f}, Sprite::Gust}
+};
+
+void style(Billboard& p, const Field& field, float variation, float phase) {
+    Sprite sprite = field.sprite;
+    p.color = field.tint;
+    p.size = field.size * (.58f + variation * .84f);
+    p.alignment = BillboardAlignment::Velocity;
+    p.softness = .12f;
+    switch (field.sprite) {
+    case Sprite::Snow:
+        if (variation > .78f) sprite = Sprite::Flake;
+        p.rotation = phase;
+        p.size.x *= .75f + .25f * std::cos(phase);
+        break;
+    case Sprite::Leaf:
+        p.rotation = phase;
+        p.size.y *= .18f + .82f * std::abs(std::sin(phase));
+        if (variation > .78f) sprite = Sprite::Maple;
+        else if (variation < .36f) sprite = Sprite::Seed;
+        break;
+    case Sprite::Ice:
+        p.rotation = .14f * std::sin(phase);
+        break;
+    default: break;
+    }
+    const int tile = int(sprite);
+    p.uvRect = {.25f * (tile % 4), .5f * (tile / 4), .25f, .5f};
+}
+
+// 在世界空间平铺固定随机样本，只保留离相机最近的周期副本。
+// 相机移动不拖着雨幕走。球壳内先渐隐，跨周期替换时两侧均不可见。
+void sampleField(const Field& field, double time, glm::dvec3 eye, const WeatherControls& controls, float wind,
+    const std::shared_ptr<Texture2D>& atlas, Billboards& out) {
+    const auto count = unsigned(field.count * controls.strength);
+    time *= controls.speed;
+    const float r = field.radius;
+    const float drift = (1.15f + 7.85f * wind) * field.windResponse;
+    const bool floating = field.kind == WeatherKind::Snow || field.kind == WeatherKind::Leaves;
+    for (unsigned i = 0; i < count; ++i) {
+        ParticleRandom random{i ^ ((unsigned(field.sprite) + 1) * 0x85ebca6bu)};
+        const glm::dvec3 seed{random.unit(), random.unit(), random.unit()};
+        const float speed = .75f + .5f * random.unit();
+        const float variation = random.unit();
+        const float phase = field.kind == WeatherKind::Rain ? 0.f :
+            float(std::fmod(time * (1.3 + speed) + seed.z * 12., glm::two_pi<double>()));
+        const glm::vec3 flow = glm::vec3(drift, -field.fallSpeed, .27f * drift) * speed;
+        auto pos = seed * (2. * r) + time * glm::dvec3(flow);
+        if (floating) {
+            const float sway = field.kind == WeatherKind::Leaves ? 1.15f : .32f;
+            pos += glm::dvec3(std::sin(phase), .55 * std::cos(phase), std::cos(phase)) * double(sway);
+        }
+        const glm::vec3 delta = pos - eye - glm::round((pos - eye) / (2. * r)) * (2. * r);
+        const float distance = glm::length(delta);
+        if (distance >= r || distance <= .65f) continue;
+        auto& p = out.emplace_back();
+        style(p, field, variation, phase);
+        p.center = glm::vec3(eye) + delta;
+        p.velocity = flow * controls.speed;
+        p.size *= controls.size;
+        p.atlas = atlas;
+        p.color.a *= glm::smoothstep(.65f, 2.6f, distance) * (1.f - glm::smoothstep(.63f * r, r, distance));
+    }
+}
+} // 匿名命名空间
+
+bool Weather::hasAtmosphere() const {
+    return has(WeatherKind::Fog) || has(WeatherKind::Overcast) || has(WeatherKind::SnowMist);
+}
+
+void Weather::applyAtmosphere(RenderFrameOptions& frame) const {
+    if (!hasAtmosphere()) return;
+    const bool storm = has(WeatherKind::Overcast);
+    const float cloud = strength(WeatherKind::Overcast);
+    const float snow = strength(WeatherKind::SnowMist);
+    const float mist = strength(WeatherKind::Fog);
+    const bool fog = has(WeatherKind::Fog);
+    auto& medium = frame.analyticFog;
+    medium.enabled = true;
+    medium.color = storm ? glm::vec3(.29f, .405f, .54f) : glm::vec3(.69f, .81f, .95f);
+    medium.extinction = (std::max)({.027f * mist, .005f * cloud, .0075f * snow});
+    medium.referenceHeight = 4.f;
+    medium.maxDistance = 420.f;
+    medium.heightFalloff = fog ? .059f : .016f;
+    const float weight = (std::min)(1.f, (std::max)({mist, cloud, snow}));
+    frame.sceneSunScale *= glm::mix(1.f, storm ? .26f : .54f, weight);
+    frame.outdoorOvercast = weight * (storm ? .96f : .68f);
+    auto& grade = frame.display.grade;
+    grade.enabled = true;
+    const auto tint = storm ? glm::vec3(.66f, .78f, .94f) : glm::vec3(.86f, .94f, 1.f);
+    grade.whiteBalance *= glm::mix(glm::vec3(1.f), tint, weight);
+    grade.contrast *= glm::mix(1.f, storm ? 1.12f : .97f, weight);
+}
+
+std::size_t Weather::particleBudget() const {
+    std::size_t total = 0;
+    for (const auto& field : fields)
+        total += unsigned(field.count * strength(field.kind));
+    return total;
+}
+
+void Weather::append(double seconds, const glm::vec3& eye, const std::shared_ptr<Texture2D>& atlas, Billboards& out) const {
+    for (const auto& field : fields)
+        if (has(field.kind)) sampleField(field, seconds, eye, layers_[unsigned(field.kind)],
+            strength(WeatherKind::Wind), atlas, out);
+}
+
+NAMESPACE_END

@@ -1,5 +1,5 @@
 #pragma once
-#include <Renderer/Billboard.h>
+#include "Weather.h"
 #include <cstdint>
 #include <iosfwd>
 #include <string>
@@ -7,19 +7,16 @@
 NAMESPACE_START
 
 class AssetManager;
-class EditHistory;
-class Scene;
 
-enum class EmissionShape { Point, Box, Sphere, Cone };
+enum class EmissionShape { Point, Box, Sphere, Cone, Ring };
 
 struct ParticleEmitter {
-    bool enabled = true;
     std::uint32_t seed = 1;
     EmissionShape shape = EmissionShape::Box;
     BillboardBlend blend = BillboardBlend::Additive;
     BillboardAlignment alignment = BillboardAlignment::Camera;
-    glm::vec3 origin{};
-    glm::vec3 extent{1.f}; // 盒半宽或椭球半轴，米。
+    glm::vec3 extent{1.f}; // 盒半宽、椭球半轴，环形为 XZ 半轴及 Y 半高，单位米。
+    unsigned outlets = 0; // 环形等距发射点数，零为连续环。环形初速按切向、向上、径向分解。
     glm::vec3 velocity{0.f, 1.f, 0.f};
     glm::vec3 gravity{};
     float coneDegrees = 20.f; // 半角，以初速度为轴。
@@ -33,37 +30,22 @@ struct ParticleEmitter {
     std::string atlasPath;
 };
 
-// 按绝对场景时间求值，预热一个寿命。每个出生编号对应固定随机序列，回放不依赖帧率。
-class ProjectParticles {
-public:
-    using Emitters = std::vector<ParticleEmitter>;
-    static constexpr std::size_t maxEmitters = 32;
-    static constexpr std::size_t maxParticles = 16384;
+// 发射参数在节点局部空间定义。资源由资产管理器取得，复制节点只共享不可变快照。
+struct ParticleSource {
+    ParticleEmitter settings;
+    std::shared_ptr<Texture2D> atlas;
+    std::size_t capacity() const;
+};
 
-    ProjectParticles(Scene& scene, EditHistory& history, AssetManager& assets)
-        : scene_(scene), history_(history), assets_(assets) {}
-    const Emitters& emitters() const { return state_.emitters; }
-    std::uint64_t revision() const { return revision_; }
-    bool edit(Emitters values);
-    void sample(double seconds);
+// 一个实例只挂一个发射器或天气分量。无效果的普通组只控制子树可见性。
+struct NodeEffect {
+    WeatherKind weather = WeatherKind::None;
+    WeatherControls controls;
+    std::shared_ptr<const ParticleSource> emitter;
+
+    const char* tag() const;
+    bool read(std::istream& in, AssetManager& assets, const std::string& type);
     void write(std::ostream& out) const;
-
-private:
-    friend class ProjectDocument;
-    struct State {
-        Emitters emitters;
-        std::vector<std::shared_ptr<Texture2D>> atlases;
-    };
-    class Change;
-    State read(std::istream& in) const;
-    bool prepare(State& candidate) const;
-    void publish(State state);
-    Scene& scene_;
-    EditHistory& history_;
-    AssetManager& assets_;
-    State state_;
-    std::uint64_t revision_ = 0;
-    double time_ = 0.;
 };
 
 NAMESPACE_END

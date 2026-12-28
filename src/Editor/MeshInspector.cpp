@@ -127,8 +127,15 @@ void drawFaceSelection(const MeshAsset& asset, MeshRange range, std::optional<st
 
 } // 匿名命名空间结束
 
+static bool hasMeshInSubtree(const SceneNode& node) {
+    if (!node.getMeshes().empty()) return true;
+    for (const auto& child : node.getChildren())
+        if (hasMeshInSubtree(*child)) return true;
+    return false;
+}
+
 std::optional<SelectionItem> MeshInspector::drawSlots(const Scene& scene, const SceneNode& root, bool canSelect) {
-    if (root.getMeshes().empty() && root.getChildren().empty()) return {};
+    if (!hasMeshInSubtree(root)) return {};
     if (!ImGui::CollapsingHeader(uiText("Material slots"), ImGuiTreeNodeFlags_DefaultOpen)) return {};
     if (slotScene_ != scene.getInstanceId() || slotRoot_ != root.getId()) {
         slotScene_ = scene.getInstanceId();

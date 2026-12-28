@@ -151,13 +151,17 @@ private:
     std::size_t selectedVolume_ = 0;
     struct EmitterDraft {
         std::uint64_t scene = 0;
-        std::uint64_t revision = 0;
-        std::size_t index = 0;
+        SceneNode::Id node = 0;
+        std::weak_ptr<const ParticleSource> source;
         ParticleEmitter value;
         char atlas[512]{};
         bool rejected = false;
     } emitter_;
     void drawParticles(Scene& scene, ProjectDocument& document, const CameraView& view);
+    void drawEffectInspector(Scene& scene, ProjectDocument& document, SceneNode& node, bool pinned);
+    void drawEmitter(Scene& scene, ProjectDocument& document, SceneNode::Id id, const ParticleSource& source);
+    WeatherControls weatherDraft_;
+    SceneNode::Id editingWeather_ = 0;
     char volumePath_[260] = "volume.profile";
     std::string volumeFileStatus_;
     bool openModelDialog_ = false;

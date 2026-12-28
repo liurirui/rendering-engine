@@ -8,6 +8,9 @@
 namespace realtimerenderingengine {
 
 struct RenderFrameOptions;
+struct RenderedFrame;
+class Renderer;
+class GraphProfiler;
 
 // 保留两个旧 Viewer 的默认内容和七帧 Vulkan 冒烟夹具。
 enum class ViewerLegacyScene { OpenGL, Vulkan, VulkanSmoke };
@@ -43,6 +46,7 @@ public:
     std::string sceneLabel() const;
     glm::vec4 clearColor() const;
 
+    RenderedFrame renderFrame(Renderer& renderer, const RenderFrameOptions& options, GraphProfiler* profiler = nullptr);
     void pollImports(RenderFrameOptions& options);
     // 宿主对每个进入模拟的帧传一次单调秒值。不可绘制时挂起，恢复的首帧间隔为零。
     void advanceFrame(double monotonicSeconds, const ViewerFrameInput& input, RenderFrameOptions& options);
@@ -71,6 +75,7 @@ private:
     SceneNode::Id showcaseSubject_ = 0;
     SceneNode::Id character_ = 0;
     std::optional<double> previousFrameTime_;
+    Weather weather_;
     double sceneSeconds_ = 0.;
     bool closed_ = false;
     // 构造文档时登记预设网格。此处的成员顺序保证预设先于文档建立。

@@ -148,6 +148,12 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
     GraphProfiler* profiler) {
     const auto start = std::chrono::steady_clock::now();
     auto input = extractSceneAt(scene, options.time);
+    std::optional<DirectionLight> sun;
+    if (input.directionalLight && options.sceneSunScale != 1.f && std::isfinite(options.sceneSunScale)) {
+        sun.emplace(*input.directionalLight);
+        sun->setIntensity(sun->getIntensity() * (std::max)(0.f, options.sceneSunScale));
+        input.directionalLight = &*sun;
+    }
     const auto previous = viewHistories_.find(options.viewId.slot);
     const auto view = camera.getView(requestedDisplayExtent_.y > 0 ?
         float(requestedDisplayExtent_.x) / requestedDisplayExtent_.y : 1.f);

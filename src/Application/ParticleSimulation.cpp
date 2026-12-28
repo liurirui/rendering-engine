@@ -1,4 +1,6 @@
-#include "ProjectParticles.h"
+#include "ProjectDocument.h"
+#include "ParticleRandom.h"
+#include <Assets/AssetManager.h>
 #include <Scene/Scene.h>
 #include <algorithm>
 #include <cmath>
@@ -7,25 +9,8 @@
 NAMESPACE_START
 namespace {
 
-// 同一粒子内依次取样。每个出生编号独立初始化，增删其他发射器不会改变轨迹。
-struct Random {
-    std::uint32_t state;
-    float unit() {
-        std::uint32_t x = state += 0x9e3779b9u;
-        x = (x ^ (x >> 16)) * 0x7feb352du;
-        x = (x ^ (x >> 15)) * 0x846ca68bu;
-        return float((x ^ (x >> 16)) >> 8) / 16777216.f;
-    }
-    glm::vec3 direction(float minCosine) {
-        const float c = glm::mix(minCosine, 1.f, unit());
-        const float r = std::sqrt((std::max)(0.f, 1.f - c*c));
-        const float phi = glm::two_pi<float>() * unit();
-        return {r * std::cos(phi), r * std::sin(phi), c};
-    }
-};
-
-void spawn(const ParticleEmitter& e, Random& random, Billboard& p) {
-    p.center = e.origin;
+void spawn(const ParticleEmitter& e, ParticleRandom& random, Billboard& p) {
+    p.center = glm::vec3(0.f);
     p.velocity = e.velocity * (.85f + .30f * random.unit());
     switch (e.shape) {
     case EmissionShape::Point: break;
@@ -35,6 +20,16 @@ void spawn(const ParticleEmitter& e, Random& random, Billboard& p) {
     case EmissionShape::Sphere: {
         const float radius = std::cbrt(random.unit());
         p.center += e.extent * radius * random.direction(-1.f);
+        break;
+    }
+    case EmissionShape::Ring: {
+        float u = random.unit();
+        if (e.outlets) u = std::floor(u * e.outlets) / e.outlets;
+        const float angle = glm::two_pi<float>() * u;
+        const glm::vec3 radial(std::cos(angle), 0.f, std::sin(angle));
+        p.center += e.extent * glm::vec3(radial.x, random.unit() * 2.f - 1.f, radial.z);
+        const glm::vec3 tangent(-radial.z, 0.f, radial.x);
+        p.velocity = tangent * p.velocity.x + glm::vec3(0.f, p.velocity.y, 0.f) + radial * p.velocity.z;
         break;
     }
     case EmissionShape::Cone: {
@@ -48,7 +43,11 @@ void spawn(const ParticleEmitter& e, Random& random, Billboard& p) {
     }
 }
 
-void append(const ParticleEmitter& e, const std::shared_ptr<Texture2D>& atlas, double time, Billboards& out) {
+void append(const ParticleEmitter& e, const std::shared_ptr<Texture2D>& atlas, double time, const glm::mat4& world, Billboards& out) {
+    // 始终面向相机的精灵只取尺度，水平贴花还要跟随节点的绕 Y 轴旋转。
+    const bool horizontal = e.alignment == BillboardAlignment::Horizontal;
+    const glm::vec2 scale(glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[horizontal ? 2 : 1])));
+    const float yaw = horizontal ? std::atan2(-world[0].z, world[0].x) : 0.f;
     const double births = time * e.rate;
     const auto newest = static_cast<std::uint64_t>(births);
     const double fraction = births - double(newest);
@@ -57,14 +56,16 @@ void append(const ParticleEmitter& e, const std::shared_ptr<Texture2D>& atlas, d
         const float age = static_cast<float>((fraction + i) / e.rate);
         if (age >= e.lifetime) break;
         const auto number = static_cast<std::uint32_t>(newest) - i;
-        Random random{number ^ (e.seed * 0x85ebca6bu)};
+        ParticleRandom random{number ^ (e.seed * 0x85ebca6bu)};
         auto& p = out.emplace_back();
         spawn(e, random, p);
         p.center += p.velocity * age + e.gravity * (.5f * age * age);
         p.velocity += e.gravity * age;
+        p.center = glm::vec3(world * glm::vec4(p.center, 1.f));
+        p.velocity = glm::mat3(world) * p.velocity;
         const float t = age / e.lifetime;
-        p.rotation = e.spin * age;
-        p.size = glm::mix(e.startSize, e.endSize, t);
+        p.rotation = yaw + e.spin * age;
+        p.size = scale * glm::mix(e.startSize, e.endSize, t);
         p.color = glm::mix(e.startColor, e.endColor, t);
         p.color.a *= glm::smoothstep(0.f, .08f, t) * (1.f - glm::smoothstep(.8f, 1.f, t));
         p.alignment = e.alignment;
@@ -78,23 +79,35 @@ void append(const ParticleEmitter& e, const std::shared_ptr<Texture2D>& atlas, d
 }
 } // 匿名命名空间
 
-void ProjectParticles::sample(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 0. || seconds > 1e12) return;
-    time_ = seconds;
-    std::size_t count = 0;
-    for (const auto& e : state_.emitters)
-        if (e.enabled) count += static_cast<std::size_t>(std::ceil(double(e.lifetime) * e.rate));
-    if (!count) {
+Weather ProjectDocument::sampleParticles(double seconds, glm::vec3 eye) {
+    if (!std::isfinite(seconds) || seconds < 0. || seconds > 1e12) return {};
+    const Weather weather = visibleWeather();
+    const auto weatherCount = weather.particleBudget();
+    std::size_t capacity = weatherCount;
+    for (const auto& item : instances_)
+        if (item.effect.emitter) capacity += item.effect.emitter->capacity();
+    if (!capacity) {
         scene_.setBillboards({});
-        return;
+        return weather;
     }
     auto frame = std::make_shared<Billboards>();
-    frame->reserve(count);
-    for (std::size_t i = 0; i < state_.emitters.size(); ++i) {
-        const auto& e = state_.emitters[i];
-        if (e.enabled) append(e, state_.atlases[i], seconds, *frame);
+    frame->reserve(capacity);
+    for (const auto& item : instances_) {
+        const auto& source = item.effect.emitter;
+        if (!source) continue;
+        const auto* node = scene_.findNode(item.root);
+        if (!scene_.isVisibleInHierarchy(node)) continue;
+        // 此时场景还未提取，世界矩阵可能仍是上一帧。仅沿可见发射器父链求值。
+        glm::mat4 world(1.f);
+        for (auto* p = node; p; p = p->getParent()) world = p->getTransform().getLocalMatrix() * world;
+        append(source->settings, source->atlas, seconds, world, *frame);
     }
-    scene_.setBillboards(std::move(frame));
+    if (weatherCount) {
+        if (!weatherAtlas_) weatherAtlas_ = assets_.loadTexture2D("resources/textures/particles/weather.png", true);
+        weather.append(seconds, eye, weatherAtlas_, *frame);
+    }
+    scene_.setBillboards(frame->empty() ? nullptr : std::move(frame));
+    return weather;
 }
 
 NAMESPACE_END

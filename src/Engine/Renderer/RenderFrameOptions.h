@@ -560,6 +560,9 @@ struct RenderFrameOptions {
     // 场景提交时刻，以秒计。快门与自动曝光使用同一视口的提交时刻计算帧间隔。
     float time = 0.0f;
     bool debugLightMarkers = false;
+    // Scene 入口提取光照时对太阳直射强度的倍率，不修改节点或已提交的 RenderFrameInput。
+    float sceneSunScale = 1.f;
+    float outdoorOvercast = 0.f; // 室外天空与湖面反射共用的阴云覆盖率，范围 [0,1]。
     // 当前视图发生镜头切换或其他不连续变化时设置。
     bool resetMotionHistory = false;
     DisplayOptions display;

@@ -55,14 +55,20 @@ public:
     MaterialPreview& materialPreview() { return materialPreview_; }
     ProjectTransforms& transforms() { return transforms_; }
     bool previewing() const { return history_.previewing(); }
-    ProjectParticles& particles() { return particles_; }
+    const NodeEffect* nodeEffect(SceneNode::Id id) const;
+    SceneNode::Id createEmitter(std::string name, glm::vec3 position, const ParticleEmitter& settings = {});
+    bool editEmitter(SceneNode::Id id, const ParticleEmitter& settings);
+    bool editWeather(SceneNode::Id id, const WeatherControls& controls);
+    // 在时间推进或固定回放后调用一次，同时发布可见粒子和当前气象参数。
+    Weather sampleParticles(double seconds, glm::vec3 eye = {});
     ProjectEffects& effects() { return effects_; }
     ProjectCameras& cameras() { return cameras_; }
     ProjectLighting& lighting() { return lighting_; }
     bool attachModel(const ModelAsset& model);
     // 命令式导入供工作台使用。attachModel 仍供构造基线和无交互宿主登记。
     SceneNode::Id addModel(const ModelAsset& model);
-    SceneNode::Id createGroup(std::string name);
+    SceneNode::Id createGroup(std::string name, WeatherKind weather = WeatherKind::None);
+    Weather visibleWeather() const;
     // 操作单位为完整组或模型实例。只覆盖部分来源层级时拒绝，不能截断骨架和材质绑定。
     bool isObjectRoot(SceneNode::Id id) const;
     SceneNode::Id duplicateObject(SceneNode::Id id);
@@ -106,6 +112,7 @@ private:
               nodes(ProjectNodes::model(node, id)) {}
         // 非空名称表示用户新建组，组没有模型来源。
         std::string group;
+        NodeEffect effect;
     };
     class Reparent;
     class ObjectCommand;
@@ -128,7 +135,9 @@ private:
     std::vector<Instance> instances_;
     EditHistory history_;
     friend class ProjectTransforms;
-    ProjectParticles particles_{scene_, history_, assets_};
+    class EffectChange;
+    static bool withinParticleBudget(const std::vector<Instance>& instances);
+    std::shared_ptr<Texture2D> weatherAtlas_;
     ProjectEffects effects_{scene_, history_};
     ProjectLighting lighting_;
     ProjectCameras cameras_{scene_, history_};

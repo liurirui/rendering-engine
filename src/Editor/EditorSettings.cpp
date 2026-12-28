@@ -27,56 +27,104 @@ bool settingCombo(const char* label, int& index, const char* const (&items)[N]) 
 
 void EditorUI::drawParticles(Scene& scene, ProjectDocument& document, const CameraView& view) {
     if (!ImGui::CollapsingHeader(uiText("Particle emitters"))) return;
-    auto& project = document.particles();
-    const auto& items = project.emitters();
     ImGui::Text(uiText("Live particles: %d"), int(scene.billboards() ? scene.billboards()->size() : 0));
-    ImGui::BeginDisabled(items.size() >= ProjectParticles::maxEmitters);
-    const bool add = ImGui::Button(uiText("Add emitter"));
-    ImGui::EndDisabled();
-    if (add) {
-        auto next = items;
-        auto& e = next.emplace_back();
-        e.origin = view.position - 5.f * glm::vec3(glm::transpose(view.view)[2]);
-        e.seed = static_cast<unsigned>(next.size());
-        if (project.edit(std::move(next))) emitter_.index = items.size() - 1;
-        return;
+    if (ImGui::Button(uiText("Add emitter"))) {
+        const auto position = view.position - 5.f * glm::vec3(glm::transpose(view.view)[2]);
+        const auto id = document.createEmitter(uiText("New emitter"), position);
+        if (id) selectNode(scene, id);
+        emitter_.rejected = !id;
     }
-    if (items.empty()) return;
+    if (emitter_.rejected) ImGui::TextWrapped("%s", uiText("Check ranges, alpha, atlas and total capacity (16384)."));
+    ImGui::TextWrapped("%s", uiText("Choose a layer in the hierarchy to edit it."));
+}
 
-    // 草稿只保存参数。重开、撤销或切换项目时重新从文档读取，避免把旧值应用到新对象。
-    const auto select = [&](std::size_t i) {
-        emitter_.scene = scene.getInstanceId();
-        emitter_.revision = project.revision();
-        emitter_.index = i;
-        emitter_.value = items[i];
-        emitter_.rejected = false;
-        std::snprintf(emitter_.atlas, sizeof(emitter_.atlas), "%s", items[i].atlasPath.c_str());
-    };
-    if (emitter_.scene != scene.getInstanceId() || emitter_.revision != project.revision())
-        select((std::min)(emitter_.index, items.size() - 1));
-    const auto caption = [](std::size_t i) { return std::string(uiText("Emitter #")) + std::to_string(i + 1); };
-    if (ImGui::BeginCombo(fieldLabel(uiText("Emitter")).c_str(), caption(emitter_.index).c_str())) {
-        for (std::size_t i = 0; i < items.size(); ++i)
-            if (ImGui::Selectable(caption(i).c_str(), i == emitter_.index)) select(i);
-        ImGui::EndCombo();
+void EditorUI::drawEffectInspector(Scene& scene, ProjectDocument& document, SceneNode& node, bool pinned) {
+    const auto id = node.getId();
+    const auto* effect = document.nodeEffect(id);
+    if (effect && node.isVisibleSelf() && !scene.isVisibleInHierarchy(&node))
+        ImGui::TextWrapped("%s", uiText("Hidden by parent. Enable its group to preview."));
+    if (effect && effect->emitter) {
+        if (ImGui::CollapsingHeader(uiText("Particle emitters"), ImGuiTreeNodeFlags_DefaultOpen))
+            drawEmitter(scene, document, id, *effect->emitter);
+    } else if (effect) {
+        ImGui::TextWrapped("%s", uiText("Global weather. Visibility controls the effect. Transform only moves children."));
+        ImGui::PushID(std::to_string(id).c_str());
+        if (editingWeather_ != id) weatherDraft_ = effect->controls;
+        bool active = false, commit = false;
+        const auto slider = [&](const char* label, float& value, float low, float high) {
+            ImGui::SliderFloat(fieldLabel(uiText(label)).c_str(), &value, low, high, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            active |= ImGui::IsItemActive();
+            commit |= ImGui::IsItemDeactivatedAfterEdit();
+        };
+        const bool particles = hasWeatherParticles(effect->weather);
+        slider(particles ? "Particle density" : "Weather strength", weatherDraft_.strength, 0.f, 2.f);
+        if (particles) {
+            slider("Speed multiplier", weatherDraft_.speed, .1f, 3.f);
+            slider("Size multiplier", weatherDraft_.size, .25f, 3.f);
+        }
+        editingWeather_ = active ? id : 0;
+        if (ImGui::Button(uiText("Reset weather layer"))) {
+            weatherDraft_ = {};
+            commit = true;
+        }
+        if (commit) transformRejected_ = !document.editWeather(id, weatherDraft_);
+        ImGui::PopID();
     }
+
+    if (!document.isObjectRoot(id)) return;
+    // 也列出包含直接效果的子组，让天气总组能逐项切换雨、雪和风。
+    const auto layer = [&](const auto& child) { return document.nodeEffect(child->getId()) != nullptr; };
+    bool first = true;
+    for (const auto& child : node.getChildren()) {
+        if (!layer(child) && !(document.isObjectRoot(child->getId()) &&
+            std::any_of(child->getChildren().begin(), child->getChildren().end(), layer))) continue;
+        if (first) ImGui::SeparatorText(uiText("Effect layers"));
+        first = false;
+        ImGui::PushID(child.get());
+        bool visible = child->isVisibleSelf();
+        if (ImGui::Checkbox("##visible", &visible))
+            transformRejected_ = !document.transforms().setVisible(*child, visible);
+        ImGui::SameLine();
+        if (ImGui::Selectable(child->GetName().c_str(), false, pinned ? ImGuiSelectableFlags_Disabled : 0)) {
+            selectNode(scene, child->getId());
+            for (const auto* parent = &node; parent; parent = parent->getParent())
+                revealParents_.insert(parent->getId());
+        }
+        ImGui::PopID();
+    }
+}
+
+void EditorUI::drawEmitter(Scene& scene, ProjectDocument& document, SceneNode::Id id, const ParticleSource& source) {
+    const auto reset = [&] {
+        emitter_.scene = scene.getInstanceId();
+        emitter_.node = id;
+        emitter_.source = document.nodeEffect(id)->emitter;
+        emitter_.value = source.settings;
+        emitter_.rejected = false;
+        std::snprintf(emitter_.atlas, sizeof(emitter_.atlas), "%s", source.settings.atlasPath.c_str());
+    };
+    if (emitter_.scene != scene.getInstanceId() || emitter_.node != id || emitter_.source.lock().get() != &source)
+        reset();
     auto& e = emitter_.value;
     ImGui::PushID("emitter");
-    ImGui::Checkbox(uiText("Enabled"), &e.enabled);
-    const char* shapes[]{"Point", "Box", "Sphere", "Cone"};
+    const char* shapes[]{"Point", "Box", "Sphere", "Cone", "Ring"};
     const char* blends[]{"Alpha", "Additive"};
-    const char* modes[]{"Camera facing", "Upright", "Along velocity"};
+    const char* modes[]{"Camera facing", "Upright", "Along velocity", "Horizontal XZ"};
     int shape = int(e.shape), blend = int(e.blend), alignment = int(e.alignment);
     if (settingCombo("Emission shape", shape, shapes)) e.shape = EmissionShape(shape);
     if (settingCombo("Particle blend", blend, blends)) e.blend = BillboardBlend(blend);
     if (settingCombo("Alignment mode", alignment, modes)) e.alignment = BillboardAlignment(alignment);
     const auto field = [](const char* label) { return fieldLabel(uiText(label)); };
-    ImGui::DragFloat3(field("World position").c_str(), &e.origin.x, .05f);
-    if (e.shape == EmissionShape::Sphere || e.shape == EmissionShape::Box)
+    if (e.shape == EmissionShape::Sphere || e.shape == EmissionShape::Box || e.shape == EmissionShape::Ring)
         ImGui::DragFloat3(field("Half extents").c_str(), &e.extent.x, .02f, 0.f, 1000.f);
     if (e.shape == EmissionShape::Cone)
         ImGui::SliderFloat(field("Half angle (deg)").c_str(), &e.coneDegrees, 0.f, 180.f);
-    ImGui::DragFloat3(field("Initial velocity").c_str(), &e.velocity.x, .05f);
+    if (e.shape == EmissionShape::Ring) {
+        int outlets = int(e.outlets);
+        if (ImGui::SliderInt(field("Outlets (0 = continuous)").c_str(), &outlets, 0, 256))
+            e.outlets = unsigned(outlets);
+    }
+    ImGui::DragFloat3(field(e.shape == EmissionShape::Ring ? "Tangent / up / radial" : "Initial velocity").c_str(), &e.velocity.x, .05f);
     ImGui::DragFloat3(field("Acceleration").c_str(), &e.gravity.x, .05f);
     ImGui::DragFloat(field("Particles per second").c_str(), &e.rate, 1.f, .01f, 16384.f);
     ImGui::DragFloat(field("Lifetime (s)").c_str(), &e.lifetime, .01f, .01f, 120.f);
@@ -92,19 +140,10 @@ void EditorUI::drawParticles(Scene& scene, ProjectDocument& document, const Came
     if (!e.atlasPath.empty()) ImGui::InputInt2(field("Columns / rows").c_str(), &e.grid.x);
     else e.grid = glm::ivec2(1);
 
-    if (ImGui::Button(uiText("Apply emitter"))) {
-        auto next = items;
-        next[emitter_.index] = e;
-        emitter_.rejected = !project.edit(std::move(next));
-    }
+    if (ImGui::Button(uiText("Apply emitter")))
+        emitter_.rejected = !document.editEmitter(id, e);
     sameLineIfFits(uiText("Revert draft"));
-    if (ImGui::Button(uiText("Revert draft"))) select(emitter_.index);
-    sameLineIfFits(uiText("Remove emitter"));
-    if (ImGui::Button(uiText("Remove emitter"))) {
-        auto next = items;
-        next.erase(next.begin() + emitter_.index);
-        emitter_.rejected = !project.edit(std::move(next));
-    }
+    if (ImGui::Button(uiText("Revert draft"))) reset();
     if (emitter_.rejected)
         ImGui::TextWrapped("%s", uiText("Check ranges, alpha, atlas and total capacity (16384)."));
     ImGui::PopID();

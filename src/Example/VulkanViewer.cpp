@@ -321,7 +321,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 session.advanceFrame(time, input, options);
             }
             const auto meshRevision = scene.meshEditRevision();
-            const auto frame = renderer.renderFrame(scene, session.camera(), options);
+            const auto frame = session.renderFrame(renderer, options);
             options.resetMotionHistory = false;
             const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback,
                 frame.requestedUpscaler, frame.appliedUpscaler, frame.requestedUpscalerAvailability, frame.upscalerFallback);

@@ -44,8 +44,8 @@ public:
 
 private:
     std::unique_ptr<Geometry> billboardQuad_;
-    RenderGraphFramebufferViews addBillboards(RenderGraph& graph, const std::shared_ptr<const Billboards>& sprites,
-        const CameraView& view, const FrameColorCandidates& inputs, RenderGraphResourceHandle depth,
+    RenderGraphFramebufferViews addBillboards(RenderGraph& graph, const ScenePassOutput& scene,
+        const CameraView& view, const FrameColorCandidates& inputs,
         RenderGraphResourceHandle emission, glm::ivec2 extent, glm::vec2 rasterOffset);
 
     struct EffectPass {

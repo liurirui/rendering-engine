@@ -1,6 +1,6 @@
 #include "ViewerSession.h"
 
-#include <Engine/Renderer/RenderFrameOptions.h>
+#include <Engine/Renderer/Renderer.h>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -231,6 +231,13 @@ void ViewerSession::pollImports(RenderFrameOptions& options) {
     if (textures_.poll(scene_, document_.history())) options.resetMotionHistory = true;
 }
 
+RenderedFrame ViewerSession::renderFrame(Renderer& renderer, const RenderFrameOptions& options, GraphProfiler* profiler) {
+    if (!weather_.hasAtmosphere()) return renderer.renderFrame(scene_, camera_, options, profiler);
+    auto frame = options;
+    weather_.applyAtmosphere(frame);
+    return renderer.renderFrame(scene_, camera_, frame, profiler);
+}
+
 void ViewerSession::advanceFrame(double monotonicSeconds, const ViewerFrameInput& input, RenderFrameOptions& options) {
     double elapsed = 0.;
     if (std::isfinite(monotonicSeconds)) {
@@ -241,17 +248,17 @@ void ViewerSession::advanceFrame(double monotonicSeconds, const ViewerFrameInput
     }
     sceneSeconds_ += elapsed;
     options.time = static_cast<float>(sceneSeconds_);
-    document_.particles().sample(sceneSeconds_);
     flyCamera_.move(input.cameraMotion, static_cast<float>(elapsed));
     if (isTemporalDemo() && temporalInput_.update(input.temporalKeys, temporalDemo_, scene_, camera_, input.acceptTemporalKeys))
         options.resetMotionHistory = true;
     if (elapsed > 0.) scene_.advanceModelPlaybacks(elapsed, document_.playbackPreview().root());
+    weather_ = document_.sampleParticles(sceneSeconds_, camera_.position());
 }
 
 void ViewerSession::sampleTick(unsigned tick, RenderFrameOptions& options) {
     const double seconds = double(tick) / 60.;
     options.time = static_cast<float>(seconds);
-    document_.particles().sample(seconds);
+    weather_ = document_.sampleParticles(seconds, camera_.position());
     if (isTemporalDemo()) temporalDemo_.setTick(scene_, tick);
     if (character_ && scene_.findNode(character_)) {
         if (!scene_.samplePlaybackAt(character_, seconds))

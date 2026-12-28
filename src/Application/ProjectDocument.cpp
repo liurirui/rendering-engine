@@ -346,9 +346,9 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     rollback.added.reserve(count);
     auto candidate = instances_;
     // 只有空场景重建时才会追加实例，此时直接使用刚挂接的项。已有实例按持久 ID 匹配，允许文件重排。
-    std::map<std::string_view, const Instance*> existing;
-    for (const auto& item : candidate) existing.emplace(item.id, &item);
-    const auto registered = [&](const std::string& id) -> const Instance* {
+    std::map<std::string_view, Instance*> existing;
+    for (auto& item : candidate) existing.emplace(item.id, &item);
+    const auto registered = [&](const std::string& id) -> Instance* {
         if (rebuild) return &candidate.back();
         const auto it = existing.find(id);
         return it == existing.end() ? nullptr : it->second;
@@ -360,9 +360,12 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
         std::string id;
         ModelSource source;
         if (!(in >> id)) return false;
-        if (id == "group") {
+        if (id == "group" || id == "weather" || id == "emitter") {
+            const auto type = id;
             if (!(in >> id) || !validInstanceId(id) || !ids.insert(id).second) return false;
             const auto name = project_text::quotedId(in);
+            NodeEffect effect;
+            if (!effect.read(in, assets_, type)) return false;
             if (rebuild) {
                 auto root = std::make_unique<SceneNode>(name);
                 const auto runtime = root->getId();
@@ -371,8 +374,9 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
                 candidate.emplace_back(id, ModelSource{}, *scene_.findNode(runtime));
                 candidate.back().group = name;
             }
-            const auto* item = registered(id);
+            auto* item = registered(id);
             if (!item || item->group != name) return false;
+            item->effect = std::move(effect);
             continue;
         }
         source.path = project_text::quotedId(in);
@@ -441,8 +445,8 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     auto cameras = cameras_.read(in);
     status_ = failure + "Check effect settings and volumes.";
     auto effects = effects_.read(in);
-    status_ = failure + "Check particle emitters and texture atlases.";
-    auto particles = particles_.read(in);
+    status_ = failure + "Check particle budget.";
+    if (!withinParticleBudget(candidate)) return false;
     ProjectMeshes meshes;
     status_ = failure + "Check registered mesh slots.";
     if (!meshes.read(in, scene_, assets_, meshSlots(section), validateOnly)) {
@@ -470,7 +474,6 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     animation.publish(scene_);
     cameras_.publish(std::move(cameras));
     effects_.publish(std::move(effects));
-    particles_.publish(std::move(particles));
     unstoredNodes_.clear();
     materials.publish();
     meshes.publish(scene_);
@@ -499,7 +502,9 @@ bool ProjectDocument::save(const fs::path& path) try {
         if (!item.group.empty()) {
             auto* node = scene_.findNode(item.root);
             if (!node || node->GetName() != item.group || !node->getMeshes().empty()) return false;
-            out << "group " << item.id << ' ' << std::quoted(item.group) << '\n';
+            out << item.effect.tag() << ' ' << item.id << ' ' << std::quoted(item.group);
+            item.effect.write(out);
+            out << '\n';
             continue;
         }
         if (!bindModel(section, item)) return false;
@@ -513,7 +518,6 @@ bool ProjectDocument::save(const fs::path& path) try {
     animation.write(out, scene_);
     cameras_.write(out);
     effects_.write(out);
-    particles_.write(out);
     if (!ProjectMeshes::write(out, scene_, meshSlots(section)) ||
         !section.write(out, scene_, assets_) ||
         out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;

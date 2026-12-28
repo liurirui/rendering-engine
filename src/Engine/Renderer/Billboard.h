@@ -9,7 +9,7 @@ NAMESPACE_START
 
 class Texture2D;
 
-enum class BillboardAlignment { Camera, Upright, Velocity };
+enum class BillboardAlignment { Camera, Upright, Velocity, Horizontal };
 enum class BillboardBlend { Alpha, Additive };
 
 // 世界坐标，尺寸是完整宽高，旋转为弧度。颜色为未预乘的线性 HDR。

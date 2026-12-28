@@ -33,42 +33,116 @@ struct Context : OpenGLRenderContext {
     }
 };
 
+inline void verifyWeather(AssetManager& assets) {
+    Scene scene("Weather");
+    ProjectDocument doc(scene, assets, "weather");
+    const auto group = doc.createGroup("Rain");
+    const auto rain = doc.createGroup("Drizzle", WeatherKind::Rain);
+    const auto fog = doc.createGroup("Mist", WeatherKind::Fog);
+    check(group && rain && fog && !doc.createGroup("Invalid", WeatherKind(77)), "invalid weather group");
+    check(doc.reparent({rain, fog}, group, ProjectDocument::Keep::Local), "could not group weather");
+    const auto hide = [&](SceneNode::Id id) { return doc.transforms().setVisible(*scene.findNode(id), false); };
+    check(hide(group) && !doc.visibleWeather().hasAtmosphere(), "hidden parent leaked weather");
+    check(doc.history().undo(scene) && doc.visibleWeather().has(WeatherKind::Rain), "parent undo lost rain");
+    const auto copy = doc.duplicateObject(rain);
+    check(copy && doc.nodeEffect(copy)->weather == WeatherKind::Rain, "weather type lost on duplication");
+    const auto budget = doc.visibleWeather().particleBudget();
+    check(hide(copy) && budget && budget == doc.visibleWeather().particleBudget(), "duplicate rain doubled density");
+    check(hide(rain) && !doc.visibleWeather().particleBudget() && doc.visibleWeather().has(WeatherKind::Fog),
+        "fog-only state generated precipitation");
+    const auto wind = doc.createGroup("Gale", WeatherKind::Wind);
+    check(wind && doc.createGroup("Ice", WeatherKind::Hail) && doc.createGroup("Snow", WeatherKind::Snow) &&
+        doc.editWeather(wind, {.67f}),
+        "weather layers missing");
+    const auto file = std::filesystem::path("logs/material-regression") / (newPersistentId() + ".renderproj");
+    check(doc.save(file), "weather save failed");
+    Scene other("Weather");
+    ProjectDocument opened(other, assets, "weather");
+    check(opened.open(file), "weather reopen failed");
+    const auto weather = opened.visibleWeather();
+    check(weather.strength(WeatherKind::Wind) == .67f && !weather.has(WeatherKind::Rain) && weather.has(WeatherKind::Snow) && weather.has(WeatherKind::Hail) &&
+        weather.has(WeatherKind::Wind) && weather.has(WeatherKind::Fog), "weather visibility changed on disk");
+    std::filesystem::remove(file);
+
+    const glm::vec3 eye(20, 6, 48);
+    opened.sampleParticles(12., eye);
+    const auto first = other.billboards();
+    check(first && !first->empty() && first->size() <= weather.particleBudget() && first->front().atlas,
+        "weather atlas or budget failed");
+    opened.sampleParticles(12., eye + glm::vec3(.01f, 0, 0));
+    const auto& p = first->front();
+    const auto& nearby = *other.billboards();
+    check(std::any_of(nearby.begin(), nearby.end(), [&](const Billboard& n) {
+        return glm::distance(p.center, n.center) < .0001f;
+    }), "particles stuck to camera");
+    Scene drops("Drops");
+    ProjectDocument drizzle(drops, assets, "drizzle");
+    const auto streaks = drizzle.createGroup("Streaks", WeatherKind::Rain);
+    check(streaks && !drizzle.sampleParticles(2., eye).hasAtmosphere(), "rain forced a change of sky");
+    const auto vertical = drops.billboards()->front().velocity;
+    const auto amount = drops.billboards()->size();
+    check(drizzle.createGroup("Wind", WeatherKind::Wind) != 0, "missing wind");
+    drizzle.sampleParticles(2., eye);
+    check(drops.billboards()->front().velocity.x > vertical.x * 3.f, "wind did not deflect rain");
+    check(drizzle.editWeather(streaks, {.3f, .6f, .9f}) && !drizzle.editWeather(streaks, {-1.f}),
+        "weather strength range not checked");
+    drizzle.sampleParticles(2., eye);
+    check(drops.billboards()->size() < amount / 2 && drizzle.history().undo(drops) &&
+        drizzle.nodeEffect(streaks)->controls.strength == 1.f, "weather strength did not apply or undo");
+    check(drizzle.transforms().setVisible(*drops.findNode(streaks), false), "could not hide precipitation");
+    drizzle.sampleParticles(2., eye);
+    check(!drops.billboards(), "hidden weather retained particles");
+}
+
 inline void verifyDocument(AssetManager& assets) {
     Scene scene("Spray");
     ProjectDocument doc(scene, assets, "spray");
-    auto& particles = doc.particles();
     ParticleEmitter e;
     e.rate = 64.f;
     e.shape = EmissionShape::Cone;
     e.velocity = {0, 3, 0};
     e.gravity = {0, -9.8f, 0};
     e.alignment = BillboardAlignment::Velocity;
-    check(particles.edit({e}), "emitter edit failed");
-    particles.sample(2.125);
+    const auto id = doc.createEmitter("Spray", {}, e);
+    check(id != 0, "emitter creation failed");
+    doc.sampleParticles(2.125);
     auto first = scene.billboards();
     check(first && first->size() == 128, "wrong live count");
     const auto center = first->at(31).center;
-    particles.sample(2.375);
+    doc.sampleParticles(2.375);
     check(center != scene.billboards()->at(31).center && first->at(31).center == center, "particle snapshot mutated");
-    particles.sample(2.125);
+    doc.sampleParticles(2.125);
     check(center == scene.billboards()->at(31).center, "particle replay not deterministic");
     auto invalid = e;
     invalid.rate = 16384.f;
-    check(!particles.edit({invalid}) && particles.emitters().front().rate == 64.f, "budget overflow accepted");
+    check(!doc.editEmitter(id, invalid) && doc.nodeEffect(id)->emitter->settings.rate == 64.f, "budget overflow accepted");
     invalid.rate = std::numeric_limits<float>::quiet_NaN();
-    check(!particles.edit({invalid}) && doc.history().undo(scene) && !scene.billboards() &&
-        doc.history().redo(scene) && scene.billboards()->at(31).center == center, "particle undo/redo failed");
-
+    check(!doc.editEmitter(id, invalid) && doc.history().undo(scene), "invalid emitter edit or undo");
+    doc.sampleParticles(2.125);
+    check(!scene.billboards() && doc.history().redo(scene), "emitter undo/redo failed");
+    doc.sampleParticles(2.125);
+    check(scene.billboards()->at(31).center == center, "redo lost particle state");
+    const auto parent = doc.createGroup("Parent");
+    check(parent && doc.reparent({id}, parent, ProjectDocument::Keep::Local), "could not parent emitter");
+    scene.findNode(parent)->getTransform().setLocalPosition({3, 0, 0});
+    doc.sampleParticles(2.125);
+    check(scene.billboards()->at(31).center == center + glm::vec3(3,0,0), "emitter ignored parent transform");
+    check(doc.transforms().setVisible(*scene.findNode(parent), false), "could not hide effect");
+    doc.sampleParticles(2.125);
+    check(!scene.billboards() && doc.history().undo(scene), "hidden emitter retained instances");
+    scene.findNode(parent)->getTransform().setLocalPosition({});
     e.grid = {2, 2};
     e.atlasPath = "resources/textures/wood.png";
-    check(particles.edit({e}) && scene.billboards()->at(64).atlas &&
+    check(doc.editEmitter(id, e), "atlas edit rejected");
+    doc.sampleParticles(2.125);
+    check(scene.billboards()->at(64).atlas &&
         scene.billboards()->at(64).uvRect == glm::vec4(0.f, .5f, .5f, .5f), "flipbook frame mismatch");
     const auto file = std::filesystem::path("logs/material-regression") / (newPersistentId() + ".renderproj");
     check(doc.save(file), "emitter save failed");
     Scene other("Spray");
     ProjectDocument opened(other, assets, "spray");
     check(opened.open(file), "emitter reopen failed");
-    opened.particles().sample(2.125);
+    opened.sampleParticles(2.125);
     check(other.billboards() && other.billboards()->at(31).center == center &&
         other.billboards()->at(64).atlas == scene.billboards()->at(64).atlas, "emitter changed on disk");
     std::filesystem::remove(file);
@@ -80,6 +154,7 @@ void verify(Read read) {
     ctx.windowsWidth = ctx.windowsHeight = 65;
     AssetManager assets(ctx, ".");
     verifyDocument(assets);
+    verifyWeather(assets);
     Renderer renderer(ctx, assets);
     Camera camera({0, 0, 3});
     MeshAsset mesh;
@@ -124,6 +199,14 @@ void verify(Read read) {
     red.color.r = .01f;
     const auto sum = center(draw(Billboards(100, red)).color) - baseline;
     check(std::abs(sum.r - 1.f) < .005f && ctx.calls == 1 && ctx.records == 100, "particle batch split");
+    // 红光中心距相机两米，消光取 ln(2)/2，底图扣除后只应留下半数加法亮度。
+    options.analyticFog.enabled = true;
+    options.analyticFog.extinction = .34657359f;
+    const auto fogged = center(draw({}).color);
+    const auto attenuated = center(draw(Billboards(100, red)).color) - fogged;
+    check(std::abs(attenuated.r - .5f) < .006f && std::abs(attenuated.g) < .003f,
+        "additive particles bypassed fog or added scattering twice");
+    options.analyticFog = {};
     auto textured = red;
     textured.atlas = assets.loadTexture2D("resources/textures/wood.png", true);
     textured.color = glm::vec4(1.f);

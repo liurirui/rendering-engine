@@ -4,7 +4,7 @@ add_library(editing STATIC EditHistory.h MaterialEditing.h MaterialEditing.cpp M
     MeshEditing.h MeshEditing.cpp
     ProjectLighting.h ProjectLighting.cpp ProjectTransforms.h ProjectTransforms.cpp
     ProjectNodes.h ProjectNodes.cpp ProjectHierarchy.cpp ProjectObjects.cpp ProjectAnimation.h ProjectAnimation.cpp
-    ProjectParticles.h ProjectParticles.cpp ParticleSimulation.cpp
+    ProjectParticles.h ProjectParticles.cpp ParticleSimulation.cpp ParticleRandom.h Weather.h Weather.cpp
     ProjectCameras.h ProjectCameras.cpp ProjectEffects.h ProjectEffects.cpp ProjectRootOrder.h ProjectText.h ProjectMeshes.h ProjectMeshes.cpp
     ProjectMaterials.h ProjectMaterials.cpp ProjectDocument.h ProjectDocument.cpp)
 target_link_libraries(editing PUBLIC engine)

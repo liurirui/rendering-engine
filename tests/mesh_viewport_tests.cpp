@@ -677,10 +677,37 @@ void verifyLightingViewport(GLFWwindow* window) {
     draw();
     ImGui::ActivateItemByID(environment->GetID(uiText("Add emitter")));
     draw();
-    require(document.particles().emitters().size() == 1 && scene.billboards() && scene.billboards()->size() == 48,
+    document.sampleParticles(0.);
+    const auto emitterId = editor.selectedNodeId();
+    require(document.nodeEffect(emitterId) && document.nodeEffect(emitterId)->emitter &&
+        scene.billboards() && scene.billboards()->size() == 48,
         "adding a particle emitter did not publish its instances");
     draw();
-    require(document.history().undo(scene) && !scene.billboards(), "emitter undo retained instances");
+    require(document.history().undo(scene), "emitter undo failed");
+    document.sampleParticles(0.);
+    require(!scene.billboards() && !scene.findNode(emitterId), "emitter undo retained instances");
+
+    // 通过检查器本身切换分层和恢复默认值，不能只验证文档中的参数。
+    const auto storm = document.createGroup("Storm");
+    const auto rain = document.createGroup("Rain", WeatherKind::Rain);
+    const auto cloud = document.createGroup("Overcast", WeatherKind::Overcast);
+    require(storm && rain && cloud && document.reparent({rain, cloud}, storm, ProjectDocument::Keep::Local),
+        "cannot set up weather inspector");
+    workspace.activate(WorkspacePanel::Inspector);
+    editor.selectNode(scene, storm);
+    draw();
+    inspector = ImGui::FindWindowByName("Inspector");
+    require(inspector, "missing effect inspector");
+    ImGui::ActivateItemByID(ImHashStr("##visible", 0, inspector->GetID(scene.findNode(rain))));
+    draw();
+    require(!document.visibleWeather().has(WeatherKind::Rain) && document.visibleWeather().hasAtmosphere() &&
+        document.history().undo(scene), "weather child visibility affected sibling");
+    require(document.editWeather(rain, {.25f, 2.f, .8f}), "weather controls rejected");
+    editor.selectNode(scene, rain);
+    draw();
+    activate(uiText("Reset weather layer"));
+    require(document.nodeEffect(rain)->controls.speed == 1.f && document.history().undo(scene) &&
+        document.nodeEffect(rain)->controls.size == .8f, "weather inspector did not reset and undo");
     draw();
     workspace.switchMode(WorkspaceMode::Presentation);
     require(draw() == 0, "presentation included an editing marker");
