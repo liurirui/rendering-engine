@@ -897,7 +897,7 @@ bool MeshRenderer::addOpaqueReflectionCopy(RenderGraph& graph, RenderGraphResour
 
 void MeshRenderer::addReflectionPasses(RenderGraph& graph, ScenePassOutput& output, const CameraView& view,
     const std::shared_ptr<const RenderQueue>& queue, const ScreenSpaceReflectionOptions& options,
-    float materialMipBias, bool composite) {
+    float materialMipBias, bool composite, SceneReflectionTerms terms) {
     if (!screenSpaceReflection_) screenSpaceReflection_ = std::make_unique<ScreenSpaceReflection>();
     auto& shaders = assetManager_.getShaderLibrary();
     // 未导出时直接读不透明阶段的主颜色。金字塔与合成均写独立目标，写回排在两次读取之后。
@@ -911,7 +911,10 @@ void MeshRenderer::addReflectionPasses(RenderGraph& graph, ScenePassOutput& outp
     }
     if (!composite) return;
 
-    const auto terms = addSceneReflectionTermsPass(graph, shaders, queue, targetExtent(), view, materialMipBias, iblSystem_.get(), output.precipitation);
+    if (!terms.response.isValid()) {
+        terms = addSceneReflectionTermsPass(graph, shaders, queue, targetExtent(), view, materialMipBias,
+            iblSystem_.get(), output.precipitation, false);
+    }
     const auto candidate = screenSpaceReflection_->addComposite(graph, shaders, source, output.reflectionTrace, terms);
     // 合成失败时透明仍载入原颜色，未成功回写的候选不能作为不透明结果发布。
     if (candidate.isValid() && addOpaqueReflectionCopy(graph, candidate, output.hdr,
@@ -1130,7 +1133,17 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const bool wantsReflectionTrace = traceRequested && (!multisampled || consumer != SceneSampleFallback::None);
     const bool wantsReflectionComposite = wantsReflectionTrace && options.screenSpaceReflection.enabled &&
         !renderQueue->opaqueOrder.empty() && !(mainLight && mainLight->shadowSettings.visualizeCascades);
-    if (wantsAo || (!multisampled && options.exportNormalRoughness) || wantsReflectionTrace) {
+    // SSR 独占法线时，只提交一次几何。AO、诊断和独立导出仍需在反射附件失败时可用。
+    SceneReflectionTerms terms;
+    if (wantsReflectionComposite && renderContext_.backend() == RenderBackend::OpenGL &&
+        !wantsAo && !options.exportNormalRoughness && !options.screenSpaceReflection.exportTrace &&
+        !options.screenSpaceReflection.measureTrace) {
+        terms = addSceneReflectionTermsPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias,
+            iblSystem_.get(), precipitation, true);
+        surface.normalRoughness = terms.normalRoughness;
+    }
+    if (!surface.normalRoughness.isValid() &&
+        (wantsAo || (!multisampled && options.exportNormalRoughness) || wantsReflectionTrace)) {
         surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, wantsAo, precipitation);
     }
     ScreenSpaceAoOutput ao;
@@ -1317,7 +1330,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         sceneDepthHierarchy_.reset();
     }
     if (traceReflections && output.depthHierarchy.isValid()) {
-        addReflectionPasses(rg, output, view, renderQueue, options.screenSpaceReflection, materialMipBias, wantsReflectionComposite);
+        addReflectionPasses(rg, output, view, renderQueue, options.screenSpaceReflection, materialMipBias, wantsReflectionComposite, terms);
     } else {
         screenSpaceReflection_.reset();
     }

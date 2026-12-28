@@ -56,7 +56,7 @@ enum class ShaderPassType {
     Debug
 };
 
-enum class SurfaceShaderVariant { RigidVelocity, NormalRoughness, ReflectionTerms };
+enum class SurfaceShaderVariant { RigidVelocity, NormalRoughness, ReflectionTerms, ReflectionWithNormals };
 
 struct ShaderPassDesc {
     std::string vertexPath;
@@ -73,6 +73,8 @@ struct ShaderPassDesc {
     bool supportsReflectionTerms = false;
     // ENGINE_WEIGHTED_TRANSPARENCY 为加权透明阶段写出 HDR、泛光和累计光学深度。
     bool supportsWeightedTransparency = false;
+    // 同时开启两个表面宏时，位置 2 额外写出八面体法线、粗糙度和有效位。
+    bool supportsReflectionWithNormals = false;
 };
 
 struct ComputeShaderPassDesc {

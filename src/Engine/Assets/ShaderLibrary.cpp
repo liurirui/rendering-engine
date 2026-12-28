@@ -207,7 +207,7 @@ void ShaderLibrary::registerBuiltinTechniques() {
     defaultLit.name = DefaultLitShaderName();
     defaultLit.passes[passKey(ShaderPassType::Forward)] = {
         "resources/shaders/default_lit.vert", "resources/shaders/default_lit.frag", "", true, true, true, {"MATERIAL_NORMAL_MAP", "MATERIAL_TOON",
-            "MATERIAL_TERRAIN_DETAIL", "MATERIAL_FOLIAGE_LIGHTING"}, true, true };
+            "MATERIAL_TERRAIN_DETAIL", "MATERIAL_FOLIAGE_LIGHTING"}, true, true, true };
     registerTechnique(defaultLit);
     registerPass(ToonOutlineEdgeShaderName(), ShaderPassType::Forward,
         {"resources/shaders/fullscreen.vert", "resources/shaders/toon_outline_edge.frag", ""});
@@ -658,9 +658,11 @@ std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& for
     if (standardVelocityRevision) *standardVelocityRevision = 0;
     if (carriesPreviousDepth) *carriesPreviousDepth = false;
     const bool motion = requested == SurfaceShaderVariant::RigidVelocity;
-    const bool reflection = requested == SurfaceShaderVariant::ReflectionTerms;
+    const bool combined = requested == SurfaceShaderVariant::ReflectionWithNormals;
+    const bool reflection = combined || requested == SurfaceShaderVariant::ReflectionTerms;
     if (reflection && forward.name != DefaultLitShaderName()) return nullptr;
-    const auto supports = [motion, reflection](const ShaderPassDesc& source) {
+    const auto supports = [motion, reflection, combined](const ShaderPassDesc& source) {
+        if (combined) return source.supportsReflectionWithNormals && source.supportsNormalRoughness && source.supportsReflectionTerms;
         if (reflection) return source.supportsReflectionTerms;
         return motion ? source.supportsRigidVelocity : source.supportsNormalRoughness;
     };
@@ -675,7 +677,9 @@ std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& for
             return std::find(unused.begin(), unused.end(), define) != unused.end();
         }), defines.end());
     }
-    handle.defines.emplace_back(motion ? "ENGINE_RIGID_VELOCITY" : reflection ? "ENGINE_REFLECTION_TERMS" : "ENGINE_NORMAL_ROUGHNESS");
+    if (motion) handle.defines.emplace_back("ENGINE_RIGID_VELOCITY");
+    if (reflection) handle.defines.emplace_back("ENGINE_REFLECTION_TERMS");
+    if (combined || requested == SurfaceShaderVariant::NormalRoughness) handle.defines.emplace_back("ENGINE_NORMAL_ROUGHNESS");
     const auto* variant = resolveProgram(handle);
     if (!variant || !supports(variant->source) || base->compiledSources != variant->compiledSources) return nullptr;
     if (carriesPreviousDepth)
@@ -859,7 +863,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     const bool standardVelocity = renderContext_.backend() == RenderBackend::OpenGL &&
         record.pass == ShaderPassType::Forward && record.techniqueName == DefaultLitShaderName() &&
         geometryPath.empty() && record.defines.size() == 1 && record.defines.front() == "ENGINE_RIGID_VELOCITY" &&
-        sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0x29a90ac41f09920aull;
+        sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0x6b2207852e4c8e93ull;
     record.standardVelocityRevision = standardVelocity ? record.shader->programRevision() : 0;
     if (!hadProgram) {
         ++stats_.programCount;

@@ -23,6 +23,7 @@ struct VelocityMatrices {
 
 struct ReflectionEnvironment {
     const IBLSystem* ibl;
+    bool includeNormals;
 };
 
 struct SurfaceProgram {
@@ -97,8 +98,10 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     glm::ivec2 extent, const CameraView& rasterView, const std::optional<VelocityMatrices>& motion, float materialMipBias,
     bool retainDepth, const std::optional<ReflectionEnvironment>& reflections, const Precipitation& precipitation,
     bool* allStorePreviousDepth = nullptr) {
-    const auto variant = motion ? SurfaceShaderVariant::RigidVelocity :
-        reflections ? SurfaceShaderVariant::ReflectionTerms : SurfaceShaderVariant::NormalRoughness;
+    auto variant = SurfaceShaderVariant::NormalRoughness;
+    if (motion) variant = SurfaceShaderVariant::RigidVelocity;
+    if (reflections) variant = reflections->includeNormals ?
+        SurfaceShaderVariant::ReflectionWithNormals : SurfaceShaderVariant::ReflectionTerms;
     std::vector<SurfaceProgram> programs;
     programs.reserve(queue->opaqueOrder.size());
     // 队列按着色器和宏分组。只在本次建图中复用相邻项的解析结果，热重载后下一帧重新验证。
@@ -125,6 +128,7 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     if (reflections) {
         desc.colors.emplace_back().format = TextureFormat::RGBA32_Float;
         desc.colors.emplace_back().format = TextureFormat::RGBA32_Float;
+        if (reflections->includeNormals) desc.colors.emplace_back().format = TextureFormat::RGBA8_UNorm;
     } else {
         if (motion) desc.colors.emplace_back().format = TextureFormat::RG16_Float;
         desc.colors.emplace_back().format = TextureFormat::RGBA8_UNorm;
@@ -181,11 +185,11 @@ SceneNormalRoughnessOutput addSceneNormalRoughnessPass(RenderGraph& graph, Shade
 
 SceneReflectionTerms addSceneReflectionTermsPass(RenderGraph& graph, ShaderLibrary& shaders,
     std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView, float materialMipBias,
-    const IBLSystem* ibl, const Precipitation& precipitation) {
+    const IBLSystem* ibl, const Precipitation& precipitation, bool includeNormals) {
     const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, std::nullopt, materialMipBias, false,
-        ReflectionEnvironment{ibl}, precipitation);
+        ReflectionEnvironment{ibl, includeNormals}, precipitation);
     if (outputs.colors.empty()) return {};
-    return {outputs.colors[0], outputs.colors[1]};
+    return {outputs.colors[0], outputs.colors[1], includeNormals ? outputs.colors[2] : RenderGraphResourceHandle{}};
 }
 
 NAMESPACE_END

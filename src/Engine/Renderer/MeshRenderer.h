@@ -26,6 +26,7 @@ class IBLSystem;
 class RenderTarget;
 class SceneTextureHierarchy;
 class ScreenSpaceReflection;
+struct SceneReflectionTerms;
 struct ScreenSpaceReflectionMeasurement;
 class FroxelFog;
 class FroxelTemporalHistory;
@@ -116,7 +117,7 @@ private:
     // 只在不透明阶段结束、主颜色还未被后续阶段改写时调度。
     void addReflectionPasses(RenderGraph& graph, ScenePassOutput& output, const CameraView& view,
         const std::shared_ptr<const RenderQueue>& queue, const ScreenSpaceReflectionOptions& options,
-        float materialMipBias, bool composite);
+        float materialMipBias, bool composite, SceneReflectionTerms terms);
     bool addOpaqueReflectionCopy(RenderGraph& graph, RenderGraphResourceHandle source, RenderGraphResourceHandle destination,
         const ColorAttachment& sceneColor);
 

@@ -19,11 +19,12 @@ struct SceneReflectionTerms {
     // 两项都包含材质 AO，使用与前向不透明照明相同的镜面响应。
     RenderGraphResourceHandle probeSpecular;
     RenderGraphResourceHandle response;
+    RenderGraphResourceHandle normalRoughness; // 仅合并绘制时有效。
 };
 
 SceneReflectionTerms addSceneReflectionTermsPass(RenderGraph& graph, ShaderLibrary& shaders,
     std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView,
-    float materialMipBias, const IBLSystem* ibl, const Precipitation& precipitation = {});
+    float materialMipBias, const IBLSystem* ibl, const Precipitation& precipitation, bool includeNormals);
 
 class ScreenSpaceReflection {
 public:

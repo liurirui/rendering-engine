@@ -158,6 +158,14 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
         require(directCalls + 1 == *drawCount, "SSR made an unrequested full-screen copy");
     }
     options.exportOpaqueColor = false;
+    if (drawCount) {
+        // 关闭独立追踪导出后允许一次写出三项。完整 HDR 须与分开绘制逐像素一致。
+        options.screenSpaceReflection.exportTrace = false;
+        const auto combined = capture();
+        require(combined.screenSpaceReflectionApplied && *drawCount < directCalls &&
+            readPixels(*combined.color) == directColor, "combined SSR did not save draws or changed HDR");
+        options.screenSpaceReflection.exportTrace = true;
+    }
     options.screenSpaceReflection.enabled = false;
 
     // 只保留镜面作为发射追踪的表面。发光板虽过粗，仍可被镜面射线命中。
