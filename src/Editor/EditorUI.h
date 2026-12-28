@@ -149,6 +149,15 @@ private:
     std::string consoleTail_;
     double nextLogRefresh_ = 0.;
     std::size_t selectedVolume_ = 0;
+    struct EmitterDraft {
+        std::uint64_t scene = 0;
+        std::uint64_t revision = 0;
+        std::size_t index = 0;
+        ParticleEmitter value;
+        char atlas[512]{};
+        bool rejected = false;
+    } emitter_;
+    void drawParticles(Scene& scene, ProjectDocument& document, const CameraView& view);
     char volumePath_[260] = "volume.profile";
     std::string volumeFileStatus_;
     bool openModelDialog_ = false;

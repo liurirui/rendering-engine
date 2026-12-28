@@ -7,6 +7,8 @@
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Renderer/Volume/VolumeProfile.h>
 #include <imgui.h>
+#include <Engine/Scene/Scene.h>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -21,6 +23,91 @@ bool settingCombo(const char* label, int& index, const char* const (&items)[N]) 
     for (std::size_t i = 0; i < N; ++i) captions[i] = uiText(items[i]);
     return ImGui::Combo(fieldLabel(uiText(label)).c_str(), &index, captions, static_cast<int>(N));
 }
+}
+
+void EditorUI::drawParticles(Scene& scene, ProjectDocument& document, const CameraView& view) {
+    if (!ImGui::CollapsingHeader(uiText("Particle emitters"))) return;
+    auto& project = document.particles();
+    const auto& items = project.emitters();
+    ImGui::Text(uiText("Live particles: %d"), int(scene.billboards() ? scene.billboards()->size() : 0));
+    ImGui::BeginDisabled(items.size() >= ProjectParticles::maxEmitters);
+    const bool add = ImGui::Button(uiText("Add emitter"));
+    ImGui::EndDisabled();
+    if (add) {
+        auto next = items;
+        auto& e = next.emplace_back();
+        e.origin = view.position - 5.f * glm::vec3(glm::transpose(view.view)[2]);
+        e.seed = static_cast<unsigned>(next.size());
+        if (project.edit(std::move(next))) emitter_.index = items.size() - 1;
+        return;
+    }
+    if (items.empty()) return;
+
+    // 草稿只保存参数。重开、撤销或切换项目时重新从文档读取，避免把旧值应用到新对象。
+    const auto select = [&](std::size_t i) {
+        emitter_.scene = scene.getInstanceId();
+        emitter_.revision = project.revision();
+        emitter_.index = i;
+        emitter_.value = items[i];
+        emitter_.rejected = false;
+        std::snprintf(emitter_.atlas, sizeof(emitter_.atlas), "%s", items[i].atlasPath.c_str());
+    };
+    if (emitter_.scene != scene.getInstanceId() || emitter_.revision != project.revision())
+        select((std::min)(emitter_.index, items.size() - 1));
+    const auto caption = [](std::size_t i) { return std::string(uiText("Emitter #")) + std::to_string(i + 1); };
+    if (ImGui::BeginCombo(fieldLabel(uiText("Emitter")).c_str(), caption(emitter_.index).c_str())) {
+        for (std::size_t i = 0; i < items.size(); ++i)
+            if (ImGui::Selectable(caption(i).c_str(), i == emitter_.index)) select(i);
+        ImGui::EndCombo();
+    }
+    auto& e = emitter_.value;
+    ImGui::PushID("emitter");
+    ImGui::Checkbox(uiText("Enabled"), &e.enabled);
+    const char* shapes[]{"Point", "Box", "Sphere", "Cone"};
+    const char* blends[]{"Alpha", "Additive"};
+    const char* modes[]{"Camera facing", "Upright", "Along velocity"};
+    int shape = int(e.shape), blend = int(e.blend), alignment = int(e.alignment);
+    if (settingCombo("Emission shape", shape, shapes)) e.shape = EmissionShape(shape);
+    if (settingCombo("Particle blend", blend, blends)) e.blend = BillboardBlend(blend);
+    if (settingCombo("Alignment mode", alignment, modes)) e.alignment = BillboardAlignment(alignment);
+    const auto field = [](const char* label) { return fieldLabel(uiText(label)); };
+    ImGui::DragFloat3(field("World position").c_str(), &e.origin.x, .05f);
+    if (e.shape == EmissionShape::Sphere || e.shape == EmissionShape::Box)
+        ImGui::DragFloat3(field("Half extents").c_str(), &e.extent.x, .02f, 0.f, 1000.f);
+    if (e.shape == EmissionShape::Cone)
+        ImGui::SliderFloat(field("Half angle (deg)").c_str(), &e.coneDegrees, 0.f, 180.f);
+    ImGui::DragFloat3(field("Initial velocity").c_str(), &e.velocity.x, .05f);
+    ImGui::DragFloat3(field("Acceleration").c_str(), &e.gravity.x, .05f);
+    ImGui::DragFloat(field("Particles per second").c_str(), &e.rate, 1.f, .01f, 16384.f);
+    ImGui::DragFloat(field("Lifetime (s)").c_str(), &e.lifetime, .01f, .01f, 120.f);
+    ImGui::DragFloat(field("Soft range (m)").c_str(), &e.softness, .01f, 0.f, 1000.f);
+    ImGui::DragFloat(field("Spin (rad/s)").c_str(), &e.spin, .01f);
+    ImGui::DragFloat2(field("Start size").c_str(), &e.startSize.x, .01f, 0.f, 1000.f);
+    ImGui::DragFloat2(field("End size").c_str(), &e.endSize.x, .01f, 0.f, 1000.f);
+    ImGui::DragFloat4(field("Start RGBA (linear)").c_str(), &e.startColor.x, .01f, 0.f, 1024.f);
+    ImGui::DragFloat4(field("End RGBA (linear)").c_str(), &e.endColor.x, .01f, 0.f, 1024.f);
+    ImGui::InputScalar(field("Random seed").c_str(), ImGuiDataType_U32, &e.seed);
+    if (ImGui::InputText(field("Sprite atlas").c_str(), emitter_.atlas, sizeof(emitter_.atlas)))
+        e.atlasPath = emitter_.atlas;
+    if (!e.atlasPath.empty()) ImGui::InputInt2(field("Columns / rows").c_str(), &e.grid.x);
+    else e.grid = glm::ivec2(1);
+
+    if (ImGui::Button(uiText("Apply emitter"))) {
+        auto next = items;
+        next[emitter_.index] = e;
+        emitter_.rejected = !project.edit(std::move(next));
+    }
+    sameLineIfFits(uiText("Revert draft"));
+    if (ImGui::Button(uiText("Revert draft"))) select(emitter_.index);
+    sameLineIfFits(uiText("Remove emitter"));
+    if (ImGui::Button(uiText("Remove emitter"))) {
+        auto next = items;
+        next.erase(next.begin() + emitter_.index);
+        emitter_.rejected = !project.edit(std::move(next));
+    }
+    if (emitter_.rejected)
+        ImGui::TextWrapped("%s", uiText("Check ranges, alpha, atlas and total capacity (16384)."));
+    ImGui::PopID();
 }
 
 void EditorUI::drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation) {

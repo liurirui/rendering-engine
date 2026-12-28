@@ -6,6 +6,7 @@
 #include "ProjectAnimation.h"
 #include "ProjectCameras.h"
 #include "ProjectEffects.h"
+#include "ProjectParticles.h"
 #include <map>
 #include <memory>
 #include <optional>
@@ -54,6 +55,7 @@ public:
     MaterialPreview& materialPreview() { return materialPreview_; }
     ProjectTransforms& transforms() { return transforms_; }
     bool previewing() const { return history_.previewing(); }
+    ProjectParticles& particles() { return particles_; }
     ProjectEffects& effects() { return effects_; }
     ProjectCameras& cameras() { return cameras_; }
     ProjectLighting& lighting() { return lighting_; }
@@ -126,6 +128,7 @@ private:
     std::vector<Instance> instances_;
     EditHistory history_;
     friend class ProjectTransforms;
+    ProjectParticles particles_{scene_, history_, assets_};
     ProjectEffects effects_{scene_, history_};
     ProjectLighting lighting_;
     ProjectCameras cameras_{scene_, history_};

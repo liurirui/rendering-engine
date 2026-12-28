@@ -1034,7 +1034,11 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const bool traceRequested = options.screenSpaceReflection.requestsTrace() && SceneTextureHierarchy::supported(renderContext_);
     const auto consumer = depthConsumer(options, fog || hasVolumePath, wantsAo, traceRequested && !shadowDebug);
     const bool canResolveDepth = sceneTarget_->desc().depth.resolve;
+    const bool billboards = input.billboards && !input.billboards->empty() && !shadowDebug &&
+        renderContext_.supportsInstanceStream();
     auto constraint = canResolveDepth ? SceneSampleFallback::None : consumer;
+    if (billboards && !canResolveDepth && constraint == SceneSampleFallback::None)
+        constraint = SceneSampleFallback::Billboards;
     if (options.ssaa.scale != SsaaScale::Off) constraint = SceneSampleFallback::Ssaa;
     else if (options.requestsTemporalReconstruction()) constraint = SceneSampleFallback::NativeTaa;
     auto& drawTarget = selectSceneTarget(options.sceneSamples, constraint);
@@ -1244,7 +1248,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     // 需要采样深度或不透明背景时在不透明绘制后解析，后续透明与合成统一使用解析后的附件。
     // 普通透明保留多采样覆盖，最后仅解析两张颜色附件。
     const bool resolveOpaque = multisampled && canResolveDepth &&
-        (consumer != SceneSampleFallback::None || wantsTransmission || weighted);
+        (consumer != SceneSampleFallback::None || wantsTransmission || weighted || billboards);
     const bool exportOpaque = (!multisampled || resolveOpaque) && options.exportOpaqueColor;
     const bool splitTransparency = (resolveOpaque || exportOpaque || traceReflections || ao.full.isValid() || wantsTransmission || weighted || fog ||
         hasVolumePath || wantsToonOutline) && !renderQueue->transparentOrder.empty();
@@ -1345,6 +1349,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         addSceneResolve(rg, drawTarget, *sceneTarget_, scenePass, output.hdr, bloomMask, nullptr);
     } else {
         output.singleSampleDepth = depth;
+        if (billboards) output.billboards = input.billboards;
         if (options.needsSceneVelocity() || options.usesShutterBlur()) output.surfaceQueue = renderQueue;
     }
     output.emissiveMask = bloomMask;

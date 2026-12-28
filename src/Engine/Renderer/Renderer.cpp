@@ -420,6 +420,12 @@ static bool canTightenDepth(const RenderFrameInput& input, const CameraView& vie
     const float radius = clipNear * (std::max)(2.f, glm::length(glm::vec3(slopes, 1.f))) * (alreadyTight ? 1.25f : 1.5f);
     if (!std::isfinite(radius)) return false;
     const Bounds box{view.position - radius, view.position + radius};
+    if (input.billboards) {
+        for (const auto& sprite : *input.billboards) {
+            const float reach = radius + 0.5f * glm::length(sprite.size);
+            if (glm::all(glm::lessThanEqual(glm::abs(sprite.center - view.position), glm::vec3(reach)))) return false;
+        }
+    }
     for (const auto& instance : input.instances) {
         if (instance.deformation) return false;
         const auto bounds = instance.localBounds.transformed(instance.worldMatrix);
@@ -668,7 +674,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     FrameColorCoordinates colorCoordinates;
     const bool ssaa = frame.appliedSsaa != SsaaScale::Off;
     const auto lensExtent = ssaa ? extent : displayExtent_;
-    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, upscalerOutput, upscaleInput.jitterUV,
+    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, frame.view,
+        upscalerOutput, upscaleInput.jitterUV,
         shutter, options.depthOfField.enabled ? &colorCoordinates : nullptr, ssaa ? displayExtent_ : glm::ivec2(0));
     const auto dof = postProcessRenderer_->addDepthOfField(frameGraph_, hdrOutputs, sceneOutput.singleSampleDepth,
         colorCoordinates, lensExtent, displayExtent_, upscaleInput.jitterUV,

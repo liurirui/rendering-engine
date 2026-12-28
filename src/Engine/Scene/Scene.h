@@ -3,6 +3,7 @@
 #include "ModelPlayback.h"
 #include "MeshPose.h"
 #include <Base/Light.h>
+#include <Renderer/Billboard.h>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -42,6 +43,8 @@ public:
 	Scene(const Scene&) = delete;
 	Scene& operator=(const Scene&) = delete;
 
+    void setBillboards(std::shared_ptr<const Billboards> batch) { billboards_ = std::move(batch); }
+    const std::shared_ptr<const Billboards>& billboards() const { return billboards_; }
 	void setEnvironmentHdrPath(const std::string& path) { environmentHdrPath_ = path; }
 	const std::string& getEnvironmentHdrPath() const { return environmentHdrPath_; }
 	static std::unique_ptr<SceneNode> instantiateModel(const ModelAsset& asset);
@@ -157,6 +160,7 @@ private:
 	std::size_t updateWorldTransform(SceneNode& node, const glm::mat4& parentWorld, bool parentChanged,
 		std::vector<SceneNode*>* visible = nullptr);
 	static void collectRenderNodes(SceneNode* node, std::vector<SceneNode*>& objects, bool visibleOnly, bool includeComponents);
+    std::shared_ptr<const Billboards> billboards_;
 	std::string environmentHdrPath_;
 };
 

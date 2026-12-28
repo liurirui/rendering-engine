@@ -48,7 +48,7 @@ inline bool isExternalUpscaler(UpscalerMode mode) {
 
 enum class SceneSampleFallback {
     None, InvalidRequest, UnsupportedAttachments, TargetCreationFailed, PreviousResolveFailed,
-    Ssaa, NativeTaa, Fog, AmbientOcclusion, Reflection, DepthOfField, ShutterBlur
+    Ssaa, NativeTaa, Fog, AmbientOcclusion, Reflection, DepthOfField, ShutterBlur, Billboards
 };
 
 inline const char* sceneSampleFallbackText(SceneSampleFallback reason) {
@@ -64,6 +64,7 @@ inline const char* sceneSampleFallbackText(SceneSampleFallback reason) {
     case SceneSampleFallback::AmbientOcclusion: return "AO needs single-sample depth";
     case SceneSampleFallback::Reflection: return "SSR needs single-sample depth";
     case SceneSampleFallback::DepthOfField: return "depth of field needs single-sample depth";
+    case SceneSampleFallback::Billboards: return "soft billboards need single-sample depth";
     case SceneSampleFallback::ShutterBlur: return "shutter blur needs single-sample motion";
     }
     return "unknown";

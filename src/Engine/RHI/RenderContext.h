@@ -383,6 +383,10 @@ public:
     // 索引范围按元素计。返回 false 表示未提交，调用方可改用逐物绘制。
     virtual bool drawIndexedInstanced(const Geometry&, std::uint32_t firstIndex, std::uint32_t indexCount,
         std::uint32_t instances, PrimitiveTopology = PrimitiveTopology::Triangles) { return false; }
+    virtual bool supportsInstanceStream() const { return false; }
+    // 每个实例前进一条记录，位置不能与几何属性重叠。记录只借用到本次调用返回。
+    virtual bool drawInstanceStream(const Geometry&, const VertexLayout&, const void* records,
+        std::size_t bytes, std::uint32_t count) { return false; }
     // 在图形阶段读取一条非索引命令。offset 按字节计，调用方负责先转换为 IndirectRead 并产生有效的顶点范围。
     virtual bool drawIndirect(const Geometry&, const Buffer&, std::size_t,
         PrimitiveTopology = PrimitiveTopology::Triangles) { return false; }

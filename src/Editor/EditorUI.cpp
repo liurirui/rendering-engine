@@ -2024,8 +2024,12 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
     case Panel::Rendering: {
         auto& effects = ui.document.effects();
         const auto prior = ui.options;
-        if (panel == Panel::Environment) drawEnvironment(ui.options, ui.frame, ui.presentation);
-        else drawRendering(ui.options, ui.frame, ui.presentation.content != EditorDisplayContent::None,
+        if (panel == Panel::Environment) {
+            ImGui::BeginDisabled(ui.document.previewing() || ui.presentation.content != EditorDisplayContent::Scene);
+            drawParticles(ui.scene, ui.document, ui.frame.view);
+            ImGui::EndDisabled();
+            drawEnvironment(ui.options, ui.frame, ui.presentation);
+        } else drawRendering(ui.options, ui.frame, ui.presentation.content != EditorDisplayContent::None,
             ui.windowControls, ui.renderer);
         // 诊断视图保留雾切片和时域调试的退出控件，只拒绝项目持久字段的变化。
         const bool readOnly = ui.presentation.content != EditorDisplayContent::Scene;

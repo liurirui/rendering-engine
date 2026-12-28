@@ -669,6 +669,19 @@ void verifyLightingViewport(GLFWwindow* window) {
     require(!editor.selectedNodeId(), "a diagnostic image accepted a light pick");
     ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
     draw();
+    workspace.activate(WorkspacePanel::Environment);
+    draw();
+    auto* environment = ImGui::FindWindowByName("Environment");
+    require(environment, "missing environment panel");
+    environment->StateStorage.SetInt(environment->GetID(uiText("Particle emitters")), 1);
+    draw();
+    ImGui::ActivateItemByID(environment->GetID(uiText("Add emitter")));
+    draw();
+    require(document.particles().emitters().size() == 1 && scene.billboards() && scene.billboards()->size() == 48,
+        "adding a particle emitter did not publish its instances");
+    draw();
+    require(document.history().undo(scene) && !scene.billboards(), "emitter undo retained instances");
+    draw();
     workspace.switchMode(WorkspaceMode::Presentation);
     require(draw() == 0, "presentation included an editing marker");
     std::cout << "Lighting editor icon/cone vertices=" << icon << '/' << cone << ", preview and presentation clean\n";

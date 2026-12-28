@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Base/Constants.h>
+#include "Billboard.h"
 #include <RHI/Shader.h>
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderFrameOptions.h>
@@ -30,7 +31,7 @@ public:
     PostProcessRenderer(RenderContext& renderContext, AssetManager& assetManager);
     ~PostProcessRenderer();
     FrameColorCandidates render(RenderGraph& graph, const ScenePassOutput& scene, const RenderFrameOptions& options,
-        const UpscaleOutput& reconstruction, glm::vec2 jitterUV,
+        const CameraView& view, const UpscaleOutput& reconstruction, glm::vec2 jitterUV,
         const std::optional<ShutterBlurInputs>& shutter, FrameColorCoordinates* coordinates, glm::ivec2 ssaaDisplay);
     DepthOfFieldOutput addDepthOfField(RenderGraph& graph, const FrameColorCandidates& hdr,
         RenderGraphResourceHandle depth, const FrameColorCoordinates& coordinates,
@@ -42,13 +43,19 @@ public:
     void invalidateMotionHistory() { motionHistoryValid_ = false; }
 
 private:
+    std::unique_ptr<Geometry> billboardQuad_;
+    RenderGraphFramebufferViews addBillboards(RenderGraph& graph, const std::shared_ptr<const Billboards>& sprites,
+        const CameraView& view, const FrameColorCandidates& inputs, RenderGraphResourceHandle depth,
+        RenderGraphResourceHandle emission, glm::ivec2 extent, glm::vec2 rasterOffset);
+
     struct EffectPass {
         const char* name = nullptr;
         Shader* shader = nullptr;
     };
     void bindPipeline(RenderContext& context, Shader& shader);
     EffectPass effectPass(PostProcessEffect effect);
-    RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, const ScenePassOutput& scene, int width, int height, glm::ivec2 pyramid,
+    RenderGraphResourceHandle addBloomPasses(RenderGraph& graph, RenderGraphResourceHandle hdr,
+        RenderGraphResourceHandle emission, int width, int height, glm::ivec2 pyramid,
         const SamplerInfo& sampler, const ResolvedPostProcess& settings, const FrameColorCandidates& reconstructions, glm::vec2 jitterUV,
         FrameColorCoordinates* coordinates);
     void addShutterBlur(RenderGraph& graph, FrameColorCandidates& outputs, const ScenePassOutput& scene,

@@ -94,6 +94,7 @@ PostProcessRenderer::PostProcessRenderer(RenderContext& renderContext, AssetMana
         shaders_.registerPass(technique + "/" + variant, ShaderPassType::Forward,
             { "resources/shaders/fullscreen.vert", fragment, "" });
     };
+    registerPass("copy-hdr", "resources/shaders/copy_hdr.frag");
     registerPass("ssaa", "resources/shaders/post_ssaa.frag");
     registerPass("downsample", "resources/shaders/post_downsample.frag");
     registerPass("scene-highlights", "resources/shaders/post_scene_highlights.frag");
@@ -174,11 +175,11 @@ bool PostProcessRenderer::allocateMotionTargets(int width, int height) {
     return false;
 }
 
-RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, const ScenePassOutput& scene,
-    int width, int height, glm::ivec2 pyramid, const SamplerInfo& bloomSampler, const ResolvedPostProcess& settings,
+RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, RenderGraphResourceHandle hdr,
+    RenderGraphResourceHandle emission, int width, int height, glm::ivec2 pyramid, const SamplerInfo& bloomSampler, const ResolvedPostProcess& settings,
     const FrameColorCandidates& reconstructions, glm::vec2 jitterUV, FrameColorCoordinates* coordinates) {
     const auto highlights = settings.sceneHighlights;
-    if (!highlights && !rg.getTexture(scene.emissiveMask)) {
+    if (!highlights && !emission.isValid()) {
         Logger::Error("Bloom pass skipped: scene bloom mask attachment is missing.");
         return {};
     }
@@ -242,7 +243,7 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
 
     const auto firstFilter = integrate ? BloomFilter::Integrate :
         highlights ? BloomFilter::Highlights : BloomFilter::Downsample;
-    BloomPass first{firstFilter, *prefilter, highlights ? scene.hdr : scene.emissiveMask};
+    BloomPass first{firstFilter, *prefilter, highlights ? hdr : emission};
     first.reconstructions = reconstructions;
     first.highlights = highlights;
     first.jitterUV = jitterUV;
@@ -257,7 +258,7 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
         blurred = upSampleHandles[i].color;
     }
 
-    BloomPass composite{BloomFilter::Composite, *bloom, scene.hdr, blurred};
+    BloomPass composite{BloomFilter::Composite, *bloom, hdr, blurred};
     composite.reconstructions = reconstructions;
     composite.intensity = settings.bloomIntensity;
     schedule("bloom.composite", bloomOutput, std::move(composite));
@@ -265,7 +266,8 @@ RenderGraphResourceHandle PostProcessRenderer::addBloomPasses(RenderGraph& rg, c
 }
 
 FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePassOutput& scene,
-    const RenderFrameOptions& options, const UpscaleOutput& reconstruction, glm::vec2 jitterUV,
+    const RenderFrameOptions& options, const CameraView& view,
+    const UpscaleOutput& reconstruction, glm::vec2 jitterUV,
     const std::optional<ShutterBlurInputs>& shutter, FrameColorCoordinates* coordinates, glm::ivec2 ssaaDisplay) {
     FrameColorCandidates outputs{scene.hdr};
     FrameColorCandidates reconstructions;
@@ -290,9 +292,24 @@ FrameColorCandidates PostProcessRenderer::render(RenderGraph& rg, const ScenePas
     SamplerInfo sampler;
     sampler.addressMode = SamplerAddressMode::ClampToEdge;
     const auto settings = resolvePostProcess(options);
+    // 重建后的颜色只读。精灵与后续镜头效果共用同一条候选颜色链。
+    auto emission = scene.emissiveMask;
+    const bool needEmission = settings.bloomIntensity > 0.f && !settings.sceneHighlights;
+    if (scene.billboards && (!needEmission || emission.isValid())) {
+        const auto layer = addBillboards(rg, scene.billboards, view, outputs, scene.singleSampleDepth,
+            needEmission ? emission : RenderGraphResourceHandle{}, outputExtent, jitterUV);
+        if (!layer.colors.empty()) {
+            const auto color = layer.colors.front();
+            outputs.push_back(color);
+            reconstructions.push_back(color);
+            if (coordinates) coordinates->markStable(color);
+            if (needEmission) emission = layer.colors.at(1);
+            jitterUV = {};
+        }
+    }
     RenderGraphResourceHandle bloomOutput;
     if (settings.bloomIntensity > 0.0f) {
-        bloomOutput = addBloomPasses(rg, scene, width, height, ssaaDisplay.x > 0 ? ssaaDisplay : outputExtent,
+        bloomOutput = addBloomPasses(rg, scene.hdr, emission, width, height, ssaaDisplay.x > 0 ? ssaaDisplay : outputExtent,
             sampler, settings, reconstructions, jitterUV, coordinates);
         if (bloomOutput.isValid()) outputs.push_back(bloomOutput);
     }

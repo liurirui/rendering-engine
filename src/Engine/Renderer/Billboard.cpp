@@ -1,0 +1,164 @@
+#include "Billboard.h"
+#include "PostProcessRenderer.h"
+#include "RenderCommand.h"
+#include "RenderGraph/RenderGraph.h"
+#include "RenderTarget.h"
+#include <Assets/AssetManager.h>
+#include <Base/Camera.h>
+#include <RHI/Shader.h>
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+NAMESPACE_START
+namespace {
+
+struct Instance {
+    glm::vec4 centerAngle;
+    glm::vec4 velocitySoftness;
+    glm::vec3 sizeAlignment;
+    glm::vec4 color;
+    glm::vec4 uvRect;
+};
+
+const VertexLayout layout{sizeof(Instance), {
+    {1, 4, offsetof(Instance, centerAngle)}, {2, 4, offsetof(Instance, velocitySoftness)},
+    {3, 3, offsetof(Instance, sizeAlignment)}, {4, 4, offsetof(Instance, color)}, {5, 4, offsetof(Instance, uvRect)}
+}};
+
+struct Visible {
+    const Billboard* sprite;
+    float distance;
+};
+
+// 先按视深对所有半透明实例统一排序。加法在末尾，只有相邻且同材质的实例才能合批。
+std::vector<Visible> visibleSprites(const CameraView& view, const Billboards& sprites) {
+    std::vector<Visible> visible;
+    visible.reserve(sprites.size());
+    for (const auto& sprite : sprites) {
+        const auto eye = view.view * glm::vec4(sprite.center, 1.f);
+        const float radius = .5f * glm::length(sprite.size);
+        if (!std::isfinite(eye.z) || !(sprite.color.a > 0.f) || !(radius > 0.f) ||
+            -eye.z + radius < view.projectionNear() || -eye.z - radius > Camera::farPlane) continue;
+        const auto clip = view.projection * eye;
+        const auto reach = radius * (1.f + glm::vec2(view.projection[0][0], view.projection[1][1]));
+        if (std::abs(clip.x) > clip.w + reach.x || std::abs(clip.y) > clip.w + reach.y) continue;
+        visible.push_back({&sprite, -eye.z});
+    }
+    const auto firstAdditive = std::stable_partition(visible.begin(), visible.end(), [](const Visible& v) {
+        return v.sprite->blend == BillboardBlend::Alpha;
+    });
+    std::stable_sort(visible.begin(), firstAdditive, [](const Visible& a, const Visible& b) {
+        return a.distance > b.distance;
+    });
+    return visible;
+}
+
+void drawSprites(RenderContext& context, const Geometry& quad, Shader& shader, const CameraView& view,
+    const Texture2D& depth, const std::vector<Visible>& visible, glm::ivec2 extent, glm::vec2 rasterOffset) {
+    DepthStencilState state;
+    state.depthTest = state.depthWrite = false;
+    context.setDepthStencilState(state);
+    if (!context.bindPassTexture2D(0, depth)) throw std::runtime_error("Billboard depth binding failed.");
+    std::vector<Instance> stream;
+    for (size_t i = 0; i < visible.size();) {
+        const auto& material = *visible[i].sprite;
+        const bool additive = material.blend == BillboardBlend::Additive;
+        stream.clear();
+        do {
+            const auto& p = *visible[i].sprite;
+            if (material.blend != p.blend || material.atlas != p.atlas) break;
+            stream.push_back({{p.center, p.rotation}, {p.velocity, p.softness},
+                {p.size, static_cast<float>(p.alignment)}, p.color, p.uvRect});
+            ++i;
+        } while (i < visible.size());
+
+        GraphicsPipeline pipeline;
+        pipeline.shader = &shader;
+        pipeline.rasterizationState.cullMode = CullMode::None;
+        const BlendState blend(BlendFactor::One, additive ? BlendFactor::One : BlendFactor::OneMinusSrcAlpha,
+            BlendFactor::One, BlendFactor::OneMinusSrcAlpha);
+        pipeline.rasterizationState.blendState.attachmentsBlendState = {{0, blend}, {1, blend}};
+        context.bindPipeline(pipeline);
+        shader.setMat4("view", view.view);
+        shader.setMat4("projection", view.projection);
+        shader.setVec2("inverseExtent", 1.f / glm::vec2(extent));
+        shader.setVec2("rasterOffset", rasterOffset);
+        shader.setInt("sceneDepth", 0);
+        shader.setBool("additive", additive);
+        shader.setBool("textured", bool(material.atlas));
+        shader.setInt("atlas", material.atlas ? 1 : 0);
+        if (material.atlas && !context.bindPassTexture2D(1, *material.atlas))
+            throw std::runtime_error("Billboard atlas binding failed.");
+        if (!context.drawInstanceStream(quad, layout, stream.data(), stream.size() * sizeof(Instance),
+            static_cast<std::uint32_t>(stream.size())))
+            throw std::runtime_error("Billboard instance stream rejected.");
+    }
+}
+
+} // 匿名命名空间
+
+RenderGraphFramebufferViews PostProcessRenderer::addBillboards(RenderGraph& graph,
+    const std::shared_ptr<const Billboards>& sprites, const CameraView& view, const FrameColorCandidates& inputs,
+    RenderGraphResourceHandle depth, RenderGraphResourceHandle emission, glm::ivec2 extent, glm::vec2 rasterOffset) {
+    auto visible = visibleSprites(view, *sprites);
+    if (visible.empty()) return {};
+    if (!billboardQuad_) {
+        constexpr float corners[] = {-1,-1, 1,-1, 1,1, -1,1};
+        constexpr std::uint16_t indices[] = {0,1,2, 0,2,3};
+        GeometryDesc quad;
+        quad.layout = {sizeof(float) * 2, {{0, 2, 0}}};
+        quad.vertexCount = 4;
+        quad.indexCount = 6;
+        quad.indexType = IndexType::UInt16;
+        billboardQuad_ = renderContext_.createGeometry(quad, corners, indices);
+    }
+    auto shader = shaders_.getPassStrict(ShaderHandle("engine/billboard"), ShaderPassType::Forward);
+    auto copy = shaders_.getPassStrict(ShaderHandle(std::string(ShaderLibrary::PostProcessShaderName()) + "/copy-hdr"),
+        ShaderPassType::Forward);
+    if (!billboardQuad_ || !shader || !copy) return {};
+
+    // 在独立的 HDR 目标上混合。底图可能被其他阶段或下一帧引用，不允许原地修改。
+    RenderTargetDesc desc;
+    desc.debugName = "billboards";
+    desc.width = extent.x;
+    desc.height = extent.y;
+    // 沿用场景已验证可混合的格式，保留只支持半精度混合的设备路径。
+    const auto format = graph.getTexture(inputs.front())->desc().format;
+    desc.colors.resize(emission.isValid() ? 2 : 1);
+    for (auto& color : desc.colors) {
+        color.format = format;
+        color.sampler.addressMode = SamplerAddressMode::ClampToEdge;
+    }
+    const auto output = graph.createTransientFramebuffer("billboards", desc);
+    std::vector<RenderGraphResourceAccess> uses{{depth, TextureAccess::ShaderSample}};
+    for (const auto color : inputs) uses.push_back(RenderGraphResourceAccess::sampleIfWritten(color));
+    if (emission.isValid()) uses.emplace_back(emission, TextureAccess::ShaderSample);
+    for (const auto color : output.colors) uses.emplace_back(color, TextureAccess::ColorAttachment);
+
+    graph.addPass("billboards", std::move(uses), [this, &graph, output, view, shader, copy, depth, emission, extent,
+        rasterOffset, inputs, sprites, visible = std::move(visible)](RenderContext* ctx, const RenderGraphPassInputs& ready) {
+        auto* target = graph.framebufferTarget(output.framebuffer);
+        const auto background = selectSampledFrameColor(ready, inputs);
+        const auto* sceneDepth = ready.sampledTexture(depth);
+        if (!target || !background.texture || !sceneDepth || !ctx->beginRendering(target->framebuffer()))
+            return RenderGraphPassResult::Skipped;
+        const bool success = recordAndEndRendering(*ctx, "billboards", [&] {
+            bindPipeline(*ctx, *copy);
+            copy->setInt("background", 0);
+            copy->setInt("emission", 1);
+            copy->setBool("copyEmission", emission.isValid());
+            copy->setVec2("rasterOffset", rasterOffset);
+            copy->setVec2("colorOffset", background.handle == inputs.front() ? rasterOffset : glm::vec2(0.f));
+            if (!ctx->bindPassTexture2D(0, *background.texture) ||
+                (emission.isValid() && !ctx->bindPassTexture2D(1, *ready.sampledTexture(emission))))
+                throw std::runtime_error("Billboard background binding failed.");
+            ctx->draw(*quad_, 0, 6);
+            drawSprites(*ctx, *billboardQuad_, *shader, view, *sceneDepth, visible, extent, rasterOffset);
+        });
+        return success ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+    });
+    return output;
+}
+
+NAMESPACE_END

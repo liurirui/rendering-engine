@@ -656,6 +656,7 @@ public:
     OpenGLGeometry(const OpenGLRenderContext& owner, GeometryDesc description)
         : context(owner), desc(std::move(description)) {}
     ~OpenGLGeometry() override {
+        if (stream) glDeleteBuffers(1, &stream);
         if (vao) glDeleteVertexArrays(1, &vao);
         if (vertices) glDeleteBuffers(1, &vertices);
     }
@@ -663,6 +664,9 @@ public:
     const OpenGLRenderContext& context;
     GeometryDesc desc;
     GLuint vao = 0;
+    // 流与几何共享生命周期。每次改写时由驱动保留仍被在途绘制使用的旧存储。
+    mutable GLuint stream = 0;
+    mutable StorageCharge streamStorage;
     StorageCharge vertexStorage;
     GLuint vertices = 0;
     // 顶点补丁不改变拓扑。各版本持有同一份只读索引，独立拥有 VAO 和顶点缓冲。
@@ -875,6 +879,51 @@ bool OpenGLRenderContext::drawIndexedInstanced(const Geometry& resource, std::ui
     if (instances == 1) glDrawElements(glTopology(topology), count, type, offset);
     else glDrawElementsInstanced(glTopology(topology), count, type, offset, instances);
     glBindVertexArray(0);
+    restoreDrawParameters();
+    return true;
+}
+
+bool OpenGLRenderContext::drawInstanceStream(const Geometry& resource, const VertexLayout& layout,
+    const void* records, std::size_t bytes, std::uint32_t count) {
+    const auto* geometry = dynamic_cast<const OpenGLGeometry*>(&resource);
+    if (!geometry || &geometry->context != this || !geometry->indices || passStates_.empty() ||
+        !records || !count || count > 0x7fffffffU || !supportedVertexLayout(layout) ||
+        layout.strideBytes > bytes / count || bytes > static_cast<std::size_t>((std::numeric_limits<GLsizeiptr>::max)()))
+        return false;
+
+    auto inputs = geometry->desc.layout;
+    for (const auto& column : layout.attributes) {
+        for (const auto& existing : inputs.attributes)
+            if (existing.location == column.location) return false;
+        inputs.attributes.push_back(column);
+    }
+    // 两路各有自己的步长。反射只需要合起来的位置与类型。
+    if (!geometry->stream) glGenBuffers(1, &geometry->stream);
+    if (!geometry->stream) return false;
+    const ScopedBufferBinding binding(GL_ARRAY_BUFFER, GL_ARRAY_BUFFER_BINDING, geometry->stream);
+    const auto length = layout.strideBytes * count;
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(length), records, GL_STREAM_DRAW);
+    if (!checkOpenGLErrors("instance stream upload")) return false;
+    geometry->streamStorage.assign(memory_, StorageClass::Vertex, length);
+    if (!bindDrawParameters(inputs)) {
+        drawParameterUploadFailed_ = true;
+        return false;
+    }
+    GLint previous = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previous);
+    glBindVertexArray(geometry->vao);
+    for (const auto& column : layout.attributes) {
+        bindVertexAttribute(column, static_cast<GLsizei>(layout.strideBytes));
+        glVertexAttribDivisor(column.location, 1);
+    }
+    const auto type = geometry->desc.indexType == IndexType::UInt16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+    glDrawElementsInstanced(GL_TRIANGLES, geometry->desc.indexCount, type, nullptr, count);
+    recordDraw(PrimitiveTopology::Triangles, true, geometry->desc.indexCount, false, count);
+    for (const auto& column : layout.attributes) {
+        glVertexAttribDivisor(column.location, 0);
+        glDisableVertexAttribArray(column.location);
+    }
+    glBindVertexArray(static_cast<GLuint>(previous));
     restoreDrawParameters();
     return true;
 }

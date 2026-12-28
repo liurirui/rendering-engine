@@ -56,6 +56,7 @@ static RenderFrameInput extractSceneAt(Scene& scene, float time) {
     for (const auto* node : visibleNodes) slotCount += node->getMeshes().size();
     input.instances.reserve(slotCount);
     input.historyKey = scene.getInstanceId();
+    input.billboards = scene.billboards();
     input.meshEditRevision = scene.meshEditRevision();
     input.environmentHdrPath = scene.getEnvironmentHdrPath();
     std::shared_ptr<LightCollection> snapshots;

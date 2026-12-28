@@ -79,6 +79,8 @@ public:
         PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
     bool drawIndexedInstanced(const Geometry& geometry, std::uint32_t firstIndex, std::uint32_t indexCount,
         std::uint32_t instances, PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
+    bool supportsInstanceStream() const override { return true; }
+    bool drawInstanceStream(const Geometry&, const VertexLayout&, const void*, std::size_t, std::uint32_t) override;
     bool drawIndirect(const Geometry& geometry, const Buffer& commands, std::size_t offset,
         PrimitiveTopology topology = PrimitiveTopology::Triangles) override;
 

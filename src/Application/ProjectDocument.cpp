@@ -441,6 +441,8 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     auto cameras = cameras_.read(in);
     status_ = failure + "Check effect settings and volumes.";
     auto effects = effects_.read(in);
+    status_ = failure + "Check particle emitters and texture atlases.";
+    auto particles = particles_.read(in);
     ProjectMeshes meshes;
     status_ = failure + "Check registered mesh slots.";
     if (!meshes.read(in, scene_, assets_, meshSlots(section), validateOnly)) {
@@ -468,6 +470,7 @@ bool ProjectDocument::read(const std::string& bytes, bool validateOnly) {
     animation.publish(scene_);
     cameras_.publish(std::move(cameras));
     effects_.publish(std::move(effects));
+    particles_.publish(std::move(particles));
     unstoredNodes_.clear();
     materials.publish();
     meshes.publish(scene_);
@@ -510,6 +513,7 @@ bool ProjectDocument::save(const fs::path& path) try {
     animation.write(out, scene_);
     cameras_.write(out);
     effects_.write(out);
+    particles_.write(out);
     if (!ProjectMeshes::write(out, scene_, meshSlots(section)) ||
         !section.write(out, scene_, assets_) ||
         out.tellp() > static_cast<std::streamoff>(maxBytes)) return false;

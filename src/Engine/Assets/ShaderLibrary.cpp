@@ -230,6 +230,8 @@ void ShaderLibrary::registerBuiltinTechniques() {
     lightDebug.passes[passKey(ShaderPassType::Debug)] = {
         "resources/shaders/light_debug.vert", "resources/shaders/light_debug.frag", "" };
     registerTechnique(lightDebug);
+    registerPass("engine/billboard", ShaderPassType::Forward,
+        {"resources/shaders/billboard.vert", "resources/shaders/billboard.frag", ""});
 
     const auto registerIbl = [&](const char* name, const char* vertex, const char* fragment) {
         registerPass(std::string(IBLShaderName()) + "/" + name, ShaderPassType::Forward, {vertex, fragment, ""});

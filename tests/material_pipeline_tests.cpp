@@ -13,6 +13,7 @@
 #include "mesh_editing_fixture.h"
 #include "mesh_project_fixture.h"
 #include "rigid_instancing_fixture.h"
+#include "particle_fixture.h"
 #include "velocity_binding_fixture.h"
 #include "directional_cache_fixture.h"
 #include "temporal_coverage_fixture.h"
@@ -5608,6 +5609,7 @@ static void run() {
     verifyMeshPipelineBindings();
     verifyUniformBindingBoundary(context);
     rigid_instancing_test::verify();
+    particle_test::verify(readColor);
     velocity_binding_test::verify();
     directional_cache_test::verify();
     verifyTemporalCoverage(context, readColor);

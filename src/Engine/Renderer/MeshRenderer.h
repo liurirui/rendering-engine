@@ -3,6 +3,7 @@
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderGraph/RenderGraphResource.h>
 #include <Renderer/RenderFrameOptions.h>
+#include <Renderer/Billboard.h>
 #include <Renderer/Shadow/LocalShadow.h>
 #include <memory>
 #include "Renderer/RenderQueue.h"
@@ -33,6 +34,8 @@ struct ScenePassOutput {
     // 与 hdr 一样是单采样纹理。内建路径 RGB 为自发光，A 为深度测试后透明片元的合成覆盖率。
     RenderGraphResourceHandle emissiveMask;
     RenderGraphResourceHandle singleSampleDepth;
+    // 只在本帧能提供软粒子所需的单采样深度时交给 HDR 合成。
+    std::shared_ptr<const Billboards> billboards;
     std::shared_ptr<const RenderQueue> surfaceQueue;
     std::shared_ptr<const ClusterLightGrid> clusterLights;
     RenderGraphResourceHandle opaqueColor;

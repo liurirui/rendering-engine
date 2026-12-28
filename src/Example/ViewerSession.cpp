@@ -241,6 +241,7 @@ void ViewerSession::advanceFrame(double monotonicSeconds, const ViewerFrameInput
     }
     sceneSeconds_ += elapsed;
     options.time = static_cast<float>(sceneSeconds_);
+    document_.particles().sample(sceneSeconds_);
     flyCamera_.move(input.cameraMotion, static_cast<float>(elapsed));
     if (isTemporalDemo() && temporalInput_.update(input.temporalKeys, temporalDemo_, scene_, camera_, input.acceptTemporalKeys))
         options.resetMotionHistory = true;
@@ -250,6 +251,7 @@ void ViewerSession::advanceFrame(double monotonicSeconds, const ViewerFrameInput
 void ViewerSession::sampleTick(unsigned tick, RenderFrameOptions& options) {
     const double seconds = double(tick) / 60.;
     options.time = static_cast<float>(seconds);
+    document_.particles().sample(seconds);
     if (isTemporalDemo()) temporalDemo_.setTick(scene_, tick);
     if (character_ && scene_.findNode(character_)) {
         if (!scene_.samplePlaybackAt(character_, seconds))
