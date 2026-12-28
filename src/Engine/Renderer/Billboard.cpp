@@ -36,15 +36,22 @@ struct Visible {
 std::vector<Visible> visibleSprites(const CameraView& view, const Billboards& sprites) {
     std::vector<Visible> visible;
     visible.reserve(sprites.size());
+    // 只需要视深和裁剪空间的 x、y、w。按行预取，避免逐粒子执行两次完整矩阵乘法。
+    const auto depthRow = -glm::transpose(view.view)[2];
+    const auto clipRows = glm::transpose(view.viewProjection());
+    const float nearPlane = view.projectionNear();
+    const float reachX = 1.f + view.projection[0][0];
+    const float reachY = 1.f + view.projection[1][1];
     for (const auto& sprite : sprites) {
-        const auto eye = view.view * glm::vec4(sprite.center, 1.f);
+        const glm::vec4 point(sprite.center, 1.f);
+        const float depth = glm::dot(depthRow, point);
         const float radius = .5f * glm::length(sprite.size);
-        if (!std::isfinite(eye.z) || !(sprite.color.a > 0.f) || !(radius > 0.f) ||
-            -eye.z + radius < view.projectionNear() || -eye.z - radius > Camera::farPlane) continue;
-        const auto clip = view.projection * eye;
-        const auto reach = radius * (1.f + glm::vec2(view.projection[0][0], view.projection[1][1]));
-        if (std::abs(clip.x) > clip.w + reach.x || std::abs(clip.y) > clip.w + reach.y) continue;
-        visible.push_back({&sprite, -eye.z});
+        if (!std::isfinite(depth) || !(sprite.color.a > 0.f) || !(radius > 0.f) ||
+            depth + radius < nearPlane || depth - radius > Camera::farPlane) continue;
+        const float w = glm::dot(clipRows[3], point);
+        if (std::abs(glm::dot(clipRows[0], point)) > w + radius * reachX ||
+            std::abs(glm::dot(clipRows[1], point)) > w + radius * reachY) continue;
+        visible.push_back({&sprite, depth});
     }
     const auto firstAdditive = std::stable_partition(visible.begin(), visible.end(), [](const Visible& v) {
         return v.sprite->blend == BillboardBlend::Alpha;

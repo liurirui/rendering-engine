@@ -99,6 +99,14 @@ inline void verifyWeather(AssetManager& assets) {
     for (int i = 0; i < 360; ++i) rainOnly.advanceSurface(manySteps, 1. / 60.);
     check(oneStep.puddles > 0.f && oneStep.rippleStrength > 0.f &&
         std::abs(manySteps.puddles - oneStep.puddles) < 1e-4f, "accumulation changed with frame rate");
+    RenderFrameOptions defaultRain;
+    rainOnly.applyToFrame(defaultRain, oneStep);
+    check(!defaultRain.screenSpaceReflection.enabled, "default puddles requested scene reflections");
+    defaultRain.screenSpaceReflection.enabled = true;
+    defaultRain.screenSpaceReflection.maxDistance = 17.f;
+    rainOnly.applyToFrame(defaultRain, oneStep);
+    check(defaultRain.screenSpaceReflection.enabled && defaultRain.screenSpaceReflection.maxDistance == 17.f,
+        "weather overrode explicit scene reflections");
     Weather{}.advanceSurface(surface, 0.);
     check(!surface.active(), "hidden surface layers kept stale state");
     check(weather.strength(WeatherKind::Wind) == .67f && !weather.has(WeatherKind::Rain) && weather.has(WeatherKind::Snow) && weather.has(WeatherKind::Hail) &&

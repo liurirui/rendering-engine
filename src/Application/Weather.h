@@ -22,6 +22,7 @@ inline bool hasWeatherParticles(WeatherKind kind) {
 }
 
 struct WeatherControls {
+    static constexpr unsigned maxStrength = 2;
     float strength = 1.f; // 降水和飘叶控制数量，风场控制风速，雾控制消光。
     float speed = 1.f;
     float size = 1.f;
@@ -36,7 +37,7 @@ struct WeatherControls {
     bool reflectPuddles = false;
 
     bool valid() const {
-        return strength >= 0.f && strength <= 2.f && speed >= .1f && speed <= 3.f && size >= .25f && size <= 3.f &&
+        return strength >= 0.f && strength <= maxStrength && speed >= .1f && speed <= 3.f && size >= .25f && size <= 3.f &&
             accumulationSeconds >= .25f && accumulationSeconds <= 300.f &&
             clearingSeconds >= .25f && clearingSeconds <= 600.f && puddles >= 0.f && puddles <= 1.f &&
             rippleStrength >= 0.f && rippleStrength <= 2.f && slopeDegrees >= 5.f && slopeDegrees <= 85.f;

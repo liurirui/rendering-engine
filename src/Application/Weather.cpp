@@ -3,6 +3,7 @@
 #include <Renderer/RenderFrameOptions.h>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 NAMESPACE_START
 namespace {
@@ -28,6 +29,30 @@ const Field fields[] = {
     {WeatherKind::Leaves, 820, 15.f, .84f, 1.f, {.31f, .21f}, {1.32f, 1.14f, .55f, .96f}, Sprite::Leaf},
     {WeatherKind::Gusts, 135, 16.f, .12f, 1.4f, {.14f, 1.28f}, {1.f, 1.27f, 1.38f, .14f}, Sprite::Gust}
 };
+
+struct FieldSample {
+    glm::vec3 seed;
+    float speed;
+    float variation;
+};
+
+// 只在首次显示天气粒子时生成。每个粒子独立取样，强度只改变使用的前缀长度。
+const std::vector<FieldSample>& fieldSamples(std::size_t index) {
+    static const auto samples = [] {
+        std::array<std::vector<FieldSample>, std::size(fields)> result;
+        for (std::size_t j = 0; j < result.size(); ++j) {
+            const auto& field = fields[j];
+            auto& table = result[j];
+            table.resize(field.count * WeatherControls::maxStrength);
+            for (unsigned i = 0; i < table.size(); ++i) {
+                ParticleRandom random{i ^ ((unsigned(field.sprite) + 1) * 0x85ebca6bu)};
+                table[i] = {{random.unit(), random.unit(), random.unit()}, .75f + .5f * random.unit(), random.unit()};
+            }
+        }
+        return result;
+    }();
+    return samples[index];
+}
 
 void style(Billboard& p, const Field& field, float variation, float phase) {
     Sprite sprite = field.sprite;
@@ -58,27 +83,29 @@ void style(Billboard& p, const Field& field, float variation, float phase) {
 
 // 在世界空间平铺固定随机样本，只保留离相机最近的周期副本。
 // 相机移动不拖着雨幕走。球壳内先渐隐，跨周期替换时两侧均不可见。
-void sampleField(const Field& field, double time, glm::dvec3 eye, const WeatherControls& controls, float wind,
+void sampleField(std::size_t index, double time, glm::dvec3 eye, const WeatherControls& controls, float wind,
     const std::shared_ptr<Texture2D>& atlas, Billboards& out) {
+    const auto& field = fields[index];
+    const auto& samples = fieldSamples(index);
     const auto count = unsigned(field.count * controls.strength);
     time *= controls.speed;
     const float r = field.radius;
     const float drift = (1.15f + 7.85f * wind) * field.windResponse;
     const bool floating = field.kind == WeatherKind::Snow || field.kind == WeatherKind::Leaves;
+    const glm::vec3 velocity(drift, -field.fallSpeed, .27f * drift);
+    const double period = 2. * r;
     for (unsigned i = 0; i < count; ++i) {
-        ParticleRandom random{i ^ ((unsigned(field.sprite) + 1) * 0x85ebca6bu)};
-        const glm::dvec3 seed{random.unit(), random.unit(), random.unit()};
-        const float speed = .75f + .5f * random.unit();
-        const float variation = random.unit();
+        const auto& [seed, speed, variation] = samples[i];
         const float phase = field.kind == WeatherKind::Rain ? 0.f :
             float(std::fmod(time * (1.3 + speed) + seed.z * 12., glm::two_pi<double>()));
-        const glm::vec3 flow = glm::vec3(drift, -field.fallSpeed, .27f * drift) * speed;
-        auto pos = seed * (2. * r) + time * glm::dvec3(flow);
+        const glm::vec3 flow = velocity * speed;
+        auto pos = glm::dvec3(seed) * period + time * glm::dvec3(flow);
         if (floating) {
             const float sway = field.kind == WeatherKind::Leaves ? 1.15f : .32f;
             pos += glm::dvec3(std::sin(phase), .55 * std::cos(phase), std::cos(phase)) * double(sway);
         }
-        const glm::vec3 delta = pos - eye - glm::round((pos - eye) / (2. * r)) * (2. * r);
+        const auto offset = pos - eye;
+        const glm::vec3 delta = offset - glm::round(offset / period) * period;
         const float distance = glm::length(delta);
         if (distance >= r || distance <= .65f) continue;
         auto& p = out.emplace_back();
@@ -160,9 +187,10 @@ std::size_t Weather::particleBudget() const {
 }
 
 void Weather::append(double seconds, const glm::vec3& eye, const std::shared_ptr<Texture2D>& atlas, Billboards& out) const {
-    for (const auto& field : fields)
-        if (has(field.kind)) sampleField(field, seconds, eye, layers_[unsigned(field.kind)],
-            strength(WeatherKind::Wind), atlas, out);
+    for (std::size_t i = 0; i < std::size(fields); ++i) {
+        const auto kind = fields[i].kind;
+        if (has(kind)) sampleField(i, seconds, eye, layers_[unsigned(kind)], strength(WeatherKind::Wind), atlas, out);
+    }
 }
 
 NAMESPACE_END
