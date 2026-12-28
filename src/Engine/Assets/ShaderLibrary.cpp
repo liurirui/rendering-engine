@@ -778,19 +778,29 @@ ShaderLibrary::FragmentIncludes ShaderLibrary::fragmentIncludes(const ProgramRec
     return includes;
 }
 
+const shader_source::ExpandedSource& ShaderLibrary::sourceFor(const std::string& path,
+    const std::vector<std::filesystem::path>& captures) {
+    const SourceKey key{path, captures};
+    const auto found = sources_.find(key);
+    if (found != sources_.end()) return found->second;
+    ++stats_.sourceExpansions;
+    return sources_.emplace(key, shader_source::expandIncludes(path, captures)).first->second;
+}
+
 bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     const bool hadProgram = record.shader->isValid();
     const std::string vertexPath = resolvePath(record.source.vertexPath);
     const std::string fragmentPath = resolvePath(record.source.fragmentPath);
     const std::string geometryPath = resolvePath(record.source.geometryPath);
-    auto vertex = shader_source::expandIncludes(vertexPath);
+    const auto& vertex = sourceFor(vertexPath);
     const auto includes = fragmentIncludes(record);
-    auto fragment = shader_source::expandIncludes(fragmentPath, includes.paths());
-    auto geometry = geometryPath.empty() ? shader_source::ExpandedSource{} : shader_source::expandIncludes(geometryPath);
+    const auto& fragment = sourceFor(fragmentPath, includes.paths());
+    const shader_source::ExpandedSource empty;
+    const auto& geometry = geometryPath.empty() ? empty : sourceFor(geometryPath);
     // 缺失文件也参与本次依赖快照。它们恢复时可自动重试，并继续保留上次成功的程序。
-    record.dependencies = std::move(vertex.dependencies);
-    record.dependencies.merge(fragment.dependencies);
-    record.dependencies.merge(geometry.dependencies);
+    record.dependencies = vertex.dependencies;
+    record.dependencies.insert(fragment.dependencies.begin(), fragment.dependencies.end());
+    record.dependencies.insert(geometry.dependencies.begin(), geometry.dependencies.end());
     if (!vertex.loaded || !fragment.loaded || (!geometryPath.empty() && !geometry.loaded)) {
         Logger::Error("Shader source load failed. name=" + record.key + ", vertex=" + vertexPath +
             ", fragment=" + fragmentPath + ", geometry=" + geometryPath);
@@ -815,10 +825,10 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         vertexDefines.emplace_back("ENGINE_RIGID_INSTANCES " + std::to_string(rigidInstanceCapacity));
     const auto vertexSource = injectDefines(vertex.text, vertexDefines);
     const auto fragmentSource = injectDefines(fragment.text, record.defines);
-    if (!geometry.text.empty()) geometry.text = injectDefines(geometry.text, record.defines);
+    const auto geometrySource = injectDefines(geometry.text, record.defines);
 
     const bool success = record.shader->compileAndReplace(vertexSource.c_str(), fragmentSource.c_str(),
-        geometry.text.empty() ? nullptr : geometry.text.c_str());
+        geometry.text.empty() ? nullptr : geometrySource.c_str());
     if (!success) {
         logSourceDiagnostics(vertex, record.key, "vertex");
         logSourceDiagnostics(fragment, record.key, "fragment");
@@ -832,11 +842,11 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     }
 
     record.compiledSources = sources;
-    if (!includes.fog.empty()) record.fogContract = std::move(fragment.capturedIncludes.at(includes.fog));
+    if (!includes.fog.empty()) record.fogContract = fragment.capturedIncludes.at(includes.fog);
     if (!includes.clusterAddress.empty())
-        record.clusterAddressContract = std::move(fragment.capturedIncludes.at(includes.clusterAddress).front());
+        record.clusterAddressContract = fragment.capturedIncludes.at(includes.clusterAddress).front();
     if (!includes.shared.empty()) {
-        record.sharedFragmentSource = std::move(fragment.capturedIncludes.at(includes.shared).front());
+        record.sharedFragmentSource = fragment.capturedIncludes.at(includes.shared).front();
         record.sharedFragmentRevision = record.shader->programRevision();
     }
     const bool deformedShadow = record.techniqueName == DeformedDepthShaderName();
@@ -892,8 +902,8 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
         computeContracts.push_back(fogContract);
         computeContracts.push_back(fogStorage);
     }
-    auto source = shader_source::expandIncludes(path, computeContracts);
-    record.dependencies = std::move(source.dependencies);
+    const auto& source = sourceFor(path, computeContracts);
+    record.dependencies = source.dependencies;
     if (!source.loaded) {
         Logger::Error("Compute shader source load failed. name=" + name + ", path=" + path);
         return;
@@ -924,8 +934,8 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
         return;
     }
     record.pipeline = std::move(candidate);
-    record.compiledSource = std::move(source.text);
-    if (fogCompute) record.fogContract = std::move(source.capturedIncludes.at(fogContract));
+    record.compiledSource = source.text;
+    if (fogCompute) record.fogContract = source.capturedIncludes.at(fogContract);
     if (compiledAddress) record.clusterAddressContract = *compiledAddress;
 }
 
@@ -955,6 +965,12 @@ void ShaderLibrary::updateHotReload(bool force) {
     lastHotReloadCheck_ = now;
 
     shader_source::FileTimes currentTimes;
+    // 先统一失效，再编译所有受影响的变体。同一次轮询复用时间戳和新源码。
+    for (auto it = sources_.begin(); it != sources_.end();) {
+        if (force || shader_source::dependenciesChanged(it->second.dependencies, currentTimes))
+            it = sources_.erase(it);
+        else ++it;
+    }
     for (auto& pair : programs_) {
         ProgramRecord& record = pair.second;
         if (record.source.vertexPath.empty() || record.source.fragmentPath.empty()) continue;

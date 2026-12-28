@@ -91,6 +91,7 @@ struct ShaderLibraryStats {
     size_t techniqueCount = 0;
     size_t programCount = 0;
     size_t variantCount = 0;
+    size_t sourceExpansions = 0; // 实际展开源码的次数，不含不同宏变体复用。
     size_t successfulReloads = 0;
     size_t failedReloads = 0;
 };
@@ -244,6 +245,12 @@ private:
     const ProgramRecord* resolveLightingVariant(const ShaderHandle& handle, bool weighted, bool clustered,
         const std::string& clusterAddressContract);
     void registerBuiltinTechniques();
+    // 宏在展开后注入。不同阶段要求捕获的共享代码段可能不同，也要计入键。
+    using SourceKey = std::pair<std::filesystem::path, std::vector<std::filesystem::path>>;
+    std::map<SourceKey, shader_source::ExpandedSource> sources_;
+    const shader_source::ExpandedSource& sourceFor(const std::string& path,
+        const std::vector<std::filesystem::path>& captures = {});
+
     struct FragmentIncludes;
     FragmentIncludes fragmentIncludes(const ProgramRecord& record) const;
     bool compileRecord(ProgramRecord& record, bool isReload);

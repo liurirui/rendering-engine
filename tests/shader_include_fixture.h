@@ -90,7 +90,10 @@ void main() { color = vec4(getRed() + SHIFT, 0, 0, ALPHA); }
     shaders.registerPass("tests/unrelated", ShaderPassType::Forward, {"screen.vert", "standalone.frag", ""});
     const ShaderHandle primary("tests/include"), shifted("tests/include", {"SHIFT 0.125"}), unrelated("tests/unrelated");
     const auto base = shaders.get(primary);
+    const auto expansions = shaders.getStats().sourceExpansions;
     const auto variant = shaders.get(shifted);
+    require(expansions == 2 && shaders.getStats().sourceExpansions == expansions,
+        "macro variants did not share expanded vertex and fragment sources");
     const auto other = shaders.get(unrelated);
     require(base && variant && other, "file include fixture did not compile all three programs");
 
