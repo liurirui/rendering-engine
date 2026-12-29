@@ -761,7 +761,7 @@ SSAO 默认关闭。开启后 MeshRenderer 复用不透明法线粗糙度阶段�
 
 内置 PBR 的单采样帧可请求 SSAO 或 GTAO。GTAO 复用几何法线和半分辨率网格，以视线为轴在四个切片的正反两侧各取四个深度样本。先排除接收几何平面附近的共面样本，再把取整后的样本方向投影到积分切片。最近的遮挡方向限制各侧可见角度，世界半径处平滑回到无遮挡角。将几何法线投影到切片，求可见角度内的余弦加权积分，再以相同离散切片的无遮挡积分归一化。该模式复用 SSAO 的双边重建和环境漫反射合成，当前使用场景深度与固定空间采样。GTAO 时间累积属于可选后续项。[Jimenez 等，第 4.1 节的地平线积分](https://www.activision.com/cdn/research/Practical_Real_Time_Strategies_for_Accurate_Indirect_Occlusion_NEW%20VERSION_COLOR.pdf#page=4)
 
-GTAO 程序不可用时尝试 SSAO。当前帧存在不支持该合成的自定义不透明着色、深度或法线不可用、效果阶段失败时继续原照明。`RenderedFrame::ambientOcclusion`、`ambientOcclusionHalf` 和 `appliedScreenSpaceAo` 随成功应用的帧返回，后者给出实际算法。可见度纹理可与同帧法线或设备深度对照，借用期与 HDR 相同。导出法线和 AO 复用一次表面绘制。
+GTAO 程序不可用时尝试 SSAO。内置户外天空不接收环境光遮蔽，不要求其保留 AO 采样器。只有天空时跳过该阶段。当前帧存在不支持该合成的自定义不透明着色、深度或法线不可用、效果阶段失败时继续原照明。`RenderedFrame::ambientOcclusion`、`ambientOcclusionHalf` 和 `appliedScreenSpaceAo` 随成功应用的帧返回，后者给出实际算法。可见度纹理可与同帧法线或设备深度对照，借用期与 HDR 相同。导出法线和 AO 复用一次表面绘制。
 
 MeshRenderer 从 Scene 或宿主提交的局部光生成连续记录，包含世界空间数据、光强、衰减、聚光锥和图集瓦片。现行的固定前向数组和阴影规划读取同一快照。超出固定数组的记录保留在该帧的连续序列中，帧诊断报告实际截去的点光、聚光数。零强度点光仍保留旧数组位置，关闭的聚光不占位置。
 

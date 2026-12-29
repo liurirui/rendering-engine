@@ -253,6 +253,23 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
             "an unavailable GTAO program did not report the applied SSAO fallback");
         std::cout << backend << " unavailable GTAO used SSAO in the same scene frame\n";
     }
+
+    // 天空自身无需 AO。编译器裁掉天空的采样器后，普通墙面仍应收到所选算法的结果。
+    Scene outdoor("Outdoor AO receivers");
+    auto skyCorners = wallCorners;
+    for (auto& point : skyCorners) point.z = -2.f;
+    addQuad(outdoor, "ssao:sky", skyCorners, {0, 0, 1})->shader.defines = {"MATERIAL_OUTDOOR_SKY"};
+    options.screenSpaceAo = {true, .65f, 2.5f, algorithm};
+    beginFrame();
+    const auto skyOnly = renderer.renderFrame(outdoor, camera, options);
+    endFrame();
+    require(skyOnly.color && !skyOnly.appliedScreenSpaceAo, "sky alone scheduled ambient occlusion");
+    addQuad(outdoor, "ssao:receiver", wallCorners, {0, 0, 1});
+    beginFrame();
+    const auto mixed = renderer.renderFrame(outdoor, camera, options);
+    endFrame();
+    require(mixed.color && mixed.ambientOcclusion && mixed.appliedScreenSpaceAo == algorithm,
+        "outdoor sky suppressed ambient occlusion on lit geometry");
 }
 
 } // 命名空间 surface_test 结束

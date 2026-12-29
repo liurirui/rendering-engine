@@ -71,18 +71,24 @@ static const char* screenSpaceInput(const ShaderProgramLayout* layout) {
     return nullptr;
 }
 
+static bool isOutdoorSky(const ShaderHandle& shader) {
+    return std::find(shader.defines.begin(), shader.defines.end(), "MATERIAL_OUTDOOR_SKY") != shader.defines.end();
+}
+
 // 不透明队列按完整变体排序。同一变体的接口只需在本次建图时检查一次，下一帧重新读取热重载结果。
 static bool supportsScreenSpaceAo(ShaderLibrary& shaders, const RenderQueue& queue) {
-    const RenderItem* previous = nullptr;
+    const RenderItem* receiver = nullptr;
     for (const auto index : queue.opaqueOrder) {
         const auto& item = queue.items[index];
         if (item.shader().name != ShaderLibrary::DefaultLitShaderName()) return false;
-        if (previous && previous->sameShader(item)) continue;
+        if (receiver && receiver->sameShader(item)) continue;
+        // 天空不接收间接漫反射遮蔽，编译器可以移除它的 AO 采样器。
+        if (isOutdoorSky(item.shader())) continue;
         const auto shader = shaders.getPassStrict(item.shader(), ShaderPassType::Forward);
         if (!shader || !screenSpaceInput(shader->programLayout())) return false;
-        previous = &item;
+        receiver = &item;
     }
-    return !queue.opaqueOrder.empty();
+    return receiver != nullptr;
 }
 
 class ScopedTransmissionTexture {
@@ -160,8 +166,7 @@ static ClusteredMaterialShaders prepareClusteredMaterialShaders(ShaderLibrary& s
             if (previous && previous->sameShader(item)) continue;
             previous = &item;
             // 天空使用环境与方向光。编译器会移除所有局部灯表，不能按分簇光照的缓冲接口反射。
-            if (std::find(item.shader().defines.begin(), item.shader().defines.end(), "MATERIAL_OUTDOOR_SKY") !=
-                item.shader().defines.end()) continue;
+            if (isOutdoorSky(item.shader())) continue;
             const auto [position, inserted] = variants.try_emplace(item.shader().defines);
             if (inserted) position->second = shaders.getClusteredLightingVariant(item.shader(), clusterAddressContract);
         }
@@ -381,7 +386,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             const auto& defines = item.shader().defines;
             const bool lake = std::find(defines.begin(), defines.end(), "MATERIAL_LAKE") != defines.end();
             if (lake) shader->setFloat("lakeTime", effects.timeSeconds);
-            if (lake || std::find(defines.begin(), defines.end(), "MATERIAL_OUTDOOR_SKY") != defines.end())
+            if (lake || isOutdoorSky(item.shader()))
                 shader->setFloat("outdoorOvercast", effects.overcast);
             if (foggedShader) effects.fog->setParameters(*shader);
             const auto* layout = shader->programLayout();
