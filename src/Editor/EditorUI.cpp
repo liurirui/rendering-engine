@@ -647,7 +647,9 @@ void EditorUI::selectNode(const Scene& scene, std::uint64_t id, bool materialFir
         search_[0] = 0;
     }
     SelectionItem item{node ? id : 0};
-    if (node && !node->getLight() && node->getMeshes().size() == 1) item.slot = node->getMeshes().front()->slotId();
+    // 新建、复制或拖入的模型始终选中实例根，只有显式查看材质时才定位根上的单槽。
+    if (node && !node->getLight() && (materialFirst || !node->isModelInstanceRoot()) && node->getMeshes().size() == 1)
+        item.slot = node->getMeshes().front()->slotId();
     selection_.choose(scene, item);
     transformRejected_ = false;
     box_.reset();
@@ -677,6 +679,15 @@ void EditorUI::choose(Scene& scene, SelectionItem item, SelectionScope scope) {
     face_ = selection_.locked().node && selection_.locked() == selection_.primary() ? lockedFace_ : FaceSelection{};
 }
 
+void EditorUI::clearSelection() {
+    selection_.clear();
+    face_ = {};
+    focusRequested_ = false;
+    transformRejected_ = false;
+    locatedSlot_ = {};
+    materialFirst_ = false;
+}
+
 bool EditorUI::applyFocus(Scene& scene, Camera& camera, const WorkspaceLayout& layout) {
     if (!focusRequested_) return false;
     focusRequested_ = false;
@@ -697,8 +708,11 @@ bool EditorUI::workspaceActions(Workspace& workspace, const ViewerWindowStatus& 
     if (frozenGraph && compact && !previousCompact_) showPanel(workspace, WorkspacePanel::Graph, true);
     previousCompact_ = compact;
     if (actions.command == WorkbenchKey::Maximize) workspace.toggleMaximized();
-    if (actions.command == WorkbenchKey::Escape)
-        return !workspace.dismissLayer() && !actions.input.panelKeyboard;
+    if (actions.command == WorkbenchKey::Escape) {
+        if (workspace.dismissLayer()) return false;
+        if (!selectedNodeId()) return !actions.input.panelKeyboard;
+        clearSelection();
+    }
     return false;
 }
 
@@ -706,7 +720,7 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     const WorkbenchActions& actions) {
     selection_.sync(scene);
     pointerInput_ = actions.input;
-    historyKey_ = actions.command;
+    editKey_ = actions.command;
     if (!pointerInput_.leftDown) cancelInspectorDrag_ = false;
     // 镜头畸变会封锁拾取，但面板仍须允许把畸变调回零。按效果手势自身的输入确定终态。
     if (!pointerInput_.leftDown && !pointerInput_.text) cancelEffectDrag_ = false;
@@ -817,7 +831,7 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
     // screenRay 接受连续坐标，不先量化到像素中心，也不使用 TAAU 内部目标尺寸。
     const auto hit = scene.pickViewport(previous->camera, mouse - glm::vec2(image.origin), glm::vec2(image.size));
     if (!hit) {
-        choose(scene, {});
+        if (!pointerInput_.ctrl && !pointerInput_.shift) clearSelection();
         return;
     }
     auto* object = scene.findNode(hit->node);
@@ -1484,6 +1498,39 @@ void EditorUI::drawFiles(PanelContext& ui) {
     }
 }
 
+void EditorUI::notifyObjectChange(const char* message) {
+    dropMessage_ = message;
+    dropMessageUntil_ = ImGui::GetTime() + 4.;
+}
+
+bool EditorUI::canDeleteSelection(const PanelContext& ui) const {
+    const auto target = selection_.primary();
+    // 精确选中的槽不能隐式升级成整棵模型。带外观的灯只能显式移除组件。
+    if (selection_.items().size() != 1 || target.slot) return false;
+    if (ui.document.isObjectRoot(target.node)) return true;
+    const auto* node = ui.scene.findNode(target.node);
+    return node && node->getMeshes().empty() && ui.document.lighting().owns(target.node);
+}
+
+void EditorUI::deleteSelection(PanelContext& ui) {
+    if (!selectedNodeId() || dragging(ui.document)) return;
+    if (!canDeleteSelection(ui)) {
+        notifyObjectChange("Select one removable object");
+        return;
+    }
+    const auto id = selectedNodeId();
+    auto& lighting = ui.document.lighting();
+    const bool removed = lighting.owns(id) ? lighting.remove(id) : ui.document.removeObject(id);
+    if (!removed) {
+        notifyObjectChange("Object change rejected");
+        return;
+    }
+    clearSelection();
+    selection_.sync(ui.scene);
+    ui.options.resetMotionHistory = true;
+    notifyObjectChange("Object removed");
+}
+
 // 在遍历树之前提交命令，避免在展开节点时使当前子数组或检查器引用失效。
 void EditorUI::drawObjectMenu(PanelContext& ui) {
     auto& scene = ui.scene;
@@ -1507,10 +1554,6 @@ void EditorUI::drawObjectMenu(PanelContext& ui) {
         using Id = SceneNode::Id;
         Id created = 0;
         bool changed = false;
-        const auto notify = [&](const char* message) {
-            dropMessage_ = message;
-            dropMessageUntil_ = ImGui::GetTime() + 4.;
-        };
         const bool canMove = !objectTargets_.empty() && std::none_of(objectTargets_.begin(), objectTargets_.end(),
             [&](const auto& item) {
                 const auto root = scene.modelPlaybackRootId(item.node);
@@ -1521,14 +1564,14 @@ void EditorUI::drawObjectMenu(PanelContext& ui) {
         if (ImGui::MenuItem(uiText("New group"))) {
             created = document.createGroup(uiText("Object group"));
             changed = created != 0;
-            if (!changed) notify("Object change rejected");
+            if (!changed) notifyObjectChange("Object change rejected");
         }
         if (ImGui::BeginMenu(uiText("Add weather"))) {
             const auto item = [&](const char* label, WeatherKind weather) {
                 if (!ImGui::MenuItem(uiText(label))) return;
                 created = document.createGroup(uiText(label), weather);
                 changed = created != 0;
-                if (!changed) notify("Object change rejected");
+                if (!changed) notifyObjectChange("Object change rejected");
             };
             item("Rain streaks", WeatherKind::Rain);
             item("Snow", WeatherKind::Snow);
@@ -1546,14 +1589,13 @@ void EditorUI::drawObjectMenu(PanelContext& ui) {
         if (ImGui::MenuItem(uiText("Duplicate object"), nullptr, false, single)) {
             created = document.duplicateObject(selected);
             changed = created != 0;
-            if (!changed) notify("Object change rejected");
+            if (!changed) notifyObjectChange("Object change rejected");
         }
-        if (ImGui::MenuItem(uiText("Delete object"), nullptr, false, single)) {
-            changed = document.removeObject(selected);
-            notify(changed ? "Object removed" : "Object change rejected");
-        }
-        if (!single) ImGui::TextDisabled("%s", uiText("Select a group or model root"));
-        if (canMove && !changed) {
+        const bool removable = canDeleteSelection(ui);
+        if (ImGui::MenuItem(uiText("Delete object"), "Delete", false, removable)) deleteSelection(ui);
+        if (ImGui::MenuItem(uiText("Clear selection"), "Esc", false, !objectTargets_.empty())) clearSelection();
+        if (!removable && !objectTargets_.empty()) ImGui::TextWrapped("%s", uiText("Select one removable object"));
+        if (canMove && !changed && selection_.items() == objectTargets_) {
             ImGui::Separator();
             ImGui::TextDisabled("%s", uiText("Change parent"));
             if (ImGui::RadioButton(uiText("Keep world"), keepWorld_)) keepWorld_ = true;
@@ -1581,7 +1623,7 @@ void EditorUI::drawObjectMenu(PanelContext& ui) {
                 for (const auto& item : objectTargets_) ids.push_back(item.node);
                 changed = document.reparent(ids, *parent,
                     keepWorld_ ? ProjectDocument::Keep::World : ProjectDocument::Keep::Local);
-                notify(changed ? "Parent updated" : "Parent change rejected");
+                notifyObjectChange(changed ? "Parent updated" : "Parent change rejected");
             }
         }
         if (changed) {
@@ -1744,6 +1786,20 @@ void EditorUI::drawInspector(PanelContext& ui) {
         if (inspector_.drawBatch(scene, selection_, document.materialPreview())) frameOptions.resetMotionHistory = true;
         ImGui::EndDisabled();
         return;
+    }
+    if (!pinned.node && !target.slot && document.isObjectRoot(target.node)) {
+        const char* label = uiText("Delete object");
+        sameLineIfFits(label);
+        ImGui::PushID(std::to_string(target.node).c_str());
+        ImGui::BeginDisabled(!scenePresented || frame.displayLensRemapsCoordinates || dragging(document));
+        const bool remove = ImGui::SmallButton(label);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", uiText("Delete subtree hint"));
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        if (remove) {
+            deleteSelection(ui);
+            return;
+        }
     }
     if (selectedMesh && selectedMesh->name != selectedObject->GetName())
         ImGui::TextWrapped(uiText("Mesh  %s"), meshCaption(*selectedMesh));
@@ -2042,6 +2098,10 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
         }
         for (const auto& object : scene.getRootChildren())
             drawHierarchyNode(scene, *object, ui.document, filtered);
+        // 城区、湖面可能铺满视口，层级列表末尾的空白也可取消选择。
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+            ImGui::GetIO().MousePos.y >= ImGui::GetCursorScreenPos().y && !ImGui::GetIO().KeyMods &&
+            !dragging(ui.document)) clearSelection();
         revealParents_.clear();
         break;
     }
@@ -2209,15 +2269,19 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     const bool viewportToolsEnabled = scenePresented && !frame.displayLensRemapsCoordinates;
 
     // 在解析面板目标前处理快捷键。窄窗工具菜单即使未展开也沿用相同的命令入口。
-    if ((historyKey_ == WorkbenchKey::Undo || historyKey_ == WorkbenchKey::Redo) &&
-        viewportToolsEnabled && !presentation.layout.presentation && !dragging(document) &&
-        inspector_.applyHistory(scene, document.history(), historyKey_ == WorkbenchKey::Undo))
-        frameOptions.resetMotionHistory = true;
-    historyKey_ = WorkbenchKey::None;
     selection_.sync(scene);
-
     PanelContext ui{renderer, scene, assetManager, frame, presentation, frameOptions, modelAction, document,
         textures, textureAction, windowControls, project, workspace};
+    if (!workspace && editKey_ == WorkbenchKey::Escape) clearSelection();
+    if (viewportToolsEnabled && !presentation.layout.presentation && !dragging(document)) {
+        if (editKey_ == WorkbenchKey::DeleteObject) deleteSelection(ui);
+        if ((editKey_ == WorkbenchKey::Undo || editKey_ == WorkbenchKey::Redo) &&
+            inspector_.applyHistory(scene, document.history(), editKey_ == WorkbenchKey::Undo)) {
+            selection_.sync(scene);
+            frameOptions.resetMotionHistory = true;
+        }
+    }
+    editKey_ = WorkbenchKey::None;
     materialSlotRect_ = {};
     if (workspace) drawWorkspace(ui);
     else {

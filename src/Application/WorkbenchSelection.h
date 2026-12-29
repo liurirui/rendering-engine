@@ -25,6 +25,11 @@ public:
     SelectionItem primary() const { return items_.empty() ? SelectionItem{} : items_.back(); }
     const std::vector<SelectionItem>& items() const { return items_; }
     bool contains(Id id) const;
+    // 只清空视口和层级的选区。检查器锁定独立于选区。
+    void clear() {
+        items_.clear();
+        anchor_ = 0;
+    }
     void sync(const Scene& scene);
     void choose(const Scene& scene, SelectionItem item, bool toggle = false, bool range = false,
         SelectionScope scope = SelectionScope::Exact);

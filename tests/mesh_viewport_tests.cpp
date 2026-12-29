@@ -399,6 +399,14 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
         draw();
         require(editor.selectedFace() == 1, "second face was not selected again");
     };
+    // 清空选择要同时撤去对象框与面轮廓，不能改动几何、可见性或历史。
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    draw();
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    draw();
+    require(!editor.selectedNodeId() && !editor.selectedFace() && outline.empty() && boxX.x > boxX.y &&
+        mesh.visible && !document.history().canUndo(), "escape left a selection overlay or edited the scene");
+    selectSecondFace();
     for (bool whole : {true, false}) {
         // 先锁面 1 再改整段，反向先锁整段再选默认面 0。换主选后按实际重算的顶点核验范围。
         if (!whole) draw(control("Whole segment"));
@@ -679,6 +687,23 @@ void verifyLightingViewport(GLFWwindow* window) {
     activate("Remove component");
     require(!scene.findNode(copy) && !editor.selectedNodeId() && document.history().undo(scene) && scene.findNode(copy),
         "remove did not clear selection or undo");
+    const auto pressDelete = [&] {
+        // 先呈现目标，让上一次按钮激活或撤销产生的视口变化结算。
+        draw();
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Delete, true);
+        draw();
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Delete, false);
+        draw();
+    };
+    editor.selectNode(scene, copy);
+    pressDelete();
+    require(!editor.selectedNodeId() && !scene.findNode(copy), "delete did not remove the standalone light");
+    require(document.history().undo(scene) && scene.findNode(copy) && scene.findNode(copy)->getLight(),
+        "undo did not restore the standalone light");
+    editor.selectNode(scene, pointId);
+    pressDelete();
+    require(editor.selectedNodeId() == pointId && scene.findNode(pointId)->getLight(),
+        "delete stripped the light from an emitter mesh");
     editor.selectNode(scene, 0, false);
     require(draw(EditorDisplayContent::FroxelSlice) == 0, "light icon appeared in a fog slice");
     ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
@@ -700,6 +725,10 @@ void verifyLightingViewport(GLFWwindow* window) {
         scene.billboards() && scene.billboards()->size() == 48,
         "adding a particle emitter did not publish its instances");
     draw();
+    pressDelete();
+    document.sampleParticles(0.);
+    require(!scene.findNode(emitterId) && !scene.billboards() && !editor.selectedNodeId() &&
+        document.history().undo(scene) && document.nodeEffect(emitterId), "emitter deletion or undo failed");
     require(document.history().undo(scene), "emitter undo failed");
     document.sampleParticles(0.);
     require(!scene.billboards() && !scene.findNode(emitterId), "emitter undo retained instances");
@@ -725,6 +754,11 @@ void verifyLightingViewport(GLFWwindow* window) {
     activate(uiText("Reset weather layer"));
     require(document.nodeEffect(rain)->controls.speed == 1.f && document.history().undo(scene) &&
         document.nodeEffect(rain)->controls.size == .8f, "weather inspector did not reset and undo");
+    activate(uiText("Delete object"));
+    require(!editor.selectedNodeId() && !scene.findNode(rain) && scene.findNode(cloud) &&
+        !document.visibleWeather().has(WeatherKind::Rain), "inspector did not delete just the weather layer");
+    require(document.history().undo(scene) && scene.findNode(rain) && scene.findNode(rain)->getParent() == scene.findNode(storm) &&
+        document.nodeEffect(rain) && document.nodeEffect(rain)->controls.size == .8f, "weather layer undo lost parent or settings");
     const auto wet = document.createGroup("Wet", WeatherKind::WetGround);
     editor.selectNode(scene, wet);
     draw();
@@ -782,6 +816,17 @@ void verifyModelPicking() {
     click(false);
     require(selection.primary() == SelectionItem{hit->node, hit->slot} && editor.selectedFace() == hit->face,
         "face picking lost the underlying car triangle");
+
+    Workspace workspace;
+    const ViewerWindowStatus status{"GL", {}, {1280, 720}, {1280, 720}};
+    WorkbenchInput escape;
+    escape.key = WorkbenchKey::Escape;
+    const auto actions = routeWorkbench(escape, &view, false, false);
+    workspace.maximized = true;
+    require(!editor.workspaceActions(workspace, status, actions) && !workspace.maximized && editor.selectedFace(),
+        "escape consumed the selection behind the maximized view");
+    require(!editor.workspaceActions(workspace, status, actions) && selection.items().empty() && !editor.selectedFace(),
+        "escape requested window close or left a face selected");
 
     WorkbenchSelection box;
     box.box(scene, view, {1, 1}, {799, 599}, false, false, SelectionScope::Object);

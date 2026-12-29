@@ -127,6 +127,15 @@ void checkRouting() {
     check(!route().allowLook && route().command == WorkbenchKey::None, "text key became a tool");
     input.text = false;
     check(route().command == WorkbenchKey::Translate, "passive navigation swallowed tool shortcut");
+    input.key = WorkbenchKey::DeleteObject;
+    check(route().command == WorkbenchKey::DeleteObject && route(true).command == WorkbenchKey::None &&
+        route(false, true).command == WorkbenchKey::None, "delete ignored input ownership");
+    input.text = true;
+    check(route().command == WorkbenchKey::None, "text editing deleted a scene object");
+    input.text = false;
+    input.popup = true;
+    check(route().command == WorkbenchKey::None, "popup let delete through");
+    input.popup = false;
     input.key = WorkbenchKey::Escape;
     check(route(false, true).cancel && route(false, true).command == WorkbenchKey::None &&
         route(true).cancel && !route(true).allowLook && route(true).command == WorkbenchKey::None,

@@ -5,7 +5,7 @@
 namespace realtimerenderingengine {
 
 enum class TransformTool { Select, Translate, Rotate, Scale };
-enum class WorkbenchKey { None, Escape, Maximize, Focus, Select, Translate, Rotate, Scale, Undo, Redo };
+enum class WorkbenchKey { None, Escape, Maximize, Focus, Select, Translate, Rotate, Scale, Undo, Redo, DeleteObject };
 
 // 平台事件合并后的单帧快照。指针与上一呈现的 visible 共用左上原点的逻辑窗口坐标。
 struct WorkbenchInput {

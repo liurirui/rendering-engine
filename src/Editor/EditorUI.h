@@ -98,7 +98,7 @@ public:
 private:
     using GizmoOperation = TransformTool;
     WorkbenchInput pointerInput_;
-    WorkbenchKey historyKey_ = WorkbenchKey::None;
+    WorkbenchKey editKey_ = WorkbenchKey::None;
 
     void drawVolumes(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
     void drawHierarchyNode(Scene& scene, SceneNode& object,
@@ -112,6 +112,10 @@ private:
 
     bool memoryPage_ = false;
     struct PanelContext;
+    void clearSelection();
+    void notifyObjectChange(const char* message);
+    bool canDeleteSelection(const PanelContext& ui) const;
+    void deleteSelection(PanelContext& ui);
     void drawFiles(PanelContext& ui);
     void drawObjectMenu(PanelContext& ui);
     bool keepWorld_ = true;

@@ -95,10 +95,7 @@ void WorkbenchSelection::choose(const Scene& scene, SelectionItem item, bool tog
     SelectionScope scope) {
     sync(scene);
     if (!item.node) {
-        if (!toggle && !range) {
-            items_.clear();
-            anchor_ = 0;
-        }
+        if (!toggle && !range) clear();
         return;
     }
     const auto* node = scene.findNode(item.node);
