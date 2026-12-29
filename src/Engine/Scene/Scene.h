@@ -155,7 +155,14 @@ private:
 	Bounds collectMeshBounds(const SceneNode& node, bool includeChildren) const;
 	// 仅供已经验证归属或直接遍历节点自身槽的路径调用。
 	friend RenderFrameInput extractSceneAt(Scene& scene, float time);
-	using ModelMatrices = std::unordered_map<const SceneNode*, glm::dmat4>;
+	// 仅在一次场景提取内借用节点和蒙皮。连续部件可共用上一次成功计算的关节矩阵。
+	struct ModelMatrices {
+		std::unordered_map<const SceneNode*, glm::dmat4> transforms;
+		const SceneNode* root = nullptr;
+		const MeshDeformation* skin = nullptr;
+		glm::dmat4 meshTransform{1.};
+		std::vector<glm::mat4> palette;
+	};
 	std::optional<MeshPose> meshPoseForMember(const SceneNode& node, const Mesh& mesh, ModelMatrices* matrices = nullptr) const;
 	std::optional<MeshHit> pickInView(const CameraView& view, const glm::vec2& point, const glm::vec2& viewportSize,
 		bool allowDeformedBounds);

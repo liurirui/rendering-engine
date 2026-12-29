@@ -3868,6 +3868,30 @@ static void verifySkinnedPlacement() {
         NodeTransform(*restored.getMeshNodes().front()) == local, "character placement did not survive reopening");
 }
 
+static void verifySharedSkinExtraction(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    const auto model = assets.loadModelAsset("resources/objects/windtide/townsfolk/Warden.glb");
+    Scene scene("Shared skin extraction");
+    require(model && scene.attachModel(*model, scene.getInstanceId()) && scene.attachModel(*model, scene.getInstanceId()),
+        "could not load two multi-part guards");
+    ModelPlaybackState state;
+    state.sample.first = ModelClipSample{0, .37};
+    require(scene.setModelPlayback(scene.getRootChildren()[1]->getId(), state), "could not offset second guard");
+    const auto carriers = scene.getMeshNodes();
+    require(carriers.size() >= 6, "expected separately attached guard parts");
+    // 修改其中一件装备的局部坐标。逐槽独立求姿不经过帧内缓存，作为批量提取的参考。
+    carriers[1]->getTransform().setLocalPosition({.2f, 0.f, 0.f});
+    const auto frame = extractRenderFrameInput(scene);
+    require(frame.instances.size() == carriers.size(), "missing guard parts");
+    for (const auto& item : frame.instances) {
+        const auto* node = scene.findNode(item.key->node);
+        const auto& mesh = *node->findMesh(item.key->submesh);
+        const auto expected = scene.modelMeshPose(*node, mesh);
+        require(expected && !expected->joints.empty() && item.deformation && item.deformation->pose &&
+            item.deformation->pose->joints == expected->joints, "shared palette used another placement or actor");
+    }
+}
+
 static void verifyModelPlayback(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     const auto model = assets.loadModelAsset("tests/fixtures/two_joints_morph.gltf");
@@ -5722,6 +5746,7 @@ static void run() {
     verifyNonFiniteMaterialSection(context);
     verifyProjectMaterials(context);
     verifySkinnedPlacement();
+    verifySharedSkinExtraction(context);
     verifyModelPlayback(context);
     verifyInstanceMorphOverride(context);
     verifyAuthoredRootPalette(context);

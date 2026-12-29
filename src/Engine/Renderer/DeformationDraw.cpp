@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <cmath>
 #include <string_view>
-#include <unordered_map>
 
 NAMESPACE_START
 
@@ -86,25 +85,39 @@ bool finiteJointMatrix(const glm::mat4& matrix) {
     return true;
 }
 
+// splitSkinTriangles 已验证源顶点下标。用批次标记复用同一张表，拆批后同一个顶点可能有不同的局部关节号。
+struct VertexMapping {
+    const SkinBatch* batch = nullptr;
+    std::uint32_t index = 0;
+};
+
 std::optional<DeformationBatch> uploadBatch(RenderContext& context, const MeshDeformationFrame& frame,
-    const SkinBatch& batch, bool morph, const MeshPose* previous, bool& usableHistory) {
+    const SkinBatch& batch, std::vector<VertexMapping>& vertexMap, bool morph, const MeshPose* previous, bool& usableHistory) {
     const auto& source = *frame.geometry;
     const auto& pose = *frame.pose;
     std::vector<DrawVertex> vertices;
     std::vector<std::uint32_t> indices;
-    std::unordered_map<std::uint32_t, std::uint32_t> remappedVertices;
     indices.reserve(batch.sourceFaces.size() * 3);
+    vertices.reserve((std::min)(source.vertices.size(), batch.sourceFaces.size() * 3));
     for (const auto face : batch.sourceFaces) {
         for (std::size_t j = std::size_t(face) * 3; j < std::size_t(face) * 3 + 3; ++j) {
             const auto vertexIndex = source.indices[j];
-            const auto [entry, inserted] = remappedVertices.try_emplace(vertexIndex, static_cast<std::uint32_t>(vertices.size()));
-            indices.push_back(entry->second);
-            if (!inserted) continue;
+            auto& mappedVertex = vertexMap[vertexIndex];
+            if (mappedVertex.batch == &batch) {
+                indices.push_back(mappedVertex.index);
+                continue;
+            }
+            mappedVertex = {&batch, static_cast<std::uint32_t>(vertices.size())};
+            indices.push_back(mappedVertex.index);
             DrawVertex vertex{source.vertices[vertexIndex], {}};
             for (std::size_t i = 0; i < vertex.base.joints.size(); ++i) {
                 const auto joint = vertex.base.joints[i];
+                if (!vertex.base.weights[i]) {
+                    vertex.base.joints[i] = 0;
+                    continue;
+                }
                 const auto mapped = std::lower_bound(batch.sourceJoints.begin(), batch.sourceJoints.end(), joint);
-                vertex.base.joints[i] = vertex.base.weights[i] ? static_cast<std::uint16_t>(mapped - batch.sourceJoints.begin()) : 0;
+                vertex.base.joints[i] = static_cast<std::uint16_t>(mapped - batch.sourceJoints.begin());
             }
             if (morph) {
                 const auto delta = blendVertexMorph(*source.deformation, pose.morphWeights, vertexIndex);
@@ -175,9 +188,10 @@ std::shared_ptr<const DeformationDraw> prepareDeformationDraw(RenderContext& con
     }
     const auto batches = splitSkinTriangles(source, range, draw->jointCapacity);
     if (!batches) return {};
+    std::vector<VertexMapping> vertexMap(source.vertices.size());
     draw->batches.reserve(batches->size());
     for (const auto& batch : *batches) {
-        auto prepared = uploadBatch(context, frame, batch, draw->morph, earlier, draw->hasPreviousPose);
+        auto prepared = uploadBatch(context, frame, batch, vertexMap, draw->morph, earlier, draw->hasPreviousPose);
         if (!prepared) return {};
         draw->batches.push_back(std::move(*prepared));
     }

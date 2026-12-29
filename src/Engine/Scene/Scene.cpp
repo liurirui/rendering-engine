@@ -446,17 +446,28 @@ std::optional<MeshPose> Scene::meshPoseForMember(const SceneNode& node, const Me
     const auto& deformation = *geometry->deformation;
     const auto modelFromNode = [&](const SceneNode& entry) {
         if (matrices) {
-            const auto found = matrices->find(&entry);
-            if (found != matrices->end()) return found->second;
+            const auto found = matrices->transforms.find(&entry);
+            if (found != matrices->transforms.end()) return found->second;
         }
         glm::dmat4 model(1.);
         for (const auto* current = &entry; current != root; current = current->getParent())
             model = glm::dmat4(current->getTransform().getLocalMatrix()) * model;
         // 根的源矩阵包含导入轴向和单位。排除场景放置，避免远离原点时丢失局部的关节位移。
         model = glm::dmat4(playback.pose_->nodes[root->modelNode_].local) * model;
-        if (matrices) matrices->emplace(&entry, model);
+        if (matrices) matrices->transforms.emplace(&entry, model);
         return model;
     };
+    const auto meshTransform = modelFromNode(node);
+    // 同一角色的衣物、盔甲等可能各自保存一份相同的绑定。关节顺序和逆绑定矩阵都要匹配。
+    const bool cacheSkin = matrices && !deformation.joints.empty() && deformation.morphTargets.empty() && weights.empty();
+    if (cacheSkin && matrices->root == root && matrices->meshTransform == meshTransform) {
+        const auto& cached = matrices->skin->joints;
+        const auto sameJoint = [](const MeshJoint& a, const MeshJoint& b) {
+            return a.node == b.node && a.inverseBind == b.inverseBind;
+        };
+        if (std::equal(cached.begin(), cached.end(), deformation.joints.begin(), deformation.joints.end(), sameJoint))
+            return MeshPose{matrices->palette, {}};
+    }
     std::vector<glm::dmat4> joints;
     joints.reserve(deformation.joints.size());
     for (const auto& binding : deformation.joints) {
@@ -464,7 +475,14 @@ std::optional<MeshPose> Scene::meshPoseForMember(const SceneNode& node, const Me
         if (!joint) return {};
         joints.push_back(modelFromNode(*joint));
     }
-    return makeMeshPose(deformation, modelFromNode(node), joints, weights);
+    auto pose = makeMeshPose(deformation, meshTransform, joints, weights);
+    if (cacheSkin && pose) {
+        matrices->root = root;
+        matrices->skin = &deformation;
+        matrices->meshTransform = meshTransform;
+        matrices->palette = pose->joints;
+    }
+    return pose;
 }
 
 const MeshResource* Mesh::gpuResource() const {
