@@ -7,7 +7,7 @@
 #include <Scene/MeshPose.h>
 #include <algorithm>
 #include <cmath>
-#include <set>
+#include <string_view>
 #include <unordered_map>
 
 NAMESPACE_START
@@ -16,9 +16,12 @@ std::optional<std::vector<SkinBatch>> splitSkinTriangles(const MeshAsset& asset,
     if (!asset.deformation || !range.indexCount || !range.valid(asset.indices.size()) ||
         range.firstIndex % 3 || range.indexCount % 3) return {};
     std::vector<SkinBatch> result(1);
-    std::set<std::uint16_t> palette;
-    for (std::uint64_t i = range.firstIndex; i < std::uint64_t(range.firstIndex) + range.indexCount; i += 3) {
-        std::set<std::uint16_t> used;
+    // 按关节编号直接查重。保留三角形顺序，仅在一个批次完成后排序供上传重映射使用。
+    std::vector<unsigned char> included(asset.deformation->joints.size());
+    const auto end = std::uint64_t(range.firstIndex) + range.indexCount;
+    for (std::uint64_t i = range.firstIndex; i < end;) {
+        auto& palette = result.back().sourceJoints;
+        const auto beforeFace = palette.size();
         for (std::uint64_t j = i; j < i + 3; ++j) {
             const auto source = asset.indices[j];
             if (source >= asset.vertices.size()) return {};
@@ -26,25 +29,50 @@ std::optional<std::vector<SkinBatch>> splitSkinTriangles(const MeshAsset& asset,
             for (std::size_t influence = 0; influence < vertex.weights.size(); ++influence) {
                 if (!vertex.weights[influence]) continue;
                 const auto joint = vertex.joints[influence];
-                if (joint >= asset.deformation->joints.size()) return {};
-                used.insert(joint);
+                if (joint >= included.size()) return {};
+                if (!included[joint]) {
+                    included[joint] = 1;
+                    palette.push_back(joint);
+                }
             }
         }
-        if (used.size() > capacity) return {};
-        const auto newJoints = std::count_if(used.begin(), used.end(), [&](auto id) { return !palette.count(id); });
-        if (palette.size() + newJoints > capacity) {
-            result.back().sourceJoints.assign(palette.begin(), palette.end());
+        if (palette.size() > capacity) {
+            // 当前面留给新批次重试。空批次也装不下时，单个三角形已经超出设备容量。
+            if (result.back().sourceFaces.empty()) return {};
+            for (const auto joint : palette) included[joint] = 0;
+            palette.resize(beforeFace);
             result.emplace_back();
-            palette.clear();
+            continue;
         }
-        palette.insert(used.begin(), used.end());
         result.back().sourceFaces.push_back(static_cast<std::uint32_t>(i / 3));
+        i += 3;
     }
-    result.back().sourceJoints.assign(palette.begin(), palette.end());
+    for (auto& batch : result) std::sort(batch.sourceJoints.begin(), batch.sourceJoints.end());
     return result;
 }
 
 namespace {
+// 速度阶段要同时容纳两帧。使用固定档位，避免为每个模型编译一个变体。
+std::size_t jointCapacity(std::size_t joints, std::size_t blockBytes) {
+    const auto limit = blockBytes / (2 * sizeof(glm::mat4));
+    for (std::size_t capacity : {32, 128, 256})
+        if (joints <= capacity) return (std::min)(capacity, limit);
+    return (std::min)(std::size_t(256), limit);
+}
+
+bool hasActiveMorph(const MeshPose& pose) {
+    return std::any_of(pose.morphWeights.begin(), pose.morphWeights.end(), [](float w) { return w != 0.f; });
+}
+
+void writeJointMatrices(const Shader& shader, const char* name, const std::vector<glm::mat4>& matrices) {
+    if (matrices.empty() || shader.setMat4Array(name, matrices.data(), static_cast<std::uint32_t>(matrices.size()))) return;
+    // 不支持连续写入的布局仍按原成员名逐项提交。
+    const std::string_view firstElement(name);
+    const std::string prefix(firstElement.substr(0, firstElement.find('[')));
+    for (std::size_t i = 0; i < matrices.size(); ++i)
+        shader.setMat4((prefix + "[" + std::to_string(i) + "]").c_str(), matrices[i]);
+}
+
 struct DrawVertex {
     MeshVertex base;
     VertexMorphDelta morph;
@@ -136,11 +164,11 @@ std::shared_ptr<const DeformationDraw> prepareDeformationDraw(RenderContext& con
     auto draw = std::make_shared<DeformationDraw>();
     draw->hasPreviousPose = earlier != nullptr;
     if (!pose.joints.empty()) {
-        // 为当前和历史姿态各预留一组 std140 mat4。
-        draw->jointCapacity = (std::min)(std::size_t(128), context.maxUniformBlockBytes() / (2 * sizeof(glm::mat4)));
+        draw->jointCapacity = jointCapacity(pose.joints.size(), context.maxUniformBlockBytes());
         if (!draw->jointCapacity) return {};
     }
-    draw->morph = !pose.morphWeights.empty();
+    // 表情回到零的第一帧仍要为速度阶段提供上一帧的顶点增量。
+    draw->morph = hasActiveMorph(pose) || (earlier && hasActiveMorph(*earlier));
     if (pose.joints.size() <= draw->jointCapacity && !draw->morph) {
         draw->batches.push_back({{}, pose.joints, earlier ? earlier->joints : std::vector<glm::mat4>{}, {}, range});
         return draw;
@@ -191,12 +219,8 @@ void drawRenderItem(RenderContext& context, const Shader& shader, const RenderIt
         return;
     }
     for (const auto& batch : item.deformation->batches) {
-        for (std::size_t i = 0; i < batch.joints.size(); ++i)
-            shader.setMat4(("skinJoints[" + std::to_string(i) + "]").c_str(), batch.joints[i]);
-        if (velocity) {
-            for (std::size_t i = 0; i < batch.previousJoints.size(); ++i)
-                shader.setMat4(("previousSkinJoints[" + std::to_string(i) + "]").c_str(), batch.previousJoints[i]);
-        }
+        writeJointMatrices(shader, "skinJoints[0]", batch.joints);
+        if (velocity) writeJointMatrices(shader, "previousSkinJoints[0]", batch.previousJoints);
         const auto* geometry = batch.geometry ? batch.geometry.get() : item.meshResource->geometry();
         if (geometry) context.drawIndexed(*geometry, batch.range.firstIndex, batch.range.indexCount);
     }

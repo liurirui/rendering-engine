@@ -49,8 +49,10 @@ void appendLight(RenderFrameInput& input, const Light& light) {
 }
 }
 
-static RenderFrameInput extractSceneAt(Scene& scene, float time) {
+RenderFrameInput extractSceneAt(Scene& scene, float time) {
     const auto visibleNodes = scene.updateAndCollectVisibleRenderNodes();
+    // 同一实例的多个材质槽常引用同一套骨架。复用仅限本次提取，下一帧重新读取动画和手工编辑。
+    Scene::ModelMatrices modelMatrices;
     RenderFrameInput input;
     std::size_t slotCount = 0;
     for (const auto* node : visibleNodes) slotCount += node->getMeshes().size();
@@ -102,7 +104,7 @@ static RenderFrameInput extractSceneAt(Scene& scene, float time) {
             instance.receiveShadows = mesh->receiveShadows;
             if (geometry->deformation) {
                 instance.deformation = std::make_shared<const MeshDeformationFrame>(MeshDeformationFrame{
-                    geometry, scene.modelMeshPose(*node, *mesh)});
+                    geometry, scene.meshPoseForMember(*node, *mesh, &modelMatrices)});
             } else if (mesh->lod == 0) {
                 const auto* part = mesh->matchedPrimitive();
                 if (part && part->levels.size() > 1 && part->levels[1].geometricError > 0.f)

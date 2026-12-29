@@ -31,7 +31,11 @@ public:
 
     // 运行时编辑矩阵放在导入矩阵左侧，既能移动实例，又不会破坏模型层级变换。
     glm::mat4 getLocalMatrix() const {
-        return editMatrix() * (sampledLocal_ ? *sampledLocal_ : local_.source);
+        const auto& source = sampledLocal_ ? *sampledLocal_ : local_.source;
+        // 导入骨骼通常没有额外编辑，直接使用当前局部姿态。
+        if (local_.position == glm::vec3(0.f) && local_.rotation == glm::vec3(0.f) && local_.scale == glm::vec3(1.f))
+            return source;
+        return editMatrix() * source;
     }
 
     glm::mat4 editMatrix() const {

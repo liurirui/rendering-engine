@@ -626,10 +626,14 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
                 shader = item.deformationShadowShader.get();
             }
             const Material& material = *item.material;
-            if (pipeline.bind(context, *shader, item)) shader->setMat4("lightSpaceMatrix", clipFromWorld);
-            // 标准刚体深度着色器只在遮罩裁剪时读材质。切换后重新绑定，避免沿用上一个遮罩。
-            if (standardDepth && !item.deformation && material.alphaMode != MaterialAlphaMode::Mask) {
-                if (!opaqueDepthBound) {
+            const bool programChanged = pipeline.bind(context, *shader, item);
+            if (programChanged) shader->setMat4("lightSpaceMatrix", clipFromWorld);
+            // 蒙皮仅改变顶点位置。核验过的内置深度片元仅在遮罩裁剪时需要采样材质。
+            const bool verified = item.deformation ?
+                context.backend() == RenderBackend::OpenGL && item.deformationShadowRevision &&
+                    item.deformationShadowRevision == shader->programRevision() : standardDepth;
+            if (verified && material.alphaMode != MaterialAlphaMode::Mask) {
+                if (programChanged || !opaqueDepthBound) {
                     shader->setInt("alphaMode", 0);
                     shader->setBool("hasDiffuseMap", false);
                     materialBindings = MaterialSystem::PassBindings{};
@@ -985,7 +989,9 @@ std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInp
     for (const auto index : renderQueue->shadowOrder) {
         auto& caster = renderQueue->items[index];
         if (!caster.deformation) continue;
-        ShaderHandle handle(ShaderLibrary::DeformedDepthShaderName());
+        // 纯表情网格连续两帧处于中性时复用原顶点，此时没有形变宏或形变属性。
+        const bool deformed = caster.deformation->jointCapacity || caster.deformation->morph;
+        ShaderHandle handle(deformed ? ShaderLibrary::DeformedDepthShaderName() : ShaderLibrary::DepthOnlyShaderName());
         useDeformationDefines(handle, *caster.deformation);
         caster.deformationShadowShader = shaders.getPassStrict(handle, ShaderPassType::Shadow);
         if (caster.deformationShadowShader)

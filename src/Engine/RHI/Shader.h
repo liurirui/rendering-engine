@@ -41,7 +41,7 @@ public:
     virtual void setVec3(const char* name, const glm::vec3& value) const = 0;
     virtual void setMat4(const char* name, const glm::mat4& value) const = 0;
 
-    // 写入当前绑定程序的独立矩阵数组，从首元素开始。布局不匹配时返回 false。
+    // 从当前绑定程序的矩阵数组首元素开始写入。后端不支持或布局不匹配时返回 false。
     virtual bool setMat4Array(const char*, const glm::mat4*, std::uint32_t) const { return false; }
 
     void setBool(const char* name, bool value) const { setInt(name, value ? 1 : 0); }

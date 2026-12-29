@@ -232,6 +232,7 @@ struct OpenGLUniformMember {
     std::size_t offset;
     std::size_t bytes;
     bool rowMajor;
+    std::uint32_t contiguousMatrices = 0;
 };
 
 struct OpenGLMatrixArray {
@@ -289,12 +290,14 @@ OpenGLParameters prepareGlParameters(GLuint program, ShaderProgramLayout& layout
             if (type.scalar == ShaderScalarType::Unknown || type.scalar == ShaderScalarType::Double) continue;
             if (type.columns != 1 && (type.columns != 4 || type.components != 4 || member.matrixStride != 16)) continue;
             const auto bytes = type.columns * type.components * sizeof(float);
+            const bool matrixArray = type.scalar == ShaderScalarType::Float && type.columns == 4 &&
+                !member.rowMajor && member.arrayStride == sizeof(glm::mat4);
             for (std::uint32_t element = 0; element < member.arrayCount; ++element) {
                 const auto offset = member.offset + element * member.arrayStride;
                 if (offset > block.byteSize || bytes > block.byteSize - offset)
                     throw std::runtime_error("OpenGL uniform position exceeds its block.");
                 parameters.members.push_back({uniformElementName(member.name, member.arrayCount, element),
-                    blockIndex, offset, bytes, member.rowMajor});
+                    blockIndex, offset, bytes, member.rowMajor, matrixArray && element == 0 ? member.arrayCount : 0});
             }
         }
     }
@@ -357,7 +360,13 @@ public:
             glUniformMatrix4fv(uniform.location, count, GL_FALSE, &values[0][0][0]);
             return true;
         }
-        return false;
+        // 仅接受反射确认的单个连续列主序数组。跨块同名成员或带填充的布局交给逐项路径。
+        const auto address = parameterAddress(name);
+        if (address.location >= 0 || address.count != 1) return false;
+        const auto& first = parameters_.members[address.first];
+        if (count > first.contiguousMatrices) return false;
+        parameters_.blocks[first.block].write(first.offset, values, count * sizeof(glm::mat4));
+        return true;
     }
 
 private:

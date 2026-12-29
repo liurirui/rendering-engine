@@ -30,6 +30,7 @@
 #include <RHI/ShaderLayout.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Renderer/MaterialSystem.h>
+#include <Engine/Renderer/DeformationDraw.h>
 #include <Engine/Renderer/MeshPassPipeline.h>
 #include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/IBLSystem.h>
@@ -2260,11 +2261,11 @@ void main() { color = vec4(ranged, whole, 0, 1); }
     // 同名参数应写到两个独立块。矩阵数组的位置、名称和容量都必须来自本次成功链接。
     const char* updated = R"glsl(#version 420 core
 layout(std140, binding = 0) uniform Draw { float factor; } drawData;
-layout(std140, binding = 1) uniform View { float factor; } viewData;
+layout(std140, binding = 1) uniform View { float factor; mat4 palette[2]; } viewData;
 uniform mat4 transforms[2];
 layout(location = 0) out vec4 color;
 void main() {
-    color = vec4(drawData.factor, viewData.factor, transforms[1][0][0], 1);
+    color = vec4(drawData.factor, viewData.factor, transforms[1][0][0], viewData.palette[1][3][0]);
 }
 )glsl";
     require(engine->compileAndReplace(vertex, updated) && context.beginRendering(target.framebuffer()),
@@ -2275,11 +2276,18 @@ void main() {
     const glm::mat4 matrices[]{glm::mat4(1.f), glm::mat4(.625f), glm::mat4(0.f)};
     require(!engine->setMat4Array("transforms[0]", matrices, 3) &&
         engine->setMat4Array("transforms[0]", matrices, 2), "wrong matrix array capacity after reload");
+    // 数组前有标量，第二个矩阵为非对称值，能区分错位写入和行列互换。
+    glm::mat4 palette[]{glm::mat4(1.f), glm::mat4(1.f), glm::mat4(0.f)};
+    palette[1][3][0] = .8125f;
+    require(!engine->setMat4Array("palette[0]", palette, 3) &&
+        !engine->setMat4Array("palette[1]", palette, 2) &&
+        engine->setMat4Array("palette[0]", palette, 2), "uniform block matrix range mismatch");
     context.draw(*triangle, 0, 3);
     context.endRendering();
     const auto replaced = readColor(context, target.colorTexture()).front();
     require(std::abs(replaced.r - .375f) < .001f && std::abs(replaced.g - .375f) < .001f &&
-        std::abs(replaced.b - .625f) < .001f && hostStatePreserved() && context.checkErrors("reloaded parameter layout"),
+        std::abs(replaced.b - .625f) < .001f && std::abs(replaced.a - .8125f) < .001f &&
+        hostStatePreserved() && context.checkErrors("reloaded parameter layout"),
         "reloaded uniform lookup lost a block member or matrix");
     require(engine->compileAndReplace(vertex, grouped), "could not restore the original shader");
     engine->use();
@@ -3867,6 +3875,36 @@ static void verifyModelPlayback(FaultInjectingContext& context) {
         deformMeshVertex(*frameA->deformation->geometry, poseA, 3).value().position.x == 2.5f &&
         deformMeshVertex(*frameB->deformation->geometry, poseB, 3).value().position.x == 3.f,
         "per-instance frame snapshot used the wrong inverse mesh pose or geometry source");
+    {
+        // 第一个面使用关节 0，第二个面使用 1 和 0。容量为 2 时应在第三个面前换批。
+        MeshAsset split;
+        auto skin = std::make_shared<MeshDeformation>();
+        skin->joints.resize(3);
+        split.deformation = skin;
+        split.vertices.resize(3);
+        for (std::uint16_t i = 0; i < 3; ++i) {
+            split.vertices[i].joints[0] = i;
+            split.vertices[i].weights[0] = 255;
+        }
+        split.indices = {0, 0, 0, 1, 0, 1, 2, 1, 2};
+        const auto groups = splitSkinTriangles(split, {0, 9}, 2);
+        require(groups && groups->size() == 2 &&
+            groups->front().sourceJoints == std::vector<std::uint16_t>{0, 1} &&
+            groups->back().sourceJoints == std::vector<std::uint16_t>{1, 2} &&
+            groups->back().sourceFaces == std::vector<std::uint32_t>{2} &&
+            !splitSkinTriangles(split, {3, 3}, 1), "skin batch did not retry the full triangle on overflow");
+    }
+    {
+        // 回到中性表情的首帧还有前一帧位移，此后才可以省去形变顶点流。
+        auto neutral = *frameA->deformation;
+        neutral.pose->morphWeights.at(0) = 0.f;
+        const MeshRange range{0, static_cast<std::uint32_t>(neutral.geometry->indices.size())};
+        const auto transition = prepareDeformationDraw(context, neutral, range, frameA->deformation.get());
+        const auto rest = prepareDeformationDraw(context, neutral, range, &neutral);
+        require(transition && transition->morph && transition->hasPreviousPose && transition->batches.at(0).geometry &&
+            rest && !rest->morph && rest->hasPreviousPose && !rest->batches.at(0).geometry &&
+            rest->batches.at(0).joints == poseA.joints, "morph transition lost history or rebuilt neutral geometry");
+    }
     // 放置到远处以后，世界 float32 坐标无法表达 0.75 的相对位移，网格局部调色板仍须保持精度。
     a.getTransform().setLocalPosition({1e8f, 0.f, 0.f});
     const auto distantFrame = extractRenderFrameInput(scene);

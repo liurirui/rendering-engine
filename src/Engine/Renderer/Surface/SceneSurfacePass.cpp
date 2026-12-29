@@ -64,8 +64,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
                 IBLSystem::bindToShader(context, shader, reflections->ibl);
             }
         }
-        const bool opaqueVelocity = program.isStandardVelocity() && !item.deformation &&
-            item.material->alphaMode != MaterialAlphaMode::Mask;
+        const bool opaqueVelocity = program.isStandardVelocity() && item.material->alphaMode != MaterialAlphaMode::Mask;
         if (opaqueVelocity) {
             // 速度着色器只在遮罩丢弃时需要材质。显式关闭采样，避免沿用上一项的遮罩和贴图。
             if (!samplingDisabled || programChanged) {

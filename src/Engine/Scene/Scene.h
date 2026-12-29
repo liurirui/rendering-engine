@@ -17,6 +17,7 @@ class Camera;
 struct CameraView;
 struct ModelAsset;
 struct ModelNodeAsset;
+struct RenderFrameInput;
 
 // 节点与槽号在当前场景内解析。face 是该版完整索引缓冲中的三角形序号。
 // position 和 distance 使用世界单位，barycentric 按索引顺序保存三个顶点权重。
@@ -153,7 +154,9 @@ private:
 	Bounds visibleMeshWorldBounds(const SceneNode& node, const Mesh& mesh) const;
 	Bounds collectMeshBounds(const SceneNode& node, bool includeChildren) const;
 	// 仅供已经验证归属或直接遍历节点自身槽的路径调用。
-	std::optional<MeshPose> meshPoseForMember(const SceneNode& node, const Mesh& mesh) const;
+	friend RenderFrameInput extractSceneAt(Scene& scene, float time);
+	using ModelMatrices = std::unordered_map<const SceneNode*, glm::dmat4>;
+	std::optional<MeshPose> meshPoseForMember(const SceneNode& node, const Mesh& mesh, ModelMatrices* matrices = nullptr) const;
 	std::optional<MeshHit> pickInView(const CameraView& view, const glm::vec2& point, const glm::vec2& viewportSize,
 		bool allowDeformedBounds);
 	std::optional<MeshHit> pickRay(const glm::dvec3& origin, const glm::dvec3& direction, bool allowDeformedBounds);

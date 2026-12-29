@@ -432,7 +432,7 @@ std::optional<MeshPose> Scene::modelMeshPose(const SceneNode& node, const Mesh& 
     return meshPoseForMember(node, mesh);
 }
 
-std::optional<MeshPose> Scene::meshPoseForMember(const SceneNode& node, const Mesh& mesh) const {
+std::optional<MeshPose> Scene::meshPoseForMember(const SceneNode& node, const Mesh& mesh, ModelMatrices* matrices) const {
     const auto& geometry = mesh.geometryAsset();
     if (!geometry || !geometry->deformation || !mesh.modelAttachment_) return {};
     const auto* root = modelPlaybackRoot(node);
@@ -445,11 +445,17 @@ std::optional<MeshPose> Scene::meshPoseForMember(const SceneNode& node, const Me
     const auto& weights = playback.pose_->nodes[node.modelNode_].morphWeights[attachment];
     const auto& deformation = *geometry->deformation;
     const auto modelFromNode = [&](const SceneNode& entry) {
+        if (matrices) {
+            const auto found = matrices->find(&entry);
+            if (found != matrices->end()) return found->second;
+        }
         glm::dmat4 model(1.);
         for (const auto* current = &entry; current != root; current = current->getParent())
             model = glm::dmat4(current->getTransform().getLocalMatrix()) * model;
         // 根的源矩阵包含导入轴向和单位。排除场景放置，避免远离原点时丢失局部的关节位移。
-        return glm::dmat4(playback.pose_->nodes[root->modelNode_].local) * model;
+        model = glm::dmat4(playback.pose_->nodes[root->modelNode_].local) * model;
+        if (matrices) matrices->emplace(&entry, model);
+        return model;
     };
     std::vector<glm::dmat4> joints;
     joints.reserve(deformation.joints.size());

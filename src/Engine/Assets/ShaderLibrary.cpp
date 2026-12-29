@@ -97,6 +97,19 @@ std::uint64_t sourceHash(std::string_view source) {
     return hash;
 }
 
+// 只允许引擎的形变宏。自定义宏可能改写遮罩或速度计算，必须保留完整材质绑定。
+bool standardVelocityDefines(const std::vector<std::string>& defines) {
+    bool velocity = false;
+    constexpr std::string_view skin = "ENGINE_SKIN_JOINTS ";
+    for (const std::string_view name : defines) {
+        if (name == "ENGINE_RIGID_VELOCITY") velocity = true;
+        else if (name == "ENGINE_MORPH") continue;
+        else if (name.substr(0, skin.size()) != skin || name.size() == skin.size() ||
+            name.find_first_not_of("0123456789", skin.size()) != std::string_view::npos) return false;
+    }
+    return velocity;
+}
+
 bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragment, bool deformed) {
     // 修改已核验的深度源码后，先核对投影、几何、形变、双面和遮罩输入，再更新对应源码指纹。
     constexpr std::uint64_t staticVertexHash = 0xf79b887b0bbb26f7ull;
@@ -862,7 +875,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     // 校验展开后、注入宏前的源码。更新指纹前须核对速度输出、实例矩阵和不透明片元的材质读取。
     const bool standardVelocity = renderContext_.backend() == RenderBackend::OpenGL &&
         record.pass == ShaderPassType::Forward && record.techniqueName == DefaultLitShaderName() &&
-        geometryPath.empty() && record.defines.size() == 1 && record.defines.front() == "ENGINE_RIGID_VELOCITY" &&
+        geometryPath.empty() && standardVelocityDefines(record.defines) &&
         sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0x9b5c8c410fce6919ull;
     record.standardVelocityRevision = standardVelocity ? record.shader->programRevision() : 0;
     if (!hadProgram) {
