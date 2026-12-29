@@ -2236,6 +2236,58 @@ void main() { color = vec4(ranged, whole, 0, 1); }
         context.draw(*triangle, 0, 3);
         require(uploads.calls == 5 && hostStatePreserved(), "new storage reused ranges from the previous view");
     }
+    // 连续网格提交期间复用索引槽，跨程序与嵌套退出后仍须恢复宿主的整缓冲和子范围绑定。
+    const std::uint32_t indices[] = {0, 1, 2};
+    layout.indexCount = 3;
+    const auto indexed = context.createGeometry(layout, vertices, indices);
+    require(bool(indexed), "could not create indexed mesh for binding test");
+    GLuint hostArray = 0;
+    glGenVertexArrays(1, &hostArray);
+    glBindVertexArray(hostArray);
+    {
+        UniformUploadProbe uploads;
+        RenderContext::MeshDrawScope batch(context);
+        context.bindPipeline(pipeline);
+        context.drawIndexed(*indexed, 0, 3);
+        const auto draw = UniformSlot::query(0);
+        const auto view = UniformSlot::query(1);
+        require(!(draw == range) && !(view == whole), "mesh sequence released uniform ranges before the next draw");
+        {
+            RenderContext::MeshDrawScope nested(context);
+            context.draw(*triangle, 0, 3);
+        }
+        require(uploads.calls == 0 && UniformSlot::query(0) == draw && UniformSlot::query(1) == view,
+            "nested sequence changed unchanged uniform ranges");
+        engine->setFloat("amount", .5f);
+        context.draw(*triangle, 0, 3);
+        require(uploads.calls == 1, "mesh sequence did not update just the changed block");
+        host->use();
+        context.draw(*triangle, 0, 3);
+        require(hostStatePreserved(), "legacy shader saw mesh uniform slots inside a sequence");
+        engine->use();
+        engine->setFloat("amount", .75f);
+        context.draw(*triangle, 0, 3);
+    }
+    require(hostStatePreserved() && context.checkErrors("mesh sequence"), "mesh sequence leaked uniform bindings");
+    GLint restoredArray = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &restoredArray);
+    require(hostArray && static_cast<GLuint>(restoredArray) == hostArray, "mesh sequence changed the host vertex array");
+    glUseProgram(0);
+    try {
+        RenderContext::MeshDrawScope batch(context);
+        context.bindPipeline(pipeline);
+        context.drawIndexed(*indexed, 0, 3);
+        GLint active = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &active);
+        require(active != 0, "first draw of new sequence relied on stale program state");
+        throw std::runtime_error("stop mesh sequence");
+    } catch (const std::runtime_error& error) {
+        require(std::string(error.what()) == "stop mesh sequence" && hostStatePreserved(),
+            "interrupted mesh sequence leaked uniform bindings");
+    }
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &restoredArray);
+    glDeleteVertexArrays(1, &hostArray);
+    require(static_cast<GLuint>(restoredArray) == hostArray, "interrupted sequence changed the host vertex array");
     // 变更 View 后强制上传失败，直接与间接绘制都必须重试该块。
     engine->setFloat("gain", .5f);
     {

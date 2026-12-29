@@ -96,7 +96,13 @@ private:
     std::optional<DrawCounter> counter_;
     void recordDraw(PrimitiveTopology topology, bool indexed, unsigned count, bool indirect = false, unsigned instances = 1);
     bool bindDrawParameters(const VertexLayout& layout);
-    void restoreDrawParameters();
+    void restoreUniformSlots();
+    void restoreDrawParameters() { if (!meshDrawDepth_) restoreUniformSlots(); }
+    void beginMeshDraws() override;
+    void endMeshDraws() noexcept override;
+    unsigned meshDrawDepth_ = 0;
+    bool meshProgramBound_ = false;
+    int previousVertexArray_ = 0;
     class Texture;
     unsigned int textureName(const Texture2D* texture, TextureUsage requiredUsage) const;
     static unsigned int imageNativeFormat(TextureFormat format);
@@ -115,11 +121,17 @@ private:
     struct UniformBinding {
         bool needsUpload = true;
         std::size_t offset = 0;
+    };
+    // 上传计划按程序块的顺序排列，宿主状态则按真实绑定槽保存，跨程序时两者并不一一对应。
+    struct UniformSlot {
         unsigned int slot = 0;
         unsigned int previousName = 0;
         std::int64_t previousStart = 0;
         std::int64_t previousSize = 0;
+        std::size_t boundOffset = 0, boundSize = 0;
     };
+    void bindUniformRange(unsigned slot, std::size_t offset, std::size_t size);
+    std::vector<UniformSlot> uniformSlots_;
     std::vector<UniformBinding> uniformBindings_;
     unsigned int previousUniformBuffer_ = 0;
 

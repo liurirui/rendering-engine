@@ -309,6 +309,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
     const ClusteredMaterialShaders* weightedShaders = nullptr, const RenderQueue* opaqueQueue = nullptr) {
     // RenderQueue 已按着色器、材质和网格排序。连续使用同一着色器时，可复用本阶段的公共状态。
     using Output = MeshPassPipeline::Output;
+    RenderContext::MeshDrawScope draws(*renderContext);
     MeshPassPipeline pipeline(weightedShaders ? Output::Weighted :
         effects.captureToonOutline ? Output::ForwardWithOutline : Output::Forward);
     const char* screenInputUniform = nullptr;
@@ -616,6 +617,7 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
     if (!context.beginRendering(framebuffer)) return RenderGraphPassResult::Skipped;
     const bool drawn = runRenderCommand("shadow draw", [&] {
         context.setDepthStencilState({true, true});
+        RenderContext::MeshDrawScope draws(context);
         MeshPassPipeline pipeline(MeshPassPipeline::Output::Shadow);
         const Frustum frustum(clipFromWorld);
         MaterialSystem::PassBindings materialBindings;

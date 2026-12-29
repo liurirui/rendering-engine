@@ -46,6 +46,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
         [](const SurfaceProgram& program) { return program.isStandardVelocity(); })) return;
 
     context.setDepthStencilState(DepthStencilState{});
+    RenderContext::MeshDrawScope draws(context);
     MeshPassPipeline pipeline(MeshPassPipeline::Output::Surface);
     MaterialSystem::PassBindings materialBindings(materialMipBias);
     bool samplingDisabled = false;

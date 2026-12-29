@@ -321,8 +321,10 @@ public:
     bool isValid() const override { return program_ != 0; }
     const ShaderProgramLayout* programLayout() const override { return isValid() ? &layout_ : nullptr; }
     void use() const override {
+        if (owner_.meshDrawDepth_ && owner_.meshProgramBound_ && owner_.activeShader_ == this) return;
         glUseProgram(program_);
         owner_.activeShader_ = isValid() ? this : nullptr;
+        owner_.meshProgramBound_ = true;
     }
     GLuint program() const { return program_; }
     bool bindParameters() const;
@@ -541,6 +543,8 @@ bool OpenGLShader::reserveUniformRanges(UploadPlan& plan) const {
 }
 
 bool OpenGLShader::bindParameters() const {
+    // 未托管的块直接读取宿主绑定。程序切换到混合布局时，先归还上一程序占用的槽。
+    if (parameters_.blocks.size() != layout_.blocks.size()) owner_.restoreUniformSlots();
     if (parameters_.blocks.empty()) return true;
     if (!owner_.uniformAlignment_) {
         GLint alignment = 0;
@@ -573,9 +577,13 @@ bool OpenGLShader::bindParameters() const {
         }
     }
 
-    GLint previous = 0;
-    glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &previous);
-    owner_.previousUniformBuffer_ = static_cast<GLuint>(previous);
+    // 在替换 GPU 存储前为新程序的槽留足空间，避免分配失败留下已失效的上传偏移。
+    owner_.uniformSlots_.reserve(owner_.uniformSlots_.size() + bindings.size());
+    if (owner_.uniformSlots_.empty()) {
+        GLint previous = 0;
+        glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &previous);
+        owner_.previousUniformBuffer_ = static_cast<GLuint>(previous);
+    }
     glBindBuffer(GL_UNIFORM_BUFFER, owner_.uniformBuffer_);
     // 先为整个绘制预留区间，再替换存储。前一次绘制的命令继续引用驱动保留的旧存储。
     if (plan.refreshStorage) glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(plan.capacity), nullptr, GL_STREAM_DRAW);
@@ -593,18 +601,10 @@ bool OpenGLShader::bindParameters() const {
     if (plan.refreshStorage) owner_.uniformStorage_.assign(owner_.memory_, StorageClass::Uniform, plan.capacity);
     for (std::size_t index = 0; index < parameters_.blocks.size(); ++index) {
         const auto& block = parameters_.blocks[index];
-        auto& binding = bindings[index];
-        GLint name = 0;
-        binding.slot = block.binding;
-        glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, binding.slot, &name);
-        binding.previousName = static_cast<GLuint>(name);
-        glGetInteger64i_v(GL_UNIFORM_BUFFER_START, binding.slot, &binding.previousStart);
-        glGetInteger64i_v(GL_UNIFORM_BUFFER_SIZE, binding.slot, &binding.previousSize);
-        glBindBufferRange(GL_UNIFORM_BUFFER, binding.slot, owner_.uniformBuffer_,
-            static_cast<GLintptr>(binding.offset), static_cast<GLsizeiptr>(block.bytes.size()));
+        owner_.bindUniformRange(block.binding, bindings[index].offset, block.bytes.size());
     }
     if (!checkOpenGLErrors("bind shader uniform blocks")) {
-        owner_.restoreDrawParameters();
+        owner_.restoreUniformSlots();
         if (plan.refreshStorage) owner_.uniformStorageNeedsRefresh_ = true;
         return false;
     }
@@ -663,10 +663,34 @@ bool OpenGLRenderContext::bindDrawParameters(const VertexLayout& layout) {
     return false;
 }
 
-void OpenGLRenderContext::restoreDrawParameters() {
-    if (uniformBindings_.empty()) return;
+void OpenGLRenderContext::bindUniformRange(unsigned slot, std::size_t offset, std::size_t size) {
+    auto it = std::find_if(uniformSlots_.begin(), uniformSlots_.end(),
+        [slot](const UniformSlot& entry) { return entry.slot == slot; });
+    if (it == uniformSlots_.end()) {
+        UniformSlot saved;
+        saved.slot = slot;
+        GLint name = 0;
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, slot, &name);
+        if (name) {
+            saved.previousName = static_cast<GLuint>(name);
+            glGetInteger64i_v(GL_UNIFORM_BUFFER_START, slot, &saved.previousStart);
+            glGetInteger64i_v(GL_UNIFORM_BUFFER_SIZE, slot, &saved.previousSize);
+        }
+        uniformSlots_.push_back(saved);
+        it = uniformSlots_.end() - 1;
+    }
+    // 同一缓冲对象替换存储不会解绑已有的索引区间。内容更新由上传代次单独管理。
+    if (it->boundOffset == offset && it->boundSize == size) return;
+    glBindBufferRange(GL_UNIFORM_BUFFER, slot, uniformBuffer_,
+        static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(size));
+    it->boundOffset = offset;
+    it->boundSize = size;
+}
+
+void OpenGLRenderContext::restoreUniformSlots() {
+    if (uniformSlots_.empty()) return;
     // 驱动以零区间长度表示整缓冲绑定或空槽。恢复索引绑定后再还原通用绑定。
-    for (const auto& binding : uniformBindings_) {
+    for (const auto& binding : uniformSlots_) {
         if (binding.previousSize > 0) {
             glBindBufferRange(GL_UNIFORM_BUFFER, binding.slot, binding.previousName,
                 static_cast<GLintptr>(binding.previousStart), static_cast<GLsizeiptr>(binding.previousSize));
@@ -675,7 +699,7 @@ void OpenGLRenderContext::restoreDrawParameters() {
         }
     }
     glBindBuffer(GL_UNIFORM_BUFFER, previousUniformBuffer_);
-    uniformBindings_.clear();
+    uniformSlots_.clear();
 }
 
 namespace {

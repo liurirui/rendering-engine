@@ -854,6 +854,19 @@ void OpenGLRenderContext::draw(const Geometry& resource, std::uint32_t first, st
     restoreDrawParameters();
 }
 
+void OpenGLRenderContext::beginMeshDraws() {
+    if (meshDrawDepth_++ != 0) return;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVertexArray_);
+    // 入口可能刚从宿主返回，不能凭上一次引擎绘制推断当前程序。
+    meshProgramBound_ = false;
+}
+
+void OpenGLRenderContext::endMeshDraws() noexcept {
+    if (--meshDrawDepth_ != 0) return;
+    glBindVertexArray(static_cast<GLuint>(previousVertexArray_));
+    restoreDrawParameters();
+}
+
 void OpenGLRenderContext::drawIndexed(const Geometry& resource, std::uint32_t first, std::uint32_t count,
     PrimitiveTopology topology) {
     OpenGLRenderContext::drawIndexedInstanced(resource, first, count, 1, topology);
@@ -878,7 +891,7 @@ bool OpenGLRenderContext::drawIndexedInstanced(const Geometry& resource, std::ui
     const auto* offset = reinterpret_cast<const void*>(first * indexSize(geometry->desc.indexType));
     if (instances == 1) glDrawElements(glTopology(topology), count, type, offset);
     else glDrawElementsInstanced(glTopology(topology), count, type, offset, instances);
-    glBindVertexArray(0);
+    if (!meshDrawDepth_) glBindVertexArray(0);
     restoreDrawParameters();
     return true;
 }

@@ -310,6 +310,18 @@ public:
     // 进入一个视图的图形参数录制。后端按自己的提交边界回收先前的上传区间。
     virtual void beginViewParameters() {}
 
+    // 在一次渲染阶段内连续提交网格。期间只经本上下文操作绘制状态，不穿插宿主原生命令。
+    // 允许后端在最外层作用域退出时统一归还绑定。单独调用 draw 仍按次归还。
+    class MeshDrawScope {
+    public:
+        explicit MeshDrawScope(RenderContext& context) : context_(context) { context_.beginMeshDraws(); }
+        ~MeshDrawScope() { context_.endMeshDraws(); }
+        MeshDrawScope(const MeshDrawScope&) = delete;
+        MeshDrawScope& operator=(const MeshDrawScope&) = delete;
+    private:
+        RenderContext& context_;
+    };
+
     // 编译源代码前先创建后端程序对象。
     virtual std::unique_ptr<Shader> createShader(const std::string& debugName) = 0;
 
@@ -396,6 +408,9 @@ public:
     int windowsWidth = 0;
     int windowsHeight = 0;
 
+private:
+    virtual void beginMeshDraws() {}
+    virtual void endMeshDraws() noexcept {}
 };
 
 
