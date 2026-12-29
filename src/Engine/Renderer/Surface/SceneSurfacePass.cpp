@@ -19,6 +19,7 @@ NAMESPACE_START
 struct VelocityMatrices {
     glm::mat4 current;
     std::optional<glm::mat4> previous;
+    bool includeNormals = false;
 };
 
 struct ReflectionEnvironment {
@@ -58,7 +59,7 @@ static void drawSurfaces(RenderContext& context, const RenderQueue& queue, const
             shader.setMat4("view", rasterView.view);
             shader.setMat4("projection", rasterView.projection);
             if (motion) shader.setMat4("stableClipFromWorld", motion->current);
-            if (!motion) precipitation.bind(context, shader, inputs);
+            if (!motion || motion->includeNormals) precipitation.bind(context, shader, inputs);
             if (reflections) {
                 shader.setVec3("viewPos", rasterView.position);
                 IBLSystem::bindToShader(context, shader, reflections->ibl);
@@ -98,7 +99,8 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     bool retainDepth, const std::optional<ReflectionEnvironment>& reflections, const Precipitation& precipitation,
     bool* allStorePreviousDepth = nullptr) {
     auto variant = SurfaceShaderVariant::NormalRoughness;
-    if (motion) variant = SurfaceShaderVariant::RigidVelocity;
+    const bool combinedMotion = motion && motion->includeNormals;
+    if (motion) variant = combinedMotion ? SurfaceShaderVariant::VelocityWithNormals : SurfaceShaderVariant::RigidVelocity;
     if (reflections) variant = reflections->includeNormals ?
         SurfaceShaderVariant::ReflectionWithNormals : SurfaceShaderVariant::ReflectionTerms;
     std::vector<SurfaceProgram> programs;
@@ -121,7 +123,8 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     }
 
     RenderTargetDesc desc;
-    desc.debugName = motion ? "scene/velocity" : reflections ? "scene/ssr-terms" : "scene/normal-roughness";
+    desc.debugName = combinedMotion ? "scene/velocity-normals" :
+        motion ? "scene/velocity" : reflections ? "scene/ssr-terms" : "scene/normal-roughness";
     desc.width = extent.x;
     desc.height = extent.y;
     if (reflections) {
@@ -131,6 +134,7 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     } else {
         if (motion) desc.colors.emplace_back().format = TextureFormat::RG16_Float;
         desc.colors.emplace_back().format = TextureFormat::RGBA8_UNorm;
+        if (combinedMotion) desc.colors.emplace_back().format = TextureFormat::RGBA8_UNorm;
     }
     for (auto& color : desc.colors) {
         color.sampler.minFilter = color.sampler.magFilter = TexelFilter::Nearest;
@@ -140,7 +144,8 @@ static RenderGraphFramebufferViews addSurfacePass(RenderGraph& graph, ShaderLibr
     desc.depth.storeAction = retainDepth ? AttachmentStoreAction::Store : AttachmentStoreAction::Discard;
     desc.depth.sampler.minFilter = desc.depth.sampler.magFilter = TexelFilter::Nearest;
     desc.depth.sampler.addressMode = SamplerAddressMode::ClampToEdge;
-    const char* label = motion ? "scene rigid velocity" : reflections ? "scene SSR material terms" : "scene normal roughness";
+    const char* label = combinedMotion ? "scene velocity and normal roughness" :
+        motion ? "scene rigid velocity" : reflections ? "scene SSR material terms" : "scene normal roughness";
     const auto outputs = graph.createTransientFramebuffer(label, desc);
     std::vector<RenderGraphResourceAccess> accesses;
     for (const auto color : outputs.colors) accesses.emplace_back(color, TextureAccess::ColorAttachment);
@@ -175,7 +180,17 @@ SceneVelocityOutputs addSceneVelocityPass(RenderGraph& graph, ShaderLibrary& sha
 
 SceneNormalRoughnessOutput addSceneNormalRoughnessPass(RenderGraph& graph, ShaderLibrary& shaders,
     std::shared_ptr<const RenderQueue> queue, glm::ivec2 extent, const CameraView& rasterView, float materialMipBias,
-    bool retainDepth, const Precipitation& precipitation) {
+    bool retainDepth, const Precipitation& precipitation, const CameraView* stableView, const CameraView* previousStableView) {
+    // 只有全部可见图元都能写出相同约定的三个附件时合并。首帧、切镜或变体缺失仍走独立阶段。
+    if (stableView && previousStableView && !queue->opaqueOrder.empty()) {
+        const VelocityMatrices motion{stableView->viewProjection(), previousStableView->viewProjection(), true};
+        const auto shared = addSurfacePass(graph, shaders, queue, extent, rasterView, motion, materialMipBias,
+            retainDepth, std::nullopt, precipitation);
+        if (shared.colors.size() == 3) {
+            return {shared.colors[2], retainDepth ? shared.depth : RenderGraphResourceHandle{},
+                {shared.colors[0], shared.colors[1], true}};
+        }
+    }
     const auto outputs = addSurfacePass(graph, shaders, std::move(queue), extent, rasterView, std::nullopt, materialMipBias, retainDepth,
         std::nullopt, precipitation);
     if (outputs.colors.empty()) return {};

@@ -670,20 +670,28 @@ std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& for
     bool* carriesPreviousDepth, std::uint64_t* standardVelocityRevision) {
     if (standardVelocityRevision) *standardVelocityRevision = 0;
     if (carriesPreviousDepth) *carriesPreviousDepth = false;
-    const bool motion = requested == SurfaceShaderVariant::RigidVelocity;
+    const bool velocityWithNormals = requested == SurfaceShaderVariant::VelocityWithNormals;
+    const bool motion = requested == SurfaceShaderVariant::RigidVelocity || velocityWithNormals;
     const bool combined = requested == SurfaceShaderVariant::ReflectionWithNormals;
     const bool reflection = combined || requested == SurfaceShaderVariant::ReflectionTerms;
-    if (reflection && forward.name != DefaultLitShaderName()) return nullptr;
-    const auto supports = [motion, reflection, combined](const ShaderPassDesc& source) {
+    if ((reflection || velocityWithNormals) && forward.name != DefaultLitShaderName()) return nullptr;
+    const auto supports = [motion, reflection, combined, velocityWithNormals](const ShaderPassDesc& source) {
+        if (velocityWithNormals) return source.supportsRigidVelocity && source.supportsNormalRoughness &&
+            source.supportsPreviousViewDepth;
         if (combined) return source.supportsReflectionWithNormals && source.supportsNormalRoughness && source.supportsReflectionTerms;
         if (reflection) return source.supportsReflectionTerms;
         return motion ? source.supportsRigidVelocity : source.supportsNormalRoughness;
     };
     const auto* base = resolveProgram(forward);
     if (!base || !supports(base->source)) return nullptr;
+    // 自定义程序可能只分别实现了两种输出，不能直接拼接宏尝试编译。
+    const auto standardSurface = [](const ProgramRecord& program) {
+        return program.standardSurfaceRevision && program.standardSurfaceRevision == program.shader->programRevision();
+    };
+    if (velocityWithNormals && !standardSurface(*base)) return nullptr;
 
     auto handle = forward;
-    if (motion) {
+    if (requested == SurfaceShaderVariant::RigidVelocity) {
         const auto& unused = base->source.unusedVelocityDefines;
         auto& defines = handle.defines;
         defines.erase(std::remove_if(defines.begin(), defines.end(), [&](const std::string& define) {
@@ -692,9 +700,11 @@ std::shared_ptr<Shader> ShaderLibrary::getSurfaceVariant(const ShaderHandle& for
     }
     if (motion) handle.defines.emplace_back("ENGINE_RIGID_VELOCITY");
     if (reflection) handle.defines.emplace_back("ENGINE_REFLECTION_TERMS");
-    if (combined || requested == SurfaceShaderVariant::NormalRoughness) handle.defines.emplace_back("ENGINE_NORMAL_ROUGHNESS");
+    if (combined || velocityWithNormals || requested == SurfaceShaderVariant::NormalRoughness)
+        handle.defines.emplace_back("ENGINE_NORMAL_ROUGHNESS");
     const auto* variant = resolveProgram(handle);
     if (!variant || !supports(variant->source) || base->compiledSources != variant->compiledSources) return nullptr;
+    if (velocityWithNormals && !standardSurface(*variant)) return nullptr;
     if (carriesPreviousDepth)
         *carriesPreviousDepth = motion && base->source.supportsPreviousViewDepth && variant->source.supportsPreviousViewDepth;
     if (motion && standardVelocityRevision && variant->standardVelocityRevision == variant->shader->programRevision())
@@ -873,11 +883,11 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         matchesStandardShadowSource(vertex.text, fragment.text, deformedShadow);
     record.standardShadowRevision = standardShadow ? record.shader->programRevision() : 0;
     // 校验展开后、注入宏前的源码。更新指纹前须核对速度输出、实例矩阵和不透明片元的材质读取。
-    const bool standardVelocity = renderContext_.backend() == RenderBackend::OpenGL &&
+    const bool standardSurface = renderContext_.backend() == RenderBackend::OpenGL && geometryPath.empty() &&
         record.pass == ShaderPassType::Forward && record.techniqueName == DefaultLitShaderName() &&
-        geometryPath.empty() && standardVelocityDefines(record.defines) &&
-        sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0x9b5c8c410fce6919ull;
-    record.standardVelocityRevision = standardVelocity ? record.shader->programRevision() : 0;
+        sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0xd6ac93715c02c840ull;
+    record.standardSurfaceRevision = standardSurface ? record.shader->programRevision() : 0;
+    record.standardVelocityRevision = standardVelocityDefines(record.defines) ? record.standardSurfaceRevision : 0;
     if (!hadProgram) {
         ++stats_.programCount;
         if (!record.defines.empty()) ++stats_.variantCount;

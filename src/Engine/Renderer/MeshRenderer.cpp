@@ -1032,7 +1032,7 @@ std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInp
 
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
     RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView,
-    FroxelTemporalHistory* fogHistory, glm::vec2 displayPixelsPerScenePixel) {
+    FroxelTemporalHistory* fogHistory, glm::vec2 displayPixelsPerScenePixel, const CameraView* previousStableView) {
     resetFrameStats(options);
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
@@ -1157,7 +1157,11 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     }
     if (!surface.normalRoughness.isValid() &&
         (wantsAo || (!multisampled && options.exportNormalRoughness) || wantsReflectionTrace)) {
-        surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias, wantsAo, precipitation);
+        // 独立导出的法线必须能单独分配失败，不影响调用方读取速度。
+        const bool shareVelocity = !multisampled && !options.exportNormalRoughness && options.needsSceneVelocity() &&
+            renderContext_.backend() == RenderBackend::OpenGL;
+        surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias,
+            wantsAo, precipitation, stableView, shareVelocity ? previousStableView : nullptr);
     }
     ScreenSpaceAoOutput ao;
     if (wantsAo && surface.depth.isValid()) {
@@ -1334,6 +1338,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     auto& framebuffer = compositeTarget.framebuffer();
     output.hdr = sceneTarget;
     output.normalRoughness = surface.normalRoughness;
+    output.velocity = surface.velocity;
     if (exportOpaque) output.opaqueColor = addOpaqueColorSnapshot(rg, sceneTarget, scenePass, compositeTarget);
     if ((!multisampled || resolveOpaque) && (options.exportDepthHierarchy || traceReflections)) {
         if (!sceneDepthHierarchy_)

@@ -5,6 +5,7 @@
 #include <Renderer/RenderFrameOptions.h>
 #include <Renderer/Billboard.h>
 #include <Renderer/Surface/Precipitation.h>
+#include <Renderer/Surface/SceneVelocityPass.h>
 #include <Renderer/Volume/AnalyticFog.h>
 #include <Renderer/Shadow/LocalShadow.h>
 #include <memory>
@@ -47,6 +48,7 @@ struct ScenePassOutput {
     std::shared_ptr<const ClusterLightGrid> clusterLights;
     RenderGraphResourceHandle opaqueColor;
     RenderGraphResourceHandle normalRoughness;
+    SceneVelocityOutputs velocity;
     RenderGraphResourceHandle ambientOcclusion;
     RenderGraphResourceHandle ambientOcclusionHalf;
     ScreenSpaceAoAlgorithm screenSpaceAoAlgorithm = ScreenSpaceAoAlgorithm::Ssao;
@@ -65,7 +67,8 @@ public:
     // 当场景投影带抖动时，以 stableView 拟合阴影。省略时复用 view。
     ScenePassOutput render(const RenderFrameInput& input, const CameraView& view, RenderGraph& rg,
         const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView = nullptr,
-        FroxelTemporalHistory* fogHistory = nullptr, glm::vec2 displayPixelsPerScenePixel = glm::vec2(1.f));
+        FroxelTemporalHistory* fogHistory = nullptr, glm::vec2 displayPixelsPerScenePixel = glm::vec2(1.f),
+        const CameraView* previousStableView = nullptr);
     void handleUnwrittenScene(const RenderGraph& graph, const ScenePassOutput& output);
     bool resize(int width, int height);
     bool hasValidTarget() const;

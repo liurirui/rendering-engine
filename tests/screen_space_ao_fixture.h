@@ -21,7 +21,7 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     using namespace realtimerenderingengine;
     using compute_test::require;
     const glm::ivec2 extent(101, 69);
-    const Camera camera({0.f, 0.f, 3.f});
+    Camera camera({0.f, 0.f, 3.f});
     const auto view = camera.getView(float(extent.x) / extent.y);
     AssetManager assets(context, ".");
     Scene scene("Screen-space ambient occlusion");
@@ -270,6 +270,38 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     endFrame();
     require(mixed.color && mixed.ambientOcclusion && mixed.appliedScreenSpaceAo == algorithm,
         "outdoor sky suppressed ambient occlusion on lit geometry");
+    if (context.backend() == RenderBackend::OpenGL) {
+        // 同一面墙上增加速度导出，不应再画一遍几何。相机右移，稳定网格上的墙面向左移动。
+        require(mixed.sceneNormalRoughness, "standalone normal attachment missing");
+        const auto visibility = readPixels(*mixed.ambientOcclusion)[index(center)].r;
+        const auto passes = renderer.getLastRenderGraphStats().passCount;
+        options.exportNormalRoughness = false;
+        options.exportSceneVelocity = true;
+        // 启用速度的第一帧记录物体姿态，下一帧才有可比较的前一帧世界矩阵。
+        beginFrame();
+        renderer.renderFrame(outdoor, camera, options);
+        endFrame();
+        camera.setPosition({.1f, 0.f, 3.f});
+        beginFrame();
+        const auto combined = renderer.renderFrame(outdoor, camera, options);
+        endFrame();
+        require(combined.sceneVelocity && combined.sceneVelocityValidity &&
+            combined.ambientOcclusion && renderer.getLastRenderGraphStats().passCount == passes,
+            "compatible velocity and normal outputs did not share one geometry pass");
+        const auto velocity = readPixels(*combined.sceneVelocity)[index(center)];
+        const float expectedX = -.5f * view.projection[0][0] * .1f / 3.f;
+        require(readPixels(*combined.sceneVelocityValidity)[index(center)].r > .99f &&
+            std::abs(velocity.x - expectedX) < .0001f && std::abs(velocity.y) < .0001f &&
+            readPixels(*combined.ambientOcclusion)[index(center)].r == visibility,
+            "combined surface pass changed the wall visibility or stable velocity");
+        const Camera cut(camera.position());
+        beginFrame();
+        const auto reset = renderer.renderFrame(outdoor, cut, options);
+        endFrame();
+        require(reset.ambientOcclusion && reset.sceneVelocityValidity &&
+            readPixels(*reset.sceneVelocityValidity)[index(center)].r == 0.f,
+            "camera change carried motion across a cut or lost ambient occlusion");
+    }
 }
 
 } // 命名空间 surface_test 结束

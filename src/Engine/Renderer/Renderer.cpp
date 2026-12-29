@@ -530,7 +530,8 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         history->fogHistory.reset();
     }
     const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options, materialMipBias, &frame.view,
-        fogHistory, glm::vec2(displayExtent_) / glm::vec2(extent));
+        fogHistory, glm::vec2(displayExtent_) / glm::vec2(extent),
+        frame.previousStableView ? &*frame.previousStableView : nullptr);
     upscaleInput.hdr = sceneOutput.hdr;
     upscaleInput.depth = sceneOutput.singleSampleDepth;
     // 快门在未抖动的单采样网格工作，让颜色、深度和速度对齐。
@@ -552,12 +553,14 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     }
     RenderGraphExportHandle velocityExport, validityExport, foregroundMotionExport;
     ReprojectionExports reprojection;
-    SceneVelocityOutputs velocity;
+    auto velocity = sceneOutput.velocity;
     RenderGraphResourceHandle feedbackMotion;
     if ((options.needsSceneVelocity() || useShutter) && sceneOutput.surfaceQueue) {
-        velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
-            extent, rasterView, frame.view, frame.previousStableView,
-            options.needsForegroundMotion() || options.needsDepthValidatedHistory(), materialMipBias);
+        if (!velocity.velocity.isValid()) {
+            velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
+                extent, rasterView, frame.view, frame.previousStableView,
+                options.needsForegroundMotion() || options.needsDepthValidatedHistory(), materialMipBias);
+        }
         upscaleInput.motion = velocity.velocity;
         upscaleInput.motionValidity = velocity.validity;
         if (upscaleInput.motion.isValid()) {

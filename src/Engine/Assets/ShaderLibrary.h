@@ -56,7 +56,7 @@ enum class ShaderPassType {
     Debug
 };
 
-enum class SurfaceShaderVariant { RigidVelocity, NormalRoughness, ReflectionTerms, ReflectionWithNormals };
+enum class SurfaceShaderVariant { RigidVelocity, NormalRoughness, ReflectionTerms, ReflectionWithNormals, VelocityWithNormals };
 
 struct ShaderPassDesc {
     std::string vertexPath;
@@ -224,6 +224,8 @@ private:
         std::uint64_t sharedFragmentRevision = 0;
         std::uint64_t standardShadowRevision = 0;
         std::uint64_t standardVelocityRevision = 0;
+        // 只有已核验的内置表面程序支持三附件布局。宿主替换程序后恢复两个独立阶段。
+        std::uint64_t standardSurfaceRevision = 0;
     };
 
     struct ComputeProgramRecord {
