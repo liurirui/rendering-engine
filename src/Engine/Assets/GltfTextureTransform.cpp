@@ -971,7 +971,9 @@ bool GltfInput::readMeshSettings(ModelAsset& model) const {
                 }
                 const auto levels = array(field(settings, "lods"));
                 if (levels.empty()) continue;
-                check(!mesh.deformation && mesh.material && mesh.indices.size() <= UINT32_MAX);
+                // 各级只替换索引，蒙皮继续使用原顶点的关节和权重。未提供表情误差，不能自动简化 morph。
+                check((!mesh.deformation || mesh.deformation->morphTargets.empty()) &&
+                    mesh.material && mesh.indices.size() <= UINT32_MAX);
                 MeshPrimitive part{"surface", "surface"};
                 MeshLevel first;
                 first.range.indexCount = static_cast<std::uint32_t>(mesh.indices.size());

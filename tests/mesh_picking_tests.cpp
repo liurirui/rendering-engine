@@ -43,6 +43,18 @@ void verifyProjectedLod() {
         "LOD hysteresis lost its entry or exit threshold");
     require(at(40, -1, -2) == 0 && at(40, -1, 1, 2000) == 0 && at(.05f, 2) == 0,
         "LOD ignored scale, resolution or near plane");
+    // 绑定姿态处在 40 米以外。关节移到 20 米处或放大两倍都必须恢复原级。
+    MeshPose pose;
+    pose.joints.emplace_back(1.f);
+    glm::mat4 world(1.f);
+    world[3].z = -40.f;
+    const auto animated = [&] { return projectedMeshLevel(part, world, camera, 1000, 2.f, {}, &pose); };
+    require(animated() == 1, "identity skin lost the static LOD");
+    pose.joints[0][3].z = 20.f;
+    require(animated() == 0, "near animated joint did not restore detail");
+    pose.joints[0][3].z = 0.f;
+    pose.joints[0][0].x = 2.f;
+    require(animated() == 0, "animated scale was not included in LOD");
     part.levels[1].geometricError = 0.f;
     require(at(900, 2) == 0, "legacy manual levels were selected automatically");
 }

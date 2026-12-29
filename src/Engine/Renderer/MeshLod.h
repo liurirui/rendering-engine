@@ -2,30 +2,39 @@
 
 #include <Assets/AssetTypes.h>
 #include <Base/Camera.h>
+#include <Scene/MeshPose.h>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 NAMESPACE_START
 
-// 仅对已验证的静态层级使用。按未抖动的显示网格计算，动态分辨率不会改变选级阈值。
+// 按未抖动的显示网格计算，动态分辨率不会改变选级阈值。蒙皮各级必须保留原有权重分区。
 inline std::size_t projectedMeshLevel(const MeshPrimitive& part, const glm::mat4& world,
-    const CameraView& camera, int displayHeight, float budgetPixels, std::optional<std::size_t> previous) {
+    const CameraView& camera, int displayHeight, float budgetPixels, std::optional<std::size_t> previous,
+    const MeshPose* pose = nullptr) {
     if (part.levels.size() < 2 || part.levels[1].geometricError <= 0.f ||
         displayHeight <= 0 || !std::isfinite(budgetPixels) || budgetPixels <= 0.f) return 0;
 
     const auto& bounds = part.levels.front().bounds;
     if (!bounds.isValid()) return 0;
     const auto localToView = camera.view * world;
-    const auto eye = bounds.transformed(localToView);
-    const float depth = -eye.max.z;
-    if (!(depth > Camera::nearPlane)) return 0;
-
-    // 最大奇异值平方以 AᵀA 的最大绝对行和为界，非均匀缩放及父节点产生的剪切也适用。
-    const glm::mat3 basis(localToView);
-    const glm::mat3 gram = glm::transpose(basis) * basis;
+    float depth = std::numeric_limits<float>::max();
     float scale2 = 0.f;
-    for (int i = 0; i < 3; ++i)
-        scale2 = (std::max)(scale2, glm::dot(glm::abs(gram[i]), glm::vec3(1.f)));
+    const auto include = [&](const glm::mat4& transform) {
+        depth = (std::min)(depth, -bounds.transformed(transform).max.z);
+        // 最大奇异值平方以 AᵀA 的最大绝对行和为界，适用于非均匀缩放及剪切。
+        const glm::mat3 basis(transform);
+        const glm::mat3 gram = glm::transpose(basis) * basis;
+        for (int i = 0; i < 3; ++i)
+            scale2 = (std::max)(scale2, glm::dot(glm::abs(gram[i]), glm::vec3(1.f)));
+    };
+    // 保留零权重顶点的原始位置。动画中手臂伸向镜头或骨骼放大时，按最保守的投影选级。
+    include(localToView);
+    if (pose) {
+        for (const auto& joint : pose->joints) include(localToView * joint);
+    }
+    if (!(depth > Camera::nearPlane)) return 0;
     const float focal = .5f * displayHeight * std::abs(camera.projection[1][1]);
     const float pixelsPerUnit = focal * std::sqrt(scale2) / depth;
     if (!std::isfinite(pixelsPerUnit) || pixelsPerUnit <= 0.f) return 0;

@@ -105,7 +105,9 @@ RenderFrameInput extractSceneAt(Scene& scene, float time) {
             if (geometry->deformation) {
                 instance.deformation = std::make_shared<const MeshDeformationFrame>(MeshDeformationFrame{
                     geometry, scene.meshPoseForMember(*node, *mesh, &modelMatrices)});
-            } else if (mesh->lod == 0) {
+            }
+            if (mesh->lod == 0 && (!geometry->deformation ||
+                (geometry->deformation->morphTargets.empty() && instance.deformation->pose))) {
                 const auto* part = mesh->matchedPrimitive();
                 if (part && part->levels.size() > 1 && part->levels[1].geometricError > 0.f)
                     instance.lodPrimitive = std::shared_ptr<const MeshPrimitive>(geometry, part);
@@ -180,8 +182,9 @@ RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const Re
             std::optional<std::size_t> old;
             if (last && last->selectedLevel < part.levels.size() &&
                 last->range == part.levels[last->selectedLevel].range) old = last->selectedLevel;
+            const auto* pose = instance.deformation ? &*instance.deformation->pose : nullptr;
             instance.selectedLevel = projectedMeshLevel(part, instance.worldMatrix, view,
-                requestedDisplayExtent_.y, options.lodErrorPixels, old);
+                requestedDisplayExtent_.y, options.lodErrorPixels, old, pose);
             const auto& level = part.levels[instance.selectedLevel];
             instance.range = level.range;
             instance.localBounds = level.bounds;

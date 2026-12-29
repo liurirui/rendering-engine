@@ -55,7 +55,7 @@ struct RenderInstance {
     std::shared_ptr<const MeshDeformationFrame> deformation;
     // 显式前姿态来自上一成功提交，几何和网格范围必须与当前实例匹配。
     std::shared_ptr<const MeshDeformationFrame> previousDeformation;
-    // Scene 入口只为显式提供多级误差的静态段保留此别名。直接提交帧的宿主自行指定 range。
+    // Scene 入口仅为带多级误差的静态段和纯蒙皮段保留此别名。直接提交帧的宿主自行指定 range。
     std::shared_ptr<const MeshPrimitive> lodPrimitive;
     std::size_t selectedLevel = 0;
     // 可选的同版本 CPU 几何，仅用于细化刚体的近场包围盒查询。
