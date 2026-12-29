@@ -86,9 +86,13 @@ void ViewerSession::prepareCharacter(bool play, bool newCharacter) {
     const auto centre = bounds.center();
     const float radius = glm::length(bounds.extents());
     if (!newCharacter) return;
-    auto& floor = scene_.getRootChildren().front()->getTransform();
-    floor.setLocalPosition({centre.x, bounds.min.y - .08f * radius, centre.z});
-    floor.setLocalScale(glm::vec3(.16f * radius));
+    auto& floor = *scene_.getRootChildren().front();
+    // 该舞蹈片段整轮采样的鞋底最低点约为 -0.027 米。展台固定在此高度，不随抬脚起伏。
+    constexpr float stageHeight = -.027f;
+    const float scale = .16f * radius;
+    const float localTop = floor.getMeshes().front()->localBounds.max.y;
+    floor.getTransform().setLocalPosition({centre.x, stageHeight - scale * localTop, centre.z});
+    floor.getTransform().setLocalScale(glm::vec3(scale));
     // 该 Collada 示例的透明材质在普通展示中不可见。只为展台实例设置不透明材质。
     for (const auto* node : scene_.getMeshNodes()) {
         if (scene_.modelPlaybackRootId(node->getId()) != character_) continue;
@@ -162,11 +166,17 @@ Scene& ViewerSession::initializeScene(AssetManager& assets, ViewerLegacyScene le
             throw std::runtime_error("Weighted transparency demo geometry unavailable.");
         camera_.setPosition({0.f, 0.f, 4.f});
         break;
-    case ViewerSceneKind::Character:
+    case ViewerSceneKind::Character: {
         if (!createViewerFloor(scene_, assets)) throw std::runtime_error("Character showcase floor unavailable.");
         scene_.setEnvironmentHdrPath("resources/textures/hdr/newport_loft.hdr");
-        scene_.addDirectionalLight({-.5f, -.8f, -.5f}, glm::vec3(1.f), 2.f);
+        auto& key = scene_.addDirectionalLight({-.5f, -.8f, -.5f}, glm::vec3(1.f), 2.f);
+        // 首级覆盖默认机位下的舞台，后两级保留拉远相机时的投影。
+        auto& shadow = key.getLight()->directionalShadow;
+        shadow.width = shadow.height = 1024;
+        shadow.cascadeCount = 3;
+        shadow.splitLambda = .6f;
         break;
+    }
     case ViewerSceneKind::Default:
         initializeLegacyScene(assets, legacyScene);
         break;
