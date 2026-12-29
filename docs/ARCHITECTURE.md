@@ -392,7 +392,9 @@ Viewer 首次启动保留命令行参数。项目替换成功后，两个窗口�
 
 风汐岛的湖心城与写实 PBR 分别使用项目键 `viewer-harbor` 与 `viewer-harbor-pbr`。新建时，`ViewerProjects::create` 从场景条目的 `projectTemplate` 读取 `resources/levels/Windtide.renderproj` 或 `resources/levels/WindtidePbr.renderproj`。模板使用正式项目加载器，恢复模型、层级、材质覆盖、灯光参数和机位。初次保存要选择自己的文件。显式打开已有项目或回到已另存的场景时直接读取用户文件，避免先导入一次模板或恢复已删除的模型。
 
-从普通菜单或 `--scene` 新建这两个预设时，Example 在模板加载后检查项目资源目录中的可选演出模型。`addIslandPerformers` 通过 AssetManager 和 ProjectDocument 建立模型实例、分组与机位。`applyStageMaterials` 按演出模型的材质槽名设置实例覆盖，保留导入贴图、遮罩和双面状态。湖心城为脸、眼睛与服装设置不同的 Toon 明暗响应，写实版沿用 Lit 并区分皮肤、头发和眼睛的粗糙度。居民的材质与树木摆放直接保存在两个场景模板中。
+两版模板各放置 21 个居民实例。湖心城使用原版居民网格，皮肤通过 Toon 面部遮罩调节明暗分界。写实 PBR 使用同目录下的 `*Pbr.glb`，头部比例和法线独立，使用原骨架和动作。肤色贴图使用 sRGB，`ComplexionMR` 的 R 通道是环境遮蔽，G 是粗糙度，B 是金属度。法线与遮罩按线性数据读取。两版共用衣料、发束等纹理，材质覆盖与摆放由模板保存。
+
+从普通菜单或 `--scene` 新建这两个预设时，Example 在模板加载后检查项目资源目录中的可选演出模型。`addIslandPerformers` 通过 AssetManager 和 ProjectDocument 建立模型实例、分组与机位。`applyStageMaterials` 按演出模型的材质槽名设置实例覆盖，保留导入贴图、遮罩和双面状态。湖心城为脸、眼睛与服装设置不同的 Toon 明暗响应，写实版沿用 Lit 并区分皮肤、头发和眼睛的粗糙度。可选演出模型保留原造型。
 
 初始布置在候选文档发布前完成，保留原启动机位，清空布置命令并标记初始保存点。动作由 Scene 中的模型播放器推进。没有演出模型时跳过整组。显式打开文件时只使用文档内的记录。
 

@@ -105,7 +105,7 @@ void addEveningSun(Scene& scene, vec3 direction, vec3 color, float intensity) {
     placeLight(scene, "斜阳 · 主光",{-15,48,24},sun);
 }
 
-// 演出模型使用各自的材质槽名。只调整已知部位的线性底色，保留原贴图、遮罩和双面设置。
+// 只在示例里识别两套演出资源的材质槽，保留模型自带的贴图、遮罩和双面设置。
 void applyStageMaterials(const SceneNode& node, bool toon) {
     for (const auto& mesh : node.getMeshes()) {
         const auto source = mesh->effectiveMaterialAsset();
@@ -114,30 +114,37 @@ void applyStageMaterials(const SceneNode& node, bool toon) {
         const bool face = name == "02 脸" || name == "01 颜" || name == "02 颜2" || name == "03 二重";
         const bool skin = face || name == "03 皮肤" || name == "21 肌";
         const bool eyes = name == "04 眼睛" || name == "09 目" || name == "10 星目";
+        const bool sclera = name == "01 眼白" || name == "08 白目";
         const bool hair = name == "05 头发" || name == "11 髮" || name == "12 髮2";
         MaterialOverrides look;
         const auto set = [&](const char* field, const MaterialValue& value) {
             if (!look.set(field, value)) throw std::runtime_error(std::string("Invalid plaza material field: ") + field);
         };
-        if (skin) set("baseColor", vec3(.71f, .556f, .535f));
+        if (skin) set("baseColor", toon ? vec3(.79f, .66f, .628f) : vec3(.71f, .556f, .512f));
+        if (sclera) set("baseColor", vec3(.73f, .715f, .69f));
         if (name == "08 袜子") set("baseColor", vec3(.57f, .58f, .65f));
         if (toon) {
             // 让面部的明暗过渡跨过鼻翼和唇缘，衣物仍保留较窄的色阶。
             set("shadingModel", ShadingModel::Toon);
             set("toon.light", skin ? vec3(.284f, .26f, .25f) : vec3(.26f, .263f, .28f));
-            set("toon.shadow", skin ? vec3(.156f, .116f, .122f) : vec3(.084f, .085f, .108f));
-            set("toon.highlight", vec3(skin ? .00055f : .001f));
-            set("toon.rim", skin ? vec3(.013f, .01f, .009f) : vec3(.019f, .022f, .034f));
+            set("toon.shadow", skin ? vec3(.176f, .14f, .165f) : vec3(.092f, .093f, .139f));
+            set("toon.highlight", vec3(hair ? .024f : eyes ? .033f : .001f));
+            set("toon.highlightThreshold", hair ? .91f : .96f);
+            set("toon.rim", skin ? vec3(.015f, .013f, .015f) : vec3(.035f, .049f, .073f));
             set("toon.rimThreshold", .77f);
-            set("toon.halfLambert", skin || eyes);
-            set("toon.threshold", skin ? .53f : .26f);
-            set("toon.feather", face ? .39f : .23f);
+            set("toon.halfLambert", skin || eyes || sclera);
+            set("toon.threshold", skin ? .46f : .29f);
+            set("toon.feather", face ? .24f : .083f);
         } else if (eyes) {
-            set("roughness", .32f);
+            set("roughness", .21f);
+            set("clearcoat", .7f);
+            set("clearcoatRoughness", .13f);
+        } else if (sclera) {
+            set("roughness", .38f);
         } else if (hair) {
-            set("roughness", .55f);
+            set("roughness", .49f);
         } else if (skin) {
-            set("roughness", .68f);
+            set("roughness", face ? .61f : .72f);
         }
         if (!look.empty()) mesh->publishMaterialOverrides(std::move(look));
     }
