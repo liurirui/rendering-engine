@@ -307,6 +307,12 @@ static std::shared_ptr<MeshAsset> processMesh(const aiMesh* mesh, ModelAsset& mo
         if (meshAsset->hasTangents) {
             vertex.tangent = glm::vec3(mesh->mTangents[i].x, mesh->mTangents[i].y, mesh->mTangents[i].z);
             vertex.bitangent = glm::vec3(mesh->mBitangents[i].x, mesh->mBitangents[i].y, mesh->mBitangents[i].z);
+            // 切线与法线平行时，Assimp 正交化可能产生非有限值。沿用缺失切线的约定，
+            // 让顶点着色器按变形后的法线构造正交基，保留同一网格中其他顶点的贴图方向。
+            if (!finiteVector(vertex.tangent) || !finiteVector(vertex.bitangent)) {
+                vertex.tangent = glm::vec3(0.f);
+                vertex.bitangent = glm::vec3(0.f);
+            }
         }
         meshAsset->vertices.push_back(vertex);
     }

@@ -1019,6 +1019,21 @@ void verifyScheduledImport(const fs::path& fixtures) {
     }
 }
 
+void verifyDegenerateTangents(const fs::path& fixtures) {
+    const auto imported = importModelAsset((fixtures / "tangent_basis.obj").generic_string());
+    require(imported && imported->model->meshes.size() == 1, "tangent fixture import failed");
+    const auto& mesh = *imported->model->meshes.front();
+    require(mesh.hasTangents && mesh.vertices.size() == 6, "tangent fixture lost its basis");
+    for (const auto& vertex : mesh.vertices) {
+        require(std::isfinite(glm::dot(vertex.tangent, vertex.tangent)) &&
+            std::isfinite(glm::dot(vertex.bitangent, vertex.bitangent)), "invalid tangent reached a mesh");
+        // 第二个三角形的 UV 和法线给出有效的切线，不能按整张网格禁用法线贴图。
+        if (vertex.position.x >= 2.f)
+            require(std::abs(vertex.tangent.x) > .99f && std::abs(vertex.bitangent.y) > .99f,
+                "valid adjacent tangent was lost");
+    }
+}
+
 void verifyCompanions(const fs::path& fixtures) {
     const auto obj = importModelAsset((fixtures / "legacy.obj").generic_string());
     require(obj && !obj->model->meshes.empty() && obj->model->meshes.front()->material &&
@@ -1078,6 +1093,7 @@ int main(int argc, char** argv) try {
     verifyTextureSelection(argv[1]);
     verifyEmbedded(argv[1]);
     verifyCompanions(argv[1]);
+    verifyDegenerateTangents(argv[1]);
     verifyScheduledImport(argv[1]);
     return 0;
 } catch (const std::exception& error) {
