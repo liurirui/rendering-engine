@@ -9,6 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace realtimerenderingengine {
 namespace {
@@ -104,21 +105,43 @@ void addEveningSun(Scene& scene, vec3 direction, vec3 color, float intensity) {
     placeLight(scene, "斜阳 · 主光",{-15,48,24},sun);
 }
 
-// 只覆盖实例的色阶，保留模型的纹理、遮罩和双面设置。
-void applyStageToon(const SceneNode& node) {
+// 演出模型使用各自的材质槽名。只调整已知部位的线性底色，保留原贴图、遮罩和双面设置。
+void applyStageMaterials(const SceneNode& node, bool toon) {
     for (const auto& mesh : node.getMeshes()) {
+        const auto source = mesh->effectiveMaterialAsset();
+        if (!source) continue;
+        const std::string_view name = source->name;
+        const bool face = name == "02 脸" || name == "01 颜" || name == "02 颜2" || name == "03 二重";
+        const bool skin = face || name == "03 皮肤" || name == "21 肌";
+        const bool eyes = name == "04 眼睛" || name == "09 目" || name == "10 星目";
+        const bool hair = name == "05 头发" || name == "11 髮" || name == "12 髮2";
         MaterialOverrides look;
-        if (!look.set("shadingModel", ShadingModel::Toon) ||
-            !look.set("toon.light", vec3(.277f, .259f, .248f)) ||
-            !look.set("toon.shadow", vec3(.091f, .076f, .097f)) ||
-            !look.set("toon.highlight", vec3(.002f)) ||
-            !look.set("toon.rim", vec3(.038f, .041f, .060f)) ||
-            !look.set("toon.threshold", .235f) || !look.set("toon.feather", .25f) ||
-            !look.set("toon.rimThreshold", .77f))
-            throw std::runtime_error("Cannot prepare the plaza material.");
-        mesh->publishMaterialOverrides(std::move(look));
+        const auto set = [&](const char* field, const MaterialValue& value) {
+            if (!look.set(field, value)) throw std::runtime_error(std::string("Invalid plaza material field: ") + field);
+        };
+        if (skin) set("baseColor", vec3(.71f, .556f, .535f));
+        if (name == "08 袜子") set("baseColor", vec3(.57f, .58f, .65f));
+        if (toon) {
+            // 让面部的明暗过渡跨过鼻翼和唇缘，衣物仍保留较窄的色阶。
+            set("shadingModel", ShadingModel::Toon);
+            set("toon.light", skin ? vec3(.284f, .26f, .25f) : vec3(.26f, .263f, .28f));
+            set("toon.shadow", skin ? vec3(.156f, .116f, .122f) : vec3(.084f, .085f, .108f));
+            set("toon.highlight", vec3(skin ? .00055f : .001f));
+            set("toon.rim", skin ? vec3(.013f, .01f, .009f) : vec3(.019f, .022f, .034f));
+            set("toon.rimThreshold", .77f);
+            set("toon.halfLambert", skin || eyes);
+            set("toon.threshold", skin ? .53f : .26f);
+            set("toon.feather", face ? .39f : .23f);
+        } else if (eyes) {
+            set("roughness", .32f);
+        } else if (hair) {
+            set("roughness", .55f);
+        } else if (skin) {
+            set("roughness", .68f);
+        }
+        if (!look.empty()) mesh->publishMaterialOverrides(std::move(look));
     }
-    for (const auto& child : node.getChildren()) applyStageToon(*child);
+    for (const auto& child : node.getChildren()) applyStageMaterials(*child, toon);
 }
 
 } // 匿名命名空间
@@ -126,20 +149,25 @@ void applyStageToon(const SceneNode& node) {
 void addIslandPerformers(ViewerProject& project) {
     // GLB 自带蒙皮和循环动作。站位以广场铺地为基准，纵向偏移抵消各自鞋底的局部高度。
     const vec3 stage(4.f, 31.2f, -75.5f);
+    struct Portrait {
+        vec3 offset;
+        float yaw;
+    };
     struct Performer {
         const char* path;
         vec3 offset;
         double startSeconds;
-        vec3 portrait;
+        Portrait portrait;
     };
+    // 两人前后错开，减少斜阳下长投影的重叠。特写从各自站位出发，避开背景门前的人物。
     const Performer cast[] = {
-        {"resources/objects/yuanshen/animated/Venti.glb", {-.79f, .00537f, 0}, 1.47, {-.79f, 1.505f, 1.03f}},
-        {"resources/objects/yuanshen/animated/Furina.glb", {.79f, -.0093f, 0}, .08, {.79f, 1.529f, 1.15f}}
+        {"resources/objects/yuanshen/animated/Venti.glb", {-.79f, .00537f, .18f}, 1.47, {{.28f, 1.50f, 1.03f}, -105.f}},
+        {"resources/objects/yuanshen/animated/Furina.glb", {.79f, -.0093f, -.18f}, .08, {{-.32f, 1.538f, 1.15f}, -74.f}}
     };
     auto& session = project.session;
     auto& doc = session.document();
     std::vector<SceneNode::Id> actors;
-    std::vector<vec3> portraits;
+    std::vector<Portrait> portraits;
     for (const auto& role : cast) {
         if (!std::filesystem::exists(std::filesystem::u8path(project.assets.resolvePath(role.path)))) continue;
         const auto model = project.assets.loadModelAsset(role.path);
@@ -155,9 +183,9 @@ void addIslandPerformers(ViewerProject& project) {
         if (!root || !session.scene().setModelPlayback(id, playback))
             throw std::runtime_error(std::string("Cannot place plaza performer: ") + role.path);
         root->getTransform().setLocalPosition(stage + role.offset);
-        if (session.sceneEntry().kind == ViewerSceneKind::Windtide) applyStageToon(*root);
+        applyStageMaterials(*root, session.sceneEntry().kind == ViewerSceneKind::Windtide);
         actors.push_back(id);
-        portraits.push_back(role.portrait);
+        portraits.push_back({role.offset + role.portrait.offset, role.portrait.yaw});
     }
     if (actors.empty()) return;
     const auto group = doc.createGroup("风祷广场·演出");
@@ -167,15 +195,15 @@ void addIslandPerformers(ViewerProject& project) {
     // 追加机位，保留模板原有的机位编号和启动视角。
     auto& views = doc.cameras();
     const auto original = views.active();
-    const auto addView = [&](vec3 offset, float pitch, float fov) {
+    const auto addView = [&](vec3 offset, float yaw, float pitch, float fov) {
         auto& camera = session.camera();
         camera.setPosition(stage + offset);
-        camera.setOrientation(-90.f, pitch);
+        camera.setOrientation(yaw, pitch);
         camera.setVerticalFov(fov);
         if (!views.add()) throw std::runtime_error("Cannot add plaza camera.");
     };
-    addView({0, 1.04f, 3.64f}, -1.8f, 35.f);
-    for (const auto& portrait : portraits) addView(portrait, 0.f, 37.f);
+    addView({0, 1.04f, 3.64f}, -90.f, -1.8f, 35.f);
+    for (const auto& portrait : portraits) addView(portrait.offset, portrait.yaw, 0.f, 37.f);
     if (!views.select(original)) throw std::runtime_error("Cannot restore island camera.");
     // 以上是新文档的初始内容，用户的第一笔撤销不应拆掉场景。
     doc.history().clear();
