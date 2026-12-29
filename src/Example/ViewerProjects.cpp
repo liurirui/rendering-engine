@@ -104,6 +104,7 @@ std::unique_ptr<ViewerProject> ViewerProjects::create(ViewerSceneKind kind, View
         throw std::runtime_error(std::string("Cannot open scene template ") + source + ". " +
             project->session.document().status());
     }
+    if (source && isWindtide(kind)) addIslandPerformers(*project);
     return project;
 }
 

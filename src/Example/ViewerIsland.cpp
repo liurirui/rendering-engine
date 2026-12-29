@@ -1,8 +1,11 @@
 #include "ViewerScene.h"
+#include "ViewerProjects.h"
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Assets/MeshResource.h>
+#include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>
 #include <cmath>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -101,7 +104,83 @@ void addEveningSun(Scene& scene, vec3 direction, vec3 color, float intensity) {
     placeLight(scene, "斜阳 · 主光",{-15,48,24},sun);
 }
 
+// 只覆盖实例的色阶，保留模型的纹理、遮罩和双面设置。
+void applyStageToon(const SceneNode& node) {
+    for (const auto& mesh : node.getMeshes()) {
+        MaterialOverrides look;
+        if (!look.set("shadingModel", ShadingModel::Toon) ||
+            !look.set("toon.light", vec3(.277f, .259f, .248f)) ||
+            !look.set("toon.shadow", vec3(.091f, .076f, .097f)) ||
+            !look.set("toon.highlight", vec3(.002f)) ||
+            !look.set("toon.rim", vec3(.038f, .041f, .060f)) ||
+            !look.set("toon.threshold", .235f) || !look.set("toon.feather", .25f) ||
+            !look.set("toon.rimThreshold", .77f))
+            throw std::runtime_error("Cannot prepare the plaza material.");
+        mesh->publishMaterialOverrides(std::move(look));
+    }
+    for (const auto& child : node.getChildren()) applyStageToon(*child);
+}
+
 } // 匿名命名空间
+
+void addIslandPerformers(ViewerProject& project) {
+    // GLB 自带蒙皮和循环动作。站位以广场铺地为基准，纵向偏移抵消各自鞋底的局部高度。
+    const vec3 stage(4.f, 31.2f, -75.5f);
+    struct Performer {
+        const char* path;
+        vec3 offset;
+        double startSeconds;
+        vec3 portrait;
+    };
+    const Performer cast[] = {
+        {"resources/objects/yuanshen/animated/Venti.glb", {-.79f, .00537f, 0}, 1.47, {-.79f, 1.505f, 1.03f}},
+        {"resources/objects/yuanshen/animated/Furina.glb", {.79f, -.0093f, 0}, .08, {.79f, 1.529f, 1.15f}}
+    };
+    auto& session = project.session;
+    auto& doc = session.document();
+    std::vector<SceneNode::Id> actors;
+    std::vector<vec3> portraits;
+    for (const auto& role : cast) {
+        if (!std::filesystem::exists(std::filesystem::u8path(project.assets.resolvePath(role.path)))) continue;
+        const auto model = project.assets.loadModelAsset(role.path);
+        if (!model || model->animations.empty() || model->animations.front().durationSeconds <= role.startSeconds) {
+            Logger::Warn(std::string("Missing playable plaza animation: ") + role.path);
+            continue;
+        }
+        const auto id = doc.addModel(*model);
+        auto* root = session.scene().findNode(id);
+        ModelPlaybackState playback;
+        playback.sample.first = ModelClipSample{0, role.startSeconds};
+        playback.playing = true;
+        if (!root || !session.scene().setModelPlayback(id, playback))
+            throw std::runtime_error(std::string("Cannot place plaza performer: ") + role.path);
+        root->getTransform().setLocalPosition(stage + role.offset);
+        if (session.sceneEntry().kind == ViewerSceneKind::Windtide) applyStageToon(*root);
+        actors.push_back(id);
+        portraits.push_back(role.portrait);
+    }
+    if (actors.empty()) return;
+    const auto group = doc.createGroup("风祷广场·演出");
+    if (!group || !doc.reparent(actors, group, ProjectDocument::Keep::Local))
+        throw std::runtime_error("Cannot group plaza performers.");
+
+    // 追加机位，保留模板原有的机位编号和启动视角。
+    auto& views = doc.cameras();
+    const auto original = views.active();
+    const auto addView = [&](vec3 offset, float pitch, float fov) {
+        auto& camera = session.camera();
+        camera.setPosition(stage + offset);
+        camera.setOrientation(-90.f, pitch);
+        camera.setVerticalFov(fov);
+        if (!views.add()) throw std::runtime_error("Cannot add plaza camera.");
+    };
+    addView({0, 1.04f, 3.64f}, -1.8f, 35.f);
+    for (const auto& portrait : portraits) addView(portrait, 0.f, 37.f);
+    if (!views.select(original)) throw std::runtime_error("Cannot restore island camera.");
+    // 以上是新文档的初始内容，用户的第一笔撤销不应拆掉场景。
+    doc.history().clear();
+    doc.history().markSaved();
+}
 
 void addHarborEnvironment(Scene& scene, AssetManager& assets, ViewerSceneKind kind) {
     const bool pbrEnvironment = kind == ViewerSceneKind::WindtidePbr;

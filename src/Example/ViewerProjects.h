@@ -16,6 +16,9 @@ struct ViewerProject {
     ViewerSession session;
 };
 
+// 只用于新建的风汐岛模板，另存项目由文档恢复实际保留的演员和机位。
+void addIslandPerformers(ViewerProject& project);
+
 struct ViewerProjectUpdate {
     bool closeWindow = false;
     // 转交旧项目，让宿主在设备安全边界排空上传和上一帧引用。
