@@ -235,6 +235,7 @@ SceneNode::Id lightIcons(Scene& scene, const CameraView& view, const WorkspaceRe
         const auto clip = projection * node->getTransform().worldMatrix()[3];
         if (!clipPointToScreen(clip, image, p) || std::abs(clip.z) > clip.w) continue;
         if (!list) {
+            if (!node->isPickable()) continue;
             const float d = (p.x - mouse.x) * (p.x - mouse.x) + (p.y - mouse.y) * (p.y - mouse.y);
             if (d <= best) {
                 hit = node->getId();

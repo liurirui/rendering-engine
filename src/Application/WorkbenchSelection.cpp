@@ -135,6 +135,7 @@ void WorkbenchSelection::box(const Scene& scene, const PresentedViewport& view, 
     const auto projection = view.camera.viewProjection();
     std::unordered_set<Id> visited;
     for (const auto* node : scene.getVisibleRenderNodes()) {
+        if (!node->isPickable()) continue;
         const auto bounds = objectBounds(scene, *node, false);
         if (!bounds.isValid()) continue;
         const auto clip = projection * glm::vec4(bounds.center(), 1.f);

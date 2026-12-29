@@ -71,6 +71,9 @@ public:
 
     bool isVisibleSelf() const { return visible_; }
     void setVisible(bool visible) { visible_ = visible; }
+    // 只控制本节点的射线拾取和视口框选，不影响子节点、渲染或层级面板选择。
+    bool isPickable() const { return pickable_; }
+    void setPickable(bool pickable) { pickable_ = pickable; }
 
 private:
     friend class Scene;
@@ -94,6 +97,7 @@ private:
     SceneNode* parent_ = nullptr;
     bool sceneRoot_ = false;
     bool visible_ = true;
+    bool pickable_ = true;
 };
 
 NAMESPACE_END

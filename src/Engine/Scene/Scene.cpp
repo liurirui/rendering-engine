@@ -142,6 +142,7 @@ std::unique_ptr<SceneNode> Scene::copySubtree(const SceneNode& source) const {
         auto result = std::make_unique<SceneNode>(node.name_);
         copies.emplace(node.id_, result.get());
         result->visible_ = node.visible_;
+        result->pickable_ = node.pickable_;
         result->modelInstanceRoot_ = node.modelInstanceRoot_;
         result->light_ = node.light_;
         result->fogMedium_ = node.fogMedium_;
@@ -861,7 +862,7 @@ std::optional<MeshHit> Scene::pickRay(const glm::dvec3& origin, const glm::dvec3
 
     std::optional<MeshHit> best;
     for (const auto* node : updateAndCollectVisibleRenderNodes()) {
-        if (node->getMeshes().empty()) continue;
+        if (!node->isPickable() || node->getMeshes().empty()) continue;
         const auto& worldTransform = node->getTransform().worldMatrix();
         const glm::dmat4 world(worldTransform);
         const auto determinant = glm::determinant(world);

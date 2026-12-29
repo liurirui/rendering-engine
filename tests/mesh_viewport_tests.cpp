@@ -354,6 +354,23 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     draw();
     require(editor.selection().primary().mesh(scene) == &mesh && !editor.selectedFace() && outline.empty(),
         "default viewport click missed the mesh or highlighted a triangle");
+    if (!reopen) {
+        // 和风汐岛的天空一样，几何仍然显示，视口点选和框选都应穿过。
+        auto* background = scene.findNode(editor.selectedNodeId());
+        WorkbenchSelection box;
+        const glm::vec2 end = glm::vec2(width, height) - 1.f;
+        box.box(scene, previous, {1, 1}, end, false, false);
+        require(box.contains(background->getId()), "box fixture did not contain the mesh");
+        background->setPickable(false);
+        ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+        draw();
+        ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+        draw(0, "background");
+        box.box(scene, previous, {1, 1}, end, false, false);
+        require(!editor.selectedNodeId() && box.items().empty() && boxX.x > boxX.y && pixel[0] > pixel[1],
+            "background intercepted the click or box, retained its outline or disappeared");
+        background->setPickable(true);
+    }
     editor.setFacePicking(true);
     ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
     draw();

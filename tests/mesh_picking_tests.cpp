@@ -180,6 +180,12 @@ void verifyWorldDistance() {
         const auto hit = scene.pickRay({.15, .1, 4}, {0, 0, -scale});
         require(hit && hit->node == nearNode->getId() && hit->distance == 2, "ray magnitude affected picking");
     }
+    nearNode->setPickable(false);
+    const auto through = scene.pickRay({.15, .1, 4}, {0, 0, -1});
+    const auto copy = scene.copySubtree(*nearNode);
+    require(through && through->node == farNode->getId() && scene.isVisibleInHierarchy(nearNode) &&
+        copy && !copy->isPickable(), "non-pickable geometry blocked a ray, disappeared or lost its flag on copy");
+    nearNode->setPickable(true);
     nearNode->setVisible(false);
     require(cast().value().node == farNode->getId(), "huge scale lost a valid ray");
     require(!scene.pickRay({0, 0, 4}, {0, 0, 0}) &&
@@ -268,6 +274,11 @@ void verifyScreenLimits() {
         "viewport limits or far boundary incorrect");
     transform.setLocalPosition({0, 0, .9f});
     require(screen(32, 16).has_value(), "in-frustum point missed");
+    auto& background = *scene.getRootChildren().front();
+    background.setPickable(false);
+    require(!screen(32, 16) && !scene.pickViewport(CameraView{}, {32, 16}, {64, 32}),
+        "a background-only view did not return an empty pick");
+    background.setPickable(true);
     transform.setLocalPosition({0, 0, -2});
     require(!screen(32, 16), "point before near clip selected");
 }

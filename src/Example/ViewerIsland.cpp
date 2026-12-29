@@ -58,6 +58,7 @@ void addEnvironmentSurfaces(Scene& scene, AssetManager& assets, bool pbrEnvironm
         if (!node || !scene.reparent(node, parent))
             throw std::runtime_error("Cannot attach island environment surface");
         node->SetName(nodeName);
+        return node;
     };
 
     MeshAsset sky = environmentSurface("日照天空", { .1f, .5f, .9f }, "MATERIAL_OUTDOOR_SKY");
@@ -69,7 +70,8 @@ void addEnvironmentSurfaces(Scene& scene, AssetManager& assets, bool pbrEnvironm
         addSurfaceQuad(sky, p-u-v, p+u-v, p+u+v, p-u+v);
         addSurfaceQuad(sky, -p-u-v, -p-u+v, -p+u+v, -p+u-v);
     }
-    attach(sky, "viewer:windtide/sky", "晴空");
+    // 天空包围整座岛。让点击背景能清空选区，仍可从层级面板选中天空。
+    attach(sky, "viewer:windtide/sky", "晴空")->setPickable(false);
 
     MeshAsset water = environmentSurface("翡翠湖水", { .018f, .455f, .64f }, "MATERIAL_LAKE");
     auto& surface = water.material->material;
