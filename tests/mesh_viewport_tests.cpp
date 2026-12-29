@@ -1062,6 +1062,28 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     require(state().playing && state().sample.first && state().sample.first->clip == 0, "Play did not select the first source clip");
     draw(.25, "animation-playing");
     require(state().sample.first->seconds == .25, "animation host tick did not advance the selected clip");
+    // 从正在播放的 A 切到原本零权重的 B，再点回保留着播放位置的 A。
+    const auto selectClip = [&](const char* track, int index, const char* label) {
+        activate(panel->GetID(track));
+        draw();
+        require(!GImGui->OpenPopupStack.empty() && GImGui->OpenPopupStack.back().Window,
+            "playing clip selector did not open");
+        auto* popup = GImGui->OpenPopupStack.back().Window;
+        activate(ImHashStr(label, 0, popup->GetID(index)));
+    };
+    const auto playingA = latest;
+    selectClip("Clip B", 1, "Clip 2");
+    draw(.125, "animation-switch-b");
+    require(state().playing && state().sample.blend == 1.f && state().sample.second &&
+        state().sample.second->seconds == .125 && state().sample.first->seconds == .25 && latest != playingA,
+        "choosing the inactive B clip left A on screen");
+    selectClip("Clip A", 0, "Example");
+    require(state().playing && state().sample.blend == 0.f && state().sample.first->seconds == .25,
+        "reselecting A did not resume its saved time");
+    require(document.history().undo(scene) && state().sample.blend == 1.f &&
+        document.history().undo(scene) && !state().sample.second && state().sample.blend == 0.f,
+        "switching a clip and its weight was not a single edit");
+    draw();
     activate(panel->GetID("Pause"));
     draw(.125, "animation-paused");
     const auto paused = latest;

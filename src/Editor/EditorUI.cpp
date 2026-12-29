@@ -57,9 +57,10 @@ std::string animationItemLabel(const std::string& name, const char* prefix, std:
     return name.empty() ? prefix + std::to_string(index + 1) : name;
 }
 
-bool chooseAnimationClip(const char* label, const ModelAsset& asset, std::optional<ModelClipSample>& clip) {
+bool chooseAnimationClip(const char* label, const ModelAsset& asset, std::optional<ModelClipSample>& clip, float weight) {
     const auto current = clip ? animationItemLabel(asset.animations[clip->clip].name, uiText("Clip "), clip->clip) : uiText("Rest Pose");
-    if (!ImGui::BeginCombo(label, current.c_str())) return false;
+    const auto preview = current + " (" + std::to_string(std::lround(weight * 100.f)) + "%)";
+    if (!ImGui::BeginCombo(label, preview.c_str())) return false;
     bool changed = false;
     if (ImGui::Selectable(uiText("Rest Pose"), !clip) && clip) {
         clip.reset();
@@ -69,8 +70,8 @@ bool chooseAnimationClip(const char* label, const ModelAsset& asset, std::option
         ImGui::PushID(static_cast<int>(index));
         const auto name = animationItemLabel(asset.animations[index].name, uiText("Clip "), index);
         const bool selected = clip && clip->clip == index;
-        if (ImGui::Selectable(name.c_str(), selected) && !selected) {
-            clip = ModelClipSample{index, 0.};
+        if (ImGui::Selectable(name.c_str(), selected) && (!selected || weight == 0.f)) {
+            if (!selected) clip = ModelClipSample{index, 0.};
             changed = true;
         }
         if (selected) ImGui::SetItemDefaultFocus();
@@ -101,11 +102,17 @@ void drawModelAnimation(Scene& scene, SceneNode::Id selected, ProjectDocument& d
         !ImGui::CollapsingHeader(uiText("Animation"), ImGuiTreeNodeFlags_DefaultOpen)) return;
     const auto& asset = playback->asset();
     auto state = playback->state();
-    bool changed = chooseAnimationClip(uiText("Clip A"), asset, state.sample.first);
-    changed |= drawAnimationTime(uiText("Time A (s)"), asset, state.sample.first);
-    changed |= chooseAnimationClip(uiText("Clip B"), asset, state.sample.second);
-    changed |= drawAnimationTime(uiText("Time B (s)"), asset, state.sample.second);
-    changed |= ImGui::SliderFloat(uiText("Blend A to B"), &state.sample.blend, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    auto& sample = state.sample;
+    // 端点处另一轨既不求姿也不走时。点选该轨的动作时切过去，混合中则保留手调比例。
+    bool changed = chooseAnimationClip(uiText("Clip A"), asset, sample.first, 1.f - sample.blend);
+    if (changed && sample.first && sample.blend == 1.f) sample.blend = 0.f;
+    changed |= drawAnimationTime(uiText("Time A (s)"), asset, sample.first);
+    if (chooseAnimationClip(uiText("Clip B"), asset, sample.second, sample.blend)) {
+        if (sample.second && sample.blend == 0.f) sample.blend = 1.f;
+        changed = true;
+    }
+    changed |= drawAnimationTime(uiText("Time B (s)"), asset, sample.second);
+    changed |= ImGui::SliderFloat(uiText("Blend A to B"), &sample.blend, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 
     const auto hasPlayingClip = [&] {
         return (state.sample.first && state.sample.blend < 1.f) || (state.sample.second && state.sample.blend > 0.f);
