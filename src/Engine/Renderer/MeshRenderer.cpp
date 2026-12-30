@@ -993,16 +993,26 @@ std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInp
     const bool shelter = options.surfaceWeather.active() && renderContext_.backend() == RenderBackend::OpenGL;
     RenderQueueBuilder().build(input, view, *renderQueue, &renderContext_, shelter);
     auto& shaders = assetManager_.getShaderLibrary();
+    // 同一帧的形变深度程序只区分关节容量和表情输入。失败不复用，下一项仍可重新解析。
+    const RenderItem* lastDeformedCaster = nullptr;
     for (const auto index : renderQueue->shadowOrder) {
         auto& caster = renderQueue->items[index];
         if (!caster.deformation) continue;
+        if (lastDeformedCaster && lastDeformedCaster->deformation->jointCapacity == caster.deformation->jointCapacity &&
+            lastDeformedCaster->deformation->morph == caster.deformation->morph) {
+            caster.deformationShadowShader = lastDeformedCaster->deformationShadowShader;
+            caster.deformationShadowRevision = lastDeformedCaster->deformationShadowRevision;
+            continue;
+        }
         // 纯表情网格连续两帧处于中性时复用原顶点，此时没有形变宏或形变属性。
         const bool deformed = caster.deformation->jointCapacity || caster.deformation->morph;
         ShaderHandle handle(deformed ? ShaderLibrary::DeformedDepthShaderName() : ShaderLibrary::DepthOnlyShaderName());
         useDeformationDefines(handle, *caster.deformation);
         caster.deformationShadowShader = shaders.getPassStrict(handle, ShaderPassType::Shadow);
-        if (caster.deformationShadowShader)
+        if (caster.deformationShadowShader) {
             caster.deformationShadowRevision = shaders.standardShadowRevision(*caster.deformationShadowShader, handle);
+            lastDeformedCaster = &caster;
+        }
     }
     if (!hasLoggedRenderStats_ ||
         lastRenderStats_->submittedItems != renderQueue->stats.submittedItems ||

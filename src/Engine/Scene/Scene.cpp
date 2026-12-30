@@ -445,15 +445,24 @@ std::optional<MeshPose> Scene::meshPoseForMember(const SceneNode& node, const Me
     const auto& weights = playback.pose_->nodes[node.modelNode_].morphWeights[attachment];
     const auto& deformation = *geometry->deformation;
     const auto modelFromNode = [&](const SceneNode& entry) {
-        if (matrices) {
-            const auto found = matrices->transforms.find(&entry);
-            if (found != matrices->transforms.end()) return found->second;
-        }
         glm::dmat4 model(1.);
-        for (const auto* current = &entry; current != root; current = current->getParent())
+        for (const auto* current = &entry; ; current = current->getParent()) {
+            // 绑定表通常先列父骨骼。遇到同一播放根下算过的祖先，只补齐它到当前关节的一段。
+            if (matrices && current->modelRoot_ == root->getId()) {
+                const auto found = matrices->transforms.find(current);
+                if (found != matrices->transforms.end()) {
+                    if (current == &entry) return found->second;
+                    model = found->second * model;
+                    break;
+                }
+            }
+            if (current == root) {
+                // 根的源矩阵包含导入轴向和单位。排除场景放置，避免远离原点时丢失局部的关节位移。
+                model = glm::dmat4(playback.pose_->nodes[root->modelNode_].local) * model;
+                break;
+            }
             model = glm::dmat4(current->getTransform().getLocalMatrix()) * model;
-        // 根的源矩阵包含导入轴向和单位。排除场景放置，避免远离原点时丢失局部的关节位移。
-        model = glm::dmat4(playback.pose_->nodes[root->modelNode_].local) * model;
+        }
         if (matrices) matrices->transforms.emplace(&entry, model);
         return model;
     };
