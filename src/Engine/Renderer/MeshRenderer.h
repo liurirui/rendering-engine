@@ -8,6 +8,7 @@
 #include <Renderer/Surface/SceneVelocityPass.h>
 #include <Renderer/Volume/AnalyticFog.h>
 #include <Renderer/Shadow/LocalShadow.h>
+#include <chrono>
 #include <memory>
 #include "Renderer/RenderQueue.h"
 class RenderGraph;
@@ -172,7 +173,8 @@ private:
     std::string lastEnvironmentFailure_;
     std::unique_ptr<IBLSystem> iblSystem_;
     std::shared_ptr<RenderStats> lastRenderStats_ = std::make_shared<RenderStats>();
-    bool hasLoggedRenderStats_ = false;
+    bool queueReportPending_ = true;
+    std::chrono::steady_clock::time_point nextQueueReport_{};
 
   
 

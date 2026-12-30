@@ -1020,11 +1020,14 @@ std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInp
             lastDeformedCaster = &caster;
         }
     }
-    if (!hasLoggedRenderStats_ ||
+    // 相机移动会连续改变可见数量。分析器保留逐帧统计，日志只汇总最近的变化，避免在绘制前反复同步写盘。
+    queueReportPending_ = queueReportPending_ ||
         lastRenderStats_->submittedItems != renderQueue->stats.submittedItems ||
         lastRenderStats_->visibleItems != renderQueue->stats.visibleItems ||
         lastRenderStats_->culledItems != renderQueue->stats.culledItems ||
-        lastRenderStats_->transparentItems != renderQueue->stats.transparentItems) {
+        lastRenderStats_->transparentItems != renderQueue->stats.transparentItems;
+    const auto now = std::chrono::steady_clock::now();
+    if (queueReportPending_ && now >= nextQueueReport_) {
         Logger::Info("Render queue stats. submitted=" + std::to_string(renderQueue->stats.submittedItems) +
             ", visible=" + std::to_string(renderQueue->stats.visibleItems) +
             ", culled=" + std::to_string(renderQueue->stats.culledItems) +
@@ -1032,7 +1035,8 @@ std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInp
             ", opaque=" + std::to_string(renderQueue->stats.opaqueItems) +
             ", transparent=" + std::to_string(renderQueue->stats.transparentItems) +
             ", triangles=" + std::to_string(renderQueue->stats.visibleTriangles));
-        hasLoggedRenderStats_ = true;
+        queueReportPending_ = false;
+        nextQueueReport_ = now + std::chrono::seconds(1);
     }
     if (lastRenderStats_->missingUVs != renderQueue->stats.missingUVs) {
         for (const auto& issue : renderQueue->stats.missingUVs) {
