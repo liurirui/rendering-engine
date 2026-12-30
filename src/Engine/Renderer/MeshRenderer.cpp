@@ -228,7 +228,7 @@ struct ForwardDrawEffects {
 
 // 只在前向回调内借用当前视图和已经解析的阴影资源，不跨帧保存。
 struct ForwardLighting {
-    const CameraView& view;
+    CameraView view;
     const DirectionLight* mainLight;
     const glm::mat4& lightSpaceMatrix;
     const IBLSystem* iblSystem;
@@ -1271,6 +1271,21 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                 writeDepth ? renderQueue.get() : nullptr);
         };
         if (queue != ForwardQueue::Transparent) {
+            if (!renderQueue->skyboxOrder.empty()) {
+                // 局部顶点就是世界方向。去掉视图平移并令 clip.z = clip.w，
+                // 保留投影的 XY、宽高比和本帧抖动，避免盒角落在远裁面外。
+                auto sky = lighting;
+                sky.view.position = glm::vec3(0.f);
+                sky.view.view = glm::mat4(glm::mat3(view.view));
+                for (int column = 0; column < 4; ++column)
+                    sky.view.projection[column][2] = view.projection[column][3];
+                // 同一轮前向先写天空颜色。保留深度清屏值，让前景、雾和时域重建按背景处理。
+                renderContext->setDepthStencilState({false, false});
+                renderItemsWithMaterials(renderContext, assetManager_, sky, defaultLitShader,
+                    {renderQueue->items, renderQueue->skyboxOrder}, materialMipBias, false,
+                    {nullptr, nullptr, nullptr, nullptr, target.colorAttachments.size() == 4, timeSeconds, style, overcast},
+                    nullptr, localLightStats_, nullptr, renderQueue.get());
+            }
             const auto* occlusion = inputs.sampledTexture(ao.full);
             if (occlusion) {
                 runRenderCommand("Apply screen-space AO", [&] {

@@ -96,6 +96,7 @@ void RenderQueue::clear() {
     items.clear();
     shadowOrder.clear();
     shelterOrder.clear();
+    skyboxOrder.clear();
     opaqueOrder.clear();
     transparentOrder.clear();
     stats = RenderStats();

@@ -102,6 +102,7 @@ RenderFrameInput extractSceneAt(Scene& scene, float time) {
             instance.supportsNormalMapping = geometry->hasTexCoords && geometry->hasTangents;
             instance.castShadows = mesh->castShadows;
             instance.receiveShadows = mesh->receiveShadows;
+            instance.skybox = mesh->skybox;
             if (geometry->deformation) {
                 instance.deformation = std::make_shared<const MeshDeformationFrame>(MeshDeformationFrame{
                     geometry, scene.meshPoseForMember(*node, *mesh, &modelMatrices)});

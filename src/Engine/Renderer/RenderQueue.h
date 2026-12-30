@@ -23,7 +23,7 @@ struct RenderStats {
     uint32_t culledItems = 0;
     uint32_t invalidBoundsItems = 0;
     uint32_t shadowItems = 0;
-    uint32_t opaqueItems = 0;
+    uint32_t opaqueItems = 0; // 包含先写入不透明颜色的天空背景。
     uint32_t transparentItems = 0;
     uint64_t visibleTriangles = 0;
     // 当前提交的对象、网格槽、贴图槽和缺失坐标集，供宿主诊断。
@@ -51,6 +51,8 @@ public:
     RenderOrder shadowOrder;
     // 仅降水且有植被时生成。未受风物体复用原项，受风物体另用静止姿态。
     RenderOrder shelterOrder;
+    // 无限远背景保持提交顺序，只在前向阶段使用，不向表面阶段提供几何。
+    RenderOrder skyboxOrder;
     RenderOrder opaqueOrder;
     RenderOrder transparentOrder;
 

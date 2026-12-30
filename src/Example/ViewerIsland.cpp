@@ -74,8 +74,10 @@ void addEnvironmentSurfaces(Scene& scene, AssetManager& assets, bool pbrEnvironm
         addSurfaceQuad(sky, p-u-v, p+u-v, p+u+v, p-u+v);
         addSurfaceQuad(sky, -p-u-v, -p-u+v, -p+u+v, -p+u-v);
     }
-    // 天空包围整座岛。让点击背景能清空选区，仍可从层级面板选中天空。
-    attach(sky, "viewer:windtide/sky", "晴空")->setPickable(false);
+    // 保留原网格和项目指纹。顶点只提供天空方向，点击背景仍能清空选区。
+    auto* skyNode = attach(sky, "viewer:windtide/sky", "晴空");
+    skyNode->getMeshes().front()->skybox = true;
+    skyNode->setPickable(false);
 
     MeshAsset water = environmentSurface("翡翠湖水", { .018f, .455f, .64f }, "MATERIAL_LAKE");
     auto& surface = water.material->material;

@@ -42,6 +42,8 @@ struct ModelAsset;
         // 缺省范围绘制整个网格。显式范围的 localBounds 须包住该段全部顶点。
         std::optional<MeshRange> range;
         bool visible = true;
+        // 仅供围绕局部原点的封闭双面天空网格使用。背景随视图旋转，忽略场景放置。
+        bool skybox = false;
         // 风场只改变本帧渲染姿态。局部 y=0 为根，水平位移上限为高度乘该系数。
         float windBend = 0.f;
         // 同一资源的几何内容变化时更新，帧快照按值保存此版本。

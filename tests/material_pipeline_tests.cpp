@@ -5423,6 +5423,91 @@ static void verifyModelBudgets(FaultInjectingContext& context) {
         !keep->meshes.empty() && keep->meshes[0]->resource->isValid(), "pressure evicted active geometry or kept unused cache");
 }
 
+static void verifySkybox(FaultInjectingContext& context) {
+    AssetManager assets(context, ".");
+    Renderer renderer(context, assets);
+    Scene scene("Skybox");
+    MeshAsset box;
+    box.hasNormals = true;
+    box.material = std::make_shared<MaterialAsset>();
+    box.material->shader.defines = {"MATERIAL_OUTDOOR_SKY"};
+    box.material->material.doubleSided = true;
+    // 与风汐岛相同的半边长。三个坐标的正负分别由顶点索引的低三位表示。
+    for (unsigned i = 0; i < 8; ++i) {
+        const glm::vec3 point(i & 1 ? 515.f : -515.f, i & 2 ? 515.f : -515.f, i & 4 ? 515.f : -515.f);
+        box.vertices.push_back({point, glm::normalize(point)});
+        box.localBounds.encapsulate(point);
+    }
+    box.indices = {0,1,3,0,3,2, 4,6,7,4,7,5, 0,2,6,0,6,4, 1,5,7,1,7,3, 0,4,5,0,5,1, 2,3,7,2,7,6};
+    auto* node = attachViewerMesh(scene, assets, box, "test:skybox", true);
+    require(node, "skybox geometry missing");
+    node->getMeshes().front()->skybox = true;
+    RenderFrameOptions options;
+    options.exportSceneVelocity = options.exportNormalRoughness = true;
+    options.captureSceneHistory = true;
+    options.viewId = {1, 1};
+    // 旧盒子这个角距相机约 1060 米，瞄准它时中心落在 1000 米的远裁面之外。
+    Camera camera({152,68,177});
+    const auto ray = glm::normalize(glm::vec3(-515,515,-515) - camera.position());
+    camera.setOrientation(glm::degrees(std::atan2(ray.z, ray.x)), glm::degrees(std::asin(ray.y)));
+    camera.setVerticalFov(42.f);
+    const auto sample = [&](const Camera& view) {
+        const auto frame = renderer.renderFrame(scene, view, options);
+        auto pixels = readColor(context, frame.color);
+        // 没有太阳的程序天空，地平线、天顶和云层的蓝通道均大于 0.8，清屏色为黑。
+        for (const auto color : pixels) require(color.b > .8f, "skybox left part of the view uncovered");
+        for (const auto value : readColor(context, frame.currentSceneHistory))
+            require(value.a == 0.f, "skybox contributed finite depth to history");
+        for (const auto value : readColor(context, frame.sceneNormalRoughness))
+            require(value.a == 0.f, "skybox produced a screen-space reflection surface");
+        for (const auto value : readColor(context, frame.sceneVelocityValidity))
+            require(value.r == 0.f, "skybox produced rigid surface motion");
+        return pixels;
+    };
+    sample(camera);
+    camera.setPosition({0,0,0});
+    camera.setOrientation(0, 0);
+    const auto reference = sample(camera);
+    Camera other({0,0,0}, {0,1,0}, -90.f, 85.f);
+    options.viewId = {2, 1};
+    require(reference != sample(other), "skybox orientation did not follow the view");
+    options.viewId = {1, 1};
+    camera.setPosition({2500,0,0});
+    require(reference == sample(camera), "skybox changed with translation or with another view");
+    RenderQueue queue;
+    RenderQueueBuilder().build(extractRenderFrameInput(scene), camera.getView(1.f), queue);
+    require(queue.stats.visibleItems == 1 && queue.shadowOrder.empty() && queue.opaqueOrder.empty(),
+        "skybox entered a geometry pass or was culled");
+    options.upscaler = UpscalerMode::NativeTaa;
+    require(renderer.renderFrame(scene, camera, options).nativeTaaApplied, "skybox TAA did not start");
+    camera.setOrientation(30, 20);
+    const auto rotated = renderer.renderFrame(scene, camera, options);
+    require(rotated.nativeTaaApplied && rotated.previousStableView &&
+        readColor(context, rotated.currentSceneHistory) == readColor(context, rotated.temporalResolvedHistory),
+        "background mixed in a previous sky direction");
+    options.upscaler = UpscalerMode::Spatial;
+    node->setVisible(false);
+    require(readColor(context, renderer.renderFrame(scene, camera, options).color).front() == options.clearColor,
+        "hidden skybox still drew");
+    node->setVisible(true);
+
+    // 同样的盒子作为普通物体时，最近面在正前方 4 - 0.515 米，应覆盖天空并保留表面深度。
+    camera.setOrientation(0, 0);
+    box.material = std::make_shared<MaterialAsset>();
+    box.material->material.doubleSided = true;
+    box.material->material.emissiveColor.r = 5.f;
+    auto* foreground = attachViewerMesh(scene, assets, box, "test:skybox-foreground", false);
+    require(foreground, "foreground geometry missing");
+    foreground->getTransform().setLocalPosition({2504,0,0});
+    foreground->getTransform().setLocalScale(glm::vec3(.001f));
+    const auto mixed = renderer.renderFrame(scene, camera, options);
+    const auto history = readColor(context, mixed.currentSceneHistory);
+    const auto center = history[context.windowsWidth * (context.windowsHeight / 2) + context.windowsWidth / 2];
+    require(center.r >= 5.f && std::abs(center.a - 3.485f) < .001f && history.front().a == 0.f,
+        "foreground failed to cover the sky or lost depth writes");
+    std::cout << "OpenGL skybox covered " << reference.size() << " pixels, foreground depth " << center.a << '\n';
+}
+
 static void verifyLakeSurface(FaultInjectingContext& context) {
     AssetManager assets(context, ".");
     Renderer renderer(context, assets);
@@ -5757,6 +5842,7 @@ static void run() {
     verifyTexturePriority(context);
     verifyModelQueue(context);
     verifyModelBudgets(context);
+    verifySkybox(context);
     verifyLakeSurface(context);
     verifySharedRequests(context);
     verifyProjectRequests(context);

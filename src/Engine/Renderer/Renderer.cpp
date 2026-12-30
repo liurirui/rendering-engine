@@ -428,6 +428,8 @@ static bool canTightenDepth(const RenderFrameInput& input, const CameraView& vie
     }
     for (const auto& instance : input.instances) {
         if (instance.deformation) return false;
+        // 天空的几何只表示观察方向，盒面不限制近裁面。
+        if (instance.skybox) continue;
         const auto bounds = instance.localBounds.transformed(instance.worldMatrix);
         if (!bounds.isValid()) return false;
         if (glm::any(glm::lessThan(bounds.max, box.min)) || glm::any(glm::greaterThan(bounds.min, box.max))) continue;

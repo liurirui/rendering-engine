@@ -148,21 +148,28 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         const auto& snapshot = entry.value;
         item.supportsNormalMapping = instance.supportsNormalMapping;
         item.transparent = snapshot->isTransparent();
+        // 方向网格没有有限的世界包围盒。只改变本视图的队列项，不移动共享场景节点。
+        const bool skybox = instance.skybox && !instance.deformation && !item.transparent;
+        if (skybox) {
+            item.worldMatrix = glm::mat4(1.f);
+            item.previousWorldMatrix.reset();
+            item.castShadows = item.receiveShadows = false;
+        }
         auto bounds = instance.localBounds;
         const bool prepareShape = bool(instance.deformation) && context;
         if (prepareShape) {
             bounds = deformationBounds(*instance.deformation, bounds);
         }
-        if (bounds.isValid()) {
+        if (!skybox && bounds.isValid()) {
             item.worldBounds = bounds.transformed(instance.worldMatrix);
             item.cameraDistance = glm::length(item.worldBounds.center() - view.position);
         }
-        else {
+        else if (!skybox) {
             ++output.stats.invalidBoundsItems;
             item.cameraDistance = glm::length(glm::vec3(instance.worldMatrix[3]) - view.position);
         }
 
-        const bool visible = frustum.intersects(item.worldBounds);
+        const bool visible = skybox || frustum.intersects(item.worldBounds);
         const bool castsOpaqueShadow = item.castShadows && !item.transparent;
         // 相机视野外的物体仍可能向画面内投影。
         if (!visible && !castsOpaqueShadow) {
@@ -203,7 +210,7 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         if (visible) {
             ++output.stats.visibleItems;
             output.stats.visibleTriangles += range.indexCount / 3;
-            auto& order = item.transparent ? output.transparentOrder : output.opaqueOrder;
+            auto& order = skybox ? output.skyboxOrder : item.transparent ? output.transparentOrder : output.opaqueOrder;
             order.push_back(index);
         } else {
             ++output.stats.culledItems;
@@ -226,7 +233,7 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         }
     }
     output.stats.shadowItems = static_cast<uint32_t>(output.shadowOrder.size());
-    output.stats.opaqueItems = static_cast<uint32_t>(output.opaqueOrder.size());
+    output.stats.opaqueItems = static_cast<uint32_t>(output.skyboxOrder.size() + output.opaqueOrder.size());
     output.stats.transparentItems = static_cast<uint32_t>(output.transparentOrder.size());
 }
 

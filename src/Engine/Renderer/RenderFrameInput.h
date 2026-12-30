@@ -62,6 +62,8 @@ struct RenderInstance {
     std::shared_ptr<const MeshAsset> geometry;
     // 刚体植被受风时，仅为降水遮挡保留摆动前的世界空间高度轴。
     std::optional<glm::vec3> shelterHeightAxis;
+    // 无限远背景使用封闭、双面、不透明的刚体，局部坐标表示世界方向，不参与表面和阴影绘制。
+    bool skybox = false;
 };
 
 struct RenderFogMedium {
