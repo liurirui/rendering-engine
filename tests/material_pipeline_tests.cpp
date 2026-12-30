@@ -5878,6 +5878,20 @@ static void run() {
         glActiveTexture(GL_TEXTURE2);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
         require(!bound && context.textureBindings == beforeMaps + 12, "removing a map leaked a texture binding");
+
+        // 即使快照和程序相同，裁剪路径也只应写基础色槽，返回完整路径必须重新建立所有绑定。
+        next.alphaMode = MaterialAlphaMode::Mask;
+        next.diffuseMap = srgbTexture;
+        const auto mask = std::make_shared<const Material>(next);
+        const auto coverage = MaterialSystem::Inputs::Coverage;
+        const auto beforeMask = context.textureBindings;
+        require(bindings.bind(context, mask, *shader, coverage) &&
+            !bindings.bind(context, mask, *shader, coverage) && context.textureBindings == beforeMask + 1,
+            "mask-only binding wrote unrelated texture slots");
+        require(bindings.bind(context, mask, *shader) && context.textureBindings == beforeMask + 11,
+            "full material inherited incomplete mask bindings");
+        require(bindings.bind(context, mask, *shader, coverage) && context.textureBindings == beforeMask + 12,
+            "mask binding was skipped after full material");
     }
     require(shader == assets.getShaderLibrary().getPass(
         ShaderHandle(ShaderLibrary::DefaultLitShaderName(), {"MATERIAL_NORMAL_MAP"}), ShaderPassType::Forward),

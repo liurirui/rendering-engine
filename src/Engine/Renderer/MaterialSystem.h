@@ -14,15 +14,19 @@ class Shader;
 
 class MaterialSystem {
 public:
+    // Coverage 只供已核验仅依赖透明度裁剪的程序使用。
+    enum class Inputs { Full, Coverage };
     // 同一图形阶段中复用材质绑定。外部若改写材质参数或纹理槽，须先重置该对象。
     class PassBindings {
     public:
         explicit PassBindings(float mipBias = 0.f) : mipBias_(mipBias) {}
         // 同一阶段使用同一个上下文和有效的着色器。只接受不可变快照，返回是否重新绑定。
-        bool bind(RenderContext& context, const std::shared_ptr<const Material>& snapshot, Shader& shader);
+        bool bind(RenderContext& context, const std::shared_ptr<const Material>& snapshot, Shader& shader,
+            Inputs inputs = Inputs::Full);
 
     private:
         float mipBias_;
+        Inputs inputs_ = Inputs::Full;
         std::shared_ptr<const Material> material_;
         const Shader* shader_ = nullptr;
     };

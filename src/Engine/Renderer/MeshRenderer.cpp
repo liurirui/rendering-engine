@@ -377,7 +377,9 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         if (pipeline.bind(*renderContext, *shader, item, bool(outlineProgram))) {
             setupLitShaderCommon(*renderContext, *shader, lighting.view, lighting.mainLight,
                 lighting.lightSpaceMatrix, lighting.iblSystem);
-            if (shader == fallbackShader.get() || item.shader().name == ShaderLibrary::DefaultLitShaderName()) {
+            const bool defaultLit = shader == fallbackShader.get() ||
+                item.shader().name == ShaderLibrary::DefaultLitShaderName();
+            if (defaultLit) {
                 bindSceneStyle(*shader, effects.style);
                 if (effects.precipitation)
                     effects.precipitation->bind(*renderContext, *shader, *effects.inputs);
@@ -395,6 +397,9 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             if (screenInputUniform) {
                 shader->setBool("hasEngineScreenSpaceAo", screenSpaceAo);
                 shader->setInt(screenInputUniform, screenSpaceAo ? screenSpaceInputSlot : 2);
+                // 不透明队列从不读取透射背景，切换程序时清除上一阶段的标记即可。
+                if (opaqueQueue && defaultLit && screenInputUniform == screenSpaceInputUniform)
+                    shader->setBool("hasEngineTransmissionInput", false);
             }
             shadowReady = lighting.bindShadows(*renderContext, *shader, clustered != nullptr);
         }
@@ -413,7 +418,7 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
         const bool supportsTransmission = screenInputUniform == screenSpaceInputUniform &&
             item.shader().name == ShaderLibrary::DefaultLitShaderName();
         ScopedTransmissionTexture transmission(*renderContext, supportsTransmission && material.hasTransmission() ? effects.transmission : nullptr);
-        if (supportsTransmission) {
+        if (supportsTransmission && !opaqueQueue) {
             // 透明材质按排序交替绘制。每次绘制结束即归还临时采样槽。
             shader->setBool("hasEngineTransmissionInput", transmission.bound());
             shader->setInt(screenInputUniform, screenSpaceAo || transmission.bound() ? screenSpaceInputSlot : 2);
@@ -647,7 +652,8 @@ RenderGraphPassResult MeshRenderer::renderShadowView(RenderContext& context, Fra
                     opaqueDepthBound = true;
                 }
             } else {
-                materialBindings.bind(context, item.material, *shader);
+                materialBindings.bind(context, item.material, *shader,
+                    verified ? MaterialSystem::Inputs::Coverage : MaterialSystem::Inputs::Full);
                 opaqueDepthBound = false;
             }
             shader->setMat4("model", item.worldMatrix);

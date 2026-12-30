@@ -40,6 +40,23 @@ ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAs
     return handle;
 }
 
+// 深度裁剪和前向着色必须采样相同的 UV、贴图与透明度。
+static void bindCoverage(RenderContext& context, Shader& shader, int firstSlot,
+    const Material& material, const Material* previous) {
+    shader.setFloat("opacity", material.opacity);
+    shader.setInt("alphaMode", material.alphaMode == MaterialAlphaMode::Mask ? 1 : (material.isTransparent() ? 2 : 0));
+    shader.setFloat("alphaCutoff", material.alphaCutoff);
+    shader.setBool("hasDiffuseMap", material.hasDiffuseMap());
+    const auto& uv = material.baseColorUV;
+    if (!previous || !(previous->baseColorUV == uv)) {
+        shader.setVec3("baseColorScaleSet", uv.scale.x, uv.scale.y, static_cast<float>(uv.set));
+        shader.setVec3("baseColorOffsetRotation", uv.offset.x, uv.offset.y, uv.rotation);
+    }
+    if (!previous) shader.setInt("diffuseMap", firstSlot);
+    if (!previous || previous->diffuseMap != material.diffuseMap)
+        context.bindTexture2D(firstSlot, material.hasDiffuseMap() ? material.diffuseMap.get() : nullptr);
+}
+
 // 同一阶段内材质独占这些纹理槽。换程序或首次绑定必须完整设置，包括清空未使用的槽。
 static void bindMaterialMaps(RenderContext& context, Shader& shader, int firstSlot,
     const Material& material, const Material* previous) {
@@ -56,7 +73,6 @@ static void bindMaterialMaps(RenderContext& context, Shader& shader, int firstSl
             context.bindTexture2D(slot, Material::isSampledTexture(texture.get()) ? texture.get() : nullptr);
     };
 
-    bindUV(&Material::baseColorUV, "baseColorScaleSet", "baseColorOffsetRotation");
     bindUV(&Material::normalUV, "normalScaleSet", "normalOffsetRotation");
     bindUV(&Material::specularUV, "specularScaleSet", "specularOffsetRotation");
     bindUV(&Material::reflectionUV, "reflectionScaleSet", "reflectionOffsetRotation");
@@ -68,7 +84,6 @@ static void bindMaterialMaps(RenderContext& context, Shader& shader, int firstSl
 
     // baseTexture 是宿主自定义着色器使用的漫反射采样器别名。
     if (!previous) shader.setInt("baseTexture", firstSlot);
-    bindTexture(firstSlot, "diffuseMap", &Material::diffuseMap);
     bindTexture(firstSlot + 1, "normalMap", &Material::normalMap);
     bindTexture(firstSlot + 2, "specularMap", &Material::specularMap);
     bindTexture(firstSlot + 3, "reflectionMap", &Material::reflectionMap);
@@ -102,9 +117,6 @@ static void applyMaterial(RenderContext& context, const Material& material, Shad
     shader.setFloat("clearcoat", material.clearcoat);
     shader.setFloat("clearcoatRoughness", material.clearcoatRoughness);
     shader.setFloat("shininess", material.shininess);
-    shader.setFloat("opacity", material.opacity);
-    shader.setInt("alphaMode", material.alphaMode == MaterialAlphaMode::Mask ? 1 : (material.isTransparent() ? 2 : 0));
-    shader.setFloat("alphaCutoff", material.alphaCutoff);
     shader.setFloat("materialMipBias", mipBias);
     shader.setFloat("normalScale", material.normalScale);
     shader.setFloat("occlusionStrength", material.occlusionStrength);
@@ -119,7 +131,6 @@ static void applyMaterial(RenderContext& context, const Material& material, Shad
     const bool usesSpecularGlossiness = material.workflow == MaterialWorkflow::SpecularGlossiness;
     shader.setBool("usesSpecularGlossinessWorkflow", usesSpecularGlossiness);
 
-    shader.setBool("hasDiffuseMap", material.hasDiffuseMap());
     shader.setBool("hasNormalMap", material.hasNormalMap());
     shader.setBool("hasSpecularMap", material.hasSpecularMap());
     shader.setBool("hasReflectionMap", usesSpecularGlossiness && material.hasReflectionMap());
@@ -130,6 +141,7 @@ static void applyMaterial(RenderContext& context, const Material& material, Shad
     shader.setBool("hasEmissiveMap", material.hasEmissiveMap());
     shader.setBool("hasHeightMap", material.hasHeightMap());
 
+    bindCoverage(context, shader, firstTextureSlot, material, previous);
     bindMaterialMaps(context, shader, firstTextureSlot, material, previous);
     if (material.shadingModel != ShadingModel::Toon) return;
     shader.setVec3("toonLightColor", material.toonLightColor);
@@ -150,11 +162,18 @@ void MaterialSystem::bindMaterial(RenderContext& context, const Material& materi
 }
 
 bool MaterialSystem::PassBindings::bind(RenderContext& context,
-    const std::shared_ptr<const Material>& snapshot, Shader& shader) {
-    if (!snapshot || (material_ == snapshot && shader_ == &shader)) return false;
-    const bool sameProgram = material_ && shader_ == &shader && material_->shadingModel == snapshot->shadingModel;
+    const std::shared_ptr<const Material>& snapshot, Shader& shader, Inputs inputs) {
+    if (!snapshot || (material_ == snapshot && shader_ == &shader && inputs_ == inputs)) return false;
+    const bool sameProgram = material_ && shader_ == &shader && inputs_ == inputs &&
+        material_->shadingModel == snapshot->shadingModel;
     const auto* previous = sameProgram ? material_.get() : nullptr;
-    applyMaterial(context, *snapshot, shader, 2, mipBias_, previous);
+    if (inputs == Inputs::Coverage) {
+        shader.use();
+        bindCoverage(context, shader, 2, *snapshot, previous);
+    } else {
+        applyMaterial(context, *snapshot, shader, 2, mipBias_, previous);
+    }
+    inputs_ = inputs;
     material_ = snapshot;
     shader_ = &shader;
     return true;
