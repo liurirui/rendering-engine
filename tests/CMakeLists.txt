@@ -92,7 +92,11 @@ if(BUILD_VIEWER)
     set_tests_properties(mesh_viewport PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()
 
-add_executable(material_pipeline_tests material_pipeline_tests.cpp project_document_fixture.cpp
+add_executable(material_pipeline_tests
+    material_pipeline_tests.cpp
+    project_document_fixture.cpp
+    project_edit_fixture.cpp
+    model_playback_fixture.cpp
     ../src/Example/ViewerScene.cpp ../src/Example/FlyCameraController.cpp)
 set_property(TARGET material_pipeline_tests PROPERTY FOLDER "Tests")
 target_link_libraries(material_pipeline_tests PRIVATE editing engine_opengl glfw)
