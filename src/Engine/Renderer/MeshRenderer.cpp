@@ -1152,6 +1152,25 @@ struct MeshRenderer::ForwardPass {
     ScreenSpaceAoOutput ao;
     std::shared_ptr<WeightedMaterialPlan> weighted;
 
+    std::vector<RenderGraphResourceAccess> lightingInputs() const {
+        const auto& lighting = lightingPlan;
+        using Access = RenderGraphResourceAccess;
+        std::vector<Access> lightingResources;
+        precipitation.declareRead(lightingResources);
+        // 静止视图可直接采样已初始化的导入。计划重画的视图必须等到本帧写入成功。
+        for (const auto& shadow : {shadowTarget, shadowAtlas, lighting.local}) {
+            if (shadow.handle.isValid()) lightingResources.push_back(shadow.tilesToRender ?
+                Access::sampleIfWritten(shadow.handle) : Access::sampleIfAvailable(shadow.handle));
+        }
+        if (lighting.grid) {
+            lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->parameters.handle, lighting.grid->parameters.range(), true));
+            lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->lights.handle, lighting.grid->lights.range(), true));
+            lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->spans.handle, lighting.grid->spans.range()));
+            lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->indices.handle, lighting.grid->indices.range()));
+        }
+        return lightingResources;
+    }
+
     void record(RenderContext* renderContext, const RenderGraphPassInputs& inputs, FrameBufferInfo& target,
         ForwardQueue queue, RenderGraphResourceHandle transmission, const TransparentFogInputs& fogInputs) const {
         const auto* shadowDepth = inputs.sampledTexture(shadowTarget.handle);
@@ -1247,6 +1266,168 @@ struct MeshRenderer::ForwardPass {
 };
 
 
+struct MeshRenderer::SurfacePasses {
+    SceneNormalRoughnessOutput geometry;
+    ScreenSpaceAoOutput ao;
+    SceneReflectionTerms terms;
+    bool traceReflections;
+    bool compositeReflections;
+};
+
+MeshRenderer::SurfacePasses MeshRenderer::scheduleSurface(RenderGraph& rg, const ScenePlan& scene,
+    const RenderFrameOptions& options, const std::shared_ptr<RenderQueue>& renderQueue, const Precipitation& precipitation,
+    const CameraView& view, bool multisampled, float materialMipBias, const CameraView* stableView,
+    const CameraView* previousStableView) {
+    auto& shaders = assetManager_.getShaderLibrary();
+    SceneNormalRoughnessOutput surface;
+    const bool wantsReflectionTrace = scene.traceRequested && (!multisampled || scene.sampling.requiresDepth);
+    const bool wantsReflectionComposite = wantsReflectionTrace && options.screenSpaceReflection.enabled &&
+        !renderQueue->opaqueOrder.empty() && !scene.shadowDebug;
+    // SSR 独占法线时，只提交一次几何。AO、诊断和独立导出仍需在反射附件失败时可用。
+    SceneReflectionTerms terms;
+    if (wantsReflectionComposite && renderContext_.backend() == RenderBackend::OpenGL &&
+        !scene.wantsAo && !options.exportNormalRoughness && !options.screenSpaceReflection.exportTrace &&
+        !options.screenSpaceReflection.measureTrace) {
+        terms = addSceneReflectionTermsPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias,
+            iblSystem_.get(), precipitation, true);
+        surface.normalRoughness = terms.normalRoughness;
+    }
+    if (!surface.normalRoughness.isValid() &&
+        (scene.wantsAo || (!multisampled && options.exportNormalRoughness) || wantsReflectionTrace)) {
+        // 独立导出的法线必须能单独分配失败，不影响调用方读取速度。
+        const bool shareVelocity = !multisampled && !options.exportNormalRoughness && options.needsSceneVelocity() &&
+            renderContext_.backend() == RenderBackend::OpenGL;
+        surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias,
+            scene.wantsAo, precipitation, stableView, shareVelocity ? previousStableView : nullptr);
+    }
+    ScreenSpaceAoOutput ao;
+    if (scene.wantsAo && surface.depth.isValid()) {
+        if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
+        if (fullscreenQuad_) {
+            ao = addScreenSpaceAoPasses(rg, shaders, *fullscreenQuad_, surface, targetExtent(), view,
+                options.screenSpaceAo);
+        }
+    }
+    return {surface, ao, terms, wantsReflectionTrace && surface.normalRoughness.isValid(), wantsReflectionComposite};
+}
+
+// 建图阶段持有当前附件句柄。提前解析会同时替换三者，后续透明和雾必须读取新版本。
+// 延迟执行的绘制只捕获 ForwardPass 快照和持久目标，不持有本阶段对象。
+struct MeshRenderer::ForwardStage {
+    RenderGraph& rg;
+    std::shared_ptr<const ForwardPass> forward;
+    RenderGraphResourceHandle sceneTarget;
+    RenderGraphResourceHandle bloomMask;
+    RenderGraphResourceHandle depth;
+    std::vector<RenderGraphResourceAccess> lightingResources = forward->lightingInputs();
+
+    RenderGraphPassHandle addForwardPass(const char* name, FrameBufferInfo& target, ForwardQueue queue,
+        const RenderGraphFramebufferViews& capture,
+        RenderGraphResourceHandle transmission = {}, TransparentFogInputs fogInputs = {}) const {
+        using Access = RenderGraphResourceAccess;
+        const auto& ao = forward->ao;
+        auto resources = lightingResources;
+        resources.push_back(Access::colorAttachment(sceneTarget, target.colorAttachments[0]));
+        resources.push_back(Access::colorAttachment(bloomMask, target.colorAttachments[1]));
+        resources.push_back(Access::depthAttachment(depth, target.depthStencilAttachment,
+            queue == ForwardQueue::Transparent ? DepthAttachmentUse::TestOnly : DepthAttachmentUse::Write));
+        if (ao.full.isValid() && queue != ForwardQueue::Transparent) resources.push_back(Access::sampleIfWritten(ao.full));
+        if (transmission.isValid()) resources.push_back(Access::sampleIfWritten(transmission));
+        declareTransparentFogInputs(resources, fogInputs);
+        for (const auto color : capture.colors) resources.emplace_back(color, TextureAccess::ColorAttachment);
+        return rg.addPass(name, std::move(resources),
+            [forward = forward, &rg = rg, &target, queue, transmission, capture, fogInputs = std::move(fogInputs)](RenderContext* context,
+                const RenderGraphPassInputs& inputs) {
+                if (!capture.colors.empty()) {
+                    if (const auto* outlineTarget = rg.framebufferTarget(capture.framebuffer)) {
+                        FrameBufferInfo combined;
+                        combined.colorAttachments = target.colorAttachments;
+                        combined.depthStencilAttachment = target.depthStencilAttachment;
+                        combined.area = target.area;
+                        for (auto attachment : outlineTarget->framebuffer().colorAttachments) {
+                            attachment.attachment = static_cast<unsigned>(combined.colorAttachments.size());
+                            combined.colorAttachments.push_back(attachment);
+                        }
+                        return forward->draw(context, inputs, combined, queue, transmission, fogInputs);
+                    }
+                }
+                return forward->draw(context, inputs, target, queue, transmission, fogInputs);
+            });
+    }
+
+    FroxelFogGrid scheduleFog(const ScenePlan& scene, const RenderFrameOptions& options, const RenderFrameInput& input,
+        FroxelTemporalHistory* fogHistory, const FrameBufferInfo& framebuffer, ScenePassOutput& output) const {
+        auto& owner = forward->owner;
+        auto& shaders = owner.assetManager_.getShaderLibrary();
+        const auto& view = forward->view;
+        const auto& lighting = forward->lightingPlan;
+        const auto& shadowTarget = forward->shadowTarget;
+        const auto& shadowAtlas = forward->shadowAtlas;
+        FroxelFogGrid fogGrid;
+        if (!options.froxelFog.enabled) owner.froxelFog_.reset();
+        if (owner.froxelFog_) owner.froxelFog_->trimImagesToBudget(options.froxelFog.imageBudgetBytes);
+        if (scene.wantsFroxelFog) {
+            if (!owner.froxelFog_) owner.froxelFog_ = std::make_unique<FroxelFog>();
+            fogGrid = owner.froxelFog_->schedule(rg, owner.renderContext_, shaders, view, owner.targetExtent(), scene.fog ? &*scene.fog : nullptr,
+                options.analyticFog.maxDistance, options.time, input.fogMedia, options.froxelFog,
+                {forward->mainLight, shadowTarget.handle, shadowAtlas.handle, forward->lightSpaceMatrix,
+                    forward->cascades ? &*forward->cascades : nullptr,
+                    shadowTarget.tilesToRender == 0, shadowAtlas.tilesToRender == 0},
+                lighting.volumeGrid, {lighting.local.handle, &lighting.shadows, lighting.local.tilesToRender != 0}, fogHistory, owner.froxelFogStats_);
+        }
+        if (scene.fog || fogGrid.composite) {
+            if (!owner.fullscreenQuad_) owner.fullscreenQuad_ = createFullscreenQuad(owner.renderContext_);
+            if (owner.fullscreenQuad_) {
+                if (owner.fogFramebuffer_.colorAttachments.empty()) {
+                    owner.fogFramebuffer_.colorAttachments = framebuffer.colorAttachments;
+                    for (auto& attachment : owner.fogFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
+                }
+                addSceneFogPass(rg, shaders, *owner.fullscreenQuad_, owner.fogFramebuffer_, sceneTarget, bloomMask, depth, view, scene.fog, fogGrid,
+                    owner.sceneFogStatus_, owner.froxelFogStats_);
+                output.fogDebug = addFroxelDebugSlice(rg, shaders, *owner.fullscreenQuad_, fogGrid, options.froxelFog.debugView,
+                    options.froxelFog.debugSlice, owner.froxelFogStats_);
+            }
+        }
+        output.globalFog = scene.fog;
+        output.fogStatus = &owner.sceneFogStatus_;
+        output.integratedFog = fogGrid.integrated;
+        return fogGrid;
+    }
+
+    void scheduleTransparency(const FrameBufferInfo& framebuffer, RenderGraphResourceHandle transmission,
+        const TransparentFogInputs& fogInputs) const {
+        auto& owner = forward->owner;
+        auto& shaders = owner.assetManager_.getShaderLibrary();
+        auto& transparentFramebuffer = owner.transparentFramebuffer_;
+        const auto& weighted = forward->weighted;
+        if (transparentFramebuffer.colorAttachments.empty()) {
+            transparentFramebuffer.colorAttachments = framebuffer.colorAttachments;
+            for (auto& attachment : transparentFramebuffer.colorAttachments) attachment.action = AttachmentAction::Load;
+            transparentFramebuffer.depthStencilAttachment = framebuffer.depthStencilAttachment;
+            transparentFramebuffer.depthStencilAttachment.action = AttachmentAction::Load;
+        }
+        if (weighted) {
+            if (!owner.fullscreenQuad_) owner.fullscreenQuad_ = createFullscreenQuad(owner.renderContext_);
+            auto weightedInputs = lightingResources;
+            declareTransparentFogInputs(weightedInputs, fogInputs);
+            if (owner.fullscreenQuad_) addWeightedTransparency(rg, shaders, *owner.fullscreenQuad_, sceneTarget, bloomMask, depth,
+                transparentFramebuffer, std::move(weightedInputs),
+                [forward = forward, fogInputs](RenderContext* context, const RenderGraphPassInputs& inputs, FrameBufferInfo& target) {
+                    return forward->draw(context, inputs, target, ForwardQueue::Weighted, {}, fogInputs);
+                },
+                [&owner, weighted] {
+                    owner.weightedTransparencyDraws_ = static_cast<std::uint32_t>(weighted->weightedOrder.size());
+                    owner.transparentFogDraws_ += weighted->fogDraws;
+                    owner.localLightStats_.fixedDraws += weighted->recordedLights.fixedDraws;
+                    owner.localLightStats_.clusteredDraws += weighted->recordedLights.clusteredDraws;
+                    if (weighted->recordedLights.fallback != LocalLightingFallback::None)
+                        owner.localLightStats_.fallback = weighted->recordedLights.fallback;
+                });
+        }
+        addForwardPass("sceneTransparent", transparentFramebuffer, ForwardQueue::Transparent, {}, transmission, fogInputs);
+    }
+};
+
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
     RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView,
     FroxelTemporalHistory* fogHistory, glm::vec2 displayPixelsPerScenePixel, const CameraView* previousStableView) {
@@ -1280,55 +1461,13 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const bool multisampled = &drawTarget != sceneTarget_.get();
     auto lighting = scheduleLocalLighting(rg, view, options, renderQueue, localLights, wantsLocalAtlas, scene.canBuildVolumeClusters);
     drawTarget.framebuffer().colorAttachments.front().clearColor = options.clearColor;
-    auto sceneTarget = rg.importTexture(multisampled ? "scene.msaa.hdr" : "scene.hdr", *drawTarget.colorTexture());
-    auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
-    auto depth = rg.importTexture(multisampled ? "scene.msaa.depth" : "scene.depth", *drawTarget.depthTexture());
+    const auto sceneTarget = rg.importTexture(multisampled ? "scene.msaa.hdr" : "scene.hdr", *drawTarget.colorTexture());
+    const auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
+    const auto depth = rg.importTexture(multisampled ? "scene.msaa.depth" : "scene.depth", *drawTarget.depthTexture());
     const auto precipitation = addPrecipitationPass(options, view.position, renderQueue, rg);
-    SceneNormalRoughnessOutput surface;
+    const auto surfaces = scheduleSurface(rg, scene, options, renderQueue, precipitation,
+        view, multisampled, materialMipBias, stableView, previousStableView);
     const bool canSampleDepth = !multisampled || scene.sampling.canResolveDepth;
-    const bool wantsReflectionTrace = scene.traceRequested && (!multisampled || scene.sampling.requiresDepth);
-    const bool wantsReflectionComposite = wantsReflectionTrace && options.screenSpaceReflection.enabled &&
-        !renderQueue->opaqueOrder.empty() && !(mainLight && mainLight->shadowSettings.visualizeCascades);
-    // SSR 独占法线时，只提交一次几何。AO、诊断和独立导出仍需在反射附件失败时可用。
-    SceneReflectionTerms terms;
-    if (wantsReflectionComposite && renderContext_.backend() == RenderBackend::OpenGL &&
-        !scene.wantsAo && !options.exportNormalRoughness && !options.screenSpaceReflection.exportTrace &&
-        !options.screenSpaceReflection.measureTrace) {
-        terms = addSceneReflectionTermsPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias,
-            iblSystem_.get(), precipitation, true);
-        surface.normalRoughness = terms.normalRoughness;
-    }
-    if (!surface.normalRoughness.isValid() &&
-        (scene.wantsAo || (!multisampled && options.exportNormalRoughness) || wantsReflectionTrace)) {
-        // 独立导出的法线必须能单独分配失败，不影响调用方读取速度。
-        const bool shareVelocity = !multisampled && !options.exportNormalRoughness && options.needsSceneVelocity() &&
-            renderContext_.backend() == RenderBackend::OpenGL;
-        surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias,
-            scene.wantsAo, precipitation, stableView, shareVelocity ? previousStableView : nullptr);
-    }
-    ScreenSpaceAoOutput ao;
-    if (scene.wantsAo && surface.depth.isValid()) {
-        if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
-        if (fullscreenQuad_) {
-            ao = addScreenSpaceAoPasses(rg, shaders, *fullscreenQuad_, surface, targetExtent(), view,
-                options.screenSpaceAo);
-        }
-    }
-
-    using Access = RenderGraphResourceAccess;
-    std::vector<Access> lightingResources;
-    precipitation.declareRead(lightingResources);
-    // 静止视图可直接采样已初始化的导入。计划重画的视图必须等到本帧写入成功。
-    for (const auto& shadow : {shadowTarget, shadowAtlas, lighting.local}) {
-        if (shadow.handle.isValid()) lightingResources.push_back(shadow.tilesToRender ?
-            Access::sampleIfWritten(shadow.handle) : Access::sampleIfAvailable(shadow.handle));
-    }
-    if (lighting.grid) {
-        lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->parameters.handle, lighting.grid->parameters.range(), true));
-        lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->lights.handle, lighting.grid->lights.range(), true));
-        lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->spans.handle, lighting.grid->spans.range()));
-        lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->indices.handle, lighting.grid->indices.range()));
-    }
     const auto weighted = !canSampleDepth || scene.shadowDebug ? nullptr :
         prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, lighting.clusteredShaders, lighting.grid.get());
     float maxToonWidth = 0.f;
@@ -1343,43 +1482,12 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         ? createToonOutlineCapture(rg, renderContext_, targetExtent()) : RenderGraphFramebufferViews{};
     const bool wantsToonOutline = !toonCapture.colors.empty();
 
-
     const auto forward = std::make_shared<ForwardPass>(ForwardPass{*this, view, precipitation, renderQueue,
         mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades,
         std::isfinite(options.time) ? options.time : 0.f, options.sceneStyle, options.outdoorOvercast,
-        std::move(localLights), std::move(lighting), materialMipBias, ao, weighted});
-    const auto addForwardPass = [&](const char* name, FrameBufferInfo& target, ForwardQueue queue,
-        RenderGraphResourceHandle transmission = {}, TransparentFogInputs fogInputs = {}) {
-        auto resources = lightingResources;
-        resources.push_back(Access::colorAttachment(sceneTarget, target.colorAttachments[0]));
-        resources.push_back(Access::colorAttachment(bloomMask, target.colorAttachments[1]));
-        resources.push_back(Access::depthAttachment(depth, target.depthStencilAttachment,
-            queue == ForwardQueue::Transparent ? DepthAttachmentUse::TestOnly : DepthAttachmentUse::Write));
-        if (ao.full.isValid() && queue != ForwardQueue::Transparent) resources.push_back(Access::sampleIfWritten(ao.full));
-        if (transmission.isValid()) resources.push_back(Access::sampleIfWritten(transmission));
-        declareTransparentFogInputs(resources, fogInputs);
-        const auto capture = queue != ForwardQueue::Transparent ? toonCapture : RenderGraphFramebufferViews{};
-        for (const auto color : capture.colors) resources.emplace_back(color, TextureAccess::ColorAttachment);
-        return rg.addPass(name, std::move(resources),
-            [forward, &rg, &target, queue, transmission, capture, fogInputs = std::move(fogInputs)](RenderContext* context,
-                const RenderGraphPassInputs& inputs) {
-                if (!capture.colors.empty()) {
-                    if (const auto* outlineTarget = rg.framebufferTarget(capture.framebuffer)) {
-                        FrameBufferInfo combined;
-                        combined.colorAttachments = target.colorAttachments;
-                        combined.depthStencilAttachment = target.depthStencilAttachment;
-                        combined.area = target.area;
-                        for (auto attachment : outlineTarget->framebuffer().colorAttachments) {
-                            attachment.attachment = static_cast<unsigned>(combined.colorAttachments.size());
-                            combined.colorAttachments.push_back(attachment);
-                        }
-                        return forward->draw(context, inputs, combined, queue, transmission, fogInputs);
-                    }
-                }
-                return forward->draw(context, inputs, target, queue, transmission, fogInputs);
-            });
-    };
-    const bool traceReflections = wantsReflectionTrace && surface.normalRoughness.isValid();
+        std::move(localLights), std::move(lighting), materialMipBias, surfaces.ao, weighted});
+    ForwardStage stage{rg, forward, sceneTarget, bloomMask, depth};
+
     const bool wantsTransmission = canSampleDepth && std::any_of(renderQueue->transparentOrder.begin(),
         renderQueue->transparentOrder.end(), [&](std::size_t index) {
             const auto& item = renderQueue->items[index];
@@ -1388,119 +1496,66 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto resolve = scene.sampling.resolve(multisampled, wantsTransmission || weighted);
     const bool resolveOpaque = resolve == SceneResolve::AfterOpaque;
     const bool exportOpaque = resolve != SceneResolve::AfterScene && options.exportOpaqueColor;
-    const bool splitTransparency = (resolveOpaque || exportOpaque || traceReflections || ao.full.isValid() || wantsTransmission || weighted || scene.fog ||
-        scene.hasVolumePath || wantsToonOutline) && !renderQueue->transparentOrder.empty();
-    auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", drawTarget.framebuffer(),
-        splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
+    const bool needsOpaqueBackground = resolveOpaque || exportOpaque || surfaces.traceReflections ||
+        surfaces.ao.full.isValid() || wantsTransmission || weighted || scene.fog || scene.hasVolumePath || wantsToonOutline;
+    const bool splitTransparency = needsOpaqueBackground && !renderQueue->transparentOrder.empty();
+    auto scenePass = stage.addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", drawTarget.framebuffer(),
+        splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both, toonCapture);
     ScenePassOutput output;
     output.precipitation = precipitation;
-    if (multisampled) output.multisampledHdr = sceneTarget;
+    if (multisampled) output.multisampledHdr = stage.sceneTarget;
     if (resolveOpaque)
-        scenePass = addSceneResolve(rg, drawTarget, *sceneTarget_, scenePass, sceneTarget, bloomMask, &depth);
+        scenePass = addSceneResolve(rg, drawTarget, *sceneTarget_, scenePass, stage.sceneTarget, stage.bloomMask, &stage.depth);
     auto& compositeTarget = resolveOpaque ? *sceneTarget_ : drawTarget;
     auto& framebuffer = compositeTarget.framebuffer();
-    output.hdr = sceneTarget;
-    output.normalRoughness = surface.normalRoughness;
-    output.velocity = surface.velocity;
-    if (exportOpaque) output.opaqueColor = addOpaqueColorSnapshot(rg, sceneTarget, scenePass, compositeTarget);
-    if (resolve != SceneResolve::AfterScene && (options.exportDepthHierarchy || traceReflections)) {
+    output.hdr = stage.sceneTarget;
+    output.normalRoughness = surfaces.geometry.normalRoughness;
+    output.velocity = surfaces.geometry.velocity;
+    if (exportOpaque) output.opaqueColor = addOpaqueColorSnapshot(rg, stage.sceneTarget, scenePass, compositeTarget);
+    if (resolve != SceneResolve::AfterScene && (options.exportDepthHierarchy || surfaces.traceReflections)) {
         if (!sceneDepthHierarchy_)
             sceneDepthHierarchy_ = std::make_unique<SceneTextureHierarchy>(SceneTextureHierarchy::Kind::ViewDepth);
-        output.depthHierarchy = sceneDepthHierarchy_->addPasses(rg, renderContext_, shaders, depth, view.projection);
+        output.depthHierarchy = sceneDepthHierarchy_->addPasses(rg, renderContext_, shaders, stage.depth, view.projection);
     } else {
         sceneDepthHierarchy_.reset();
     }
-    if (traceReflections && output.depthHierarchy.isValid()) {
-        addReflectionPasses(rg, output, view, renderQueue, options.screenSpaceReflection, materialMipBias, wantsReflectionComposite, terms);
+    if (surfaces.traceReflections && output.depthHierarchy.isValid()) {
+        addReflectionPasses(rg, output, view, renderQueue, options.screenSpaceReflection, materialMipBias, surfaces.compositeReflections, surfaces.terms);
     } else {
         screenSpaceReflection_.reset();
     }
-    // 屏幕空间反射和折射背景都取原不透明辐亮度，雾随后合成到主颜色和自发光遮罩。
+    // 折射背景在雾合成前准备。透明物体按自身深度应用雾。
     if (wantsToonOutline) {
         if (toonOutlineFramebuffer_.colorAttachments.empty()) {
             toonOutlineFramebuffer_.colorAttachments = {framebuffer.colorAttachments.front()};
             toonOutlineFramebuffer_.colorAttachments.front().action = AttachmentAction::Load;
         }
         addToonOutline(rg, shaders, *fullscreenQuad_, toonCapture, view, displayPixelsPerScenePixel,
-            maxToonWidth, sceneTarget, depth, toonOutlineFramebuffer_);
+            maxToonWidth, stage.sceneTarget, stage.depth, toonOutlineFramebuffer_);
     }
     RenderGraphResourceHandle transmission;
     if (wantsTransmission) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
-        if (fullscreenQuad_) transmission = addTransmissionInput(rg, shaders, *fullscreenQuad_, sceneTarget, depth, view);
+        if (fullscreenQuad_) transmission = addTransmissionInput(rg, shaders, *fullscreenQuad_, stage.sceneTarget, stage.depth, view);
     }
-    FroxelFogGrid fogGrid;
-    if (!options.froxelFog.enabled) froxelFog_.reset();
-    if (froxelFog_) froxelFog_->trimImagesToBudget(options.froxelFog.imageBudgetBytes);
-    if (scene.wantsFroxelFog) {
-        if (!froxelFog_) froxelFog_ = std::make_unique<FroxelFog>();
-        fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), scene.fog ? &*scene.fog : nullptr,
-            options.analyticFog.maxDistance, options.time, input.fogMedia, options.froxelFog,
-            {mainLight, shadowTarget.handle, shadowAtlas.handle, lightSpaceMatrix, cascades ? &*cascades : nullptr,
-                shadowTarget.tilesToRender == 0, shadowAtlas.tilesToRender == 0},
-            forward->lightingPlan.volumeGrid, {forward->lightingPlan.local.handle, &forward->lightingPlan.shadows, forward->lightingPlan.local.tilesToRender != 0}, fogHistory, froxelFogStats_);
-    }
-    RenderGraphResourceHandle fogDebug;
-    if (scene.fog || fogGrid.composite) {
-        if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
-        if (fullscreenQuad_) {
-            if (fogFramebuffer_.colorAttachments.empty()) {
-                fogFramebuffer_.colorAttachments = framebuffer.colorAttachments;
-                for (auto& attachment : fogFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
-            }
-            addSceneFogPass(rg, shaders, *fullscreenQuad_, fogFramebuffer_, sceneTarget, bloomMask, depth, view, scene.fog, fogGrid,
-                sceneFogStatus_, froxelFogStats_);
-            fogDebug = addFroxelDebugSlice(rg, shaders, *fullscreenQuad_, fogGrid, options.froxelFog.debugView,
-                options.froxelFog.debugSlice, froxelFogStats_);
-        }
-    }
-    if (splitTransparency) {
-        const TransparentFogInputs fogInputs{scene.fog, fogGrid, targetExtent()};
-        if (transparentFramebuffer_.colorAttachments.empty()) {
-            transparentFramebuffer_.colorAttachments = framebuffer.colorAttachments;
-            for (auto& attachment : transparentFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
-            transparentFramebuffer_.depthStencilAttachment = framebuffer.depthStencilAttachment;
-            transparentFramebuffer_.depthStencilAttachment.action = AttachmentAction::Load;
-        }
-        if (weighted) {
-            if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
-            auto weightedInputs = lightingResources;
-            declareTransparentFogInputs(weightedInputs, fogInputs);
-            if (fullscreenQuad_) addWeightedTransparency(rg, shaders, *fullscreenQuad_, sceneTarget, bloomMask, depth,
-                transparentFramebuffer_, std::move(weightedInputs),
-                [forward, fogInputs](RenderContext* context, const RenderGraphPassInputs& inputs, FrameBufferInfo& target) {
-                    return forward->draw(context, inputs, target, ForwardQueue::Weighted, {}, fogInputs);
-                },
-                [this, weighted] {
-                    weightedTransparencyDraws_ = static_cast<std::uint32_t>(weighted->weightedOrder.size());
-                    transparentFogDraws_ += weighted->fogDraws;
-                    localLightStats_.fixedDraws += weighted->recordedLights.fixedDraws;
-                    localLightStats_.clusteredDraws += weighted->recordedLights.clusteredDraws;
-                    if (weighted->recordedLights.fallback != LocalLightingFallback::None)
-                        localLightStats_.fallback = weighted->recordedLights.fallback;
-                });
-        }
-        addForwardPass("sceneTransparent", transparentFramebuffer_, ForwardQueue::Transparent, transmission, fogInputs);
-    }
+    const auto fogGrid = stage.scheduleFog(scene, options, input, fogHistory, framebuffer, output);
+    if (splitTransparency)
+        stage.scheduleTransparency(framebuffer, transmission, {scene.fog, fogGrid, targetExtent()});
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty() || !input.spotLights.empty())) {
-        addLightDebugPass(input, view, rg, compositeTarget, sceneTarget, depth);
+        addLightDebugPass(input, view, rg, compositeTarget, stage.sceneTarget, stage.depth);
     }
     if (resolve == SceneResolve::AfterScene) {
-        addSceneResolve(rg, drawTarget, *sceneTarget_, scenePass, output.hdr, bloomMask, nullptr);
+        addSceneResolve(rg, drawTarget, *sceneTarget_, scenePass, output.hdr, stage.bloomMask, nullptr);
     } else {
-        output.singleSampleDepth = depth;
+        output.singleSampleDepth = stage.depth;
         if (scene.billboards) output.billboards = input.billboards;
         if (options.needsSceneVelocity() || options.usesShutterBlur()) output.surfaceQueue = renderQueue;
     }
-    output.emissiveMask = bloomMask;
+    output.emissiveMask = stage.bloomMask;
     output.clusterLights = forward->lightingPlan.grid;
-    output.ambientOcclusion = ao.full;
-    output.ambientOcclusionHalf = ao.half;
-    output.screenSpaceAoAlgorithm = ao.algorithm;
-    output.globalFog = scene.fog;
-    output.fogStatus = &sceneFogStatus_;
-    output.integratedFog = fogGrid.integrated;
-    output.fogDebug = fogDebug;
+    output.ambientOcclusion = surfaces.ao.full;
+    output.ambientOcclusionHalf = surfaces.ao.half;
+    output.screenSpaceAoAlgorithm = surfaces.ao.algorithm;
     return output;
 }
 

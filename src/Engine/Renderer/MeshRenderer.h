@@ -94,6 +94,11 @@ private:
     struct ScenePlan;
     struct LocalLightingPlan;
     struct ForwardPass;
+    struct ForwardStage;
+    struct SurfacePasses;
+    SurfacePasses scheduleSurface(RenderGraph& graph, const ScenePlan& scene, const RenderFrameOptions& options,
+        const std::shared_ptr<RenderQueue>& queue, const Precipitation& precipitation, const CameraView& view,
+        bool multisampled, float materialMipBias, const CameraView* stableView, const CameraView* previousStableView);
     ScenePlan planScene(const RenderFrameInput& input, const CameraView& view, const RenderFrameOptions& options,
         const DirectionLight* mainLight, const RenderQueue& renderQueue, bool hasLocalLights);
     LocalLightingPlan scheduleLocalLighting(RenderGraph& rg, const CameraView& view, const RenderFrameOptions& options,
