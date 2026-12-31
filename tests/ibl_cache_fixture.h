@@ -244,7 +244,8 @@ void main() { FragColor = TexCoords + inputValues.value; }
         surface.setMaterialOverride("clearcoatRoughness", .1f), "clearcoat probe setup failed");
     const auto coat = capture(renderer, "blue.hdr");
     require(glm::length(coat / blue - glm::vec3(.04f)) < .003f, "clearcoat IBL lost the neutral dielectric response");
-    require(scene.addDirectionalLight({0, 0, -1}, glm::vec3(1.f), 1.f).getLight() &&
+    auto& sun = scene.addDirectionalLight({0, 0, -1}, glm::vec3(1.f), 1.f).getLight();
+    require(sun &&
         surface.setMaterialOverride("clearcoatRoughness", .4f), "clearcoat direct light setup failed");
     // 正入射时 G=1，D=1/(π·r⁴)，剩余 F/4。半覆盖时仅传递一半清漆高光。
     const float expected = .04f / (4.f * 3.14159265f * .4f * .4f * .4f * .4f);
@@ -253,6 +254,29 @@ void main() { FragColor = TexCoords + inputValues.value; }
         surface.setMaterialOverride("roughness", .85f) && surface.setMaterialOverride("clearcoat", .5f) &&
         glm::length(capture(renderer, nullptr) - full * .5f) < .002f, "clearcoat direct lighting or layer weight changed");
     std::cout << backend << " clearcoat IBL=" << coat.b / blue.b << ", direct=" << full.r << '\n';
+
+    // 模拟平顶草坡的边缘。几何面向相机，平滑法线比几何法线多倾斜 20°，跨过视线切平面。
+    scene.detach(&probe);
+    const float tilt = glm::radians(20.f);
+    for (auto& vertex : mesh.vertices) vertex.normal = {std::sin(tilt), 0.f, std::cos(tilt)};
+    auto slope = Mesh::fromAsset(assets.loadProceduralMesh("tests:grazing-slope", mesh));
+    require(slope != nullptr, "grazing slope upload failed");
+    slope->materialAsset = material;
+    auto hill = std::make_unique<SceneNode>("Grazing slope");
+    hill->getTransform().setLocalRotation({0.f, 75.f, 0.f});
+    hill->addMesh(std::move(slope));
+    require(scene.attach(std::move(hill)), "grazing slope attachment failed");
+    // 单独测量 BRDF，排除阴影图采样与偏移的影响。
+    sun->castShadows = false;
+    sun->direction = {1.f, 0.f, 0.f};
+    const auto unlit = capture(renderer, nullptr);
+    sun->direction = {-1.f, 0.f, 0.f};
+    const auto sideLight = capture(renderer, nullptr) - unlit;
+    // N·V < 0 时不产生镜面项，侧光仍有 N·L = sin(95°) 的漫反射。V 与 L 垂直。
+    const float fresnel = .04f + .96f * std::pow(1.f - std::sqrt(.5f), 5.f);
+    const float diffuse = .7f * (1.f - fresnel) * std::sin(glm::radians(95.f)) / 3.14159265f;
+    std::cout << backend << " grazing direct diffuse=" << sideLight.r << ", expected=" << diffuse << ", unlit=" << unlit.r << '\n';
+    require(glm::length(sideLight - glm::vec3(diffuse)) < .003f, "grazing shading normal extinguished direct diffuse");
 }
 
 } // 命名空间 shader_test 结束
