@@ -37,12 +37,6 @@ set(Main_SOURCES
         "${CURRENT_DIR}/ViewerSession.cpp"
         "${CURRENT_DIR}/ViewerSession.h"
         "${CURRENT_DIR}/ViewerProjects.cpp"
-        "${CURRENT_DIR}/ViewerProjectReplay.cpp"
-        "${CURRENT_DIR}/ViewerLightingReplay.cpp"
-        "${CURRENT_DIR}/ViewerDocumentReplay.cpp"
-        "${CURRENT_DIR}/ViewerDockReplay.cpp"
-        "${CURRENT_DIR}/ViewerDpiReplay.cpp"
-        "${CURRENT_DIR}/ViewerClockSmoke.h"
         "${CURRENT_DIR}/ViewerWindowInput.h"
         "${CURRENT_DIR}/ViewerCameraInput.h"
         "${CURRENT_DIR}/ViewerWindowInput.cpp"
@@ -55,7 +49,22 @@ set(Main_SOURCES
 FilterFolder("${Main_SOURCES}")
 list(APPEND SOURCES ${Main_SOURCES})
 
-add_executable(example WIN32 ${SOURCES})
+add_executable(example WIN32 ${SOURCES} ViewerReplayDriver.h)
+
+# 自动回放使用正式窗口和绘制链路。关闭测试时不编入脚本、断言或测试夹具。
+if(BUILD_TESTING)
+    set(viewer_tests "${CMAKE_SOURCE_DIR}/tests/Viewer")
+    target_sources(example PRIVATE
+        "${viewer_tests}/ViewerReplayDriver.cpp"
+        "${viewer_tests}/ViewerProjectReplay.cpp"
+        "${viewer_tests}/ViewerLightingReplay.cpp"
+        "${viewer_tests}/ViewerDocumentReplay.cpp"
+        "${viewer_tests}/ViewerDockReplay.cpp"
+        "${viewer_tests}/ViewerDpiReplay.cpp"
+        "${viewer_tests}/ViewerClockSmoke.h")
+    target_include_directories(example PRIVATE "${CURRENT_DIR}")
+    target_compile_definitions(example PRIVATE VIEWER_TEST_REPLAY=1)
+endif()
 
 # Example 同样包含中文注释和字符串，统一要求 MSVC 使用 UTF-8 解析源码。
 if(MSVC)

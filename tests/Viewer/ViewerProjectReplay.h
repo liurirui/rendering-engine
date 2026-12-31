@@ -1,5 +1,8 @@
 #pragma once
 
+#include "ViewerReplayDriver.h"
+#include "ViewerReplayFixture.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -18,25 +21,18 @@ struct RenderedFrame;
 struct ViewerWindowStatus;
 class Mesh;
 
-namespace viewer_project_replay {
-inline constexpr std::string_view sphereName = "Dielectric | Roughness 91%";
-inline const glm::vec3 savedColor{.875f, .375f, .1875f};
-}
-
 void prepareViewerReplayInput(GLFWwindow* window);
 
 // 通过正在呈现的工作台控件重放编辑。图像来自实际 GLFW 窗口。
-class ViewerProjectReplay {
+class ViewerProjectReplay final : public ViewerReplayDriver {
 public:
     ViewerProjectReplay(GLFWwindow* window, const std::filesystem::path& output, bool dpiReplay);
-    float uiScale() const;
-    double frameTime() const { return double(frame_) * .25; }
-    bool wantsPixels() const { return capture_ != nullptr; }
-    void beforeImports(ViewerSession& session);
-    void afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered,
-        const ViewerWindowStatus& status, float scale, std::uint64_t selected,
-        std::optional<std::uint32_t> face, const Workspace& workspace);
-    bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>* rgb);
+    float uiScale() const override;
+    double frameTime(ViewerSession&) override { return double(frame_) * .25; }
+    bool wantsPixels() const override { return capture_ != nullptr; }
+    void beforeImports(ViewerSession& session) override;
+    void afterEditorDraw(const ReplayEditorFrame& ui) override;
+    bool afterPresent(const ReplayPresentation& frame) override;
 
 private:
     void replayDpi(ViewerSession& session, const RenderedFrame& frame, const ViewerWindowStatus& status,

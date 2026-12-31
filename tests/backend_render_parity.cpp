@@ -53,7 +53,7 @@
 #include "../src/Example/ViewerScene.h"
 #include "../src/Example/ViewerSession.h"
 #include "../src/Example/ViewerProjects.h"
-#include "../src/Example/ViewerProjectReplay.h"
+#include "Viewer/ViewerReplayFixture.h"
 #include "../src/Example/OpenGLPresentation.h"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>

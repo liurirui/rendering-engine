@@ -4,6 +4,8 @@
 
 项目包含可独立链接的实时渲染引擎 Engine，以及由 Example 和 Editor 组成的模型查看器。Viewer 提供窗口、输入、默认展示场景和帧呈现，OpenGL Viewer 还提供编辑交互。宿主链接 `engine` 和所选后端目标（`engine_opengl` 或 `engine_vulkan`），自行提供相机和窗口，并可使用 Scene 或直接提交渲染数据。GPU 资源、Renderer、场景资源与 AssetManager 需要先于上下文释放。OpenGL 宿主在资源创建、使用及销毁时绑定对应上下文。Vulkan 宿主在 `beginFrame()` 和 `present()` 之间提交帧。仅构建引擎可配置 `-DBUILD_VIEWER=OFF -DBUILD_TESTING=OFF`。
 
+项目交互、灯光和动画时钟的回放驱动位于 `tests/Viewer`，只在 `BUILD_TESTING=ON` 时接入正式 Viewer。窗口和后端管理帧提交、像素读回和输入时序，驱动通过 `ViewerReplayDriver` 发送操作、控制回放时间并校验结果。关闭测试后这些回放参数明确报错，正常查看和场景截帧仍可使用。
+
 技术栈包括 C++、OpenGL、Vulkan、GLFW/GLAD、Assimp、GLM、ImGui 和 CMake。
 
 ## 2. 当前实现与分层

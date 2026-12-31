@@ -1,6 +1,7 @@
 #include <Editor/WorkbenchText.h>
 #include "ViewerProjectReplay.h"
 #include "ViewerSession.h"
+#include <Editor/EditorUI.h>
 #include "ViewerWindowPresentation.h"
 
 #include <Application/Workspace.h>
@@ -151,9 +152,14 @@ void ViewerProjectReplay::beforeImports(ViewerSession& session) {
     attachedNode_ = session.scene().getRootChildren().back()->getId();
 }
 
-void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& rendered,
-    const ViewerWindowStatus& status, float scale, std::uint64_t selected,
-    std::optional<std::uint32_t> face, const Workspace& workspace) {
+void ViewerProjectReplay::afterEditorDraw(const ReplayEditorFrame& ui) {
+    auto& session = ui.session;
+    const auto& rendered = ui.frame;
+    const auto& status = ui.window;
+    const auto& workspace = ui.workspace;
+    const auto scale = ui.options.renderScale;
+    const auto selected = ui.editor.selectedNodeId();
+    const auto face = ui.editor.selectedFace();
     capture_ = nullptr;
     if (dpiReplay_) {
         replayDpi(session, rendered, status, selected, face, workspace);
@@ -560,7 +566,10 @@ void ViewerProjectReplay::afterEditorDraw(ViewerSession& session, const Rendered
     }
 }
 
-bool ViewerProjectReplay::afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>* rgb) {
+bool ViewerProjectReplay::afterPresent(const ReplayPresentation& sample) {
+    require(sample.displayed, "Replay did not present its scene.");
+    const auto& status = sample.window;
+    const auto* rgb = sample.pixels;
     if (capture_) {
         ++captures_;
         if (rgb) {

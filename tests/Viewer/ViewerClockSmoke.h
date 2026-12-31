@@ -1,17 +1,18 @@
 #pragma once
 
 #include "ViewerSession.h"
+#include "ViewerReplayDriver.h"
+#include <Engine/Base/Logger.h>
+#include <array>
+#include <cmath>
 #include <stdexcept>
 
 namespace realtimerenderingengine {
 
 // 用实际 Viewer 导入和呈现场景，只替换硬件时钟的取样序列。
-class ViewerClockSmoke {
+class ViewerClockSmoke final : public ViewerReplayDriver {
 public:
-    explicit ViewerClockSmoke(bool enabled) : enabled_(enabled) {}
-
-    double frameTime(double monotonicSeconds, ViewerSession& session) {
-        if (!enabled_) return monotonicSeconds;
+    double frameTime(ViewerSession& session) override {
         auto& scene = session.scene();
         if (!root_) {
             if (session.modelImport().status() != "Model loaded") return 0.;
@@ -30,8 +31,11 @@ public:
         return times.at(sample_);
     }
 
-    bool presented(ViewerSession& session, float sceneSeconds, bool displayed, double frameStart) {
-        if (!enabled_) return false;
+    bool afterPresent(const ReplayPresentation& frame) override {
+        auto& session = frame.session;
+        const auto sceneSeconds = frame.sceneTime;
+        const bool displayed = frame.displayed;
+        const double frameStart = frame.frameStart;
         if (!root_) {
             if (++waitingFrames_ > 240 || session.modelImport().retryable())
                 throw std::runtime_error("Viewer clock smoke: fixture did not load.");
@@ -51,14 +55,10 @@ public:
         if (!displayed || !(std::abs(seconds - expected.at(sample_)) <= 1e-9) ||
             !(std::abs(weight - expected.at(sample_)) <= 1e-6) || sceneSeconds != expectedScene.at(sample_))
             throw std::runtime_error("Viewer clock smoke: unexpected pose or presentation.");
-        passed_ = ++sample_ == expected.size();
-        return passed_;
+        return ++sample_ == expected.size();
     }
-    bool succeeded() const { return !enabled_ || passed_; }
 
 private:
-    bool enabled_;
-    bool passed_ = false;
     SceneNode::Id root_ = 0;
     std::size_t sample_ = 0;
     unsigned waitingFrames_ = 0;

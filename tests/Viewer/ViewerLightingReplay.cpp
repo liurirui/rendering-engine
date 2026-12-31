@@ -1,5 +1,6 @@
 #include "ViewerLightingReplay.h"
 #include "ViewerSession.h"
+#include <Editor/EditorUI.h>
 #include "ViewerProjectReplay.h"
 
 #include <Editor/WorkbenchText.h>
@@ -29,8 +30,13 @@ ViewerLightingReplay::ViewerLightingReplay(GLFWwindow* window, const std::filesy
     glfwSetWindowSizeLimits(window_, GLFW_DONT_CARE, GLFW_DONT_CARE, 2560, 1440);
 }
 
-void ViewerLightingReplay::afterEditorDraw(ViewerSession& session, const RenderedFrame& frame,
-    const WorkbenchSelection& selection, std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions) {
+void ViewerLightingReplay::afterEditorDraw(const ReplayEditorFrame& ui) {
+    auto& session = ui.session;
+    const auto& frame = ui.frame;
+    const auto& selection = ui.editor.selection();
+    auto& action = ui.action;
+    auto& options = ui.options.froxelFog;
+    const auto& actions = ui.input;
     capture_.clear();
     if (frame_ >= 656) return replayDocument(session, action, frame_ - 656);
     if (frame_ >= 630) return replayRecovery(session, selection, action, frame_ - 630);
@@ -1212,19 +1218,24 @@ void ViewerLightingReplay::replayCapture(ViewerSession& session, unsigned step) 
     }
 }
 
-bool ViewerLightingReplay::afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>& rgb,
-    double seconds) {
-    if (wantsPixels()) writeViewerWindowSnapshot(output_ / (capture_ + ".ppm"), status.framebufferSize, rgb);
+bool ViewerLightingReplay::afterPresent(const ReplayPresentation& sample) {
+    require(sample.displayed, "Replay did not present its scene.");
+    const auto& status = sample.window;
+    const double seconds = glfwGetTime() - sample.frameStart;
+    if (wantsPixels()) {
+        require(sample.pixels != nullptr, "Lighting replay did not capture its frame.");
+        writeViewerWindowSnapshot(output_ / (capture_ + ".ppm"), status.framebufferSize, *sample.pixels);
+    }
     if (frame_ == 180) glfwSetWindowSize(window_, 2560, 1440);
     if (frame_ == 183) glfwSetWindowSize(window_, 1280, 720);
     if (!wantsPixels() && frame_ > 120 && frame_ <= 180) {
         frameSeconds_ += seconds;
         ++timedFrames_;
     }
-    complete_ = ++frame_ == 688;
-    if (complete_) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
+    const bool complete = ++frame_ == 688;
+    if (complete) Logger::Info("Lighting replay finished, wall ms/frame excluding readback=" +
         std::to_string(1000. * frameSeconds_ / timedFrames_) + ", frames=" + std::to_string(timedFrames_));
-    return complete_;
+    return complete;
 }
 
 }

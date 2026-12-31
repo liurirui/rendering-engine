@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ViewerReplayDriver.h"
+
 #include "ViewerWindowPresentation.h"
 #include <Application/ProjectInteraction.h>
 #include <algorithm>
@@ -13,15 +15,13 @@ struct RenderedFrame;
 struct FroxelFogOptions;
 
 // 使用默认工作区发出真实输入，对照图冻结场景时间，流动序列按 60 Hz 取样。
-class ViewerLightingReplay {
+class ViewerLightingReplay final : public ViewerReplayDriver {
 public:
     ViewerLightingReplay(GLFWwindow* window, const std::filesystem::path& output);
-    double frameTime() const { return frame_ > 120 ? double((std::min)(frame_, 180u) - 120) / 60. : 0.; }
-    bool wantsPixels() const { return !capture_.empty(); }
-    bool complete() const { return complete_; }
-    void afterEditorDraw(ViewerSession& session, const RenderedFrame& frame, const WorkbenchSelection& selection,
-        std::optional<ProjectAction>& action, FroxelFogOptions& options, const WorkbenchActions& actions);
-    bool afterPresent(const ViewerWindowStatus& status, const std::vector<std::uint8_t>& rgb, double seconds);
+    double frameTime(ViewerSession&) override { return frame_ > 120 ? double((std::min)(frame_, 180u) - 120) / 60. : 0.; }
+    bool wantsPixels() const override { return !capture_.empty(); }
+    void afterEditorDraw(const ReplayEditorFrame& ui) override;
+    bool afterPresent(const ReplayPresentation& frame) override;
 
 private:
     void moveCursor(float x, float y) const;
@@ -57,7 +57,6 @@ private:
     std::filesystem::path output_;
     std::string capture_;
     unsigned frame_ = 0;
-    bool complete_ = false;
     std::uint64_t generation_ = 0;
     float savedIntensity_ = 0.f, savedExtinction_ = 0.f;
     double frameSeconds_ = 0.;

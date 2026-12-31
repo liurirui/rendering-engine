@@ -1,7 +1,6 @@
 #include "ViewerSession.h"
 #include "ViewerProjects.h"
-#include "ViewerProjectReplay.h"
-#include "ViewerClockSmoke.h"
+#include "ViewerReplayDriver.h"
 #include "OpenGLPresentation.h"
 #include "OpenGLWorkbenchUi.h"
 #include "OpenGLGraphViewer.h"
@@ -9,7 +8,6 @@
 #include <glad.h>
 #include <GLFW/glfw3.h>
 #include "ViewerWindowInput.h"
-#include "ViewerLightingReplay.h"
 #include "ViewerWindowPresentation.h"
 #include "ViewerWindowRecovery.h"
 
@@ -384,7 +382,9 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     if (lightingTrace && (backend != "opengl" || noUi || smokeMode || sceneKind != ViewerSceneKind::PbrGrid ||
         !projectPath.empty() || !replay.workspaceDirectory.empty() || replay.tick || !replay.snapshot.empty()))
         invalidReplayRequest = true;
-    if (!arguments || invalidReplayRequest || (replay.dpiReplay && replay.projectTrace.empty()) ||
+    if (!viewerReplayEnabled && (clockSmoke || lightingTrace || !replay.projectTrace.empty())) {
+        Logger::Error("Viewer replay requires BUILD_TESTING=ON.");
+    } else if (!arguments || invalidReplayRequest || (replay.dpiReplay && replay.projectTrace.empty()) ||
         ((replay.tick || !replay.snapshot.empty()) && smokeMode) ||
         (!replay.snapshot.empty() && !imports.path.empty()) ||
         (!projectPath.empty() && (smokeMode || !imports.path.empty())) ||
@@ -576,7 +576,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     Workspace workspace;
     EditorUI editorUI;
     if (replay.dpiReplay) editorUI.setFacePicking(true);
-    ViewerClockSmoke clockTest(clockSmoke);
     std::optional<ProjectAction> projectAction;
     std::string shownDemoLabel;
     std::optional<SsaaOptions> galleryPreference;
@@ -635,18 +634,15 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         limitMs = 0.;
     };
     bool recoveryPassed = false;
-    std::optional<ViewerProjectReplay> projectReplay;
-    if (!replay.projectTrace.empty()) projectReplay.emplace(window, replay.projectTrace / "gl", replay.dpiReplay);
-    std::optional<ViewerLightingReplay> lightingReplay;
-    if (!replay.lightingTrace.empty()) {
-        lightingReplay.emplace(window, replay.lightingTrace);
+    const bool replayUi = !replay.projectTrace.empty() || !replay.lightingTrace.empty();
+    auto driver = replayUi || clockSmoke ? createViewerReplay(window, replay, clockSmoke, "gl") : nullptr;
+    if (!replay.lightingTrace.empty())
         Logger::Info(std::string("Lighting replay GPU: ") + reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
-    }
     if (recovery) workspace.activate(WorkspacePanel::Rendering);
     const auto workspaceFile = !noUi
-        ? openViewerWorkspace(workspace, replay, clockSmoke || imports.smoke || windowRecovery || lightingReplay.has_value())
+        ? openViewerWorkspace(workspace, replay, clockSmoke || imports.smoke || windowRecovery || replayUi)
         : std::filesystem::path{};
-    bool projectReplayPassed = false;
+    bool replayPassed = false;
 
     const glm::vec3 outputLevels = openGLColorQuantizationLevels(GL_BACK_LEFT);
     std::uint32_t presentationFrame = 0;
@@ -706,12 +702,12 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         ViewerFrameCosts costs;
         costs.frame = ++hostFrame;
         costs.limit = limitMs;
-        if (projectReplay) projectReplay->beforeImports(session);
+        if (driver) driver->beforeImports(session);
         session.pollImports(frameOptions);
         if (requestedSwapInterval != static_cast<int>(windowOptions.vsync))
             requestedSwapInterval = requestOpenGLSwapInterval(windowOptions.vsync);
-        const float uiScale = projectReplay ? projectReplay->uiScale() :
-            (recovery || noUi || lightingReplay ? 1.f : viewerWindowScale(window));
+        const float uiScale = replayUi ? driver->uiScale() :
+            (recovery || noUi ? 1.f : viewerWindowScale(window));
         const double editorStart = glfwGetTime();
         if (!noUi) {
             windowInput.beforeUiFrame();
@@ -726,7 +722,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         WorkbenchActions actions;
         if (!noUi) {
             actions = windowInput.route(previous, editorUI.dragging(session.document()));
-            if (lightingReplay || projectReplay) {
+            if (replayUi) {
                 const auto& keys = actions.input;
                 Logger::Info("Replay input frame=" + std::to_string(replayInputFrame++) +
                     " focused=" + std::to_string(keys.focused) + " popup=" + std::to_string(keys.popup) +
@@ -749,11 +745,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         glClear(GL_COLOR_BUFFER_BIT);
         const double resizeEnd = glfwGetTime();
         if (!replay.tick) {
-            double time;
-            if (lightingReplay) time = lightingReplay->frameTime();
-            else if (recovery) time = recovery->frameTime();
-            else if (projectReplay) time = projectReplay->frameTime();
-            else time = clockTest.frameTime(glfwGetTime(), session);
+            const double time = recovery ? recovery->frameTime() :
+                (driver ? driver->frameTime(session) : glfwGetTime());
             session.advanceFrame(time, input, frameOptions);
         }
         if (session.isTemporalDemo()) {
@@ -868,17 +861,14 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
             else if (action.retry) loader.retry(scene);
             if (recovery) recovery->afterEditorDraw();
-            if (projectReplay) projectReplay->afterEditorDraw(session, frame, windowStatus,
-                frameOptions.renderScale, editorUI.selectedNodeId(), editorUI.selectedFace(), workspace);
-            if (lightingReplay) lightingReplay->afterEditorDraw(session, frame, editorUI.selection(),
-                projectAction, frameOptions.froxelFog, actions);
+            if (driver) driver->afterEditorDraw({session, frame, windowStatus, editorUI, workspace,
+                frameOptions, actions, projectAction});
             workbenchUi.render();
         }
 
         collectViewerMeasurements(renderer, editorUI, measuredReflections, "OpenGL");
         costs.editor = 1000. * (editorEnd - editorStart + glfwGetTime() - screenEnd);
-        const bool capture = recovery || snapshot || (lightingReplay && lightingReplay->wantsPixels()) ||
-            (projectReplay && projectReplay->wantsPixels());
+        const bool capture = recovery || snapshot || (driver && driver->wantsPixels());
         auto windowPixels = capture ? readOpenGLWindowRgb(display_w, display_h) : std::vector<std::uint8_t>{};
         const double swapStart = glfwGetTime();
         glfwSwapBuffers(window);
@@ -888,14 +878,10 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         if (costs.detailed) profiler.updateGpu(*graphProfiler);
         windowInput.presented({layout, scene.getInstanceId(), frameOptions.viewId, frame.view,
             presentation.content, frame.displayLensRemapsCoordinates, meshRevision});
-        if (lightingReplay) {
-            if (!displayedFrame) throw std::runtime_error("Lighting replay did not present its scene.");
-            if (lightingReplay->afterPresent(windowStatus, windowPixels, glfwGetTime() - frameStart)) break;
-        }
-        if (projectReplay) {
-            if (!displayedFrame) throw std::runtime_error("OpenGL project replay did not present its scene.");
-            projectReplayPassed = projectReplay->afterPresent(windowStatus, capture ? &windowPixels : nullptr);
-            if (projectReplayPassed) break;
+        if (driver) {
+            replayPassed = driver->afterPresent({session, windowStatus, capture ? &windowPixels : nullptr,
+                frameStart, frameOptions.time, displayedFrame});
+            if (replayPassed) break;
         }
         if (snapshot) {
             if (!displayedFrame) throw std::runtime_error("OpenGL Viewer snapshot did not present its scene.");
@@ -916,7 +902,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
                 break;
             }
         }
-        if (clockTest.presented(session, frameOptions.time, displayedFrame, frameStart)) break;
         if (loader.presented(renderer.getRenderStats(), displayedFrame)) break;
         const double limitStart = glfwGetTime();
         limitViewerFrameRate(frameStart, windowOptions.frameLimit);
@@ -929,8 +914,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     session.close();
     saveViewerWorkspace(workspace, workspaceFile);
     workbenchUi.shutdown();
-    return session.modelImport().succeeded() && clockTest.succeeded() && (!recovery || recoveryPassed) &&
-        (!lightingReplay || lightingReplay->complete()) && (!snapshot || snapshotWritten) && (!projectReplay || projectReplayPassed) ? 0 : 1;
+    return session.modelImport().succeeded() && (!recovery || recoveryPassed) &&
+        (!snapshot || snapshotWritten) && (!driver || replayPassed) ? 0 : 1;
 }
 catch (const std::exception& error) {
     Logger::Error(error.what());
