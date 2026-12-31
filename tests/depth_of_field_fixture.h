@@ -17,11 +17,34 @@ namespace compute_test {
 template<class Backend>
 class DoFTestContext : public Backend {
 public:
-    void rejectBloomReconstruction() {
-        rejectBloomInput_ = true;
-        preparingBloom_ = false;
+    void rejectBloomReconstruction(ShaderLibrary& shaders) {
+        const auto temporal = shaders.getPassStrict(ShaderHandle(ShaderLibrary::TemporalSceneColorShaderName()), ShaderPassType::Forward);
+        const auto upsample = shaders.getPassStrict(ShaderHandle(std::string(ShaderLibrary::PostProcessShaderName()) + "/upsample"),
+            ShaderPassType::Forward);
+        require(temporal && upsample, "missing temporal color or Bloom upsample program");
+        temporalProgram_ = temporal.get();
+        upsampleProgram_ = upsample.get();
+        temporalColor_ = nullptr;
+        afterUpsample_ = false;
         bloomInputRejected_ = false;
     }
+
+    // 池中复用的纹理保留首次分配时的名称。按本帧实际绑定的程序找出时域输出，
+    // 只拒绝上采样之后合成阶段对它的读取，不干扰更早的亮部提取。
+    bool beginRendering(FrameBufferInfo& target) override {
+        if (!Backend::beginRendering(target)) return false;
+        if (temporalProgram_)
+            currentColor_ = target.colorAttachments.empty() ? nullptr : target.colorAttachments.front().texture;
+        return true;
+    }
+
+    void bindPipeline(GraphicsPipeline& pipeline) override {
+        Backend::bindPipeline(pipeline);
+        if (!temporalProgram_) return;
+        if (pipeline.shader == temporalProgram_) temporalColor_ = currentColor_;
+        afterUpsample_ = pipeline.shader == upsampleProgram_;
+    }
+
     bool bloomInputRejected() const { return bloomInputRejected_; }
     void rejectLensOutput() { rejectLensOutput_ = true; }
     bool lensOutputRejectionPending() const { return rejectLensOutput_; }
@@ -34,11 +57,10 @@ public:
             rejectLensOutput_ = false;
             return false;
         }
-        if (rejectBloomInput_ && access == TextureAccess::ColorAttachment)
-            preparingBloom_ = name.rfind("post/bloom:color0", 0) == 0;
-        if (rejectBloomInput_ && preparingBloom_ && access == TextureAccess::ShaderSample &&
-            name.rfind("temporal/scene-color", 0) == 0) {
-            rejectBloomInput_ = false;
+        if (afterUpsample_ && access == TextureAccess::ShaderSample && &texture == temporalColor_) {
+            temporalProgram_ = upsampleProgram_ = nullptr;
+            currentColor_ = temporalColor_ = nullptr;
+            afterUpsample_ = false;
             bloomInputRejected_ = true;
             return false;
         }
@@ -46,8 +68,12 @@ public:
     }
 
 private:
-    bool rejectBloomInput_ = false;
-    bool preparingBloom_ = false;
+    // 这些指针仅用于一次录制内的身份比较，着色器由当前夹具的 ShaderLibrary 持有。
+    const Shader* temporalProgram_ = nullptr;
+    const Shader* upsampleProgram_ = nullptr;
+    const Texture2D* currentColor_ = nullptr;
+    const Texture2D* temporalColor_ = nullptr;
+    bool afterUpsample_ = false;
     bool bloomInputRejected_ = false;
     bool rejectLensOutput_ = false;
 };
@@ -252,7 +278,7 @@ void verifyDepthOfFieldAndLens(Context& context, const char* backend,
     options.exportOpaqueColor = true;
     unsigned edgeSamples = 0;
     for (int i = 0; i < 8 && edgeSamples == 0; ++i) {
-        context.rejectBloomReconstruction();
+        context.rejectBloomReconstruction(assets.getShaderLibrary());
         const auto fallback = capture(scene, DepthOfFieldStatus::Applied);
         require(context.bloomInputRejected() && fallback.appliedUpscaler == UpscalerMode::Taau && fallback.opaqueColor,
             "Bloom reconstruction fault fixture did not retain the actual independent temporal result");
