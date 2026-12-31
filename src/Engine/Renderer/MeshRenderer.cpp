@@ -194,21 +194,14 @@ static bool bindClusteredLights(RenderContext& context, const ClusterLightGrid& 
 static void setupLitShaderCommon(RenderContext& context, Shader& shader, const CameraView& view,
     const DirectionLight* mainLight, const glm::mat4& lightSpaceMatrix, const IBLSystem* iblSystem) {
     // 相机、主方向光和基于图像的光照（IBL）由本渲染阶段内的绘制共享。
-    ShaderFrameParameters frame;
-    frame.projection = view.projection;
-    frame.view = view.view;
-    frame.cameraPosition = view.position;
-    frame.lightSpace = lightSpaceMatrix;
-    shader.bindFrameParameters(frame);
+    shader.setMat4("projection", view.projection);
+    shader.setMat4("view", view.view);
+    shader.setMat4("lightSpaceMatrix", lightSpaceMatrix);
+    shader.setVec3("viewPos", view.position);
     shader.setVec3("light.direction", mainLight ? mainLight->getDirection() : glm::vec3(0.0f, -1.0f, 0.0f));
     shader.setVec3("light.color", mainLight ? mainLight->getColor() : glm::vec3(0.0f));
     shader.setFloat("light.intensity", mainLight ? mainLight->getIntensity() : 0.0f);
 
-    shader.setVec3("ambient", 0.3f, 0.3f, 0.3f);
-    shader.setVec3("diffuse", 0.6f, 0.6f, 0.6f);
-    shader.setVec3("objectColor", 1.0f, 1.0f, 1.0f);
-    shader.setBool("isMirror", false);
-    shader.setBool("isGlass", false);
     shader.setInt("shadowMap", 1);
     IBLSystem::bindToShader(context, shader, iblSystem);
 }
@@ -410,11 +403,9 @@ static std::uint32_t renderItemsWithMaterials(RenderContext* renderContext, Asse
             shader->setFloat("toonOutlineWidth", outlineWidth);
         }
         shader->setBool("hasNormalMap", material.hasNormalMap() && item.supportsNormalMapping);
-        ShaderObjectParameters object;
-        object.model = item.worldMatrix;
-        object.receiveShadows = item.receiveShadows && shadowReady;
+        shader->setMat4("model", item.worldMatrix);
+        shader->setBool("receiveShadows", item.receiveShadows && shadowReady);
         shader->setBool("receiveLocalShadows", item.receiveShadows && lighting.localAtlas);
-        shader->bindObjectParameters(object);
         const bool supportsTransmission = screenInputUniform == screenSpaceInputUniform &&
             item.shader().name == ShaderLibrary::DefaultLitShaderName();
         ScopedTransmissionTexture transmission(*renderContext, supportsTransmission && material.hasTransmission() ? effects.transmission : nullptr);
