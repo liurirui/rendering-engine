@@ -5,22 +5,17 @@
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>
 #include <Engine/Base/Camera.h>
-#include <algorithm>
-#include <cmath>
 #include <Application/ProjectDocument.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>
-#include <Engine/Renderer/RenderQueue.h>
 #include <utility>
 
 namespace realtimerenderingengine {
 
 struct ViewerImportOptions {
     std::string path;
-    bool smoke = false;
-    bool closeDuringUpload = false;
     bool play = false;
-    bool keepWorkbenchInSmoke = false;
+    UploadBudget budget;
 };
 
 // 当前 Viewer 每个项目独占一个资产管理器和场景。导入目标为发起请求时的场景根。
@@ -28,51 +23,31 @@ class ViewerModelImport {
 public:
     ViewerModelImport(AssetManager& assets, Scene& scene, const ViewerImportOptions& options)
         : assets_(assets), queue_(assets.initializeModelRequests(scene.getInstanceId(), 8, makeModelExecutor({8, 1, 2}))),
-          smoke_(options.smoke), closeDuringUpload_(options.closeDuringUpload), play_(options.play) {
-        if (smoke_) start(scene, "tests/fixtures/packed.gltf");
-        else if (!options.path.empty()) start(scene, options.path);
+          budget_(options.budget), play_(options.play) {
+        if (!options.path.empty()) start(scene, options.path);
     }
 
     ~ViewerModelImport() { close(); }
 
     void close() {
         queue_.close();
-        while (auto event = queue_.poll()) {
-            if (active_ && event->request.subscriptionId == active_->subscriptionId &&
-                event->status == ModelStatus::Cancelled) {
-                active_.reset();
-                if (closeDuringUpload_ && uploaded_ && !queue_.lastFrame().inFlightBytes) {
-                    passed_ = true;
-                    Logger::Info("Model shutdown drained cancelled upload. bytes=" + std::to_string(uploaded_));
-                }
-            }
-        }
+        // 关闭仍要交付项目内其他订阅的终态，不能丢弃队列中已提交的上传。
+        while (queue_.poll()) {}
+        active_.reset();
     }
 
     void start(Scene& scene, std::string path) {
         if (active_ || path.empty()) return;
-        attached_ = false;
         uploaded_ = 0;
         path_ = std::move(path);
-        if (smoke_ && cancelled_) {
-            // 重试时另有九个消费者订阅同一模型，只有最后的场景订阅负责挂接。
-            initialUploads_ = assets_.getMeshResourceStats().uploadCount;
-            initialDecoded_ = queue_.decodedModels();
-            for (std::uint64_t i = 0; i < 9; ++i) {
-                auto ticket = assets_.request(ModelSource{path_}, i);
-                if (!ticket || !ticket->onCompletion([this](const ModelCompletion& event) {
-                    if (!observed_) observed_ = event.model;
-                    if (active_ && event.status == ModelStatus::Ready && observed_ == event.model &&
-                        active_->assetRevision == event.request.assetRevision) ++observedCount_;
-                })) return;
-            }
-        }
         active_ = assets_.request(ModelSource{path_}, scene.getInstanceId());
         allowRetry_ = !active_;
         status_ = active_ ? "Queued" : "Request rejected";
     }
 
     ModelLoadQueue& queue() { return queue_; }
+    // 票据副本只跟踪该次订阅的进度，不持有模型或场景。
+    std::optional<ModelRequest> activeRequest() const { return active_; }
     bool busy() const { return active_.has_value(); }
     bool retryable() const { return !busy() && allowRetry_; }
     const std::string& status() const { return status_; }
@@ -87,13 +62,11 @@ public:
     void advance(Scene& scene, ProjectDocument* document = nullptr, Camera* playCamera = nullptr) {
         if (!queue_.pending()) return;
         if (active_ && active_->consumerId != scene.getInstanceId()) cancel();
-        // 冒烟测试让三个资源分别占一帧，验证取消和重试期间旧场景仍在呈现。
-        auto event = queue_.poll(smoke_ ? UploadBudget{1, 100.0} : UploadBudget{});
+        auto event = queue_.poll(budget_);
         if (!active_) return;
         if (uploaded_ != active_->submittedBytes()) {
             uploaded_ = active_->submittedBytes();
             status_ = "Uploading model (" + std::to_string(uploaded_) + " bytes)";
-            if (smoke_ && !closeDuringUpload_ && !cancelled_ && !event) cancel();
         }
         if (!event) {
             switch (active_->phase()) {
@@ -111,13 +84,12 @@ public:
         allowRetry_ = event->request.retryable();
         const bool matches = event->request.projectGeneration == scene.getInstanceId() &&
             event->request.assetRevision == active_->assetRevision &&
-            event->request.consumerId == active_->consumerId &&
-            (!observed_ || observed_ == event->model);
+            event->request.consumerId == active_->consumerId;
         active_.reset();
-        attached_ = matches && event->status == ModelStatus::Ready && event->model &&
+        const bool attached = matches && event->status == ModelStatus::Ready && event->model &&
             (document ? document->addModel(*event->model) != 0 :
                 scene.attachModel(*event->model, event->request.consumerId));
-        if (attached_) {
+        if (attached) {
             status_ = "Model loaded";
             if (play_ && !event->model->animations.empty()) {
                 const auto root = scene.getRootChildren().back()->getId();
@@ -137,10 +109,6 @@ public:
             Logger::Info("Viewer model attached. path=" + path_ + ", bytes=" + std::to_string(uploaded_));
         } else if (event->status == ModelStatus::Cancelled) {
             status_ = "Import cancelled";
-            if (smoke_ && !cancelled_) {
-                cancelled_ = true;
-                retry(scene);
-            }
         } else {
             if (event->error) {
                 try {
@@ -157,42 +125,15 @@ public:
         }
     }
 
-    // 使用已呈现的帧验证载入前后可见实例数。普通交互不依赖测试的退出条件。
-    bool presented(const RenderStats& stats, bool displayed) {
-        if (!smoke_) return false;
-        if (closeDuringUpload_) return (displayed && uploaded_ && busy()) || ++frames_ > 240;
-        if (displayed && !attached_) {
-            previousVisible_ = stats.visibleItems;
-            ++previousFrames_;
-        }
-        if (displayed && attached_) {
-            const auto uploads = assets_.getMeshResourceStats().uploadCount - initialUploads_;
-            const auto decoded = queue_.decodedModels() - initialDecoded_;
-            passed_ = cancelled_ && previousFrames_ > 0 && stats.visibleItems > previousVisible_ &&
-                observedCount_ == 9 && decoded == 1 && uploads == 1 && !queue_.pending();
-            Logger::Info("Model smoke. oldFrames=" + std::to_string(previousFrames_) +
-                ", visible=" + std::to_string(previousVisible_) + "->" + std::to_string(stats.visibleItems) +
-                ", cancelled=" + std::to_string(cancelled_) + ", subscriptions=" +
-                std::to_string(observedCount_ + 1) + ", decoded=" + std::to_string(decoded) +
-                ", meshUploads=" + std::to_string(uploads));
-            return true;
-        }
-        return !busy() || ++frames_ > 240;
-    }
-    bool succeeded() const { return !smoke_ || passed_; }
-
 private:
     AssetManager& assets_;
     ModelLoadQueue& queue_;
-    std::shared_ptr<ModelAsset> observed_;
-    std::size_t initialDecoded_ = 0, initialUploads_ = 0, observedCount_ = 0;
+    UploadBudget budget_;
     std::optional<ModelRequest> active_;
     std::string path_, status_;
     std::size_t uploaded_ = 0;
-    bool smoke_, closeDuringUpload_, play_;
+    bool play_;
     bool allowRetry_ = false;
-    bool cancelled_ = false, attached_ = false, passed_ = false;
-    unsigned int previousFrames_ = 0, previousVisible_ = 0, frames_ = 0;
 };
 
 }

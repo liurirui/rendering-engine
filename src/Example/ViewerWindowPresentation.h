@@ -14,7 +14,11 @@ namespace realtimerenderingengine {
 enum class ViewerWorkbenchSmoke { None, Controls, WindowColor, SrgbWindowColor };
 inline constexpr int viewerDiagnosticUnavailable = 77;
 
+enum class ModelReplay { None, CancelAndRetry, Close, CloseWithUi };
+
 struct ViewerWindowReplay {
+    ModelReplay model = ModelReplay::None;
+    bool hasModelReplay() const { return model != ModelReplay::None; }
     std::optional<unsigned> tick;
     std::filesystem::path snapshot;
     std::filesystem::path projectTrace;

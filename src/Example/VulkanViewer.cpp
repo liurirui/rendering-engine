@@ -10,6 +10,7 @@
 #include <Engine/Scene/Scene.h>
 #include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/Renderer.h>
+#include <Engine/Renderer/RenderQueue.h>
 #include <Editor/EditorUI.h>
 #include "ViewerStyle.h"
 #include <imgui.h>
@@ -172,7 +173,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             editor.selectNode(session.scene(), session.initialSelection(), session.sceneEntry().kind == ViewerSceneKind::PbrGrid);
         };
         prepareProject(nullptr);
-        const bool showUi = !noUi && !smoke && (!imports.smoke || imports.keepWorkbenchInSmoke);
+        const bool showUi = !noUi && !smoke && (!replay.hasModelReplay() || replay.model == ModelReplay::CloseWithUi);
         if (showUi) glfwSetWindowSize(window.get(), 1280, 720);
         if (showUi && !workbench.initialize(window.get())) throw std::runtime_error("Could not initialize Vulkan workbench input.");
         ViewerStyle style;
@@ -194,7 +195,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         }
         const bool replayUi = !replay.projectTrace.empty();
         if (replayUi) context.enableWindowReadback();
-        auto driver = replayUi || clockSmoke ? createViewerReplay(window.get(), replay, clockSmoke, "vk") : nullptr;
+        auto driver = createViewerReplay(window.get(), replay, clockSmoke, "vk");
         std::optional<ProjectAction> projectAction;
         std::string shownDemoLabel;
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::None, PostProcessEffect::RadialBlur,
@@ -208,7 +209,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         bool recoveryPassed = false;
         if (recovery || workbenchSmoke) workspace.activate(WorkspacePanel::Rendering);
         const auto workspaceFile = showUi
-            ? openViewerWorkspace(workspace, replay, clockSmoke || imports.smoke || windowRecovery || workbenchSmoke)
+            ? openViewerWorkspace(workspace, replay, clockSmoke || replay.hasModelReplay() || windowRecovery || workbenchSmoke)
             : std::filesystem::path{};
         bool replayPassed = false;
         std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, UpscalerMode, UpscalerMode, UpscalerAvailability,
@@ -415,7 +416,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 if (replayUi && (cleared || !uiDrawn || (projectReadback && !pixels)))
                     throw std::runtime_error("Vulkan project replay did not present the expected frame.");
                 replayPassed = driver->afterPresent({session, windowStatus, pixels ? &pixels->rgb : nullptr,
-                    frameStart, options.time, !cleared});
+                    frameStart, options.time, !cleared, assets, renderer.getRenderStats().visibleItems});
                 if (replayPassed) {
                     ++frames;
                     break;
@@ -577,7 +578,6 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             ++frames;
             if (uiSmokePassed || recoveryPassed) break;
-            if (loader.presented(renderer.getRenderStats(), !cleared)) break;
             if (smoke && frames == 2) glfwSetWindowSize(window.get(), 640, 360);
             if (smoke && frames == 5) glfwSetWindowSize(window.get(), 481, 321);
             if (smoke && frames == smokeFrames) break;
@@ -588,7 +588,8 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         context.waitIdle();
         saveViewerWorkspace(workspace, workspaceFile);
         workbench.shutdown();
-        if (!session.modelImport().succeeded() || (workbenchSmoke && !uiSmokePassed) ||
+        if (driver) driver->afterClose(session);
+        if ((workbenchSmoke && !uiSmokePassed) ||
             (recovery && !recoveryPassed) || (snapshot && !snapshotWritten) ||
             (driver && !replayPassed) || context.validationErrors() ||
             (smoke && (frames != smokeFrames || targetExtents != 3 || clearFrames != 2))) {

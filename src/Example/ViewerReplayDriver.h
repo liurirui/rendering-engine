@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Application/ProjectInteraction.h>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -9,6 +10,8 @@
 struct GLFWwindow;
 
 namespace realtimerenderingengine {
+class AssetManager;
+struct ViewerImportOptions;
 class EditorUI;
 class ViewerSession;
 class Workspace;
@@ -37,6 +40,8 @@ struct ReplayPresentation {
     double frameStart;
     float sceneTime;
     bool displayed;
+    AssetManager& assets;
+    std::size_t visibleItems;
 };
 
 class ViewerReplayDriver {
@@ -47,15 +52,18 @@ public:
     virtual float uiScale() const { return 1.f; }
     virtual void afterEditorDraw(const ReplayEditorFrame&) {}
     virtual bool wantsPixels() const { return false; }
-    // 只有回放的全部断言均已完成才返回 true，提前关闭窗口视为失败。
+    // 返回 true 请求正常关窗。需要验证排空的回放在会话关闭后检查票据终态。
     virtual bool afterPresent(const ReplayPresentation& frame) = 0;
+    virtual void afterClose(ViewerSession&) {}
 };
 
 #ifdef VIEWER_TEST_REPLAY
 inline constexpr bool viewerReplayEnabled = true;
+void configureReplayImports(const ViewerWindowReplay&, bool clock, ViewerImportOptions&);
 std::unique_ptr<ViewerReplayDriver> createViewerReplay(GLFWwindow*, const ViewerWindowReplay&, bool clock, const char* backend);
 #else
 inline constexpr bool viewerReplayEnabled = false;
+inline void configureReplayImports(const ViewerWindowReplay&, bool, ViewerImportOptions&) {}
 inline std::unique_ptr<ViewerReplayDriver> createViewerReplay(GLFWwindow*, const ViewerWindowReplay&, bool, const char*) {
     return nullptr;
 }

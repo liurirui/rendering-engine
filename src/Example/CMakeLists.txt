@@ -61,6 +61,7 @@ if(BUILD_TESTING)
         "${viewer_tests}/ViewerDocumentReplay.cpp"
         "${viewer_tests}/ViewerDockReplay.cpp"
         "${viewer_tests}/ViewerDpiReplay.cpp"
+        "${viewer_tests}/ViewerModelReplay.h"
         "${viewer_tests}/ViewerClockSmoke.h")
     target_include_directories(example PRIVATE "${CURRENT_DIR}")
     target_compile_definitions(example PRIVATE VIEWER_TEST_REPLAY=1)
