@@ -23,6 +23,11 @@ struct ViewerWindowReplay {
     std::filesystem::path workspaceDirectory;
 };
 
+class EditorUI;
+class Renderer;
+// 在当前帧已提交且下一帧尚未开始时调用。只消费本次建图实际收到的 SSR 请求。
+void collectViewerMeasurements(Renderer& renderer, EditorUI& editor, bool measuredReflections, const char* backend);
+
 class Workspace;
 std::filesystem::path openViewerWorkspace(Workspace& workspace, const ViewerWindowReplay& replay, bool diagnostic);
 void saveViewerWorkspace(const Workspace& workspace, const std::filesystem::path& file);

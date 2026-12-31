@@ -2,11 +2,33 @@
 
 #include <Application/Workspace.h>
 #include <Engine/Base/Logger.h>
+#include <Engine/Renderer/Renderer.h>
+#include <Editor/EditorUI.h>
 #include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 
 namespace realtimerenderingengine {
+
+void collectViewerMeasurements(Renderer& renderer, EditorUI& editor, bool measuredReflections, const char* backend) {
+    auto& samples = editor.measurements;
+    if (samples.requestClusters) {
+        samples.requestClusters = false;
+        samples.clusters = renderer.readLastClusterLightMetrics();
+    }
+    if (!measuredReflections) return;
+
+    samples.reflectionsMeasured = true;
+    samples.reflections = renderer.readLastScreenSpaceReflectionMetrics();
+    const auto& counts = samples.reflections;
+    const auto prefix = std::string(backend) + " Viewer SSR ";
+    if (!counts) Logger::Info(prefix + "measurement unavailable for this frame.");
+    else if (const auto eligible = counts->eligiblePixels()) {
+        Logger::Info(prefix + "hit rate=" + std::to_string(100.0 * counts->hitPixels / eligible) + "% (" +
+            std::to_string(counts->hitPixels) + "/" + std::to_string(eligible) + "), trace misses=" +
+            std::to_string(counts->missedPixels) + ".");
+    } else Logger::Info(prefix + "sample has no eligible opaque pixels.");
+}
 
 std::filesystem::path openViewerWorkspace(Workspace& workspace, const ViewerWindowReplay& replay, bool diagnostic) {
     auto directory = replay.workspaceDirectory;

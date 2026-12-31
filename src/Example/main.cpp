@@ -490,17 +490,6 @@ static RenderedFrame renderOpenGLScene(ViewerProject& project, const RenderFrame
     return frame;
 }
 
-static void logOpenGLReflectionMetrics(Renderer& renderer) {
-    const auto counts = renderer.readLastScreenSpaceReflectionMetrics();
-    if (!counts) Logger::Info("OpenGL Viewer SSR measurement unavailable for this frame.");
-    else if (const auto eligible = counts->eligiblePixels()) {
-        Logger::Info("OpenGL Viewer SSR hit rate=" + std::to_string(100.0 * counts->hitPixels / eligible) + "% (" +
-            std::to_string(counts->hitPixels) + "/" + std::to_string(eligible) + ")" +
-            ", trace misses=" +
-            std::to_string(counts->missedPixels) + ".");
-    } else Logger::Info("OpenGL Viewer SSR sample has no eligible opaque pixels.");
-}
-
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
     const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
     bool windowRecovery, ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay,
@@ -594,6 +583,10 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     const auto prepareProject = [&](const ViewerProject* replaced) {
         auto& session = projects.current().session;
         prepareViewerProjectFrame(session, sceneKind, frameOptions, replay.tick, replaced);
+        if (replaced) {
+            editorUI.measurements = {};
+            frameOptions.screenSpaceReflection.measureTrace = false;
+        }
         session.document().effects().bind(frameOptions);
         // 只在没有其他抗锯齿或缩放请求时给展厅选用超采样。离开时恢复原偏好。
         if (session.sceneEntry().kind == ViewerSceneKind::Orrery || session.sceneEntry().kind == ViewerSceneKind::Showroom) {
@@ -777,11 +770,8 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         const bool inspecting = graphPanel.visible;
         const auto frame = renderOpenGLScene(project, frameOptions, openGLRenderContext, graphViewer,
             graphProfiler, costs, renderStart);
-        // 工作台由 EditorUI 消费测量。无 UI 时在下一次提交覆盖结果前只读回一次。
-        if (noUi && frameOptions.screenSpaceReflection.measureTrace) {
-            logOpenGLReflectionMetrics(renderer);
-            frameOptions.screenSpaceReflection.measureTrace = false;
-        }
+        const bool measuredReflections = frameOptions.screenSpaceReflection.measureTrace;
+        frameOptions.screenSpaceReflection.measureTrace = false;
         const double renderEnd = glfwGetTime();
         costs.update = 1000. * (editorStart - frameStart + resizeStart - editorEnd + renderStart - resizeEnd);
         costs.render = 1000. * (resizeEnd - resizeStart + renderEnd - renderStart);
@@ -885,6 +875,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             workbenchUi.render();
         }
 
+        collectViewerMeasurements(renderer, editorUI, measuredReflections, "OpenGL");
         costs.editor = 1000. * (editorEnd - editorStart + glfwGetTime() - screenEnd);
         const bool capture = recovery || snapshot || (lightingReplay && lightingReplay->wantsPixels()) ||
             (projectReplay && projectReplay->wantsPixels());

@@ -70,6 +70,14 @@ struct EditorWindowControls {
 // 资源和渲染对象仍由 AssetManager、Scene 和 Renderer 管理。
 class EditorUI {
 public:
+    // 面板只提交请求、显示上次采样。宿主在命令提交后写回，切换项目时清空。
+    struct Measurements {
+        bool requestClusters = false;
+        std::optional<ClusterLightMetrics> clusters;
+        bool reflectionsMeasured = false;
+        std::optional<ScreenSpaceReflectionMetrics> reflections;
+    } measurements;
+
     EditorUI() = default;
     EditorUI(const EditorUI&) = delete;
     EditorUI& operator=(const EditorUI&) = delete;
@@ -143,8 +151,8 @@ private:
     void drawEnvironment(RenderFrameOptions& options, const RenderedFrame& frame, const EditorPresentation& presentation);
     void drawWindowControls(EditorWindowControls* controls);
     void drawRendering(RenderFrameOptions& options, const RenderedFrame& frame, bool presented,
-        EditorWindowControls* windowControls, Renderer& renderer);
-    void drawLighting(RenderFrameOptions& options, const RenderedFrame& frame, Renderer& renderer);
+        EditorWindowControls* windowControls);
+    void drawLighting(RenderFrameOptions& options, const RenderedFrame& frame);
     void drawPostProcessing(RenderFrameOptions& options, const RenderedFrame& frame);
     void drawConsole();
 
@@ -173,11 +181,6 @@ private:
     SelectionItem locatedSlot_;
     MaterialInspector inspector_;
     MeshInspector meshInspector_;
-    std::optional<ClusterLightMetrics> clusterLightSample_;
-    struct ReflectionSample {
-        std::optional<ScreenSpaceReflectionMetrics> counts;
-    };
-    std::optional<ReflectionSample> reflectionSample_;
     WorkbenchSelection selection_;
     bool focusRequested_ = false;
     bool facePicking_ = false;

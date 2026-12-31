@@ -164,6 +164,10 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         const auto prepareProject = [&](const ViewerProject* replaced) {
             auto& session = projects.current().session;
             prepareViewerProjectFrame(session, sceneKind, options, replay.tick, replaced);
+            if (replaced) {
+                editor.measurements = {};
+                options.screenSpaceReflection.measureTrace = false;
+            }
             session.document().effects().bind(options);
             windowInput.bind(session);
             editor.selectNode(session.scene(), session.initialSelection(), session.sceneEntry().kind == ViewerSceneKind::PbrGrid);
@@ -322,6 +326,9 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             const auto meshRevision = scene.meshEditRevision();
             const auto frame = session.renderFrame(renderer, options);
+            // 工作台在提交之前绘制。先取走本次请求，保留按钮刚发出的下一帧请求。
+            const bool measuredReflections = options.screenSpaceReflection.measureTrace;
+            options.screenSpaceReflection.measureTrace = false;
             options.resetMotionHistory = false;
             const auto sampleStatus = std::make_tuple(options.sceneSamples, frame.sceneSamples, frame.sceneSampleFallback,
                 frame.requestedUpscaler, frame.appliedUpscaler, frame.requestedUpscalerAvailability, frame.upscalerFallback);
@@ -396,6 +403,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             if ((recoveryReadback || snapshot || projectReadback) && !context.recordWindowReadback())
                 throw std::runtime_error("Vulkan recovery could not record a window readback.");
             const bool presented = acquired.finish();
+            collectViewerMeasurements(renderer, editor, measuredReflections, "Vulkan");
             if (presented) cadence.presented(glfwGetTime());
             else cadence = {};
             windowInput.presented({layout, scene.getInstanceId(), options.viewId, frame.view,
@@ -491,17 +499,6 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 }
                 if (frame.transparentFogDraws) label += ", fogged transparent draws=" + std::to_string(frame.transparentFogDraws);
                 Logger::Info(label);
-            }
-            if (options.screenSpaceReflection.measureTrace) {
-                const auto counts = renderer.readLastScreenSpaceReflectionMetrics();
-                if (!counts) Logger::Info("Vulkan Viewer SSR measurement unavailable for this frame.");
-                else if (!counts->eligiblePixels()) Logger::Info("Vulkan Viewer SSR sample has no eligible opaque pixels.");
-                else Logger::Info("Vulkan Viewer SSR hit rate=" +
-                    std::to_string(100.0 * counts->hitPixels / counts->eligiblePixels()) + "% (" +
-                    std::to_string(counts->hitPixels) + "/" + std::to_string(counts->eligiblePixels()) + ")" +
-                    ", trace misses=" +
-                    std::to_string(counts->missedPixels) + ".");
-                options.screenSpaceReflection.measureTrace = false;
             }
             if (smoke) {
                 const bool expectClear = frames == 1 || frames == 4;

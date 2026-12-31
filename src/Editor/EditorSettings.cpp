@@ -435,7 +435,7 @@ void EditorUI::drawWindowControls(EditorWindowControls* windowControls) {
 }
 
 void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFrame& frame,
-    bool presented, EditorWindowControls* windowControls, Renderer& renderer) {
+    bool presented, EditorWindowControls* windowControls) {
     const auto sceneSamples = frame.color ? frame.sceneSamples : 0;
     const auto sampleFallback = frame.sceneSampleFallback;
     ImGui::Checkbox(uiText("Light Markers"), &frameOptions.debugLightMarkers);
@@ -564,21 +564,21 @@ void EditorUI::drawRendering(RenderFrameOptions& frameOptions, const RenderedFra
         else if (sceneSamples > 1)
             ImGui::TextWrapped(uiText("MSAA uses sorted transparency without refraction or Toon outlines."));
     }
-    drawLighting(frameOptions, frame, renderer);
+    drawLighting(frameOptions, frame);
     if (ImGui::CollapsingHeader(uiText("Post-processing"))) drawPostProcessing(frameOptions, frame);
 }
 
-void EditorUI::drawLighting(RenderFrameOptions& frameOptions, const RenderedFrame& frame, Renderer& renderer) {
+void EditorUI::drawLighting(RenderFrameOptions& frameOptions, const RenderedFrame& frame) {
     const auto sceneSamples = frame.color ? frame.sceneSamples : 0;
     if (ImGui::CollapsingHeader(uiText("Local Lighting"))) {
         const char* modes[]{uiText("Automatic"), uiText("Fixed"), uiText("Clustered")};
         auto requested = static_cast<int>(frameOptions.localLighting.mode);
         if (ImGui::Combo(fieldLabel(uiText("Local Lights")).c_str(), &requested, modes, IM_ARRAYSIZE(modes))) {
             frameOptions.localLighting.mode = static_cast<LocalLightingMode>(requested);
-            clusterLightSample_.reset();
+            measurements.clusters.reset();
         }
         if (ImGui::InputScalar(fieldLabel(uiText("Cluster Index Capacity")).c_str(), ImGuiDataType_U32, &frameOptions.localLighting.indexCapacity))
-            clusterLightSample_.reset();
+            measurements.clusters.reset();
         if (frame.color) {
             const auto& lights = frame.localLights;
             ImGui::Text(uiText("Applied: %s"), modes[static_cast<int>(lights.applied)]);
@@ -591,14 +591,14 @@ void EditorUI::drawLighting(RenderFrameOptions& frameOptions, const RenderedFram
             if (lights.clusterDimensions.x) {
                 ImGui::Text(uiText("Grid: %u x %u x %u | Capacity: %u"), lights.clusterDimensions.x, lights.clusterDimensions.y,
                     lights.clusterDimensions.z, lights.indexCapacity);
-                if (ImGui::Button(uiText("Read Cluster Counts"))) clusterLightSample_ = renderer.readLastClusterLightMetrics();
-                if (clusterLightSample_) {
-                    const auto& metrics = *clusterLightSample_;
+                if (ImGui::Button(uiText("Read Cluster Counts"))) measurements.requestClusters = true;
+                if (measurements.clusters) {
+                    const auto& metrics = *measurements.clusters;
                     ImGui::Text(uiText("Sampled requested / written / overflow: %u / %u / %u"), metrics.requestedIndices,
                         metrics.writtenIndices, metrics.overflowIndices);
                     ImGui::Text(uiText("Sampled peak lights per cluster: %u"), metrics.maxLightsInCluster);
                 }
-            } else clusterLightSample_.reset();
+            } else measurements.clusters.reset();
         }
     }
 
@@ -625,8 +625,8 @@ void EditorUI::drawLighting(RenderFrameOptions& frameOptions, const RenderedFram
         ImGui::Checkbox(uiText("Enable SSR"), &reflections.enabled);
         ImGui::Checkbox(uiText("Export SSR Trace"), &reflections.exportTrace);
         if (ImGui::Button(uiText("Measure SSR Hits"))) reflections.measureTrace = true;
-        if (reflectionSample_) {
-            const auto& counts = reflectionSample_->counts;
+        if (measurements.reflectionsMeasured) {
+            const auto& counts = measurements.reflections;
             if (!counts) ImGui::TextUnformatted(uiText("SSR measurement unavailable"));
             else if (const auto eligible = counts->eligiblePixels(); eligible > 0) {
                 ImGui::Text(uiText("Sample hit rate: %.1f%% (%u / %u)"),

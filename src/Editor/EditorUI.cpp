@@ -2123,7 +2123,7 @@ void EditorUI::drawPanel(PanelContext& ui, WorkspacePanel panel) {
             ImGui::EndDisabled();
             drawEnvironment(ui.options, ui.frame, ui.presentation);
         } else drawRendering(ui.options, ui.frame, ui.presentation.content != EditorDisplayContent::None,
-            ui.windowControls, ui.renderer);
+            ui.windowControls);
         // 诊断视图保留雾切片和时域调试的退出控件，只拒绝项目持久字段的变化。
         const bool readOnly = ui.presentation.content != EditorDisplayContent::Scene;
         const bool continuing = effects.active();
@@ -2267,10 +2267,6 @@ void EditorUI::draw(Renderer& renderer, Scene& scene, AssetManager& assetManager
     RenderFrameOptions& frameOptions, ModelImportAction& modelAction, ProjectDocument& document,
     MaterialTextures& textures, const MaterialTextureAction& textureAction, EditorWindowControls* windowControls,
     ProjectInteraction* project, Workspace* workspace) {
-    if (frameOptions.screenSpaceReflection.measureTrace) {
-        reflectionSample_ = ReflectionSample{renderer.readLastScreenSpaceReflectionMetrics()};
-        frameOptions.screenSpaceReflection.measureTrace = false;
-    }
     // 诊断画面和镜头重采样不再与场景投影对齐，视口工具共用这一呈现条件。
     const bool scenePresented = presentation.content == EditorDisplayContent::Scene;
     const bool viewportToolsEnabled = scenePresented && !frame.displayLensRemapsCoordinates;
