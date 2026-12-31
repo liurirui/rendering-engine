@@ -5553,6 +5553,30 @@ static void verifyLakeSurface(FaultInjectingContext& context) {
         "water lost its wave phase or shoreline depth");
     std::cout << "OpenGL lake deep / shore red " << deep.r << " / " << shore.r <<
         ", wave delta " << glm::length(deep - wave) << std::endl;
+
+    // 水下只放一条红色发光带。折射将它移向画面中央，越界后跳回原坐标会在下缘多画一次。
+    auto stripe = std::make_shared<MaterialAsset>();
+    stripe->material.emissiveColor = {4.f, 0.f, 0.f};
+    auto& bottom = input.instances.front();
+    bottom.materialAsset = stripe;
+    bottom.worldMatrix[2].z = .004f;
+    bottom.worldMatrix[3] = {0.f, -6.f, -3.1f, 1.f};
+    auto lake = std::make_shared<MaterialAsset>(*surface);
+    lake->shader.defines.emplace_back("MATERIAL_OUTDOOR_IBL");
+    lake->material.refractiveIndex = 1.333f;
+    lake->material.transmissionThickness = 5.f;
+    input.instances.back().materialAsset = lake;
+    const auto image = readColor(context, renderer.renderFrame(input, camera, options).color);
+    int bands = 0;
+    bool inside = false;
+    for (int y = 0; y < context.windowsHeight; ++y) {
+        const auto pixel = image[y * context.windowsWidth + context.windowsWidth / 2];
+        const bool red = pixel.r > pixel.g + .5f;
+        if (red && !inside) ++bands;
+        inside = red;
+    }
+    std::cout << "OpenGL refracted lake stripe count=" << bands << '\n';
+    require(bands == 1, "lake refraction lost or duplicated the submerged stripe at the viewport edge");
 }
 
 static void verifyModelQueue(FaultInjectingContext& context) {
