@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ModelImporter.h"
+#include "../ModelImporter.h"
 #include <array>
 #include <functional>
 #include <memory>
@@ -31,7 +31,7 @@ struct GltfMeshSkin {
     std::vector<GltfSkinVertex> vertices;
 };
 
-class GltfAccessorReader;
+namespace gltf { class GltfAccessorReader; }
 using GltfBufferLoader = std::function<const EncodedImage&(const std::string&)>;
 
 // 导入期临时副本只供 Assimp 读取。材质切片借用原始字节，不能超出本次 ModelFiles 的生命周期。
@@ -59,7 +59,7 @@ struct GltfInput {
 
 private:
     // 三类数据可共用同一缓冲。表和按需解码的内嵌数据只在本次导入期间有效。
-    std::unique_ptr<GltfAccessorReader> accessors_;
+    std::unique_ptr<gltf::GltfAccessorReader> accessors_;
 };
 
 NAMESPACE_END

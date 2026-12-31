@@ -1,7 +1,7 @@
 #include "ModelImporter.h"
 
 #include "AssetTypes.h"
-#include "GltfTextureTransform.h"
+#include "Gltf/GltfInput.h"
 #include "MaterialSchema.h"
 #include <Base/Logger.h>
 #include <assimp/Importer.hpp>
