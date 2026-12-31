@@ -92,6 +92,7 @@ Compute 读取二维颜色或深度时，RenderGraph 使用原有 `ShaderSample`
 - 聚光灯由 Scene 持有位置、方向、锥半角与原有衰减参数，也可由宿主在 `RenderFrameInput::spotLights` 提交。MeshRenderer 将外半角和光照距离映射到透视阴影视锥，用专用的局部光图集承载各灯的深度。图集瓦片由 `RenderFrameOptions::localShadows` 和设备上限约束。超过瓦片预算的灯仍提供照明。
 - 点光由 `PointLight::castShadows` 选择是否投影。局部图集依次分配聚光和点光，每个点光的六个面作为一个预算单元。前向光照按光源到接收点的主轴选择投影，各面在常规 90° 角度外为 PCF 保留边缘纹素。
 - MeshRenderer 按瓦片保存光源投影、进入该光视锥的网格、世界变换和深度材质参数。形变网格还保存当前关节调色板与 morph 权重。图集内容来自已提交命令时可以复用，动态可写遮罩所在瓦片每帧更新。局部写入只清除待更新的瓦片。全部复用的图集通过 RenderGraph 的可选已初始化导入采样，写入计划有变化时则要求本帧写完才发布。失败帧继续照明并丢弃缓存记录。
+- 编译进引擎的 `BuiltinShaderFingerprints.h` 记录已核验的前向与深度程序、簇光和体积存储声明指纹。运行时与 CPU 测试使用同一份 include 展开和 LF 归一规则。资源修改后从主仓根目录运行 `ctest --test-dir build -C Release -R "^shader_contracts$" --output-on-failure`。若失配，先审查几何变换、遮罩与速度所需的最小输入、缓冲成员布局及绑定，再用 `build/tests/Release/shader_contract_tests.exe --generate build` 生成候选头文件。将候选与 `src/Engine/Assets/BuiltinShaderFingerprints.h` 对照，确认差异后替换并重建。该检查用于判断优化资格，不能替代实际编译和渲染验证。
 - Shader 的程序代际在实际成功替换后递增。ShaderLibrary 在发布深度程序时核对编译源码的指纹，只为已核验输入范围的静态和形变深度程序记录缓存资格。形变投影物额外核对程序对象和代际。文件内容变化或宿主直接替换程序后，受影响的瓦片每帧重绘。加载已核验的源码后重新建立缓存。
 
 ## 3. 每帧渲染流程

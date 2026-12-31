@@ -1,7 +1,9 @@
 #pragma once
 
 #include <Base/Constants.h>
+#include <cstdint>
 #include <filesystem>
+#include <string_view>
 #include <map>
 #include <optional>
 #include <string>
@@ -24,6 +26,8 @@ struct ExpandedSource {
     bool usesIncludes = false;
 };
 
+// 运行时和离线核对共用同一行尾规则。输入为注入变体宏前的展开源码。
+std::uint64_t sourceHash(std::string_view source);
 ExpandedSource expandIncludes(const std::filesystem::path& entry, const std::vector<std::filesystem::path>& captureIncludes = {});
 bool dependenciesChanged(const FileTimes& previous, FileTimes& current);
 

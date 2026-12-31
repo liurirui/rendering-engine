@@ -10,6 +10,17 @@
 NAMESPACE_START
 
 namespace shader_source {
+
+std::uint64_t sourceHash(std::string_view source) {
+    // FNV-1a 以 LF 为行尾，兼容 Git 在 Windows 检出时转换为 CRLF。
+    std::uint64_t hash = 14695981039346656037ull;
+    for (std::size_t index = 0; index < source.size(); ++index) {
+        if (source[index] == '\r' && index + 1 < source.size() && source[index + 1] == '\n') continue;
+        hash = (hash ^ static_cast<unsigned char>(source[index])) * 1099511628211ull;
+    }
+    return hash;
+}
+
 namespace {
 
 const auto& fileTime(const std::filesystem::path& path, FileTimes& snapshot) {

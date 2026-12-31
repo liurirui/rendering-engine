@@ -1,4 +1,5 @@
 #include "ShaderLibrary.h"
+#include "BuiltinShaderFingerprints.h"
 
 #include <Base/Logger.h>
 #include <RHI/Shader.h>
@@ -87,16 +88,6 @@ std::string programKey(const std::string& name, ShaderPassType pass, const std::
     return key;
 }
 
-std::uint64_t sourceHash(std::string_view source) {
-    // FNV-1a 以 LF 为行尾，兼容 Git 在 Windows 检出时转换为 CRLF。
-    std::uint64_t hash = 14695981039346656037ull;
-    for (std::size_t index = 0; index < source.size(); ++index) {
-        if (source[index] == '\r' && index + 1 < source.size() && source[index + 1] == '\n') continue;
-        hash = (hash ^ static_cast<unsigned char>(source[index])) * 1099511628211ull;
-    }
-    return hash;
-}
-
 // 只允许引擎的形变宏。自定义宏可能改写遮罩或速度计算，必须保留完整材质绑定。
 bool standardVelocityDefines(const std::vector<std::string>& defines) {
     bool velocity = false;
@@ -112,17 +103,14 @@ bool standardVelocityDefines(const std::vector<std::string>& defines) {
 
 // 校验展开后、注入宏前的源码。更新指纹前须核对速度输出、实例矩阵和不透明片元的材质读取。
 bool matchesStandardSurfaceSource(std::string_view vertex, std::string_view fragment) {
-    constexpr std::uint64_t vertexHash = 0x37248925106862b2ull;
-    constexpr std::uint64_t fragmentHash = 0x1cc4a468c68cbc7dull;
-    return sourceHash(vertex) == vertexHash && sourceHash(fragment) == fragmentHash;
+    return shader_source::sourceHash(vertex) == builtin_shader::litVertex &&
+        shader_source::sourceHash(fragment) == builtin_shader::litFragment;
 }
 
 bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragment, bool deformed) {
     // 修改已核验的深度源码后，先核对投影、几何、形变、双面和遮罩输入，再更新对应源码指纹。
-    constexpr std::uint64_t staticVertexHash = 0xf79b887b0bbb26f7ull;
-    constexpr std::uint64_t deformedVertexHash = 0x11723ac0c17989d0ull;
-    constexpr std::uint64_t fragmentHash = 0x9e2ed745f3d4de7eull;
-    return sourceHash(vertex) == (deformed ? deformedVertexHash : staticVertexHash) && sourceHash(fragment) == fragmentHash;
+    const auto expected = deformed ? builtin_shader::deformedDepthVertex : builtin_shader::depthVertex;
+    return shader_source::sourceHash(vertex) == expected && shader_source::sourceHash(fragment) == builtin_shader::depthFragment;
 }
 
 constexpr auto clusterLayoutPath = "resources/shaders/lighting/cluster_data.glsl";
@@ -148,11 +136,9 @@ constexpr auto fogLocalShadowsInject = "engine/scene/fog-inject-local-shadows";
 constexpr auto fogLocalShadowsDirectionalInject = "engine/scene/fog-inject-local-shadows-directional";
 constexpr auto fogLocalShadowsCombinedInject = "engine/scene/fog-inject-local-and-directional-shadows";
 // 修改独立的存储声明时须同步核对 C++ 的矩阵主序、成员偏移、记录步长和绑定，再更新其指纹。
-constexpr std::uint64_t clusterStorageHash = 0xfc88255663aa225aull;
-constexpr std::uint64_t fogStorageHash = 0x94805f4ee530eeeaull;
 
 bool matchesStorageContract(const std::vector<std::string>& declarations, std::uint64_t expected) {
-    return declarations.size() == 1 && sourceHash(declarations.front()) == expected;
+    return declarations.size() == 1 && shader_source::sourceHash(declarations.front()) == expected;
 }
 
 } // 匿名命名空间结束
@@ -779,7 +765,7 @@ struct ShaderLibrary::FragmentIncludes {
             const auto& matches = source.capturedIncludes.at(path);
             return matches.size() == 1 && !matches.front().empty();
         };
-        if (!clusterLayout.empty() && !matchesStorageContract(source.capturedIncludes.at(clusterLayout), clusterStorageHash))
+        if (!clusterLayout.empty() && !matchesStorageContract(source.capturedIncludes.at(clusterLayout), builtin_shader::clusterStorage))
             return "Clustered fragment shader rejected incompatible storage layout. name=";
         if (!clusterAddress.empty() && !uniqueSource(clusterAddress))
             return "Clustered fragment shader rejected missing or repeated address contract. name=";
@@ -943,11 +929,11 @@ void ShaderLibrary::compileComputeRecord(const std::string& name, const ComputeS
         Logger::Error("Compute shader source load failed. name=" + name + ", path=" + path);
         return;
     }
-    if ((clusterBuild || fogClustered) && !matchesStorageContract(source.capturedIncludes.at(clusterStorage), clusterStorageHash)) {
+    if ((clusterBuild || fogClustered) && !matchesStorageContract(source.capturedIncludes.at(clusterStorage), builtin_shader::clusterStorage)) {
         Logger::Warn("Cluster compute shader rejected incompatible storage layout. name=" + name);
         return;
     }
-    if (fogCompute && !matchesStorageContract(source.capturedIncludes.at(fogStorage), fogStorageHash)) {
+    if (fogCompute && !matchesStorageContract(source.capturedIncludes.at(fogStorage), builtin_shader::fogStorage)) {
         Logger::Warn("Froxel compute shader rejected incompatible storage layout. name=" + name);
         return;
     }
