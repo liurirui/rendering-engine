@@ -69,7 +69,8 @@ private:
 
 // 场景网格拥有实例。重导只换基础引用，覆盖项随实例保留。
 struct MaterialInstance {
-    std::shared_ptr<MaterialAsset> baseMaterial;
+    // 基础材质可编辑，实例的绑定身份在创建后固定。换绑时发布新实例。
+    const std::shared_ptr<MaterialAsset> baseMaterial;
     MaterialOverrides overrides;
 
     explicit MaterialInstance(std::shared_ptr<MaterialAsset> base = nullptr)

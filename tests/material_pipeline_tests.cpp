@@ -727,7 +727,7 @@ static void verifyMeshRanges(FaultInjectingContext& context) {
     node->addMesh(std::move(slot));
     auto& mesh = *node->getMeshes().front();
     mesh.range = MeshRange{0, 3};
-    mesh.materialAsset = std::make_shared<MaterialAsset>();
+    mesh.publishSourceMaterial(std::make_shared<MaterialAsset>());
     require(scene.attach(std::move(node)), "range scene attach failed");
     const auto first = extractRenderFrameInput(scene);
     mesh.range = MeshRange{3, 3};
@@ -2964,7 +2964,7 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
         auto nodes = scene.getMeshNodes();
         auto& left = *nodes[0]->getMeshes().front();
         auto& right = *nodes[1]->getMeshes().front();
-        auto asset = left.materialAsset;
+        auto asset = left.effectiveMaterialAsset();
         ProjectMaterials section;
         require(section.bind(scene, left, "left/0", "paint", *asset->imported) &&
             !section.bind(scene, right, "left/0", "paint", *asset->imported) &&
@@ -3002,7 +3002,7 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
     auto nodes = scene.getMeshNodes();
     auto& left = *nodes[1]->getMeshes().front();
     auto& right = *nodes[0]->getMeshes().front();
-    auto asset = right.materialAsset;
+    auto asset = right.effectiveMaterialAsset();
     auto base = *asset->imported;
     base.opacity = .625f;
     ProjectMaterials section;
@@ -3037,13 +3037,13 @@ static void verifyProjectMaterials(FaultInjectingContext& context) {
     const auto value = left.resolvedMaterial();
     require(value.diffuseColor == red && right.resolvedMaterial().diffuseColor != red &&
         value.emissiveColor == red && value.emissiveStrength == 21.f &&
-        !left.materialInstance->overrides.find("emissiveStrength") &&
+        !left.materialInstance()->overrides.find("emissiveStrength") &&
         value.roughness == .375f && value.doubleSided && value.shadingModel == ShadingModel::Toon &&
         value.toonShadowColor == glm::vec3(.15f, .2f, .3f) && value.toonThreshold == .625f &&
         bool(value.toonRamp) && value.toonRamp->desc().format == TextureFormat::RGBA8_UNorm &&
-        !value.toonFaceMask && left.materialInstance->overrides.find("map.toonFace") &&
+        !value.toonFaceMask && left.materialInstance()->overrides.find("map.toonFace") &&
         value.opacity == 1.f && right.resolvedMaterial().opacity == .625f && !right.hasMaterialOverrides() &&
-        value.baseColorUV == uv && !value.emissiveMap && left.materialInstance->overrides.find("map.emissive") &&
+        value.baseColorUV == uv && !value.emissiveMap && left.materialInstance()->overrides.find("map.emissive") &&
         value.diffuseMap->desc().sampler.wrapV() == SamplerAddressMode::MirroredRepeat &&
         value.normalMap->desc().format == TextureFormat::RGBA8_UNorm, "saved material values lost");
     require(editMaterial(history, scene, target, {{"roughness", .85f}}) &&
@@ -3338,7 +3338,7 @@ static void checkMaterialPreview(AssetManager& assets) {
     const auto add = [&](const char* name) {
         auto node = std::make_unique<SceneNode>(name);
         auto mesh = std::make_unique<Mesh>();
-        mesh->materialAsset = asset;
+        mesh->publishSourceMaterial(asset);
         auto* result = mesh.get();
         node->addMesh(std::move(mesh));
         require(scene.attach(std::move(node)), "cannot attach color target");
@@ -3388,8 +3388,8 @@ static void checkMaterialPreview(AssetManager& assets) {
     require(preview.update({first, second}, "baseColor", red) &&
         b->ensureMaterialInstance().overrides.set("roughness", .37f), "external roughness setup failed");
     const bool cancelled = preview.finish(false);
-    const bool keptRoughness = !a->hasMaterialOverrides() && b->materialInstance && b->resolvedMaterial().roughness == .37f &&
-        !b->materialInstance->overrides.find("baseColor") && unchangedHistory();
+    const bool keptRoughness = !a->hasMaterialOverrides() && b->materialInstance() && b->resolvedMaterial().roughness == .37f &&
+        !b->materialInstance()->overrides.find("baseColor") && unchangedHistory();
     b->resetMaterialInstance();
     require(preview.update({first, second}, "baseColor", red) &&
         b->ensureMaterialInstance().overrides.set("baseColor", green), "conflicting color setup failed");
@@ -3398,7 +3398,7 @@ static void checkMaterialPreview(AssetManager& assets) {
     a->resetMaterialInstance();
     b->resetMaterialInstance();
     require(preview.update({first, second}, "baseColor", red), "same-instance rebind setup failed");
-    b->publishMaterialBinding(asset, b->materialInstance);
+    b->publishMaterialBinding(asset, b->materialInstance());
     const bool rebound = preview.finish(true);
     std::cout << "External edits: cancelled=" << cancelled << " keptRoughness=" << keptRoughness
         << " committed=" << committed << " keptColor=" << keptColor << " rebound=" << rebound
@@ -3408,7 +3408,7 @@ static void checkMaterialPreview(AssetManager& assets) {
     auto replacement = std::make_shared<MaterialInstance>(asset);
     require(replacement->overrides.set("baseColor", red), "replacement color setup failed");
     b->publishMaterialBinding(asset, replacement);
-    require(!preview.finish(true) && !a->hasMaterialOverrides() && b->materialInstance == replacement &&
+    require(!preview.finish(true) && !a->hasMaterialOverrides() && b->materialInstance() == replacement &&
         b->resolvedMaterial().diffuseColor == red && unchangedHistory(), "replacement mistaken for preview");
     b->resetMaterialInstance();
     require(preview.update({first, second}, "baseColor", red), "stale slot setup failed");
@@ -3845,12 +3845,12 @@ static void verifyModelPublication(FaultInjectingContext& context) {
     require(nodes.size() == 2, "missing shared instances");
     auto& edited = *nodes[0]->getMeshes().front();
     auto& other = *nodes[1]->getMeshes().front();
-    require(edited.materialAsset && edited.materialAsset == other.materialAsset && edited.geometryAsset()->resource == other.geometryAsset()->resource,
+    require(edited.effectiveMaterialAsset() && edited.effectiveMaterialAsset() == other.effectiveMaterialAsset() && edited.geometryAsset()->resource == other.geometryAsset()->resource,
         "instances did not share source data");
     const glm::vec3 red(1, 0, 0);
-    edited.materialAsset->material.diffuseColor = glm::vec3(1);
+    edited.effectiveMaterialAsset()->material.diffuseColor = glm::vec3(1);
     require(edited.setMaterialOverride("baseColor", red) && edited.hasMaterialOverrides(), "instance edit failed");
-    edited.materialAsset->material.roughness = .123f;
+    edited.effectiveMaterialAsset()->material.roughness = .123f;
     require(edited.resolvedMaterial().diffuseColor == red && other.resolvedMaterial().diffuseColor == glm::vec3(1) &&
         edited.resolvedMaterial().roughness == .123f && other.resolvedMaterial().roughness == .123f,
         "editing color blocked roughness propagation or affected another instance");
@@ -3879,11 +3879,11 @@ static void verifyModelPublication(FaultInjectingContext& context) {
     }
     require(oldResource.expired(), "old resource did not retire after last snapshot");
     require(edited.geometryAsset()->resource == updated->meshes.front()->resource && other.geometryAsset()->resource == edited.geometryAsset()->resource &&
-        edited.materialInstance->baseMaterial == updated->meshes.front()->material &&
+        edited.materialInstance()->baseMaterial == updated->meshes.front()->material &&
         edited.resolvedMaterial().diffuseColor == red && edited.resolvedMaterial().roughness == .625f &&
-        other.resolvedMaterial().roughness == .625f && !other.materialInstance && scene.refreshModel(*updated) == 0,
+        other.resolvedMaterial().roughness == .625f && !other.materialInstance() && scene.refreshModel(*updated) == 0,
         "refresh lost instance edits or changed unrelated state");
-    require(edited.materialInstance->overrides.reset("baseColor") && !edited.hasMaterialOverrides() &&
+    require(edited.ensureMaterialInstance().overrides.reset("baseColor") && !edited.hasMaterialOverrides() &&
         edited.resolvedMaterial().diffuseColor == other.resolvedMaterial().diffuseColor,
         "last reset left an active override");
     auto ambiguous = Scene::instantiateModel(*first);
@@ -5459,7 +5459,7 @@ void main() {
             "strict pass lookup returned a different technique");
         require(floor->ensureMaterialInstance().overrides.set("map.baseColor", r.diffuseMap), "floor edit failed");
         require(floor->resolvedMaterial().diffuseMap == r.diffuseMap &&
-            floor->materialAsset->material.diffuseMap != r.diffuseMap, "floor override changed its base asset");
+            floor->effectiveMaterialAsset()->material.diffuseMap != r.diffuseMap, "floor override changed its base asset");
 
         g.alphaMode=MaterialAlphaMode::Blend; g.opacity=.5f;
         scene.createModel("tests/fixtures/red.gltf", assets); scene.createModel("tests/fixtures/green.gltf", assets);

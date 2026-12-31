@@ -58,7 +58,7 @@ void verifyMeshInspector() {
         auto node = std::make_unique<SceneNode>();
         auto slot = std::make_unique<Mesh>();
         auto& mesh = *slot;
-        mesh.materialAsset = withGeometry ? paint : stone;
+        mesh.publishSourceMaterial(withGeometry ? paint : stone);
         if (withGeometry) {
             mesh.source = original;
             mesh.primitiveId = "panel";
@@ -105,8 +105,8 @@ void verifyMeshInspector() {
         !empty.visible && first.visible && second.visible && history.undo(scene) && empty.visible,
         "isolation did not undo to the previous visibility");
     require(!activate(first, "Select face") && face == 1 && activate(first, "Next LOD") && !face &&
-        first.lod == 1 && !activate(first, "Select face") && face == 2 &&
-        activate(first, "Previous LOD") && !face && first.lod == 0 && !activate(first, "Select face") && face == 1,
+        first.lod() == 1 && !activate(first, "Select face") && face == 2 &&
+        activate(first, "Previous LOD") && !face && first.lod() == 0 && !activate(first, "Select face") && face == 1,
         "face selection or LOD transition failed");
     history.clear();
     require(!activate(first, "Normals") && !context.attempts && !activate(first, "Copy for this slot"),
@@ -173,7 +173,7 @@ void run() {
     auto asset = std::make_shared<MaterialAsset>();
     for (int i = 0; i < 2; ++i) {
         auto mesh = std::make_unique<Mesh>();
-        mesh->materialAsset = asset;
+        mesh->publishSourceMaterial(asset);
         node->addMesh(std::move(mesh));
     }
     auto& mesh = *node->getMeshes()[0];
@@ -255,7 +255,7 @@ void run() {
     require(frame("Redo") && !mesh.hasMaterialOverrides(), "undo failed");
     require(frame("Reset", "doubleSided") && mesh.resolvedMaterial().doubleSided, "redo failed");
     require(frame("Override", "opacity") && !mesh.hasMaterialOverrides(), "single reset failed");
-    require(frame("Shared asset") && mesh.materialInstance->overrides.find("opacity"), "same-value override lost");
+    require(frame("Shared asset") && mesh.materialInstance()->overrides.find("opacity"), "same-value override lost");
     require(!frame(nullptr), "scope switch edited asset");
     expand("Transparency and transmission", MaterialScope::Shared);
     require(!frame("Double Sided", "doubleSided", MaterialScope::Shared), "mode change edited asset");
@@ -322,7 +322,7 @@ void run() {
     io.AddMousePosEvent(200.f, y);
     require(frame(nullptr) && mesh.resolvedMaterial().emissiveStrength > 21.f &&
         mesh.resolvedMaterial().emissiveColor == tint && other.resolvedMaterial().emissiveStrength == 21.f &&
-        !mesh.materialInstance->overrides.find("emissive"), "strength drag changed color or shared asset");
+        !mesh.materialInstance()->overrides.find("emissive"), "strength drag changed color or shared asset");
     io.AddMouseButtonEvent(0, false);
     frame("Undo");
     require(frame("Redo") && !mesh.hasMaterialOverrides() && frame("Reset", "emissiveStrength") &&

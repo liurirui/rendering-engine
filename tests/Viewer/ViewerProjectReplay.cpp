@@ -83,7 +83,7 @@ SceneNode* savedSphere(Scene& scene) {
 }
 
 bool hasSavedColor(const Mesh& mesh) {
-    return mesh.materialInstance && mesh.materialInstance->overrides.find("baseColor") &&
+    return mesh.materialInstance() && mesh.materialInstance()->overrides.find("baseColor") &&
         mesh.resolvedMaterial().diffuseColor == viewer_project_replay::savedColor;
 }
 }

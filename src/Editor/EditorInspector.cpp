@@ -163,7 +163,7 @@ void EditorUI::drawInspector(PanelContext& ui) {
         if (!inspectedFace.index || !selectedObject || !selectedMesh) return;
         inspectedFace.target = MeshTarget::capture(scene, *selectedObject, *selectedMesh);
         inspectedFace.range = selectedMesh->range;
-        inspectedFace.lod = selectedMesh->lod;
+        inspectedFace.lod = selectedMesh->lod();
     };
     const auto checkFace = [&] { inspectedFace.validate(scene, selectedMesh); };
     ImGui::TextWrapped("%s", nodeCaption(*selectedObject));

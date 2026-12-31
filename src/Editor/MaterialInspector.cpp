@@ -389,7 +389,7 @@ bool MaterialInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& 
     for (const auto& group : groups) {
         bool header = group.title != nullptr;
         for (const auto* field : group.fields) {
-            const bool overridden = mesh.materialInstance && mesh.materialInstance->overrides.find(field->id);
+            const bool overridden = mesh.materialInstance() && mesh.materialInstance()->overrides.find(field->id);
             const bool applicable = activeField(*field, material);
             // 空组隐藏。切换工作流或移除贴图后，仍允许清掉暂时失效的实例覆盖。
             if (!applicable && !(local && overridden)) continue;

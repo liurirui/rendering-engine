@@ -469,6 +469,8 @@ Scene::createModel(path, assets)
 
 同步入口命中同一模型身份时不会重复 Assimp 导入，同一路径、字节内容、采样设置及色彩空间的贴图共享 `Texture2D`。模型首次加载时，`AssetManager` 为每个 `MeshAsset` 创建并缓存 `MeshResource`。`MeshAsset` 持有 CPU 顶点、索引、顶点属性标记和对应的 GPU 资源引用。`Mesh::fromAsset` 为导入模型和程序化几何创建场景槽，校验整网格或具名段，绑定范围、局部包围盒及材质。节点负责变换，槽负责可见性、LOD、材质和编辑覆盖。几何编辑与项目重开先通过 `Mesh::canUseGeometry` 校验整批，`publishGeometry` 一次切换版本、级别、索引范围和局部包围盒。校验失败不改变槽和修订号。导入槽保留已发布模型版本，用于同源刷新及材质共享。
 
+`Mesh` 对外通过 `lod()` 读取级别，使用 `selectLod` 或 `publishGeometry` 同步更新范围与局部包围盒。手工构造的槽仍可指定来源、范围与包围盒，由构造方保证三者一致。读取材质用 `effectiveMaterialAsset()` 和 `materialInstance()`。只传实例时从实例取基础材质，实例创建后不再改绑其基础指针。来源初始化或重导用 `publishSourceMaterial`，用户换绑用 `publishMaterialBinding` 并保留原始材质以便撤销。这两种操作都会更新绑定世代，使此前的异步请求失效。参数预览与恢复仅用 `publishMaterialInstance` 更换实例，保留绑定世代。基础材质不匹配时以上接口返回失败，原槽保持不变。直接编辑覆盖须先通过 `ensureMaterialInstance` 分离共享实例。
+
 场景槽的 `geometryAsset()` 优先返回编辑版本，未编辑时返回来源。顶点属性和 `gpuResource()` 都由该版本提供，后者仅供同步借用。帧提取将该版本的 GPU 资源强引用写入 `RenderInstance`，使已提取帧不受后续换版影响。空槽不提交绘制。直接构造渲染输入的调用方仍可向 `RenderInstance` 提供 GPU 资源。
 
 glTF 的材质索引与 Assimp 网格引用一致。导入器仅在末尾匿名默认材质未被任何网格使用时省去该项。使用默认材质的图元保留原绑定，材质表和子资源键仍逐项对应。

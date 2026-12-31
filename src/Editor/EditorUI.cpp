@@ -546,7 +546,7 @@ void EditorUI::setFacePicking(bool enabled) {
 }
 
 void EditorUI::FaceSelection::validate(Scene& scene, Mesh* mesh) {
-    if (index && (!mesh || target.resolve(scene) != mesh || lod != mesh->lod || range != mesh->range)) index.reset();
+    if (index && (!mesh || target.resolve(scene) != mesh || lod != mesh->lod() || range != mesh->range)) index.reset();
 }
 
 void EditorUI::choose(Scene& scene, SelectionItem item, SelectionScope scope) {
@@ -723,7 +723,7 @@ void EditorUI::interact(Scene& scene, ProjectDocument& document, const Presented
         face_.index = hit->face;
         face_.target = MeshTarget::capture(scene, *object, *target);
         face_.range = target->range;
-        face_.lod = target->lod;
+        face_.lod = target->lod();
         if (selection_.locked() == selection_.primary()) lockedFace_ = face_;
     }
 }

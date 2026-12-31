@@ -147,7 +147,7 @@ void verifyMeshProject(Context& context) {
         check(setMeshVisible(history, scene, a, false), "could not prime mesh project history");
         const auto revision = scene.meshEditRevision();
         const auto unchanged = [&] {
-            return scene.getRootChildren().size() == 1 && !a.visible && b.visible && !a.lod &&
+            return scene.getRootChildren().size() == 1 && !a.visible && b.visible && !a.lod() &&
                 a.geometryAsset() == a.source && !a.hasMaterialBindingOverride() && !a.hasMaterialOverrides() &&
                 a.resolvedMaterial().roughness == 1.f && scene.meshEditRevision() == revision && history.canUndo();
         };
@@ -205,7 +205,7 @@ void verifyMeshProject(Context& context) {
             d.geometryAsset()->vertices[0].normal == z && d.geometryAsset()->vertices[3].normal == z,
             "geometry replay merged independent copies or split a shared edit");
         const auto hit = scene.pickRay({.5, 0, 2}, {0, 0, -1});
-        check(a.visible && !b.visible && !c.visible && !d.visible && !imported.visible && a.lod == 1 &&
+        check(a.visible && !b.visible && !c.visible && !d.visible && !imported.visible && a.lod() == 1 &&
             a.range == MeshRange{3, 3} && !scene.pickRay({-.5, 0, 2}, {0, 0, -1}) &&
             hit && hit->node == node.getId() && hit->slot == a.slotId() && hit->face == 1,
             "mesh visibility, LOD or picking changed on reopen");
@@ -230,7 +230,7 @@ void verifyMeshProject(Context& context) {
             project.status().find("Geometry rebuild or upload failed at preset/5:Panel/2") != std::string::npos &&
             scene.meshEditRevision() == before && assets.getMeshResourceStats().liveResources == live &&
             a.geometryAsset() == geometry && b.geometryAsset() == geometry && !a.hasMaterialBindingOverride() &&
-            history.redo(scene) && !a.lod && history.undo(scene) && a.lod == 1 && history.undo(scene) &&
+            history.redo(scene) && !a.lod() && history.undo(scene) && a.lod() == 1 && history.undo(scene) &&
             a.hasMaterialBindingOverride(), "partial geometry replay changed live state or history");
         auto replacement = std::make_unique<Mesh>(d);
         check(node.removeMesh(3), "could not remove old slot");

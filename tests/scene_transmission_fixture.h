@@ -45,7 +45,7 @@ void verifySceneTransmission(realtimerenderingengine::RenderContext& context, co
         material->material.emissiveColor = emissive;
         auto mesh = Mesh::fromAsset(assets.loadProceduralMesh(name, quad));
         require(mesh != nullptr, "transmission fixture mesh could not upload");
-        mesh->materialAsset = material;
+        mesh->publishSourceMaterial(material);
         mesh->castShadows = false;
         auto node = std::make_unique<SceneNode>(name);
         node->getTransform().setLocalPosition(center);

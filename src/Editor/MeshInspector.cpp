@@ -253,17 +253,17 @@ bool MeshInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& hist
         if (ready) drawLayout(geometry->resource->layout());
         const auto* part = geometry->primitive(mesh.primitiveId);
         const auto levels = part ? part->levels.size() : 1;
-        ImGui::Text(uiText("LOD %zu  (%zu levels)"), mesh.lod, levels);
+        ImGui::Text(uiText("LOD %zu  (%zu levels)"), mesh.lod(), levels);
         if (levels > 1) {
-            ImGui::BeginDisabled(!ready || !mesh.lod);
+            ImGui::BeginDisabled(!ready || !mesh.lod());
             const bool previous = ImGui::SmallButton(uiText("Previous LOD"));
             ImGui::EndDisabled();
             sameLineIfFits(uiText("Next LOD"));
-            ImGui::BeginDisabled(!ready || mesh.lod + 1 >= levels);
+            ImGui::BeginDisabled(!ready || mesh.lod() + 1 >= levels);
             const bool next = ImGui::SmallButton(uiText("Next LOD"));
             ImGui::EndDisabled();
             if (previous || next) {
-                const bool applied = setMeshLod(history, scene, mesh, previous ? mesh.lod - 1 : mesh.lod + 1);
+                const bool applied = setMeshLod(history, scene, mesh, previous ? mesh.lod() - 1 : mesh.lod() + 1);
                 if (applied) face.reset();
                 publish(applied, uiText("Could not switch LOD."));
             }
@@ -276,7 +276,7 @@ bool MeshInspector::draw(Scene& scene, const MeshTarget& slot, EditHistory& hist
         } else ImGui::TextDisabled(uiText("No local bounds"));
         if (geometry) {
             ImGui::Text(uiText("Degenerate faces  %zu total"), geometry->degenerateFaces);
-            if (part && mesh.lod < levels) ImGui::Text(uiText("In this LOD  %zu"), part->levels[mesh.lod].degenerateFaces);
+            if (part && mesh.lod() < levels) ImGui::Text(uiText("In this LOD  %zu"), part->levels[mesh.lod()].degenerateFaces);
             ImGui::Text(uiText("Normals  %s    Tangents  %s"), geometry->hasNormals ? uiText("Yes") : uiText("No"), geometry->hasTangents ? uiText("Yes") : uiText("No"));
         }
         if (geometry && geometry->bvh && mesh.matchesGeometryRange() && range.indexCount) {

@@ -55,7 +55,7 @@ inline void verifyMeshSlotCommands(const ModelAsset& original, const ModelAsset&
 
     const auto before = extractRenderFrameInput(scene);
     check(setMeshLod(history, scene, panel, 1) && !pick(-.625) && pick(0).value().face == 3 &&
-        !setMeshLod(history, scene, panel, 2) && panel.lod == 1 && panel.range == MeshRange{9, 3},
+        !setMeshLod(history, scene, panel, 2) && panel.lod() == 1 && panel.range == MeshRange{9, 3},
         "LOD command picked the wrong face or accepted an absent level");
     const auto after = extractRenderFrameInput(scene, before);
     check(after.meshEditRevision != before.meshEditRevision && after.instances.size() == 2 &&
@@ -76,11 +76,11 @@ inline void verifyMeshSlotCommands(const ModelAsset& original, const ModelAsset&
     const glm::vec3 red(1, 0, 0);
     check(window.setMaterialOverride("baseColor", red) &&
         editMaterial(history, scene, paintTarget, {{"roughness", .25f}}), "material command setup failed");
-    const auto previous = panel.materialInstance;
+    const auto previous = panel.materialInstance();
     check(!setMeshMaterial(history, scene, panel, std::make_shared<MaterialAsset>()) &&
         !setMeshMaterial(history, scene, panel, paint) && setMeshMaterial(history, scene, panel, glass) &&
         panel.originalMaterialAsset() == paint && panel.effectiveMaterialAsset() == glass &&
-        panel.materialInstance && panel.materialInstance->baseMaterial == glass && previous && previous->baseMaterial == paint &&
+        panel.materialInstance() && panel.materialInstance()->baseMaterial == glass && previous && previous->baseMaterial == paint &&
         panel.resolvedMaterial().roughness == .25f && panel.resolvedMaterial().diffuseColor == glass->material.diffuseColor &&
         !paintTarget.resolve(scene) && window.resolvedMaterial().diffuseColor == red,
         "material reassignment confused the source, overrides or previous frame");
@@ -96,7 +96,7 @@ inline void verifyMeshSlotCommands(const ModelAsset& original, const ModelAsset&
         "mixed material commands failed across reassignment and slot reordering");
     check(scene.refreshModel(reordered) == 2 && panel.source == original.meshes[0] &&
         panel.effectiveMaterialAsset() == glass && panel.originalMaterialAsset() == paint &&
-        panel.resolvedMaterial().roughness == .75f && panel.lod == 1 && pick(0).value().face == 3 &&
+        panel.resolvedMaterial().roughness == .75f && panel.lod() == 1 && pick(0).value().face == 3 &&
         window.source == reordered.meshes[0] && window.effectiveMaterialAsset() != glass,
         "reimport overwrote a manually bound material or blocked an independent slot");
 }
@@ -181,7 +181,7 @@ inline void verifyMeshPrimitives(AssetManager& assets, RenderContext& context) {
             auto result = renderer.renderFrame(levelsScene, camera, options);
             check(result.color && result.lodCandidates == 1 && result.simplifiedItems == unsigned(coarse) &&
                 renderer.getRenderStats().visibleTriangles == (coarse ? 2u : 3u), "wrong projected LOD in GL queue");
-            check(panel.lod == 0 && panel.range == MeshRange{0, 6} && levelsScene.pickRay({-.625, 0, 2}, {0, 0, -1}),
+            check(panel.lod() == 0 && panel.range == MeshRange{0, 6} && levelsScene.pickRay({-.625, 0, 2}, {0, 0, -1}),
                 "view-dependent LOD overwrote the editable scene");
         };
         draw(24, 1, true);
@@ -231,7 +231,7 @@ inline void verifyMeshPrimitives(AssetManager& assets, RenderContext& context) {
     EditHistory history;
     const auto target = MaterialTarget::capture(scene, panel, MaterialScope::Instance);
     check(target && editMaterial(history, scene, *target, {{"roughness", .25f}}) && panel.selectLod(1) &&
-        !panel.selectLod(2) && panel.lod == 1 && panel.range == MeshRange{9, 3} &&
+        !panel.selectLod(2) && panel.lod() == 1 && panel.range == MeshRange{9, 3} &&
         panel.localBounds.min == levels[1].bounds.min && panel.localBounds.max == levels[1].bounds.max &&
         !scene.pickRay({-.625, 0, 2}, {0, 0, -1}) && pick(0, panel, 3),
         "LOD selection did not switch bounds, range and picking together");
@@ -240,7 +240,7 @@ inline void verifyMeshPrimitives(AssetManager& assets, RenderContext& context) {
     const auto revision = panel.geometryRevision;
     const auto candidate = std::make_shared<MeshAsset>(*panel.source);
     check(!panel.publishGeometry(candidate, 2) && panel.geometryAsset() == panel.source &&
-        panel.geometryRevision == revision && panel.lod == 1 && panel.range == MeshRange{9, 3} &&
+        panel.geometryRevision == revision && panel.lod() == 1 && panel.range == MeshRange{9, 3} &&
         panel.localBounds.min == levels[1].bounds.min && panel.localBounds.max == levels[1].bounds.max &&
         pick(0, panel, 3), "invalid geometry publication partially changed the slot");
     check(target->resolve(scene) == &panel && history.undo(scene) && !panel.hasMaterialOverrides() &&
@@ -268,7 +268,7 @@ inline void verifyMeshPrimitives(AssetManager& assets, RenderContext& context) {
             part.range == range, "reimport overwrote a custom range on a named primitive");
     }
     check(scene.refreshModel(*reordered) == 3 && panel.source == reordered->meshes[0] &&
-        panel.lod == 1 && panel.range == MeshRange{0, 3} && panel.effectiveMaterialAsset() == paint &&
+        panel.lod() == 1 && panel.range == MeshRange{0, 3} && panel.effectiveMaterialAsset() == paint &&
         window.effectiveMaterialAsset() == newGlass && window.range == MeshRange{9, 3} &&
         pick(0, panel, 0) && pick(.625, window, 3), "primitive reimport used array position");
     queueMatches({0, 3}, {9, 3});
@@ -286,7 +286,7 @@ inline void verifyMeshPrimitives(AssetManager& assets, RenderContext& context) {
         panel.geometryAsset() == window.geometryAsset() && panel.geometryAsset() == spare.geometryAsset() &&
         panel.geometryAsset() != panel.source && panel.geometryAsset()->bvh != panel.source->bvh &&
         panel.geometryAsset()->primitive("panel")->levels[0].degenerateFaces == 1 &&
-        panel.lod == 1 && panel.range == MeshRange{0, 3} && panel.localBounds.min.x == -.125f &&
+        panel.lod() == 1 && panel.range == MeshRange{0, 3} && panel.localBounds.min.x == -.125f &&
         window.localBounds.min.x == .5f && !spare.localBounds.isValid() && pick(0, panel, 0) &&
         scene.refreshModel(*changed) == 0 && geometryHistory.undo(scene) && panel.geometryAsset() == panel.source,
         "basis edit lost LOD metadata, allowed a conflicting reimport or failed to restore the source");

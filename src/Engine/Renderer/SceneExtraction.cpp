@@ -95,8 +95,8 @@ RenderFrameInput extractRenderFrameInput(Scene& scene, SceneMotion motion) {
             instance.geometry = geometry;
             instance.range = mesh->range;
             instance.geometryRevision = mesh->geometryRevision;
-            instance.materialAsset = mesh->materialAsset;
-            instance.materialInstance = mesh->materialInstance;
+            instance.materialAsset = mesh->effectiveMaterialAsset();
+            instance.materialInstance = mesh->materialInstance();
             instance.worldMatrix = world;
             if (mesh->windBend > 0.f && std::isfinite(mesh->windBend)) {
                 if (!geometry->deformation) instance.shelterHeightAxis = glm::vec3(world[1]);
@@ -111,7 +111,7 @@ RenderFrameInput extractRenderFrameInput(Scene& scene, SceneMotion motion) {
                 instance.deformation = std::make_shared<const MeshDeformationFrame>(MeshDeformationFrame{
                     geometry, scene.meshPoseForMember(*node, *mesh, &modelMatrices)});
             }
-            if (mesh->lod == 0 && (!geometry->deformation ||
+            if (mesh->lod() == 0 && (!geometry->deformation ||
                 (geometry->deformation->morphTargets.empty() && instance.deformation->pose))) {
                 const auto* part = mesh->matchedPrimitive();
                 if (part && part->levels.size() > 1 && part->levels[1].geometricError > 0.f)

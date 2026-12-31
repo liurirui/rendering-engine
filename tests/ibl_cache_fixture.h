@@ -76,7 +76,7 @@ void verifyIblCache(realtimerenderingengine::RenderContext& context, const char*
     material->material.ambientColor = glm::vec3(.05f);
     auto instance = Mesh::fromAsset(assets.loadProceduralMesh("tests:ibl-cache", mesh));
     require(instance != nullptr, "IBL cache probe upload failed");
-    instance->materialAsset = material;
+    instance->publishSourceMaterial(material);
     auto node = std::make_unique<SceneNode>("Diffuse IBL probe");
     node->addMesh(std::move(instance));
     require(scene.attach(std::move(node)), "IBL cache probe attachment failed");
@@ -261,7 +261,7 @@ void main() { FragColor = TexCoords + inputValues.value; }
     for (auto& vertex : mesh.vertices) vertex.normal = {std::sin(tilt), 0.f, std::cos(tilt)};
     auto slope = Mesh::fromAsset(assets.loadProceduralMesh("tests:grazing-slope", mesh));
     require(slope != nullptr, "grazing slope upload failed");
-    slope->materialAsset = material;
+    slope->publishSourceMaterial(material);
     auto hill = std::make_unique<SceneNode>("Grazing slope");
     hill->getTransform().setLocalRotation({0.f, 75.f, 0.f});
     hill->addMesh(std::move(slope));

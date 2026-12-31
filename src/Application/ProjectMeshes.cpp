@@ -151,7 +151,7 @@ struct Catalog {
                     source.add(mesh->range.value_or(MeshRange{0, total}));
                 }
             } else {
-                check(!mesh->geometryAsset() && mesh->lod == 0);
+                check(!mesh->geometryAsset() && mesh->lod() == 0);
             }
             // 具名段的范围随 LOD 改变，只有手工范围是槽的固定属性。
             if (mesh->primitiveId.empty() && mesh->range) hash.range(*mesh->range);
@@ -218,7 +218,7 @@ bool ProjectMeshes::write(std::ostream& out, Scene& scene, const ProjectMeshSlot
     ReplayBudget budget;
     for (const auto& [key, target] : slots) {
         const auto& mesh = *target.resolve(scene);
-        checkLod(mesh, mesh.lod);
+        checkLod(mesh, mesh.lod());
         const auto& current = mesh.geometryAsset();
         if (current == mesh.source) continue;
         const auto [it, inserted] = ids.emplace(current.get(), groups.size() + 1);
@@ -234,7 +234,7 @@ bool ProjectMeshes::write(std::ostream& out, Scene& scene, const ProjectMeshSlot
         const auto& current = mesh->geometryAsset();
         const auto id = current == mesh->source ? 0 : ids.at(current.get());
         out << "mesh " << std::quoted(key) << ' ' << catalog.fingerprints.at(mesh) << ' '
-            << unsigned(mesh->visible) << ' ' << mesh->lod << ' ' << id << '\n';
+            << unsigned(mesh->visible) << ' ' << mesh->lod() << ' ' << id << '\n';
     }
     for (std::size_t i = 0; i < groups.size(); ++i) {
         const auto& edits = groups[i].version->basisEdits;
@@ -297,7 +297,7 @@ bool ProjectMeshes::read(std::istream& in, Scene& scene, AssetManager& assets, c
         if (validateOnly) {
             // 临时文件须准确保存当前分组。两个副本即使编辑记录相同也不能合并。
             const auto& current = mesh->geometryAsset();
-            check(mesh->visible == bool(visible) && mesh->lod == lod && bool(group) == (current != mesh->source));
+            check(mesh->visible == bool(visible) && mesh->lod() == lod && bool(group) == (current != mesh->source));
             if (group) {
                 auto& saved = groups[group - 1].version;
                 check(!saved || saved == current);
@@ -306,7 +306,7 @@ bool ProjectMeshes::read(std::istream& in, Scene& scene, AssetManager& assets, c
             }
         }
         candidates.push_back({entry->second, mesh->sourceModel, mesh->geometryAsset(),
-            mesh->geometryRevision, mesh->range, mesh->lod, mesh->visible, group, mesh->source, lod, visible != 0});
+            mesh->geometryRevision, mesh->range, mesh->lod(), mesh->visible, group, mesh->source, lod, visible != 0});
     }
     ReplayBudget budget;
     for (std::size_t i = 0; i < count; ++i) {
@@ -355,7 +355,7 @@ bool ProjectMeshes::ready(Scene& scene) const {
         const auto* mesh = item.target.resolve(scene);
         if (!mesh || mesh->sourceModel != item.model || mesh->geometryAsset() != item.before ||
             mesh->geometryRevision != item.revision || (item.next && !mesh->canUseGeometry(*item.next, item.nextLod)) ||
-            mesh->range != item.range || mesh->lod != item.lod || mesh->visible != item.visible) return false;
+            mesh->range != item.range || mesh->lod() != item.lod || mesh->visible != item.visible) return false;
     }
     return true;
 }

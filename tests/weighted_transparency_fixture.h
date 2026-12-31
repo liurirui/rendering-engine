@@ -47,7 +47,7 @@ void verifyWeightedTransparency(realtimerenderingengine::RenderContext& context,
         material->material.opacity = alpha;
         auto mesh = Mesh::fromAsset(geometry);
         require(mesh != nullptr, "cannot bind shared panel geometry");
-        mesh->materialAsset = material;
+        mesh->publishSourceMaterial(material);
         mesh->castShadows = false;
         auto node = std::make_unique<SceneNode>(name);
         node->getTransform().setLocalPosition(center);

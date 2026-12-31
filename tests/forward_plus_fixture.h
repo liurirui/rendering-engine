@@ -103,7 +103,7 @@ void verifyForwardPlus(RenderContext& context, const char* backend, bool expectC
             material->material.alphaMode = MaterialAlphaMode::Blend;
             material->material.opacity = opacity;
         }
-        surface->materialAsset = std::move(material);
+        surface->publishSourceMaterial(std::move(material));
         auto node = std::make_unique<SceneNode>(key);
         node->addMesh(std::move(surface));
         require(scene.attach(std::move(node)), "Forward+ fixture scene attachment failed");

@@ -3866,9 +3866,9 @@ void verifyReprojectedHistory(RenderContext& context, AssetManager& assets, Rend
     const auto first = draw();
     require(!first.reprojectedSceneHistory, "first frame published a reprojected image");
     mover->getTransform().setLocalPosition({12 * pixelSize, -6 * pixelSize, 0});
-    auto material = std::make_shared<MaterialAsset>(*mover->getMeshes().front()->materialAsset);
+    auto material = std::make_shared<MaterialAsset>(*mover->getMeshes().front()->effectiveMaterialAsset());
     material->material.emissiveColor.r = 2.f;
-    mover->getMeshes().front()->materialAsset = material;
+    mover->getMeshes().front()->publishSourceMaterial(material);
     options.jitterPixels = {-.375f, .25f};
     const auto moved = draw();
     require(moved.reprojectedSceneHistory && moved.previousSceneHistory, "moving surface lost its reprojection");
@@ -3982,7 +3982,7 @@ void verifyHistoryDepthTest(AssetManager& assets, Renderer& renderer, const Fram
     require(addViewerBloomSample(scene, assets), "missing front history surface");
     auto* front = scene.getRootChildren().back().get();
     front->getTransform().setLocalPosition({-.08f, -.08f, .5f});
-    front->getMeshes().front()->materialAsset->material.emissiveColor.r = 4.f;
+    front->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor.r = 4.f;
     RenderFrameOptions options;
     options.exportDepthValidatedHistory = true;
     options.jitterPixels = {.25f, -.25f};
@@ -4054,7 +4054,7 @@ void verifyHistoryColorClip(AssetManager& assets, Renderer& renderer, Camera& ca
     const FrameCallback& endFrame, const ReadPixel& readPixel) {
     Scene scene("Temporal color clipping");
     require(addViewerBloomSample(scene, assets), "missing color clip geometry");
-    auto& material = scene.getRootChildren().front()->getMeshes().front()->materialAsset->material;
+    auto& material = scene.getRootChildren().front()->getMeshes().front()->effectiveMaterialAsset()->material;
     material.emissiveColor = glm::vec3(0);
     RenderFrameOptions options;
     options.exportColorClippedHistory = true;
@@ -4097,7 +4097,7 @@ void verifyHistoryColorClip(AssetManager& assets, Renderer& renderer, Camera& ca
     material.emissiveColor = glm::vec3(65504.f);
     require(addViewerBloomSample(scene, assets), "missing diagonal neighbor");
     auto* corner = scene.getRootChildren().back().get();
-    corner->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(0);
+    corner->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor = glm::vec3(0);
     // 把更靠近相机的小方片放在 (62,43) 纹素中心，与 (61,42) 仅对角相邻。
     const float unitsPerPixel = 2.f * 2.9f * std::tan(glm::radians(22.5f)) / 61.f;
     corner->getTransform().setLocalScale({.1f, .1f, 1.f});
@@ -4161,7 +4161,7 @@ void verifyNativeEdgeMotion(RenderContext& context, AssetManager& assets, Render
     const auto addSurface = [&](float gray) {
         require(addViewerBloomSample(scene, assets), "missing temporal edge surface");
         auto* node = scene.getRootChildren().back().get();
-        node->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(gray);
+        node->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor = glm::vec3(gray);
         return node;
     };
     // 在 97×61 稳定网格指定四边。改变 Z 时也调整模型比例，保持投影大小，便于独立预测八像素平移。
@@ -4232,7 +4232,7 @@ void verifyTemporalReactivity(RenderContext& context, AssetManager& assets, Rend
     Scene scene("Temporal reactivity");
     require(addViewerBloomSample(scene, assets), "missing reactive base");
     auto* base = scene.getRootChildren().front().get();
-    auto& gray = base->getMeshes().front()->materialAsset->material.emissiveColor;
+    auto& gray = base->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor;
     gray = glm::vec3(1.f);
     base->getTransform().setLocalScale({6.f, 3.f, 1.f});
     base->getTransform().setLocalPosition({-2.7f, -1.f, 0.f});
@@ -4255,7 +4255,7 @@ void verifyTemporalReactivity(RenderContext& context, AssetManager& assets, Rend
     require(weight(draw(), 61) == .875f, "opaque reference lost history");
     require(addViewerBloomSample(scene, assets), "missing transparent surface");
     auto* glass = scene.getRootChildren().back().get();
-    auto& material = glass->getMeshes().front()->materialAsset->material;
+    auto& material = glass->getMeshes().front()->effectiveMaterialAsset()->material;
     material.alphaMode = MaterialAlphaMode::Blend;
     material.opacity = .5f;
     material.emissiveColor = glm::vec3(1.f);
@@ -4532,10 +4532,10 @@ void verifyShutterCoverage(RenderContext& context, const FrameCallback& beginFra
     }
     require(panel, "missing shutter panel for transparent coverage");
     auto& mesh = *panel->getMeshes().front();
-    auto transparent = std::make_shared<MaterialAsset>(*mesh.materialAsset);
+    auto transparent = std::make_shared<MaterialAsset>(*mesh.effectiveMaterialAsset());
     transparent->material.alphaMode = MaterialAlphaMode::Blend;
     transparent->material.opacity = .5f;
-    mesh.materialAsset = transparent;
+    mesh.publishSourceMaterial(transparent);
     options.resetMotionHistory = true;
     options.time += 1.f / 60.f;
     const auto blendOriginal = capture(60);
@@ -5850,9 +5850,9 @@ bool verifyLocalFlash(RenderContext& context, AssetManager& assets, Renderer& re
         auto& node = *scene.getRootChildren().back();
         node.getTransform().setLocalScale({1.f / .30f, 1.f / .34f, 1.f});
         node.getTransform().setLocalPosition({left + 3.f * std::tan(glm::radians(22.5f)) / 61.f - .38f / .30f, -.5f - .30f / .34f, 0.f});
-        node.getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(1.f);
+        node.getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor = glm::vec3(1.f);
     }
-    auto& emission = scene.getRootChildren().back()->getMeshes().front()->materialAsset->material.emissiveColor;
+    auto& emission = scene.getRootChildren().back()->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor;
     RenderFrameOptions options;
     options.upscaler = scale == 1.f ? UpscalerMode::NativeTaa : UpscalerMode::Taau;
     options.exportColorClippedHistory = true;
@@ -6116,7 +6116,7 @@ void verifyTemporalDebugViews(AssetManager& assets, Renderer& renderer, Camera& 
     options.display.exposure = 1.f;
     const auto draw = [&](TemporalDebugView view, float gray) {
         options.temporalDebug = view;
-        scene.getRootChildren().front()->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(gray);
+        scene.getRootChildren().front()->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor = glm::vec3(gray);
         beginFrame();
         const auto f = renderer.renderFrame(scene, camera, options);
         endFrame();
@@ -6143,7 +6143,7 @@ void verifyNativeTaa(AssetManager& assets, Renderer& renderer, Camera& camera,
     const FrameCallback& beginFrame, const FrameCallback& endFrame, const ReadPixel& readPixel) {
     Scene scene("Native TAA");
     require(addViewerBloomSample(scene, assets), "missing TAA geometry");
-    auto& emitter = scene.getRootChildren().front()->getMeshes().front()->materialAsset->material;
+    auto& emitter = scene.getRootChildren().front()->getMeshes().front()->effectiveMaterialAsset()->material;
     emitter.emissiveColor = glm::vec3(2.f);
     RenderFrameOptions options;
     options.viewId = {27, 1};
@@ -6207,7 +6207,7 @@ void verifyTemporalFeedback(RenderContext& context, AssetManager& assets, Render
     Scene scene("Temporal feedback");
     require(addViewerBloomSample(scene, assets), "missing temporal feedback geometry");
     auto* node = scene.getRootChildren().front().get();
-    auto& material = node->getMeshes().front()->materialAsset->material;
+    auto& material = node->getMeshes().front()->effectiveMaterialAsset()->material;
     RenderFrameOptions options;
     options.exportTemporalResolve = true;
     const auto draw = [&](float gray) {
@@ -6239,7 +6239,7 @@ void verifyTemporalFeedback(RenderContext& context, AssetManager& assets, Render
     require(three.reprojectedSceneHistory && std::abs(readPixel(*three.reprojectedSceneHistory, 64, 42).r - prior) < .001f &&
         std::abs(recursive - glm::mix(4.f, prior, weight)) < .001f &&
         glm::length(stateAt(three, 64) - glm::vec2(weight, 3)) < .001f, "feedback used the previous raw frame instead of the accumulated color");
-    auto& materialShader = node->getMeshes().front()->materialAsset->shader;
+    auto& materialShader = node->getMeshes().front()->effectiveMaterialAsset()->shader;
     const auto originalShader = materialShader;
     materialShader = ShaderHandle("tests/velocity-only");
     assets.getShaderLibrary().registerPass(materialShader.name, ShaderPassType::Forward,

@@ -185,7 +185,7 @@ bool ProjectMaterials::write(std::ostream& out, Scene& scene, const AssetManager
         buffer << "slot " << std::quoted(key) << ' ' << std::quoted(binding.assetId);
         const auto& current = ids.at(mesh->effectiveMaterialAsset().get());
         buffer << ' ' << std::quoted(current) << '\n';
-        if (mesh->materialInstance) writeValues(buffer, assets, mesh->materialInstance->overrides);
+        if (mesh->materialInstance()) writeValues(buffer, assets, mesh->materialInstance()->overrides);
         else buffer << "end\n";
     }
     check(bool(buffer));

@@ -361,7 +361,7 @@ private:
         auto& local = *objects.getMeshNodes().back()->getMeshes().front();
         require(second != first && original.geometryAsset() == local.geometryAsset() &&
             original.effectiveMaterialAsset() == local.effectiveMaterialAsset() &&
-            original.materialInstance != local.materialInstance && local.resolvedMaterial().roughness == .25f &&
+            original.materialInstance() != local.materialInstance() && local.resolvedMaterial().roughness == .25f &&
             editMaterial(history, objects, MaterialTarget::capture(objects, local, MaterialScope::Instance).value(),
                 {{"roughness", .75f}}) && original.resolvedMaterial().roughness == .25f && doc.save(file),
             "group copy shared an instance override or failed to save");
@@ -651,7 +651,7 @@ private:
             const auto& first = *nodes.at(0)->getMeshes().front();
             const auto& second = *nodes.at(1)->getMeshes().front();
             require(first.sourceModel && first.sourceModel == second.sourceModel &&
-                first.geometryAsset()->resource == second.geometryAsset()->resource && first.materialAsset == second.materialAsset,
+                first.geometryAsset()->resource == second.geometryAsset()->resource && first.effectiveMaterialAsset() == second.effectiveMaterialAsset(),
                 "fixed project lost shared model, mesh or material identity");
             const auto a = first.resolvedMaterial();
             const auto b = second.resolvedMaterial();
@@ -706,7 +706,7 @@ private:
         auto* mounted = node.get();
         for (int i = 0; i < 2; ++i) {
             auto mesh = std::make_unique<Mesh>();
-            mesh->materialAsset = std::make_shared<MaterialAsset>();
+            mesh->publishSourceMaterial(std::make_shared<MaterialAsset>());
             node->addMesh(std::move(mesh));
         }
         require(scene.attach(std::move(node)), "preset preset attachment failed");
@@ -714,13 +714,13 @@ private:
         auto& first = *mounted->getMeshes()[0];
         auto& second = *mounted->getMeshes()[1];
         const auto file = folder / "preset.renderproj";
-        first.materialAsset->material.roughness = .625f;
+        first.effectiveMaterialAsset()->material.roughness = .625f;
         require(first.setMaterialOverride("baseColor", glm::vec3(1, 0, 0)) && preset.save(file),
             "could not save the preset slot fixture");
-        first.materialAsset->material.roughness = 1.f;
+        first.effectiveMaterialAsset()->material.roughness = 1.f;
         first.resetMaterialInstance();
         require(mounted->swapMeshes(first.slotId(), second.slotId()) &&
-            setMeshMaterial(preset.history(), scene, first, second.materialAsset) && preset.open(file) &&
+            setMeshMaterial(preset.history(), scene, first, second.effectiveMaterialAsset()) && preset.open(file) &&
             !preset.history().canUndo() && !first.hasMaterialBindingOverride() && first.hasMaterialOverrides() &&
             first.resolvedMaterial().roughness == .625f && first.resolvedMaterial().diffuseColor == glm::vec3(1, 0, 0) &&
             !second.hasMaterialOverrides(), "preset material section followed display order");
@@ -919,7 +919,7 @@ private:
         auto& a = *nodes.at(0)->getMeshes().front();
         auto& b = *nodes.at(1)->getMeshes().front();
         require(a.sourceModel->version.assetId == identified.id && !a.sourceModel->version.options.flipUVs &&
-            a.geometryAsset()->resource == b.geometryAsset()->resource && a.materialAsset == b.materialAsset &&
+            a.geometryAsset()->resource == b.geometryAsset()->resource && a.effectiveMaterialAsset() == b.effectiveMaterialAsset() &&
             a.resolvedMaterial().diffuseColor == red && b.resolvedMaterial().diffuseColor != red &&
             !a.resolvedMaterial().emissiveMap && b.resolvedMaterial().emissiveMap &&
             a.resolvedMaterial().roughness == .625f && b.resolvedMaterial().roughness == .625f,
@@ -1159,7 +1159,7 @@ void verifyNonFiniteMaterialSection(RenderContext& context) {
     auto node = std::make_unique<SceneNode>();
     for (int i = 0; i < 2; ++i) {
         auto mesh = std::make_unique<Mesh>();
-        mesh->materialAsset = asset;
+        mesh->publishSourceMaterial(asset);
         node->addMesh(std::move(mesh));
     }
     auto& a = *node->getMeshes()[0];
@@ -1167,7 +1167,7 @@ void verifyNonFiniteMaterialSection(RenderContext& context) {
     require(scene.attach(std::move(node)), "legacy setup failed");
     ProjectMaterials section;
     EditHistory history;
-    a.materialInstance = std::make_shared<MaterialInstance>(asset);
+    a.ensureMaterialInstance();
     auto mismatch = base;
     mismatch.emissiveColor.g = .5f;
     const auto target = MaterialTarget::capture(scene, a, MaterialScope::Shared).value();

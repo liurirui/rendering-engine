@@ -31,7 +31,7 @@ void verifyMeshEditing(Context& context, AssetManager& assets) {
         auto node = std::make_unique<SceneNode>("panel");
         auto mesh = Mesh::fromAsset(source);
         check(mesh != nullptr, "cannot bind editable mesh");
-        mesh->materialAsset = paint;
+        mesh->publishSourceMaterial(paint);
         node->addMesh(std::move(mesh));
         auto* mounted = node.get();
         check(scene.attach(std::move(node)), "could not attach edit fixture");

@@ -96,7 +96,7 @@ void main() {
             }
             auto meshInstance = Mesh::fromAsset(assets.loadProceduralMesh(name, mesh));
             require(meshInstance != nullptr, "Hi-Z panel could not be uploaded");
-            meshInstance->materialAsset = material;
+            meshInstance->publishSourceMaterial(material);
             meshInstance->castShadows = false;
             auto node = std::make_unique<SceneNode>(name);
             node->addMesh(std::move(meshInstance));

@@ -43,7 +43,7 @@ void verifyTransparentFog(realtimerenderingengine::RenderContext& context, const
         auto mesh = Mesh::fromAsset(geometry);
         require(mesh != nullptr, "cannot bind shared panel geometry");
         mesh->castShadows = false;
-        mesh->materialAsset = material;
+        mesh->publishSourceMaterial(material);
         auto node = std::make_unique<SceneNode>(name);
         if (created) *created = node.get();
         node->getTransform().setLocalPosition({0.f, 0.f, camera.position().z - depth});

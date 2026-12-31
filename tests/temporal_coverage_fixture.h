@@ -30,7 +30,7 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
 
     // 把亮板右边界放在奇数尺寸的中心。相机不动，抖动仍会在板和背景间切换。
     // 以当前帧重建的八相位均值为参考，既检查稳定性，也避免靠抹去边缘来通过。
-    auto& light = occluder.getMeshes().front()->materialAsset->material.emissiveColor;
+    auto& light = occluder.getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor;
     light = glm::vec3(2.5f);
     constexpr int center = 30 * 97 + 48;
     options.display.enabled = true;
@@ -163,7 +163,7 @@ void verifyTemporalEdges(Renderer& renderer, Scene& scene, Camera& camera, Scene
     camera.setPosition(start);
     auto* neighbor = plane("coverage/neighbor", .49f * pixelWidth, .4f, false);
     neighbor->getTransform().setLocalPosition({pixelWidth, 0, 0});
-    neighbor->getMeshes().front()->materialAsset->material.emissiveColor = light;
+    neighbor->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor = light;
     occluder.getTransform().setLocalScale({.49f * pixelWidth / .19f, 1, 1});
     occluder.getTransform().setLocalPosition({0, 0, 0});
     renderer.releaseViewHistory(options.viewId);
@@ -255,7 +255,7 @@ void verifyMovingThinLines(Renderer& renderer, Scene& scene, Camera& camera, Add
         const float z = layered ? 0.f : -.99f;
         const float pixelWidth = (start.z - z) * pixelWidthAtUnitDepth;
         auto* line = plane(layered ? "coverage/frame" : "coverage/inlay", .5f * width * pixelWidth, z, false);
-        line->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(2.5f);
+        line->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor = glm::vec3(2.5f);
         // 深度分别为 2.6、3 和 4。栏杆与墙同色，不改变亮线应有的宽度。
         const float railPixel = 2.6f * pixelWidthAtUnitDepth;
         auto* rail = layered ? plane("coverage/rail", .5f * railPixel, .4f, false) : nullptr;
@@ -313,7 +313,7 @@ void verifyMovingGrating(Renderer& renderer, Scene& scene, Camera& camera, AddPl
     for (int i = -9; i <= 9; ++i) {
         auto* bar = plane("coverage/grating", pixelWidth, z, false);
         bar->getTransform().setLocalPosition({4.f * i * pixelWidth, 0, 0});
-        bar->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(2.5f);
+        bar->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor = glm::vec3(2.5f);
         bars[i + 9] = bar;
     }
     for (float speed : {.5f, -.25f}) {
@@ -405,7 +405,7 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
     // 320 米处相隔 15 毫米的两块板必须分开，靠近后仍能看见 0.3 米处的前板。
     auto* inset = plane("coverage/inset", 20.f, -317.015f, false);
     auto* pane = plane("coverage/pane", 20.f, -317.f, false);
-    pane->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(2.5f);
+    pane->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor = glm::vec3(2.5f);
     RenderFrameOptions depthOptions;
     depthOptions.bloom.enabled = false;
     depthOptions.upscaler = UpscalerMode::NativeTaa;
@@ -426,7 +426,7 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
     auto* backdrop = plane("coverage/backdrop", 20.f, -1.f, false);
     auto* occluder = plane("coverage/occluder", .19f, .4f, false);
     auto* glass = plane("coverage/triangle", 20.f, 0.f, true);
-    auto& material = glass->getMeshes().front()->materialAsset->material;
+    auto& material = glass->getMeshes().front()->effectiveMaterialAsset()->material;
     material.alphaMode = MaterialAlphaMode::Blend;
     RenderFrameOptions options;
     options.bloom.enabled = false;
@@ -575,7 +575,7 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
     // 让亮竖条离场，同时背景右移 3/8 个显示像素。旧边界右侧第一个背景点的
     // 回查足迹横跨两层，但最近深度仍在背景。按实际捕获找边界，兼容不同网格的抖动。
     glass->setVisible(false);
-    occluder->getMeshes().front()->materialAsset->material.emissiveColor = glm::vec3(8.f);
+    occluder->getMeshes().front()->effectiveMaterialAsset()->material.emissiveColor = glm::vec3(8.f);
     for (bool upscale : {false, true}) {
         renderer.releaseViewHistory(options.viewId);
         options.upscaler = upscale ? UpscalerMode::Taau : UpscalerMode::NativeTaa;

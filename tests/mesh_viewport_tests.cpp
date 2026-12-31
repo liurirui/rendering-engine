@@ -240,17 +240,17 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     auto& mesh = *slot;
     mesh.source = original;
     mesh.publishGeometry(original);
-    mesh.materialAsset = std::make_shared<MaterialAsset>();
+    mesh.publishSourceMaterial(std::make_shared<MaterialAsset>());
     mesh.name = "Front";
-    mesh.materialAsset->name = "Red";
-    mesh.materialAsset->material.emissiveColor = {1, 0, 0};
+    mesh.effectiveMaterialAsset()->name = "Red";
+    mesh.effectiveMaterialAsset()->material.emissiveColor = {1, 0, 0};
     auto otherSlot = std::make_unique<Mesh>(mesh);
     auto& other = *otherSlot;
     other.name = "Back";
     other.visible = false;
-    other.materialAsset = std::make_shared<MaterialAsset>();
-    other.materialAsset->name = "Green";
-    other.materialAsset->material.emissiveColor = {0, 1, 0};
+    other.publishSourceMaterial(std::make_shared<MaterialAsset>());
+    other.effectiveMaterialAsset()->name = "Green";
+    other.effectiveMaterialAsset()->material.emissiveColor = {0, 1, 0};
     auto& transform = node->getTransform();
     node->addMesh(std::move(slot));
     node->addMesh(std::move(otherSlot));
@@ -386,7 +386,7 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
         draw(0, "reopened");
         require(mesh.visible && !other.visible && mesh.geometryAsset() != original && other.geometryAsset() == original &&
             mesh.geometryAsset()->vertices[0].normal == y && mesh.geometryAsset()->vertices[3].normal == z &&
-            mesh.effectiveMaterialAsset() == other.materialAsset && !outline.empty() && pixel[1] > pixel[0] &&
+            mesh.effectiveMaterialAsset() == other.effectiveMaterialAsset() && !outline.empty() && pixel[1] > pixel[0] &&
             !document.history().canUndo(), "reopened viewport did not reproduce selection, geometry and material");
         return;
     }
@@ -486,11 +486,11 @@ void verifyViewport(GLFWwindow* window, const std::filesystem::path& path, bool 
     draw(panel->GetID("Undo"));
     draw(control("Replace material"));
     require(mesh.visible && !document.history().canUndo(), "undo did not restore mesh visibility");
-    const auto* asset = other.materialAsset.get();
+    const auto* asset = other.effectiveMaterialAsset().get();
     const auto green = ImHashData(&asset, sizeof(asset), seed);
     draw(ImHashStr("Use", 0, green));
     draw();
-    require(mesh.effectiveMaterialAsset() == other.materialAsset && mesh.hasMaterialBindingOverride(),
+    require(mesh.effectiveMaterialAsset() == other.effectiveMaterialAsset() && mesh.hasMaterialBindingOverride(),
         "mesh inspector did not replace the selected material");
     draw(control("Copy for this slot"), "replaced");
     require(pixel[1] > pixel[0], "replaced material was not presented in green");
@@ -553,8 +553,8 @@ void verifyLightingViewport(GLFWwindow* window) {
     emitter->getTransform().setLocalPosition({1, 0, 0});
     const auto pointId = emitter->getId();
     auto slot = std::make_unique<Mesh>();
-    slot->materialAsset = std::make_shared<MaterialAsset>();
-    slot->materialAsset->material.emissiveColor = {1, 0, 0};
+    slot->publishSourceMaterial(std::make_shared<MaterialAsset>());
+    slot->effectiveMaterialAsset()->material.emissiveColor = {1, 0, 0};
     MeshAsset triangle;
     triangle.hasNormals = true;
     triangle.vertices = {{{-.1f, 0, 0}, {0, 0, 1}}, {{.1f, 0, 0}, {0, 0, 1}}, {{0, .1f, 0}, {0, 0, 1}}};
@@ -1212,7 +1212,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
 
     // 父节点和三个同源网格分属不同层级。锁定时不能跳转，解锁后只定位指定槽，保留原实例。
     windowControls = nullptr;
-    const auto priorInstance = mesh.materialInstance;
+    const auto priorInstance = mesh.materialInstance();
     const auto priorBase = mesh.effectiveMaterialAsset();
     editor.selectNode(scene, root);
     ImGui::SetScrollY(panel, 0.f);
@@ -1229,7 +1229,7 @@ void verifyAnimationViewport(GLFWwindow* window, bool present) {
     activate(editSlot);
     draw();
     require(editor.selectedNodeId() == actor->getId() && editor.selection().primary().mesh(scene) == &mesh &&
-        !editor.selectedFace() && mesh.materialInstance == priorInstance && mesh.effectiveMaterialAsset() == priorBase,
+        !editor.selectedFace() && mesh.materialInstance() == priorInstance && mesh.effectiveMaterialAsset() == priorBase,
         "subtree slot navigation missed the requested mesh or changed its binding");
 
     // 载体在 X=3，实例根在原点。让两处投影都落在面板外，鼠标只命中根的 X 轴。

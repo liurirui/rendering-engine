@@ -137,7 +137,7 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         material->material.alphaMode = opacity == 1.f ? MaterialAlphaMode::Opaque : MaterialAlphaMode::Blend;
         auto mesh = Mesh::fromAsset(geometry);
         require(mesh != nullptr, "cannot bind shared panel geometry");
-        mesh->materialAsset = material;
+        mesh->publishSourceMaterial(material);
         mesh->castShadows = false;
         auto node = std::make_unique<SceneNode>(name);
         node->getTransform().setLocalPosition(position);
@@ -259,7 +259,7 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         auto& part = *node->getMeshes().front();
         part.source = source;
         part.localBounds = quad.localBounds;
-        part.materialAsset = left;
+        part.publishSourceMaterial(left);
         node->addMesh(std::make_unique<Mesh>(part));
         auto& whole = *node->getMeshes().back();
         part.range = MeshRange{3, 3};
@@ -376,7 +376,7 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
                 auto mesh = std::make_unique<Mesh>();
                 mesh->source = initial;
                 mesh->publishGeometry(initial);
-                mesh->materialAsset = std::make_shared<MaterialAsset>();
+                mesh->publishSourceMaterial(std::make_shared<MaterialAsset>());
                 node->addMesh(std::move(mesh));
                 auto* result = node.get();
                 require(world.attach(std::move(node)), "could not attach preset mesh");
@@ -386,8 +386,8 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
             auto& copy = *target->getMeshes().front();
             auto& front = *attach("Front", {0, 0, 1})->getMeshes().front();
             auto& peer = *attach("Peer", {4, 0, 0})->getMeshes().front();
-            front.materialAsset->material.roughness = .25f;
-            const auto originalMaterial = copy.materialAsset;
+            front.effectiveMaterialAsset()->material.roughness = .25f;
+            const auto originalMaterial = copy.effectiveMaterialAsset();
             ProjectDocument project(world, projectAssets, "basis");
             if (reopen) {
                 require(project.open(file), "failed to reopen the edited mesh project");
@@ -395,7 +395,7 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
                 auto& history = project.history();
                 require(editMeshBasis(history, world, projectAssets, copy, MeshEditScope::Shared, MeshBasisMode::Tangents) &&
                     editMeshBasis(history, world, projectAssets, copy, MeshEditScope::Instance, MeshBasisMode::NormalsAndTangents, 1u) &&
-                    setMeshMaterial(history, world, copy, front.materialAsset) && setMeshVisible(history, world, front, false) &&
+                    setMeshMaterial(history, world, copy, front.effectiveMaterialAsset()) && setMeshVisible(history, world, front, false) &&
                     project.save(file), "could not save mesh edits");
                 std::ifstream saved(file);
                 std::string magic;
@@ -404,7 +404,7 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
             const auto hit = world.pickRay({-.5, 0, 3}, {0, 0, -1});
             require(hit && hit->node == target->getId() && hit->slot == copy.slotId() && hit->face == 1 &&
                 !front.visible && copy.originalMaterialAsset() == originalMaterial &&
-                copy.effectiveMaterialAsset() == front.materialAsset && copy.hasMaterialBindingOverride() &&
+                copy.effectiveMaterialAsset() == front.effectiveMaterialAsset() && copy.hasMaterialBindingOverride() &&
                 front.geometryAsset() == peer.geometryAsset() && front.geometryAsset() != initial &&
                 copy.geometryAsset() != front.geometryAsset() && front.geometryAsset()->hasTangents && copy.geometryAsset()->hasTangents,
                 "mesh project lost picking, visibility, original material or shared geometry");
@@ -422,9 +422,9 @@ void verifyOpaqueColor(realtimerenderingengine::RenderContext& context, const ch
         auto* right = addSurface("Right", {1.2f, 0, 0}, {.24f, .24f}, {}, 1.f);
         auto& a = *left->getMeshes().front();
         auto& b = *right->getMeshes().front();
-        b.materialAsset = a.materialAsset;
-        a.materialAsset->material.ambientColor = glm::vec3(1);
-        a.materialAsset->material.diffuseColor = glm::vec3(1);
+        b.publishSourceMaterial(a.effectiveMaterialAsset());
+        a.effectiveMaterialAsset()->material.ambientColor = glm::vec3(1);
+        a.effectiveMaterialAsset()->material.diffuseColor = glm::vec3(1);
         EditHistory history;
         const auto local = MaterialTarget::capture(scene, a, MaterialScope::Instance).value();
         const auto shared = MaterialTarget::capture(scene, b, MaterialScope::Shared).value();
@@ -608,7 +608,7 @@ void main() {
         auto* node = addSurface("Mapped", {0, 0, 1.5f}, {.6f, .6f}, {}, 1.f);
         auto& mesh = *node->getMeshes().front();
         mesh.source = mappedGeometry;
-        auto& source = mesh.materialAsset->material;
+        auto& source = mesh.effectiveMaterialAsset()->material;
         source.ambientColor = source.diffuseColor = glm::vec3(1.f);
         const unsigned char colors[] = {255,0,0,255, 0,255,0,255, 0,0,255,0, 255,255,255,255};
         TextureDesc desc;
@@ -759,7 +759,7 @@ void main() {
     require(shader != nullptr, "custom transparent shader could not be compiled");
     shader->use();
     shader->setInt("externalColor", 0);
-    nearLayer->getMeshes().front()->materialAsset->shader = custom;
+    nearLayer->getMeshes().front()->effectiveMaterialAsset()->shader = custom;
     const glm::vec4 hostColor(.375f, .5f, 1.25f, 1.f);
     const TextureUpload2D hostUpload{&hostColor, sizeof(hostColor)};
     const auto hostTexture = context.createTexture2D(ao, &hostUpload);

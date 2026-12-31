@@ -7,7 +7,7 @@ Material editedValue(const MaterialTarget& target, const Mesh& mesh) {
 }
 
 bool hasOverride(const MaterialTarget& target, const Mesh& mesh, std::string_view id) {
-    return target.scope() == MaterialScope::Instance && mesh.materialInstance && mesh.materialInstance->overrides.find(id);
+    return target.scope() == MaterialScope::Instance && mesh.materialInstance() && mesh.materialInstance()->overrides.find(id);
 }
 }
 

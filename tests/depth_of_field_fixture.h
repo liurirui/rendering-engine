@@ -102,7 +102,7 @@ void verifyDepthOfFieldAndLens(Context& context, const char* backend,
         mat->material.emissiveColor = radiance;
         auto mesh = Mesh::fromAsset(assets.loadProceduralMesh(name, quad));
         require(mesh != nullptr, "could not upload depth-of-field panel");
-        mesh->materialAsset = mat;
+        mesh->publishSourceMaterial(mat);
         mesh->castShadows = false;
         auto node = std::make_unique<SceneNode>(name);
         node->getTransform().setLocalPosition({position.x, position.y, -depth});

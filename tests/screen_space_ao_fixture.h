@@ -52,7 +52,7 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
         require(surface != nullptr, "SSAO fixture mesh was not uploaded");
         surface->castShadows = false;
         surface->receiveShadows = false;
-        surface->materialAsset = material;
+        surface->publishSourceMaterial(material);
         auto node = std::make_unique<SceneNode>(name);
         node->addMesh(std::move(surface));
         require(target.attach(std::move(node)), "SSAO fixture surface could not attach");

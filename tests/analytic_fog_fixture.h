@@ -36,7 +36,7 @@ inline std::shared_ptr<realtimerenderingengine::MaterialAsset> addFogReferencePa
     panel->castShadows = false;
     const auto material = std::make_shared<MaterialAsset>();
     material->material.emissiveColor = {1.8f, .22f, .04f};
-    panel->materialAsset = material;
+    panel->publishSourceMaterial(material);
     auto node = std::make_unique<SceneNode>("Reference opaque panel");
     node->addMesh(std::move(panel));
     require(scene.attach(std::move(node)), "analytic fog reference panel could not attach");

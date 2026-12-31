@@ -69,7 +69,7 @@ void verifyScreenSpaceReflection(realtimerenderingengine::RenderContext& context
         material->material.alphaMode = opacity == 1.f ? MaterialAlphaMode::Opaque : MaterialAlphaMode::Blend;
         auto instance = Mesh::fromAsset(assets.loadProceduralMesh(name, mesh));
         require(instance != nullptr, "SSR fixture mesh could not upload");
-        instance->materialAsset = material;
+        instance->publishSourceMaterial(material);
         instance->castShadows = false;
         auto node = std::make_unique<SceneNode>(name);
         node->getTransform().setLocalPosition(position);

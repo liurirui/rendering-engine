@@ -154,7 +154,7 @@ std::unique_ptr<SceneNode> Scene::copySubtree(const SceneNode& source) const {
         result->nextSlot_ = node.nextSlot_;
         for (const auto& mesh : node.meshes_) {
             auto slot = std::make_unique<Mesh>(*mesh);
-            if (mesh->materialInstance) slot->publishMaterialOverrides(mesh->materialInstance->overrides);
+            if (mesh->materialInstance()) slot->publishMaterialOverrides(mesh->materialInstance()->overrides);
             result->meshes_.push_back(std::move(slot));
         }
         for (const auto& child : node.children_) result->linkChild(self(self, *child));
@@ -519,23 +519,23 @@ std::optional<MeshBinding> prepareMesh(const Mesh& mesh, const std::shared_ptr<c
     MeshBinding result;
     result.source = source;
     if (mesh.primitiveId.empty()) {
-        if (!source->primitives.empty() || mesh.range || mesh.lod) return std::nullopt;
+        if (!source->primitives.empty() || mesh.range || mesh.lod()) return std::nullopt;
         result.material = source->material;
         result.bounds = source->localBounds;
     } else {
         const auto material = source->materials.find(mesh.materialSlot);
         if (!source->bvh || !primitive || primitive->materialSlot != mesh.materialSlot ||
-            material == source->materials.end() || !material->second || mesh.lod >= primitive->levels.size())
+            material == source->materials.end() || !material->second || mesh.lod() >= primitive->levels.size())
             return std::nullopt;
-        const auto& level = primitive->levels[mesh.lod];
+        const auto& level = primitive->levels[mesh.lod()];
         if (!level.range.valid(source->resource->indexCount())) return std::nullopt;
         result.material = material->second;
         result.bounds = level.bounds;
         result.range = level.range;
     }
-    if (mesh.materialInstance) {
+    if (mesh.materialInstance()) {
         result.instance = std::make_shared<MaterialInstance>(result.material);
-        result.instance->overrides = mesh.materialInstance->overrides;
+        result.instance->overrides = mesh.materialInstance()->overrides;
     }
     return result;
 }

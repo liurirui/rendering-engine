@@ -16,18 +16,39 @@ void verifyImplicitBase() {
     Mesh mesh;
     auto base = std::make_shared<MaterialAsset>();
     base->material.diffuseColor = glm::vec3(1, 0, 0);
-    mesh.materialInstance = std::make_shared<MaterialInstance>(base);
+    mesh.publishSourceMaterial({}, std::make_shared<MaterialInstance>(base));
     require(mesh.setMaterialOverride("roughness", .25f) &&
         mesh.resolvedMaterial().diffuseColor == base->material.diffuseColor, "write lost implicit base");
     Mesh copy = mesh;
     require(copy.ensureMaterialInstance().overrides.set("roughness", .5f) &&
-        copy.materialInstance->baseMaterial == base && mesh.resolvedMaterial().roughness == .25f &&
+        copy.materialInstance()->baseMaterial == base && mesh.resolvedMaterial().roughness == .25f &&
         copy.resolvedMaterial().roughness == .5f, "detaching lost implicit base");
     copy.resetMaterialInstance();
-    require(copy.materialAsset == base && !copy.hasMaterialOverrides(), "reset lost implicit base");
-    mesh.materialAsset = std::make_shared<MaterialAsset>();
-    require(mesh.setMaterialOverride("opacity", .75f) && mesh.materialInstance->baseMaterial == mesh.materialAsset,
+    require(copy.effectiveMaterialAsset() == base && !copy.hasMaterialOverrides(), "reset lost implicit base");
+    mesh.publishSourceMaterial(std::make_shared<MaterialAsset>());
+    require(mesh.setMaterialOverride("opacity", .75f) && mesh.materialInstance()->baseMaterial == mesh.effectiveMaterialAsset(),
         "implicit base displaced explicit asset");
+}
+
+void verifyBindingPublication() {
+    Mesh slot;
+    auto paint = std::make_shared<MaterialAsset>();
+    auto stone = std::make_shared<MaterialAsset>();
+    auto local = std::make_shared<MaterialInstance>(paint);
+    require(slot.publishSourceMaterial(paint), "source binding failed");
+    const auto original = slot.materialBindingRevision();
+    require(slot.publishMaterialInstance(local) && slot.materialBindingRevision() == original,
+        "editing overrides invalidated the base binding");
+    auto foreign = std::make_shared<MaterialInstance>(stone);
+    require(!slot.publishMaterialInstance(foreign) && !slot.publishMaterialBinding(paint, foreign) &&
+        !slot.publishSourceMaterial(paint, foreign) && slot.materialInstance() == local &&
+        slot.effectiveMaterialAsset() == paint && !slot.hasMaterialBindingOverride() &&
+        slot.materialBindingRevision() == original, "foreign override partially replaced the binding");
+    require(slot.publishMaterialBinding(stone, foreign) && slot.originalMaterialAsset() == paint &&
+        slot.materialBindingRevision() == original + 1, "rebind did not invalidate previous requests");
+    require(!slot.publishSourceMaterial(paint, foreign) && slot.hasMaterialBindingOverride() &&
+        slot.originalMaterialAsset() == paint && slot.effectiveMaterialAsset() == stone &&
+        slot.materialInstance() == foreign, "invalid reimport erased the prior base");
 }
 
 void verifyMixedTargets() {
@@ -40,8 +61,8 @@ void verifyMixedTargets() {
     b->addMesh(std::make_unique<Mesh>());
     auto& explicitMesh = *a->getMeshes().front();
     auto& implicitMesh = *b->getMeshes().front();
-    explicitMesh.materialAsset = base;
-    implicitMesh.materialInstance = std::make_shared<MaterialInstance>(base);
+    explicitMesh.publishSourceMaterial(base);
+    implicitMesh.publishSourceMaterial({}, std::make_shared<MaterialInstance>(base));
     require(implicitMesh.setMaterialOverride("opacity", .5f) && scene.attach(std::move(a)) &&
         scene.attach(std::move(b)), "mixed scene failed");
     auto shared = MaterialTarget::capture(scene, implicitMesh, MaterialScope::Shared).value();
@@ -53,7 +74,7 @@ void verifyMixedTargets() {
     require(resetMaterialOverrides(history, scene, instance) && shared.affectedNodes(scene).size() == 2 &&
         history.undo(scene) && history.undo(scene) && implicitMesh.resolvedMaterial().roughness == 1.f,
         "reset changed effective identity");
-    implicitMesh.materialAsset = std::make_shared<MaterialAsset>();
+    implicitMesh.publishSourceMaterial(std::make_shared<MaterialAsset>());
     require(!history.redo(scene) && !shared.resolve(scene) && other.affectedNodes(scene).size() == 1,
         "explicit version did not displace implicit target");
 }
@@ -65,7 +86,7 @@ void verifySavePoint() {
     auto mesh = std::make_unique<Mesh>();
     const auto material = std::make_shared<MaterialAsset>();
     material->material.roughness = 1.f;
-    mesh->materialAsset = material;
+    mesh->publishSourceMaterial(material);
     auto& attached = *mesh;
     node->addMesh(std::move(mesh));
     require(scene.attach(std::move(node)), "save point fixture could not attach");
@@ -111,7 +132,7 @@ void run() {
         auto* result = node.get();
         for (int i = 0; i < 2; ++i) {
             auto mesh = std::make_unique<Mesh>();
-            mesh->materialAsset = asset;
+            mesh->publishSourceMaterial(asset);
             mesh->source = source;
             node->addMesh(std::move(mesh));
         }
@@ -158,7 +179,7 @@ void run() {
         !editMaterial(history, scene, shared, {{"roughness", .75f}, {"roughness", .5f}}) &&
         asset->material.roughness == .25f && history.canRedo(), "failed edit changed state");
     require(resetMaterialOverrides(history, scene, instance) && !mesh.hasMaterialOverrides() &&
-        !history.canRedo() && history.undo(scene) && mesh.materialInstance->overrides.find("map.normal") &&
+        !history.canRedo() && history.undo(scene) && mesh.materialInstance()->overrides.find("map.normal") &&
         mesh.resolvedMaterial().diffuseColor == red, "batch undo lost overrides");
     require(history.undo(scene) && history.undo(scene) && !mesh.hasMaterialOverrides() &&
         history.redo(scene) && history.redo(scene), "history traversal failed");
@@ -170,11 +191,11 @@ void run() {
         !MaterialTarget::capture(other, selected, MaterialScope::Instance) &&
         asset->material.opacity == .5f, "stale target was modified");
     require(scene.attach(std::move(detached)) && history.undo(scene), "failed undo moved cursor");
-    mesh.materialAsset = std::make_shared<MaterialAsset>();
+    mesh.publishSourceMaterial(std::make_shared<MaterialAsset>());
     require(!history.redo(scene) && !shared.resolve(scene), "late edit crossed asset version");
     const auto rebound = MaterialTarget::capture(scene, selected, MaterialScope::Shared).value();
     require(rebound.resolve(scene) == &mesh && !rebound.sameTarget(shared), "located slot reused stale material");
-    mesh.materialAsset = asset;
+    mesh.publishSourceMaterial(asset);
     asset->material.opacity = .125f;
     require(!history.redo(scene) && asset->material.opacity == .125f, "redo overwrote external edit");
     history.clear();
@@ -194,7 +215,7 @@ void run() {
     history.clear();
     b->addMesh(std::make_unique<Mesh>(mesh));
     const auto& copy = *b->getMeshes().back();
-    require(copy.materialInstance == mesh.materialInstance, "copy did not exercise shared instance");
+    require(copy.materialInstance() == mesh.materialInstance(), "copy did not exercise shared instance");
     const auto originalColor = copy.resolvedMaterial().diffuseColor;
     require(editMaterial(history, scene, instance, {{"baseColor", red}}) &&
         copy.resolvedMaterial().diffuseColor == originalColor && mesh.resolvedMaterial().diffuseColor == red &&
@@ -238,6 +259,7 @@ void run() {
 
 int main() try {
     verifyImplicitBase();
+    verifyBindingPublication();
     verifyMixedTargets();
     verifySavePoint();
     run();

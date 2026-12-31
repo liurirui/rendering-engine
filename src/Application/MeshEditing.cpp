@@ -77,7 +77,7 @@ private:
         for (const auto& slot : slots) {
             auto* mesh = slot.target.resolve(scene);
             if (!mesh || mesh->geometryAsset().get() != &expected ||
-                mesh->lod != slot.lod || mesh->range != slot.range || !next || !mesh->canUseGeometry(*next, slot.lod)) return false;
+                mesh->lod() != slot.lod || mesh->range != slot.range || !next || !mesh->canUseGeometry(*next, slot.lod)) return false;
             resolved.push_back(mesh);
         }
         for (auto* mesh : resolved) mesh->publishGeometry(next);
@@ -100,7 +100,7 @@ bool editMeshBasis(EditHistory& history, Scene& scene, AssetManager& assets, con
             if (slot.get() == &mesh) found = true;
             else if (scope == MeshEditScope::Instance || slot->geometryAsset() != source) continue;
             if (!slot->matchesGeometryRange()) return false;
-            command->slots.push_back({MeshTarget::capture(scene, *node, *slot), slot->lod, slot->range});
+            command->slots.push_back({MeshTarget::capture(scene, *node, *slot), slot->lod(), slot->range});
         }
     }
     if (!found) return false;
@@ -153,7 +153,7 @@ public:
 private:
     bool transition(Scene& scene, std::size_t expected, std::size_t level) {
         auto* mesh = target.resolve(scene);
-        if (!mesh || mesh->lod != expected || !mesh->matchesGeometryRange() || !mesh->selectLod(level)) return false;
+        if (!mesh || mesh->lod() != expected || !mesh->matchesGeometryRange() || !mesh->selectLod(level)) return false;
         scene.notifyMeshEdit();
         return true;
     }
@@ -176,9 +176,9 @@ private:
         std::shared_ptr<MaterialInstance> instance;
         if (mesh->hasMaterialOverrides()) {
             instance = std::make_shared<MaterialInstance>(next);
-            instance->overrides = mesh->materialInstance->overrides;
+            instance->overrides = mesh->materialInstance()->overrides;
         }
-        mesh->publishMaterialBinding(next, std::move(instance));
+        if (!mesh->publishMaterialBinding(next, std::move(instance))) return false;
         scene.notifyMeshEdit();
         return true;
     }
@@ -212,12 +212,12 @@ bool isolateMesh(EditHistory& history, Scene& scene, const Mesh& mesh) {
 }
 
 bool setMeshLod(EditHistory& history, Scene& scene, const Mesh& mesh, std::size_t level) {
-    if (mesh.lod == level || mesh.primitiveId.empty()) return false;
+    if (mesh.lod() == level || mesh.primitiveId.empty()) return false;
     const auto target = MeshTarget::capture(scene, mesh);
     if (!target) return false;
     auto command = std::make_unique<LodCommand>();
     command->target = *target;
-    command->before = mesh.lod;
+    command->before = mesh.lod();
     command->after = level;
     return history.execute(scene, std::move(command));
 }
