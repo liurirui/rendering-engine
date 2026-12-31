@@ -1,4 +1,5 @@
 #include "MeshRenderer.h"
+#include "SceneSampling.h"
 #include "MeshPassPipeline.h"
 #include "DeformationDraw.h"
 #include "RigidInstancing.h"
@@ -459,21 +460,7 @@ MeshRenderer::MeshRenderer(RenderContext& renderContext, AssetManager& assetMana
     Logger::Info("Scene HDR target configured. colorAttachment=0, bloomMaskAttachment=1");
 }
 
-// 只导出诊断纹理不改变采样策略。返回首个需要单采样输入的效果，供不支持深度解析的后端说明降级原因。
-static SceneSampleFallback depthConsumer(const RenderFrameOptions& options, bool fog, bool ao, bool reflections) {
-    if (fog) return SceneSampleFallback::Fog;
-    if (ao) return SceneSampleFallback::AmbientOcclusion;
-    if (reflections && options.screenSpaceReflection.enabled) return SceneSampleFallback::Reflection;
-    if (options.depthOfField.enabled && options.depthOfField.maxRadiusPixels > .5f)
-        return SceneSampleFallback::DepthOfField;
-    if (options.usesShutterBlur() && options.shutterBlur.enabled() && !options.needsHaltonJitter() &&
-        options.jitterPixels == glm::vec2(0.f)) return SceneSampleFallback::ShutterBlur;
-    return SceneSampleFallback::None;
-}
-
 RenderTarget& MeshRenderer::selectSceneTarget(std::uint32_t rawRequest, SceneSampleFallback constraint) {
-    if (rawRequest == 1) constraint = SceneSampleFallback::None;
-    if (!validAttachmentSamples(rawRequest)) constraint = SceneSampleFallback::InvalidRequest;
     const auto requested = constraint == SceneSampleFallback::None ? rawRequest : 1u;
     // 即使沿用单采样目标，也须刷新本帧原因。例如从体积雾切到显式 1×。
     if (requested == 1) sampleFallback_ = constraint;
@@ -1042,10 +1029,8 @@ struct MeshRenderer::ScenePlan {
     bool hasVolumePath = false;
     bool wantsAo = false;
     bool traceRequested = false;
-    SceneSampleFallback consumer = SceneSampleFallback::None;
-    bool canResolveDepth = false;
+    SceneSampling sampling;
     bool billboards = false;
-    SceneSampleFallback constraint = SceneSampleFallback::None;
     bool canBuildVolumeClusters = false;
 };
 
@@ -1069,15 +1054,14 @@ MeshRenderer::ScenePlan MeshRenderer::planScene(const RenderFrameInput& input, c
     scene.wantsAo = aoSettings.enabled && std::isfinite(aoSettings.radius) && aoSettings.radius > 0.f &&
         std::isfinite(aoSettings.strength) && aoSettings.strength > 0.f && supportsScreenSpaceAo(shaders, renderQueue);
     scene.traceRequested = options.screenSpaceReflection.requestsTrace() && SceneTextureHierarchy::supported(renderContext_);
-    scene.consumer = depthConsumer(options, scene.fog || scene.hasVolumePath, scene.wantsAo, scene.traceRequested && !scene.shadowDebug);
-    scene.canResolveDepth = sceneTarget_->desc().depth.resolve;
     scene.billboards = input.billboards && !input.billboards->empty() && !scene.shadowDebug &&
         renderContext_.supportsInstanceStream();
-    scene.constraint = scene.canResolveDepth ? SceneSampleFallback::None : scene.consumer;
-    if (scene.billboards && !scene.canResolveDepth && scene.constraint == SceneSampleFallback::None)
-        scene.constraint = SceneSampleFallback::Billboards;
-    if (options.ssaa.scale != SsaaScale::Off) scene.constraint = SceneSampleFallback::Ssaa;
-    else if (options.requestsTemporalReconstruction()) scene.constraint = SceneSampleFallback::NativeTaa;
+    SceneDepthNeeds needs;
+    needs.fog = scene.fog || scene.hasVolumePath;
+    needs.ambientOcclusion = scene.wantsAo;
+    needs.reflections = scene.traceRequested && options.screenSpaceReflection.enabled && !scene.shadowDebug;
+    needs.billboards = scene.billboards;
+    scene.sampling = planSceneSampling(options, needs, sceneTarget_->desc().depth.resolve);
     scene.canBuildVolumeClusters = scene.hasVolumePath && std::isfinite(requestedFog.maxDistance) &&
         requestedFog.maxDistance > Camera::nearPlane && options.froxelFog.localLighting.enabled &&
         options.froxelFog.localLighting.maxLightsPerVoxel > 0 && hasLocalLights &&
@@ -1292,7 +1276,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     const auto shadowAtlas = cascades ? addCascadeShadowPass(*cascades, mainLight->shadowSettings.width,
         mainLight->shadowSettings.height, renderQueue, rg) : ShadowInput{};
     const auto scene = planScene(input, view, options, mainLight, *renderQueue, !localLights.data.empty());
-    auto& drawTarget = selectSceneTarget(options.sceneSamples, scene.constraint);
+    auto& drawTarget = selectSceneTarget(options.sceneSamples, scene.sampling.constraint);
     const bool multisampled = &drawTarget != sceneTarget_.get();
     auto lighting = scheduleLocalLighting(rg, view, options, renderQueue, localLights, wantsLocalAtlas, scene.canBuildVolumeClusters);
     drawTarget.framebuffer().colorAttachments.front().clearColor = options.clearColor;
@@ -1301,7 +1285,8 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     auto depth = rg.importTexture(multisampled ? "scene.msaa.depth" : "scene.depth", *drawTarget.depthTexture());
     const auto precipitation = addPrecipitationPass(options, view.position, renderQueue, rg);
     SceneNormalRoughnessOutput surface;
-    const bool wantsReflectionTrace = scene.traceRequested && (!multisampled || scene.consumer != SceneSampleFallback::None);
+    const bool canSampleDepth = !multisampled || scene.sampling.canResolveDepth;
+    const bool wantsReflectionTrace = scene.traceRequested && (!multisampled || scene.sampling.requiresDepth);
     const bool wantsReflectionComposite = wantsReflectionTrace && options.screenSpaceReflection.enabled &&
         !renderQueue->opaqueOrder.empty() && !(mainLight && mainLight->shadowSettings.visualizeCascades);
     // SSR 独占法线时，只提交一次几何。AO、诊断和独立导出仍需在反射附件失败时可用。
@@ -1344,7 +1329,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->spans.handle, lighting.grid->spans.range()));
         lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->indices.handle, lighting.grid->indices.range()));
     }
-    const auto weighted = (multisampled && !scene.canResolveDepth) || scene.shadowDebug ? nullptr :
+    const auto weighted = !canSampleDepth || scene.shadowDebug ? nullptr :
         prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, lighting.clusteredShaders, lighting.grid.get());
     float maxToonWidth = 0.f;
     if (!multisampled && !scene.shadowDebug) {
@@ -1395,16 +1380,14 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             });
     };
     const bool traceReflections = wantsReflectionTrace && surface.normalRoughness.isValid();
-    const bool wantsTransmission = (!multisampled || scene.canResolveDepth) && std::any_of(renderQueue->transparentOrder.begin(),
+    const bool wantsTransmission = canSampleDepth && std::any_of(renderQueue->transparentOrder.begin(),
         renderQueue->transparentOrder.end(), [&](std::size_t index) {
             const auto& item = renderQueue->items[index];
             return item.material && item.material->hasTransmission() && item.shader().name == ShaderLibrary::DefaultLitShaderName();
         });
-    // 需要采样深度或不透明背景时在不透明绘制后解析，后续透明与合成统一使用解析后的附件。
-    // 普通透明保留多采样覆盖，最后仅解析两张颜色附件。
-    const bool resolveOpaque = multisampled && scene.canResolveDepth &&
-        (scene.consumer != SceneSampleFallback::None || wantsTransmission || weighted || scene.billboards);
-    const bool exportOpaque = (!multisampled || resolveOpaque) && options.exportOpaqueColor;
+    const auto resolve = scene.sampling.resolve(multisampled, wantsTransmission || weighted);
+    const bool resolveOpaque = resolve == SceneResolve::AfterOpaque;
+    const bool exportOpaque = resolve != SceneResolve::AfterScene && options.exportOpaqueColor;
     const bool splitTransparency = (resolveOpaque || exportOpaque || traceReflections || ao.full.isValid() || wantsTransmission || weighted || scene.fog ||
         scene.hasVolumePath || wantsToonOutline) && !renderQueue->transparentOrder.empty();
     auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", drawTarget.framebuffer(),
@@ -1420,7 +1403,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     output.normalRoughness = surface.normalRoughness;
     output.velocity = surface.velocity;
     if (exportOpaque) output.opaqueColor = addOpaqueColorSnapshot(rg, sceneTarget, scenePass, compositeTarget);
-    if ((!multisampled || resolveOpaque) && (options.exportDepthHierarchy || traceReflections)) {
+    if (resolve != SceneResolve::AfterScene && (options.exportDepthHierarchy || traceReflections)) {
         if (!sceneDepthHierarchy_)
             sceneDepthHierarchy_ = std::make_unique<SceneTextureHierarchy>(SceneTextureHierarchy::Kind::ViewDepth);
         output.depthHierarchy = sceneDepthHierarchy_->addPasses(rg, renderContext_, shaders, depth, view.projection);
@@ -1502,7 +1485,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (options.debugLightMarkers && (mainLight || !input.pointLights.empty() || !input.spotLights.empty())) {
         addLightDebugPass(input, view, rg, compositeTarget, sceneTarget, depth);
     }
-    if (multisampled && !resolveOpaque) {
+    if (resolve == SceneResolve::AfterScene) {
         addSceneResolve(rg, drawTarget, *sceneTarget_, scenePass, output.hdr, bloomMask, nullptr);
     } else {
         output.singleSampleDepth = depth;

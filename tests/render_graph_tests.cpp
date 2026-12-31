@@ -6,6 +6,7 @@
 #include <Assets/MeshResource.h>
 #include <Renderer/Shadow/DirectionalShadow.h>
 #include <Renderer/RenderFrameOptions.h>
+#include <Renderer/SceneSampling.h>
 #include <RHI/Shader.h>
 #include <RHI/ShaderLayout.h>
 #include <RHI/FrameUniformAllocator.h>
@@ -113,6 +114,51 @@ void verifyDirectionalShadowFit() {
     require(std::abs(directionalShadowDepthPerTexel(rectangular, 4, 3) - .2f) < 1e-6f,
         "directional bias did not use the coarser world texel and normalized depth");
     std::cout << "Directional shadow grid: 0.25 texel held, 0.75 advanced one texel; offscreen depth included\n";
+}
+
+void verifySceneSampling() {
+    using Reason = SceneSampleFallback;
+    RenderFrameOptions options;
+    options.sceneSamples = 4;
+    options.exportNormalRoughness = options.exportDepthHierarchy = options.screenSpaceReflection.exportTrace = true;
+    SceneDepthNeeds needs;
+    const auto ordinary = planSceneSampling(options, needs, true);
+    require(ordinary.constraint == Reason::None && ordinary.resolve(true, false) == SceneResolve::AfterScene,
+        "diagnostics changed MSAA coverage");
+    require(ordinary.resolve(true, true) == SceneResolve::AfterOpaque &&
+        planSceneSampling(options, needs, false).resolve(true, true) == SceneResolve::AfterScene,
+        "transparent background ignored depth resolve support");
+
+    // 分别覆盖可解析、缺少能力、实际附件退回单采样三种情况。
+    const auto checkDepth = [&](Reason expected) {
+        const auto supported = planSceneSampling(options, needs, true);
+        require(supported.constraint == Reason::None && supported.resolve(true, false) == SceneResolve::AfterOpaque &&
+            supported.resolve(false, false) == SceneResolve::None, "invalid resolve after target selection");
+        require(planSceneSampling(options, needs, false).constraint == expected, "incorrect MSAA fallback priority");
+    };
+    needs.billboards = true;
+    checkDepth(Reason::Billboards);
+    options.effect = PostProcessEffect::ShutterBlur;
+    checkDepth(Reason::ShutterBlur);
+    options.jitterPixels.x = .25f;
+    checkDepth(Reason::Billboards);
+    options.depthOfField.enabled = true;
+    options.depthOfField.maxRadiusPixels = 6.f;
+    checkDepth(Reason::DepthOfField);
+    needs.reflections = true;
+    checkDepth(Reason::Reflection);
+    needs.ambientOcclusion = true;
+    checkDepth(Reason::AmbientOcclusion);
+    needs.fog = true;
+    checkDepth(Reason::Fog);
+    options.upscaler = UpscalerMode::Taau;
+    require(planSceneSampling(options, needs, false).constraint == Reason::NativeTaa, "temporal must use one sample");
+    options.ssaa.scale = SsaaScale::Double;
+    require(planSceneSampling(options, needs, true).constraint == Reason::Ssaa, "SSAA must use one sample");
+    options.sceneSamples = 3;
+    require(planSceneSampling(options, needs, true).constraint == Reason::InvalidRequest, "invalid sample count masked");
+    options.sceneSamples = 1;
+    require(planSceneSampling(options, needs, false).constraint == Reason::None, "explicit 1x reported fallback");
 }
 
 void verifyDynamicResolutionPolicy() {
@@ -1196,6 +1242,7 @@ int main() {
         verifyRenderQueueOrder();
         verifyBoundsAndFrustum();
         verifyWorldTransformUpdates();
+        verifySceneSampling();
         verifyDynamicResolutionPolicy();
         verifyDirectionalShadowFit();
         verifyFrameUniformAlignment();
