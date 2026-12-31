@@ -21,7 +21,6 @@
 #include <GLFW/glfw3.h>
 #include "ViewerWindowInput.h"
 #include "ViewerWindowPresentation.h"
-#include "ViewerWindowRecovery.h"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -134,7 +133,7 @@ bool recordWorkbench(VulkanRenderContext& context, VulkanWorkbenchUi& workbench)
 
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
     ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports,
-    bool clockSmoke, bool noUi, ViewerWorkbenchSmoke uiSmoke, bool windowRecovery, ViewerPresentationSettings windowOptions,
+    bool noUi, ViewerWorkbenchSmoke uiSmoke, ViewerPresentationSettings windowOptions,
     const ViewerWindowReplay& replay, const std::filesystem::path& projectPath) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, smoke ? GLFW_FALSE : GLFW_TRUE);
@@ -188,14 +187,9 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             ImGui::GetIO().IniFilename = nullptr;
             workbenchSmoke.emplace(context, projects.current().assets, uiSmoke);
         }
-        std::optional<ViewerWindowRecovery> recovery;
-        if (windowRecovery) {
-            context.enableWindowReadback();
-            recovery.emplace(window.get(), std::filesystem::u8path(rootPath) / "logs/viewer-recovery/vk", true);
-        }
-        const bool replayUi = !replay.projectTrace.empty();
+        const bool replayUi = !replay.projectTrace.empty() || replay.recoverWindow();
         if (replayUi) context.enableWindowReadback();
-        auto driver = createViewerReplay(window.get(), replay, clockSmoke, "vk");
+        auto driver = createViewerReplay(window.get(), replay, context, "vk");
         std::optional<ProjectAction> projectAction;
         std::string shownDemoLabel;
         const PostProcessEffect effects[] = {PostProcessEffect::None, PostProcessEffect::None, PostProcessEffect::RadialBlur,
@@ -206,10 +200,9 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         unsigned int clearFrames = 0;
         bool uiSmokePassed = false;
         ViewerCadence cadence;
-        bool recoveryPassed = false;
-        if (recovery || workbenchSmoke) workspace.activate(WorkspacePanel::Rendering);
+        if (replay.recoverWindow() || workbenchSmoke) workspace.activate(WorkspacePanel::Rendering);
         const auto workspaceFile = showUi
-            ? openViewerWorkspace(workspace, replay, clockSmoke || replay.hasModelReplay() || windowRecovery || workbenchSmoke)
+            ? openViewerWorkspace(workspace, replay, driver || workbenchSmoke)
             : std::filesystem::path{};
         bool replayPassed = false;
         std::tuple<std::uint32_t, std::uint32_t, SceneSampleFallback, UpscalerMode, UpscalerMode, UpscalerAvailability,
@@ -252,7 +245,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 windowInput.suspend();
                 cadence = {};
                 session.suspendFrame();
-                if (recovery) recovery->observeMinimizedWindow();
+                if (driver) driver->observeMinimizedWindow();
                 glfwWaitEventsTimeout(0.05);
                 continue;
             }
@@ -268,7 +261,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             AcquiredFrame acquired(context);
             const float uiScale = replayUi ? driver->uiScale() :
-                (recovery || workbenchSmoke || !showUi ? 1.f : viewerWindowScale(window.get()));
+                (workbenchSmoke || !showUi ? 1.f : viewerWindowScale(window.get()));
             if (showUi) {
                 windowInput.beforeUiFrame();
                 workbench.beginFrame(context, style.prepare(uiScale));
@@ -317,8 +310,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 }
             }
             if (!replay.tick) {
-                const auto time = recovery ? recovery->frameTime() :
-                    (driver ? driver->frameTime(session) : glfwGetTime());
+                const auto time = driver ? driver->frameTime(session) : glfwGetTime();
                 session.advanceFrame(time, input, options);
             }
             const auto meshRevision = scene.meshEditRevision();
@@ -386,19 +378,17 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
                 else if (action.retry) loader.retry(scene);
                 if (workbenchSmoke) workbenchSmoke->afterEditorDraw(frames);
-                if (recovery) recovery->afterEditorDraw();
                 if (driver) driver->afterEditorDraw({session, frame, windowStatus, editor, workspace,
                     options, actions, projectAction});
                 uiDrawn = recordWorkbench(context, workbench);
             }
             if (workbenchSmoke) workbenchSmoke->recordWindowPixels(frames);
             const auto windowAttachment = context.windowAttachment();
-            const bool recoveryReadback = recovery && windowAttachment.readbackSupported;
-            const bool projectReadback = driver && driver->wantsPixels() && windowAttachment.readbackSupported;
+            const bool replayReadback = driver && driver->wantsPixels() && windowAttachment.readbackSupported;
             if (snapshot && !windowAttachment.readbackSupported)
                 throw std::runtime_error("Vulkan Viewer snapshot requires window transfer readback.");
-            if ((recoveryReadback || snapshot || projectReadback) && !context.recordWindowReadback())
-                throw std::runtime_error("Vulkan recovery could not record a window readback.");
+            if ((snapshot || replayReadback) && !context.recordWindowReadback())
+                throw std::runtime_error("Vulkan Viewer could not record a window readback.");
             const bool presented = acquired.finish();
             collectViewerMeasurements(renderer, editor, measuredReflections, "Vulkan");
             if (presented) cadence.presented(glfwGetTime());
@@ -412,11 +402,11 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             lastFrameCleared = cleared;
             if (driver) {
-                const auto pixels = projectReadback ? context.takeWindowReadback() : std::nullopt;
-                if (replayUi && (cleared || !uiDrawn || (projectReadback && !pixels)))
-                    throw std::runtime_error("Vulkan project replay did not present the expected frame.");
+                const auto pixels = replayReadback ? context.takeWindowReadback() : std::nullopt;
+                if (replayUi && (cleared || !uiDrawn || (replayReadback && !pixels)))
+                    throw std::runtime_error("Vulkan Viewer replay did not present the expected frame.");
                 replayPassed = driver->afterPresent({session, windowStatus, pixels ? &pixels->rgb : nullptr,
-                    frameStart, options.time, !cleared, assets, renderer.getRenderStats().visibleItems});
+                    frameStart, options.time, !cleared, assets, renderer.getRenderStats().visibleItems, windowOptions.vsync});
                 if (replayPassed) {
                     ++frames;
                     break;
@@ -436,25 +426,6 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
             }
             if (workbenchSmoke)
                 uiSmokePassed = workbenchSmoke->afterPresent(frames, cleared, uiDrawn, options, frame, session, assets);
-            if (recovery) {
-                const auto pixels = recoveryReadback ? context.takeWindowReadback() : std::nullopt;
-                if (cleared || !uiDrawn || (recoveryReadback && !pixels))
-                    throw std::runtime_error("Vulkan recovery lost a visible window frame.");
-                const auto modes = context.windowPresentModes();
-                auto expectedMode = VK_PRESENT_MODE_FIFO_KHR;
-                if (recovery->frame() >= 3) {
-                    for (const auto preferred : {VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR}) {
-                        if (std::find(modes.begin(), modes.end(), preferred) == modes.end()) continue;
-                        expectedMode = preferred;
-                        break;
-                    }
-                }
-                if (recovery->frame() == 2) context.requestWindowImageCount(recovery->originalSwapchainImages() + 1);
-                if (recovery->frame() == 3) context.requestWindowImageCount(0);
-                recoveryPassed = recovery->afterPresent(windowStatus, options.time, windowOptions.vsync,
-                    presentModeLabel(expectedMode), pixels ? &pixels->rgb : nullptr,
-                    {windowAttachment.imageCount, windowAttachment.minimumImages, windowAttachment.maximumImages});
-            }
             if (options.froxelFog.measureGpu && frame.color) {
                 const auto& timings = frame.froxelFog.gpu;
                 for (std::size_t index = 0; index < timings.stages.size(); ++index) {
@@ -577,7 +548,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
                 }
             }
             ++frames;
-            if (uiSmokePassed || recoveryPassed) break;
+            if (uiSmokePassed) break;
             if (smoke && frames == 2) glfwSetWindowSize(window.get(), 640, 360);
             if (smoke && frames == 5) glfwSetWindowSize(window.get(), 481, 321);
             if (smoke && frames == smokeFrames) break;
@@ -590,7 +561,7 @@ int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, co
         workbench.shutdown();
         if (driver) driver->afterClose(session);
         if ((workbenchSmoke && !uiSmokePassed) ||
-            (recovery && !recoveryPassed) || (snapshot && !snapshotWritten) ||
+            (snapshot && !snapshotWritten) ||
             (driver && !replayPassed) || context.validationErrors() ||
             (smoke && (frames != smokeFrames || targetExtents != 3 || clearFrames != 2))) {
             throw std::runtime_error("Vulkan validation or resize smoke test failed.");

@@ -2,6 +2,10 @@
 #include <Editor/WorkbenchText.h>
 
 #include <Engine/Base/Logger.h>
+#ifdef RENDER_ENGINE_VULKAN
+#include <RHI/Vulkan/VulkanRenderContext.h>
+#include <algorithm>
+#endif
 #include <GLFW/glfw3.h>
 #include <imgui_internal.h>
 #include <array>
@@ -19,15 +23,20 @@ std::filesystem::path framePath(const std::filesystem::path& directory, unsigned
 }
 }
 
-ViewerWindowRecovery::ViewerWindowRecovery(GLFWwindow* window, const std::filesystem::path& evidence, bool vulkan)
-    : window_(window), evidence_(evidence), vulkan_(vulkan) {
+ViewerWindowRecovery::ViewerWindowRecovery(GLFWwindow* window, const std::filesystem::path& evidence, RenderContext& context)
+    : window_(window), evidence_(evidence) {
+#ifdef RENDER_ENGINE_VULKAN
+    vulkan_ = dynamic_cast<VulkanRenderContext*>(&context);
+#else
+    (void)context;
+#endif
     ImGui::GetIO().IniFilename = nullptr;
     std::filesystem::create_directories(evidence_);
     for (unsigned frame = 0; frame < sceneTimes.size(); ++frame)
         std::filesystem::remove(framePath(evidence_, frame));
 }
 
-double ViewerWindowRecovery::frameTime() const {
+double ViewerWindowRecovery::frameTime(ViewerSession&) {
     // 恢复首帧的墙钟跨越停顿，只有宿主确实挂起过会话才会保留 .5 场景秒。
     constexpr std::array times{0., .25, .5, 15., 30.};
     return times.at(frame_);
@@ -43,7 +52,7 @@ void ViewerWindowRecovery::observeMinimizedWindow() {
     glfwSetWindowSize(window_, size.x, size.y);
 }
 
-void ViewerWindowRecovery::afterEditorDraw() {
+void ViewerWindowRecovery::afterEditorDraw(const ReplayEditorFrame&) {
     auto* panel = ImGui::FindWindowByName("Rendering");
     if (!panel) throw std::runtime_error("Viewer recovery did not draw the workbench.");
     if (frame_ == 0) ImGui::ActivateItemByID(panel->GetID(uiText("Window presentation")));
@@ -56,8 +65,33 @@ void ViewerWindowRecovery::afterEditorDraw() {
     markerUv_ = {centre.x / size.x, centre.y / size.y};
 }
 
-bool ViewerWindowRecovery::afterPresent(const ViewerWindowStatus& status, float sceneSeconds, bool vsync,
-    std::string_view expectedMode, const std::vector<std::uint8_t>* rgb, RecoverySwapchainImages swapchain) {
+bool ViewerWindowRecovery::afterPresent(const ReplayPresentation& frame) {
+    if (!frame.displayed) throw std::runtime_error("Viewer recovery did not present its scene.");
+#ifdef RENDER_ENGINE_VULKAN
+    if (vulkan_) {
+        const auto attachment = vulkan_->windowAttachment();
+        const auto modes = vulkan_->windowPresentModes();
+        const char* expected = "FIFO";
+        if (frame_ >= 3) {
+            if (std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR) != modes.end()) expected = "Immediate";
+            else if (std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.end()) expected = "Mailbox";
+        }
+        // 请求在下次获取前生效。本帧核对刚刚呈现的交换链，不能提前读下一帧状态。
+        if (frame_ == 2) vulkan_->requestWindowImageCount(originalImages_ + 1);
+        if (frame_ == 3) vulkan_->requestWindowImageCount(0);
+        return checkFrame(frame, expected, {attachment.imageCount, attachment.minimumImages, attachment.maximumImages});
+    }
+#endif
+    if (!frame.pixels) throw std::runtime_error("OpenGL recovery did not capture its window.");
+    return checkFrame(frame, frame_ < 3 ? "Requested interval 1" : "Requested interval 0", {});
+}
+
+bool ViewerWindowRecovery::checkFrame(const ReplayPresentation& frame, std::string_view expectedMode,
+    RecoverySwapchainImages swapchain) {
+    const auto& status = frame.window;
+    const auto sceneSeconds = frame.sceneTime;
+    const auto vsync = frame.vsync;
+    const auto* rgb = frame.pixels;
     const auto width = status.framebufferSize.x;
     const auto height = status.framebufferSize.y;
     Logger::Info("Viewer recovery frame=" + std::to_string(frame_) + ", backend=" + std::string(status.backend) +

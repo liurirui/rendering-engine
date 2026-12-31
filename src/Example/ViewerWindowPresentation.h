@@ -17,6 +17,9 @@ inline constexpr int viewerDiagnosticUnavailable = 77;
 enum class ModelReplay { None, CancelAndRetry, Close, CloseWithUi };
 
 struct ViewerWindowReplay {
+    bool clock = false;
+    std::filesystem::path recoveryDirectory;
+    bool recoverWindow() const { return !recoveryDirectory.empty(); }
     ModelReplay model = ModelReplay::None;
     bool hasModelReplay() const { return model != ModelReplay::None; }
     std::optional<unsigned> tick;

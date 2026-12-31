@@ -11,6 +11,7 @@ struct GLFWwindow;
 
 namespace realtimerenderingengine {
 class AssetManager;
+class RenderContext;
 struct ViewerImportOptions;
 class EditorUI;
 class ViewerSession;
@@ -42,11 +43,13 @@ struct ReplayPresentation {
     bool displayed;
     AssetManager& assets;
     std::size_t visibleItems;
+    bool vsync;
 };
 
 class ViewerReplayDriver {
 public:
     virtual ~ViewerReplayDriver() = default;
+    virtual void observeMinimizedWindow() {}
     virtual void beforeImports(ViewerSession&) {}
     virtual double frameTime(ViewerSession&) = 0;
     virtual float uiScale() const { return 1.f; }
@@ -59,12 +62,12 @@ public:
 
 #ifdef VIEWER_TEST_REPLAY
 inline constexpr bool viewerReplayEnabled = true;
-void configureReplayImports(const ViewerWindowReplay&, bool clock, ViewerImportOptions&);
-std::unique_ptr<ViewerReplayDriver> createViewerReplay(GLFWwindow*, const ViewerWindowReplay&, bool clock, const char* backend);
+void configureReplayImports(const ViewerWindowReplay&, ViewerImportOptions&);
+std::unique_ptr<ViewerReplayDriver> createViewerReplay(GLFWwindow*, const ViewerWindowReplay&, RenderContext&, const char* backend);
 #else
 inline constexpr bool viewerReplayEnabled = false;
-inline void configureReplayImports(const ViewerWindowReplay&, bool, ViewerImportOptions&) {}
-inline std::unique_ptr<ViewerReplayDriver> createViewerReplay(GLFWwindow*, const ViewerWindowReplay&, bool, const char*) {
+inline void configureReplayImports(const ViewerWindowReplay&, ViewerImportOptions&) {}
+inline std::unique_ptr<ViewerReplayDriver> createViewerReplay(GLFWwindow*, const ViewerWindowReplay&, RenderContext&, const char*) {
     return nullptr;
 }
 #endif

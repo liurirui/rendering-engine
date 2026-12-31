@@ -41,8 +41,6 @@ set(Main_SOURCES
         "${CURRENT_DIR}/ViewerCameraInput.h"
         "${CURRENT_DIR}/ViewerWindowInput.cpp"
         "${CURRENT_DIR}/ViewerWindowPresentation.cpp"
-        "${CURRENT_DIR}/ViewerWindowRecovery.cpp"
-        "${CURRENT_DIR}/ViewerWindowRecovery.h"
         "${CURRENT_DIR}/ViewerModelImport.h"
         )
 
@@ -61,6 +59,8 @@ if(BUILD_TESTING)
         "${viewer_tests}/ViewerDocumentReplay.cpp"
         "${viewer_tests}/ViewerDockReplay.cpp"
         "${viewer_tests}/ViewerDpiReplay.cpp"
+        "${viewer_tests}/ViewerWindowRecovery.cpp"
+        "${viewer_tests}/ViewerWindowRecovery.h"
         "${viewer_tests}/ViewerModelReplay.h"
         "${viewer_tests}/ViewerClockSmoke.h")
     target_include_directories(example PRIVATE "${CURRENT_DIR}")

@@ -9,7 +9,6 @@
 #include <GLFW/glfw3.h>
 #include "ViewerWindowInput.h"
 #include "ViewerWindowPresentation.h"
-#include "ViewerWindowRecovery.h"
 
 #include <glm/glm.hpp>
 
@@ -48,13 +47,13 @@ using namespace realtimerenderingengine;
 #ifdef RENDER_ENGINE_VULKAN
 int runVulkanViewer(const std::string& rootPath, bool validation, bool smoke, const RenderFrameOptions& initialOptions,
     ViewerSceneKind sceneKind, const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports,
-    bool clockSmoke, bool noUi, ViewerWorkbenchSmoke uiSmoke, bool windowRecovery, ViewerPresentationSettings windowOptions,
+    bool noUi, ViewerWorkbenchSmoke uiSmoke, ViewerPresentationSettings windowOptions,
     const ViewerWindowReplay& replay, const std::filesystem::path& projectPath);
 #endif
 
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
-    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
-    bool windowRecovery, ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay,
+    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool noUi,
+    ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay,
     const std::filesystem::path& projectPath);
 
 // 初始窗口尺寸
@@ -250,9 +249,7 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
 
     bool validation = false;
     bool smoke = false;
-    bool clockSmoke = false;
     bool noUi = false;
-    bool windowRecovery = false;
     auto vulkanUiSmoke = ViewerWorkbenchSmoke::None;
     ViewerImportOptions imports;
     ViewerSceneKind sceneKind = ViewerSceneKind::Default;
@@ -320,8 +317,8 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         else if (argument == "--model-smoke") replay.model = ModelReplay::CancelAndRetry;
         else if (argument == "--model-close-smoke") replay.model = ModelReplay::Close;
         else if (argument == "--model-close-workbench-smoke") replay.model = ModelReplay::CloseWithUi;
-        else if (argument == "--session-clock-smoke") clockSmoke = true;
-        else if (argument == "--window-recovery-smoke") windowRecovery = true;
+        else if (argument == "--session-clock-smoke") replay.clock = true;
+        else if (argument == "--window-recovery-smoke") replay.recoveryDirectory = std::filesystem::u8path(rootPath) / "logs/viewer-recovery";
         else if (argument.compare(0, 16, "--workspace-dir=") == 0) {
             replay.workspaceDirectory = std::filesystem::u8path(argument.substr(16));
             if (replay.workspaceDirectory.empty()) invalidReplayRequest = true;
@@ -374,15 +371,18 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
     else if (frameOptions.sceneSamples > 1 && frameOptions.temporalDebug == TemporalDebugView::Off)
         frameOptions.upscaler = UpscalerMode::Spatial;
     int result = 1;
-    const bool smokeMode = smoke || replay.hasModelReplay() || clockSmoke || windowRecovery || vulkanUiSmoke != ViewerWorkbenchSmoke::None;
+    const bool smokeMode = smoke || replay.hasModelReplay() || replay.clock || replay.recoverWindow() ||
+        vulkanUiSmoke != ViewerWorkbenchSmoke::None;
     if (!sceneSpecified && sceneKind == ViewerSceneKind::Default && !smokeMode && imports.path.empty() && projectPath.empty())
         sceneKind = ViewerSceneKind::PbrGrid;
     const bool lightingTrace = !replay.lightingTrace.empty();
     if (lightingTrace && (backend != "opengl" || noUi || smokeMode || sceneKind != ViewerSceneKind::PbrGrid ||
         !projectPath.empty() || !replay.workspaceDirectory.empty() || replay.tick || !replay.snapshot.empty()))
         invalidReplayRequest = true;
-    if (!viewerReplayEnabled && (clockSmoke || replay.hasModelReplay() || lightingTrace || !replay.projectTrace.empty())) {
+    if (!viewerReplayEnabled && (smokeMode || lightingTrace || !replay.projectTrace.empty())) {
         Logger::Error("Viewer replay requires BUILD_TESTING=ON.");
+    } else if (smoke && backend != "vulkan") {
+        Logger::Error("The Vulkan smoke requires --backend=vulkan.");
     } else if (!arguments || invalidReplayRequest || (replay.dpiReplay && replay.projectTrace.empty()) ||
         ((replay.tick || !replay.snapshot.empty()) && smokeMode) ||
         (!replay.snapshot.empty() && !imports.path.empty()) ||
@@ -391,25 +391,25 @@ int WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPS
         Logger::Error("Viewer replay requires a registered scene outside the other smoke modes.");
     } else if (replay.hasModelReplay() && (smoke || !imports.path.empty())) {
         Logger::Error("The Viewer model smoke requires its own model fixture.");
-    } else if (clockSmoke && (smoke || replay.hasModelReplay() || !imports.path.empty())) {
+    } else if (replay.clock && (smoke || replay.hasModelReplay() || !imports.path.empty())) {
         Logger::Error("The Viewer clock smoke requires its own model fixture.");
-    } else if (vulkanUiSmoke != ViewerWorkbenchSmoke::None && (backend != "vulkan" || smoke || clockSmoke || replay.hasModelReplay() || noUi ||
+    } else if (vulkanUiSmoke != ViewerWorkbenchSmoke::None && (backend != "vulkan" || smoke || replay.clock || replay.hasModelReplay() || noUi ||
         !imports.path.empty() || sceneKind != ViewerSceneKind::Default)) {
         Logger::Error("The Vulkan UI smoke requires the default Vulkan workbench scene.");
-    } else if (windowRecovery && (noUi || !windowOptions.vsync || replay.hasModelReplay() || smoke || clockSmoke ||
+    } else if (replay.recoverWindow() && (noUi || !windowOptions.vsync || replay.hasModelReplay() || smoke || replay.clock ||
         vulkanUiSmoke != ViewerWorkbenchSmoke::None || sceneKind != ViewerSceneKind::Default || !imports.path.empty())) {
         Logger::Error("The window recovery smoke requires the default workbench with VSync on.");
     } else {
-        configureReplayImports(replay, clockSmoke, imports);
+        configureReplayImports(replay, imports);
         if (backend == "opengl") {
-            result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports, clockSmoke, noUi,
-                windowRecovery, windowOptions, replay, projectPath);
+            result = runOpenGLViewer(rootPath, frameOptions, sceneKind, shadowOptions, imports, noUi,
+                windowOptions, replay, projectPath);
         }
         else if (backend == "vulkan") {
 #ifdef RENDER_ENGINE_VULKAN
-            result = runVulkanViewer(rootPath, validation || smoke || windowRecovery ||
+            result = runVulkanViewer(rootPath, validation || smoke || replay.recoverWindow() ||
                 vulkanUiSmoke != ViewerWorkbenchSmoke::None, smoke, frameOptions, sceneKind, shadowOptions, imports,
-                clockSmoke, noUi, vulkanUiSmoke, windowRecovery, windowOptions, replay, projectPath);
+                noUi, vulkanUiSmoke, windowOptions, replay, projectPath);
 #else
             Logger::Error("Vulkan backend requires configuring with BUILD_VULKAN=ON.");
 #endif
@@ -489,8 +489,8 @@ static RenderedFrame renderOpenGLScene(ViewerProject& project, const RenderFrame
 }
 
 static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& frameOptions, ViewerSceneKind sceneKind,
-    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool clockSmoke, bool noUi,
-    bool windowRecovery, ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay,
+    const ViewerShadowOptions& shadowOptions, const ViewerImportOptions& imports, bool noUi,
+    ViewerPresentationSettings windowOptions, const ViewerWindowReplay& replay,
     const std::filesystem::path& projectPath) try {
     // 选择当前平台的 OpenGL 上下文和 GLSL 版本。
 #if defined(IMGUI_IMPL_OPENGL_ES2)
@@ -614,8 +614,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     const bool snapshot = !replay.snapshot.empty();
     if (snapshot && !noUi) ImGui::GetIO().IniFilename = nullptr;
     bool snapshotWritten = false;
-    std::optional<ViewerWindowRecovery> recovery;
-    if (windowRecovery) recovery.emplace(window, std::filesystem::u8path(rootPath) / "logs/viewer-recovery/gl", false);
     ViewerProfiler profiler;
     OpenGLGraphViewer graphViewer;
     bool previewShader = false;
@@ -631,14 +629,13 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         if (graphProfiler) graphProfiler->reset();
         limitMs = 0.;
     };
-    bool recoveryPassed = false;
     const bool replayUi = !replay.projectTrace.empty() || !replay.lightingTrace.empty();
-    auto driver = createViewerReplay(window, replay, clockSmoke, "gl");
+    auto driver = createViewerReplay(window, replay, openGLRenderContext, "gl");
     if (!replay.lightingTrace.empty())
         Logger::Info(std::string("Lighting replay GPU: ") + reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
-    if (recovery) workspace.activate(WorkspacePanel::Rendering);
+    if (replay.recoverWindow()) workspace.activate(WorkspacePanel::Rendering);
     const auto workspaceFile = !noUi
-        ? openViewerWorkspace(workspace, replay, clockSmoke || replay.hasModelReplay() || windowRecovery || replayUi)
+        ? openViewerWorkspace(workspace, replay, driver != nullptr)
         : std::filesystem::path{};
     bool replayPassed = false;
 
@@ -688,7 +685,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             windowInput.suspend();
             resetProfiler();
             session.suspendFrame();
-            if (recovery) recovery->observeMinimizedWindow();
+            if (driver) driver->observeMinimizedWindow();
             glfwWaitEventsTimeout(0.01);
             continue;
         }
@@ -705,7 +702,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         if (requestedSwapInterval != static_cast<int>(windowOptions.vsync))
             requestedSwapInterval = requestOpenGLSwapInterval(windowOptions.vsync);
         const float uiScale = replayUi ? driver->uiScale() :
-            (recovery || noUi ? 1.f : viewerWindowScale(window));
+            (replay.recoverWindow() || noUi ? 1.f : viewerWindowScale(window));
         const double editorStart = glfwGetTime();
         if (!noUi) {
             windowInput.beforeUiFrame();
@@ -743,8 +740,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
         glClear(GL_COLOR_BUFFER_BIT);
         const double resizeEnd = glfwGetTime();
         if (!replay.tick) {
-            const double time = recovery ? recovery->frameTime() :
-                (driver ? driver->frameTime(session) : glfwGetTime());
+            const double time = driver ? driver->frameTime(session) : glfwGetTime();
             session.advanceFrame(time, input, frameOptions);
         }
         if (session.isTemporalDemo()) {
@@ -858,7 +854,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             if (action.cancel) loader.cancel();
             else if (!action.selectedPath.empty()) loader.start(scene, std::move(action.selectedPath));
             else if (action.retry) loader.retry(scene);
-            if (recovery) recovery->afterEditorDraw();
             if (driver) driver->afterEditorDraw({session, frame, windowStatus, editorUI, workspace,
                 frameOptions, actions, projectAction});
             workbenchUi.render();
@@ -866,7 +861,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
 
         collectViewerMeasurements(renderer, editorUI, measuredReflections, "OpenGL");
         costs.editor = 1000. * (editorEnd - editorStart + glfwGetTime() - screenEnd);
-        const bool capture = recovery || snapshot || (driver && driver->wantsPixels());
+        const bool capture = snapshot || (driver && driver->wantsPixels());
         auto windowPixels = capture ? readOpenGLWindowRgb(display_w, display_h) : std::vector<std::uint8_t>{};
         const double swapStart = glfwGetTime();
         glfwSwapBuffers(window);
@@ -878,7 +873,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             presentation.content, frame.displayLensRemapsCoordinates, meshRevision});
         if (driver) {
             replayPassed = driver->afterPresent({session, windowStatus, capture ? &windowPixels : nullptr,
-                frameStart, frameOptions.time, displayedFrame, assetManager, renderer.getRenderStats().visibleItems});
+                frameStart, frameOptions.time, displayedFrame, assetManager, renderer.getRenderStats().visibleItems, windowOptions.vsync});
             if (replayPassed) break;
         }
         if (snapshot) {
@@ -892,14 +887,6 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
             snapshotWritten = true;
             break;
         }
-        if (recovery) {
-            if (!displayedFrame) throw std::runtime_error("OpenGL recovery did not present its scene.");
-            const auto expectedMode = recovery->frame() < 3 ? "Requested interval 1" : "Requested interval 0";
-            if (recovery->afterPresent(windowStatus, frameOptions.time, windowOptions.vsync, expectedMode, &windowPixels)) {
-                recoveryPassed = true;
-                break;
-            }
-        }
         const double limitStart = glfwGetTime();
         limitViewerFrameRate(frameStart, windowOptions.frameLimit);
         limitMs = windowOptions.frameLimit ? 1000. * (glfwGetTime() - limitStart) : 0.;
@@ -912,8 +899,7 @@ static int runOpenGLViewer(const std::string& rootPath, RenderFrameOptions& fram
     saveViewerWorkspace(workspace, workspaceFile);
     workbenchUi.shutdown();
     if (driver) driver->afterClose(session);
-    return (!recovery || recoveryPassed) &&
-        (!snapshot || snapshotWritten) && (!driver || replayPassed) ? 0 : 1;
+    return (!snapshot || snapshotWritten) && (!driver || replayPassed) ? 0 : 1;
 }
 catch (const std::exception& error) {
     Logger::Error(error.what());
