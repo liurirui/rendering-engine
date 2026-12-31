@@ -155,6 +155,8 @@ private:
     void drawLighting(RenderFrameOptions& options, const RenderedFrame& frame);
     void drawPostProcessing(RenderFrameOptions& options, const RenderedFrame& frame);
     void drawConsole();
+    void drawProfiler(PanelContext& ui);
+    void drawGraph(PanelContext& ui);
 
     bool previousCompact_ = false;
     WorkspacePanel temporaryPanel_ = WorkspacePanel::Inspector;
