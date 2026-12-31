@@ -7,6 +7,20 @@
 
 NAMESPACE_START
 
+static bool hasDefine(const ShaderHandle& handle, const char* name) {
+    return std::find(handle.defines.begin(), handle.defines.end(), name) != handle.defines.end();
+}
+
+bool MaterialSystem::usesSurfaceLighting(const ShaderHandle& handle) {
+    return !hasDefine(handle, "MATERIAL_OUTDOOR_SKY");
+}
+
+void MaterialSystem::bindEnvironment(Shader& shader, const ShaderHandle& handle, float timeSeconds, float overcast) {
+    const bool water = hasDefine(handle, "MATERIAL_LAKE");
+    if (water) shader.setFloat("lakeTime", timeSeconds);
+    if (water || !usesSurfaceLighting(handle)) shader.setFloat("outdoorOvercast", overcast);
+}
+
 ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAsset,
     const MaterialInstance* materialInstance, bool supportsNormalMapping) {
     if (!materialAsset && materialInstance) materialAsset = materialInstance->baseMaterial.get();

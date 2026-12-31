@@ -110,6 +110,13 @@ bool standardVelocityDefines(const std::vector<std::string>& defines) {
     return velocity;
 }
 
+// 校验展开后、注入宏前的源码。更新指纹前须核对速度输出、实例矩阵和不透明片元的材质读取。
+bool matchesStandardSurfaceSource(std::string_view vertex, std::string_view fragment) {
+    constexpr std::uint64_t vertexHash = 0x37248925106862b2ull;
+    constexpr std::uint64_t fragmentHash = 0x1cc4a468c68cbc7dull;
+    return sourceHash(vertex) == vertexHash && sourceHash(fragment) == fragmentHash;
+}
+
 bool matchesStandardShadowSource(std::string_view vertex, std::string_view fragment, bool deformed) {
     // 修改已核验的深度源码后，先核对投影、几何、形变、双面和遮罩输入，再更新对应源码指纹。
     constexpr std::uint64_t staticVertexHash = 0xf79b887b0bbb26f7ull;
@@ -882,10 +889,11 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
         ((record.techniqueName == DepthOnlyShaderName() && record.defines.empty()) || deformedShadow) &&
         matchesStandardShadowSource(vertex.text, fragment.text, deformedShadow);
     record.standardShadowRevision = standardShadow ? record.shader->programRevision() : 0;
-    // 校验展开后、注入宏前的源码。更新指纹前须核对速度输出、实例矩阵和不透明片元的材质读取。
-    const bool standardSurface = renderContext_.backend() == RenderBackend::OpenGL && geometryPath.empty() &&
-        record.pass == ShaderPassType::Forward && record.techniqueName == DefaultLitShaderName() &&
-        sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0x6b6c140a04d7d72dull;
+    const bool builtinForward = renderContext_.backend() == RenderBackend::OpenGL && geometryPath.empty() &&
+        record.pass == ShaderPassType::Forward && record.techniqueName == DefaultLitShaderName();
+    const bool standardSurface = builtinForward && matchesStandardSurfaceSource(vertex.text, fragment.text);
+    if (builtinForward && !standardSurface && record.defines.empty())
+        Logger::Info("Default surface source changed. Using full material bindings.");
     record.standardSurfaceRevision = standardSurface ? record.shader->programRevision() : 0;
     record.standardVelocityRevision = standardVelocityDefines(record.defines) ? record.standardSurfaceRevision : 0;
     if (!hadProgram) {
