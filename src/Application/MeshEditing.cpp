@@ -77,7 +77,7 @@ private:
         for (const auto& slot : slots) {
             auto* mesh = slot.target.resolve(scene);
             if (!mesh || mesh->geometryAsset().get() != &expected ||
-                mesh->lod != slot.lod || mesh->range != slot.range) return false;
+                mesh->lod != slot.lod || mesh->range != slot.range || !next || !mesh->canUseGeometry(*next, slot.lod)) return false;
             resolved.push_back(mesh);
         }
         for (auto* mesh : resolved) mesh->publishGeometry(next);

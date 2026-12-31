@@ -207,13 +207,7 @@ MeshBasisEdit readEdit(std::istream& in, const Source& source) {
 }
 
 void checkLod(const Mesh& mesh, std::size_t lod) {
-    if (mesh.primitiveId.empty() || !mesh.source) {
-        check(lod == 0);
-        return;
-    }
-    const auto* part = mesh.source->primitive(mesh.primitiveId);
-    check(part && part->materialSlot == mesh.materialSlot && lod < part->levels.size() &&
-        mesh.source->resource && part->levels[lod].range.valid(mesh.source->resource->indexCount()));
+    check(mesh.source ? mesh.canUseGeometry(*mesh.source, lod) : lod == 0);
 }
 }
 
@@ -360,7 +354,7 @@ bool ProjectMeshes::ready(Scene& scene) const {
     for (const auto& item : pending_) {
         const auto* mesh = item.target.resolve(scene);
         if (!mesh || mesh->sourceModel != item.model || mesh->geometryAsset() != item.before ||
-            mesh->geometryRevision != item.revision ||
+            mesh->geometryRevision != item.revision || (item.next && !mesh->canUseGeometry(*item.next, item.nextLod)) ||
             mesh->range != item.range || mesh->lod != item.lod || mesh->visible != item.visible) return false;
     }
     return true;
@@ -372,8 +366,7 @@ void ProjectMeshes::publish(Scene& scene) noexcept {
         auto* mesh = item.target.resolve(scene);
         mesh->visible = item.nextVisible;
         if (item.next && (item.next != item.before || item.nextLod != item.lod)) {
-            mesh->lod = item.nextLod;
-            mesh->publishGeometry(item.next);
+            mesh->publishGeometry(item.next, item.nextLod);
         }
     }
     sceneId_.reset();

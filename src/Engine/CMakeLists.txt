@@ -82,6 +82,7 @@ FilterFolder("${RHI_SOURCES}")
 
 set(Scene_SOURCES
     "${CURRENT_DIR}/Scene/Mesh.h"
+    "${CURRENT_DIR}/Scene/Mesh.cpp"
     "${CURRENT_DIR}/Scene/MeshPose.cpp"
     "${CURRENT_DIR}/Scene/MeshPose.h"
     "${CURRENT_DIR}/Scene/ModelPlayback.cpp"

@@ -494,53 +494,6 @@ std::optional<MeshPose> Scene::meshPoseForMember(const SceneNode& node, const Me
     return pose;
 }
 
-const MeshResource* Mesh::gpuResource() const {
-    const auto& geometry = geometryAsset();
-    return geometry ? geometry->resource.get() : nullptr;
-}
-
-bool Mesh::hasSkinBinding() const {
-    const auto& geometry = geometryAsset();
-    return modelAttachment_ && geometry && geometry->hasSkin && geometry->deformation &&
-        !geometry->deformation->joints.empty();
-}
-
-const MeshPrimitive* Mesh::matchedPrimitive() const {
-    const auto& geometry = geometryAsset();
-    if (!geometry || primitiveId.empty() || (range && !range->valid(geometry->indices.size()))) return nullptr;
-    const auto* part = geometry->primitive(primitiveId);
-    if (!part || part->materialSlot != materialSlot || lod >= part->levels.size()) return nullptr;
-    return range == part->levels[lod].range ? part : nullptr;
-}
-
-bool Mesh::matchesGeometryRange() const {
-    if (!primitiveId.empty()) return matchedPrimitive() != nullptr;
-    const auto& geometry = geometryAsset();
-    return geometry && lod == 0 && geometry->primitives.empty() && (!range || range->valid(geometry->indices.size()));
-}
-
-void Mesh::publishGeometry(const std::shared_ptr<const MeshAsset>& version) {
-    editedGeometry_ = version == source ? nullptr : version;
-    const auto& geometry = geometryAsset();
-    if (!primitiveId.empty()) selectLod(lod);
-    else if (!range) localBounds = geometry->localBounds;
-    ++geometryRevision;
-}
-
-bool Mesh::selectLod(std::size_t level) {
-    const auto& geometry = geometryAsset();
-    if (!geometry || !geometry->resource) return false;
-    if (primitiveId.empty()) return level == 0 && !range;
-    const auto* primitive = geometry->primitive(primitiveId);
-    if (!primitive || primitive->materialSlot != materialSlot || level >= primitive->levels.size()) return false;
-    const auto& next = primitive->levels[level];
-    if (!next.range.valid(geometry->resource->indexCount())) return false;
-    lod = level;
-    range = next.range;
-    localBounds = next.bounds;
-    return true;
-}
-
 namespace {
 // 先检查每个稳定段及其材质绑定，所有分配完成后再更新场景中的引用。
 struct MeshBinding {

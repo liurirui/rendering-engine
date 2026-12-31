@@ -54,7 +54,8 @@ SceneNode* attachViewerMesh(Scene& scene, AssetManager& assets, const MeshAsset&
     auto mesh = Mesh::fromAsset(geometry);
     if (!mesh) return nullptr;
     mesh->castShadows = castShadows;
-    mesh->materialAsset = asset.material;
+    // 几何缓存不持有示例材质。每个槽单独发布自己的初始绑定。
+    mesh->publishSourceMaterial(asset.material, nullptr);
     auto* result = node.get();
     node->addMesh(std::move(mesh));
     return scene.attach(std::move(node)) ? result : nullptr;

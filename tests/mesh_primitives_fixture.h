@@ -236,6 +236,13 @@ inline void verifyMeshPrimitives(AssetManager& assets, RenderContext& context) {
         !scene.pickRay({-.625, 0, 2}, {0, 0, -1}) && pick(0, panel, 3),
         "LOD selection did not switch bounds, range and picking together");
     queueMatches({9, 3}, {6, 3});
+    // 新版本缺少所选级别时，不能先替换几何再发现级别无效。
+    const auto revision = panel.geometryRevision;
+    const auto candidate = std::make_shared<MeshAsset>(*panel.source);
+    check(!panel.publishGeometry(candidate, 2) && panel.geometryAsset() == panel.source &&
+        panel.geometryRevision == revision && panel.lod == 1 && panel.range == MeshRange{9, 3} &&
+        panel.localBounds.min == levels[1].bounds.min && panel.localBounds.max == levels[1].bounds.max &&
+        pick(0, panel, 3), "invalid geometry publication partially changed the slot");
     check(target->resolve(scene) == &panel && history.undo(scene) && !panel.hasMaterialOverrides() &&
         history.redo(scene), "switching LOD invalidated the material target");
 
