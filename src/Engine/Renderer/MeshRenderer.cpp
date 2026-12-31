@@ -1043,6 +1043,233 @@ std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInp
     renderQueue->executionStats = lastRenderStats_;
     return renderQueue;
 }
+struct MeshRenderer::ScenePlan {
+    bool shadowDebug = false;
+    std::optional<AnalyticFog> fog;
+    bool wantsFroxelFog = false;
+    bool hasVolumePath = false;
+    bool wantsAo = false;
+    bool traceRequested = false;
+    SceneSampleFallback consumer = SceneSampleFallback::None;
+    bool canResolveDepth = false;
+    bool billboards = false;
+    SceneSampleFallback constraint = SceneSampleFallback::None;
+    bool canBuildVolumeClusters = false;
+};
+
+MeshRenderer::ScenePlan MeshRenderer::planScene(const RenderFrameInput& input, const CameraView& view,
+    const RenderFrameOptions& options, const DirectionLight* mainLight, const RenderQueue& renderQueue, bool hasLocalLights) {
+    ScenePlan scene;
+    auto& shaders = assetManager_.getShaderLibrary();
+    scene.shadowDebug = mainLight && mainLight->shadowSettings.visualizeCascades;
+    auto requestedFog = options.analyticFog;
+    requestedFog.enabled |= options.froxelFog.enabled;
+    scene.fog = resolveAnalyticFog(requestedFog, view.position.y, scene.shadowDebug, sceneFogStatus_);
+    const bool localFog = options.froxelFog.enabled && sceneFogStatus_ == SceneFogStatus::Disabled &&
+        std::any_of(input.fogMedia.begin(), input.fogMedia.end(), [](const RenderFogMedium& entry) {
+            return std::isfinite(entry.medium.extinction) && entry.medium.extinction > 0.f;
+        });
+    if (localFog && scene.shadowDebug) sceneFogStatus_ = SceneFogStatus::ShadowDebug;
+    scene.wantsFroxelFog = options.froxelFog.enabled && (scene.fog || (localFog && !scene.shadowDebug));
+    const auto compute = scene.wantsFroxelFog ? renderContext_.computeCapabilities() : std::nullopt;
+    scene.hasVolumePath = compute && renderContext_.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD);
+    const auto& aoSettings = options.screenSpaceAo;
+    scene.wantsAo = aoSettings.enabled && std::isfinite(aoSettings.radius) && aoSettings.radius > 0.f &&
+        std::isfinite(aoSettings.strength) && aoSettings.strength > 0.f && supportsScreenSpaceAo(shaders, renderQueue);
+    scene.traceRequested = options.screenSpaceReflection.requestsTrace() && SceneTextureHierarchy::supported(renderContext_);
+    scene.consumer = depthConsumer(options, scene.fog || scene.hasVolumePath, scene.wantsAo, scene.traceRequested && !scene.shadowDebug);
+    scene.canResolveDepth = sceneTarget_->desc().depth.resolve;
+    scene.billboards = input.billboards && !input.billboards->empty() && !scene.shadowDebug &&
+        renderContext_.supportsInstanceStream();
+    scene.constraint = scene.canResolveDepth ? SceneSampleFallback::None : scene.consumer;
+    if (scene.billboards && !scene.canResolveDepth && scene.constraint == SceneSampleFallback::None)
+        scene.constraint = SceneSampleFallback::Billboards;
+    if (options.ssaa.scale != SsaaScale::Off) scene.constraint = SceneSampleFallback::Ssaa;
+    else if (options.requestsTemporalReconstruction()) scene.constraint = SceneSampleFallback::NativeTaa;
+    scene.canBuildVolumeClusters = scene.hasVolumePath && std::isfinite(requestedFog.maxDistance) &&
+        requestedFog.maxDistance > Camera::nearPlane && options.froxelFog.localLighting.enabled &&
+        options.froxelFog.localLighting.maxLightsPerVoxel > 0 && hasLocalLights &&
+        compute->maxStorageBuffersPerStage >= 8 && compute->maxStorageBufferBindings >= 12;
+    return scene;
+}
+
+struct MeshRenderer::LocalLightingPlan {
+    ClusteredMaterialShaders clusteredShaders;
+    std::shared_ptr<ClusterLightGrid> grid, volumeGrid;
+    LocalShadowPlan shadows;
+    ShadowInput local;
+};
+
+MeshRenderer::LocalLightingPlan MeshRenderer::scheduleLocalLighting(RenderGraph& rg, const CameraView& view,
+    const RenderFrameOptions& options, const std::shared_ptr<RenderQueue>& renderQueue,
+    LocalLights& localLights, bool wantsLocalAtlas, bool canBuildVolumeClusters) {
+    LocalLightingPlan result;
+    auto& shaders = assetManager_.getShaderLibrary();
+    localLightStats_.clippedPointLights = localLights.pointCount - localLights.fixedPointCount();
+    localLightStats_.clippedSpotLights = localLights.data.size() - localLights.pointCount - localLights.fixedSpotCount();
+    const bool clipsFixedLights = localLightStats_.clippedPointLights || localLightStats_.clippedSpotLights;
+    const bool wantsClusters = options.localLighting.mode == LocalLightingMode::Clustered ||
+        (options.localLighting.mode == LocalLightingMode::Automatic && clipsFixedLights);
+    std::optional<ClusterLightBuildPrograms> clusterPrograms;
+    bool canBuildClusters = false;
+    if (wantsClusters) {
+        if (localLights.data.empty()) localLightStats_.fallback = LocalLightingFallback::EmptyLights;
+        else if (!supportsClusteredLighting(renderContext_)) localLightStats_.fallback = LocalLightingFallback::Unsupported;
+        else {
+            clusterPrograms = shaders.getClusterLightBuildPrograms();
+            result.clusteredShaders = prepareClusteredMaterialShaders(shaders, *renderQueue,
+                clusterPrograms ? clusterPrograms->addressContract : std::string{});
+            canBuildClusters = std::any_of(result.clusteredShaders.begin(), result.clusteredShaders.end(), [](const auto& entry) {
+                return entry.second != nullptr;
+            });
+            if (!canBuildClusters) localLightStats_.fallback = LocalLightingFallback::ShaderUnavailable;
+        }
+    }
+    const auto device = wantsLocalAtlas ? renderContext_.deviceInfo() : std::nullopt;
+    const auto maxShadowExtent = device ? device->maxTexture2DDimension : 2048u;
+    auto localShadows = planLocalShadows(localLights, options.localShadows, maxShadowExtent, canBuildClusters);
+    if (!clusterPrograms && canBuildVolumeClusters) clusterPrograms = shaders.getClusterLightBuildPrograms();
+    const auto buildGrid = [&](float farDepth, ClusterReadback readback) -> std::shared_ptr<ClusterLightGrid> {
+        return clusterPrograms ? addClusterLightPasses(renderContext_, *clusterPrograms, rg, localLights, view, targetExtent(),
+            Camera::nearPlane, farDepth, options.localLighting.indexCapacity, readback) : nullptr;
+    };
+    if (canBuildClusters) {
+        result.grid = buildGrid(Camera::farPlane, ClusterReadback::Metrics);
+        if (result.grid) {
+            localLightStats_.clusterDimensions = result.grid->dimensions;
+            localLightStats_.indexCapacity = result.grid->indexCapacity;
+        } else {
+            localLightStats_.fallback = LocalLightingFallback::GridUnavailable;
+            localShadows = planLocalShadows(localLights, options.localShadows, maxShadowExtent);
+        }
+    }
+    if (canBuildVolumeClusters) {
+        // 只有覆盖雾距的表面灯表才能复用。扩大的范围用独立灯表，保留表面簇边界和索引预算。
+        const float fogFar = (std::max)(Camera::farPlane, options.analyticFog.maxDistance);
+        result.volumeGrid = canBuildClusters && fogFar == Camera::farPlane ? result.grid : buildGrid(fogFar, ClusterReadback::None);
+    }
+    result.local = addLocalShadowPass(localShadows, renderQueue, rg);
+    localShadowStats_.requestedTiles = localShadows.stats.requestedTiles;
+    localShadowStats_.budgetRejectedTiles = localShadows.stats.budgetRejectedTiles;
+    result.shadows = std::move(localShadows);
+    return result;
+}
+
+enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
+
+// 帧图延迟执行。普通、透射和加权队列共用一份绘制输入，不借用建图函数的局部变量。
+struct MeshRenderer::ForwardPass {
+    MeshRenderer& owner;
+    CameraView view;
+    Precipitation precipitation;
+    std::shared_ptr<RenderQueue> renderQueue;
+    const DirectionLight* mainLight;
+    glm::mat4 lightSpaceMatrix;
+    ShadowInput shadowTarget, shadowAtlas;
+    std::optional<DirectionalShadowCascades> cascades;
+    float timeSeconds;
+    SceneStyleSettings style;
+    float overcast;
+    LocalLights localLights;
+    LocalLightingPlan lightingPlan;
+    float materialMipBias;
+    ScreenSpaceAoOutput ao;
+    std::shared_ptr<WeightedMaterialPlan> weighted;
+
+    void record(RenderContext* renderContext, const RenderGraphPassInputs& inputs, FrameBufferInfo& target,
+        ForwardQueue queue, RenderGraphResourceHandle transmission, const TransparentFogInputs& fogInputs) const {
+        const auto* shadowDepth = inputs.sampledTexture(shadowTarget.handle);
+        const auto* cascadeAtlas = inputs.sampledTexture(shadowAtlas.handle);
+        const auto* cascadePlan = cascades ? &*cascades : nullptr;
+        const auto* localAtlas = inputs.sampledTexture(lightingPlan.local.handle);
+        if (localAtlas) {
+            owner.localShadowStats_.atlasExtent = lightingPlan.shadows.stats.atlasExtent;
+            owner.localShadowStats_.renderedTiles = lightingPlan.local.tilesToRender;
+            owner.localShadowStats_.reusedTiles = static_cast<std::uint32_t>(lightingPlan.shadows.tiles.size()) - lightingPlan.local.tilesToRender;
+        }
+        const ClusteredMaterialShaders* activeClusters = nullptr;
+        const bool weightedPass = queue == ForwardQueue::Weighted;
+        const auto& clusterPrograms = weightedPass ? weighted->clustered : lightingPlan.clusteredShaders;
+        if (lightingPlan.grid && !clusterPrograms.empty()) {
+            if (bindClusteredLights(*renderContext, *lightingPlan.grid, inputs, clusterPrograms)) activeClusters = &clusterPrograms;
+            else {
+                auto& stats = weightedPass ? weighted->recordedLights : owner.localLightStats_;
+                stats.fallback = LocalLightingFallback::BindingUnavailable;
+            }
+        }
+
+        const auto fogBindings = prepareTransparentFog(inputs, fogInputs, view, owner.sceneFogStatus_, owner.froxelFogStats_);
+        const auto* addresses = lightingPlan.grid ? &lightingPlan.grid->addressContract : nullptr;
+        const ForwardLighting lighting{view, mainLight, lightSpaceMatrix, owner.iblSystem_.get(), shadowDepth,
+            cascadeAtlas, cascadePlan, localLights, lightingPlan.shadows, localAtlas};
+        if (weightedPass) {
+            renderContext->setDepthStencilState({true, false});
+            renderItemsWithMaterials(renderContext, owner.assetManager_, lighting, owner.defaultLitShader,
+                {renderQueue->items, weighted->weightedOrder}, materialMipBias, false,
+                {nullptr, &fogBindings, addresses, &weighted->fogDraws, false, timeSeconds, style, overcast},
+                activeClusters, weighted->recordedLights, &weighted->fixed);
+            return;
+        }
+        const auto drawItems = [&](const RenderOrder& order, bool writeDepth, bool useAo, const Texture2D* background) {
+            renderContext->setDepthStencilState({true, writeDepth});
+            owner.transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, owner.assetManager_, lighting,
+                owner.defaultLitShader, {renderQueue->items, order}, materialMipBias, useAo,
+                {background, writeDepth ? nullptr : &fogBindings, addresses, &owner.transparentFogDraws_,
+                    writeDepth && target.colorAttachments.size() == 4, timeSeconds, style, overcast,
+                    writeDepth ? &precipitation : nullptr, &inputs}, activeClusters, owner.localLightStats_, nullptr,
+                writeDepth ? renderQueue.get() : nullptr);
+        };
+        if (queue != ForwardQueue::Transparent) {
+            if (!renderQueue->skyboxOrder.empty()) {
+                // 局部顶点就是世界方向。去掉视图平移并令 clip.z = clip.w，
+                // 保留投影的 XY、宽高比和本帧抖动，避免盒角落在远裁面外。
+                auto sky = lighting;
+                sky.view.position = glm::vec3(0.f);
+                sky.view.view = glm::mat4(glm::mat3(view.view));
+                for (int column = 0; column < 4; ++column)
+                    sky.view.projection[column][2] = view.projection[column][3];
+                // 同一轮前向先写天空颜色。保留深度清屏值，让前景、雾和时域重建按背景处理。
+                renderContext->setDepthStencilState({false, false});
+                renderItemsWithMaterials(renderContext, owner.assetManager_, sky, owner.defaultLitShader,
+                    {renderQueue->items, renderQueue->skyboxOrder}, materialMipBias, false,
+                    {nullptr, nullptr, nullptr, nullptr, target.colorAttachments.size() == 4, timeSeconds, style, overcast},
+                    nullptr, owner.localLightStats_, nullptr, renderQueue.get());
+            }
+            const auto* occlusion = inputs.sampledTexture(ao.full);
+            if (occlusion) {
+                runRenderCommand("Apply screen-space AO", [&] {
+                    owner.ambientOcclusionApplied_ = renderContext->bindPassTexture2D(screenSpaceInputSlot, *occlusion);
+                });
+            }
+            drawItems(renderQueue->opaqueOrder, true, owner.ambientOcclusionApplied_, nullptr);
+        }
+        // 透明队列沿用从远到近的顺序，只测试不透明深度。
+        if (queue != ForwardQueue::Opaque && !renderQueue->transparentOrder.empty()) {
+            const auto& sorted = owner.weightedTransparencyDraws_ ? weighted->sortedOrder : renderQueue->transparentOrder;
+            drawItems(sorted, false, false, inputs.sampledTexture(transmission));
+            renderContext->setDepthStencilState({true, true});
+        }
+        if (owner.localLightStats_.clusteredDraws) owner.localLightStats_.applied = LocalLightingMode::Clustered;
+        if (owner.localLightStats_.fixedDraws || !owner.localLightStats_.clusteredDraws) {
+            owner.localLightStats_.clippedPointLights = localLights.pointCount - localLights.fixedPointCount();
+            owner.localLightStats_.clippedSpotLights = localLights.data.size() - localLights.pointCount - localLights.fixedSpotCount();
+        } else {
+            owner.localLightStats_.clippedPointLights = 0;
+            owner.localLightStats_.clippedSpotLights = 0;
+        }
+    }
+
+    RenderGraphPassResult draw(RenderContext* context, const RenderGraphPassInputs& inputs, FrameBufferInfo& target,
+        ForwardQueue queue, RenderGraphResourceHandle transmission, const TransparentFogInputs& fogInputs) const {
+        if (!context->beginRendering(target)) return RenderGraphPassResult::Skipped;
+        const char* name = queue == ForwardQueue::Weighted ? "scene weighted material draws" : "scene pass";
+        const bool success = recordAndEndRendering(*context, name, [&] {
+            record(context, inputs, target, queue, transmission, fogInputs);
+        });
+        return success ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
+    }
+};
+
 
 ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const CameraView& view,
     RenderGraph& rg, const RenderFrameOptions& options, float materialMipBias, const CameraView* stableView,
@@ -1072,115 +1299,38 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     }
     const auto shadowAtlas = cascades ? addCascadeShadowPass(*cascades, mainLight->shadowSettings.width,
         mainLight->shadowSettings.height, renderQueue, rg) : ShadowInput{};
-    localLightStats_.clippedPointLights = localLights.pointCount - localLights.fixedPointCount();
-    localLightStats_.clippedSpotLights = localLights.data.size() - localLights.pointCount - localLights.fixedSpotCount();
-    const bool clipsFixedLights = localLightStats_.clippedPointLights || localLightStats_.clippedSpotLights;
-    const bool wantsClusters = options.localLighting.mode == LocalLightingMode::Clustered ||
-        (options.localLighting.mode == LocalLightingMode::Automatic && clipsFixedLights);
-    std::optional<ClusterLightBuildPrograms> clusterPrograms;
-    ClusteredMaterialShaders clusteredShaders;
-    bool canBuildClusters = false;
-    if (wantsClusters) {
-        if (localLights.data.empty()) localLightStats_.fallback = LocalLightingFallback::EmptyLights;
-        else if (!supportsClusteredLighting(renderContext_)) localLightStats_.fallback = LocalLightingFallback::Unsupported;
-        else {
-            clusterPrograms = shaders.getClusterLightBuildPrograms();
-            clusteredShaders = prepareClusteredMaterialShaders(shaders, *renderQueue,
-                clusterPrograms ? clusterPrograms->addressContract : std::string{});
-            canBuildClusters = std::any_of(clusteredShaders.begin(), clusteredShaders.end(), [](const auto& entry) {
-                return entry.second != nullptr;
-            });
-            if (!canBuildClusters) localLightStats_.fallback = LocalLightingFallback::ShaderUnavailable;
-        }
-    }
-    const bool shadowDebug = mainLight && mainLight->shadowSettings.visualizeCascades;
-    auto requestedFog = options.analyticFog;
-    requestedFog.enabled |= options.froxelFog.enabled;
-    const auto fog = resolveAnalyticFog(requestedFog, view.position.y, shadowDebug, sceneFogStatus_);
-    const bool localFog = options.froxelFog.enabled && sceneFogStatus_ == SceneFogStatus::Disabled &&
-        std::any_of(input.fogMedia.begin(), input.fogMedia.end(), [](const RenderFogMedium& entry) {
-            return std::isfinite(entry.medium.extinction) && entry.medium.extinction > 0.f;
-        });
-    if (localFog && shadowDebug) sceneFogStatus_ = SceneFogStatus::ShadowDebug;
-    const bool wantsFroxelFog = options.froxelFog.enabled && (fog || (localFog && !shadowDebug));
-    const auto compute = wantsFroxelFog ? renderContext_.computeCapabilities() : std::nullopt;
-    const bool hasVolumePath = compute && renderContext_.supportsStorageImageFormat(TextureFormat::RGBA16_Float, TextureKind::ThreeD);
-    const auto& aoSettings = options.screenSpaceAo;
-    const bool wantsAo = aoSettings.enabled && std::isfinite(aoSettings.radius) && aoSettings.radius > 0.f &&
-        std::isfinite(aoSettings.strength) && aoSettings.strength > 0.f && supportsScreenSpaceAo(shaders, *renderQueue);
-    const bool traceRequested = options.screenSpaceReflection.requestsTrace() && SceneTextureHierarchy::supported(renderContext_);
-    const auto consumer = depthConsumer(options, fog || hasVolumePath, wantsAo, traceRequested && !shadowDebug);
-    const bool canResolveDepth = sceneTarget_->desc().depth.resolve;
-    const bool billboards = input.billboards && !input.billboards->empty() && !shadowDebug &&
-        renderContext_.supportsInstanceStream();
-    auto constraint = canResolveDepth ? SceneSampleFallback::None : consumer;
-    if (billboards && !canResolveDepth && constraint == SceneSampleFallback::None)
-        constraint = SceneSampleFallback::Billboards;
-    if (options.ssaa.scale != SsaaScale::Off) constraint = SceneSampleFallback::Ssaa;
-    else if (options.requestsTemporalReconstruction()) constraint = SceneSampleFallback::NativeTaa;
-    auto& drawTarget = selectSceneTarget(options.sceneSamples, constraint);
+    const auto scene = planScene(input, view, options, mainLight, *renderQueue, !localLights.data.empty());
+    auto& drawTarget = selectSceneTarget(options.sceneSamples, scene.constraint);
     const bool multisampled = &drawTarget != sceneTarget_.get();
-    const bool canBuildVolumeClusters = hasVolumePath && std::isfinite(requestedFog.maxDistance) &&
-        requestedFog.maxDistance > Camera::nearPlane && options.froxelFog.localLighting.enabled &&
-        options.froxelFog.localLighting.maxLightsPerVoxel > 0 && !localLights.data.empty() &&
-        compute->maxStorageBuffersPerStage >= 8 && compute->maxStorageBufferBindings >= 12;
-    const auto device = wantsLocalAtlas ? renderContext_.deviceInfo() : std::nullopt;
-    const auto maxShadowExtent = device ? device->maxTexture2DDimension : 2048u;
-    auto localShadows = planLocalShadows(localLights, options.localShadows, maxShadowExtent, canBuildClusters);
-    if (!clusterPrograms && canBuildVolumeClusters) clusterPrograms = shaders.getClusterLightBuildPrograms();
-    const auto buildGrid = [&](float farDepth, ClusterReadback readback) -> std::shared_ptr<ClusterLightGrid> {
-        return clusterPrograms ? addClusterLightPasses(renderContext_, *clusterPrograms, rg, localLights, view, targetExtent(),
-            Camera::nearPlane, farDepth, options.localLighting.indexCapacity, readback) : nullptr;
-    };
-    std::shared_ptr<ClusterLightGrid> grid;
-    if (canBuildClusters) {
-        grid = buildGrid(Camera::farPlane, ClusterReadback::Metrics);
-        if (grid) {
-            localLightStats_.clusterDimensions = grid->dimensions;
-            localLightStats_.indexCapacity = grid->indexCapacity;
-        } else {
-            localLightStats_.fallback = LocalLightingFallback::GridUnavailable;
-            localShadows = planLocalShadows(localLights, options.localShadows, maxShadowExtent);
-        }
-    }
-    std::shared_ptr<ClusterLightGrid> volumeGrid;
-    if (canBuildVolumeClusters) {
-        // 只有覆盖雾距的表面灯表才能复用。扩大的范围用独立灯表，保留表面簇边界和索引预算。
-        const float fogFar = (std::max)(Camera::farPlane, requestedFog.maxDistance);
-        volumeGrid = canBuildClusters && fogFar == Camera::farPlane ? grid : buildGrid(fogFar, ClusterReadback::None);
-    }
-    const auto local = addLocalShadowPass(localShadows, renderQueue, rg);
-    localShadowStats_.requestedTiles = localShadows.stats.requestedTiles;
-    localShadowStats_.budgetRejectedTiles = localShadows.stats.budgetRejectedTiles;
-    const auto localShadowPlan = std::make_shared<const LocalShadowPlan>(std::move(localShadows));
+    auto lighting = scheduleLocalLighting(rg, view, options, renderQueue, localLights, wantsLocalAtlas, scene.canBuildVolumeClusters);
     drawTarget.framebuffer().colorAttachments.front().clearColor = options.clearColor;
     auto sceneTarget = rg.importTexture(multisampled ? "scene.msaa.hdr" : "scene.hdr", *drawTarget.colorTexture());
     auto bloomMask = rg.importTexture(multisampled ? "scene.msaa.bloomMask" : "scene.bloomMask", *drawTarget.colorTexture(1));
     auto depth = rg.importTexture(multisampled ? "scene.msaa.depth" : "scene.depth", *drawTarget.depthTexture());
     const auto precipitation = addPrecipitationPass(options, view.position, renderQueue, rg);
     SceneNormalRoughnessOutput surface;
-    const bool wantsReflectionTrace = traceRequested && (!multisampled || consumer != SceneSampleFallback::None);
+    const bool wantsReflectionTrace = scene.traceRequested && (!multisampled || scene.consumer != SceneSampleFallback::None);
     const bool wantsReflectionComposite = wantsReflectionTrace && options.screenSpaceReflection.enabled &&
         !renderQueue->opaqueOrder.empty() && !(mainLight && mainLight->shadowSettings.visualizeCascades);
     // SSR 独占法线时，只提交一次几何。AO、诊断和独立导出仍需在反射附件失败时可用。
     SceneReflectionTerms terms;
     if (wantsReflectionComposite && renderContext_.backend() == RenderBackend::OpenGL &&
-        !wantsAo && !options.exportNormalRoughness && !options.screenSpaceReflection.exportTrace &&
+        !scene.wantsAo && !options.exportNormalRoughness && !options.screenSpaceReflection.exportTrace &&
         !options.screenSpaceReflection.measureTrace) {
         terms = addSceneReflectionTermsPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias,
             iblSystem_.get(), precipitation, true);
         surface.normalRoughness = terms.normalRoughness;
     }
     if (!surface.normalRoughness.isValid() &&
-        (wantsAo || (!multisampled && options.exportNormalRoughness) || wantsReflectionTrace)) {
+        (scene.wantsAo || (!multisampled && options.exportNormalRoughness) || wantsReflectionTrace)) {
         // 独立导出的法线必须能单独分配失败，不影响调用方读取速度。
         const bool shareVelocity = !multisampled && !options.exportNormalRoughness && options.needsSceneVelocity() &&
             renderContext_.backend() == RenderBackend::OpenGL;
         surface = addSceneNormalRoughnessPass(rg, shaders, renderQueue, targetExtent(), view, materialMipBias,
-            wantsAo, precipitation, stableView, shareVelocity ? previousStableView : nullptr);
+            scene.wantsAo, precipitation, stableView, shareVelocity ? previousStableView : nullptr);
     }
     ScreenSpaceAoOutput ao;
-    if (wantsAo && surface.depth.isValid()) {
+    if (scene.wantsAo && surface.depth.isValid()) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
         if (fullscreenQuad_) {
             ao = addScreenSpaceAoPasses(rg, shaders, *fullscreenQuad_, surface, targetExtent(), view,
@@ -1192,20 +1342,20 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     std::vector<Access> lightingResources;
     precipitation.declareRead(lightingResources);
     // 静止视图可直接采样已初始化的导入。计划重画的视图必须等到本帧写入成功。
-    for (const auto& shadow : {shadowTarget, shadowAtlas, local}) {
+    for (const auto& shadow : {shadowTarget, shadowAtlas, lighting.local}) {
         if (shadow.handle.isValid()) lightingResources.push_back(shadow.tilesToRender ?
             Access::sampleIfWritten(shadow.handle) : Access::sampleIfAvailable(shadow.handle));
     }
-    if (grid) {
-        lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->parameters.handle, grid->parameters.range(), true));
-        lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->lights.handle, grid->lights.range(), true));
-        lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->spans.handle, grid->spans.range()));
-        lightingResources.push_back(Access::readFragmentStorageIfAvailable(grid->indices.handle, grid->indices.range()));
+    if (lighting.grid) {
+        lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->parameters.handle, lighting.grid->parameters.range(), true));
+        lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->lights.handle, lighting.grid->lights.range(), true));
+        lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->spans.handle, lighting.grid->spans.range()));
+        lightingResources.push_back(Access::readFragmentStorageIfAvailable(lighting.grid->indices.handle, lighting.grid->indices.range()));
     }
-    const auto weighted = (multisampled && !canResolveDepth) || shadowDebug ? nullptr :
-        prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, clusteredShaders, grid.get());
+    const auto weighted = (multisampled && !scene.canResolveDepth) || scene.shadowDebug ? nullptr :
+        prepareWeightedMaterialPlan(renderContext_, shaders, *renderQueue, lighting.clusteredShaders, lighting.grid.get());
     float maxToonWidth = 0.f;
-    if (!multisampled && !shadowDebug) {
+    if (!multisampled && !scene.shadowDebug) {
         for (const auto index : renderQueue->opaqueOrder) {
             const auto& item = renderQueue->items[index];
             maxToonWidth = std::max(maxToonWidth, item.material->effectiveToonOutlineWidth());
@@ -1216,104 +1366,11 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         ? createToonOutlineCapture(rg, renderContext_, targetExtent()) : RenderGraphFramebufferViews{};
     const bool wantsToonOutline = !toonCapture.colors.empty();
 
-    enum class ForwardQueue { Opaque, Transparent, Both, Weighted };
-    auto recordForward = [this, view, precipitation, renderQueue, mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades, local,
-        timeSeconds = std::isfinite(options.time) ? options.time : 0.f, style = options.sceneStyle, overcast = options.outdoorOvercast,
-        localLights = std::move(localLights), localShadows = localShadowPlan, grid,
-        clusteredShaders = std::move(clusteredShaders), materialMipBias, ao, weighted](RenderContext* renderContext,
-            const RenderGraphPassInputs& inputs, FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission,
-            const TransparentFogInputs& fogInputs) {
-        const auto* shadowDepth = inputs.sampledTexture(shadowTarget.handle);
-        const auto* cascadeAtlas = inputs.sampledTexture(shadowAtlas.handle);
-        const auto* cascadePlan = cascades ? &*cascades : nullptr;
-        const auto* localAtlas = inputs.sampledTexture(local.handle);
-        if (localAtlas) {
-            localShadowStats_.atlasExtent = localShadows->stats.atlasExtent;
-            localShadowStats_.renderedTiles = local.tilesToRender;
-            localShadowStats_.reusedTiles = static_cast<std::uint32_t>(localShadows->tiles.size()) - local.tilesToRender;
-        }
-        const ClusteredMaterialShaders* activeClusters = nullptr;
-        const bool weightedPass = queue == ForwardQueue::Weighted;
-        const auto& clusterPrograms = weightedPass ? weighted->clustered : clusteredShaders;
-        if (grid && !clusterPrograms.empty()) {
-            if (bindClusteredLights(*renderContext, *grid, inputs, clusterPrograms)) activeClusters = &clusterPrograms;
-            else {
-                auto& stats = weightedPass ? weighted->recordedLights : localLightStats_;
-                stats.fallback = LocalLightingFallback::BindingUnavailable;
-            }
-        }
 
-        const auto fogBindings = prepareTransparentFog(inputs, fogInputs, view, sceneFogStatus_, froxelFogStats_);
-        const auto* addresses = grid ? &grid->addressContract : nullptr;
-        const ForwardLighting lighting{view, mainLight, lightSpaceMatrix, iblSystem_.get(), shadowDepth,
-            cascadeAtlas, cascadePlan, localLights, *localShadows, localAtlas};
-        if (weightedPass) {
-            renderContext->setDepthStencilState({true, false});
-            renderItemsWithMaterials(renderContext, assetManager_, lighting, defaultLitShader,
-                {renderQueue->items, weighted->weightedOrder}, materialMipBias, false,
-                {nullptr, &fogBindings, addresses, &weighted->fogDraws, false, timeSeconds, style, overcast},
-                activeClusters, weighted->recordedLights, &weighted->fixed);
-            return;
-        }
-        const auto drawItems = [&](const RenderOrder& order, bool writeDepth, bool useAo, const Texture2D* background) {
-            renderContext->setDepthStencilState({true, writeDepth});
-            transparentTransmissionDraws_ += renderItemsWithMaterials(renderContext, assetManager_, lighting,
-                defaultLitShader, {renderQueue->items, order}, materialMipBias, useAo,
-                {background, writeDepth ? nullptr : &fogBindings, addresses, &transparentFogDraws_,
-                    writeDepth && target.colorAttachments.size() == 4, timeSeconds, style, overcast,
-                    writeDepth ? &precipitation : nullptr, &inputs}, activeClusters, localLightStats_, nullptr,
-                writeDepth ? renderQueue.get() : nullptr);
-        };
-        if (queue != ForwardQueue::Transparent) {
-            if (!renderQueue->skyboxOrder.empty()) {
-                // 局部顶点就是世界方向。去掉视图平移并令 clip.z = clip.w，
-                // 保留投影的 XY、宽高比和本帧抖动，避免盒角落在远裁面外。
-                auto sky = lighting;
-                sky.view.position = glm::vec3(0.f);
-                sky.view.view = glm::mat4(glm::mat3(view.view));
-                for (int column = 0; column < 4; ++column)
-                    sky.view.projection[column][2] = view.projection[column][3];
-                // 同一轮前向先写天空颜色。保留深度清屏值，让前景、雾和时域重建按背景处理。
-                renderContext->setDepthStencilState({false, false});
-                renderItemsWithMaterials(renderContext, assetManager_, sky, defaultLitShader,
-                    {renderQueue->items, renderQueue->skyboxOrder}, materialMipBias, false,
-                    {nullptr, nullptr, nullptr, nullptr, target.colorAttachments.size() == 4, timeSeconds, style, overcast},
-                    nullptr, localLightStats_, nullptr, renderQueue.get());
-            }
-            const auto* occlusion = inputs.sampledTexture(ao.full);
-            if (occlusion) {
-                runRenderCommand("Apply screen-space AO", [&] {
-                    ambientOcclusionApplied_ = renderContext->bindPassTexture2D(screenSpaceInputSlot, *occlusion);
-                });
-            }
-            drawItems(renderQueue->opaqueOrder, true, ambientOcclusionApplied_, nullptr);
-        }
-        // 透明队列沿用从远到近的顺序，只测试不透明深度。
-        if (queue != ForwardQueue::Opaque && !renderQueue->transparentOrder.empty()) {
-            const auto& sorted = weightedTransparencyDraws_ ? weighted->sortedOrder : renderQueue->transparentOrder;
-            drawItems(sorted, false, false, inputs.sampledTexture(transmission));
-            renderContext->setDepthStencilState({true, true});
-        }
-        if (localLightStats_.clusteredDraws) localLightStats_.applied = LocalLightingMode::Clustered;
-        if (localLightStats_.fixedDraws || !localLightStats_.clusteredDraws) {
-            localLightStats_.clippedPointLights = localLights.pointCount - localLights.fixedPointCount();
-            localLightStats_.clippedSpotLights = localLights.data.size() - localLights.pointCount - localLights.fixedSpotCount();
-        } else {
-            localLightStats_.clippedPointLights = 0;
-            localLightStats_.clippedSpotLights = 0;
-        }
-    };
-    // 普通和加权队列共用收尾逻辑。进入渲染后，即使绑定或绘制抛出异常也要恢复宿主目标。
-    auto drawForward = [record = std::move(recordForward)](RenderContext* context, const RenderGraphPassInputs& inputs,
-        FrameBufferInfo& target, ForwardQueue queue, RenderGraphResourceHandle transmission, const TransparentFogInputs& fogInputs) {
-        if (!context->beginRendering(target)) return RenderGraphPassResult::Skipped;
-        const char* name = queue == ForwardQueue::Weighted ? "scene weighted material draws" : "scene pass";
-        const bool success = recordAndEndRendering(*context, name, [&] {
-            record(context, inputs, target, queue, transmission, fogInputs);
-        });
-        return success ? RenderGraphPassResult::Success : RenderGraphPassResult::Failed;
-    };
-    const auto forward = std::make_shared<decltype(drawForward)>(std::move(drawForward));
+    const auto forward = std::make_shared<ForwardPass>(ForwardPass{*this, view, precipitation, renderQueue,
+        mainLight, lightSpaceMatrix, shadowTarget, shadowAtlas, cascades,
+        std::isfinite(options.time) ? options.time : 0.f, options.sceneStyle, options.outdoorOvercast,
+        std::move(localLights), std::move(lighting), materialMipBias, ao, weighted});
     const auto addForwardPass = [&](const char* name, FrameBufferInfo& target, ForwardQueue queue,
         RenderGraphResourceHandle transmission = {}, TransparentFogInputs fogInputs = {}) {
         auto resources = lightingResources;
@@ -1339,25 +1396,25 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
                             attachment.attachment = static_cast<unsigned>(combined.colorAttachments.size());
                             combined.colorAttachments.push_back(attachment);
                         }
-                        return (*forward)(context, inputs, combined, queue, transmission, fogInputs);
+                        return forward->draw(context, inputs, combined, queue, transmission, fogInputs);
                     }
                 }
-                return (*forward)(context, inputs, target, queue, transmission, fogInputs);
+                return forward->draw(context, inputs, target, queue, transmission, fogInputs);
             });
     };
     const bool traceReflections = wantsReflectionTrace && surface.normalRoughness.isValid();
-    const bool wantsTransmission = (!multisampled || canResolveDepth) && std::any_of(renderQueue->transparentOrder.begin(),
+    const bool wantsTransmission = (!multisampled || scene.canResolveDepth) && std::any_of(renderQueue->transparentOrder.begin(),
         renderQueue->transparentOrder.end(), [&](std::size_t index) {
             const auto& item = renderQueue->items[index];
             return item.material && item.material->hasTransmission() && item.shader().name == ShaderLibrary::DefaultLitShaderName();
         });
     // 需要采样深度或不透明背景时在不透明绘制后解析，后续透明与合成统一使用解析后的附件。
     // 普通透明保留多采样覆盖，最后仅解析两张颜色附件。
-    const bool resolveOpaque = multisampled && canResolveDepth &&
-        (consumer != SceneSampleFallback::None || wantsTransmission || weighted || billboards);
+    const bool resolveOpaque = multisampled && scene.canResolveDepth &&
+        (scene.consumer != SceneSampleFallback::None || wantsTransmission || weighted || scene.billboards);
     const bool exportOpaque = (!multisampled || resolveOpaque) && options.exportOpaqueColor;
-    const bool splitTransparency = (resolveOpaque || exportOpaque || traceReflections || ao.full.isValid() || wantsTransmission || weighted || fog ||
-        hasVolumePath || wantsToonOutline) && !renderQueue->transparentOrder.empty();
+    const bool splitTransparency = (resolveOpaque || exportOpaque || traceReflections || ao.full.isValid() || wantsTransmission || weighted || scene.fog ||
+        scene.hasVolumePath || wantsToonOutline) && !renderQueue->transparentOrder.empty();
     auto scenePass = addForwardPass(splitTransparency ? "sceneOpaque" : "scenePass", drawTarget.framebuffer(),
         splitTransparency ? ForwardQueue::Opaque : ForwardQueue::Both);
     ScenePassOutput output;
@@ -1400,30 +1457,30 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     FroxelFogGrid fogGrid;
     if (!options.froxelFog.enabled) froxelFog_.reset();
     if (froxelFog_) froxelFog_->trimImagesToBudget(options.froxelFog.imageBudgetBytes);
-    if (wantsFroxelFog) {
+    if (scene.wantsFroxelFog) {
         if (!froxelFog_) froxelFog_ = std::make_unique<FroxelFog>();
-        fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), fog ? &*fog : nullptr,
-            requestedFog.maxDistance, options.time, input.fogMedia, options.froxelFog,
+        fogGrid = froxelFog_->schedule(rg, renderContext_, shaders, view, targetExtent(), scene.fog ? &*scene.fog : nullptr,
+            options.analyticFog.maxDistance, options.time, input.fogMedia, options.froxelFog,
             {mainLight, shadowTarget.handle, shadowAtlas.handle, lightSpaceMatrix, cascades ? &*cascades : nullptr,
                 shadowTarget.tilesToRender == 0, shadowAtlas.tilesToRender == 0},
-            volumeGrid, {local.handle, localShadowPlan.get(), local.tilesToRender != 0}, fogHistory, froxelFogStats_);
+            forward->lightingPlan.volumeGrid, {forward->lightingPlan.local.handle, &forward->lightingPlan.shadows, forward->lightingPlan.local.tilesToRender != 0}, fogHistory, froxelFogStats_);
     }
     RenderGraphResourceHandle fogDebug;
-    if (fog || fogGrid.composite) {
+    if (scene.fog || fogGrid.composite) {
         if (!fullscreenQuad_) fullscreenQuad_ = createFullscreenQuad(renderContext_);
         if (fullscreenQuad_) {
             if (fogFramebuffer_.colorAttachments.empty()) {
                 fogFramebuffer_.colorAttachments = framebuffer.colorAttachments;
                 for (auto& attachment : fogFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
             }
-            addSceneFogPass(rg, shaders, *fullscreenQuad_, fogFramebuffer_, sceneTarget, bloomMask, depth, view, fog, fogGrid,
+            addSceneFogPass(rg, shaders, *fullscreenQuad_, fogFramebuffer_, sceneTarget, bloomMask, depth, view, scene.fog, fogGrid,
                 sceneFogStatus_, froxelFogStats_);
             fogDebug = addFroxelDebugSlice(rg, shaders, *fullscreenQuad_, fogGrid, options.froxelFog.debugView,
                 options.froxelFog.debugSlice, froxelFogStats_);
         }
     }
     if (splitTransparency) {
-        const TransparentFogInputs fogInputs{fog, fogGrid, targetExtent()};
+        const TransparentFogInputs fogInputs{scene.fog, fogGrid, targetExtent()};
         if (transparentFramebuffer_.colorAttachments.empty()) {
             transparentFramebuffer_.colorAttachments = framebuffer.colorAttachments;
             for (auto& attachment : transparentFramebuffer_.colorAttachments) attachment.action = AttachmentAction::Load;
@@ -1437,7 +1494,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
             if (fullscreenQuad_) addWeightedTransparency(rg, shaders, *fullscreenQuad_, sceneTarget, bloomMask, depth,
                 transparentFramebuffer_, std::move(weightedInputs),
                 [forward, fogInputs](RenderContext* context, const RenderGraphPassInputs& inputs, FrameBufferInfo& target) {
-                    return (*forward)(context, inputs, target, ForwardQueue::Weighted, {}, fogInputs);
+                    return forward->draw(context, inputs, target, ForwardQueue::Weighted, {}, fogInputs);
                 },
                 [this, weighted] {
                     weightedTransparencyDraws_ = static_cast<std::uint32_t>(weighted->weightedOrder.size());
@@ -1457,15 +1514,15 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         addSceneResolve(rg, drawTarget, *sceneTarget_, scenePass, output.hdr, bloomMask, nullptr);
     } else {
         output.singleSampleDepth = depth;
-        if (billboards) output.billboards = input.billboards;
+        if (scene.billboards) output.billboards = input.billboards;
         if (options.needsSceneVelocity() || options.usesShutterBlur()) output.surfaceQueue = renderQueue;
     }
     output.emissiveMask = bloomMask;
-    output.clusterLights = grid;
+    output.clusterLights = forward->lightingPlan.grid;
     output.ambientOcclusion = ao.full;
     output.ambientOcclusionHalf = ao.half;
     output.screenSpaceAoAlgorithm = ao.algorithm;
-    output.globalFog = fog;
+    output.globalFog = scene.fog;
     output.fogStatus = &sceneFogStatus_;
     output.integratedFog = fogGrid.integrated;
     output.fogDebug = fogDebug;

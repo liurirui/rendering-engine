@@ -19,6 +19,7 @@ NAMESPACE_START
 class AssetManager;
 struct CameraView;
 struct ClusterLightGrid;
+struct LocalLights;
 struct DirectionalShadowCascades;
 class DirectionLight;
 class Shader;
@@ -90,6 +91,13 @@ public:
     std::uint32_t transparentFogDraws() const { return transparentFogDraws_; }
 
 private:
+    struct ScenePlan;
+    struct LocalLightingPlan;
+    struct ForwardPass;
+    ScenePlan planScene(const RenderFrameInput& input, const CameraView& view, const RenderFrameOptions& options,
+        const DirectionLight* mainLight, const RenderQueue& renderQueue, bool hasLocalLights);
+    LocalLightingPlan scheduleLocalLighting(RenderGraph& rg, const CameraView& view, const RenderFrameOptions& options,
+        const std::shared_ptr<RenderQueue>& renderQueue, LocalLights& localLights, bool wantsLocalAtlas, bool canBuildVolumeClusters);
     void resetFrameStats(const RenderFrameOptions& options);
     std::shared_ptr<RenderQueue> buildRenderQueue(const RenderFrameInput& input, const CameraView& view,
         const RenderFrameOptions& options, bool shadowCasters);
