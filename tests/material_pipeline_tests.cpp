@@ -5566,17 +5566,37 @@ static void verifyLakeSurface(FaultInjectingContext& context) {
     lake->material.refractiveIndex = 1.333f;
     lake->material.transmissionThickness = 5.f;
     input.instances.back().materialAsset = lake;
-    const auto image = readColor(context, renderer.renderFrame(input, camera, options).color);
-    int bands = 0;
-    bool inside = false;
-    for (int y = 0; y < context.windowsHeight; ++y) {
-        const auto pixel = image[y * context.windowsWidth + context.windowsWidth / 2];
-        const bool red = pixel.r > pixel.g + .5f;
-        if (red && !inside) ++bands;
-        inside = red;
-    }
+    struct StripeCoverage {
+        int bands = 0;
+        int rows = 0;
+    };
+    const auto measureStripe = [&] {
+        const auto pixels = readColor(context, renderer.renderFrame(input, camera, options).color);
+        StripeCoverage coverage;
+        bool inside = false;
+        for (int y = 0; y < context.windowsHeight; ++y) {
+            const auto pixel = pixels[y * context.windowsWidth + context.windowsWidth / 2];
+            const bool red = pixel.r > pixel.g + .5f;
+            if (red && !inside) ++coverage.bands;
+            if (red) ++coverage.rows;
+            inside = red;
+        }
+        return coverage;
+    };
+    const int bands = measureStripe().bands;
     std::cout << "OpenGL refracted lake stripe count=" << bands << '\n';
     require(bands == 1, "lake refraction lost or duplicated the submerged stripe at the viewport edge");
+
+    // 64×64、垂直视场 45° 时，下缘首行中心射线在 y=-6 的交点为 z≈-2.159。
+    // 先确认背景只亮一行，再检查折射没有把边缘纹素扩展成整片色带。
+    bottom.worldMatrix[2].z = .0006f;
+    bottom.worldMatrix[3].z = -2.159f;
+    const int throughWater = measureStripe().rows;
+    input.instances.pop_back();
+    const int background = measureStripe().rows;
+    std::cout << "OpenGL lake border rows background=" << background << " refracted=" << throughWater << std::endl;
+    // 单行亮带经双线性过滤可影响相邻行，不应铺满视口边缘。
+    require(background == 1 && throughWater <= 2, "lake refraction stretched the last background texel");
 }
 
 static void verifyModelQueue(FaultInjectingContext& context) {

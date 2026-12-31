@@ -885,7 +885,7 @@ bool ShaderLibrary::compileRecord(ProgramRecord& record, bool isReload) {
     // 校验展开后、注入宏前的源码。更新指纹前须核对速度输出、实例矩阵和不透明片元的材质读取。
     const bool standardSurface = renderContext_.backend() == RenderBackend::OpenGL && geometryPath.empty() &&
         record.pass == ShaderPassType::Forward && record.techniqueName == DefaultLitShaderName() &&
-        sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0xa909ed1df0d37bfaull;
+        sourceHash(vertex.text) == 0x37248925106862b2ull && sourceHash(fragment.text) == 0x6b6c140a04d7d72dull;
     record.standardSurfaceRevision = standardSurface ? record.shader->programRevision() : 0;
     record.standardVelocityRevision = standardVelocityDefines(record.defines) ? record.standardSurfaceRevision : 0;
     if (!hadProgram) {
