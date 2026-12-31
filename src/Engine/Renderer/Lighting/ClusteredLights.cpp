@@ -43,7 +43,8 @@ void importBuffer(RenderGraph& graph, ClusterLightBuffer& buffer, bool initializ
 
 std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, const ClusterLightBuildPrograms& programs,
     RenderGraph& graph, const LocalLights& localLights, const CameraView& view, glm::ivec2 sceneExtent,
-    float nearDepth, float farDepth, std::uint32_t indexCapacity, bool readBackLists) {
+    float nearDepth, float farDepth, std::uint32_t indexCapacity, ClusterReadback mode) {
+    const bool readBackLists = mode == ClusterReadback::Lists;
     const auto capabilities = context.computeCapabilities();
     if (!capabilities || localLights.data.empty() || sceneExtent.x <= 0 || sceneExtent.y <= 0 ||
         !std::isfinite(nearDepth) || !std::isfinite(farDepth) || nearDepth <= 0.f || farDepth <= nearDepth ||
@@ -85,7 +86,8 @@ std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, 
     const auto listAccess = readBackLists ? BufferHostAccess::Readback : BufferHostAccess::None;
     grid->spans = allocateBuffer(context, "lighting/cluster-spans", static_cast<std::size_t>(clusterCount) * sizeof(ClusterLightSpan), nullptr, listAccess);
     grid->indices = allocateBuffer(context, "lighting/cluster-indices", static_cast<std::size_t>(indexCount) * sizeof(std::uint32_t), nullptr, listAccess);
-    grid->metrics = allocateBuffer(context, "lighting/cluster-metrics", sizeof(ClusterLightMetrics), nullptr, BufferHostAccess::Readback);
+    grid->metrics = allocateBuffer(context, "lighting/cluster-metrics", sizeof(ClusterLightMetrics), nullptr,
+        mode == ClusterReadback::None ? BufferHostAccess::None : BufferHostAccess::Readback);
     if (!grid->parameters.native || !counts->native || !grid->lights.native || !grid->spans.native ||
         !grid->indices.native || !grid->metrics.native) return {};
 
@@ -119,6 +121,9 @@ std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, 
                 grid->spans.binding(2, inputs), grid->indices.binding(3, inputs)};
             return rhi->dispatch(*fill, bindings, {groups, 1, 1}) ? Result::Success : Result::Failed;
         });
+    // 独立体积灯表没有宿主读回者。雾阶段未建成时允许整条建表链被裁剪。
+    if (mode == ClusterReadback::None) return grid;
+
     // Prefix 统计可写入的索引数，必须等本帧 Fill 成功，才能把该数值报告为已写入。
     auto completedIndices = grid->indices.access(readBackLists ? Access::HostRead : Access::StorageRead);
     completedIndices.producer = fillPass;

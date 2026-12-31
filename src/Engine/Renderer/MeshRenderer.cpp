@@ -980,7 +980,7 @@ void MeshRenderer::resetFrameStats(const RenderFrameOptions& options) {
 }
 
 std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInput& input, const CameraView& view,
-    const RenderFrameOptions& options) {
+    const RenderFrameOptions& options, bool shadowCasters) {
     auto renderQueue = std::make_shared<RenderQueue>();
     // 只借用上一视图的数量估算容量。资源、可见性和顺序均由本次输入决定。
     const auto count = input.instances.size();
@@ -988,7 +988,8 @@ std::shared_ptr<RenderQueue> MeshRenderer::buildRenderQueue(const RenderFrameInp
     renderQueue->shadowOrder.reserve((std::min<std::size_t>)(lastRenderStats_->shadowItems, count));
     renderQueue->transparentOrder.reserve((std::min<std::size_t>)(lastRenderStats_->transparentItems, count));
     const bool shelter = options.surfaceWeather.active() && renderContext_.backend() == RenderBackend::OpenGL;
-    RenderQueueBuilder().build(input, view, *renderQueue, &renderContext_, shelter);
+    const auto casters = shelter ? CasterMode::Shelter : shadowCasters ? CasterMode::Shadows : CasterMode::None;
+    RenderQueueBuilder().build(input, view, *renderQueue, &renderContext_, casters);
     auto& shaders = assetManager_.getShaderLibrary();
     // 同一帧的形变深度程序只区分关节容量和表情输入。失败不复用，下一项仍可重新解析。
     const RenderItem* lastDeformedCaster = nullptr;
@@ -1050,9 +1051,15 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (!hasValidTarget()) return {};
     // 前向 PBR 阶段使用场景数据、材质数据和共享的 MeshResource 提交绘制。
     updateEnvironment(input.environmentHdrPath);
-    auto renderQueue = buildRenderQueue(input, view, options);
     auto& shaders = assetManager_.getShaderLibrary();
     const auto* mainLight = input.directionalLight && input.directionalLight->isActive() ? input.directionalLight : nullptr;
+    auto localLights = collectLocalLights(input);
+    const bool wantsLocalAtlas = std::any_of(localLights.data.begin(), localLights.data.end(), [](const LocalLightData& light) {
+        return light.castShadows != 0;
+    });
+    const bool directionalShadows = mainLight && mainLight->shadowSettings.width > 0 && mainLight->shadowSettings.height > 0;
+    const bool localCasters = wantsLocalAtlas && options.localShadows.tileBudget && options.localShadows.tileResolution;
+    auto renderQueue = buildRenderQueue(input, view, options, directionalShadows || localCasters);
     glm::mat4 lightSpaceMatrix(1.0f);
     const auto& shadowView = stableView ? *stableView : view;
     const auto plan = mainLight ? planDirectionalShadows(shadowView, mainLight->getDirection(),
@@ -1065,7 +1072,6 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     }
     const auto shadowAtlas = cascades ? addCascadeShadowPass(*cascades, mainLight->shadowSettings.width,
         mainLight->shadowSettings.height, renderQueue, rg) : ShadowInput{};
-    auto localLights = collectLocalLights(input);
     localLightStats_.clippedPointLights = localLights.pointCount - localLights.fixedPointCount();
     localLightStats_.clippedSpotLights = localLights.data.size() - localLights.pointCount - localLights.fixedSpotCount();
     const bool clipsFixedLights = localLightStats_.clippedPointLights || localLightStats_.clippedSpotLights;
@@ -1118,20 +1124,17 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
         requestedFog.maxDistance > Camera::nearPlane && options.froxelFog.localLighting.enabled &&
         options.froxelFog.localLighting.maxLightsPerVoxel > 0 && !localLights.data.empty() &&
         compute->maxStorageBuffersPerStage >= 8 && compute->maxStorageBufferBindings >= 12;
-    const bool wantsLocalAtlas = std::any_of(localLights.data.begin(), localLights.data.end(), [](const LocalLightData& light) {
-        return light.castShadows != 0;
-    });
     const auto device = wantsLocalAtlas ? renderContext_.deviceInfo() : std::nullopt;
     const auto maxShadowExtent = device ? device->maxTexture2DDimension : 2048u;
     auto localShadows = planLocalShadows(localLights, options.localShadows, maxShadowExtent, canBuildClusters);
     if (!clusterPrograms && canBuildVolumeClusters) clusterPrograms = shaders.getClusterLightBuildPrograms();
-    const auto buildGrid = [&](float farDepth) -> std::shared_ptr<ClusterLightGrid> {
+    const auto buildGrid = [&](float farDepth, ClusterReadback readback) -> std::shared_ptr<ClusterLightGrid> {
         return clusterPrograms ? addClusterLightPasses(renderContext_, *clusterPrograms, rg, localLights, view, targetExtent(),
-            Camera::nearPlane, farDepth, options.localLighting.indexCapacity) : nullptr;
+            Camera::nearPlane, farDepth, options.localLighting.indexCapacity, readback) : nullptr;
     };
     std::shared_ptr<ClusterLightGrid> grid;
     if (canBuildClusters) {
-        grid = buildGrid(Camera::farPlane);
+        grid = buildGrid(Camera::farPlane, ClusterReadback::Metrics);
         if (grid) {
             localLightStats_.clusterDimensions = grid->dimensions;
             localLightStats_.indexCapacity = grid->indexCapacity;
@@ -1144,7 +1147,7 @@ ScenePassOutput MeshRenderer::render(const RenderFrameInput& input, const Camera
     if (canBuildVolumeClusters) {
         // 只有覆盖雾距的表面灯表才能复用。扩大的范围用独立灯表，保留表面簇边界和索引预算。
         const float fogFar = (std::max)(Camera::farPlane, requestedFog.maxDistance);
-        volumeGrid = canBuildClusters && fogFar == Camera::farPlane ? grid : buildGrid(fogFar);
+        volumeGrid = canBuildClusters && fogFar == Camera::farPlane ? grid : buildGrid(fogFar, ClusterReadback::None);
     }
     const auto local = addLocalShadowPass(localShadows, renderQueue, rg);
     localShadowStats_.requestedTiles = localShadows.stats.requestedTiles;

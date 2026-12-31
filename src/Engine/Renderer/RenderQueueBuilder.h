@@ -20,10 +20,13 @@ private:
     glm::vec4 planes_[6]{};
 };
 
+// 降水遮挡与阴影共用投影体，另为风动几何保留静止姿态。
+enum class CasterMode { None, Shadows, Shelter };
+
 class RenderQueueBuilder {
 public:
     void build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output, RenderContext* context = nullptr,
-        bool prepareShelter = false) const;
+        CasterMode casters = CasterMode::Shadows) const;
 };
 
 NAMESPACE_END

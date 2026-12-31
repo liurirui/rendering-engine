@@ -51,10 +51,12 @@ struct ClusterLightGrid {
     std::shared_ptr<const FrameSubmission> metricsSubmission;
 };
 
+enum class ClusterReadback { None, Metrics, Lists };
+
 // 按当前帧实际视口与透视投影构建覆盖 nearDepth 到 farDepth 的整段视空间光表。
 // 导出的 GPU 区间由返回对象和已登记的阶段共用，随图资源生命周期释放。
 std::shared_ptr<ClusterLightGrid> addClusterLightPasses(RenderContext& context, const ClusterLightBuildPrograms& programs,
     RenderGraph& graph, const LocalLights& localLights, const CameraView& view, glm::ivec2 sceneExtent,
-    float nearDepth, float farDepth, std::uint32_t indexCapacity, bool readBackLists = false);
+    float nearDepth, float farDepth, std::uint32_t indexCapacity, ClusterReadback readback);
 
 NAMESPACE_END

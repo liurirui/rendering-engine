@@ -208,7 +208,7 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
     auto address = originalAddress;
     const auto producer = readSource(producerPath);
     const auto previousGraph = renderer.getLastRenderGraphStats();
-    // 反转灯表的 Z 排列，同时只让生产端编译失败。新版消费者必须拒绝仍在工作的旧表。
+    // 反转灯表的 Z 排列，同时只让生产端编译失败。新版消费者必须拒绝旧表，且整条建表链应被裁剪。
     constexpr std::string_view decode = "rowAndSlice / dimensions.y";
     constexpr std::string_view encode = "cell.z * dimensions.y";
     const auto decodeAt = address.find(decode);
@@ -225,8 +225,8 @@ void verifyFroxelLocalLighting(realtimerenderingengine::RenderContext& context, 
     const auto fallbackGraph = renderer.getLastRenderGraphStats();
     const float mismatchError = glm::length(mismatched - expected(0, glm::vec3(0.f, 2.f / 12.5663706f, 0.f)));
     require(fallbackGraph.passCount == previousGraph.passCount && fallbackGraph.skippedPassCount == 0 &&
-        fallbackGraph.culledPassCount == previousGraph.culledPassCount && mismatchError < .002f,
-        "an older but still executing cluster builder was mixed with a reloaded volume consumer");
+        fallbackGraph.culledPassCount == previousGraph.culledPassCount + 3 && mismatchError < .002f,
+        "unused cluster builder was not culled after a volume contract change");
     files.write(producerPath, producer);
     shaders.requestReload();
     const auto restored = render(FroxelLocalLightingStatus::Clustered, FroxelDirectionalLightingStatus::Unshadowed);

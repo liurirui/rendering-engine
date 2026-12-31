@@ -128,6 +128,8 @@ Renderer 在执行前通过 `RenderGraph::exportTexture` 分别登记 HDR 与显
 
 `RenderedFrame::color` 是线性 HDR。显式开启 `RenderFrameOptions::display.enabled` 后，`displayColor` 提供 Tone Mapping 后的 `RGBA16_Float` 线性颜色。关闭显示处理或 Tone Mapping 未成功时，`displayColor` 为空，HDR 仍可消费。开启 FXAA 时，边缘判定使用感知亮度估计，滤波从线性纹理采样，像素步长由输入纹理尺寸计算。`DisplayOptions::fxaaQuality` 默认 High，使用八步端点搜索和 0.75 亚像素强度。Low 使用四步，提高低对比跳过阈值，将亚像素强度设为 0.5。FXAA 未写入时回退到同帧的 Tone Mapping 结果。两种颜色都借用到下一次渲染、resize 或 Renderer 析构，`render()` 继续仅返回 HDR。
 
+投影体队列仅在存在方向光阴影、可申请投影的局部灯或降水遮挡时准备。分析器的 shadowItems 统计本帧实际收集的候选数量，包含可能影响画面的屏外投影体。表面光照的分簇灯表保留按需统计入口，独立体积灯表只供 GPU 读取。体积注入无法使用独立灯表时，帧图可裁剪计数、前缀和填充三个阶段。
+
 Renderer 把 `resize(width, height)` 接受的物理帧缓冲尺寸作为显示网格。关闭 SSAA 时，场景网格按 `RenderFrameOptions::renderScale` 逐轴四舍五入，每轴最少 1 像素。默认倍率为 1.0，非有限值或非正值回到 1.0，大于 1.0 的请求限制为 1.0。Renderer 只在场景目标准备成功后提交有效尺寸对和倍率，失败时保留此前的尺寸、倍率和历史。普通路径的 resize 沿用已接受的倍率，后续提交按该帧选项重新决定。SSAA 激活后，resize 只更新显示请求，提交时先验算目标尺寸和预算。两个 Viewer 均按帧检查物理帧缓冲。实际场景或显示尺寸改变后释放旧网格的历史和池内目标；四舍五入结果相同的倍率共享历史。投影采用显示宽高比，场景深度、速度、抖动及按场景像素定义的镜头半径沿用场景尺寸。Tone Mapping 在显示网格双线性读取 HDR 候选，FXAA、SMAA 和时域诊断也写显示尺寸。
 
 `RenderFrameOptions::dynamicResolution` 默认关闭。开启后，Renderer 为当前视口读取较早完成的帧图 GPU 区间。区间包括场景重建和显示处理，呈现及工作台 UI 独立于计时。控制器用最近八个有效样本求平均，超过目标耗时的 108% 时降低倍率，低于 85% 时尝试恢复。每次移动 1/16，限制在 `minimumScale` 与 `renderScale` 之间。切档后重新采样，经过十二个新档的有效样本后才允许再切档。窗口尺寸变化沿用此前倍率并清空窗口，切换视口或预算则从上限重新测量。相同控制配置下，切档前提交的旧档位计时按标签丢弃。只有场景 HDR 发布成功且场景目标匹配时记录样本。`RenderedFrame::dynamicResolution` 报告模式、计时能力、目标倍率与已读均值，实际附件尺寸以 `sceneExtent` 和 `displayExtent` 为准。无计时能力或样本期间沿用当前倍率。

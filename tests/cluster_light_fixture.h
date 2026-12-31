@@ -67,10 +67,10 @@ void verifyClusterLightLists(RenderContext& context, const char* backend, BeginF
     files.write(addressSource, readSource(addressSource));
     ShaderLibrary library(context);
     library.setRootPath(files.root.generic_string());
-    const auto schedule = [&](RenderGraph& graph, std::uint32_t capacity, bool readBackLists = false) {
+    const auto schedule = [&](RenderGraph& graph, std::uint32_t capacity, ClusterReadback readback = ClusterReadback::Metrics) {
         const auto programs = library.getClusterLightBuildPrograms();
         return programs ? addClusterLightPasses(context, *programs, graph, lights, view, extent, nearDepth, farDepth,
-            capacity, readBackLists) : nullptr;
+            capacity, readback) : nullptr;
     };
 
     struct Readback {
@@ -82,7 +82,7 @@ void verifyClusterLightLists(RenderContext& context, const char* backend, BeginF
     const auto capture = [&](std::uint32_t capacity) {
         RenderGraph graph;
         beginFrame();
-        const auto grid = schedule(graph, capacity, true);
+        const auto grid = schedule(graph, capacity, ClusterReadback::Lists);
         const bool ran = grid && graph.executeForOutputs(&context) && graph.stats().failedPassCount == 0 &&
             graph.stats().skippedPassCount == 0 && grid->metricsReady;
         submitFrame();
@@ -161,6 +161,16 @@ void verifyClusterLightLists(RenderContext& context, const char* backend, BeginF
         emptyBudget.metrics.overflowIndices == full.metrics.requestedIndices &&
         std::all_of(emptyBudget.spans.begin(), emptyBudget.spans.end(), [](const auto& span) { return !span.offset && !span.count; }),
         "zero index budget published a nonempty list");
+
+    {
+        RenderGraph graph;
+        beginFrame();
+        const auto grid = schedule(graph, 7, ClusterReadback::None);
+        const bool executed = grid && graph.executeForOutputs(&context);
+        submitFrame();
+        require(executed && graph.stats().culledPassCount == 3 && !grid->metricsReady,
+            "unused volume light grid kept compute passes");
+    }
 
     const auto verifyMetricsOnly = [&](bool failFill) {
         RenderGraph graph;

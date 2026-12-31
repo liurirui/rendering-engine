@@ -6469,6 +6469,9 @@ void main() {
             independentlyHidden->setVisible(false);
             RenderFrameOptions visibilityOptions;
             visibilityOptions.clearColor = clearColor;
+            require(renderer.render(visibilityScene, camera, visibilityOptions) &&
+                renderer.getRenderStats().visibleItems == 1 && renderer.getRenderStats().shadowItems == 0,
+                "unlit scene prepared shadow casters");
             visibilityScene.addDirectionalLight(glm::vec3(-.5f, -.8f, -.5f), glm::vec3(1), 2.0f);
             const auto expectVisibility = [&](bool visible) {
                 const auto* frame = renderer.render(visibilityScene, camera, visibilityOptions);

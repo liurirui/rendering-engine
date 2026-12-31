@@ -105,9 +105,9 @@ bool Frustum::intersects(const Bounds& bounds) const {
 }
 
 void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& view, RenderQueue& output,
-    RenderContext* context, bool prepareShelter) const {
+    RenderContext* context, CasterMode casters) const {
     output.clear();
-    const auto windCount = prepareShelter ? std::count_if(input.instances.begin(), input.instances.end(),
+    const auto windCount = casters == CasterMode::Shelter ? std::count_if(input.instances.begin(), input.instances.end(),
         [](const RenderInstance& instance) { return instance.shelterHeightAxis.has_value(); }) : 0;
     output.items.reserve(input.instances.size() + windCount);
     std::vector<std::size_t> shelterIndex;
@@ -170,7 +170,7 @@ void RenderQueueBuilder::build(const RenderFrameInput& input, const CameraView& 
         }
 
         const bool visible = skybox || frustum.intersects(item.worldBounds);
-        const bool castsOpaqueShadow = item.castShadows && !item.transparent;
+        const bool castsOpaqueShadow = casters != CasterMode::None && item.castShadows && !item.transparent;
         // 相机视野外的物体仍可能向画面内投影。
         if (!visible && !castsOpaqueShadow) {
             ++output.stats.culledItems;

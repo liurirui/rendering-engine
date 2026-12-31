@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <Base/Constants.h>
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderGraph/RenderGraphResource.h>
@@ -92,7 +92,7 @@ public:
 private:
     void resetFrameStats(const RenderFrameOptions& options);
     std::shared_ptr<RenderQueue> buildRenderQueue(const RenderFrameInput& input, const CameraView& view,
-        const RenderFrameOptions& options);
+        const RenderFrameOptions& options, bool shadowCasters);
 
     struct ShadowInput {
         RenderGraphResourceHandle handle;

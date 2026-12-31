@@ -107,7 +107,8 @@ inline void verify() {
             throw std::runtime_error("restored light projection mismatch");
         const int width = settings.width;
         settings.width = 0;
-        if (!(capture().red() - shaded.red() > .2f))
+        const auto disabled = capture(0);
+        if (disabled.draws || !(disabled.red() - shaded.red() > .2f))
             throw std::runtime_error("disabled shadow still affected receiver");
         settings.width = width;
         // 允许保留未改变的有效深度，或重新绘制一次；不能使用空的同尺寸目标。
