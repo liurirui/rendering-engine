@@ -16,6 +16,7 @@ set(EDITOR_UI_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/EditorDiagnostics.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EditorInspector.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EditorSettings.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/EditorViewport.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EditorUI.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/EditorUI.h"
 )

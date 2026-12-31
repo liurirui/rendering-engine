@@ -113,6 +113,10 @@ private:
         ProjectDocument& document, bool filtered = false);
     char search_[128]{};
     std::unordered_set<std::uint64_t> matchingNodes_;
+    // 输入使用用户实际看到的上一帧，叠加层使用本帧的稳定投影和可见区域。
+    void interactViewport(Scene& scene, ProjectDocument& document, const PresentedViewport& previous,
+        const WorkbenchActions& actions);
+    void drawViewportOverlay(Scene& scene, Mesh* selectedMesh, const CameraView& view, const WorkspaceLayout& layout);
     bool transformGizmo(const Scene& scene, const Bounds& selectionBounds, const CameraView& view,
         const WorkspaceRect& image, float uiScale, ProjectDocument* input);
     bool applyGizmoDelta(ProjectTransforms& transforms, const CameraView& view, const glm::vec2& viewportSize,
@@ -210,7 +214,6 @@ private:
     int activeGizmoAxis_ = -1;
     glm::vec2 gizmoDragStartMouse_ = glm::vec2(0.0f);
     glm::vec2 gizmoDragAxisScreen_ = glm::vec2(1.0f, 0.0f);
-    glm::vec3 gizmoPivot_ = glm::vec3(0.0f);
     glm::vec3 gizmoAxisWorld_ = glm::vec3(1.0f, 0.0f, 0.0f);
     TransformAxisSpace space_ = TransformAxisSpace::World;
     bool snap_ = false;
