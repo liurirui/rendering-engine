@@ -11,6 +11,24 @@ void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+void verifyActiveSun() {
+    Scene scene("sun selection");
+    const glm::vec3 direction(0.f, -1.f, 0.f);
+    auto& first = *scene.addDirectionalLight(direction, glm::vec3(1.f), 0.f).getLight();
+    auto& second = *scene.addDirectionalLight(direction, glm::vec3(1.f), 5.f).getLight();
+    const auto intensity = [&] {
+        const auto frame = extractRenderFrameInput(scene);
+        return frame.directionalLight ? frame.directionalLight->getIntensity() : -1.f;
+    };
+    require(intensity() == 5.f, "zero intensity sun masked an active sun");
+    first.intensity = 2.f;
+    require(intensity() == 2.f, "sun priority changed");
+    first.enabled = false;
+    require(intensity() == 5.f, "disabled sun masked an active sun");
+    second.intensity = 0.f;
+    require(!extractRenderFrameInput(scene).directionalLight, "inactive sun selected");
+}
+
 RenderFrameInput verifyHierarchy() {
     Scene scene("node lights");
     auto& lamp = scene.addSpotLight({1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, glm::vec3(1.f), 18.f);
@@ -66,6 +84,7 @@ RenderFrameInput verifyHierarchy() {
 }
 
 int main() try {
+    verifyActiveSun();
     const auto frame = verifyHierarchy();
     require(frame.spotLights.at(0)->getDirection().y > .999f && frame.directionalLight->getIntensity() == 1.f,
         "old frame did not retain its lights after scene destruction");

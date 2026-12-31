@@ -45,7 +45,9 @@ std::unique_ptr<Light> snapshotLight(const SceneNode& node) {
 void appendLight(RenderFrameInput& input, const Light& light) {
     if (const auto* spot = dynamic_cast<const SpotLight*>(&light)) input.spotLights.push_back(spot);
     else if (const auto* point = dynamic_cast<const PointLight*>(&light)) input.pointLights.push_back(point);
-    else if (!input.directionalLight) input.directionalLight = dynamic_cast<const DirectionLight*>(&light);
+    else if (const auto* sun = dynamic_cast<const DirectionLight*>(&light)) {
+        if (!input.directionalLight && sun->isActive()) input.directionalLight = sun;
+    }
 }
 }
 
