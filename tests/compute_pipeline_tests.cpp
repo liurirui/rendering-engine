@@ -1,3 +1,4 @@
+#include "gpu_test_arguments.h"
 #include <Engine/Base/Logger.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/RHI/OpenGL/OpenGLRenderContext.h>
@@ -606,6 +607,10 @@ void verifyStorageBuffer(OpenGLRenderContext& context, const ComputeCapabilities
 }
 
 int main(int argc, char** argv) {
+    if (!gpu_test::validArguments(gpu_test::Suite::Compute, argc, argv)) {
+        std::cerr << "Invalid GPU test arguments\n";
+        return 2;
+    }
     if (!glfwInit()) return 1;
     const std::string_view testMode = argc == 2 ? argv[1] : "";
     const bool rasterOnly = testMode == "--verify-luminance-raster";
@@ -868,6 +873,8 @@ int main(int argc, char** argv) {
                 std::cout << "OpenGL RGBA32F storage images are unavailable\n";
                 result = 77;
             }
+        } else if (argc != 1) {
+            throw std::runtime_error("unhandled compute test mode");
         } else if (const auto capabilities = context.computeCapabilities()) {
             verifyStorageBuffer(context, *capabilities);
         } else {

@@ -1,3 +1,4 @@
+#include "gpu_test_arguments.h"
 #include <glad.h>
 #include "mesh_upload_fixture.h"
 #include <Engine/Assets/AssetManager.h>
@@ -7306,6 +7307,10 @@ void verifyVulkanValidationRecovery(VulkanRenderContext& context, VkInstance ins
 } // 匿名命名空间结束
 
 int main(int argc, char** argv) {
+    if (!gpu_test::validArguments(gpu_test::Suite::Parity, argc, argv)) {
+        std::cerr << "Invalid GPU test arguments\n";
+        return 2;
+    }
     if (!glfwInit()) return 1;
     Logger::Initialize("logs/backend-parity", false);
     int result = 0;
@@ -7972,6 +7977,8 @@ void main() { outputData.value = 1.0lf; }
         }
         constexpr std::string_view sectionPrefix = "--parity-";
         const bool selectedSection = testMode.substr(0, sectionPrefix.size()) == sectionPrefix;
+        require(argc == 1 || selectedSection || testMode == "--capture-taa" ||
+            selectBenchmark(std::string(testMode)).has_value(), "unhandled backend test mode");
         unsigned int expectedDiagnostics = 0;
         bool verified = false;
         const auto runParitySection = [&](std::string_view name, const auto& verify) {
