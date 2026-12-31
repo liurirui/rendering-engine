@@ -83,6 +83,8 @@ inline void verifyWeather(AssetManager& assets) {
     weather.advanceSurface(surface, 4.);
     RenderFrameOptions frame;
     weather.applyToFrame(frame, surface);
+    check(glm::length(frame.vegetationWind) > 1.f && std::abs(frame.vegetationWind.y / frame.vegetationWind.x - .27f) < .001f,
+        "wind did not reach vegetation in the particle drift direction");
     check(surface.wetness == .42f && surface.snow == .5f && surface.puddles > .3f &&
         surface.rippleStrength == 0.f && frame.screenSpaceReflection.enabled, "manual rain or snow timing lost on disk");
     Weather drying;

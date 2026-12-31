@@ -3,7 +3,7 @@
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderGraph/RenderGraphResource.h>
 #include <Renderer/RenderFrameOptions.h>
-#include <Renderer/Billboard.h>
+#include <Base/Billboard.h>
 #include <Renderer/Surface/Precipitation.h>
 #include <Renderer/Surface/SceneVelocityPass.h>
 #include <Renderer/Volume/AnalyticFog.h>

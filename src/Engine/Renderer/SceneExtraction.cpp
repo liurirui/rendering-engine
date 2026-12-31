@@ -1,10 +1,8 @@
-#include "SceneRendering.h"
-#include "Scene.h"
+#include "SceneExtraction.h"
+#include <Scene/Scene.h>
 #include <Assets/AssetTypes.h>
 #include <Assets/MeshResource.h>
-#include <Renderer/Renderer.h>
-#include <Renderer/MeshLod.h>
-#include <chrono>
+#include <cmath>
 #include <map>
 #include <utility>
 
@@ -49,9 +47,20 @@ void appendLight(RenderFrameInput& input, const Light& light) {
         if (!input.directionalLight && sun->isActive()) input.directionalLight = sun;
     }
 }
+
+void applyWind(glm::mat4& world, float bend, const SceneMotion& motion) {
+    const auto wind = motion.wind;
+    if (!std::isfinite(wind.x) || !std::isfinite(wind.y)) return;
+    // 波形采样点固定在树根，剪切高度轴使颜色、速度和阴影共享姿态，不改变场景变换。
+    const glm::vec3 root(world[3]);
+    const float t = std::isfinite(motion.seconds) ? motion.seconds : 0.f;
+    const float sway = .65f * std::sin(1.8f * t - .24f * root.x - .17f * root.z) +
+        .35f * std::sin(2.9f * t + .33f * root.z);
+    world[1] += glm::vec4(wind.x, 0, wind.y, 0) * (sway * bend * glm::length(glm::vec3(world[1])));
+}
 }
 
-RenderFrameInput extractSceneAt(Scene& scene, float time) {
+RenderFrameInput extractRenderFrameInput(Scene& scene, SceneMotion motion) {
     const auto visibleNodes = scene.updateAndCollectVisibleRenderNodes();
     // 同一实例的多个材质槽常引用同一套骨架。复用仅限本次提取，下一帧重新读取动画和手工编辑。
     Scene::ModelMatrices modelMatrices;
@@ -90,15 +99,8 @@ RenderFrameInput extractSceneAt(Scene& scene, float time) {
             instance.materialInstance = mesh->materialInstance;
             instance.worldMatrix = world;
             if (mesh->windBend > 0.f && std::isfinite(mesh->windBend)) {
-                // 世界空间的两个低频行波经过同一株树的根。仅剪切快照的局部高度轴，
-                // 阴影、速度、法线与颜色因而共享姿态，编辑命令与项目仍读取静止变换。
                 if (!geometry->deformation) instance.shelterHeightAxis = glm::vec3(world[1]);
-                const glm::vec3 root(world[3]);
-                const float t = std::isfinite(time) ? time : 0.f;
-                const float sway = .65f * std::sin(1.8f * t - .24f * root.x - .17f * root.z) +
-                    .35f * std::sin(2.9f * t + .33f * root.z);
-                instance.worldMatrix[1] += glm::vec4(.8f, 0, .6f, 0) *
-                    (sway * mesh->windBend * glm::length(glm::vec3(world[1])));
+                applyWind(instance.worldMatrix, mesh->windBend, motion);
             }
             instance.localBounds = mesh->localBounds;
             instance.supportsNormalMapping = geometry->hasTexCoords && geometry->hasTangents;
@@ -122,12 +124,8 @@ RenderFrameInput extractSceneAt(Scene& scene, float time) {
     return input;
 }
 
-RenderFrameInput extractRenderFrameInput(Scene& scene) {
-    return extractSceneAt(scene, 0.f);
-}
-
-RenderFrameInput extractRenderFrameInput(Scene& scene, const RenderFrameInput& previous) {
-    auto current = extractRenderFrameInput(scene);
+RenderFrameInput extractRenderFrameInput(Scene& scene, const RenderFrameInput& previous, SceneMotion motion) {
+    auto current = extractRenderFrameInput(scene, motion);
     if (previous.historyKey != current.historyKey) return current;
 
     std::map<InstanceKey, const RenderInstance*> poses;
@@ -146,66 +144,6 @@ RenderFrameInput extractRenderFrameInput(Scene& scene, const RenderFrameInput& p
         }
     }
     return current;
-}
-
-const Texture2D* Renderer::render(Scene& scene, Camera& camera, const RenderFrameOptions& options) {
-    return renderFrame(scene, camera, options).color;
-}
-
-RenderedFrame Renderer::renderFrame(Scene& scene, const Camera& camera, const RenderFrameOptions& options,
-    GraphProfiler* profiler) {
-    const auto start = std::chrono::steady_clock::now();
-    auto input = extractSceneAt(scene, options.time);
-    std::optional<DirectionLight> sun;
-    if (input.directionalLight && options.sceneSunScale != 1.f && std::isfinite(options.sceneSunScale)) {
-        sun.emplace(*input.directionalLight);
-        sun->setIntensity(sun->getIntensity() * (std::max)(0.f, options.sceneSunScale));
-        input.directionalLight = &*sun;
-    }
-    const auto previous = viewHistories_.find(options.viewId.slot);
-    const auto view = camera.getView(requestedDisplayExtent_.y > 0 ?
-        float(requestedDisplayExtent_.x) / requestedDisplayExtent_.y : 1.f);
-    const auto* history = previous == viewHistories_.end() ? nullptr : &previous->second;
-    const bool continuous = history && !options.resetMotionHistory &&
-        history->match(options.viewId, input.historyKey, true, view.cameraId) == ViewHistoryStatus::Continuous &&
-        history->meshEditRevision == input.meshEditRevision;
-    const bool needsMotion = options.needsSceneVelocity() || options.usesShutterBlur();
-    std::uint32_t candidates = 0, simplified = 0;
-    for (auto& instance : input.instances) {
-        const ScenePose* last = nullptr;
-        if (continuous && instance.key && (instance.lodPrimitive || needsMotion)) {
-            const auto* found = history->findScenePose(*instance.key);
-            if (found && found->motionGeneration == instance.motionGeneration &&
-                found->geometry.lock() == instance.meshResource &&
-                found->geometryRevision == instance.geometryRevision) last = found;
-        }
-        if (instance.lodPrimitive) {
-            ++candidates;
-            const auto& part = *instance.lodPrimitive;
-            std::optional<std::size_t> old;
-            if (last && last->selectedLevel < part.levels.size() &&
-                last->range == part.levels[last->selectedLevel].range) old = last->selectedLevel;
-            const auto* pose = instance.deformation ? &*instance.deformation->pose : nullptr;
-            instance.selectedLevel = projectedMeshLevel(part, instance.worldMatrix, view,
-                requestedDisplayExtent_.y, options.lodErrorPixels, old, pose);
-            const auto& level = part.levels[instance.selectedLevel];
-            instance.range = level.range;
-            instance.localBounds = level.bounds;
-            if (instance.selectedLevel) ++simplified;
-        }
-        // 级别变化时没有可靠的跨网格顶点对应，禁止借用另一段的速度。
-        if (needsMotion && last && last->range == instance.range) {
-            instance.previousWorldMatrix = last->world;
-            instance.previousDeformation = last->deformation;
-        }
-    }
-
-    const auto duration = std::chrono::steady_clock::now() - start;
-    auto frame = renderFrame(input, camera, options, true, profiler);
-    frame.lodCandidates = candidates;
-    frame.simplifiedItems = simplified;
-    frame.extractionMs = std::chrono::duration<double, std::milli>(duration).count();
-    return frame;
 }
 
 NAMESPACE_END

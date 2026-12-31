@@ -8,7 +8,7 @@
 #include <Engine/Base/Camera.h>
 #include <Engine/Base/Logger.h>
 #include <Engine/Scene/Scene.h>
-#include <Engine/Scene/SceneRendering.h>
+#include <Engine/Renderer/SceneExtraction.h>
 #include <Engine/Renderer/FullscreenQuad.h>
 #include <Engine/Renderer/RenderTarget.h>
 #include <Engine/Renderer/Renderer.h>

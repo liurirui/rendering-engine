@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Base/Constants.h>
-#include "Billboard.h"
+#include <Base/Billboard.h>
 #include <RHI/Shader.h>
 #include <RHI/RenderContext.h>
 #include <Renderer/RenderFrameOptions.h>

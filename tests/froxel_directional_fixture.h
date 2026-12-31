@@ -3,7 +3,7 @@
 #include "analytic_fog_fixture.h"
 #include "mesh_upload_fixture.h"
 #include "fog_evidence.h"
-#include <Engine/Scene/SceneRendering.h>
+#include <Engine/Renderer/SceneExtraction.h>
 
 namespace volume_test {
 

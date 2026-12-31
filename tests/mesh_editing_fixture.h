@@ -6,7 +6,7 @@
 #include <Assets/AssetTypes.h>
 #include <Base/Camera.h>
 #include <Renderer/Renderer.h>
-#include <Scene/SceneRendering.h>
+#include <Renderer/SceneExtraction.h>
 #include <stdexcept>
 
 namespace realtimerenderingengine {

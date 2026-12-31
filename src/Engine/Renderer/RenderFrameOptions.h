@@ -575,6 +575,7 @@ struct RenderFrameOptions {
     bool debugLightMarkers = false;
     // Scene 入口提取光照时对太阳直射强度的倍率，不修改节点或已提交的 RenderFrameInput。
     float sceneSunScale = 1.f;
+    glm::vec2 vegetationWind{.8f, .6f}; // 世界 XZ 平面的相对风力，只影响 Scene 提取的快照。
     SurfaceWeather surfaceWeather;
     float outdoorOvercast = 0.f; // 室外天空与湖面反射共用的阴云覆盖率，范围 [0,1]。
     // 当前视图发生镜头切换或其他不连续变化时设置。

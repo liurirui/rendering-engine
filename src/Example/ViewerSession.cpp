@@ -243,7 +243,7 @@ void ViewerSession::pollImports(RenderFrameOptions& options) {
 }
 
 RenderedFrame ViewerSession::renderFrame(Renderer& renderer, const RenderFrameOptions& options, GraphProfiler* profiler) {
-    if (!weather_.hasAtmosphere() && !surfaceWeather_.active()) return renderer.renderFrame(scene_, camera_, options, profiler);
+    if (!weather_.hasAtmosphere() && !weather_.has(WeatherKind::Wind) && !surfaceWeather_.active()) return renderer.renderFrame(scene_, camera_, options, profiler);
     auto frame = options;
     weather_.applyToFrame(frame, surfaceWeather_);
     if (kind_ == ViewerSceneKind::Windtide || kind_ == ViewerSceneKind::WindtidePbr)

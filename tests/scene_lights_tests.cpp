@@ -1,5 +1,5 @@
 #include <Scene/Scene.h>
-#include <Scene/SceneRendering.h>
+#include <Renderer/SceneExtraction.h>
 #include <Renderer/RenderFrameInput.h>
 #include <iostream>
 #include <stdexcept>

@@ -8,7 +8,7 @@
 #include <sstream>
 #include <Renderer/RenderQueueBuilder.h>
 #include <Renderer/RenderQueue.h>
-#include <Scene/SceneRendering.h>
+#include <Renderer/SceneExtraction.h>
 #include "shader_include_fixture.h"
 #include <Engine/Assets/AssetManager.h>
 #include <Engine/Assets/AssetTypes.h>

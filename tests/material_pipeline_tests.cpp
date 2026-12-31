@@ -24,7 +24,7 @@
 #include <Engine/Assets/ModelLoadQueue.h>
 #include <Engine/Assets/ShaderIncludes.h>
 #include <Engine/Scene/Scene.h>
-#include <Engine/Scene/SceneRendering.h>
+#include <Engine/Renderer/SceneExtraction.h>
 #include <Engine/Base/Camera.h>
 #include <RHI/Shader.h>
 #include <RHI/ShaderLayout.h>

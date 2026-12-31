@@ -9,7 +9,7 @@
 #include <Engine/Renderer/Lighting/LocalLights.h>
 #include <Engine/Renderer/Renderer.h>
 #include <Engine/Scene/Scene.h>
-#include <Engine/Scene/SceneRendering.h>
+#include <Engine/Renderer/SceneExtraction.h>
 #include <cmath>
 #include <functional>
 #include <iterator>

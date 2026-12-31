@@ -83,16 +83,20 @@ void style(Billboard& p, const Field& field, float variation, float phase) {
 
 // 在世界空间平铺固定随机样本，只保留离相机最近的周期副本。
 // 相机移动不拖着雨幕走。球壳内先渐隐，跨周期替换时两侧均不可见。
-void sampleField(std::size_t index, double time, glm::dvec3 eye, const WeatherControls& controls, float wind,
+glm::vec2 horizontalWind(float strength) {
+    return glm::vec2(1.f, .27f) * (1.15f + 7.85f * strength);
+}
+
+void sampleField(std::size_t index, double time, glm::dvec3 eye, const WeatherControls& controls, glm::vec2 wind,
     const std::shared_ptr<Texture2D>& atlas, Billboards& out) {
     const auto& field = fields[index];
     const auto& samples = fieldSamples(index);
     const auto count = unsigned(field.count * controls.strength);
     time *= controls.speed;
     const float r = field.radius;
-    const float drift = (1.15f + 7.85f * wind) * field.windResponse;
+    const auto drift = wind * field.windResponse;
     const bool floating = field.kind == WeatherKind::Snow || field.kind == WeatherKind::Leaves;
-    const glm::vec3 velocity(drift, -field.fallSpeed, .27f * drift);
+    const glm::vec3 velocity(drift.x, -field.fallSpeed, drift.y);
     const double period = 2. * r;
     for (unsigned i = 0; i < count; ++i) {
         const auto& [seed, speed, variation] = samples[i];
@@ -148,6 +152,11 @@ bool Weather::hasAtmosphere() const {
 }
 
 void Weather::applyToFrame(RenderFrameOptions& frame, const SurfaceWeather& surface) const {
+    if (has(WeatherKind::Wind)) {
+        // 与粒子使用同一水平风向。植被弯曲有上限，避免强风下树冠过量剪切。
+        const auto wind = horizontalWind(strength(WeatherKind::Wind));
+        frame.vegetationWind = glm::normalize(wind) * (1.f + .1f * (wind.x - horizontalWind(0.f).x));
+    }
     if (surface.active()) frame.surfaceWeather = surface;
     // 只在项目没有自己的 SSR 时借用临时帧设置。待水坑干涸后不再请求反射阶段。
     if (surface.puddles > 0.f && layers_[unsigned(WeatherKind::WetGround)].reflectPuddles &&
@@ -189,7 +198,7 @@ std::size_t Weather::particleBudget() const {
 void Weather::append(double seconds, const glm::vec3& eye, const std::shared_ptr<Texture2D>& atlas, Billboards& out) const {
     for (std::size_t i = 0; i < std::size(fields); ++i) {
         const auto kind = fields[i].kind;
-        if (has(kind)) sampleField(i, seconds, eye, layers_[unsigned(kind)], strength(WeatherKind::Wind), atlas, out);
+        if (has(kind)) sampleField(i, seconds, eye, layers_[unsigned(kind)], horizontalWind(strength(WeatherKind::Wind)), atlas, out);
     }
 }
 

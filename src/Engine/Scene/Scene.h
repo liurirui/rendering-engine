@@ -3,7 +3,7 @@
 #include "ModelPlayback.h"
 #include "MeshPose.h"
 #include <Base/Light.h>
-#include <Renderer/Billboard.h>
+#include <Base/Billboard.h>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -18,6 +18,7 @@ struct CameraView;
 struct ModelAsset;
 struct ModelNodeAsset;
 struct RenderFrameInput;
+struct SceneMotion;
 
 // 节点与槽号在当前场景内解析。face 是该版完整索引缓冲中的三角形序号。
 // position 和 distance 使用世界单位，barycentric 按索引顺序保存三个顶点权重。
@@ -154,7 +155,7 @@ private:
 	Bounds visibleMeshWorldBounds(const SceneNode& node, const Mesh& mesh) const;
 	Bounds collectMeshBounds(const SceneNode& node, bool includeChildren) const;
 	// 仅供已经验证归属或直接遍历节点自身槽的路径调用。
-	friend RenderFrameInput extractSceneAt(Scene& scene, float time);
+	friend RenderFrameInput extractRenderFrameInput(Scene& scene, SceneMotion motion);
 	// 仅在一次场景提取内借用节点和蒙皮。连续部件可共用上一次成功计算的关节矩阵。
 	struct ModelMatrices {
 		std::unordered_map<const SceneNode*, glm::dmat4> transforms;

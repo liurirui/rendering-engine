@@ -8,7 +8,7 @@
 #include <Renderer/RenderQueue.h>
 #include <Renderer/RenderQueueBuilder.h>
 #include <Renderer/Renderer.h>
-#include <Scene/SceneRendering.h>
+#include <Renderer/SceneExtraction.h>
 #include <algorithm>
 #include <limits>
 #include <memory>

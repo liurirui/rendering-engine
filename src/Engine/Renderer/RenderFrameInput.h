@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Base/Bounds.h>
-#include <Renderer/Billboard.h>
+#include <Base/Billboard.h>
 #include <Base/Constants.h>
 #include <Base/FogMedium.h>
 #include <Base/Light.h>
