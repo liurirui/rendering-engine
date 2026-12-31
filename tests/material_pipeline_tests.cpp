@@ -4271,7 +4271,7 @@ static void verifySkybox(FaultInjectingContext& context) {
     MeshAsset box;
     box.hasNormals = true;
     box.material = std::make_shared<MaterialAsset>();
-    box.material->shader.defines = {"MATERIAL_OUTDOOR_SKY"};
+    box.material->shader.defines = {"MATERIAL_OUTDOOR_SKY", "MATERIAL_VIEW_ENVIRONMENT", "MATERIAL_NO_SURFACE_LIGHTING"};
     box.material->material.doubleSided = true;
     // 与风汐岛相同的半边长。三个坐标的正负分别由顶点索引的低三位表示。
     for (unsigned i = 0; i < 8; ++i) {
@@ -4309,6 +4309,13 @@ static void verifySkybox(FaultInjectingContext& context) {
     camera.setPosition({0,0,0});
     camera.setOrientation(0, 0);
     const auto reference = sample(camera);
+    // 全阴天空的蓝色通道在两种云色的端点之间，不能沿用上一帧的晴空参数。
+    options.outdoorOvercast = 1.f;
+    const auto cloudy = readColor(context, renderer.renderFrame(scene, camera, options).color);
+    require(cloudy.size() == reference.size() && std::all_of(cloudy.begin(), cloudy.end(),
+        [](const auto& pixel) { return pixel.b >= .219f && pixel.b <= .781f; }), "sky ignored view cloud cover");
+    options.outdoorOvercast = 0.f;
+    require(reference == sample(camera), "sky retained stale view parameters");
     Camera other({0,0,0}, {0,1,0}, -90.f, 85.f);
     options.viewId = {2, 1};
     require(reference != sample(other), "skybox orientation did not follow the view");
@@ -4362,13 +4369,13 @@ static void verifyLakeSurface(FaultInjectingContext& context) {
     }
     plane.indices = {0,1,2,0,2,3};
     auto surface = std::make_shared<MaterialAsset>();
-    surface->shader.defines = {"MATERIAL_LAKE"};
+    surface->shader.defines = {"MATERIAL_LAKE", "MATERIAL_VIEW_ENVIRONMENT"};
     surface->material.diffuseColor = {.04f,.37f,.51f};
     surface->material.transmission = .6f;
     surface->material.transmissionThickness = .25f;
     surface->material.alphaMode = MaterialAlphaMode::Blend;
     auto back = std::make_shared<MaterialAsset>();
-    back->shader.defines = {"MATERIAL_OUTDOOR_SKY"};
+    back->shader.defines = {"MATERIAL_OUTDOOR_SKY", "MATERIAL_VIEW_ENVIRONMENT", "MATERIAL_NO_SURFACE_LIGHTING"};
     RenderFrameInput input;
     RenderInstance layer;
     layer.meshResource = mesh_test::upload(assets, "test:lake", plane);

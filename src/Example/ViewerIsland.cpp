@@ -35,7 +35,7 @@ MeshAsset environmentSurface(const char* name, vec3 color, const char* variant) 
     mesh.hasNormals = true;
     mesh.material = std::make_shared<MaterialAsset>();
     mesh.material->name = name;
-    mesh.material->shader.defines = {variant};
+    mesh.material->shader.defines = {variant, "MATERIAL_VIEW_ENVIRONMENT"};
     auto& surface = mesh.material->material;
     surface.workflow = MaterialWorkflow::MetallicRoughness;
     surface.doubleSided = true;
@@ -66,6 +66,7 @@ void addEnvironmentSurfaces(Scene& scene, AssetManager& assets, bool pbrEnvironm
     };
 
     MeshAsset sky = environmentSurface("日照天空", { .1f, .5f, .9f }, "MATERIAL_OUTDOOR_SKY");
+    sky.material->shader.defines.emplace_back("MATERIAL_NO_SURFACE_LIGHTING");
     constexpr float halfSize = 515.f;
     const glm::mat3 axes(halfSize);
     for (int i = 0; i < 3; ++i) {

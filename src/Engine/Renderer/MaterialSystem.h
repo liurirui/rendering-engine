@@ -35,8 +35,9 @@ public:
         const MaterialInstance* materialInstance, bool supportsNormalMapping);
     static ShaderHandle resolveShaderHandle(const MaterialAsset* materialAsset,
         const Material& material, bool supportsNormalMapping);
-    // 天空可以由普通几何承载。是否需要 AO 和局部光由材质变体决定。
+    // MATERIAL_NO_SURFACE_LIGHTING 只豁免 AO 和局部灯表，不改变网格的深度与排序。
     static bool usesSurfaceLighting(const ShaderHandle& handle);
+    // MATERIAL_VIEW_ENVIRONMENT 在程序切换时接收时间（秒）和云量 [0,1]。
     static void bindEnvironment(Shader& shader, const ShaderHandle& handle, float timeSeconds, float overcast);
     // mipBias 以 mip 层为单位，仅影响支持该采样参数的材质纹理。
     static void bindMaterial(RenderContext& context, const Material& material, Shader& shader, int firstTextureSlot = 2, float mipBias = 0.f);

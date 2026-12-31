@@ -258,7 +258,7 @@ void verifyScreenSpaceAo(realtimerenderingengine::RenderContext& context, const 
     Scene outdoor("Outdoor AO receivers");
     auto skyCorners = wallCorners;
     for (auto& point : skyCorners) point.z = -2.f;
-    addQuad(outdoor, "ssao:sky", skyCorners, {0, 0, 1})->shader.defines = {"MATERIAL_OUTDOOR_SKY"};
+    addQuad(outdoor, "ssao:sky", skyCorners, {0, 0, 1})->shader.defines = {"MATERIAL_OUTDOOR_SKY", "MATERIAL_VIEW_ENVIRONMENT", "MATERIAL_NO_SURFACE_LIGHTING"};
     options.screenSpaceAo = {true, .65f, 2.5f, algorithm};
     beginFrame();
     const auto skyOnly = renderer.renderFrame(outdoor, camera, options);

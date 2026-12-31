@@ -4,6 +4,7 @@
 #include <RHI/Shader.h>
 #include <RHI/RenderContext.h>
 #include <algorithm>
+#include <cmath>
 
 NAMESPACE_START
 
@@ -12,13 +13,13 @@ static bool hasDefine(const ShaderHandle& handle, const char* name) {
 }
 
 bool MaterialSystem::usesSurfaceLighting(const ShaderHandle& handle) {
-    return !hasDefine(handle, "MATERIAL_OUTDOOR_SKY");
+    return !hasDefine(handle, "MATERIAL_NO_SURFACE_LIGHTING");
 }
 
 void MaterialSystem::bindEnvironment(Shader& shader, const ShaderHandle& handle, float timeSeconds, float overcast) {
-    const bool water = hasDefine(handle, "MATERIAL_LAKE");
-    if (water) shader.setFloat("lakeTime", timeSeconds);
-    if (water || !usesSurfaceLighting(handle)) shader.setFloat("outdoorOvercast", overcast);
+    if (!hasDefine(handle, "MATERIAL_VIEW_ENVIRONMENT")) return;
+    const float cloudCover = std::isfinite(overcast) ? std::clamp(overcast, 0.f, 1.f) : 0.f;
+    shader.setVec2("engineViewEnvironment", timeSeconds, cloudCover);
 }
 
 ShaderHandle MaterialSystem::resolveShaderHandle(const MaterialAsset* materialAsset,

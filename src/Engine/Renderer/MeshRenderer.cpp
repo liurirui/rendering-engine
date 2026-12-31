@@ -79,7 +79,7 @@ static bool supportsScreenSpaceAo(ShaderLibrary& shaders, const RenderQueue& que
         const auto& item = queue.items[index];
         if (item.shader().name != ShaderLibrary::DefaultLitShaderName()) return false;
         if (receiver && receiver->sameShader(item)) continue;
-        // 天空不接收间接漫反射遮蔽，编译器可以移除它的 AO 采样器。
+        // 不参与表面光照的变体允许编译器移除 AO 采样器。
         if (!MaterialSystem::usesSurfaceLighting(item.shader())) continue;
         const auto shader = shaders.getPassStrict(item.shader(), ShaderPassType::Forward);
         if (!shader || !screenSpaceInput(shader->programLayout())) return false;
@@ -162,7 +162,7 @@ static ClusteredMaterialShaders prepareClusteredMaterialShaders(ShaderLibrary& s
             if (item.shader().name != ShaderLibrary::DefaultLitShaderName()) continue;
             if (previous && previous->sameShader(item)) continue;
             previous = &item;
-            // 天空使用环境与方向光。编译器会移除所有局部灯表，不能按分簇光照的缓冲接口反射。
+            // 只为使用局部光的材质请求灯表变体。
             if (!MaterialSystem::usesSurfaceLighting(item.shader())) continue;
             const auto [position, inserted] = variants.try_emplace(item.shader().defines);
             if (inserted) position->second = shaders.getClusteredLightingVariant(item.shader(), clusterAddressContract);
