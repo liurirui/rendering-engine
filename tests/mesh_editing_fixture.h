@@ -56,6 +56,9 @@ void verifyMeshEditing(Context& context, AssetManager& assets) {
     const auto frame = [&](ViewHistoryStatus expected) {
         const auto output = renderer.renderFrame(scene, camera, options);
         check(output.nativeTaaApplied && output.viewHistoryStatus == expected, "incorrect mesh edit history status");
+        if (expected == ViewHistoryStatus::Continuous)
+            check(output.temporalFeedback && !output.reprojectedSceneHistory && !output.depthValidatedSceneHistory &&
+                !output.colorClippedSceneHistory, "normal TAA retained inspection textures or lost feedback");
         if (expected == ViewHistoryStatus::ExplicitReset)
             check(!output.previousSampling && !output.previousSceneHistory && !output.reprojectedSceneHistory,
                 "mesh edits reused the previous image");

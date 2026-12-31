@@ -204,6 +204,12 @@ RenderGraphResourceHandle SceneHistoryCapture::addForegroundMotion(RenderGraph& 
     return output.colors.front();
 }
 
+void ReprojectionExports::retainForInspection(RenderGraph& graph) {
+    if (rawInput.isValid()) raw = graph.exportTexture("reprojected scene history", {rawInput});
+    if (validatedInput.isValid()) depthValidated = graph.exportTexture("depth validated scene history", {validatedInput});
+    if (clippedInput.isValid()) colorClipped = graph.exportTexture("color clipped scene history", {clippedInput});
+}
+
 ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, ShaderLibrary& shaders,
     const Texture2D& previous, RenderGraphResourceHandle current, RenderGraphResourceHandle velocity,
     RenderGraphResourceHandle validity, glm::vec2 jitterUV, bool hasPreviousDepth, bool clipColors, bool useForegroundMotion) {
@@ -233,21 +239,19 @@ ReprojectionExports SceneHistoryCapture::addReprojection(RenderGraph& graph, Sha
             });
         });
     const auto raw = output.colors.front();
-    ReprojectionExports exports{graph.exportTexture("reprojected scene history", {raw})};
+    ReprojectionExports exports;
     exports.rawInput = raw;
     exports.previousInput = past;
     if (!hasPreviousDepth) return exports;
     const auto validated = addFilter(graph, shaders, Filter::DepthTest, raw, useForegroundMotion ? velocity : validity,
         extent, jitterUV, useForegroundMotion);
     if (!validated.isValid()) return exports;
-    exports.depthValidated = graph.exportTexture("depth validated scene history", {validated});
     exports.validatedInput = validated;
     if (clipColors) {
         const auto clipped = addFilter(graph, shaders, Filter::ColorClip, validated, current, extent, jitterUV);
         if (clipped.isValid()) {
             exports.clippedInput = clipped;
-            exports.colorClipped = graph.exportTexture("color clipped scene history", {clipped});
-        }
+            }
     }
     return exports;
 }

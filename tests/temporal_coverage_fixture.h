@@ -579,6 +579,7 @@ void verifyTemporalCoverage(Context& context, ReadColor read) {
     for (bool upscale : {false, true}) {
         renderer.releaseViewHistory(options.viewId);
         options.upscaler = upscale ? UpscalerMode::Taau : UpscalerMode::NativeTaa;
+        options.exportColorClippedHistory = true;
         options.renderScale = upscale ? .67f : 1.f;
         backdrop->getTransform().setLocalPosition({0, 0, 0});
         occluder->setVisible(true);

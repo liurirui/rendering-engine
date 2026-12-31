@@ -30,6 +30,7 @@ class Texture2D;
 class ViewExposure;
 struct ClusterLightGrid;
 struct RenderStats;
+struct ScenePassOutput;
 struct ScreenSpaceReflectionMeasurement;
 
 // 描述稳定相机历史在本帧的可用性，供宿主诊断重投影的起始帧。
@@ -301,6 +302,22 @@ private:
         const RenderTarget* previousFeedback = nullptr;
     };
     PreparedView prepareView(const RenderFrameInput& input, const RenderFrameOptions& options,
+        bool sceneInput, RenderedFrame& frame);
+    // 只在本次 renderFrame 调用内传递。跨帧持有的资源仍归各视口历史槽所有。
+    struct RasterPlan;
+    struct TemporalPasses;
+    struct DisplayPasses;
+    RasterPlan planRaster(const RenderFrameOptions& options, const PreparedView& prepared, RenderedFrame& frame);
+    TemporalPasses scheduleTemporal(const ScenePassOutput& scene, const RenderFrameOptions& options,
+        const PreparedView& prepared, const RasterPlan& plan, const RenderedFrame& frame, float verticalFov);
+    DisplayPasses scheduleDisplay(const ScenePassOutput& scene, const TemporalPasses& temporal,
+        const RenderFrameOptions& options, const RenderedFrame& frame, std::uint64_t worldKey, bool sceneInput);
+    void publishDisplay(const DisplayPasses& display, const ScenePassOutput& sceneOutput,
+        const RenderFrameOptions& options, RenderedFrame& frame);
+    void publishTemporal(const TemporalPasses& temporal, const PreparedView& prepared, const RasterPlan& plan,
+        const RenderFrameOptions& options, RenderedFrame& frame);
+    void commitHistory(const RenderFrameInput& input, const ScenePassOutput& scene, const TemporalPasses& temporal,
+        const PreparedView& prepared, const RasterPlan& plan, const RenderFrameOptions& options,
         bool sceneInput, RenderedFrame& frame);
     std::map<std::uint64_t, ViewHistory> viewHistories_;
     // 残影效果只有一对颜色目标，跨视口切换后须从当前颜色重新累积。

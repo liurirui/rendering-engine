@@ -1345,6 +1345,7 @@ static void verifyUnsubmittedHistory(FaultInjectingContext& context) {
     Camera camera(glm::vec3(0,0,3));
     RenderFrameOptions options;
     options.upscaler = UpscalerMode::NativeTaa;
+    options.exportColorClippedHistory = true;
     options.viewId = {49,1};
     context.batch = std::make_shared<FrameSubmission>();
     const auto first = renderer.renderFrame(input, camera, options);

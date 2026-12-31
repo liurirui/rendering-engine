@@ -70,6 +70,8 @@ struct SceneHistoryTargets {
 };
 
 struct ReprojectionExports {
+    // 常规 TAA 只在图内读取中间纹理。显式检查时才延长到本帧发布结束。
+    void retainForInspection(RenderGraph& graph);
     RenderGraphExportHandle raw;
     RenderGraphExportHandle depthValidated;
     RenderGraphExportHandle colorClipped;

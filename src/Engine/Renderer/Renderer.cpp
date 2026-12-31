@@ -440,6 +440,388 @@ static bool canTightenDepth(const RenderFrameInput& input, const CameraView& vie
     return true;
 }
 
+struct Renderer::RasterPlan {
+    CameraView rasterView;
+    UpscaleFrameInput upscale;
+    glm::ivec2 historyExtent{};
+    glm::vec2 extentRatio{};
+    float materialMipBias = 0.f;
+    bool useTemporalUpscale = false;
+    bool useExternalUpscale = false;
+    std::size_t jitterIndex = 0;
+    std::size_t jitterPhaseCount = 0;
+    FroxelTemporalHistory* fogHistory = nullptr;
+};
+
+Renderer::RasterPlan Renderer::planRaster(const RenderFrameOptions& options, const PreparedView& prepared, RenderedFrame& frame) {
+    RasterPlan plan;
+    const auto extent = frame.sceneExtent;
+    const auto& [reconstruction, history, previousCapture, previousFeedback] = prepared;
+    auto& upscaleInput = plan.upscale;
+    upscaleInput.sceneExtent = extent;
+    upscaleInput.displayExtent = displayExtent_;
+    const bool continuousScene = frame.previousStableView.has_value();
+    upscaleInput.resetHistory = previousFeedback == nullptr;
+    upscaleInput.displayExposure = options.display.effectiveExposure();
+    if (continuousScene) {
+        const double elapsed = double(options.time) - history->timeSeconds;
+        if (std::isfinite(elapsed) && elapsed > 0.0) upscaleInput.deltaSeconds = elapsed;
+    }
+    plan.useTemporalUpscale = history && reconstruction == UpscalerMode::Taau;
+    plan.useExternalUpscale = history && isExternalUpscaler(reconstruction);
+    plan.historyExtent = plan.useTemporalUpscale ? upscaleInput.displayExtent : upscaleInput.sceneExtent;
+    plan.extentRatio = glm::vec2(upscaleInput.sceneExtent) / glm::vec2(upscaleInput.displayExtent);
+    // 以两轴中较小的放大量补偿纹理细节，极低倍率时限制偏移以控制纹理闪烁。
+    plan.materialMipBias = (plan.useTemporalUpscale || plan.useExternalUpscale)
+        ? std::clamp(std::log2((std::max)(plan.extentRatio.x, plan.extentRatio.y)), -1.5f, 0.f) : 0.f;
+    const auto subpixel = [](float offset) {
+        return std::isfinite(offset) ? std::clamp(offset, -.5f, .5f) : 0.f;
+    };
+    plan.jitterIndex = continuousScene ? history->nextJitterSample : 0;
+    plan.jitterPhaseCount = haltonJitterPixels.size();
+    if (options.needsHaltonJitter()) {
+        if (plan.useExternalUpscale) {
+            // 输出相对场景的每轴倍率越大，时域放大器越需要多帧覆盖输出像素。
+            const double ratio = (std::max)(double(displayExtent_.x) / extent.x, double(displayExtent_.y) / extent.y);
+            plan.jitterPhaseCount = static_cast<std::size_t>(std::ceil(8.0 * ratio * ratio));
+            const auto sample = plan.jitterIndex + 1;
+            frame.jitterPixels = {radicalInverse(sample, 2), radicalInverse(sample, 3)};
+        } else if (history) {
+            frame.jitterPixels = haltonJitterPixels[plan.jitterIndex];
+        }
+    } else {
+        frame.jitterPixels = {subpixel(options.jitterPixels.x), subpixel(options.jitterPixels.y)};
+    }
+    upscaleInput.jitterUV = frame.jitterPixels / glm::vec2(upscaleInput.sceneExtent);
+    plan.rasterView = frame.view;
+    if (frame.jitterPixels != glm::vec2(0.f)) {
+        glm::mat4 shift(1.f);
+        shift[3].x = 2.f * upscaleInput.jitterUV.x;
+        shift[3].y = 2.f * upscaleInput.jitterUV.y;
+        plan.rasterView.projection = shift * frame.view.projection;
+    }
+    if (history && options.froxelFog.enabled && options.froxelFog.temporal.requested()) {
+        if (!history->fogHistory) history->fogHistory = std::make_unique<FroxelTemporalHistory>();
+        plan.fogHistory = history->fogHistory.get();
+        // 未填写时钟的帧仍可依靠视图连续性。显式的时间倒退或长暂停清空介质历史。
+        const bool timeContinuous = options.time == history->timeSeconds ||
+            (upscaleInput.deltaSeconds > 0.0 && upscaleInput.deltaSeconds <= .5);
+        plan.fogHistory->beginFrame(continuousScene && timeContinuous, options.froxelFog.imageBudgetBytes);
+    } else if (history) {
+        history->fogHistory.reset();
+    }
+    return plan;
+}
+
+struct Renderer::TemporalPasses {
+    UpscaleFrameInput upscale;
+    RenderGraphResourceHandle capture, feedbackMotion;
+    RenderGraphExportHandle captureExport, velocityExport, validityExport, foregroundMotionExport;
+    RenderGraphExportHandle normalExport, reactiveMaskExport;
+    ReprojectionExports reprojection;
+    TemporalResolveExports resolved;
+    std::optional<TemporalReactiveInputs> reactive;
+    UpscaleOutput upscalerOutput;
+    std::optional<ShutterBlurInputs> shutter;
+};
+
+Renderer::TemporalPasses Renderer::scheduleTemporal(const ScenePassOutput& sceneOutput,
+    const RenderFrameOptions& options, const PreparedView& prepared, const RasterPlan& plan,
+    const RenderedFrame& frame, float verticalFov) {
+    const auto& [reconstruction, history, previousCapture, previousFeedback] = prepared;
+    const bool continuousScene = frame.previousStableView.has_value();
+    const bool useTemporal = options.requestsTemporalReconstruction();
+    const auto extent = frame.sceneExtent;
+    TemporalPasses temporal;
+    auto& upscaleInput = temporal.upscale;
+    upscaleInput = plan.upscale;
+    upscaleInput.hdr = sceneOutput.hdr;
+    upscaleInput.depth = sceneOutput.singleSampleDepth;
+    // 快门在未抖动的单采样网格工作，让颜色、深度和速度对齐。
+    const bool useShutter = options.usesShutterBlur() && frame.jitterPixels == glm::vec2(0.f) && !useTemporal &&
+        upscaleInput.deltaSeconds > 0.0 && options.shutterBlur.enabled();
+    if (sceneOutput.surfaceQueue && ((history && useTemporal) || useShutter)) {
+        upscaleInput.reactiveCoverage = transparentHistoryBounds(*sceneOutput.surfaceQueue, frame.view.viewProjection(), extent);
+    }
+    if (history) {
+        if ((options.captureSceneHistory || options.needsReprojectedHistory()) && upscaleInput.depth.isValid()) {
+            temporal.capture = historyCapture_.addPass(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
+                history->gpu, upscaleInput, plan.historyExtent, frame.view.projection);
+            if (temporal.capture.isValid()) temporal.captureExport = frameGraph_.exportTexture("captured scene history", {temporal.capture});
+        } else {
+            history->gpu = {};
+        }
+    }
+    auto velocity = sceneOutput.velocity;
+    if ((options.needsSceneVelocity() || useShutter) && sceneOutput.surfaceQueue) {
+        if (!velocity.velocity.isValid()) {
+            velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
+                extent, plan.rasterView, frame.view, frame.previousStableView,
+                options.needsForegroundMotion() || options.needsDepthValidatedHistory(), plan.materialMipBias);
+        }
+        upscaleInput.motion = velocity.velocity;
+        upscaleInput.motionValidity = velocity.validity;
+        if (upscaleInput.motion.isValid()) {
+            temporal.velocityExport = frameGraph_.exportTexture("frame scene velocity", {upscaleInput.motion});
+            temporal.validityExport = frameGraph_.exportTexture("frame velocity validity", {upscaleInput.motionValidity});
+            if (options.needsForegroundMotion() && velocity.hasPreviousDepth) {
+                const auto foreground = historyCapture_.addForegroundMotion(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
+                    upscaleInput.depth, upscaleInput.motion, upscaleInput.motionValidity, extent, frame.view.projection);
+                if (foreground.isValid()) temporal.foregroundMotionExport = frameGraph_.exportTexture("nearest foreground motion", {foreground});
+                if (useTemporal) temporal.feedbackMotion = foreground;
+            }
+            if (!useTemporal && velocity.hasPreviousDepth) temporal.feedbackMotion = upscaleInput.motion;
+            // 仅支持速度的程序仍可回查原始捕获，其反馈目标将在执行图之前释放。
+            const auto* source = previousFeedback && temporal.feedbackMotion.isValid() ? previousFeedback->colorTexture() : previousCapture;
+            if (options.needsReprojectedHistory() && source && temporal.capture.isValid()) {
+                const bool useForeground = useTemporal && temporal.feedbackMotion.isValid();
+                temporal.reprojection = historyCapture_.addReprojection(frameGraph_, assetManager_.getShaderLibrary(), *source, temporal.capture,
+                    useForeground ? temporal.feedbackMotion : upscaleInput.motion, upscaleInput.motionValidity, upscaleInput.jitterUV,
+                    options.needsDepthValidatedHistory() && velocity.hasPreviousDepth, options.needsColorClippedHistory(), useForeground);
+                if (options.exportReprojectedHistory || options.exportDepthValidatedHistory ||
+                    options.exportColorClippedHistory || options.exportTemporalResolve)
+                    temporal.reprojection.retainForInspection(frameGraph_);
+            }
+        }
+    }
+    if (history) {
+        if (options.needsTemporalResolve() && temporal.capture.isValid() && temporal.feedbackMotion.isValid()) {
+            if (useTemporal) {
+                temporal.reactive = TemporalReactiveInputs{temporal.reprojection.rawInput, upscaleInput.reactiveCoverage, history->transparentBounds};
+                if (previousFeedback && frame.previousStableView) {
+                    temporal.reactive->coverageHistory = temporal.reprojection.previousInput;
+                    temporal.reactive->stationaryCamera = frame.previousStableView->view == frame.view.view &&
+                        frame.previousStableView->projection == frame.view.projection;
+                }
+                // 自定义着色器未承诺写入覆盖率，不能把其未定义的附件值当作可见性。
+                const auto& queue = sceneOutput.surfaceQueue;
+                const auto builtin = [&](std::size_t index) {
+                    return queue->items[index].shader().name == ShaderLibrary::DefaultLitShaderName();
+                };
+                if (queue && !queue->transparentOrder.empty() &&
+                    std::all_of(queue->transparentOrder.begin(), queue->transparentOrder.end(), builtin) &&
+                    std::all_of(queue->opaqueOrder.begin(), queue->opaqueOrder.end(), builtin)) {
+                    temporal.reactive->currentMask = historyCapture_.addVisibleTransparency(frameGraph_, renderContext_,
+                        assetManager_.getShaderLibrary(), history->feedback, sceneOutput.emissiveMask, plan.historyExtent, upscaleInput.jitterUV);
+                }
+                if (previousFeedback && history->feedback.hasPreviousCoverage) {
+                    const auto& mask = history->feedback.coverage[1 - history->feedback.writeIndex];
+                    temporal.reactive->previousMask = frameGraph_.importInitializedTexture("previous visible transparency", *mask->colorTexture());
+                }
+                // 相机发生微小位移时，远景仍可能在整轮抖动内保持同一覆盖率。由着色器逐像素验证。
+                if (!plan.useExternalUpscale && queue && temporal.reactive->coverageHistory.isValid()) {
+                    const float drift = history->phases.updateTransparency(*queue, frame.view, *frame.previousStableView, plan.historyExtent);
+                    // 单帧回查与整轮平均使用不同位移预算，透明层和背景各允许四分之一像素。
+                    temporal.reactive->slowTransparency = drift < 0.25f;
+                    temporal.reactive->phases = historyCapture_.addPhase(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
+                        history->phases, temporal.capture, temporal.feedbackMotion, upscaleInput, plan.historyExtent, *temporal.reactive,
+                        drift < TemporalPhaseWindow::maxDrift);
+                }
+            }
+            temporal.resolved = historyCapture_.addResolve(frameGraph_, renderContext_, assetManager_.getShaderLibrary(), history->feedback,
+                temporal.capture, temporal.reprojection.clippedInput, temporal.feedbackMotion, previousFeedback,
+                plan.historyExtent, upscaleInput, temporal.reactive);
+        } else {
+            history->feedback = {};
+        }
+    }
+    if (options.exportNormalRoughness && sceneOutput.normalRoughness.isValid())
+        temporal.normalExport = frameGraph_.exportTexture("frame normal roughness", {sceneOutput.normalRoughness});
+    if (useTemporal && temporal.resolved.resolvedInput.isValid()) {
+        temporal.upscalerOutput = historyCapture_.addSceneColor(frameGraph_, assetManager_.getShaderLibrary(), temporal.resolved.resolvedInput,
+            upscaleInput, plan.historyExtent, plan.useTemporalUpscale);
+    }
+    if (plan.useExternalUpscale) {
+        if (!history->externalUpscaler) {
+            history->externalUpscaler = renderContext_.createExternalUpscaler(externalKind(reconstruction));
+        }
+        if (history->externalUpscaler) {
+            upscaleInput.reactiveMask = historyCapture_.addExternalReactiveMask(frameGraph_, renderContext_,
+                assetManager_.getShaderLibrary(), upscaleInput, history->externalUpscaler->reactiveMaskGrid());
+        }
+        const auto externalOutput = history->addExternalUpscale(frameGraph_, renderContext_, upscaleInput,
+            glm::radians(verticalFov), frame.view.projectionNear(), continuousScene);
+        if (externalOutput.isValid()) temporal.upscalerOutput = {externalOutput, displayExtent_, temporal.upscalerOutput.hdr};
+    }
+    if (useShutter && upscaleInput.motion.isValid() && upscaleInput.motionValidity.isValid()) {
+        const auto& transparent = upscaleInput.reactiveCoverage;
+        temporal.shutter = ShutterBlurInputs{upscaleInput.motion, upscaleInput.motionValidity,
+            {frame.view.projection[2][2], frame.view.projection[3][2]},
+            {transparent.minUV, transparent.maxUV},
+            float((std::min)(double(options.shutterBlur.shutterSeconds) / (std::max)(upscaleInput.deltaSeconds, 1e-6), 1e6)),
+            frame.appliedSsaa == SsaaScale::Off ? glm::vec2(1.f) : plan.extentRatio};
+    }
+    if (upscaleInput.reactiveMask.isValid())
+        temporal.reactiveMaskExport = frameGraph_.exportTexture("frame external reactive mask", {upscaleInput.reactiveMask});
+    return temporal;
+}
+
+struct Renderer::DisplayPasses {
+    ViewExposure* viewExposure = nullptr;
+    ExposureFrameOutput exposure;
+    DepthOfFieldOutput dof;
+    RenderGraphResourceHandle filtered, displayDiagnostic;
+    RenderGraphExportHandle hdrExport, displayExport, cocExport, exposureExport;
+};
+
+Renderer::DisplayPasses Renderer::scheduleDisplay(const ScenePassOutput& sceneOutput, const TemporalPasses& temporal,
+    const RenderFrameOptions& options, const RenderedFrame& frame, std::uint64_t worldKey, bool sceneInput) {
+    const auto& upscaleInput = temporal.upscale;
+    const auto extent = frame.sceneExtent;
+    DisplayPasses display;
+    const bool automatic = options.display.enabled && options.display.autoExposure.enabled;
+    if (automatic) {
+        auto& slot = viewExposures_[options.viewId.slot];
+        const bool sameView = slot.exposure && slot.viewId == options.viewId && slot.worldKey == worldKey &&
+            slot.cameraId == frame.view.cameraId && slot.sceneInput == sceneInput;
+        if (!sameView) {
+            slot = {options.viewId, worldKey, frame.view.cameraId, sceneInput,
+                std::make_unique<ViewExposure>(renderContext_, assetManager_.getShaderLibrary())};
+        }
+        display.viewExposure = slot.exposure.get();
+        const bool keepExposure = sameView && !options.resetMotionHistory &&
+            frame.viewHistoryStatus != ViewHistoryStatus::PreviousFrameFailed;
+        display.exposure = display.viewExposure->schedule(frameGraph_, sceneOutput.hdr, options.display.autoExposure, options.time,
+            keepExposure, options.display.effectiveExposure());
+    } else if (const auto slot = viewExposures_.find(options.viewId.slot);
+        slot != viewExposures_.end() && slot->second.viewId == options.viewId) {
+        viewExposures_.erase(slot);
+    }
+    FrameColorCoordinates colorCoordinates;
+    const bool ssaa = frame.appliedSsaa != SsaaScale::Off;
+    const auto lensExtent = ssaa ? extent : displayExtent_;
+    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, frame.view,
+        temporal.upscalerOutput, upscaleInput.jitterUV,
+        temporal.shutter, options.depthOfField.enabled ? &colorCoordinates : nullptr, ssaa ? displayExtent_ : glm::ivec2(0));
+    display.dof = postProcessRenderer_->addDepthOfField(frameGraph_, hdrOutputs, sceneOutput.singleSampleDepth,
+        colorCoordinates, lensExtent, displayExtent_, upscaleInput.jitterUV,
+        frame.view, options.depthOfField);
+    if (display.dof.color.isValid()) hdrOutputs.push_back(display.dof.color);
+    if (display.dof.circleOfConfusion.isValid())
+        display.cocExport = frameGraph_.exportTexture("signed circle of confusion", {display.dof.circleOfConfusion});
+    displayRenderer_->addRegisteredEffects(frameGraph_, hdrOutputs, lensExtent,
+        DisplayEffectStage::HdrLens, sceneOutput.singleSampleDepth, display.exposure.state);
+    if (ssaa) {
+        display.filtered = postProcessRenderer_->resolveSsaa(frameGraph_, hdrOutputs, *ssaaTarget_, options.ssaa.filter);
+        hdrOutputs.push_back(display.filtered);
+    }
+    auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
+        displayExtent_.x, displayExtent_.y, options.display, display.exposure.state, options.time);
+    displayRenderer_->addRegisteredEffects(frameGraph_, displayOutputs, displayExtent_,
+        DisplayEffectStage::LinearDisplay, sceneOutput.singleSampleDepth, display.exposure.state);
+    if (display.exposure.state.isValid() && options.display.exportExposureState)
+        display.exposureExport = frameGraph_.exportTexture("frame adapted exposure", {display.exposure.state});
+    if (options.requestsTemporalReconstruction() && options.display.enabled && options.temporalDebug != TemporalDebugView::Off) {
+        const TemporalDebugInputs debug{sceneOutput.hdr, temporal.capture, temporal.feedbackMotion, temporal.reprojection.rawInput,
+            temporal.reprojection.validatedInput, temporal.reprojection.clippedInput, temporal.resolved.feedbackInput};
+        display.displayDiagnostic = displayRenderer_->addTemporalDebug(frameGraph_, options.temporalDebug, debug,
+            upscaleInput.displayExtent, upscaleInput.jitterUV, upscaleInput.displayExposure, !upscaleInput.resetHistory);
+        if (display.displayDiagnostic.isValid()) displayOutputs.push_back(display.displayDiagnostic);
+    }
+    display.hdrExport = frameGraph_.exportTexture("frame HDR", std::move(hdrOutputs));
+    display.displayExport = frameGraph_.exportTexture("frame display", std::move(displayOutputs));
+    return display;
+}
+
+void Renderer::publishDisplay(const DisplayPasses& display, const ScenePassOutput& sceneOutput,
+    const RenderFrameOptions& options, RenderedFrame& frame) {
+    frame.displayColor = frameGraph_.exportedTexture(display.displayExport);
+    frame.presentationDither = frame.displayColor && options.display.dither;
+    // 时域诊断是最后一个显示候选，写出时优先于常规色调映射。
+    const bool diagnosticSelected = display.displayDiagnostic.isValid() && frameGraph_.wasWritten(display.displayDiagnostic);
+    displayRenderer_->finish(frameGraph_);
+    if (!diagnosticSelected) {
+        frame.sceneGrade = displayRenderer_->appliedSceneGrade();
+        if (frame.displayColor) frame.appliedToneCurve = options.display.toneCurve;
+        frame.displayLensApplied = displayRenderer_->appliedLens(frameGraph_);
+        frame.displayLensRemapsCoordinates = frame.displayLensApplied && displayRenderer_->lensRemapsCoordinates();
+    }
+    if (options.depthOfField.enabled) {
+        if (display.dof.color.isValid() && frameGraph_.wasWritten(display.dof.color)) {
+            frame.depthOfField = DepthOfFieldStatus::Applied;
+            frame.circleOfConfusion = frameGraph_.exportedTexture(display.cocExport);
+        } else {
+            frame.depthOfField = sceneOutput.singleSampleDepth.isValid()
+                ? DepthOfFieldStatus::Unavailable : DepthOfFieldStatus::NoSingleSampleDepth;
+        }
+    }
+    if (diagnosticSelected) {
+        frame.exposure = ExposureStatus::DisplayDiagnostic;
+    } else if (display.viewExposure) {
+        if (displayRenderer_->sampledExposureState()) {
+            frame.exposure = display.exposure.meter == LuminanceMeterPath::Histogram ?
+                ExposureStatus::HistogramState : ExposureStatus::RasterState;
+            frame.exposureState = frameGraph_.exportedTexture(display.exposureExport);
+        } else {
+            frame.exposure = ExposureStatus::Unavailable;
+        }
+    }
+}
+
+void Renderer::publishTemporal(const TemporalPasses& temporal, const PreparedView& prepared,
+    const RasterPlan& plan, const RenderFrameOptions& options, RenderedFrame& frame) {
+    const auto reconstruction = prepared.reconstruction;
+    const auto* history = prepared.history;
+    const bool useTemporal = options.requestsTemporalReconstruction();
+    frame.sceneVelocity = frameGraph_.exportedTexture(temporal.velocityExport);
+    frame.sceneVelocityValidity = frameGraph_.exportedTexture(temporal.validityExport);
+    frame.foregroundMotion = frameGraph_.exportedTexture(temporal.foregroundMotionExport);
+    frame.externalReactiveMask = frameGraph_.exportedTexture(temporal.reactiveMaskExport);
+    frame.sceneNormalRoughness = frameGraph_.exportedTexture(temporal.normalExport);
+    if (plan.useExternalUpscale && history->externalResult != ExternalUpscaleResult::Success) {
+        frame.upscalerFallback = externalFallback(history->externalResult);
+        if (frameGraph_.wasWritten(temporal.upscalerOutput.fallback) || frameGraph_.wasWritten(temporal.upscalerOutput.hdr))
+            frame.appliedUpscaler = UpscalerMode::NativeTaa;
+    } else if (temporal.upscalerOutput.hdr.isValid() && frameGraph_.wasWritten(temporal.upscalerOutput.hdr)) {
+        frame.appliedUpscaler = reconstruction;
+    } else if (useTemporal) {
+        frame.upscalerFallback = history ? UpscalerFallback::ReconstructionUnavailable : UpscalerFallback::UntrackedWorld;
+    }
+    frame.nativeTaaApplied = frame.appliedUpscaler == UpscalerMode::NativeTaa;
+}
+
+void Renderer::commitHistory(const RenderFrameInput& input, const ScenePassOutput& sceneOutput,
+    const TemporalPasses& temporal, const PreparedView& prepared, const RasterPlan& plan,
+    const RenderFrameOptions& options, bool sceneInput, RenderedFrame& frame) {
+    auto* history = prepared.history;
+    const auto& upscaleInput = temporal.upscale;
+    if (history) {
+        frame.currentSceneHistory = frameGraph_.exportedTexture(temporal.captureExport);
+        if (frame.currentSceneHistory) {
+            frame.previousSceneHistory = prepared.previousCapture;
+            frame.reprojectedSceneHistory = frameGraph_.exportedTexture(temporal.reprojection.raw);
+            frame.depthValidatedSceneHistory = frameGraph_.exportedTexture(temporal.reprojection.depthValidated);
+            frame.colorClippedSceneHistory = frameGraph_.exportedTexture(temporal.reprojection.colorClipped);
+            history->gpu.commit();
+            frame.temporalResolvedHistory = frameGraph_.exportedTexture(temporal.resolved.colorDepth);
+            frame.temporalFeedback = frameGraph_.exportedTexture(temporal.resolved.feedback);
+            if (frame.temporalResolvedHistory && frame.temporalFeedback) {
+                history->feedback.commit(temporal.reactive && temporal.reactive->currentMask.isValid() &&
+                    frameGraph_.wasWritten(temporal.reactive->currentMask));
+                if (temporal.reactive) history->transparentBounds = temporal.reactive->current;
+            }
+        }
+        // 相机移动、跳帧或任一必要输出失败都打断周期，旧槽不可作为新窗口的样本。
+        history->phases.commit(frame.temporalFeedback && temporal.reactive && temporal.reactive->phases.current.isValid() &&
+            frameGraph_.wasWritten(temporal.reactive->phases.current));
+        history->view = frame.view;
+        history->timeSeconds = options.time;
+        history->submission = renderContext_.recordingSubmission();
+        history->sampling = {frame.jitterPixels, upscaleInput.sceneExtent, upscaleInput.displayExposure};
+        history->worldKey = input.historyKey;
+        history->meshEditRevision = input.meshEditRevision;
+        history->sceneInput = sceneInput;
+        history->status = ViewHistoryStatus::Continuous;
+        if (sceneInput) {
+            const bool rememberMotion = frame.sceneVelocity || options.usesShutterBlur();
+            const auto* drawnQueue = lastRenderGraphStats_.failedPassCount == 0 ? sceneOutput.surfaceQueue.get() : nullptr;
+            history->recordScenePoses(input, rememberMotion, drawnQueue);
+        }
+        history->nextJitterSample = options.needsHaltonJitter() ? (plan.jitterIndex + 1) % plan.jitterPhaseCount : 0;
+        lastMotionView_ = options.viewId;
+    }
+}
+
 RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera& camera,
     RenderFrameOptions options, bool sceneInput, GraphProfiler* profiler) {
     applyVolumeProfiles(options, camera.position());
@@ -452,8 +834,6 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
         options.ssaa.scale = frame.appliedSsaa;
         scaleFogTiles(options.froxelFog, frame.appliedSsaa);
     }
-    const bool useTemporal = options.requestsTemporalReconstruction();
-    // Renderer 统一调度每帧的阴影、场景与后处理阶段。
     // 每 500 毫秒检查一次外部着色器文件。重编译成功后原子替换程序，失败则保留上一版。
     assetManager_.getShaderLibrary().updateHotReload();
     frameGraph_.clear();
@@ -468,254 +848,19 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     // 整数化场景网格会略微改变其宽高比，投影仍以最终显示网格为准。
     const float aspect = static_cast<float>(displayExtent_.x) / displayExtent_.y;
     frame.view = camera.getView(aspect);
-    const auto [reconstruction, history, previousCapture, previousFeedback] =
-        prepareView(input, options, sceneInput, frame);
+    const auto prepared = prepareView(input, options, sceneInput, frame);
     constexpr float distantNear = 2.f;
     const bool alreadyTight = frame.previousStableView && frame.previousStableView->projectionNear() > 1.f;
     if (canTightenDepth(input, frame.view, extent, distantNear, alreadyTight))
         frame.view = camera.getView(aspect, distantNear);
-    UpscaleFrameInput upscaleInput;
-    upscaleInput.sceneExtent = extent;
-    upscaleInput.displayExtent = displayExtent_;
-    const bool continuousScene = frame.previousStableView.has_value();
-    upscaleInput.resetHistory = previousFeedback == nullptr;
-    upscaleInput.displayExposure = options.display.effectiveExposure();
-    if (continuousScene) {
-        const double elapsed = double(options.time) - history->timeSeconds;
-        if (std::isfinite(elapsed) && elapsed > 0.0) upscaleInput.deltaSeconds = elapsed;
-    }
-    const bool useTemporalUpscale = history && reconstruction == UpscalerMode::Taau;
-    const bool useExternalUpscale = history && isExternalUpscaler(reconstruction);
-    const auto historyExtent = useTemporalUpscale ? upscaleInput.displayExtent : upscaleInput.sceneExtent;
-    const glm::vec2 extentRatio = glm::vec2(upscaleInput.sceneExtent) / glm::vec2(upscaleInput.displayExtent);
-    // 以两轴中较小的放大量补偿纹理细节，极低倍率时限制偏移以控制纹理闪烁。
-    const float materialMipBias = (useTemporalUpscale || useExternalUpscale)
-        ? std::clamp(std::log2((std::max)(extentRatio.x, extentRatio.y)), -1.5f, 0.f) : 0.f;
-    const bool hadFeedback = previousFeedback != nullptr;
-    if (!continuesMotionView || !continuousScene) postProcessRenderer_->invalidateMotionHistory();
+    if (!continuesMotionView || !frame.previousStableView) postProcessRenderer_->invalidateMotionHistory();
+    const auto plan = planRaster(options, prepared, frame);
 
-    const auto subpixel = [](float offset) {
-        return std::isfinite(offset) ? std::clamp(offset, -.5f, .5f) : 0.f;
-    };
-    const std::size_t jitterIndex = continuousScene ? history->nextJitterSample : 0;
-    std::size_t jitterPhaseCount = haltonJitterPixels.size();
-    if (options.needsHaltonJitter()) {
-        if (useExternalUpscale) {
-            // 输出相对场景的每轴倍率越大，时域放大器越需要多帧覆盖输出像素。
-            const double ratio = (std::max)(double(displayExtent_.x) / extent.x, double(displayExtent_.y) / extent.y);
-            jitterPhaseCount = static_cast<std::size_t>(std::ceil(8.0 * ratio * ratio));
-            const auto sample = jitterIndex + 1;
-            frame.jitterPixels = {radicalInverse(sample, 2), radicalInverse(sample, 3)};
-        } else if (history) {
-            frame.jitterPixels = haltonJitterPixels[jitterIndex];
-        }
-    } else {
-        frame.jitterPixels = {subpixel(options.jitterPixels.x), subpixel(options.jitterPixels.y)};
-    }
-    upscaleInput.jitterUV = frame.jitterPixels / glm::vec2(upscaleInput.sceneExtent);
-    CameraView rasterView = frame.view;
-    if (frame.jitterPixels != glm::vec2(0.f)) {
-        glm::mat4 shift(1.f);
-        shift[3].x = 2.f * upscaleInput.jitterUV.x;
-        shift[3].y = 2.f * upscaleInput.jitterUV.y;
-        rasterView.projection = shift * frame.view.projection;
-    }
-    FroxelTemporalHistory* fogHistory = nullptr;
-    if (history && options.froxelFog.enabled && options.froxelFog.temporal.requested()) {
-        if (!history->fogHistory) history->fogHistory = std::make_unique<FroxelTemporalHistory>();
-        fogHistory = history->fogHistory.get();
-        // 未填写时钟的帧仍可依靠视图连续性。显式的时间倒退或长暂停清空介质历史。
-        const bool timeContinuous = options.time == history->timeSeconds ||
-            (upscaleInput.deltaSeconds > 0.0 && upscaleInput.deltaSeconds <= .5);
-        fogHistory->beginFrame(continuousScene && timeContinuous, options.froxelFog.imageBudgetBytes);
-    } else if (history) {
-        history->fogHistory.reset();
-    }
-    const auto sceneOutput = meshRenderer_->render(input, rasterView, frameGraph_, options, materialMipBias, &frame.view,
-        fogHistory, glm::vec2(displayExtent_) / glm::vec2(extent),
+    const auto sceneOutput = meshRenderer_->render(input, plan.rasterView, frameGraph_, options, plan.materialMipBias, &frame.view,
+        plan.fogHistory, glm::vec2(displayExtent_) / glm::vec2(extent),
         frame.previousStableView ? &*frame.previousStableView : nullptr);
-    upscaleInput.hdr = sceneOutput.hdr;
-    upscaleInput.depth = sceneOutput.singleSampleDepth;
-    // 快门在未抖动的单采样网格工作，让颜色、深度和速度对齐。
-    const bool useShutter = options.usesShutterBlur() && frame.jitterPixels == glm::vec2(0.f) && !useTemporal &&
-        upscaleInput.deltaSeconds > 0.0 && options.shutterBlur.enabled();
-    if (sceneOutput.surfaceQueue && ((history && useTemporal) || useShutter)) {
-        upscaleInput.reactiveCoverage = transparentHistoryBounds(*sceneOutput.surfaceQueue, frame.view.viewProjection(), extent);
-    }
-    RenderGraphResourceHandle capture;
-    RenderGraphExportHandle captureExport;
-    if (history) {
-        if ((options.captureSceneHistory || options.needsReprojectedHistory()) && upscaleInput.depth.isValid()) {
-            capture = historyCapture_.addPass(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
-                history->gpu, upscaleInput, historyExtent, frame.view.projection);
-            if (capture.isValid()) captureExport = frameGraph_.exportTexture("captured scene history", {capture});
-        } else {
-            history->gpu = {};
-        }
-    }
-    RenderGraphExportHandle velocityExport, validityExport, foregroundMotionExport;
-    ReprojectionExports reprojection;
-    auto velocity = sceneOutput.velocity;
-    RenderGraphResourceHandle feedbackMotion;
-    if ((options.needsSceneVelocity() || useShutter) && sceneOutput.surfaceQueue) {
-        if (!velocity.velocity.isValid()) {
-            velocity = addSceneVelocityPass(frameGraph_, assetManager_.getShaderLibrary(), sceneOutput.surfaceQueue,
-                extent, rasterView, frame.view, frame.previousStableView,
-                options.needsForegroundMotion() || options.needsDepthValidatedHistory(), materialMipBias);
-        }
-        upscaleInput.motion = velocity.velocity;
-        upscaleInput.motionValidity = velocity.validity;
-        if (upscaleInput.motion.isValid()) {
-            velocityExport = frameGraph_.exportTexture("frame scene velocity", {upscaleInput.motion});
-            validityExport = frameGraph_.exportTexture("frame velocity validity", {upscaleInput.motionValidity});
-            if (options.needsForegroundMotion() && velocity.hasPreviousDepth) {
-                const auto foreground = historyCapture_.addForegroundMotion(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
-                    upscaleInput.depth, upscaleInput.motion, upscaleInput.motionValidity, extent, frame.view.projection);
-                if (foreground.isValid()) foregroundMotionExport = frameGraph_.exportTexture("nearest foreground motion", {foreground});
-                if (useTemporal) feedbackMotion = foreground;
-            }
-            if (!useTemporal && velocity.hasPreviousDepth) feedbackMotion = upscaleInput.motion;
-            // 仅支持速度的程序仍可回查原始捕获，其反馈目标将在执行图之前释放。
-            const auto* source = previousFeedback && feedbackMotion.isValid() ? previousFeedback->colorTexture() : previousCapture;
-            if (options.needsReprojectedHistory() && source && capture.isValid()) {
-                const bool useForeground = useTemporal && feedbackMotion.isValid();
-                reprojection = historyCapture_.addReprojection(frameGraph_, assetManager_.getShaderLibrary(), *source, capture,
-                    useForeground ? feedbackMotion : upscaleInput.motion, upscaleInput.motionValidity, upscaleInput.jitterUV,
-                    options.needsDepthValidatedHistory() && velocity.hasPreviousDepth, options.needsColorClippedHistory(), useForeground);
-            }
-        }
-    }
-    TemporalResolveExports resolved;
-    std::optional<TemporalReactiveInputs> reactive;
-    if (history) {
-        if (options.needsTemporalResolve() && capture.isValid() && feedbackMotion.isValid()) {
-            if (useTemporal) {
-                reactive = TemporalReactiveInputs{reprojection.rawInput, upscaleInput.reactiveCoverage, history->transparentBounds};
-                if (previousFeedback && frame.previousStableView) {
-                    reactive->coverageHistory = reprojection.previousInput;
-                    reactive->stationaryCamera = frame.previousStableView->view == frame.view.view &&
-                        frame.previousStableView->projection == frame.view.projection;
-                }
-                // 自定义着色器未承诺写入覆盖率，不能把其未定义的附件值当作可见性。
-                const auto& queue = sceneOutput.surfaceQueue;
-                const auto builtin = [&](std::size_t index) {
-                    return queue->items[index].shader().name == ShaderLibrary::DefaultLitShaderName();
-                };
-                if (queue && !queue->transparentOrder.empty() &&
-                    std::all_of(queue->transparentOrder.begin(), queue->transparentOrder.end(), builtin) &&
-                    std::all_of(queue->opaqueOrder.begin(), queue->opaqueOrder.end(), builtin)) {
-                    reactive->currentMask = historyCapture_.addVisibleTransparency(frameGraph_, renderContext_,
-                        assetManager_.getShaderLibrary(), history->feedback, sceneOutput.emissiveMask, historyExtent, upscaleInput.jitterUV);
-                }
-                if (previousFeedback && history->feedback.hasPreviousCoverage) {
-                    const auto& mask = history->feedback.coverage[1 - history->feedback.writeIndex];
-                    reactive->previousMask = frameGraph_.importInitializedTexture("previous visible transparency", *mask->colorTexture());
-                }
-                // 相机发生微小位移时，远景仍可能在整轮抖动内保持同一覆盖率。由着色器逐像素验证。
-                if (!useExternalUpscale && queue && reactive->coverageHistory.isValid()) {
-                    const float drift = history->phases.updateTransparency(*queue, frame.view, *frame.previousStableView, historyExtent);
-                    // 单帧回查与整轮平均使用不同位移预算，透明层和背景各允许四分之一像素。
-                    reactive->slowTransparency = drift < 0.25f;
-                    reactive->phases = historyCapture_.addPhase(frameGraph_, renderContext_, assetManager_.getShaderLibrary(),
-                        history->phases, capture, feedbackMotion, upscaleInput, historyExtent, *reactive,
-                        drift < TemporalPhaseWindow::maxDrift);
-                }
-            }
-            resolved = historyCapture_.addResolve(frameGraph_, renderContext_, assetManager_.getShaderLibrary(), history->feedback,
-                capture, reprojection.clippedInput, feedbackMotion, previousFeedback, historyExtent, upscaleInput, reactive);
-        } else {
-            history->feedback = {};
-        }
-    }
-    RenderGraphExportHandle normalExport;
-    if (options.exportNormalRoughness && sceneOutput.normalRoughness.isValid())
-        normalExport = frameGraph_.exportTexture("frame normal roughness", {sceneOutput.normalRoughness});
-    UpscaleOutput upscalerOutput;
-    if (useTemporal && resolved.resolvedInput.isValid()) {
-        upscalerOutput = historyCapture_.addSceneColor(frameGraph_, assetManager_.getShaderLibrary(), resolved.resolvedInput,
-            upscaleInput, historyExtent, useTemporalUpscale);
-    }
-    if (useExternalUpscale) {
-        if (!history->externalUpscaler) {
-            history->externalUpscaler = renderContext_.createExternalUpscaler(externalKind(reconstruction));
-        }
-        if (history->externalUpscaler) {
-            upscaleInput.reactiveMask = historyCapture_.addExternalReactiveMask(frameGraph_, renderContext_,
-                assetManager_.getShaderLibrary(), upscaleInput, history->externalUpscaler->reactiveMaskGrid());
-        }
-        const auto externalOutput = history->addExternalUpscale(frameGraph_, renderContext_, upscaleInput,
-            glm::radians(camera.verticalFov()), frame.view.projectionNear(), continuousScene);
-        if (externalOutput.isValid()) upscalerOutput = {externalOutput, displayExtent_, upscalerOutput.hdr};
-    }
-    std::optional<ShutterBlurInputs> shutter;
-    if (useShutter && upscaleInput.motion.isValid() && upscaleInput.motionValidity.isValid()) {
-        const auto& transparent = upscaleInput.reactiveCoverage;
-        shutter = ShutterBlurInputs{upscaleInput.motion, upscaleInput.motionValidity,
-            {frame.view.projection[2][2], frame.view.projection[3][2]},
-            {transparent.minUV, transparent.maxUV},
-            float((std::min)(double(options.shutterBlur.shutterSeconds) / (std::max)(upscaleInput.deltaSeconds, 1e-6), 1e6)),
-            frame.appliedSsaa == SsaaScale::Off ? glm::vec2(1.f) : extentRatio};
-    }
-    ViewExposure* viewExposure = nullptr;
-    ExposureFrameOutput exposure;
-    const bool automatic = options.display.enabled && options.display.autoExposure.enabled;
-    if (automatic) {
-        auto& slot = viewExposures_[options.viewId.slot];
-        const bool sameView = slot.exposure && slot.viewId == options.viewId && slot.worldKey == input.historyKey &&
-            slot.cameraId == frame.view.cameraId && slot.sceneInput == sceneInput;
-        if (!sameView) {
-            slot = {options.viewId, input.historyKey, frame.view.cameraId, sceneInput,
-                std::make_unique<ViewExposure>(renderContext_, assetManager_.getShaderLibrary())};
-        }
-        viewExposure = slot.exposure.get();
-        const bool keepExposure = sameView && !options.resetMotionHistory &&
-            frame.viewHistoryStatus != ViewHistoryStatus::PreviousFrameFailed;
-        exposure = viewExposure->schedule(frameGraph_, sceneOutput.hdr, options.display.autoExposure, options.time,
-            keepExposure, options.display.effectiveExposure());
-    } else if (const auto slot = viewExposures_.find(options.viewId.slot);
-        slot != viewExposures_.end() && slot->second.viewId == options.viewId) {
-        viewExposures_.erase(slot);
-    }
-    FrameColorCoordinates colorCoordinates;
-    const bool ssaa = frame.appliedSsaa != SsaaScale::Off;
-    const auto lensExtent = ssaa ? extent : displayExtent_;
-    auto hdrOutputs = postProcessRenderer_->render(frameGraph_, sceneOutput, options, frame.view,
-        upscalerOutput, upscaleInput.jitterUV,
-        shutter, options.depthOfField.enabled ? &colorCoordinates : nullptr, ssaa ? displayExtent_ : glm::ivec2(0));
-    const auto dof = postProcessRenderer_->addDepthOfField(frameGraph_, hdrOutputs, sceneOutput.singleSampleDepth,
-        colorCoordinates, lensExtent, displayExtent_, upscaleInput.jitterUV,
-        frame.view, options.depthOfField);
-    if (dof.color.isValid()) hdrOutputs.push_back(dof.color);
-    RenderGraphExportHandle cocExport;
-    if (dof.circleOfConfusion.isValid())
-        cocExport = frameGraph_.exportTexture("signed circle of confusion", {dof.circleOfConfusion});
-    displayRenderer_->addRegisteredEffects(frameGraph_, hdrOutputs, lensExtent,
-        DisplayEffectStage::HdrLens, sceneOutput.singleSampleDepth, exposure.state);
-    RenderGraphResourceHandle filtered;
-    if (ssaa) {
-        filtered = postProcessRenderer_->resolveSsaa(frameGraph_, hdrOutputs, *ssaaTarget_, options.ssaa.filter);
-        hdrOutputs.push_back(filtered);
-    }
-    auto displayOutputs = displayRenderer_->render(frameGraph_, hdrOutputs,
-        displayExtent_.x, displayExtent_.y, options.display, exposure.state, options.time);
-    displayRenderer_->addRegisteredEffects(frameGraph_, displayOutputs, displayExtent_,
-        DisplayEffectStage::LinearDisplay, sceneOutput.singleSampleDepth, exposure.state);
-    RenderGraphExportHandle exposureExport;
-    if (exposure.state.isValid() && options.display.exportExposureState)
-        exposureExport = frameGraph_.exportTexture("frame adapted exposure", {exposure.state});
-    RenderGraphResourceHandle displayDiagnostic;
-    if (useTemporal && options.display.enabled && options.temporalDebug != TemporalDebugView::Off) {
-        const TemporalDebugInputs debug{sceneOutput.hdr, capture, feedbackMotion, reprojection.rawInput,
-            reprojection.validatedInput, reprojection.clippedInput, resolved.feedbackInput};
-        displayDiagnostic = displayRenderer_->addTemporalDebug(frameGraph_, options.temporalDebug, debug,
-            upscaleInput.displayExtent, upscaleInput.jitterUV, upscaleInput.displayExposure, hadFeedback);
-        if (displayDiagnostic.isValid()) displayOutputs.push_back(displayDiagnostic);
-    }
-    const auto hdrExport = frameGraph_.exportTexture("frame HDR", std::move(hdrOutputs));
-    const auto displayExport = frameGraph_.exportTexture("frame display", std::move(displayOutputs));
-    RenderGraphExportHandle reactiveMaskExport;
-    if (upscaleInput.reactiveMask.isValid())
-        reactiveMaskExport = frameGraph_.exportTexture("frame external reactive mask", {upscaleInput.reactiveMask});
+    const auto temporal = scheduleTemporal(sceneOutput, options, prepared, plan, frame, camera.verticalFov());
+    const auto display = scheduleDisplay(sceneOutput, temporal, options, frame, input.historyKey, sceneInput);
     const SceneAttachments attachments(frameGraph_, sceneOutput, options);
 
     // 计时覆盖帧图的 GPU 命令。窗口呈现、工作台和 CPU 端建图在区间之外。
@@ -737,9 +882,9 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     const bool graphValid = frameGraph_.executeForOutputs(&renderContext_,
         fogProfile ? fogProfile->beginFrame(*meshRenderer_) : noTimings, profiler);
     const bool sceneWritten = graphValid && frameGraph_.wasWritten(sceneOutput.hdr);
-    frame.color = sceneWritten ? frameGraph_.exportedTexture(hdrExport) : nullptr;
-    if (frame.color) frame.hdrResourceName = frameGraph_.exportedTextureName(hdrExport);
-    if (ssaa && !frameGraph_.wasWritten(filtered)) {
+    frame.color = sceneWritten ? frameGraph_.exportedTexture(display.hdrExport) : nullptr;
+    if (frame.color) frame.hdrResourceName = frameGraph_.exportedTextureName(display.hdrExport);
+    if (frame.appliedSsaa != SsaaScale::Off && !frameGraph_.wasWritten(display.filtered)) {
         // 解析回调异常时，显示阶段仍可从本帧较早的 HDR 候选采样，不沿用旧的低通结果。
         frame.ssaaFallback = SsaaFallback::Resolve;
         frame.appliedSsaa = SsaaScale::Off;
@@ -747,44 +892,14 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     graphTiming.finish(frame.color != nullptr);
     timing.finish(frame.color != nullptr);
     lastRenderGraphStats_ = frameGraph_.stats();
-    if (viewExposure) viewExposure->finish(frameGraph_, sceneWritten ? exposure : ExposureFrameOutput{}, options.time);
+    if (display.viewExposure) display.viewExposure->finish(frameGraph_, sceneWritten ? display.exposure : ExposureFrameOutput{}, options.time);
     if (!graphValid) return {};
 
     if (!sceneWritten) {
         meshRenderer_->handleUnwrittenScene(frameGraph_, sceneOutput);
         return {};
     }
-    frame.displayColor = frameGraph_.exportedTexture(displayExport);
-    frame.presentationDither = frame.displayColor && options.display.dither;
-    // 时域诊断是最后一个显示候选，写出时优先于常规色调映射。
-    const bool diagnosticSelected = displayDiagnostic.isValid() && frameGraph_.wasWritten(displayDiagnostic);
-    displayRenderer_->finish(frameGraph_);
-    if (!diagnosticSelected) {
-        frame.sceneGrade = displayRenderer_->appliedSceneGrade();
-        if (frame.displayColor) frame.appliedToneCurve = options.display.toneCurve;
-        frame.displayLensApplied = displayRenderer_->appliedLens(frameGraph_);
-        frame.displayLensRemapsCoordinates = frame.displayLensApplied && displayRenderer_->lensRemapsCoordinates();
-    }
-    if (options.depthOfField.enabled) {
-        if (dof.color.isValid() && frameGraph_.wasWritten(dof.color)) {
-            frame.depthOfField = DepthOfFieldStatus::Applied;
-            frame.circleOfConfusion = frameGraph_.exportedTexture(cocExport);
-        } else {
-            frame.depthOfField = sceneOutput.singleSampleDepth.isValid()
-                ? DepthOfFieldStatus::Unavailable : DepthOfFieldStatus::NoSingleSampleDepth;
-        }
-    }
-    if (diagnosticSelected) {
-        frame.exposure = ExposureStatus::DisplayDiagnostic;
-    } else if (automatic) {
-        if (displayRenderer_->sampledExposureState()) {
-            frame.exposure = exposure.meter == LuminanceMeterPath::Histogram ?
-                ExposureStatus::HistogramState : ExposureStatus::RasterState;
-            frame.exposureState = frameGraph_.exportedTexture(exposureExport);
-        } else {
-            frame.exposure = ExposureStatus::Unavailable;
-        }
-    }
+    publishDisplay(display, sceneOutput, options, frame);
     frame.localShadows = meshRenderer_->localShadowStats();
     frame.localLights = meshRenderer_->localLightStats();
     lastClusterLights_ = sceneOutput.clusterLights;
@@ -794,64 +909,17 @@ RenderedFrame Renderer::renderFrame(const RenderFrameInput& input, const Camera&
     frame.froxelFog = meshRenderer_->froxelFogStats();
     if (fogProfile) frame.froxelFog.gpu = fogProfile->stats();
     attachments.publish(frameGraph_, sceneOutput, meshRenderer_->ambientOcclusionApplied(), frame);
-    attachments.publishFog(frameGraph_, options.froxelFog, fogHistory, frame);
+    attachments.publishFog(frameGraph_, options.froxelFog, plan.fogHistory, frame);
     frame.transparentTransmissionDraws = meshRenderer_->transparentTransmissionDraws();
     frame.weightedTransparencyDraws = meshRenderer_->weightedTransparencyDraws();
     frame.transparentFogDraws = meshRenderer_->transparentFogDraws();
-    frame.sceneVelocity = frameGraph_.exportedTexture(velocityExport);
-    frame.sceneVelocityValidity = frameGraph_.exportedTexture(validityExport);
-    frame.foregroundMotion = frameGraph_.exportedTexture(foregroundMotionExport);
-    frame.externalReactiveMask = frameGraph_.exportedTexture(reactiveMaskExport);
-    frame.sceneNormalRoughness = frameGraph_.exportedTexture(normalExport);
     frame.sceneSamples = meshRenderer_->sceneSamples();
     frame.sceneDepthResolved = frame.sceneSamples > 1 && sceneOutput.singleSampleDepth.isValid();
     frame.sceneSampleFallback = meshRenderer_->sceneSampleFallback();
-    if (useExternalUpscale && history->externalResult != ExternalUpscaleResult::Success) {
-        frame.upscalerFallback = externalFallback(history->externalResult);
-        if (frameGraph_.wasWritten(upscalerOutput.fallback) || frameGraph_.wasWritten(upscalerOutput.hdr))
-            frame.appliedUpscaler = UpscalerMode::NativeTaa;
-    } else if (upscalerOutput.hdr.isValid() && frameGraph_.wasWritten(upscalerOutput.hdr)) {
-        frame.appliedUpscaler = reconstruction;
-    } else if (useTemporal) {
-        frame.upscalerFallback = history ? UpscalerFallback::ReconstructionUnavailable : UpscalerFallback::UntrackedWorld;
-    }
-    frame.nativeTaaApplied = frame.appliedUpscaler == UpscalerMode::NativeTaa;
+    publishTemporal(temporal, prepared, plan, options, frame);
     frame.sceneAttachmentBytes = meshRenderer_->sceneAttachmentBytes();
     if (!frame.color) return {};
-    if (history) {
-        frame.currentSceneHistory = frameGraph_.exportedTexture(captureExport);
-        if (frame.currentSceneHistory) {
-            frame.previousSceneHistory = previousCapture;
-            frame.reprojectedSceneHistory = frameGraph_.exportedTexture(reprojection.raw);
-            frame.depthValidatedSceneHistory = frameGraph_.exportedTexture(reprojection.depthValidated);
-            frame.colorClippedSceneHistory = frameGraph_.exportedTexture(reprojection.colorClipped);
-            history->gpu.commit();
-            frame.temporalResolvedHistory = frameGraph_.exportedTexture(resolved.colorDepth);
-            frame.temporalFeedback = frameGraph_.exportedTexture(resolved.feedback);
-            if (frame.temporalResolvedHistory && frame.temporalFeedback) {
-                history->feedback.commit(reactive && reactive->currentMask.isValid() && frameGraph_.wasWritten(reactive->currentMask));
-                if (reactive) history->transparentBounds = reactive->current;
-            }
-        }
-        // 相机移动、跳帧或任一必要输出失败都打断周期，旧槽不可作为新窗口的样本。
-        history->phases.commit(frame.temporalFeedback && reactive && reactive->phases.current.isValid() &&
-            frameGraph_.wasWritten(reactive->phases.current));
-        history->view = frame.view;
-        history->timeSeconds = options.time;
-        history->submission = renderContext_.recordingSubmission();
-        history->sampling = {frame.jitterPixels, upscaleInput.sceneExtent, upscaleInput.displayExposure};
-        history->worldKey = input.historyKey;
-        history->meshEditRevision = input.meshEditRevision;
-        history->sceneInput = sceneInput;
-        history->status = ViewHistoryStatus::Continuous;
-        if (sceneInput) {
-            const bool rememberMotion = frame.sceneVelocity || options.usesShutterBlur();
-            const auto* drawnQueue = lastRenderGraphStats_.failedPassCount == 0 ? sceneOutput.surfaceQueue.get() : nullptr;
-            history->recordScenePoses(input, rememberMotion, drawnQueue);
-        }
-        history->nextJitterSample = options.needsHaltonJitter() ? (jitterIndex + 1) % jitterPhaseCount : 0;
-        lastMotionView_ = options.viewId;
-    }
+    commitHistory(input, sceneOutput, temporal, prepared, plan, options, sceneInput, frame);
     return frame;
 }
 

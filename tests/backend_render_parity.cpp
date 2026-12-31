@@ -4180,6 +4180,7 @@ void verifyNativeEdgeMotion(RenderContext& context, AssetManager& assets, Render
     place(*front, 2.5f, 48, 54, 37, 47);
     RenderFrameOptions options;
     options.upscaler = UpscalerMode::NativeTaa;
+    options.exportColorClippedHistory = true;
     const auto draw = [&] {
         beginFrame();
         auto f = renderer.renderFrame(scene, camera, options);
@@ -4238,6 +4239,7 @@ void verifyTemporalReactivity(RenderContext& context, AssetManager& assets, Rend
     RenderFrameOptions options;
     options.renderScale = scale;
     options.upscaler = scale < 1.f ? UpscalerMode::Taau : UpscalerMode::NativeTaa;
+    options.exportColorClippedHistory = true;
     options.viewId = {48, 1};
     const auto draw = [&] {
         beginFrame();
@@ -4796,6 +4798,7 @@ void verifyRenderScale(RenderContext& context, const FrameCallback& beginFrame, 
 
     options.renderScale = .67f;
     options.upscaler = UpscalerMode::NativeTaa;
+    options.exportColorClippedHistory = true;
     options.temporalDebug = TemporalDebugView::Velocity;
     const auto debug = render();
     verifyExtents(debug, {65, 41}, {97, 61});
@@ -4949,6 +4952,7 @@ void verifyTemporalUpscale(RenderContext& context, const FrameCallback& beginFra
     options.display.enabled = options.exportSceneDepth = true;
     options.sceneSamples = 4;
     options.upscaler = UpscalerMode::Taau;
+    options.exportColorClippedHistory = true;
     options.renderScale = .67f;
     options.temporalDebug = TemporalDebugView::Rejection;
 
@@ -5851,6 +5855,7 @@ bool verifyLocalFlash(RenderContext& context, AssetManager& assets, Renderer& re
     auto& emission = scene.getRootChildren().back()->getMeshes().front()->materialAsset->material.emissiveColor;
     RenderFrameOptions options;
     options.upscaler = scale == 1.f ? UpscalerMode::NativeTaa : UpscalerMode::Taau;
+    options.exportColorClippedHistory = true;
     options.renderScale = scale;
     renderer.releaseViewHistory(options.viewId);
     int residual = 0;
@@ -5908,6 +5913,7 @@ void verifyWireStability(RenderContext& context, const FrameCallback& beginFrame
         Camera camera(glm::vec3(0,0,3));
         RenderFrameOptions options;
         options.upscaler = scale == 1.f ? UpscalerMode::NativeTaa : UpscalerMode::Taau;
+        options.exportColorClippedHistory = true;
         options.renderScale = scale;
         renderer.releaseViewHistory(options.viewId);
         WireSequence raw{}, output{};
@@ -6155,6 +6161,7 @@ void verifyNativeTaa(AssetManager& assets, Renderer& renderer, Camera& camera,
     const auto spatial = draw();
     require(!spatial.nativeTaaApplied, "TAA ran before selection");
     options.upscaler = UpscalerMode::NativeTaa;
+    options.exportColorClippedHistory = true;
     const auto first = draw();
     require(first.nativeTaaApplied && first.sceneSamples == 1 && first.sceneSampleFallback == SceneSampleFallback::NativeTaa &&
         first.viewHistoryStatus == ViewHistoryStatus::ReconstructionChanged && !first.previousStableView &&
@@ -6187,6 +6194,7 @@ void verifyNativeTaa(AssetManager& assets, Renderer& renderer, Camera& camera,
     require(cut.nativeTaaApplied && !cut.previousStableView && !cut.previousSampling && cut.jitterPixels == first.jitterPixels &&
         readPixel(*cut.currentSceneHistory, 64, 42) == readPixel(*cut.temporalResolvedHistory, 64, 42), "native cut reused stale samples");
     options.upscaler = UpscalerMode::Spatial;
+    options.exportColorClippedHistory = false;
     options.resetMotionHistory = false;
     const auto restored = draw();
     require(!restored.nativeTaaApplied && restored.sceneSamples == spatial.sceneSamples && restored.jitterPixels == glm::vec2(0),
@@ -6825,6 +6833,7 @@ std::optional<BenchmarkSuite> selectBenchmark(const std::string& option) {
         options.bloom.enabled = false;
         BenchmarkSuite suite{"TAA", {{"off", options}}, false, true};
         options.upscaler = UpscalerMode::NativeTaa;
+        options.exportColorClippedHistory = true;
         suite.cases.push_back({"native", options});
         return suite;
     }
@@ -7257,6 +7266,7 @@ void verifyVulkanSubmissionHistory(VulkanRenderContext& context, const FrameCall
     Camera camera(glm::vec3(0,0,3));
     RenderFrameOptions options;
     options.upscaler = UpscalerMode::NativeTaa;
+    options.exportColorClippedHistory = true;
     beginFrame();
     const auto batch = context.recordingSubmission();
     require(batch && !batch->submitted, "Vulkan prematurely reported a submission");
